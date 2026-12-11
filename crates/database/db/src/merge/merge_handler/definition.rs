@@ -192,6 +192,15 @@ where
             }
             None => CollectionVersion::new(&collection_name, &version_id, &collection_id, fields),
         };
+        if previous
+            .as_ref()
+            .is_some_and(|schema| schema.proof_history != payload.proof_history)
+        {
+            return Ok(MergeOutcome::rejected(
+                "a schema patch cannot change the history profile",
+            ));
+        }
+        schema.proof_history = payload.proof_history;
         schema.is_active = false;
         // This block is a definition, whatever stood in for it before.
         schema.is_placeholder = false;
@@ -328,6 +337,9 @@ where
             schema.is_materialized = true;
         }
 
+        if let Err(error) = schema.validate_proof_history() {
+            return Ok(MergeOutcome::rejected(error.to_string()));
+        }
         if let Some(error) = definition_chunks::chunk_settings_error(previous.as_ref(), &schema) {
             return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
         }

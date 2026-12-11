@@ -257,7 +257,7 @@ pub fn native(ctype: CType) -> Option<&'static dyn FieldCrdt> {
 /// kind, which only a node's [`Crdts`] knows.
 pub(crate) fn native_part(kind: ValueKind) -> Option<&'static dyn FieldCrdt> {
     match kind {
-        ValueKind::Lww => Some(&LWW),
+        ValueKind::Lww | ValueKind::LwwCid => Some(&LWW),
         ValueKind::Int64 | ValueKind::Float32 | ValueKind::Float64 => Some(&PN_COUNTER),
         ValueKind::Text => Some(&TEXT),
         ValueKind::Json => Some(&JSON),

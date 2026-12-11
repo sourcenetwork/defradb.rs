@@ -295,6 +295,7 @@ where
                 let limiter = limiter.clone();
                 let diagnostics = diagnostics.clone();
                 let completions = completions.clone();
+                let classifier = self.classifier.clone();
                 let source_peer = peer_id.clone();
                 let is_explicit_replicator =
                     self.is_registered_replicator(peer_id.as_str(), &collection_id);
@@ -327,7 +328,8 @@ where
                         )
                         .with_alternate_providers(alternate_providers)
                         .with_explicit_replicator(is_explicit_replicator)
-                        .with_block_sync_completions(completions),
+                        .with_block_sync_completions(completions)
+                        .with_checkpoint_receiver(classifier),
                         limiter,
                         diagnostics,
                     )

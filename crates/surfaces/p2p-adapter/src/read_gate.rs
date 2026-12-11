@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use cid::Cid;
+use db::block::compaction::{CheckpointStore, CheckpointVerifier};
 use defra_core::{is_lens_block, Block as DefraBlock, Signature};
 use p2p::access::{BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate};
 use storage::corekv::Store;
@@ -13,6 +14,7 @@ where
     S: Store + 'static,
 {
     db: Arc<db::DB<S>>,
+    checkpoint_verifier: Option<Arc<dyn CheckpointVerifier + Send + Sync>>,
 }
 
 impl<S> DbBlockClassifier<S>
@@ -20,11 +22,38 @@ where
     S: Store + 'static,
 {
     pub fn new(db: Arc<db::DB<S>>) -> Self {
-        Self { db }
+        Self {
+            db,
+            checkpoint_verifier: None,
+        }
+    }
+
+    pub fn with_checkpoint_verifier(
+        mut self,
+        verifier: Arc<dyn CheckpointVerifier + Send + Sync>,
+    ) -> Self {
+        self.checkpoint_verifier = Some(verifier);
+        self
     }
 
     pub fn new_arc(db: Arc<db::DB<S>>) -> Arc<dyn BlockClassifier> {
         Arc::new(Self::new(db))
+    }
+
+    async fn checkpoint_collection(&self, version: &str) -> p2p::error::Result<Option<String>> {
+        let into_error = |error: db::Error| p2p::error::Error::Codec(error.to_string());
+        let Some(collection) = self
+            .db
+            .get_collection_by_version_id_full(version)
+            .await
+            .map_err(into_error)?
+        else {
+            return Ok(None);
+        };
+        if collection.schema().governance_root.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(collection.name().to_owned()))
     }
 
     async fn attributed_meta(
@@ -163,9 +192,10 @@ where
     S: Store + 'static,
 {
     async fn classify(&self, cid: &Cid, data: &[u8]) -> BlockClass {
-        match defra_core::block::generate_cid_from_bytes(data) {
-            Ok(actual) if &actual == cid => {}
-            _ => return BlockClass::Deny,
+        if cid.codec() != defra_core::DAG_CBOR_CODEC
+            || blockstore::verify_replication_block_cid(cid, data).is_err()
+        {
+            return BlockClass::Deny;
         }
 
         if Signature::from_dag_cbor(data).is_ok() {
@@ -189,6 +219,19 @@ where
                     Ok(Some(collection)) => collection,
                     Ok(None) | Err(_) => return BlockClass::Deny,
                 };
+                // Collection wrappers commit to the document links and retain
+                // the regular CID profile even when their documents use proofs.
+                let expected_profile = if collection.schema().proof_history
+                    && !matches!(block.delta, defra_core::CrdtDelta::Collection(_))
+                {
+                    defra_core::BlockCidProfile::Blake2s256
+                } else {
+                    defra_core::BlockCidProfile::Sha2_256
+                };
+                let profile_matches = cid.hash().code() == expected_profile.multihash_code();
+                if !profile_matches {
+                    return BlockClass::Deny;
+                }
                 match self.attributed_meta(collection.schema(), cid, &block).await {
                     Some(meta) => BlockClass::Data(meta),
                     None => BlockClass::Deny,
@@ -201,6 +244,126 @@ where
 
     async fn classify_indexed(&self, cid: &Cid) -> Option<BlockClass> {
         self.indexed_meta(cid).await.map(BlockClass::Data)
+    }
+
+    fn receives_checkpoints(&self) -> bool {
+        self.checkpoint_verifier.is_some()
+    }
+
+    async fn stage_checkpoint(
+        &self,
+        requested: &Cid,
+        notice: &p2p::sync::car::CarCheckpoint,
+    ) -> p2p::error::Result<bool> {
+        let Some(verifier) = &self.checkpoint_verifier else {
+            return Ok(false);
+        };
+        CheckpointStore::new(self.db.as_ref(), verifier.as_ref())
+            .stage_car_checkpoint(requested, notice)
+            .await
+            .map(|()| true)
+            .map_err(|error| p2p::error::Error::Codec(error.to_string()))
+    }
+
+    async fn compacted_collection_links(
+        &self,
+        collection_version: &str,
+        missing: &[Cid],
+    ) -> p2p::error::Result<Vec<Cid>> {
+        self.db
+            .compacted_collection_links(collection_version, missing)
+            .await
+            .map_err(|error| p2p::error::Error::Codec(error.to_string()))
+    }
+
+    async fn checkpoint_document(
+        &self,
+        missing: &Cid,
+        cut: &Cid,
+        collection_version: &str,
+    ) -> p2p::error::Result<Option<String>> {
+        let Some(verifier) = &self.checkpoint_verifier else {
+            return Ok(None);
+        };
+        if self
+            .checkpoint_collection(collection_version)
+            .await?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        CheckpointStore::new(self.db.as_ref(), verifier.as_ref())
+            .staged_lww_document(missing, cut, collection_version)
+            .await
+            .map_err(|error| p2p::error::Error::Codec(error.to_string()))
+    }
+
+    async fn checkpoint_heads(
+        &self,
+        missing: &Cid,
+        cut: &Cid,
+        doc_id: &str,
+        collection_version: &str,
+    ) -> p2p::error::Result<Option<Vec<Cid>>> {
+        let Some(verifier) = &self.checkpoint_verifier else {
+            return Ok(None);
+        };
+        if self
+            .checkpoint_collection(collection_version)
+            .await?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        CheckpointStore::new(self.db.as_ref(), verifier.as_ref())
+            .staged_lww_restore_heads(missing, cut, doc_id, collection_version, 128)
+            .await
+            .map_err(|error| p2p::error::Error::Codec(error.to_string()))
+    }
+
+    async fn install_checkpoint(
+        &self,
+        missing: &Cid,
+        cut: &Cid,
+        doc_id: &str,
+        collection_version: &str,
+    ) -> p2p::error::Result<bool> {
+        let Some(verifier) = self.checkpoint_verifier.clone() else {
+            return Ok(false);
+        };
+        let Some(collection) = self.checkpoint_collection(collection_version).await? else {
+            return Ok(false);
+        };
+        let db = self.db.clone();
+        let doc_id = doc_id.to_owned();
+        let (missing, cut) = (*missing, *cut);
+        let into_error = |error: db::Error| p2p::error::Error::Codec(error.to_string());
+        let access = CheckpointStore::new(db.as_ref(), verifier.as_ref())
+            .prepare_lww_restore_access(&collection, &doc_id, &missing, &cut)
+            .await
+            .map_err(into_error)?;
+        let pool = db.pool_or_default().map_err(into_error)?;
+        pool.submit(workers::Target::LeastLoaded, move || async move {
+            CheckpointStore::new(db.as_ref(), verifier.as_ref())
+                .restore_prepared_lww_checkpoint(access)
+                .await
+        })
+        .await
+        .map_err(|error| p2p::error::Error::Codec(error.to_string()))?
+        .cancel_on_drop()
+        .await
+        .map_err(|error| p2p::error::Error::Codec(error.to_string()))?
+        .map(|()| true)
+        .map_err(into_error)
+    }
+
+    async fn checkpoint_for(&self, cid: &Cid) -> Option<p2p::sync::car::CarCheckpoint> {
+        let (cut, evidence) = self.db.compaction_checkpoint_for_block(cid).await.ok()??;
+        Some(p2p::sync::car::CarCheckpoint {
+            missing: *cid,
+            cut,
+            evidence,
+        })
     }
 }
 

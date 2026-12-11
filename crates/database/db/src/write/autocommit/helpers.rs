@@ -56,15 +56,13 @@ where
 /// `load_collection_for_write_attempt`, or `validate_collection_for_write`),
 /// which is what a definition change conflicts with.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn write_local_update(
+pub(crate) async fn prepare_local_update(
     datastore: &NamespaceView,
     collection: &Collection,
     doc: &mut Document,
     doc_short_id: u64,
-    index_manager: &IndexManager,
     modified_fields: &mut rapidhash::RapidHashSet<String>,
     heads: &crate::block::builder::DocHeadsSnapshot,
-    run: query::update_parts::Run,
     embedding_config: &crate::search::EmbeddingClientConfig,
     prepared_inputs: &query::prepared::PreparedInputMemo,
 ) -> query::error::Result<()> {
@@ -88,26 +86,12 @@ pub(crate) async fn write_local_update(
         prepared_inputs,
     )?;
     modified_fields.extend(generated);
-    collection
-        .update_with_indexes_parts(
-            datastore,
-            doc,
-            doc_short_id,
-            index_manager,
-            Some((&*modified_fields, heads, run)),
-        )
-        .await
-        .map_err(|e| match e {
-            crate::error::Error::DocumentNotFound(id) => {
-                query::error::QueryError::document_not_found(id)
-            }
-            other => crate::error::index_write_query_error("update", other),
-        })
+    Ok(())
 }
 
 /// Persist a local CREATE: write the document + maintain indexes. A counter's
 /// initial value is its part of the document value. The caller has read the
-/// collection's definition in this transaction, as for [`write_local_update`].
+/// collection's definition in this transaction, as for [`prepare_local_update`].
 pub(crate) async fn write_local_create(
     datastore: &NamespaceView,
     collection: &Collection,

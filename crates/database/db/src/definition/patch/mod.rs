@@ -427,6 +427,14 @@ where
                     })?;
             }
         }
+        if old_schema.proof_history != new_schema.proof_history {
+            return Err(Error::InvalidPatch(
+                "a schema patch cannot change the history profile".into(),
+            ));
+        }
+        new_schema
+            .validate_proof_history()
+            .map_err(|error| Error::InvalidPatch(error.to_string()))?;
         Collection::validate_default_values(new_schema)?;
         // Matches Go's validateDematerializedViewHasNoData.
         if old_schema.is_materialized

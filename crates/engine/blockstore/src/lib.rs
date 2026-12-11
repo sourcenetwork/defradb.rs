@@ -44,7 +44,7 @@ mod verify;
 
 pub use error::{Error, Result};
 pub use traits::Blockstore;
-pub use verify::verify_block_cid;
+pub use verify::{verify_block_cid, verify_dag_block_cid, verify_replication_block_cid};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -183,22 +183,23 @@ where
     ///
     /// # Supported Algorithms
     ///
-    /// Currently supports SHA2-256 (code 0x12), which is the most common hash
-    /// algorithm used in IPFS/IPLD and DefraDB.
+    /// Supports SHA2-256 and the BLAKE2s document history profile.
     ///
     /// # Go Compatibility Note
     ///
     /// The Go implementation uses `cid.Prefix().Sum(data)` which delegates to the
     /// go-multihash library and supports all registered hash algorithms. This Rust
-    /// implementation explicitly handles SHA2-256 only. Unsupported algorithms are
-    /// logged and skipped (verification passes) rather than erroring, matching the
-    /// principle of being permissive on read. If DefraDB ever uses non-SHA256 hashes,
-    /// this function should be extended to support them.
+    /// implementation checks supported profiles. Other algorithms are logged
+    /// and skipped on local reads. Replication intake uses strict validation.
     fn verify_hash(&self, cid: &Cid, data: &[u8]) -> Result<()> {
         use sha2::{Digest, Sha256};
 
         let mh = cid.hash();
         let code = mh.code();
+
+        if code == defra_core::BlockCidProfile::Blake2s256.multihash_code() {
+            return verify_replication_block_cid(cid, data);
+        }
 
         // Compute hash based on the multihash code
         if code == u64::from(Code::Sha2_256) {

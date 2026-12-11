@@ -33,7 +33,7 @@ pub struct BlockWithCid {
 /// collection.
 ///
 /// A schema opts into carrying them by declaring a governance root. Without
-/// one, nothing here but the `@chunk` settings reaches the delta, and every
+/// one, only the document history profile and `@chunk` settings reach the delta, and every
 /// identity is byte-identical to what it was before any of this existed,
 /// whatever `@immutable`, `@policy(relation:)` or `@branchable` the schema
 /// carries. The gate is the root because identity is
@@ -46,6 +46,8 @@ pub struct Commitments<'a> {
     pub governance_root: Option<&'a str>,
     /// Whether the collection's history is one verifiable entity.
     pub is_branchable: bool,
+    /// Whether document history uses the proof profile.
+    pub proof_history: bool,
     /// The collection's policy, as a CID over its reference.
     ///
     /// **Version ID only.** The collection ID derivation leaves this unset, so
@@ -127,6 +129,7 @@ impl<'a> Commitments<'a> {
         Self {
             governance_root: version.governance_root.as_deref(),
             is_branchable: version.is_branchable,
+            proof_history: version.proof_history,
             policy_cid: policy_commitment(version.policy.as_ref()),
             chunked_fields: &version.chunked_fields,
             chunk_of: version.chunk_of.as_ref(),
@@ -306,9 +309,8 @@ pub fn generate_collection_cid_full_with_query(
 /// Helper to build a CollectionDefinitionDeltaPayload with optional fields.
 /// Build the delta a collection's identity is a CID over.
 ///
-/// The commitments enter only when the schema declared a governance root:
-/// without one the bytes are exactly what they were before governance
-/// existed, so no collection anyone has today changes identity.
+/// Governance-specific commitments require a governance root. Chunk
+/// settings and an explicit proof history profile affect identity independently.
 fn build_collection_delta(
     name: Option<&str>,
     priority: u64,
@@ -317,6 +319,7 @@ fn build_collection_delta(
     commitments: Commitments<'_>,
 ) -> CollectionDefinitionDeltaPayload {
     let mut delta = CollectionDefinitionDeltaPayload::new(priority);
+    delta.proof_history = commitments.proof_history;
     if let Some(n) = name {
         delta = delta.with_name(n);
     }

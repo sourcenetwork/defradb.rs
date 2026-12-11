@@ -4599,3 +4599,64 @@ async fn assert_remote_merge_invalidates_stable_scope_after_schema_patch(batch: 
     assert!(!batch.changes[0].has_local_write);
     assert!(!batch.resync_required);
 }
+
+#[test]
+fn composite_merge_reports_compacted_parent_in_both_paths() {
+    workers::block_on(async {
+        let (handler, _, _) = make_handler_with_schema_and_bus().await;
+        let payload = |priority| CompositeDeltaPayload {
+            collection_version_id: users_version_id().to_string(),
+            priority,
+            status: 1,
+        };
+        let parent = Block::new(CrdtDelta::Composite(payload(1)), vec![], vec![]);
+        let parent_cid = parent.generate_cid().unwrap();
+        let doc_id = db::block::builder::derive_doc_id(&parent_cid);
+        handler
+            .try_batch_merge(&[composite_merge_block(parent_cid, &parent, &doc_id)])
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .unwrap();
+        let cut = Block::new(CrdtDelta::Composite(payload(3)), vec![parent_cid], vec![])
+            .generate_cid()
+            .unwrap();
+
+        let txn = handler.db().new_txn(false).await.unwrap();
+        {
+            let system = txn.systemstore().unwrap();
+            let doc = db::docid::map::get_doc_ref(&system, &doc_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut key = b"/compaction/removed/v1/".to_vec();
+            key.extend(doc.doc_short_id.to_be_bytes());
+            key.extend(parent_cid.to_bytes());
+            system.set(&key, &cut.to_bytes()).await.unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        let child = Block::new(CrdtDelta::Composite(payload(2)), vec![parent_cid], vec![]);
+        let pending = composite_merge_block(child.generate_cid().unwrap(), &child, &doc_id);
+        let metadata = BlockMetadata::normal(
+            &pending.doc_id,
+            &pending.collection_id,
+            &pending.creator,
+            pending.sender_peer.as_deref(),
+            false,
+        );
+        let error = handler
+            .handle_block(&pending.cid, &pending.block_data, metadata)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, MergeError::HistoryCompacted { checkpoint } if checkpoint == cut));
+
+        let error = match handler.try_batch_merge(&[pending]).await {
+            Ok(mut results) => results.pop().unwrap().unwrap_err(),
+            Err(error) => error,
+        };
+        assert!(matches!(MergeError::from(error), MergeError::HistoryCompacted { checkpoint } if checkpoint == cut));
+    })
+    .unwrap();
+}

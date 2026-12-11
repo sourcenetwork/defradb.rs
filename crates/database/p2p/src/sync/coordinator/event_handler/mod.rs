@@ -617,7 +617,9 @@ where
                 query_id,
                 peer_id,
                 root_cid,
+                requested_cids,
                 car_data,
+                checkpoint_accepted,
             } => {
                 if crate::sync::car::is_car_busy(&car_data) {
                     // A block-sync query hears busy in the transport's aggregate
@@ -635,15 +637,26 @@ where
                 let has_notices = crate::sync::car::decode_car_oversized(&car_data)
                     .is_ok_and(|notices| !notices.is_empty());
                 let result = self
-                    .handle_car_fetch_response(peer_id.clone(), root_cid, car_data)
+                    .handle_correlated_car_response(
+                        peer_id.clone(),
+                        root_cid,
+                        &requested_cids,
+                        car_data,
+                    )
                     .await;
                 let disposition = result.as_ref().ok().copied();
                 // Block-sync success is query-correlated with the CAR
                 // response and becomes observable only after response storage.
-                // Header-only responses retain the transport's aggregate
-                // failure completion after all providers have answered.
+                // A verified checkpoint is actionable even without blocks.
+                // Other empty responses retain aggregate transport completion.
                 if let Some(query_id) = query_id {
-                    if has_blocks || has_notices {
+                    if has_blocks
+                        || has_notices
+                        || matches!(
+                            disposition,
+                            Some(car::CarIngestDisposition::CheckpointStaged { .. })
+                        )
+                    {
                         match disposition {
                             Some(car::CarIngestDisposition::Completed) => {
                                 let outcome = if has_blocks {
@@ -660,6 +673,17 @@ where
                             Some(car::CarIngestDisposition::SizeLimit(cid)) => {
                                 self.handle_car_size_limit(query_id, cid).await?;
                             }
+                            Some(car::CarIngestDisposition::CheckpointStaged { missing, cut }) => {
+                                self.handle_block_sync_complete(
+                                    query_id,
+                                    Err(crate::transport::FetchFailureCause::CheckpointRequired {
+                                        missing,
+                                        cut,
+                                    }),
+                                    None,
+                                )
+                                .await?;
+                            }
                             None => {
                                 self.handle_block_sync_complete(
                                     query_id,
@@ -670,6 +694,13 @@ where
                             }
                         }
                     }
+                }
+                if let Some(sender) = checkpoint_accepted {
+                    let accepted = matches!(
+                        disposition,
+                        Some(car::CarIngestDisposition::CheckpointStaged { .. })
+                    );
+                    let _ = sender.send(accepted);
                 }
                 result.map(|_| ())?;
             }

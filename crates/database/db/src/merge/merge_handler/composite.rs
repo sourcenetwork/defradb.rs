@@ -303,6 +303,11 @@ where
             .block_collection(&payload.collection_version_id, metadata.collection_id)
             .await?;
 
+        super::require_document_cid_profile(
+            cid,
+            &payload.collection_version_id,
+            collection.as_ref(),
+        )?;
         let mut replica_step = ReplicaStep::Gate;
         if let Some(collection) = collection.as_ref() {
             // A governed collection is resolved from the block alone: were the
@@ -634,6 +639,7 @@ where
         replica: ReplicaStep,
     ) -> std::result::Result<MergeOutcome, MergeError> {
         let txn = self.db.new_txn(false).await?;
+        require_unretired_document(&txn.systemstore()?, doc_id_str).await?;
         if let Some(collection) = collection_lookup.as_ref() {
             txn.validate_collection_schema_for_write(collection)
                 .await
@@ -806,6 +812,10 @@ where
                 }
             };
 
+            if let Err(error) = require_compaction_ancestry(&systemstore, &context).await {
+                let _ = txn.force_discard();
+                return Err(error);
+            }
             // process_linked_field_blocks validates @immutable fields BEFORE
             // persisting any field, so a rejected composite leaves no partial
             // write. A change is a deterministic content rejection: skip terminally
@@ -1248,6 +1258,7 @@ where
         replica: ReplicaStep,
         reads: &mut super::block_reads::BlockReads,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        require_unretired_document(systemstore, doc_id_str).await?;
         if let Some(collection) = collection_lookup.as_ref() {
             if collection.schema().chunk_of.is_some()
                 && payload.collection_version_id != collection.version_id()
@@ -1324,6 +1335,8 @@ where
 
         let process_result: std::result::Result<Option<MergeOutcome>, MergeError> = {
             let mut datastore = datastore.clone();
+
+            require_compaction_ancestry(systemstore, &context).await?;
 
             // process_linked_field_blocks validates @immutable fields BEFORE
             // persisting any field, so an immutable rejection leaves no partial
@@ -1516,4 +1529,30 @@ fn after_replica_genesis() -> MergeOutcome {
     MergeOutcome::retryable_skip(
         "replicated protected document is not yet registered; its genesis registers it first",
     )
+}
+
+async fn require_unretired_document(
+    systemstore: &NamespaceView,
+    doc_id: &str,
+) -> std::result::Result<(), MergeError> {
+    if let Some(checkpoint) =
+        crate::block::compaction::retired_document_cut(systemstore, doc_id).await?
+    {
+        return Err(MergeError::DocumentRetired { checkpoint });
+    }
+    Ok(())
+}
+
+async fn require_compaction_ancestry(
+    systemstore: &NamespaceView,
+    context: &CompositeMergeContext<'_, '_>,
+) -> std::result::Result<(), MergeError> {
+    for cid in std::iter::once(*context.cid).chain(context.block.all_links()) {
+        if let Some(checkpoint) =
+            crate::block::compaction::compacted_at(systemstore, context.doc_short_id, &cid).await?
+        {
+            return Err(MergeError::HistoryCompacted { checkpoint });
+        }
+    }
+    Ok(())
 }

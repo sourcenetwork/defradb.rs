@@ -2,7 +2,8 @@
 //! the datastore entry merges resolve against.
 use super::*;
 use crate::collection::value::FieldOrder;
-use crdt::stored::StoredField;
+use crdt::field::LwwField;
+use crdt::stored::{StoredField, StoredParts, ValueKind};
 use crdt::FieldCrdt;
 use defra_core::block::FieldDelta;
 use storage::keys::CRDTValueKey;
@@ -118,6 +119,28 @@ where
         let Some(collection) = collection else {
             return Ok((false, false));
         };
+        if state.kind == ValueKind::LwwCid {
+            let bytes = datastore
+                .get_parts(&collection.doc_key(doc_short_id), &[])
+                .await
+                .map_err(|error| MergeError::Storage(error.to_string()))?;
+            let Some(bytes) = bytes else {
+                return Ok((false, false));
+            };
+            let parts = StoredParts::decode(&bytes).ok_or_else(|| {
+                MergeError::BlockDecode("invalid proof-profile document state".into())
+            })?;
+            let Some(seed) = parts.fields.values().find(|part| part.name == field.name) else {
+                return Ok((true, false));
+            };
+            let seeded = crdt
+                .merge(state, seed.to_field())
+                .ok_or_else(|| {
+                    MergeError::BlockDecode("invalid proof-profile register state".into())
+                })?
+                .was_applied();
+            return Ok((true, seeded));
+        }
         let hs_priority = reads
             .field_priority(headstore, doc_short_id, &field.name)
             .await
@@ -167,15 +190,33 @@ where
         crdt: &dyn FieldCrdt,
         field: &FieldDescription,
         delta: &FieldDelta<'_>,
+        cid: &Cid,
         collection: Option<&Collection>,
         doc_id_str: &str,
         doc_short_id: u64,
         reads: &mut super::block_reads::BlockReads,
     ) -> std::result::Result<FieldMergeResult, MergeError> {
         let failed = |error: crdt::FieldCrdtError| MergeError::MergeFailed(error.to_string());
-        let incoming = crdt
-            .block_state(field, delta.priority, delta.data)
-            .map_err(failed)?;
+        let incoming = if collection.is_some_and(|collection| collection.schema().proof_history) {
+            let profile = defra_core::BlockCidProfile::Blake2s256;
+            if crdt.ctype() != CType::LwwRegister
+                || cid.codec() != defra_core::DAG_CBOR_CODEC
+                || cid.hash().code() != profile.multihash_code()
+            {
+                return Err(MergeError::UnsupportedDelta(
+                    "invalid proof-profile field block".into(),
+                ));
+            }
+            let digest = cid.hash().digest().try_into().map_err(|_| {
+                MergeError::UnsupportedDelta("invalid proof-profile field CID digest".into())
+            })?;
+            LwwField
+                .block_state_with_digest(field, delta.priority, digest, delta.data)
+                .map_err(failed)?
+        } else {
+            crdt.block_state(field, delta.priority, delta.data)
+                .map_err(failed)?
+        };
         let start = StoredField {
             name: incoming.name.clone(),
             kind: incoming.kind,
@@ -213,12 +254,18 @@ where
         let value = crdt.materialize(state.part()).ok_or_else(|| {
             MergeError::BlockDecode(format!("undecodable state of field {}", field.name))
         })?;
+        let winner_digest = LwwField::winner_digest(state.part()).copied();
+        let raw_value = match winner_digest {
+            Some(digest) => state.value.split_off(digest.len()),
+            None => state.value,
+        };
         Ok(FieldMergeResult {
             applied,
             value: Some(value),
             order: Some(FieldOrder {
                 priority: state.priority,
-                raw_value: Some(state.value),
+                raw_value: Some(raw_value),
+                winner_digest,
             }),
             deferred: false,
             op: None,

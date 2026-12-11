@@ -123,6 +123,7 @@ where
             Some(FieldOrder {
                 priority,
                 raw_value: None,
+                winner_digest: None,
             })
         } else {
             None

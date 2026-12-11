@@ -70,6 +70,7 @@ alloy-primitives.workspace = true
 net = { path = "../../building-blocks/net" }
 # The verified ACP provider and durable worker use native Vera clients.
 acp-light-client = { package = "vera-light-client", version = "0.2.1" }
+borsh = "1"
 commonware-codec = "=2026.10.0"
 keyring = { path = "../../foundation/keyring", default-features = false }
 tempfile = "3"

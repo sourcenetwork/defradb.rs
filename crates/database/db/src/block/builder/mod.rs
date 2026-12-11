@@ -58,8 +58,8 @@ use cid::Cid;
 use crypto::PrivateKey;
 use datastore::NamespaceView;
 use defra_core::block::{
-    generate_cid_from_bytes, Block, CollectionDeltaPayload, CompositeDeltaPayload, CrdtDelta,
-    DAGLink, Encryption, Signature, SignatureHeader,
+    generate_cid_from_bytes, Block, BlockCidProfile, CollectionDeltaPayload, CompositeDeltaPayload,
+    CrdtDelta, DAGLink, Encryption, Signature, SignatureHeader,
 };
 use defra_core::cid_encoding::cid_bytes;
 use defra_core::encryption::EncryptionConfig;
@@ -78,6 +78,31 @@ pub enum BuildError {
     Message(String),
     #[error("external signature input required")]
     NeedsInput(query::prepared::PreparedInputRequest),
+}
+
+fn document_history_profile(
+    schema: &CollectionVersion,
+    encryption: Option<&EncryptionConfig>,
+    signing: Option<&SigningConfig>,
+) -> Result<BlockCidProfile, BuildError> {
+    if !schema.proof_history {
+        return Ok(BlockCidProfile::Sha2_256);
+    }
+    if encryption.is_some()
+        || signing.is_some()
+        || !immutable_field_names(schema).is_empty()
+        || schema.fields.iter().any(|field| {
+            !matches!(
+                field.crdt_type,
+                schema::CType::None | schema::CType::LwwRegister
+            )
+        })
+    {
+        return Err(BuildError::Message(
+            "proof history requires unsigned, unencrypted LWW fields".into(),
+        ));
+    }
+    Ok(BlockCidProfile::Blake2s256)
 }
 
 impl From<String> for BuildError {
@@ -469,6 +494,20 @@ pub struct DocHeadsSnapshot {
 }
 
 impl DocHeadsSnapshot {
+    fn require_proof_heads(&self) -> Result<(), BuildError> {
+        let profile = BlockCidProfile::Blake2s256;
+        if self.heads_by_field.values().flatten().any(|cid| {
+            cid.codec() != defra_core::DAG_CBOR_CODEC
+                || cid.hash().code() != profile.multihash_code()
+                || cid.hash().size() != 32
+        }) {
+            return Err(BuildError::Message(
+                "proof history cannot extend heads from another CID profile".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Load all heads for a document: one point read, validated by nothing.
     pub async fn load(headstore: &NamespaceView, doc_short_id: u64) -> crate::Result<Self> {
         let set = crate::block::heads::document::load(headstore, doc_short_id)

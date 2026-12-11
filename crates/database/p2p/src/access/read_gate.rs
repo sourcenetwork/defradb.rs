@@ -36,6 +36,67 @@ pub trait BlockClassifier: defra_core::thread_bounds::MaybeSendSync {
     async fn classify_indexed(&self, _cid: &Cid) -> Option<BlockClass> {
         None
     }
+
+    fn receives_checkpoints(&self) -> bool {
+        false
+    }
+
+    /// Stage a checkpoint for a CID rooted in the local fetch request.
+    /// Return true only after verified evidence is durably staged.
+    async fn stage_checkpoint(
+        &self,
+        _requested: &Cid,
+        _notice: &crate::sync::car::CarCheckpoint,
+    ) -> crate::error::Result<bool> {
+        Ok(false)
+    }
+
+    /// Missing collection links already replaced by installed checkpoints.
+    async fn compacted_collection_links(
+        &self,
+        _collection_version: &str,
+        _missing: &[Cid],
+    ) -> crate::error::Result<Vec<Cid>> {
+        Ok(Vec::new())
+    }
+
+    /// Resolve a document from verified staged evidence during collection sync.
+    async fn checkpoint_document(
+        &self,
+        _missing: &Cid,
+        _cut: &Cid,
+        _collection_version: &str,
+    ) -> crate::error::Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// Heads needed to recover the requested document from a verified cut.
+    async fn checkpoint_heads(
+        &self,
+        _missing: &Cid,
+        _cut: &Cid,
+        _doc_id: &str,
+        _collection_version: &str,
+    ) -> crate::error::Result<Option<Vec<Cid>>> {
+        Ok(None)
+    }
+
+    /// Install a verified cut after its heads are durable locally.
+    async fn install_checkpoint(
+        &self,
+        _missing: &Cid,
+        _cut: &Cid,
+        _doc_id: &str,
+        _collection_version: &str,
+    ) -> crate::error::Result<bool> {
+        Ok(false)
+    }
+
+    /// Stored evidence for a removed block. The coordinator authorizes the
+    /// removed block and its cut before disclosing the notice.
+    async fn checkpoint_for(&self, _cid: &Cid) -> Option<crate::sync::car::CarCheckpoint> {
+        None
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]

@@ -2067,3 +2067,193 @@ async fn clock_owned_fetch_with_busy_permit(peer_busy: bool) {
     }
     drop(peer_permit);
 }
+
+#[nuclei::test(start_paused = true)]
+async fn checkpoint_recovery_fetches_only_certified_heads_of_a_reachable_cut() {
+    use crate::access::{BlockClass, BlockClassifier};
+
+    struct Receiver {
+        installed: AtomicBool,
+        field: Cid,
+        missing: Cid,
+        blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    }
+
+    #[async_trait]
+    impl BlockClassifier for Receiver {
+        async fn classify(&self, _cid: &Cid, _data: &[u8]) -> BlockClass {
+            BlockClass::Allow
+        }
+
+        fn receives_checkpoints(&self) -> bool {
+            true
+        }
+
+        async fn compacted_collection_links(
+            &self,
+            version: &str,
+            missing: &[Cid],
+        ) -> P2PResult<Vec<Cid>> {
+            Ok(missing
+                .iter()
+                .copied()
+                .filter(|cid| {
+                    *cid == self.missing
+                        && version == "version"
+                        && self.installed.load(Ordering::Acquire)
+                })
+                .collect())
+        }
+
+        async fn checkpoint_document(
+            &self,
+            _missing: &Cid,
+            _cut: &Cid,
+            collection_version: &str,
+        ) -> P2PResult<Option<String>> {
+            Ok((collection_version == "version").then(|| "doc".to_owned()))
+        }
+
+        async fn checkpoint_heads(
+            &self,
+            _missing: &Cid,
+            cut: &Cid,
+            doc_id: &str,
+            collection_version: &str,
+        ) -> P2PResult<Option<Vec<Cid>>> {
+            assert_eq!((doc_id, collection_version), ("doc", "version"));
+            Ok(Some(vec![*cut, self.field]))
+        }
+
+        async fn install_checkpoint(
+            &self,
+            _missing: &Cid,
+            cut: &Cid,
+            _doc_id: &str,
+            _collection_version: &str,
+        ) -> P2PResult<bool> {
+            assert!(self.blockstore.has(cut).await.unwrap());
+            assert!(self.blockstore.has(&self.field).await.unwrap());
+            self.installed.store(true, Ordering::Release);
+            Ok(true)
+        }
+    }
+
+    fn composite(parents: Vec<Cid>) -> (Cid, Vec<u8>) {
+        let block = defra_core::Block::new(
+            defra_core::CrdtDelta::Composite(defra_core::CompositeDeltaPayload {
+                collection_version_id: "version".to_owned(),
+                priority: 1,
+                status: 1,
+            }),
+            parents,
+            Vec::new(),
+        );
+        (block.generate_cid().unwrap(), block.to_dag_cbor().unwrap())
+    }
+
+    let storage = || {
+        Arc::new(DefraBlockstore::new(
+            Arc::new(RegolithStore::in_memory().unwrap()),
+            true,
+        ))
+    };
+    let local = storage();
+    let remote = storage();
+    let (missing, old_data) = composite(Vec::new());
+    let (cut, cut_data) = composite(vec![missing]);
+    let (root, root_data) = composite(vec![cut]);
+    remote.put(&missing, &old_data).await.unwrap();
+    let field_data = encode_ipld(ipld!({ "parent": missing }));
+    let field = make_cid(&field_data);
+    remote.put(&field, &field_data).await.unwrap();
+    local.put(&cut, &cut_data).await.unwrap();
+    local.put(&root, &root_data).await.unwrap();
+
+    let receiver = Arc::new(Receiver {
+        installed: AtomicBool::new(false),
+        field,
+        missing,
+        blockstore: local.clone(),
+    });
+    let transport = TestTransport::new(local.clone(), RapidHashMap::default());
+    transport.set_closure_provider(remote);
+    let provider = PeerId::new("provider".to_owned());
+    let context = DagFetchContext::new(
+        "doc".to_owned(),
+        String::new(),
+        String::new(),
+        provider.clone(),
+    )
+    .with_checkpoint_receiver(receiver.clone());
+
+    assert!(
+        !recover_checkpoint(&root, &cut, &missing, &transport, &local, &provider, &context)
+            .await
+            .unwrap()
+    );
+    assert!(!receiver.installed.load(Ordering::Acquire));
+    assert!(
+        recover_checkpoint(&root, &missing, &cut, &transport, &local, &provider, &context)
+            .await
+            .unwrap()
+    );
+    assert!(receiver.installed.load(Ordering::Acquire));
+    assert_eq!(transport.sync_batches(), vec![vec![field]]);
+    assert!(!local.has(&missing).await.unwrap());
+
+    let collection_context = DagFetchContext::new(
+        String::new(),
+        String::new(),
+        String::new(),
+        provider.clone(),
+    )
+    .with_checkpoint_receiver(receiver.clone());
+    for (version, fetch_context, expected) in [
+        ("foreign", &collection_context, false),
+        ("version", &collection_context, true),
+        ("version", &context, true),
+    ] {
+        let wrapper = defra_core::Block::new(
+            defra_core::CrdtDelta::Collection(defra_core::CollectionDeltaPayload {
+                collection_version_id: version.to_owned(),
+                priority: 1,
+            }),
+            Vec::new(),
+            vec![defra_core::DAGLink::new(String::new(), cut)],
+        );
+        let root = wrapper.generate_cid().unwrap();
+        local
+            .put(&root, &wrapper.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        receiver.installed.store(false, Ordering::Release);
+        assert_eq!(
+            recover_checkpoint(
+                &root,
+                &missing,
+                &cut,
+                &transport,
+                &local,
+                &provider,
+                fetch_context
+            )
+            .await
+            .unwrap(),
+            expected
+        );
+        assert_eq!(receiver.installed.load(Ordering::Acquire), expected);
+        let (_, frontier) = local_missing_links(
+            local.as_ref(),
+            &root,
+            &SyncDiagnostics::default(),
+            fetch_context,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            frontier.unwrap(),
+            if expected { vec![] } else { vec![missing] }
+        );
+    }
+}

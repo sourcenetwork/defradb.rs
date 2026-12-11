@@ -466,3 +466,23 @@ where
         &self.blockstore
     }
 }
+
+fn require_document_cid_profile(
+    cid: &Cid,
+    version_id: &str,
+    collection: Option<&Collection>,
+) -> std::result::Result<(), MergeError> {
+    let proof = cid.hash().code() == defra_core::BlockCidProfile::Blake2s256.multihash_code();
+    let expects_proof = collection.is_some_and(|collection| collection.schema().proof_history);
+    if proof && collection.is_none_or(|collection| collection.version_id() != version_id) {
+        return Err(MergeError::MissingMetadata(format!(
+            "proof-profile schema {version_id} is missing"
+        )));
+    }
+    if proof != expects_proof {
+        return Err(MergeError::UnsupportedDelta(
+            "block CID profile differs from collection definition".into(),
+        ));
+    }
+    Ok(())
+}

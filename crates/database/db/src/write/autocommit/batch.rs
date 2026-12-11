@@ -739,7 +739,7 @@ where
             &heads,
         )
         .await?;
-        update_pipeline::write_local(
+        let prebuilt = update_pipeline::write_local(
             &self.db,
             &stores,
             &target,
@@ -749,6 +749,7 @@ where
             &heads,
             self.update_run,
             &prepared_inputs,
+            context,
         )
         .await?;
         // With a memo the builder asks it for the keys, so they are minted
@@ -778,6 +779,7 @@ where
             heads,
             context,
             self.prepared_inputs.as_ref(),
+            prebuilt,
         )
         .await?;
 
@@ -900,6 +902,7 @@ where
                 &canonical_doc_id.to_string(),
                 doc_short_id,
                 collection_version_id,
+                collection.schema().proof_history,
                 sign_config,
                 context.batch_session(),
                 self.prepared_inputs.as_ref(),

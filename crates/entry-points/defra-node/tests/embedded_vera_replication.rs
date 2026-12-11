@@ -44,3 +44,6 @@ mod foreign;
 
 #[path = "embedded_vera_replication/foreign_reads.rs"]
 mod foreign_reads;
+
+#[path = "embedded_vera_replication/checkpoint.rs"]
+mod checkpoint;

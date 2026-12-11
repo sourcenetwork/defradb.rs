@@ -14,6 +14,18 @@ impl Collection {
         doc_short_id: u64,
         index_manager: &IndexManager,
     ) -> Result<DocID> {
+        self.create_with_indexes_and_orders(datastore, doc, doc_short_id, index_manager, None)
+            .await
+    }
+
+    pub(crate) async fn create_with_indexes_and_orders(
+        &self,
+        datastore: &NamespaceView,
+        doc: &Document,
+        doc_short_id: u64,
+        index_manager: &IndexManager,
+        orders: Option<&super::value::Priorities>,
+    ) -> Result<DocID> {
         // Validate document against schema
         self.validate_document(doc)?;
         self.validate_relation_ids(doc, None)?;
@@ -25,7 +37,7 @@ impl Collection {
 
         self.claim_series(datastore, doc).await?;
 
-        self.put_document_value(datastore, doc_short_id, doc, true, None)
+        self.put_document_value(datastore, doc_short_id, doc, true, orders)
             .await?;
 
         // Store schema version for lens migration support
@@ -52,7 +64,7 @@ impl Collection {
         doc_short_id: u64,
         index_manager: &IndexManager,
     ) -> Result<()> {
-        self.update_with_indexes_parts(datastore, doc, doc_short_id, index_manager, None)
+        self.update_with_indexes_parts(datastore, doc, doc_short_id, index_manager, None, None)
             .await
     }
 
@@ -71,6 +83,7 @@ impl Collection {
             &crate::block::builder::DocHeadsSnapshot,
             query::update_parts::Run,
         )>,
+        proof_orders: Option<&super::value::Priorities>,
     ) -> Result<()> {
         let modified = update.map(|(fields, _, _)| fields);
         // Validate document against schema
@@ -158,14 +171,24 @@ impl Collection {
             self.claim_series(datastore, doc).await?;
         }
 
-        match update {
-            Some((fields, heads, _)) => {
-                self.merge_local_document_value(datastore, doc_short_id, doc, fields, heads)
-                    .await?
+        if let Some(orders) = proof_orders {
+            if !self
+                .merge_resolved_document_value(datastore, doc_short_id, doc, orders)
+                .await?
+            {
+                self.put_document_value(datastore, doc_short_id, doc, false, Some(orders))
+                    .await?;
             }
-            None => {
-                self.put_document_value(datastore, doc_short_id, doc, false, None)
-                    .await?
+        } else {
+            match update {
+                Some((fields, heads, _)) => {
+                    self.merge_local_document_value(datastore, doc_short_id, doc, fields, heads)
+                        .await?
+                }
+                None => {
+                    self.put_document_value(datastore, doc_short_id, doc, false, None)
+                        .await?
+                }
             }
         }
 

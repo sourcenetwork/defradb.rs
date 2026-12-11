@@ -20,6 +20,8 @@ const MAGIC: &[u8; 4] = b"DFV\x01";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueKind {
     Lww,
+    /// LWW state with a BLAKE2s winner digest before its canonical value.
+    LwwCid,
     Int64,
     Float32,
     Float64,
@@ -35,6 +37,7 @@ impl ValueKind {
     fn tag(self) -> u8 {
         match self {
             ValueKind::Lww => 0,
+            ValueKind::LwwCid => 7,
             ValueKind::Int64 => 1,
             ValueKind::Float32 => 2,
             ValueKind::Float64 => 3,
@@ -63,6 +66,7 @@ impl ValueKind {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         Some(match take(input, 1)?[0] {
             0 => ValueKind::Lww,
+            7 => ValueKind::LwwCid,
             1 => ValueKind::Int64,
             2 => ValueKind::Float32,
             3 => ValueKind::Float64,

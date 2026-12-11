@@ -28,7 +28,7 @@ use web_time::Instant;
 
 use cid::Cid;
 
-use blockstore::{verify_block_cid, Blockstore};
+use blockstore::{verify_replication_block_cid, Blockstore};
 
 use crate::error::{Error, Result};
 use crate::message::PushLogBroadcast;
@@ -422,7 +422,7 @@ where
         }
 
         // Verify CID matches block content before storing (finding 06-29).
-        if let Err(e) = verify_block_cid(cid, &msg.block) {
+        if let Err(e) = verify_replication_block_cid(cid, &msg.block) {
             let p2p_err = crate::error::blockstore_verify_to_p2p(e, cid);
             tracing::warn!(
                 cid = %cid,
