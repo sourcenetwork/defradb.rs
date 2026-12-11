@@ -74,8 +74,8 @@ Rust anchors: `crates/database/db/src/block/builder/write.rs` computes
 `field_priority` (the field's own maximum plus one), which are the two priority
 facts above; `crates/foundation/defra-core/src/block.rs` is the `Block` whose
 `delta`, `heads`, `links`, `encryption` and `signature` are the edges modelled
-here. The export that sorts by this key is planned (#4113), on the codec planned
-(#4112).
+here. The export that sorts by this key is planned (#4113), on the codec this
+PR adds.
 -/
 
 namespace BackupEmissionOrder

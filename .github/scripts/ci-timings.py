@@ -17,6 +17,7 @@ OPTIONAL_CI = (
     "Feature tests", "Feature checks", "WASM Build Check", "Lean Conformance",
     "Conformance", "Integration (", "Testo (rust-http)",
     "Testo (go-http)", "Testo (cli)", "Legacy integration binaries",
+    "CAR format check",
 )
 
 
