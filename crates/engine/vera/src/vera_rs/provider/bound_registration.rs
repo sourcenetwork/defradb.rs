@@ -26,7 +26,7 @@ fn calldata(token: &str, objects: &[AcpObject<'_>]) -> crate::Result<Bytes> {
             object_id: object.object_id,
             action: crate::PolicyAction::register(object.relationships),
         })?;
-        policy_cmd::calldata(token, object.policy_id, &command)
+        Ok(policy_cmd::calldata(token, object.policy_id, &command)?)
     } else {
         registration_list::calldata(token, objects)
     }

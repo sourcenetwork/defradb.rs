@@ -8,6 +8,7 @@ use acp::DocumentACP;
 use db::{CollectionSelector, DbTransactionRegistry, DB};
 use defra_core::{ActionStatus, RequestContext};
 use events::{Bus, ChannelBus, EventName};
+use query::TransactionRegistry as _;
 use regolith::sync::Event;
 use storage::corekv::{IterOptions, Store};
 
@@ -370,7 +371,7 @@ fn local_zanzibar_view_registration_shares_the_view_commit() {
         let policy = db
             .add_dac_policy_as(
                 &context,
-                "name: Views\nresources:\n  - name: users\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n",
+                "name: Views\nresources:\n  - name: users\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n        expr: reader\n      - name: delete\n        expr: reader\n",
             )
             .await
             .unwrap();

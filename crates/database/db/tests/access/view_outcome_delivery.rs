@@ -150,6 +150,13 @@ fn a_landed_acknowledgment_with_a_lost_reply_does_not_repeat_completion() {
 async fn check_lost_acknowledgment(lands: bool) {
     let store = Arc::new(LostCommitAnswer::new(lands));
     let mut db = DB::open_from_arc(store.clone()).await.unwrap();
+    let bus = Arc::new(FailAcknowledgment {
+        bus: ChannelBus::new(),
+        store,
+        injected: AtomicBool::new(false),
+    });
+    db.set_event_bus(bus.clone());
+    let db = Arc::new(db);
     db.add_collection(&RequestContext::ambient(), "type Users { name: String }")
         .await
         .unwrap();
@@ -161,14 +168,11 @@ async fn check_lost_acknowledgment(lands: bool) {
     )
     .await
     .unwrap();
-    let bus = Arc::new(FailAcknowledgment {
-        bus: ChannelBus::new(),
-        store,
-        injected: AtomicBool::new(false),
-    });
+    assert!(
+        !bus.injected.load(Ordering::SeqCst) && !bus.store.is_armed(),
+        "view setup must not trigger the refresh acknowledgment fault"
+    );
     let mut events = bus.subscribe(&[EventName::ActionExecution]);
-    db.set_event_bus(bus.clone());
-    let db = Arc::new(db);
 
     db.refresh_views(CollectionSelector::all()).await.unwrap();
     assert!(bus.injected.load(Ordering::SeqCst));

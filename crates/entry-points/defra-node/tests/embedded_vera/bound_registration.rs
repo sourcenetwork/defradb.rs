@@ -1,8 +1,8 @@
 //! Exercise durable application handoffs against a real Vera receipt service.
 
 use acp::{
-    AcpObject, AppAttemptId, DocumentACP, RemotePolicies as _, ViewRegistrationAttempt,
-    ViewRegistrationHandoff, ViewRegistrationLookup,
+    AcpObject, AppAttemptId, DocumentACP, ViewRegistrationAttempt, ViewRegistrationHandoff,
+    ViewRegistrationLookup,
 };
 use identity::Did;
 
