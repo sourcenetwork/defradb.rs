@@ -13,7 +13,10 @@ pub use factory::create_memory_nac_manager;
 #[cfg(not(target_arch = "wasm32"))]
 pub use factory::create_persistent_nac_manager;
 pub use toggle::NacCaller;
-pub use write::{NacChange, NacRelation, NacRelationshipRequest, NacTarget};
+pub use write::{
+    NacChange, NacCollectionRelation, NacCollectionRelationshipRequest, NacRelation,
+    NacRelationshipRequest, NacTarget,
+};
 
 use std::sync::Arc;
 
@@ -241,6 +244,20 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         caller: &NacCaller,
         request: &NacRelationshipRequest,
     ) -> crate::Result<bool>;
+    /// Add or remove a collection relationship (`reader`) for `caller` inside
+    /// the transaction `view` belongs to, deciding in the same transaction as
+    /// the write; returns `(existed_or_found, object_id)` so the caller can
+    /// audit only after commit. Returns `None` when the provider cannot bind
+    /// the caller's transaction.
+    async fn change_collection_relationship_in_txn(
+        &self,
+        _view: datastore::NamespaceView,
+        _caller: &NacCaller,
+        _request: &NacCollectionRelationshipRequest,
+        _collection_lookup: crate::Result<Option<String>>,
+    ) -> crate::Result<Option<(bool, String)>> {
+        Ok(None)
+    }
     async fn purge(&self, requestor: &Did) -> crate::Result<()>;
     async fn add_admin(&self, requestor: &Did, target: &Did) -> crate::Result<bool>;
     async fn remove_admin(&self, requestor: &Did, target: &Did) -> crate::Result<bool>;

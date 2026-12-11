@@ -163,14 +163,16 @@
 \*   - the scoped site                crates/engine/query/src/runner/turn.rs QueryRunner::lent
 \*   - a relation grant or revoke      crates/database/db/src/access/nac_ops/mod.rs
 \*                                    add_nac_actor_relationship_as,
-\*                                    delete_nac_actor_relationship_as, and the
-\*                                    collection call to be added beside them;
-\*                                    each runs NacManager::change_relationship_as,
-\*                                    whose in_write runs
-\*                                    NacManager::decide_relationship (the order)
-\*                                    inside the write's own transaction and
-\*                                    decides again when the commit loses
-\*                                    (crates/database/db/src/nac/write.rs)
+\*                                    delete_nac_actor_relationship_as,
+\*                                    add_nac_collection_relationship_as,
+\*                                    delete_nac_collection_relationship_as,
+\*                                    change_nac_collection_relationship (decided
+\*                                    and written inside transact_db_or_end via
+\*                                    NacManager::decide_collection_relationship,
+\*                                    whose refusal order follows
+\*                                    NacManager::decide_relationship in
+\*                                    crates/database/db/src/nac/write.rs, and
+\*                                    re-decides when the commit loses)
 \*   - the admin revoke that clears    crates/engine/acp/src/nac/node_acp/operations.rs
 \*     ownership                      NodeACP::remove_admin,
 \*                                    crates/engine/acp/src/nac/node_acp/operations.rs
@@ -213,7 +215,7 @@ Names == {"reader", "owner"}   \* the relation names a call may ask for; only `r
 Star == "star"                 \* the wildcard target `*`, which a call may ask for and is refused
 Targets == {A, B, Star}        \* whom a call may name as its target
 DIDs == {Node, A, B, Anon}     \* every identity that can send a request
-Adders == {A, B, Anon}         \* whom the add action may act as (the node's own identity adds nothing: its read is never refused)
+Adders == {A, B, Anon, Node}   \* whom the add action may act as, the node's own identity included so its ownerless add is modelled
 
 VARIABLES                                  \* everything the model remembers
   live,          \* TRUE while the one collection the model keeps exists
@@ -579,10 +581,14 @@ Delete(w) ==                              \* `w` deletes the collection and its 
                  badStale, badBounded, badRefused, badGrant, badAdd, badSplitRevoke>>  \* nothing else moves
   /\ UNCHANGED relCalls                                \* and no relationship call moves
 
-\* A relationship call is NacManager::change_relationship_as: in_write runs
-\* decide_relationship on a fresh write scope, so the authority check reads
-\* the tuples inside the transaction that writes the relation, and a commit
-\* whose reads moved loses and is decided again on what committed.
+\* A relationship call is NacManager::change_relationship_as for a node
+\* relation, and for a collection relation DB::change_nac_collection_relationship
+\* over DB::transact_db_or_end calling
+\* NacManager::decide_collection_relationship through
+\* NacManagerApi::change_collection_relationship_in_txn: each decides on a
+\* fresh write scope, so the authority check reads the tuples inside the
+\* transaction that writes the relation, and a commit whose reads moved loses
+\* and is decided again on what committed.
 \*
 \* The model runs one call split into its decision (DecideRel, which reads
 \* the authority and remembers the version it read) and its commit
