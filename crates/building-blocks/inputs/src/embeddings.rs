@@ -439,6 +439,7 @@ mod tests {
         .expect("worker runtime")
         .expect_err("the browser build has no remote embedding client");
         let error = error.source_error().expect("embedding cause");
+        assert!(!error.retryable && !error.too_long, "{error}");
         assert!(
             error.message.contains("not available in this build"),
             "{error}"
