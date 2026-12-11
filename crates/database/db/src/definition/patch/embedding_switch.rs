@@ -598,12 +598,22 @@ where
             return Ok(true);
         }
         if let (Some(nac), Some(actor_did)) = (self.nac_manager(), actor.as_ref()) {
-            if nac.is_enabled().await
-                && nac
-                    .decide_in_txn(acpstore.clone(), actor_did, &[NodePermission::DacBypass])
-                    .await
-                    .map_err(|error| Error::Acp(error.to_string()))?
-                    .is_granted()
+            // The status and the grant are decided together, from this
+            // transaction's snapshot, and its commit validates both reads: a
+            // NAC change that commits first fails the switch's commit, and
+            // the re-run decides again on what committed. `None` covers a
+            // snapshot without an active NAC: a switch that cannot read a
+            // held `DacBypass` there is refused, as when NAC is off.
+            if nac
+                .decide_bound_in_txn(
+                    acpstore.clone(),
+                    actor_did,
+                    &[NodePermission::DacBypass],
+                    true,
+                )
+                .await
+                .map_err(|error| Error::Acp(error.to_string()))?
+                .is_some_and(|decided| decided.is_granted())
             {
                 return Ok(true);
             }
