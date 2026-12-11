@@ -15,6 +15,8 @@ use identity::{Identity, RawIdentity};
 use kovan_map::HopscotchMap;
 use lens::TransformStore;
 use rapidhash::fast::RandomState;
+use rapidhash::HashMapExt;
+use rapidhash::RapidHashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -615,12 +617,117 @@ where
         // keeping its index is rebuilt whole (`proofs/tla/DeferredIndexMode.tla`).
         self.migrate_index_format().await?;
         self.resume_index_drops().await?;
+        self.backfill_docid_bitmaps().await?;
         // Interrupted backfills resume once the database is up
         // (DB::start_resumed_index_backfills): an open that waited for them
         // would wait on a build held at a gate only its caller can open.
         // Reindexes owed by schema changes a crash or a failure left unsettled.
         self.settle_owed_reindexes_after_commit().await;
         Ok(())
+    }
+
+    /// Rebuild the DocID bitmap of every collection root that opts into one,
+    /// and drop the bitmap of every root that does not.
+    ///
+    /// This runs inside `finish_open`, which `opened()` awaits before it hands
+    /// the database to any caller, so no writer exists yet and the rebuild
+    /// races nothing (the counter migration relies on the same order). It never
+    /// trusts a stored bitmap: a value an earlier open wrote can hold marks of
+    /// documents a purge or a truncate removed since, so each flagged root is
+    /// rebuilt from its rows and deletion markers and then marked built, and
+    /// an unflagged root has its value and marker deleted.
+    async fn backfill_docid_bitmaps(&self) -> Result<()>
+    where
+        S: 'static,
+    {
+        let txn = self.new_txn(true).await?;
+        let versions = self.get_all_collection_versions_with_txn(&txn).await?;
+        let _ = txn.discard();
+
+        // Every stored version of a root decides the flag, so a root whose
+        // active version is flagged keeps its bitmap whichever version a
+        // caller activates later. A root's versions disagreeing is refused by
+        // `validate_docid_bitmap_not_mutated` when a patch makes it so.
+        let mut roots: RapidHashMap<u32, DocIDBitmapRoot> = RapidHashMap::new();
+        for version in versions {
+            let root = roots
+                .entry(version.resolved_root_id())
+                .or_insert_with(|| DocIDBitmapRoot {
+                    collection_id: version.collection_id.clone(),
+                    name: version.name.clone(),
+                    enabled: false,
+                });
+            root.enabled |= version.docid_bitmap;
+        }
+        if roots.is_empty() {
+            return Ok(());
+        }
+        // A root that opts in is one a store may hold no name for (an inactive
+        // version of a deleted collection), and it still gets rebuilt: a
+        // caller may activate it after this open.
+        for (collection_short_id, root) in roots {
+            let txn = self.new_txn(false).await?;
+            let changed = {
+                let datastore = txn.datastore()?;
+                if root.enabled {
+                    let (present, deleted) = self.docid_bitmap_seed(&datastore, &root).await?;
+                    crate::docid::bitmap::rebuild(
+                        &datastore,
+                        collection_short_id,
+                        present,
+                        deleted,
+                    )
+                    .await?;
+                    true
+                } else {
+                    // A root that never opted in has neither key: nothing to
+                    // delete, so nothing to commit.
+                    crate::docid::bitmap::disable(&datastore, collection_short_id).await?
+                }
+            };
+            if changed {
+                txn.commit().await?;
+            } else {
+                txn.discard()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The short IDs an open seeds a collection root's bitmap with: those of
+    /// its document rows and of its deletion markers.
+    async fn docid_bitmap_seed(
+        &self,
+        datastore: &datastore::NamespaceView,
+        root: &DocIDBitmapRoot,
+    ) -> Result<(Vec<u64>, Vec<u64>)> {
+        let mut prefixes = Vec::with_capacity(2);
+        for prefix in [
+            storage::keys::DOC_KEY_PREFIX,
+            storage::keys::DELETED_KEY_PREFIX,
+        ] {
+            let mut key = prefix.to_vec();
+            key.extend_from_slice(root.collection_id.as_bytes());
+            key.push(storage::keys::SEPARATOR);
+            prefixes.push(key);
+        }
+        let mut seeded = Vec::with_capacity(2);
+        for prefix in prefixes {
+            let prefix_len = prefix.len();
+            let mut ids = Vec::new();
+            let mut iter = datastore
+                .iterator(storage::corekv::IterOptions::new().with_prefix(prefix))
+                .await
+                .map_err(Error::from)?;
+            while let Some(pair) = iter.next().await.map_err(Error::from)? {
+                ids.push(bitmap_seed_short_id(&root.name, &pair.key[prefix_len..])?);
+            }
+            iter.close().await.map_err(Error::from)?;
+            seeded.push(ids);
+        }
+        let deleted = seeded.pop().unwrap_or_default();
+        let present = seeded.pop().unwrap_or_default();
+        Ok((present, deleted))
     }
 
     /// Set the event bus for subscription notifications.
@@ -1304,6 +1411,28 @@ mod close_tests;
 pub(crate) struct ProjectionBinding {
     pub(crate) node_did: identity::Did,
     pub(crate) document_acp: Arc<dyn acp::DocumentACP>,
+}
+
+/// One collection root the open rebuilds or drops a DocID bitmap for.
+struct DocIDBitmapRoot {
+    /// Its collection ID, which the row and deletion-marker prefixes hold.
+    collection_id: String,
+    /// Its name, for the error a key that decodes to no short ID names.
+    name: String,
+    /// Whether any stored version of it carries `@docIDBitmap`.
+    enabled: bool,
+}
+
+/// The short ID a document or deletion-marker key under `collection` ends
+/// with. A key that does not decode would seed a bitmap missing that
+/// document, and the seed is never redone, so it fails the open instead.
+fn bitmap_seed_short_id(collection_name: &str, suffix: &[u8]) -> Result<u64> {
+    storage::keys::decode_doc_short_id(suffix).map_err(|error| {
+        Error::Other(format!(
+            "cannot seed the DocID bitmap of collection '{}': a key under it holds no document short ID: {error}",
+            collection_name
+        ))
+    })
 }
 
 pub(crate) trait ReadLentCallback<S, T, Fut>: FnOnce(crate::txn::LentTxn<S>) -> Fut

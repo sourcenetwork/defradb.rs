@@ -140,6 +140,17 @@ where
         self.get_all_impl(collection_name).await
     }
 
+    async fn count_all_live(&self, collection_name: &str) -> query::error::Result<Option<u64>> {
+        let txn = self
+            .db
+            .new_txn(true)
+            .await
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+        let result = crate::docid::bitmap::count_in_txn(&txn, collection_name).await;
+        let _ = txn.discard();
+        result
+    }
+
     async fn get_all_with_deleted(
         &self,
         collection_name: &str,

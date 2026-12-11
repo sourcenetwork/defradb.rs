@@ -4,6 +4,32 @@ use super::*;
 
 const CHUNK_SIZE: usize = 1000;
 
+async fn delete_doc_prefix(
+    datastore: &datastore::NamespaceView,
+    prefix: Vec<u8>,
+) -> Result<Vec<u64>> {
+    use storage::keys::doc_id_index::decode_doc_short_id;
+
+    let prefix_len = prefix.len();
+    let mut iter = datastore
+        .iterator(IterOptions::new().with_prefix(prefix))
+        .await
+        .map_err(Error::from)?;
+    let mut keys = Vec::new();
+    let mut doc_short_ids = Vec::new();
+    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+        if let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix_len..]) {
+            doc_short_ids.push(doc_short_id);
+        }
+        keys.push(pair.key.to_vec());
+    }
+    iter.close().await.map_err(Error::Storage)?;
+    for key in keys {
+        datastore.delete(&key).await.map_err(Error::from)?;
+    }
+    Ok(doc_short_ids)
+}
+
 impl<S> crate::database::DB<S>
 where
     S: Store,
@@ -80,7 +106,8 @@ where
 
     /// Set the deletion marker of a chunk of documents in one engine-retried
     /// transaction. It reads nothing and puts only markers, which no update
-    /// writes, so an update never makes it run again.
+    /// writes, and blind bitmap merges, which conflict with nothing, so an
+    /// update never makes it run again.
     async fn mark_chunk_deleted(
         self: &Arc<Self>,
         collection: &Collection,
@@ -96,11 +123,19 @@ where
             let doc_short_ids = doc_short_ids.clone();
             Box::pin(async move {
                 let datastore = txn.datastore()?;
+                // The bitmap mark commits with the deletion marker, so a stop
+                // before the purge cannot leave a count above what reads see.
                 for &doc_short_id in &doc_short_ids {
                     collection
                         .set_deletion_marker(&datastore, doc_short_id)
                         .await?;
                 }
+                crate::docid::bitmap::remove_many(
+                    &datastore,
+                    collection.schema(),
+                    doc_short_ids.iter().copied(),
+                )
+                .await?;
                 Ok(())
             })
         })
@@ -265,7 +300,31 @@ where
 
         crate::block::cleanup::delete_owned_dag(&blockstore, &systemstore, &block_cids, "").await?;
 
-        for prefix in ["/d/", "/del/", "/v/"] {
+        let mut doc_prefix = storage::keys::DOC_KEY_PREFIX.to_vec();
+        doc_prefix.extend_from_slice(collection_id.as_bytes());
+        doc_prefix.push(storage::keys::SEPARATOR);
+        let swept_doc_ids = delete_doc_prefix(&datastore, doc_prefix).await?;
+        for chunk in swept_doc_ids.chunks(CHUNK_SIZE) {
+            crate::docid::bitmap::remove_many(
+                &datastore,
+                collection.schema(),
+                chunk.iter().copied(),
+            )
+            .await?;
+            // The swept rows were created after the snapshot, so `truncate_chunk_in`
+            // never saw them. Clearing their mappings and heads here keeps the
+            // bitmap in step with them: a later update block for one of these
+            // DocIDs would otherwise resolve to the old short ID, find the heads,
+            // write the row back, and mark the dead ID live, which `add` cannot undo.
+            for &doc_short_id in chunk {
+                crate::docid::map::delete_doc_id_mappings(&systemstore, doc_short_id).await?;
+                headstore
+                    .delete(&crate::block::heads::document::set_key(doc_short_id))
+                    .await
+                    .map_err(Error::from)?;
+            }
+        }
+        for prefix in ["/del/", "/v/"] {
             delete_prefix(&datastore, format!("{prefix}{collection_id}/").into_bytes()).await?;
         }
         Ok(())

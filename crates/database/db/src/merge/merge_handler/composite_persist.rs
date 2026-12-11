@@ -643,6 +643,9 @@ where
             .set(&deleted_key, &[DELETED_MARKER])
             .await
             .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
+        crate::docid::bitmap::remove(datastore, collection.schema(), context.doc_short_id)
+            .await
+            .map_err(MergeError::Database)?;
 
         crate::document_projection::project_document(
             datastore,

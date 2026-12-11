@@ -16,7 +16,9 @@ use query::{DocFetcher, DocMutator};
 use storage::corekv::{RetryAttemptFuture, Store};
 use storage::RegolithStore;
 
-const SDL: &str = "type U { n: Int @crdt(type: pcounter) @index g: Int }";
+// The bitmap, so each `count_all_live` below reads one that must stay in step
+// with the rows the truncate sweeps (`defra.docid_bitmap.count`).
+const SDL: &str = "type U @docIDBitmap { n: Int @crdt(type: pcounter) @index g: Int }";
 
 type Writer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
@@ -224,6 +226,99 @@ fn an_unfiltered_truncate_finishes_while_every_attempt_meets_a_writer() {
 
 #[test]
 #[mantra_macros::req_test("defra.collection.truncate_under_writers")]
+#[mantra_macros::req_test("defra.docid_bitmap.count")]
+fn a_create_during_truncate_is_not_left_in_the_bitmap() {
+    workers::block_on(async {
+        let inner = Arc::new(RegolithStore::in_memory().unwrap());
+        let writer_db = Arc::new(DB::open((*inner).clone()).await.unwrap());
+        writer_db
+            .add_collection(&RequestContext::ambient(), SDL)
+            .await
+            .unwrap();
+        let mutator = AutoCommitMutator::new(Arc::clone(&writer_db));
+        let mut seed = Document::new(parsed(SDL));
+        seed.set("n", NormalValue::Int(0)).unwrap();
+        seed.set("g", NormalValue::Int(0)).unwrap();
+        mutator.create("U", seed).await.unwrap();
+
+        let created = Arc::new(AtomicBool::new(false));
+        let write: Writer = {
+            let writer_db = Arc::clone(&writer_db);
+            let created = Arc::clone(&created);
+            Arc::new(move || {
+                let writer_db = Arc::clone(&writer_db);
+                let created = Arc::clone(&created);
+                Box::pin(async move {
+                    if created.swap(true, Ordering::SeqCst) {
+                        return;
+                    }
+                    let mut doc = Document::new(parsed(SDL));
+                    doc.set("n", NormalValue::Int(0)).unwrap();
+                    doc.set("g", NormalValue::Int(1)).unwrap();
+                    AutoCommitMutator::new(writer_db)
+                        .create("U", doc)
+                        .await
+                        .unwrap();
+                })
+            })
+        };
+        let store = RacedStore {
+            inner: Arc::clone(&inner),
+            write,
+            attempts: Arc::new(AtomicUsize::new(0)),
+        };
+        let db = Arc::new(DB::open(store).await.unwrap());
+
+        db.truncate_collection_as(&RequestContext::ambient(), "U", None)
+            .await
+            .unwrap();
+        assert!(created.load(Ordering::SeqCst));
+        // The sweep also clears the swept documents' DocID mappings, so the
+        // swept IDs leave nothing behind that a later write could resolve to.
+        // Recreating the raced document's content would meet
+        // `DocumentAlreadyExists` from `register_created_doc` on a leftover
+        // mapping (`/d/s/<short ID>` from the row the sweep deleted).
+        {
+            let mut again = Document::new(parsed(SDL));
+            again.set("n", NormalValue::Int(0)).unwrap();
+            again.set("g", NormalValue::Int(1)).unwrap();
+            AutoCommitMutator::new(Arc::clone(&db))
+                .create("U", again)
+                .await
+                .expect("a swept document's content can be created again");
+            db.truncate_collection_as(&RequestContext::ambient(), "U", None)
+                .await
+                .unwrap();
+        }
+        assert!(AutoCommitFetcher::new(Arc::clone(&db))
+            .get_all_with_deleted("U", true)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            AutoCommitFetcher::new(Arc::clone(&db))
+                .count_all_live("U")
+                .await
+                .unwrap(),
+            Some(0)
+        );
+        drop(db);
+        drop(writer_db);
+
+        let reopened = Arc::new(DB::open((*inner).clone()).await.unwrap());
+        assert_eq!(
+            AutoCommitFetcher::new(reopened)
+                .count_all_live("U")
+                .await
+                .unwrap(),
+            Some(0)
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection.truncate_under_writers")]
 fn a_failed_purge_leaves_marked_documents_and_a_rerun_finishes() {
     workers::block_on(async {
         let fail_first_purge = Arc::new(AtomicBool::new(false));
@@ -272,6 +367,14 @@ fn a_failed_purge_leaves_marked_documents_and_a_rerun_finishes() {
             marked.len(),
             docs.len(),
             "the marks remain after the failure"
+        );
+        assert_eq!(
+            AutoCommitFetcher::new(Arc::clone(&db))
+                .count_all_live("U")
+                .await
+                .unwrap(),
+            Some(0),
+            "the bitmap count drops with the marks"
         );
         for doc_id in &docs {
             let mut doc = Document::new(parsed(SDL));
