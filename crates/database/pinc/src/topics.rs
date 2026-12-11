@@ -91,13 +91,15 @@ impl PublishCounters {
     }
 }
 
-/// How many of a node's publishes never reached its hubs, by why.
+/// Counts of local topic publish failures.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PublishStats {
     /// Refused, to their caller, as larger than one topic message
     /// (`MAX_TOPIC_MESSAGE`).
     pub oversized: u64,
-    /// Waiting publishes that failed after their caller was answered.
+    /// Publishes whose send failed after their caller was answered. Direct
+    /// sends count stream-open and write failures, not receiver resets or
+    /// receive timeouts after the write, and do not acknowledge engine delivery.
     pub failed_after_reply: u64,
 }
 

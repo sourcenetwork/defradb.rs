@@ -139,8 +139,10 @@ pub struct NodeInitOptions {
     /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved3: u32,
     /// Comma-separated pinc hubs topics run through, each
-    /// `<peer id>@<udp address>`, at most four. With none, topic broadcasts
-    /// and the KMS key exchange go directly to connected peers.
+    /// `<peer id>@<address>` with one address (`<ip>:<port>` for the hub's
+    /// UDP socket, `tcp://`, `ws://` or `wss://` for a stream carrier), at
+    /// most four. With none, topic broadcasts and the KMS key exchange go
+    /// directly to connected peers.
     pub pinc_hubs: *const c_char,
     /// Comma-separated peer ids allowed to open an inbound connection. Empty
     /// admits every peer.

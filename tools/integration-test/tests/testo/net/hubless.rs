@@ -132,12 +132,6 @@ fn a_direct_peer_gets_an_encrypted_documents_key_without_a_hub() {
                 ..Default::default()
             }
             .into(),
-            WaitForPeersEvents {
-                start: true,
-                common: on("db1"),
-                ..Default::default()
-            }
-            .into(),
             ConnectPeers {
                 target: "db0".into(),
                 common: on("db1"),
@@ -187,6 +181,8 @@ fn a_direct_peer_gets_an_encrypted_documents_key_without_a_hub() {
     .execute();
 }
 
+/// Checks the end-to-end result. The pinc unit tests check the receive-side
+/// subscription filter itself.
 #[test]
 #[mantra_macros::req_test("defra.net.pinc.hubless")]
 fn an_unsubscribed_collection_is_not_delivered_without_a_hub() {

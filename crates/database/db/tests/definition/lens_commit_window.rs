@@ -24,13 +24,14 @@ async fn node() -> (Arc<Db>, Arc<GatedStore>) {
     let store = GatedStore::new();
     let mut raw = Db::new(RegolithStore::in_memory().unwrap()).unwrap();
     raw.set_lens_store(store.clone());
-    raw.add_collection(
+    let db = Arc::new(raw);
+    db.add_collection(
         &defra_core::RequestContext::ambient(),
         "type Users { name: String }",
     )
     .await
     .unwrap();
-    (Arc::new(raw), store)
+    (db, store)
 }
 
 fn runner(

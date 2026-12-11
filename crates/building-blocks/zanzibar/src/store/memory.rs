@@ -511,6 +511,49 @@ impl ZanzibarStore for MemoryZanzibarStore {
         }
         Ok(())
     }
+
+    /// The in-memory fixture has one writer, so its scan is not validated: it
+    /// decides from the tuples it holds, documented on
+    /// [`ZanzibarStore::objects_with_relation_subject`].
+    async fn objects_with_relation_subject(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        relation: &str,
+        subject: &Subject,
+    ) -> Result<Vec<String>> {
+        let Some(objects) = self
+            .relationships
+            .get(policy_id)
+            .and_then(|resources| resources.get(resource))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for (object_id, object_node) in objects.iter() {
+            let Some(bucket) = object_node.relations.get(relation) else {
+                continue;
+            };
+            let present = match subject {
+                Subject::Entity(did) => {
+                    bucket.has_entities.load(Ordering::Acquire) && bucket.entities.contains_key(did)
+                }
+                Subject::Wildcard => bucket.wildcard.load(Ordering::Acquire),
+                Subject::TypedWildcard { resource } => {
+                    bucket.has_typed_wildcards.load(Ordering::Acquire)
+                        && bucket.typed_wildcards.contains_key(resource.as_str())
+                }
+                Subject::EntitySet { .. } => {
+                    bucket.has_entity_sets.load(Ordering::Acquire)
+                        && bucket.entity_sets.contains_key(subject)
+                }
+            };
+            if present {
+                found.push(object_id);
+            }
+        }
+        Ok(found)
+    }
 }
 
 #[cfg(test)]

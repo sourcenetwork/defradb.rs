@@ -36,7 +36,7 @@
 \* update (or delete) this document?", read and verified by the Node against
 \* the provider's finalized state at one revision: the newest revision the
 \* Node has verified. That proof is "fresh" while its revision is younger than
-\* the freshness limit (30 seconds for vera.rs), and it says what the
+\* the configured trust period, and it says what the
 \* permission was AT THAT REVISION, not what it is now. Evidence can grow
 \* "stale" (older than the freshness limit) or be "unreachable" (the provider
 \* does not answer). The owner can revoke the User's permission at any moment,

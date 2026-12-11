@@ -8,7 +8,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "pinc topic delivery",
         name: "DirectTopicEnvelope.round_trip / encoding_injective / envelope_fits: the canonical CBOR field map preserves both fields and every bounded topic and payload fits the direct stream",
         axis: Lean,
-        anchor: "crates/database/pinc/src/topics.rs DirectTopicMessage, Node::publish_directly; crates/database/pinc/src/serve.rs Node::dispatch; crates/database/pinc/src/services.rs MAX_DIRECT_TOPIC_MESSAGE",
+        anchor: "crates/database/pinc/src/topics.rs DirectTopicMessage, Node::publish; crates/database/pinc/src/serve.rs Node::dispatch; crates/database/pinc/src/services.rs MAX_TOPIC_NAME, MAX_DIRECT_TOPIC_MESSAGE; crates/database/pinc/src/hub.rs MAX_TOPIC_MESSAGE",
         model_ref: "DirectTopicEnvelope (lake build)",
         tiers: &[Boundary],
         bound_by: "crates/database/pinc/src/tests/topics.rs a_full_topic_payload_and_topic_fit_the_direct_envelope; crates/database/pinc/src/tests/inbound_admission.rs a_direct_topic_payload_over_the_topic_limit_is_stopped",

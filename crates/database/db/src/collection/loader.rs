@@ -50,6 +50,7 @@ pub(crate) fn same_schema_except_indexes(
         vector_embeddings: left_vector_embeddings,
         chunked_fields: left_chunked_fields,
         chunk_of: left_chunk_of,
+        embedding_generation: left_embedding_generation,
         root_id: left_root_id,
     } = left;
     let CollectionVersion {
@@ -79,6 +80,7 @@ pub(crate) fn same_schema_except_indexes(
         vector_embeddings: right_vector_embeddings,
         chunked_fields: right_chunked_fields,
         chunk_of: right_chunk_of,
+        embedding_generation: right_embedding_generation,
         root_id: right_root_id,
     } = right;
 
@@ -107,6 +109,7 @@ pub(crate) fn same_schema_except_indexes(
         && left_vector_embeddings == right_vector_embeddings
         && left_chunked_fields == right_chunked_fields
         && left_chunk_of == right_chunk_of
+        && left_embedding_generation == right_embedding_generation
         && left_root_id == right_root_id
 }
 
@@ -567,6 +570,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{exact_schema_wire_matches, same_schema_except_indexes};
     use crate::collection::Collection;
     use schema::{CollectionVersion, IndexDescription};
@@ -629,7 +634,7 @@ mod tests {
     #[test]
     fn a_loaded_index_manager_shares_the_database_vector_caches() {
         workers::block_on(async {
-            let db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+            let db = Arc::new(crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
             db.add_collection(
                 &defra_core::RequestContext::ambient(),
                 r#"type Embeddings {

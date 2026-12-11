@@ -42,6 +42,17 @@ const REMEMBERED_SHARE: u64 = 16;
 /// Default cap on the on-disk plan cache.
 pub const DEFAULT_MAX_DISK_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Whether `collection` can be served directly by the raw `sagax` fast path
+/// (no ACP policy or bound policy CID, not a view, not a chunk collection,
+/// and not embedded-only).
+pub fn is_sagax_eligible_collection(collection: &CollectionVersion) -> bool {
+    collection.policy.is_none()
+        && collection.policy_cid.is_none()
+        && collection.query.is_none()
+        && collection.chunk_of.is_none()
+        && !collection.is_embedded_only
+}
+
 /// Wakes the host's job runner so it calls [`SagaxRuntime::run_job`] off the database workers.
 pub type JobWaker = Arc<dyn Fn() + Send + Sync>;
 
@@ -513,6 +524,23 @@ impl SagaxRuntime {
     /// The raw `sagax` collection id `collection` is registered under.
     pub fn collection_id(&self, collection: &Arc<CollectionVersion>) -> Result<u32> {
         Ok(self.binding(collection)?.id.0)
+    }
+
+    /// Read-only snapshot of the registered catalog state:
+    /// `(catalog_version, layout_digest, generation, binding_count)`.
+    pub fn catalog_snapshot(&self) -> (u64, Digest32, u64, usize) {
+        let snap = self.bindings.load();
+        (
+            snap.catalog_version,
+            snap.layout_digest,
+            snap.generation,
+            snap.len(),
+        )
+    }
+
+    /// Whether `version_id` is currently registered in this runtime's bindings.
+    pub fn has_binding(&self, version_id: &str) -> bool {
+        self.bindings.load().by_version(version_id).is_some()
     }
 
     /// Hand the current snapshot to the engine, again while a registration raced past it.

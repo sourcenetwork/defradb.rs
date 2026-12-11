@@ -5,10 +5,10 @@ A hubless publisher sends a CBOR map with a text `topic` and byte-string
 `payload`. The receiver recovers those two fields before checking its
 subscription. Their CBOR headers must fit beside a maximum-size payload.
 
-The Rust anchors are `DirectTopicMessage` in
-`crates/database/pinc/src/topics.rs`, its encoding in `Node::publish_directly`,
-and its decoding in `Node::dispatch` in `crates/database/pinc/src/serve.rs`.
-`crates/database/pinc/src/services.rs` sets the three size limits below.
+Rust anchors: `crates/database/pinc/src/topics.rs` `DirectTopicMessage` and
+`Node::publish`; `crates/database/pinc/src/serve.rs` `Node::dispatch`;
+`crates/database/pinc/src/services.rs` `MAX_TOPIC_NAME` and
+`MAX_DIRECT_TOPIC_MESSAGE`; `crates/database/pinc/src/hub.rs` `MAX_TOPIC_MESSAGE`.
 
 This model proves the map's field round trip and its CBOR size bound. It does
 not verify ciborium's byte encoder: the Rust boundary test checks the actual

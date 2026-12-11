@@ -276,7 +276,7 @@ fn test_field_definition_delta_ipld_roundtrip_with_relative_id() {
 
 #[test]
 fn test_collection_definition_delta_ipld_roundtrip_minimal() {
-    let delta = CrdtDelta::CollectionDefinition(CollectionDefinitionDeltaPayload::new(1));
+    let delta = CrdtDelta::CollectionDefinition(Box::new(CollectionDefinitionDeltaPayload::new(1)));
 
     let block = Block::new(delta, vec![], vec![]);
     let ipld = Ipld::try_from(&block).unwrap();
@@ -292,9 +292,9 @@ fn test_collection_definition_delta_ipld_roundtrip_minimal() {
 
 #[test]
 fn test_collection_definition_delta_ipld_roundtrip_with_name() {
-    let delta = CrdtDelta::CollectionDefinition(
+    let delta = CrdtDelta::CollectionDefinition(Box::new(
         CollectionDefinitionDeltaPayload::new(1).with_name("users"),
-    );
+    ));
 
     let block = Block::new(delta, vec![], vec![]);
     let ipld = Ipld::try_from(&block).unwrap();
@@ -687,7 +687,8 @@ fn test_crdt_delta_is_definition() {
     let field_def = CrdtDelta::FieldDefinition(FieldDefinitionDeltaPayload::new(1));
     assert!(field_def.is_definition());
 
-    let col_def = CrdtDelta::CollectionDefinition(CollectionDefinitionDeltaPayload::new(1));
+    let col_def =
+        CrdtDelta::CollectionDefinition(Box::new(CollectionDefinitionDeltaPayload::new(1)));
     assert!(col_def.is_definition());
 
     // CollectionSet is NOT a definition (matches Go's IsDefinition). It has no
@@ -929,4 +930,49 @@ fn an_explicit_default_splitter_version_decodes() {
     assert_eq!(decoded, chunked_delta().chunked_fields[0]);
     setting.insert("splitterVersion".to_string(), Ipld::String("1".to_string()));
     assert!(crate::ChunkedFieldDelta::try_from(&Ipld::Map(setting)).is_err());
+}
+
+#[test]
+fn embedding_switch_delta_round_trips_through_both_codecs() {
+    let delta = CollectionDefinitionDeltaPayload::new(2)
+        .with_chunk_of(crate::ChunkOfDelta {
+            collection: "Article".to_string(),
+            field: "body".to_string(),
+        })
+        .with_embedding_generation("gen-1")
+        .with_vector_embeddings(vec![crate::VectorEmbeddingDelta {
+            field_name: "vec".to_string(),
+            fields: vec!["text".to_string()],
+            model: "model-v2".to_string(),
+            provider: "ollama".to_string(),
+            template: String::new(),
+            url: "http://127.0.0.1:11434".to_string(),
+            max_tokens: Some(512),
+        }])
+        .with_vector_index_dimensions(vec![crate::VectorIndexDimensionsDelta {
+            name: "vec_idx".to_string(),
+            dimensions: 4,
+        }]);
+
+    let bytes = serde_ipld_dagcbor::to_vec(&delta).unwrap();
+    let decoded: CollectionDefinitionDeltaPayload = serde_ipld_dagcbor::from_slice(&bytes).unwrap();
+    assert_eq!(decoded, delta);
+
+    let ipld = Ipld::try_from(&delta).unwrap();
+    assert_eq!(serde_ipld_dagcbor::to_vec(&ipld).unwrap(), bytes);
+    let restored = CollectionDefinitionDeltaPayload::try_from(&ipld).unwrap();
+    assert_eq!(restored, delta);
+}
+
+#[test]
+fn absent_embedding_switch_fields_are_not_serialised() {
+    let delta = CollectionDefinitionDeltaPayload::new(1).with_name("Article__body_chunk");
+    let bytes = serde_ipld_dagcbor::to_vec(&delta).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(!text.contains("embeddingGeneration"));
+    assert!(!text.contains("vectorEmbeddings"));
+    assert!(!text.contains("vectorIndexDimensions"));
+
+    let ipld = Ipld::try_from(&delta).unwrap();
+    assert_eq!(serde_ipld_dagcbor::to_vec(&ipld).unwrap(), bytes);
 }

@@ -77,6 +77,27 @@ fn broadcast(block: Vec<u8>) -> PushLogBroadcast {
 }
 
 #[test]
+fn a_hubless_topic_name_over_the_limit_is_refused() {
+    run(async {
+        let node = hubless_node(seed()).await;
+        let error = node
+            .transport
+            .publish_raw("t".repeat(services::MAX_TOPIC_NAME + 1), b"x".to_vec())
+            .await
+            .unwrap_err();
+        let expected = format!(
+            "topic name is longer than {} bytes",
+            services::MAX_TOPIC_NAME
+        );
+        assert!(
+            matches!(error, p2p::Error::TopicPublish(ref message) if message == &expected),
+            "{error:?}"
+        );
+        node.shutdown().await;
+    });
+}
+
+#[test]
 fn a_full_topic_payload_and_topic_fit_the_direct_envelope() {
     let topics = [
         (String::new(), vec![0x60]),

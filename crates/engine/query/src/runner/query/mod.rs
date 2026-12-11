@@ -132,7 +132,7 @@ where
     )]
     pub(crate) async fn execute_selects_internal(
         &self,
-        selects: Vec<Select>,
+        selects: &[Select],
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
@@ -141,7 +141,7 @@ where
 
         for select in selects {
             let result = self
-                .execute_select_internal(&select, fetcher, caller_identity.clone(), warnings)
+                .execute_select_internal(select, fetcher, caller_identity.clone(), warnings)
                 .await?;
             let key = if select.is_cursor {
                 select

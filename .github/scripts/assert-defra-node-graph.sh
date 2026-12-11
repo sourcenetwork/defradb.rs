@@ -109,7 +109,8 @@ assert_graph_free_of() {
 for target in all x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
   assert_graph_free_of vera-delegation "$target" \
     commonware-runtime commonware-glue commonware-consensus commonware-p2p commonware-storage \
-    vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest
+    vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest \
+    ark-bls12-381 ark-ec ark-ff ark-serialize ark-poly jubjub borsh orbis-reporting imbl prost
 done
 
 # Unique crate names. Log only — not a gate and not binary size. Main may move.

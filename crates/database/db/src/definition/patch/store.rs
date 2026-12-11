@@ -804,7 +804,7 @@ where
 /// A version [`crate::database::DB::store_new_version`] wrote, and the lens it
 /// committed, for the follow-up once its transaction commits.
 pub(crate) struct StoredVersion {
-    schema: CollectionVersion,
+    pub(super) schema: CollectionVersion,
     pub(crate) migration: Option<crate::definition::migration::committed_lenses::PreparedLens>,
 }
 

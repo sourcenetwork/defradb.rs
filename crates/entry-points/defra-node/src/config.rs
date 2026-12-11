@@ -239,9 +239,13 @@ pub struct PincConfig {
     /// How long a block sync waits for a provider's blocks, Go's
     /// `P2PBlockSyncTimeout`. Defaults to 30 s.
     pub block_sync_timeout: std::time::Duration,
-    /// The pinc hubs topics run through, as `<peer id>@<udp address>`. With
+    /// The pinc hubs topics run through, as `<peer id>@<udp address>`, or
+    /// with one stream carrier address (`tcp://`, `ws://`, `wss://`). With
     /// none, gossip and the KMS key exchange go directly to connected peers.
     pub hubs: Vec<String>,
+    /// The certificate the node trusts besides the system's roots when it
+    /// dials a `wss://` hub carrier, as a PEM path.
+    pub hub_ca: Option<std::path::PathBuf>,
     /// Peers dialed at start, as `<peer id>@<udp address>`. One that does
     /// not answer is logged and does not fail the start.
     pub bootstrap_peers: Vec<String>,
@@ -275,6 +279,7 @@ impl Default for PincConfig {
             max_connections: defra_pinc::PincEndpointConfig::DEFAULT_MAX_CONNECTIONS,
             block_sync_timeout: defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT,
             hubs: Vec::new(),
+            hub_ca: None,
             bootstrap_peers: Vec::new(),
             rebroadcast_on_merge: false,
             orphan_sweep: db::block::orphan_gc::OrphanSweepConfig::default(),

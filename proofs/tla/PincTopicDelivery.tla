@@ -102,9 +102,9 @@ EXTENDS Naturals, FiniteSets
 \* Naturals gives the range 2..3; FiniteSets gives Cardinality.
 
 CONSTANTS Nodes, RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter, Direct
-\* Nodes: the nodes. RawTopic: whether the topic is raw. The six other
-\* switches are guards in the code: TRUE as written, and each RED turns one
-\* off.
+\* Nodes: the nodes. RawTopic selects whether the topic is raw.
+\* Direct selects the topology: direct connections or a hub. It has no RED.
+\* The other six switches are guards: TRUE as written, and each RED breaks one.
 
 ASSUME /\ Cardinality(Nodes) \in 2..3
        \* two or three nodes;

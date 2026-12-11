@@ -245,7 +245,9 @@ Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials th
 - **Parents:** ["defra.net"]
 - **Scenarios:** ["net::hubless::a_collection_subscription_delivers_a_peer_write_without_a_hub", "net::hubless::a_direct_peer_gets_an_encrypted_documents_key_without_a_hub", "net::hubless::an_unsubscribed_collection_is_not_delivered_without_a_hub"]
 
-Two pinc nodes that name no hub and hold a direct session carry their topic messages over that session. A publish goes to every connected peer and the receiver applies its subscription filter. A collection subscription receives the other node's writes, and the KMS request and response deliver the key for an encrypted document. A connected peer that did not subscribe to the topic receives neither the topic's head hints nor its raw messages.
+Two pinc nodes that name no hub and hold a direct session carry their topic messages over that session. A publish goes to every connected peer and the receiver applies its subscription filter. Sending to connected peers that did not subscribe is accepted for this version. A collection subscription receives the other node's writes, and the KMS request and response deliver the key for an encrypted document. A connected peer that did not subscribe to the topic receives neither the topic's head hints nor its raw messages in its engine.
+
+A hubless node paired with a hub-backed node is unsupported: requests can reach the hub-backed side directly, but its replies leave through its hub rather than the direct session.
 
 The hubless topic peer list contains connected peers, not confirmed subscribers. A KMS request can therefore start before its key holder subscribes. It republishes during its five-second response window; if the key holder joins after that window, the attempt can return `KeyUnavailable`.
 

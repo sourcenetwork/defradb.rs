@@ -1,196 +1,310 @@
+import Std
+
 /-!
-# A chunk's DocID never depends on its vector
+# ChunkDocId: a chunk's ID comes from its collection, generation, parent, source and hash — not its vector
 
-The story, in plain words. An article's text is cut into chunks, and each
-chunk is a document of its own with a DocID. Every node that holds the
-article must give the same chunk the same DocID, or one paragraph would show
-up as several documents. A chunk carries a vector that a model computed from
-its text, and two nodes' models can answer slightly different numbers. So
-the DocID is made only from four strings every node agrees on: the chunk
-collection's ID, the article's DocID, the commit the text was cut from
-(`sourceCID`), and the hash of the chunk's text. The vector is not one of them.
+The story, in plain words.
 
-The four strings are written one after another, each after its length, and
-the bytes are hashed. Who acts: the node that writes the chunk, and every
-node that later receives the chunk's first block and works out its DocID
-from the fields in it. What can happen: models disagree, and a malicious
-string could try to look like two other strings glued together. What must
-never happen:
+* Who acts: two nodes that split the same parent field under the same embedding
+  generation, or a peer that receives a chunk composite block and its linked
+  field blocks from the writer.
+* What can happen: each node embeds the chunk with its own model (or floating-point
+  rounding), so the vector bytes may differ, and a composite block's linked field
+  blocks may arrive in any order. Both the writer and a receiving peer compute the
+  chunk's DocID from the five framed parts: collection ID, embedding generation,
+  parent DocID, source CID, and content hash — leaving the vector out.
+* What must never happen: two nodes building the same chunk under the same generation
+  get different IDs because of their vectors; two generations of the same chunk collide
+  on one ID; two different 5-tuples collide through concatenation without length
+  framing; a peer reading a valid genesis block's links computes a different ID than
+  the writer did; or a crafted block with a mismatched link name / delta field name
+  squats another chunk's ID.
 
-* two chunks that agree on the four strings but carry different vectors get
-  different DocIDs (`vector_does_not_change_the_id`);
-* two different lists of four strings are written as the same bytes, so two
-  different chunks would share a DocID whenever the hash is collision free
-  (`encode_injective`, `different_parts_different_bytes`);
-* the receiver, reading the four strings back from the block, works out a
-  different DocID than the writer did (`peer_gets_the_writers_id`).
+The hash (SHA-256) is the assumed collision-free boundary, as in `Cid/Determinism.lean`:
+equal input bytes give equal IDs, different input bytes give different IDs. So the
+model's identity is the length-framed byte sequence fed into the hash.
 
-Two broken designs are shown failing: hashing the vector too
-(`id_with_vector_differs`), and gluing the strings without their lengths
-(`unframed_glue_collides`).
+Rust anchors:
+* `crates/database/db/src/chunk/id.rs` `chunk_doc_id`: length-frames the five parts
+  (`collection_id`, `generation`, `parent`, `source`, `hash`) and hashes them. Modeled
+  by `encode`.
+* `crates/database/db/src/chunk/id.rs` `of_document`: reads the five parts from the
+  schema and chunk document, ignoring the vector. Modeled by `docId`.
+* `crates/database/db/src/merge/merge_handler/chunk_identity.rs` `genesis_doc_id`: a peer
+  resolves the block's own collection version, verifies each identity link's delta field
+  name matches its link name without duplicates, and computes the same five-part ID from
+  its links. Modeled by `peerDocId`.
 
-Rust owner: crates/database/db/src/chunk/id.rs `chunk_doc_id`, `of_document`;
-the writer in crates/database/db/src/chunk/sync/write.rs `ChunkWrites::create`
-and `doc_id_of` in crates/database/db/src/chunk/rebuild.rs; the receiver,
-`DbMergeHandler::genesis_doc_id` in
-crates/database/db/src/merge/merge_handler/chunk_identity.rs, which a merge calls
-whether it takes a history at once (doc_identity.rs) or in turns (history_walk.rs). The model writes each length as one symbol;
-the Rust writes it as eight fixed bytes, which give every length below 2^64
-exactly one spelling, so the two framings tell the same lists apart. The
-model treats the hash (SHA-256) as the boundary it is: equal bytes give equal
-DocIDs, and nothing here relies on how it mixes them.
+Verify: `cd proofs/lean && lake build ChunkDocId`
 -/
 
 namespace ChunkDocId
 
--- A string, as the list of its bytes.
+-- A byte string is modeled as a list of natural numbers (each element is one byte).
 abbrev Bytes := List Nat
 
--- A chunk as the writer holds it: four strings that name it, and its vector.
-structure Chunk where
-  -- The chunk collection's stable ID.
-  collection : Bytes
-  -- The DocID of the article the chunk was cut from.
-  parent : Bytes
-  -- The commit of the article's text the chunk was first cut from.
-  source : Bytes
-  -- The hash of the chunk's text.
-  hash : Bytes
-  -- The vector the writer's model gave the text.
-  vector : List Nat
+-- The field names that can appear on a chunk composite block's links.
+inductive FieldName where
+  -- `_sourceID`: parent document ID.
+  | parent
+  -- `sourceCID`: parent field commit CID.
+  | source
+  -- `hash`: content hash of the chunk text.
+  | hash
+  -- `text`: chunk text.
+  | text
+  -- Embedding vector field.
+  | vector
+  -- Field names can be compared for equality.
   deriving DecidableEq, Repr
 
--- One string after its length, so a reader knows where it ends.
-def frame (b : Bytes) : Bytes := b.length :: b
+-- One linked field block: the composite's link name, the delta's own field name, and payload.
+structure FieldLink where
+  -- Name recorded on the composite block's DAGLink.
+  linkName : FieldName
+  -- Name recorded inside the linked field block's CRDT delta.
+  deltaField : FieldName
+  -- Plain field payload bytes.
+  value : Bytes
+  -- Two links can be compared for equality.
+  deriving DecidableEq, Repr
 
--- The bytes that get hashed: the four strings, each framed, in a fixed order.
--- The Rust starts them with a fixed tag, which is the same for every chunk,
--- so it changes nothing here and is left out.
-def encode (c : Chunk) : Bytes :=
-  frame c.collection ++ frame c.parent ++ frame c.source ++ frame c.hash
+-- The five non-vector parts that determine a chunk's generation-scoped identity.
+structure Parts where
+  -- Which chunk collection this chunk belongs to.
+  collection : Bytes
+  -- Which embedding generation this chunk belongs to (empty for generation 0).
+  generation : Bytes
+  -- Which parent document this chunk came from.
+  parent : Bytes
+  -- Which parent field version (`sourceCID`) produced this chunk.
+  source : Bytes
+  -- The content hash of the chunk's text.
+  hash : Bytes
+  -- Two sets of parts can be compared for equality.
+  deriving DecidableEq, Repr
 
--- A chunk's DocID is the hash of its encoded bytes. `h` stands for SHA-256.
-def chunkId (h : Bytes → Nat) (c : Chunk) : Nat := h (encode c)
+-- A full chunk document as written or received: the five identity parts plus its vector.
+structure Chunk where
+  -- The five identity parts.
+  parts : Parts
+  -- The embedding vector bytes (may vary across nodes or models).
+  vector : Bytes
+  -- Two chunks can be compared for equality.
+  deriving DecidableEq, Repr
 
--- Read one framed string off the front of `bs`: its length, then that many
--- bytes. Returns the string and what follows it, or nothing if `bs` is too short.
-def unframe : Bytes → Option (Bytes × Bytes)
-  -- An empty input has no length to read.
+-- A genesis composite block received by a peer: exact schema identity plus linked field blocks.
+structure PeerBlock where
+  -- Collection ID from the block's exact stored `CollectionVersion`.
+  collection : Bytes
+  -- Embedding generation from the block's exact stored `CollectionVersion`.
+  generation : Bytes
+  -- Linked field blocks carried by the composite block.
+  links : List FieldLink
+  -- Two peer blocks can be compared for equality.
+  deriving DecidableEq, Repr
+
+-- Prefix one part with its length so the boundary between adjacent parts is unambiguous.
+def frame (xs : Bytes) : Bytes :=
+  -- Put the byte count first, then the bytes themselves.
+  xs.length :: xs
+
+-- Read back one length-framed part from the front of a byte stream, returning the part and rest.
+def unframe (bs : Bytes) : Option (Bytes × Bytes) :=
+  match bs with
+  -- An empty stream has no length prefix.
   | [] => none
-  -- Take `n` bytes after the length, if there are that many.
-  | n :: rest => if n ≤ rest.length then some (rest.take n, rest.drop n) else none
+  -- Take `n` bytes as the part and return whatever follows.
+  | n :: rest =>
+    if n ≤ rest.length then
+      some (rest.take n, rest.drop n)
+    else
+      none
 
--- Reading a framed string back gives the string and leaves the rest untouched.
-theorem unframe_frame (b rest : Bytes) : unframe (frame b ++ rest) = some (b, rest) := by
-  -- Unfold the frame: the length, then the string, then the rest.
-  simp [frame, unframe, List.take_append_of_le_length, List.drop_append_of_le_length]
+-- Encode all five parts in order by concatenating their length-framed representations.
+def encode (p : Parts) : Bytes :=
+  -- Collection, generation, parent, source, hash — never the vector.
+  frame p.collection ++ frame p.generation ++ frame p.parent ++ frame p.source ++ frame p.hash
 
--- The last framed string, with nothing after it, reads back with nothing left.
-theorem unframe_frame_last (b : Bytes) : unframe (frame b) = some (b, []) := by
-  -- It is the case above with an empty rest.
-  simpa using unframe_frame b []
+-- Decode five length-framed parts back from a byte stream.
+def decode (bs : Bytes) : Option Parts := do
+  -- Peel off each part in the exact order `encode` wrote them.
+  let (col, r1) ← unframe bs
+  let (gen, r2) ← unframe r1
+  let (par, r3) ← unframe r2
+  let (src, r4) ← unframe r3
+  let (hsh, r5) ← unframe r4
+  -- Reject any trailing garbage bytes.
+  if r5.isEmpty then
+    some { collection := col, generation := gen, parent := par, source := src, hash := hsh }
+  else
+    none
 
--- Read all four strings back, in the order `encode` wrote them.
-def decode (bs : Bytes) : Option (Bytes × Bytes × Bytes × Bytes) := do
-  -- The collection ID comes first.
-  let (a, r1) ← unframe bs
-  -- Then the article's DocID.
-  let (b, r2) ← unframe r1
-  -- Then the source commit.
-  let (c, r3) ← unframe r2
-  -- Then the text's hash, which must end the bytes.
-  let (d, r4) ← unframe r3
-  if r4 = [] then some (a, b, c, d) else none
+-- The writer's generation-scoped DocID for a chunk: `encode` of its five parts, ignoring `vector`.
+def docId (c : Chunk) : Bytes :=
+  -- The vector is intentionally left out.
+  encode c.parts
 
--- Decoding the encoded bytes gives back exactly the four strings.
-theorem decode_encode (c : Chunk) :
-    decode (encode c) = some (c.collection, c.parent, c.source, c.hash) := by
-  -- Regroup the bytes so each frame sits in front of what follows it.
-  have h : encode c =
-      frame c.collection ++ (frame c.parent ++ (frame c.source ++ (frame c.hash ++ []))) := by
-    simp [encode, List.append_assoc]
-  -- Read the four frames off one after another.
-  rw [h]
-  simp [decode, unframe_frame, unframe_frame_last]
+-- Build the canonical genesis block a writer emits for chunk `c` and text `txt`.
+def buildBlock (c : Chunk) (txt : Bytes) : PeerBlock :=
+  -- Emit one honest link per field, including the vector link.
+  { collection := c.parts.collection,
+    generation := c.parts.generation,
+    links :=
+      [ { linkName := .parent, deltaField := .parent, value := c.parts.parent },
+        { linkName := .source, deltaField := .source, value := c.parts.source },
+        { linkName := .text,   deltaField := .text,   value := txt },
+        { linkName := .hash,   deltaField := .hash,   value := c.parts.hash },
+        { linkName := .vector, deltaField := .vector, value := c.vector } ] }
 
--- Equal bytes mean equal strings: no two lists of four strings share an encoding.
-theorem encode_injective {c c' : Chunk} (h : encode c = encode c') :
-    c.collection = c'.collection ∧ c.parent = c'.parent ∧
-    c.source = c'.source ∧ c.hash = c'.hash := by
-  -- Both decode to their own strings, and the inputs to decode are equal.
+-- Look up a single verified link for `field`: rejects duplicates and mismatched delta names.
+def verifiedLink (links : List FieldLink) (field : FieldName) : Option Bytes :=
+  match links.filter (fun l => l.linkName == field) with
+  -- Exactly one link matching `field`, and its delta field name agrees with `field`.
+  | [l] => if l.deltaField == field then some l.value else none
+  -- Missing or duplicate links fail verification.
+  | _ => none
+
+-- The peer's DocID when merging a genesis block under its exact collection version.
+def peerDocId (b : PeerBlock) : Option Bytes := do
+  -- Extract and verify each of the three linked identity fields, ignoring text and vector.
+  let par ← verifiedLink b.links .parent
+  let src ← verifiedLink b.links .source
+  let hsh ← verifiedLink b.links .hash
+  -- Encode the exact five parts: collection, generation, parent, source, hash.
+  some (encode { collection := b.collection, generation := b.generation,
+                 parent := par, source := src, hash := hsh })
+
+-- Buggy baseline 1: deriving the ID with the vector included (the old genesis-CID rule).
+def idWithVector (c : Chunk) : Bytes :=
+  -- Appending the framed vector makes the ID depend on the vector bytes.
+  encode c.parts ++ frame c.vector
+
+-- Buggy baseline 2: omitting the generation from the ID (breaks generation separation).
+def idWithoutGeneration (p : Parts) : Bytes :=
+  -- Only four parts are framed; `generation` is dropped.
+  frame p.collection ++ frame p.parent ++ frame p.source ++ frame p.hash
+
+-- Buggy baseline 3: concatenating parts without length prefixes.
+def unframedGlue (p : Parts) : Bytes :=
+  -- Raw concatenation lets bytes slide across field boundaries.
+  p.collection ++ p.generation ++ p.parent ++ p.source ++ p.hash
+
+/-! ## Framing round-trip and injectivity -/
+
+/-- Unframing a framed part followed by any tail recovers the exact part and the exact tail. -/
+theorem unframe_frame (xs rest : Bytes) :
+    unframe (frame xs ++ rest) = some (xs, rest) := by
+  -- Expand the definitions and simplify length/take/drop on `xs ++ rest`.
+  simp [frame, unframe, List.take_left, List.drop_left]
+
+/-- Unframing a single framed part at the end of the stream leaves an empty tail. -/
+theorem unframe_frame_nil (xs : Bytes) :
+    unframe (frame xs) = some (xs, []) := by
+  -- Treat `frame xs` as `frame xs ++ []` and apply `unframe_frame`.
+  simpa using unframe_frame xs []
+
+/-- Decoding what `encode` wrote recovers the exact five parts. -/
+theorem decode_encode (p : Parts) : decode (encode p) = some p := by
+  -- Unpack the five fields of `p`.
+  cases p with
+  | mk col gen par src hsh =>
+    -- Re-associate the concatenations and peel each length-framed part off in turn.
+    simp [encode, decode, List.append_assoc, unframe_frame, unframe_frame_nil]
+
+/-- Equal encoded bytes come from equal five-part tuples. -/
+theorem encode_injective {p p' : Parts} (h : encode p = encode p') : p = p' := by
+  -- Apply `decode` to both sides of the equality.
   have hd := congrArg decode h
-  -- So the decoded strings are equal, one by one.
-  rw [decode_encode, decode_encode] at hd
-  simp at hd
-  exact hd
+  -- Both sides simplify to `some p = some p'`.
+  simpa [decode_encode] using hd
 
--- Two chunks that differ in any of the four strings are written differently.
-theorem different_parts_different_bytes {c c' : Chunk}
-    (h : ¬ (c.collection = c'.collection ∧ c.parent = c'.parent ∧
-            c.source = c'.source ∧ c.hash = c'.hash)) :
-    encode c ≠ encode c' := by
-  -- If the bytes were equal, the strings would be equal too.
+/-- Any change in any of the five parts produces different encoded bytes. -/
+theorem different_parts_different_bytes {p p' : Parts} (h : p ≠ p') :
+    encode p ≠ encode p' := by
+  -- Equal bytes would force equal parts, contradicting `h`.
   intro heq
   exact h (encode_injective heq)
 
--- Two chunks that agree on the four strings get the same DocID, whatever
--- vectors their models gave them.
-theorem vector_does_not_change_the_id (h : Bytes → Nat) {c c' : Chunk}
-    (hcol : c.collection = c'.collection) (hpar : c.parent = c'.parent)
-    (hsrc : c.source = c'.source) (hhash : c.hash = c'.hash) :
-    chunkId h c = chunkId h c' := by
-  -- The DocID reads only the four strings, and they are equal.
-  simp [chunkId, encode, hcol, hpar, hsrc, hhash]
+/-! ## Convergence and generation separation -/
 
--- What a receiving node reads from a chunk's first block: the four strings
--- the block's fields hold, and the vector it carries.
-structure Received where
-  -- The `_sourceID` field.
-  sourceId : Bytes
-  -- The `sourceCID` field.
-  sourceCid : Bytes
-  -- The `hash` field.
-  hashField : Bytes
-  -- The vector field, which the receiver does not use for the DocID.
-  vector : List Nat
+/-- Two chunks with the same five parts and different vectors get the exact same ID. -/
+theorem vector_does_not_change_the_id (p : Parts) (v1 v2 : Bytes) :
+    docId { parts := p, vector := v1 } = docId { parts := p, vector := v2 } := by
+  -- Both sides reduce to `encode p`.
+  rfl
 
--- The receiver's DocID: the same encoding over the fields it read, under the
--- chunk collection it knows from the block.
-def receiverId (h : Bytes → Nat) (collection : Bytes) (r : Received) : Nat :=
-  h (frame collection ++ frame r.sourceId ++ frame r.sourceCid ++ frame r.hashField)
+/-- Two generations of the same chunk always get different IDs. -/
+theorem different_generation_different_id
+    (col g1 g2 par src hsh v1 v2 : Bytes) (hg : g1 ≠ g2) :
+    docId { parts := ⟨col, g1, par, src, hsh⟩, vector := v1 } ≠
+      docId { parts := ⟨col, g2, par, src, hsh⟩, vector := v2 } := by
+  -- Equal IDs would force equal parts, hence `g1 = g2`.
+  intro h
+  have hp := encode_injective h
+  injection hp with _ hgen
+  exact hg hgen
 
--- A block holds what its writer put in it, so the receiver gets the writer's
--- DocID, even when its own model would have given another vector.
-theorem peer_gets_the_writers_id (h : Bytes → Nat) (c : Chunk) (r : Received)
-    (hpar : r.sourceId = c.parent) (hsrc : r.sourceCid = c.source)
-    (hhash : r.hashField = c.hash) :
-    receiverId h c.collection r = chunkId h c := by
-  -- Both sides hash the same four framed strings.
-  simp [receiverId, chunkId, encode, hpar, hsrc, hhash]
+/-- A peer reading the writer's genesis block under its exact collection version recovers the writer's ID. -/
+theorem peer_gets_the_writers_id (c : Chunk) (txt : Bytes) :
+    peerDocId (buildBlock c txt) = some (docId c) := by
+  -- Unpack `c` and its five parts, then simplify the link lookups on `buildBlock`.
+  cases c with
+  | mk parts vec =>
+    cases parts with
+    | mk col gen par src hsh =>
+      simp [peerDocId, buildBlock, verifiedLink, docId]
 
--- The broken design that hashed the vector too: the old DocID came from the
--- chunk's first block, which carries the vector.
-def idWithVector (c : Chunk) : Bytes := encode c ++ frame c.vector
+/-- A block whose `_sourceID` link points at a `text` delta is refused by the peer, whatever
+its collection, generation and other links: a duplicate `_sourceID` link is refused too, and a
+single one fails the delta-field check. -/
+theorem mismatched_link_rejected (b : PeerBlock) (v : Bytes)
+    (h : { linkName := .parent, deltaField := .text, value := v } ∈ b.links) :
+    peerDocId b = none := by
+  -- The parent link lookup fails, so `peerDocId` stops at its first bind.
+  have hv : verifiedLink b.links .parent = none := by
+    unfold verifiedLink
+    split
+    · -- The only `_sourceID` link is the mismatched one, whose delta names `text`.
+      rename_i l hl
+      have hm : ({ linkName := .parent, deltaField := .text, value := v } : FieldLink) ∈
+          b.links.filter (fun l => l.linkName == .parent) :=
+        List.mem_filter.mpr ⟨h, by simp⟩
+      rw [hl, List.mem_singleton] at hm
+      subst hm
+      simp
+    · -- No single `_sourceID` link: missing or duplicated.
+      rfl
+  simp [peerDocId, hv]
 
--- Under that design two nodes whose models differ give one chunk two DocIDs.
+/-! ## Why each defective design fails -/
+
+/-- Including the vector gives two nodes with different vectors different IDs (duplicates). -/
 theorem id_with_vector_differs :
-    ∃ c c' : Chunk, c.collection = c'.collection ∧ c.parent = c'.parent ∧
-      c.source = c'.source ∧ c.hash = c'.hash ∧ idWithVector c ≠ idWithVector c' := by
-  -- One chunk, two vectors: [1] from one model, [2] from another.
-  refine ⟨⟨[1], [2], [3], [4], [1]⟩, ⟨[1], [2], [3], [4], [2]⟩, rfl, rfl, rfl, rfl, ?_⟩
-  -- The bytes differ in the vector's last byte.
+    ∃ (p : Parts) (v1 v2 : Bytes),
+      v1 ≠ v2 ∧ idWithVector { parts := p, vector := v1 } ≠ idWithVector { parts := p, vector := v2 } := by
+  -- Same chunk text, vector `[1]` on node A and vector `[2]` on node B.
+  refine ⟨⟨[1], [], [2], [3], [4]⟩, [1], [2], ?_, ?_⟩
+  -- The two vectors differ,
+  · decide
+  -- and including them produces different IDs.
+  · decide
+
+/-- Leaving out the generation makes gen-0 and gen-1 chunks collide on the same ID. -/
+theorem without_generation_collides :
+    ∃ p1 p2 : Parts,
+      p1.generation ≠ p2.generation ∧ idWithoutGeneration p1 = idWithoutGeneration p2 := by
+  -- Same collection, parent, source, hash; empty generation vs generation `[1]`.
+  refine ⟨⟨[1], [], [2], [3], [4]⟩, ⟨[1], [1], [2], [3], [4]⟩, ?_, rfl⟩
+  -- The two generations differ, yet `idWithoutGeneration` gives the same bytes.
   decide
 
--- The broken framing that glued the strings without their lengths.
-def unframed (c : Chunk) : Bytes := c.collection ++ c.parent ++ c.source ++ c.hash
-
--- Without lengths, moving a byte from one string to the next gives the same
--- bytes, so two different chunks would share a DocID.
+/-- Concatenating parts without length framing lets distinct tuples collide. -/
 theorem unframed_glue_collides :
-    ∃ c c' : Chunk, unframed c = unframed c' ∧ c.collection ≠ c'.collection := by
-  -- "ab" + "c" and "a" + "bc" glue to the same "abc".
-  refine ⟨⟨[1, 2], [3], [], [], []⟩, ⟨[1], [2, 3], [], [], []⟩, rfl, ?_⟩
-  -- The collection IDs differ.
+    ∃ p1 p2 : Parts, p1 ≠ p2 ∧ unframedGlue p1 = unframedGlue p2 := by
+  -- Moving byte `2` from `collection` to `generation` keeps raw concatenation identical.
+  refine ⟨⟨[1, 2], [], [3], [4], [5]⟩, ⟨[1], [2], [3], [4], [5]⟩, ?_, rfl⟩
+  -- The two 5-tuples are different, yet their unframed bytes are equal.
   decide
 
 end ChunkDocId

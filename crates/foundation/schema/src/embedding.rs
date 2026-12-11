@@ -163,6 +163,34 @@ impl VectorEmbeddingDescription {
     }
 }
 
+impl From<&VectorEmbeddingDescription> for defra_core::VectorEmbeddingDelta {
+    fn from(emb: &VectorEmbeddingDescription) -> Self {
+        Self {
+            field_name: emb.field_name.clone(),
+            fields: emb.fields.clone(),
+            model: emb.model.clone(),
+            provider: emb.provider.clone(),
+            template: emb.template.clone(),
+            url: emb.url.clone(),
+            max_tokens: emb.max_tokens,
+        }
+    }
+}
+
+impl From<&defra_core::VectorEmbeddingDelta> for VectorEmbeddingDescription {
+    fn from(delta: &defra_core::VectorEmbeddingDelta) -> Self {
+        Self {
+            field_name: delta.field_name.clone(),
+            fields: delta.fields.clone(),
+            model: delta.model.clone(),
+            provider: delta.provider.clone(),
+            template: delta.template.clone(),
+            url: delta.url.clone(),
+            max_tokens: delta.max_tokens,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

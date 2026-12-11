@@ -33,7 +33,9 @@ multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
 - **Relay through a hub**: `defradb hub --relay` (off by default) also relays sessions
   between its members, so two nodes behind NATs reach each other by peer id alone,
   without knowing each other's address, until a direct path works. It relays over UDP
-  only: a node whose UDP is blocked is not reached.
+  only unless the hub serves stream carriers: `--ws <addr>` takes WebSocket carriers and
+  `--tcp <addr>` plain TCP ones (both imply `--relay`), and a node naming the hub's
+  `ws://`, `wss://` or `tcp://` ticket reaches it with no UDP path at all.
 - **Hub members**: a hub admits only the nodes it lists with `--member <peer-id>`
   (repeatable); with none listed it admits no one and warns at start. `--open` admits
   every node, as every hub did before members existed. A node the hub does not list

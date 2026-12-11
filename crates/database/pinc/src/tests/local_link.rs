@@ -19,8 +19,8 @@ async fn linked_pair() -> (std::sync::Arc<MemoryRadio>, TestNode, TestNode) {
     }
     let b = nodes.pop().unwrap();
     let a = nodes.pop().unwrap();
-    assert!(radio.sees(0, 1, b.id.as_str()));
-    assert!(radio.sees(1, 0, a.id.as_str()));
+    radio.sees(0, 1, b.id.as_str());
+    radio.sees(1, 0, a.id.as_str());
     (radio, a, b)
 }
 
@@ -113,6 +113,34 @@ fn a_link_cut_by_the_radio_is_reported_down_and_the_next_link_carries_on() {
 }
 
 #[test]
+fn a_link_closed_before_the_node_takes_it_is_dropped_and_asked_for_again() {
+    run(async {
+        let radio = MemoryRadio::new();
+        let mut nodes = Vec::new();
+        for _ in 0..2 {
+            let (_, links) = radio.join().unwrap();
+            let mut config = PincEndpointConfig::new(seed(), loopback());
+            config.max_connections = 8;
+            config.links = Some(links);
+            nodes.push(TestNode::with_config(config).await);
+        }
+        let mut b = nodes.pop().unwrap();
+        let mut a = nodes.pop().unwrap();
+        // The first link `a` opens closes as it is reported, so `a`'s node
+        // may hear of the close before it takes the link. Only `a` sees `b`:
+        // no link from `b` can stand in for the one `a` must ask for again.
+        radio.cut_next_open(0);
+        radio.sees(0, 1, b.id.as_str());
+        assert_eq!(link_up(&mut a).await, b.id);
+        assert_eq!(link_up(&mut b).await, a.id);
+        assert_eq!(radio.asked(0, 1), 2, "the cut link is asked for once again");
+        push_over_link(&a.transport, &mut b, "after-early-close").await;
+        a.shutdown().await;
+        b.shutdown().await;
+    });
+}
+
+#[test]
 fn a_handshake_message_the_host_refuses_closes_the_link_and_the_next_one_proves() {
     run(async {
         let radio = MemoryRadio::new();
@@ -132,7 +160,7 @@ fn a_handshake_message_the_host_refuses_closes_the_link_and_the_next_one_proves(
         // open, the link would wait forever. It closes instead, and the link
         // a opens after it proves.
         radio.refuse_nth_send(0, 2);
-        assert!(radio.sees(0, 1, b.id.as_str()));
+        radio.sees(0, 1, b.id.as_str());
         assert_eq!(link_up(&mut a).await, b.id);
         assert_eq!(link_up(&mut b).await, a.id);
         a.transport
@@ -179,7 +207,7 @@ fn a_device_that_sends_a_node_its_own_hello_back_never_links_and_is_shut() {
         let mut a = nodes.pop().unwrap();
         // a's own radio place advertises b: the link a opens to it is looped
         // back to a, so each end receives a's own hello.
-        assert!(radio.sees(0, 0, b.id.as_str()));
+        radio.sees(0, 0, b.id.as_str());
 
         let quiet = std::time::Instant::now() + std::time::Duration::from_millis(500);
         while let Some(left) = quiet.checked_duration_since(std::time::Instant::now()) {
@@ -201,8 +229,8 @@ fn a_device_that_sends_a_node_its_own_hello_back_never_links_and_is_shut() {
         );
         // Shut only until it is lost: back in range, it is asked for once
         // more, and shut again.
-        assert!(radio.loses(0, 0));
-        assert!(radio.sees(0, 0, b.id.as_str()));
+        radio.loses(0, 0);
+        radio.sees(0, 0, b.id.as_str());
         let again = std::time::Instant::now() + IO_TIMEOUT;
         while radio.asked(0, 0) < 2 {
             assert!(

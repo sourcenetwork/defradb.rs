@@ -25,6 +25,8 @@ identity = { path = "../../building-blocks/identity" }
 edge = { path = "../../foundation/edge" }
 workers = { path = "../../foundation/workers" }
 telemetry = { path = "../../building-blocks/telemetry" }
+# The hub's WebSocket carriers: the TLS acceptor and the socket types.
+net = { path = "../../building-blocks/net" }
 pinc = { workspace = true }
 # The identity algorithm of a local link's proven peer.
 pinc-crypto = "0.1.0"
@@ -43,6 +45,9 @@ multihash-codetable = { workspace = true }
 rapidhash = { workspace = true }
 hex = { workspace = true }
 sha2 = { workspace = true }
+# `Sec-WebSocket-Accept` for the hub's WebSocket carrier upgrade.
+sha1 = { workspace = true }
+base64 = { workspace = true }
 uuid = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }

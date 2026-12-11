@@ -57,7 +57,11 @@ fn definition_with(
     if let Some(root) = governance_root {
         payload = payload.with_governance_root(root);
     }
-    let block = Block::new(CrdtDelta::CollectionDefinition(payload), vec![], links);
+    let block = Block::new(
+        CrdtDelta::CollectionDefinition(Box::new(payload)),
+        vec![],
+        links,
+    );
     let cid = block.generate_cid().unwrap();
     blocks.push((cid, block.to_dag_cbor().unwrap()));
     Definition { cid, blocks }
@@ -487,11 +491,11 @@ fn an_ungoverned_policy_link_does_not_move_the_collection_id() {
         })
         .unwrap();
         let block = Block::new(
-            CrdtDelta::CollectionDefinition(
+            CrdtDelta::CollectionDefinition(Box::new(
                 CollectionDefinitionDeltaPayload::new(1)
                     .with_name("Ledgers")
                     .with_policy_cid(policy_cid),
-            ),
+            )),
             vec![],
             vec![],
         );
