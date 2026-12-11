@@ -72,6 +72,10 @@ pub struct AcpLightClientStatus {
     pub chain_time: Option<u64>,
     pub module_state_root: String,
     pub cache_entries: usize,
+    pub owner_cache_entries: usize,
+    pub owner_cache_bytes: usize,
+    pub owner_cache_hits: u64,
+    pub owner_cache_misses: u64,
     pub last_invalidation_height: u64,
     pub connected: bool,
     /// Signed requests a switch of the deployment's active device voided
@@ -139,6 +143,42 @@ pub enum ProviderError {
     /// that time is taken.
     #[error("delegation refused: {0}")]
     DelegationOutsideWindow(acp::DelegationWindow),
+    /// A route to another deployment's home for a policy the node's own
+    /// deployment holds: the home would decide the node's own documents
+    /// under it.
+    #[error(
+        "policy {policy} is held by this node's own deployment: it cannot be decided by another deployment's home"
+    )]
+    OwnPolicyRouted { policy: String },
+    /// A create or adoption, on the node's own deployment, of a policy
+    /// routed to another deployment's home: the home decides that policy
+    /// here, so the node's own deployment never holds it.
+    #[error(
+        "policy {policy} is decided by another deployment's home: this node's own deployment does not create or adopt it"
+    )]
+    PolicyRoutedElsewhere { policy: String },
+    /// A route to another deployment's home for a policy a create on the
+    /// node's own deployment may be making now. Once the create ends, the
+    /// route is refused as held, or taken if the create made nothing.
+    #[error(
+        "policy {policy} may be being created on this node's own deployment: route it once that create ends"
+    )]
+    PolicyBeingCreated { policy: String },
+    /// A create whose policy ID is known only once it is made, while
+    /// another deployment's home decides a policy here: it could make that
+    /// policy on the node's own deployment.
+    #[error(
+        "a policy whose ID is known only once it is created is not created while another deployment's home decides a policy on this node"
+    )]
+    UnnamedPolicyCreate,
+    /// The bounded set of policy routing and creation operations is full.
+    #[error(
+        "too many policy {operation} operations are in flight (limit {limit}); retry when one finishes"
+    )]
+    PolicyChangesBusy {
+        operation: &'static str,
+        limit: usize,
+    },
 }
 
 impl AsRef<dyn std::error::Error + Send + Sync + 'static> for ProviderError {
@@ -341,12 +381,19 @@ pub trait VeraProvider: MaybeSendSync {
     /// vera.rs derives the ID from the definition, the actor and `nonce`,
     /// drawing a random nonce when none is given; sent again with the same
     /// nonce it returns the policy already made and makes no second one.
-    /// A provider whose ACP assigns its own IDs refuses a nonce.
+    /// A provider whose ACP assigns its own IDs refuses a nonce. It returns
+    /// only once this provider's own reads see the policy, so a
+    /// [`Self::query_policy`] asked after it finds it.
     async fn create_policy(
         &self,
         policy_yaml: &str,
         nonce: Option<acp::PolicyNonce>,
     ) -> crate::Result<String>;
+
+    /// Whether the provider's journal still holds a create of `policy_id`.
+    async fn create_policy_pending(&self, _policy_id: &str) -> crate::Result<bool> {
+        Ok(false)
+    }
 
     /// Register `object_id` with the token's actor as its owner, together
     /// with `relationships`, what the document carries through its
@@ -611,6 +658,25 @@ pub trait VeraProvider: MaybeSendSync {
 
     async fn query_policy(&self, policy_id: &str) -> crate::Result<Option<ProviderPolicyInfo>>;
 
+    /// [`Self::query_policy`], fetched from the deployment now rather than
+    /// answered from a record verified at an earlier revision. A route is
+    /// refused on it, because a policy another client made since is still
+    /// absent from the provider's cached reads until a newer head is
+    /// verified.
+    ///
+    /// Providers must opt in: one that answers `query_policy` from a record
+    /// verified at an earlier revision would have an earlier absence pass the
+    /// route check after another client created the policy. `Unsupported`
+    /// withholds that permission rather than assume a current read.
+    async fn query_policy_current(
+        &self,
+        _policy_id: &str,
+    ) -> crate::Result<Option<ProviderPolicyInfo>> {
+        Err(ProviderError::Unsupported(
+            "the provider offers no current policy read".into(),
+        ))
+    }
+
     async fn query_object_owner(
         &self,
         policy_id: &str,
@@ -683,6 +749,24 @@ pub trait VeraProvider: MaybeSendSync {
         permission: &str,
         actor_did: &str,
     ) -> crate::Result<bool>;
+
+    /// Returns the decision and whether it may be cached under `state`.
+    /// Providers that can return a proof at a newer state override this
+    /// method to report whether the proof actually used the requested state.
+    async fn verify_access_for_cache(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+        permission: &str,
+        actor_did: &str,
+        state: Option<&str>,
+    ) -> crate::Result<(bool, bool)> {
+        let allowed = self
+            .verify_access(policy_id, resource, object_id, permission, actor_did)
+            .await?;
+        Ok((allowed, state.is_some()))
+    }
 
     async fn create_access_decision(
         &self,

@@ -13,6 +13,7 @@ use vera_modules::acp::{
 };
 use vera_permission::RecordResponse;
 
+use super::lineage::Revision;
 use super::verified::{ProofReadError as Failure, RootCacheSync};
 use crate::provider::{ActorRelationshipQuery, ProviderError};
 
@@ -20,6 +21,14 @@ pub(super) async fn query(
     client: &Arc<AcpLightClient>,
     query: ActorRelationshipQuery<'_>,
 ) -> Result<bool, Failure> {
+    query_at(client, query).await.map(|(present, _)| present)
+}
+
+/// [`query`], with the revision every proof of the answer was taken at.
+pub(super) async fn query_at(
+    client: &Arc<AcpLightClient>,
+    query: ActorRelationshipQuery<'_>,
+) -> Result<(bool, Revision), Failure> {
     let subject = entity_subject(query.actor)?;
     let policy_id = hex::encode(super::VeraRsProvider::policy_id_to_bytes32(query.policy)?);
     let target = prepare_target(&policy_id, query, subject, false);
@@ -56,21 +65,37 @@ pub(super) async fn query(
     // Wave 2: fetch the exact generation- and incarnation-qualified
     // relationship proof and verify it shares `policy_root` (`INV_SameRoot`).
     let proof = fetch_relationship(client, &policy_id, &resolved).await?;
-    verify_relationship(
+    let present = verify_relationship(
         client.as_ref(),
         &policy_id,
         policy_root,
         policy_height,
         &resolved,
         proof,
-    )
-    .map_err(Into::into)
+    )?;
+    Ok((
+        present,
+        Revision {
+            height: policy_height,
+            root: policy_root,
+        },
+    ))
 }
 
 pub(super) async fn sentinel(
     client: &Arc<AcpLightClient>,
     selection: &acp::TransportSentinelQuery,
 ) -> Result<bool, Failure> {
+    sentinel_at(client, selection)
+        .await
+        .map(|(present, _)| present)
+}
+
+/// [`sentinel`], with the revision every proof of the answer was taken at.
+pub(super) async fn sentinel_at(
+    client: &Arc<AcpLightClient>,
+    selection: &acp::TransportSentinelQuery,
+) -> Result<(bool, Revision), Failure> {
     let acp::TransportSentinelQuery {
         policy,
         resource,
@@ -190,7 +215,13 @@ pub(super) async fn sentinel(
         )?;
         all_present &= present;
     }
-    Ok(all_present)
+    Ok((
+        all_present,
+        Revision {
+            height: policy_height,
+            root: policy_root,
+        },
+    ))
 }
 
 struct PreparedTarget<'a> {

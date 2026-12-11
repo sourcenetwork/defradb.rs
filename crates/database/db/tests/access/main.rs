@@ -25,6 +25,7 @@ mod external_view_generations;
 mod external_view_outcome;
 mod external_view_retry;
 mod external_view_snapshot;
+mod foreign_create;
 mod nac_toggle_race;
 mod registration_batch;
 mod view_outcome_delivery;

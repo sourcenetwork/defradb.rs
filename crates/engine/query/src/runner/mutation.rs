@@ -317,6 +317,45 @@ where
                             batch_runner.acp_registration_projection =
                                 batch_mutator.acp_registration_projection();
                             batch_runner.retry_inputs = prepared.as_ref().map(|p| p.inputs.clone());
+                            // Revalidate every collection this mutation batch writes or reads
+                            // (including related collections returned in selection sets or filters)
+                            // inside the attempt transaction so concurrent revokes abort commit.
+                            if batch_fetcher.nac_enabled() {
+                                let attempt_checks = super::nac_scope::checks_for_mutations(
+                                    &mutations,
+                                    batch_runner.effective_provider().as_ref(),
+                                )
+                                .await?;
+                                // The attempt acts as the batch's effective
+                                // caller, which preparation decided as the
+                                // request's identity, then its context's.
+                                let attempt_actor = caller_identity.clone().or_else(|| {
+                                    batch_runner
+                                        .context()
+                                        .identity()
+                                        .and_then(|value| Did::new(value).ok())
+                                });
+                                if let Some(refusal) = batch_runner
+                                    .refused_by_node_access(
+                                        batch_fetcher.as_ref(),
+                                        &attempt_actor,
+                                        &attempt_checks,
+                                        false,
+                                        false,
+                                    )
+                                    .await
+                                {
+                                    let message = refusal
+                                        .errors
+                                        .into_iter()
+                                        .next()
+                                        .map(|error| error.message)
+                                        .unwrap_or_else(|| {
+                                            "not authorized to perform operation".to_owned()
+                                        });
+                                    return Err(QueryError::permission_denied(message));
+                                }
+                            }
                             let mut created_ids = RapidHashMap::default();
                             let mut results = Map::new();
 

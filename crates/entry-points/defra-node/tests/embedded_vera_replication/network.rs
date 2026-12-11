@@ -62,6 +62,29 @@ impl Peer {
             .expect("replicator");
     }
 
+    /// Lift the disconnects [`Self::part_from`] made on both sides: pinc
+    /// refuses every session with a peer a node disconnected until that node
+    /// connects to it again. This side's dial lifts its own block and is
+    /// refused by `other`'s; `other`'s dial then gets through.
+    pub async fn rejoin(&self, other: &Peer) {
+        let (addr, other_addr) = (self.p2p_addr().await, other.p2p_addr().await);
+        let _refused_by_other = self
+            .node
+            .p2p_system()
+            .expect("p2p")
+            .ops()
+            .connect_peer(&other_addr)
+            .await;
+        other
+            .node
+            .p2p_system()
+            .expect("p2p")
+            .ops()
+            .connect_peer(&addr)
+            .await
+            .expect("connected");
+    }
+
     /// Stop pushing `Users` to `other`, take `other` off the `Users` topic,
     /// and drop the connections between the two, so nothing `other` writes
     /// reaches a peer until it pushes to one.

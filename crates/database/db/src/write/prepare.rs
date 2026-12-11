@@ -415,7 +415,7 @@ where
             super::prepare_create::resolve_dac_policy(db, request).await
         }
         query::prepared::PreparedInputKind::NodePermission => {
-            let (identity, permission): (String, String) =
+            let (identity, collection_id, permission): (String, Option<String>, String) =
                 serde_json::from_slice(request.exact_request()).map_err(|_| {
                     query::error::QueryError::execution("invalid prepared node permission request")
                 })?;
@@ -444,7 +444,7 @@ where
             // resolving context.
             let attempt =
                 defra_core::RequestContext::default().with_identity(Some(identity.to_string()));
-            db.check_node_access_as(&attempt, permission)
+            db.check_collection_or_node_access_as(&attempt, collection_id.as_deref(), permission)
                 .await
                 .map_err(|error| query::error::QueryError::permission_denied(error.to_string()))?;
             // Nothing refused.

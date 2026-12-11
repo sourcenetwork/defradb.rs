@@ -1,5 +1,6 @@
 mod dac;
 mod decisions;
+mod foreign;
 mod provider;
 mod tuning;
 pub mod vera_rs;
@@ -9,6 +10,7 @@ pub type Result<Value, Error = ProviderError> = std::result::Result<Value, Error
 
 pub use acp::PolicyNonce;
 pub use dac::VeraDocumentACP;
+pub use foreign::{ForeignHome, ForeignPolicies, ForeignPolicyClaims};
 pub use provider::{
     owed_request_digest, AcpLightClientStatus, ActorRelationshipQuery, AssignmentPosition,
     AssignmentQuery, CertifiedAssignments, ObjectRegistration, OwedCall, OwedRequestOutcome,
