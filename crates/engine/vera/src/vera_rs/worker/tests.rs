@@ -3,6 +3,225 @@ use keyring::{FileKeyring, Keyring};
 use super::*;
 
 #[test]
+fn reservation_recovers_before_an_identical_caller_can_use_the_slot() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(root.path().join("keys"), b"password").unwrap();
+    let directory = root.path().join("worker");
+    let first = AppAttemptId::from_bytes([1; 16]);
+    let twin = AppAttemptId::from_bytes([2; 16]);
+    let target = Address::ZERO;
+    let data = Bytes::from_static(b"same request");
+    let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    worker.reserve(first, target, data.clone()).unwrap();
+    assert!(worker.pending().is_none());
+    drop(worker);
+
+    let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    let original = worker.bound_preparation(first).unwrap().unwrap();
+    assert_eq!(original.sequence, 0);
+    assert!(worker.prepare(target, data.clone()).is_err());
+    assert!(worker.prepare_bound(twin, target, data.clone()).is_err());
+    assert!(worker
+        .prepare_bound(first, target, Bytes::from_static(b"different request"))
+        .is_err());
+    assert!(worker
+        .acknowledge_app_handoff(first, original.submission)
+        .is_err());
+    drop(worker);
+
+    let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    assert_eq!(worker.prepare_bound(first, target, data).unwrap(), original);
+    assert!(worker.bound_preparation(twin).unwrap().is_none());
+}
+
+#[test]
+fn an_unbound_pending_wire_cannot_be_retagged() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(root.path().join("keys"), b"password").unwrap();
+    let directory = root.path().join("worker");
+    let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    let data = Bytes::from_static(b"same request");
+    worker.prepare(Address::ZERO, data.clone()).unwrap();
+    let id = AppAttemptId::from_bytes([3; 16]);
+    assert!(worker.prepare_bound(id, Address::ZERO, data).is_err());
+    assert!(worker.bound_preparation(id).unwrap().is_none());
+}
+
+#[test]
+fn a_fresh_sdk_signer_cannot_adopt_an_old_reservation() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(root.path().join("keys"), b"password").unwrap();
+    let directory = root.path().join("worker");
+    let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    worker
+        .reserve(
+            AppAttemptId::from_bytes([4; 16]),
+            Address::ZERO,
+            Bytes::new(),
+        )
+        .unwrap();
+    drop(worker);
+    std::fs::remove_file(directory.join("state.json")).unwrap();
+    assert!(NativeWorker::open(&directory, &keyring, 9001).is_err());
+}
+
+#[test]
+fn handoff_outlives_the_sdk_slot_and_replay_journal() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(root.path().join("keys"), b"password").unwrap();
+    let directory = root.path().join("worker");
+    let id = AppAttemptId::from_bytes([5; 16]);
+    let bearer = "private-bearer-token";
+    let calldata = Bytes::from_static(b"delegate:private-bearer-token");
+    let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    let prepared = worker
+        .prepare_bound(id, Address::ZERO, calldata.clone())
+        .unwrap();
+    let confirmation = BoundConfirmation {
+        submission: prepared.submission,
+        revision: 7,
+        success: false,
+    };
+    worker.bindings.confirm(id, confirmation).unwrap();
+    assert!(worker
+        .acknowledge_app_handoff(id, prepared.submission)
+        .is_err());
+    drop(worker);
+
+    // Model the persisted SDK state just after ack, with no replay entry.
+    let state = directory.join("state.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    json["next_sequence"] = serde_json::json!(1);
+    json["pending"] = serde_json::Value::Null;
+    std::fs::write(state, serde_json::to_vec(&json).unwrap()).unwrap();
+    let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    assert!(!directory.join("application-preparation.json").exists());
+    let path = directory.join(format!(
+        "application-handoff-{}.json",
+        hex::encode(id.as_bytes())
+    ));
+    let handoff = std::fs::read_to_string(path).unwrap();
+    assert!(!handoff.contains(bearer));
+    assert!(!handoff.contains(&hex::encode(bearer)));
+    let stored: serde_json::Value = serde_json::from_str(&handoff).unwrap();
+    assert!(stored["record"]["request_digest"].is_string());
+    assert!(stored["record"].get("calldata").is_none());
+    assert_eq!(
+        worker
+            .prepare_bound(id, Address::ZERO, calldata.clone())
+            .unwrap()
+            .submission,
+        prepared.submission
+    );
+    assert!(worker
+        .prepare_bound(id, Address::ZERO, Bytes::new())
+        .is_err());
+    assert!(worker
+        .prepare_bound(id, Address::repeat_byte(1), calldata)
+        .is_err());
+    assert_eq!(
+        worker.bound_preparation(id).unwrap().unwrap().confirmation,
+        Some(confirmation)
+    );
+    let next = AppAttemptId::from_bytes([7; 16]);
+    let next_prepared = worker
+        .prepare_bound(next, Address::ZERO, Bytes::new())
+        .unwrap();
+    assert_eq!(next_prepared.sequence, 1);
+    assert_ne!(next_prepared.submission, prepared.submission);
+    // An unrelated record is not loaded by open or lookup of either live ID.
+    std::fs::write(
+        directory.join(format!("application-handoff-{}.json", hex::encode([8; 16]))),
+        b"incomplete unrelated record",
+    )
+    .unwrap();
+    assert!(worker.acknowledge_app_handoff(id, B256::ZERO).is_err());
+    worker
+        .acknowledge_app_handoff(id, prepared.submission)
+        .unwrap();
+    drop(worker);
+    let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    assert!(worker.bound_preparation(id).unwrap().is_none());
+    assert_eq!(worker.bound_preparation(next).unwrap(), Some(next_prepared));
+    worker
+        .acknowledge_app_handoff(id, prepared.submission)
+        .unwrap();
+}
+
+#[test]
+fn uncertain_reservation_write_disables_the_worker_until_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(root.path().join("keys"), b"password").unwrap();
+    let directory = root.path().join("worker");
+    let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    worker.bindings.fail_after_replace = true;
+    let id = AppAttemptId::from_bytes([6; 16]);
+    assert!(worker
+        .prepare_bound(id, Address::ZERO, Bytes::new())
+        .is_err());
+    assert!(worker.bound_preparation(id).is_err());
+    assert!(worker.prepare(Address::ZERO, Bytes::new()).is_err());
+    drop(worker);
+    let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    assert!(worker.bound_preparation(id).unwrap().is_some());
+    assert!(worker.prepare(Address::ZERO, Bytes::new()).is_err());
+    assert!(worker
+        .prepare_bound(id, Address::ZERO, Bytes::new())
+        .is_ok());
+}
+
+#[test]
+fn a_failed_reservation_rename_removes_only_its_staging_file() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(root.path().join("keys"), b"password").unwrap();
+    let directory = root.path().join("worker");
+    let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    let unrelated = directory.join("unrelated.json.new");
+    std::fs::write(&unrelated, b"leave this alone").unwrap();
+    worker.bindings.fail_before_rename = true;
+    let id = AppAttemptId::from_bytes([9; 16]);
+    let payload = Bytes::from_static(b"bearer at reservation");
+    let error = worker
+        .prepare_bound(id, Address::ZERO, payload)
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Unavailable(reason)
+        if reason.contains("injected Vera reservation failure before rename")));
+    assert!(!directory.join("application-preparation.json.new").exists());
+    assert!(!directory.join("application-preparation.json").exists());
+    assert!(unrelated.is_file());
+    assert!(worker.ready().is_err());
+    drop(worker);
+    let worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    assert!(worker.bound_preparation(id).unwrap().is_none());
+    assert_eq!(worker.next_sequence(), 0);
+}
+
+#[test]
+fn worker_reopen_cleans_the_reservation_orphan_before_allowing_use() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(root.path().join("keys"), b"password").unwrap();
+    let directory = root.path().join("worker");
+    drop(NativeWorker::open(&directory, &keyring, 9001).unwrap());
+    let orphan = directory.join("application-preparation.json.new");
+    let unrelated = directory.join("unrelated.json.new");
+    std::fs::write(&unrelated, b"leave this alone").unwrap();
+    std::fs::create_dir(&orphan).unwrap();
+    let Err(error) = NativeWorker::open(&directory, &keyring, 9001) else {
+        panic!("a worker with an unremovable staging path must not open");
+    };
+    assert!(matches!(error, ProviderError::Unavailable(reason)
+        if reason.contains("cannot remove Vera reservation staging file")
+            && reason.contains("application-preparation.json.new")));
+    std::fs::remove_dir(&orphan).unwrap();
+    std::fs::write(&orphan, b"abandoned staged bearer bytes").unwrap();
+    let worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+    assert!(!orphan.exists());
+    assert!(unrelated.is_file());
+    assert_eq!(worker.next_sequence(), 0);
+}
+
+#[test]
 fn pending_request_and_identity_survive_reopen() {
     let root = tempfile::tempdir().unwrap();
     let keyring = FileKeyring::open(root.path().join("keys"), b"password").unwrap();

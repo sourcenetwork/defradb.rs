@@ -35,8 +35,11 @@ where
         &self,
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
-        view: bool,
-    ) -> crate::ViewRegistrationAnswer {
+        view: Option<&[crate::ViewRegistrationAttempt]>,
+    ) -> (
+        crate::ViewRegistrationAnswer,
+        Vec<crate::ViewRegistrationHandoff>,
+    ) {
         let owner = self.provider.canonical_actor(identity);
         let facts: Vec<RecoveryFact> = objects
             .iter()
@@ -50,24 +53,32 @@ where
             })
             .collect();
         if let Err(error) = self.recovery_prepare(&facts).await {
-            return crate::ViewRegistrationAnswer {
-                result: Err(crate::RegistrationFailure::new(0, error).into()),
-                created: Vec::new(),
-                unattributed: Vec::new(),
-                receipts: Vec::new(),
-            };
+            return (
+                crate::ViewRegistrationAnswer {
+                    result: Err(crate::RegistrationFailure::new(0, error).into()),
+                    created: Vec::new(),
+                    unattributed: Vec::new(),
+                    receipts: Vec::new(),
+                },
+                Vec::new(),
+            );
         }
-        let sent = if view {
-            self.provider.register_view_objects(identity, objects).await
+        let (sent, handoffs) = if let Some(attempts) = view {
+            self.provider
+                .register_bound_view_objects(identity, objects, attempts)
+                .await
         } else {
-            crate::ViewRegistrationAnswer {
-                result: self.provider.register_objects(identity, objects).await,
-                created: Vec::new(),
-                unattributed: Vec::new(),
-                receipts: Vec::new(),
-            }
+            (
+                crate::ViewRegistrationAnswer {
+                    result: self.provider.register_objects(identity, objects).await,
+                    created: Vec::new(),
+                    unattributed: Vec::new(),
+                    receipts: Vec::new(),
+                },
+                Vec::new(),
+            )
         };
-        if view {
+        if view.is_some() {
             let created: RapidHashSet<_> = sent.created.iter().copied().collect();
             let unattributed: RapidHashSet<_> = sent.unattributed.iter().copied().collect();
             let answers: Vec<_> = facts
@@ -85,7 +96,7 @@ where
                 })
                 .collect();
             self.recovery_answered(&answers).await;
-            return sent;
+            return (sent, handoffs);
         }
         // The objects before a failure are registered. After a refusal the
         // rest are not: the one refused, and the ones after it that were not
@@ -110,7 +121,7 @@ where
             .map(|(index, fact)| (fact, index < registered))
             .collect();
         self.recovery_answered(&answers).await;
-        sent
+        (sent, handoffs)
     }
 }
 

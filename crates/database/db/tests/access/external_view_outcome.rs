@@ -460,6 +460,7 @@ fn explicit_view_abort_keeps_cleanup_owed_if_the_provider_cannot_undo_it() {
             deployment: 7,
             submission: [19; 32],
             revision: 21,
+            execution_block: Some([29; 32]),
             sequence: 3,
         };
         remote.single_view_receipt.set(receipt).unwrap();

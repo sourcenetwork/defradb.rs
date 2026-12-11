@@ -132,6 +132,23 @@ impl VeraProvider for Lists {
         Ok(self.certificate)
     }
 
+    async fn register_bound_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+        id: acp::AppAttemptId,
+    ) -> (crate::Result<()>, Option<acp::ViewRegistrationHandoff>) {
+        let result = self.register_view_objects(token, objects).await.map(drop);
+        let handoff = self
+            .certificate
+            .map(|receipt| acp::ViewRegistrationHandoff {
+                id,
+                receipt,
+                created: result.is_ok(),
+            });
+        (result, handoff)
+    }
+
     async fn archive_object(
         &self,
         _: &str,
@@ -345,6 +362,7 @@ async fn view_registration_keeps_the_receipt_for_the_created_prefix_after_refusa
         deployment: 7,
         submission: [19; 32],
         revision: 21,
+        execution_block: Some([29; 32]),
         sequence: 3,
     };
     let provider = Arc::new(Lists {
@@ -363,4 +381,45 @@ async fn view_registration_keeps_the_receipt_for_the_created_prefix_after_refusa
     assert!(answer.unattributed.is_empty());
     assert_eq!(provider.lists(), vec![docs.clone()]);
     assert_eq!(provider.singles(), docs[..2]);
+}
+
+#[nuclei::test]
+async fn a_refused_bound_list_and_its_fallback_use_distinct_durable_ids() {
+    let docs = ids(3);
+    let receipt = acp::VeraRegistrationReceipt {
+        deployment: 7,
+        submission: [19; 32],
+        revision: 21,
+        execution_block: Some([29; 32]),
+        sequence: 3,
+    };
+    let provider = Arc::new(Lists {
+        certificate: Some(receipt),
+        ..Lists::refusing(&docs[1])
+    });
+    let attempts: Vec<_> = [(0, 3), (0, 1), (1, 1), (2, 1)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (start, len))| acp::ViewRegistrationAttempt {
+            id: acp::AppAttemptId::from_bytes([index as u8; 16]),
+            start,
+            len,
+        })
+        .collect();
+    let (answer, handoffs) = acp_of(&provider)
+        .register_bound_view_objects(&owner(), &objects(&docs), &attempts)
+        .await;
+    assert!(answer.result.is_err());
+    assert_eq!(answer.created, vec![0]);
+    assert_eq!(
+        handoffs
+            .into_iter()
+            .map(|handoff| (handoff.id, handoff.created))
+            .collect::<Vec<_>>(),
+        vec![
+            (attempts[0].id, false),
+            (attempts[1].id, true),
+            (attempts[2].id, false)
+        ],
+    );
 }

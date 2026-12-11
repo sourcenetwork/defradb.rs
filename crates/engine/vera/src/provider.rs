@@ -399,6 +399,38 @@ pub trait VeraProvider: MaybeSendSync {
         Ok(None)
     }
 
+    fn binds_view_registrations(&self) -> bool {
+        false
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        _token: &str,
+        _objects: &[acp::AcpObject<'_>],
+        _id: acp::AppAttemptId,
+    ) -> (crate::Result<()>, Option<acp::ViewRegistrationHandoff>) {
+        (
+            Err(ProviderError::Unsupported("bound view registration".into())),
+            None,
+        )
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        _id: acp::AppAttemptId,
+    ) -> crate::Result<acp::ViewRegistrationLookup> {
+        Ok(acp::ViewRegistrationLookup::Pending)
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        _handoff: acp::ViewRegistrationHandoff,
+    ) -> crate::Result<()> {
+        Err(ProviderError::Unsupported(
+            "bound view registration handoff".into(),
+        ))
+    }
+
     async fn archive_object(
         &self,
         bearer_token: &str,

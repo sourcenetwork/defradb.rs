@@ -74,5 +74,45 @@ pub struct VeraRegistrationReceipt {
     pub deployment: u64,
     pub submission: [u8; 32],
     pub revision: u64,
+    /// Older creation records did not retain the execution block ID.
+    #[serde(default)]
+    pub execution_block: Option<[u8; 32]>,
     pub sequence: u64,
+}
+
+/// An opaque application-generated ID for one exact provider submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct AppAttemptId([u8; 16]);
+
+impl AppAttemptId {
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+/// One durable attempt for a contiguous group in the caller's object list.
+#[derive(Clone, Copy, Debug)]
+pub struct ViewRegistrationAttempt {
+    pub id: AppAttemptId,
+    pub start: usize,
+    pub len: usize,
+}
+
+/// The authenticated result of one submission, including certified refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ViewRegistrationHandoff {
+    pub id: AppAttemptId,
+    pub receipt: VeraRegistrationReceipt,
+    pub created: bool,
+}
+
+/// A worker lookup never treats an unavailable receipt as a refusal.
+pub enum ViewRegistrationLookup {
+    Unbound,
+    Pending,
+    Settled(ViewRegistrationHandoff),
 }

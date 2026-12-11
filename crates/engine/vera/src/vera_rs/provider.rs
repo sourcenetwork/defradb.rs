@@ -41,6 +41,7 @@ use super::worker::NativeWorker;
 mod assignments;
 #[cfg(test)]
 mod audience_tests;
+mod bound_registration;
 mod create_policy;
 mod exact_relationship;
 mod genesis;
@@ -775,8 +776,36 @@ impl VeraProvider for VeraRsProvider {
             deployment: self.deployment,
             submission: confirmed.receipt.tx_hash.0,
             revision: confirmed.revision,
+            execution_block: Some(confirmed.execution_block.0),
             sequence: confirmed.sequence,
         }))
+    }
+
+    fn binds_view_registrations(&self) -> bool {
+        true
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+        id: acp::AppAttemptId,
+    ) -> (crate::Result<()>, Option<acp::ViewRegistrationHandoff>) {
+        self.send_bound_registration(token, objects, id).await
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        id: acp::AppAttemptId,
+    ) -> crate::Result<acp::ViewRegistrationLookup> {
+        self.bound_registration_outcome(id).await
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        handoff: acp::ViewRegistrationHandoff,
+    ) -> crate::Result<()> {
+        self.acknowledge_bound_registration(handoff).await
     }
 
     async fn archive_object(

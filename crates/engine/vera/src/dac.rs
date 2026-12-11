@@ -650,6 +650,46 @@ impl DocumentACP for VeraDocumentACP {
         self.register_view_listed(identity, objects).await
     }
 
+    fn view_registration_batch_limit(&self) -> Option<std::num::NonZeroUsize> {
+        self.provider
+            .binds_view_registrations()
+            .then(|| std::num::NonZeroUsize::new(crate::provider::MAX_REGISTRATIONS_PER_REQUEST))
+            .flatten()
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[acp::AcpObject<'_>],
+        attempts: &[acp::ViewRegistrationAttempt],
+    ) -> (
+        acp::ViewRegistrationAnswer,
+        Vec<acp::ViewRegistrationHandoff>,
+    ) {
+        self.register_view_attempts(identity, objects, attempts)
+            .await
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        id: acp::AppAttemptId,
+    ) -> Result<acp::ViewRegistrationLookup> {
+        self.remote(move |provider| async move { provider.view_registration_outcome(id).await })
+            .await
+            .map_err(provider_err)
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        handoff: acp::ViewRegistrationHandoff,
+    ) -> Result<()> {
+        self.remote(
+            move |provider| async move { provider.acknowledge_view_registration(handoff).await },
+        )
+        .await
+        .map_err(provider_err)
+    }
+
     async fn is_doc_registered(
         &self,
         policy_id: &str,

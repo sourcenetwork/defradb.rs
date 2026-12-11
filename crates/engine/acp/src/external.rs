@@ -994,8 +994,9 @@ where
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
     ) -> Result<()> {
-        self.register_batch_with_recovery(identity, objects, false)
+        self.register_batch_with_recovery(identity, objects, None)
             .await
+            .0
             .result
     }
 
@@ -1004,8 +1005,40 @@ where
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
     ) -> crate::ViewRegistrationAnswer {
-        self.register_batch_with_recovery(identity, objects, true)
+        self.register_batch_with_recovery(identity, objects, Some(&[]))
             .await
+            .0
+    }
+
+    fn view_registration_batch_limit(&self) -> Option<std::num::NonZeroUsize> {
+        self.provider.view_registration_batch_limit()
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[crate::AcpObject<'_>],
+        attempts: &[crate::ViewRegistrationAttempt],
+    ) -> (
+        crate::ViewRegistrationAnswer,
+        Vec<crate::ViewRegistrationHandoff>,
+    ) {
+        self.register_batch_with_recovery(identity, objects, Some(attempts))
+            .await
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        id: crate::AppAttemptId,
+    ) -> Result<crate::ViewRegistrationLookup> {
+        self.provider.view_registration_outcome(id).await
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        handoff: crate::ViewRegistrationHandoff,
+    ) -> Result<()> {
+        self.provider.acknowledge_view_registration(handoff).await
     }
 
     async fn undo_attributed_view_registration(

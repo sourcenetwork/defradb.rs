@@ -180,6 +180,7 @@ where
             crate::index::deferred::kind(),
             crate::index::vector::pending::kind(),
             crate::database::action::view_outcome_drive(self),
+            self.view_registration_drive(),
         ]
     }
 

@@ -11,7 +11,10 @@
 //! provider what it holds before it sends anything again
 //! (`proofs/tla/RegistrationBatch.tla`).
 
-use acp::{AcpObject, RegistrationFailure, VeraRegistrationReceipt, ViewRegistrationAnswer};
+use acp::{
+    AcpObject, AppAttemptId, RegistrationFailure, VeraRegistrationReceipt, ViewRegistrationAnswer,
+    ViewRegistrationAttempt, ViewRegistrationHandoff,
+};
 use identity::Did;
 
 use super::{provider_err, registration_err, VeraDocumentACP};
@@ -24,16 +27,26 @@ impl VeraDocumentACP {
         identity: &Did,
         objects: &[AcpObject<'_>],
     ) -> ViewRegistrationAnswer {
+        self.register_view_attempts(identity, objects, &[]).await.0
+    }
+
+    pub(super) async fn register_view_attempts(
+        &self,
+        identity: &Did,
+        objects: &[AcpObject<'_>],
+        attempts: &[ViewRegistrationAttempt],
+    ) -> (ViewRegistrationAnswer, Vec<ViewRegistrationHandoff>) {
         let mut answer = ViewRegistrationAnswer {
             result: Ok(()),
             created: Vec::new(),
             unattributed: Vec::new(),
             receipts: Vec::new(),
         };
+        let mut handoffs = Vec::new();
         answer.result = self
-            .register_view_batches(identity, objects, &mut answer)
+            .register_view_batches(identity, objects, &mut answer, attempts, &mut handoffs)
             .await;
-        answer
+        (answer, handoffs)
     }
 
     async fn register_view_batches(
@@ -41,6 +54,8 @@ impl VeraDocumentACP {
         identity: &Did,
         objects: &[AcpObject<'_>],
         answer: &mut ViewRegistrationAnswer,
+        attempts: &[ViewRegistrationAttempt],
+        handoffs: &mut Vec<ViewRegistrationHandoff>,
     ) -> acp::Result<()> {
         if objects.is_empty() {
             return Ok(());
@@ -57,7 +72,11 @@ impl VeraDocumentACP {
                         .is_ok()
                 })
             {
-                match self.send_view_batch(&token, listed).await {
+                let attempt = attempt_for(attempts, offset, listed.len())?;
+                match self
+                    .send_view_batch(&token, listed, attempt, handoffs)
+                    .await
+                {
                     Ok(receipt) => {
                         record_receipt(answer, offset..offset + listed.len(), receipt);
                         continue;
@@ -81,7 +100,12 @@ impl VeraDocumentACP {
                 self.admit_for(identity.as_str(), &token, &command(object))
                     .map_err(|error| RegistrationFailure::new(index, error))?;
                 match self
-                    .send_view_batch(&token, std::slice::from_ref(object))
+                    .send_view_batch(
+                        &token,
+                        std::slice::from_ref(object),
+                        attempt_for(attempts, index, 1)?,
+                        handoffs,
+                    )
                     .await
                 {
                     Ok(receipt) => record_receipt(answer, index..index + 1, receipt),
@@ -105,6 +129,8 @@ impl VeraDocumentACP {
         &self,
         token: &str,
         objects: &[AcpObject<'_>],
+        attempt: Option<AppAttemptId>,
+        handoffs: &mut Vec<ViewRegistrationHandoff>,
     ) -> crate::Result<Option<VeraRegistrationReceipt>> {
         let owned: Vec<_> = objects
             .iter()
@@ -116,21 +142,39 @@ impl VeraDocumentACP {
             })
             .collect();
         let token = token.to_owned();
-        self.remote(move |provider| async move {
-            let refs: Vec<_> = owned
-                .iter()
-                .map(
-                    |([policy_id, resource, object_id], relationships)| AcpObject {
-                        policy_id,
-                        resource,
-                        object_id,
-                        relationships,
-                    },
-                )
-                .collect();
-            provider.register_view_objects(&token, &refs).await
-        })
-        .await
+        let (result, handoff) = self
+            .remote(move |provider| async move {
+                let refs: Vec<_> = owned
+                    .iter()
+                    .map(
+                        |([policy_id, resource, object_id], relationships)| AcpObject {
+                            policy_id,
+                            resource,
+                            object_id,
+                            relationships,
+                        },
+                    )
+                    .collect();
+                Ok(match attempt {
+                    Some(id) => {
+                        let (result, handoff) = provider
+                            .register_bound_view_objects(&token, &refs, id)
+                            .await;
+                        (
+                            result.map(|()| {
+                                handoff
+                                    .filter(|handoff| handoff.created)
+                                    .map(|handoff| handoff.receipt)
+                            }),
+                            handoff,
+                        )
+                    }
+                    None => (provider.register_view_objects(&token, &refs).await, None),
+                })
+            })
+            .await?;
+        handoffs.extend(handoff);
+        result
     }
 
     /// Register `objects` to `identity` in order, as lists where the token
@@ -217,6 +261,29 @@ impl VeraDocumentACP {
         }
         Ok(())
     }
+}
+
+fn attempt_for(
+    attempts: &[ViewRegistrationAttempt],
+    start: usize,
+    len: usize,
+) -> acp::Result<Option<AppAttemptId>> {
+    if attempts.is_empty() {
+        return Ok(None);
+    }
+    attempts
+        .iter()
+        .find(|attempt| attempt.start == start && attempt.len == len)
+        .map(|attempt| Some(attempt.id))
+        .ok_or_else(|| {
+            RegistrationFailure::new(
+                start,
+                acp::Error::Storage(
+                    "view registration has no durable attempt for its object group".into(),
+                ),
+            )
+            .into()
+        })
 }
 
 fn record_receipt(

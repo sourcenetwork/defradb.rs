@@ -1,6 +1,7 @@
 //! The durable handoff between a view request and action maintenance.
 
 mod drive;
+mod registration_drive;
 
 pub(crate) use drive::view_outcome_drive;
 
@@ -13,9 +14,11 @@ use storage::corekv::Store;
 use super::{ActionExecutionLease, ViewActionOutcome};
 use crate::database::DB;
 use crate::error::{Error, Result};
-use crate::txn::RegisteredAcpObject;
+use crate::txn::{RegisteredAcpObject, ViewRegistrationIntent};
+use rapidhash::RapidHashSet;
 
 const BATCH_PREFIX: &[u8] = b"/view-outcome/batch/";
+const CLEANUP_PREFIX: &[u8] = b"/view-outcome/cleanup/";
 const SEQUENCE: &[u8] = b"/view-outcome/sequence";
 const INTERRUPTED: &str = "view execution was interrupted before its outcome could be recorded";
 
@@ -28,6 +31,8 @@ pub(crate) enum ViewCleanupCheckpoint {
         owned: Vec<RegisteredAcpObject>,
         #[serde(default)]
         receipts: Vec<(RegisteredAcpObject, acp::VeraRegistrationReceipt)>,
+        #[serde(default)]
+        attempts: Vec<ViewRegistrationIntent>,
     },
     AwaitingAuthority {
         creator: String,
@@ -71,7 +76,7 @@ fn owner_key(collection: &str) -> Vec<u8> {
 }
 
 fn cleanup_key(id: u64) -> Vec<u8> {
-    [b"/view-outcome/cleanup/", &id.to_be_bytes()].concat()
+    [CLEANUP_PREFIX, &id.to_be_bytes()].concat()
 }
 
 fn encode<T>(value: &T) -> Result<Vec<u8>>
@@ -102,6 +107,14 @@ impl<S> DB<S>
 where
     S: Store + 'static,
 {
+    pub(crate) fn claim_view_registration_cleanup(&self, id: u64) -> Result<ActionExecutionLease> {
+        // The reserved subject has no visible action status or events.
+        self.resume_action(
+            "",
+            crate::Action::REFRESH_DATASTORE,
+            &format!("view-registration/{id}"),
+        )
+    }
     pub(crate) async fn allocate_view_action_batch(&self) -> Result<u64> {
         Ok(storage::stores::Systemstore::new(self.store().clone())
             .allocate(SEQUENCE, 1)
@@ -310,8 +323,131 @@ where
             )
             .await?;
         let park_cleanup = outcome == ViewActionOutcome::Failed;
+        if park_cleanup
+            && !self
+                .recover_bound_view_registrations(Some(&actions), None, current.cleanup)
+                .await?
+        {
+            return Ok(false);
+        }
         self.acknowledge_view_action_batch(&actions, park_cleanup)
             .await?;
         Ok(true)
+    }
+
+    async fn recover_bound_view_registrations(
+        self: &Arc<Self>,
+        actions: Option<&[ActionExecutionLease]>,
+        standalone: Option<u64>,
+        cleanup: ViewCleanupCheckpoint,
+    ) -> Result<bool> {
+        let ViewCleanupCheckpoint::AwaitingEvidence {
+            creator,
+            mut candidates,
+            mut owned,
+            mut receipts,
+            mut attempts,
+        } = cleanup
+        else {
+            return Ok(true);
+        };
+        let Some(provider) = self.document_acp() else {
+            return Ok(attempts.is_empty());
+        };
+        if attempts.is_empty() {
+            return Ok(true);
+        }
+        let mut resolved = RapidHashSet::default();
+        let mut verified = RapidHashSet::default();
+        let mut examined = RapidHashSet::default();
+        let mut unbound = RapidHashSet::default();
+        for attempt in &mut attempts {
+            examined.extend(attempt.objects.iter().cloned());
+            match provider.view_registration_outcome(attempt.id).await? {
+                acp::ViewRegistrationLookup::Pending => {}
+                acp::ViewRegistrationLookup::Unbound => {
+                    resolved.insert(attempt.id);
+                    if attempt.handoff.is_none() {
+                        // Absence on the current worker does not prove an earlier worker did nothing.
+                        unbound.extend(attempt.objects.iter().cloned());
+                    }
+                }
+                acp::ViewRegistrationLookup::Settled(handoff) if handoff.id == attempt.id => {
+                    verified.insert(attempt.id);
+                    if attempt
+                        .handoff
+                        .is_some_and(|last| last.created && last != handoff)
+                    {
+                        // An old term's certificate cannot authorize removal on this term.
+                        owned.retain(|object| !attempt.objects.contains(object));
+                        receipts.retain(|(object, _)| !attempt.objects.contains(object));
+                    }
+                    attempt.handoff = Some(handoff);
+                    if handoff.created {
+                        for object in &attempt.objects {
+                            if !owned.contains(object) {
+                                owned.push(object.clone());
+                            }
+                            receipts.retain(|(previous, _)| previous != object);
+                            receipts.push((object.clone(), handoff.receipt));
+                        }
+                    }
+                }
+                acp::ViewRegistrationLookup::Settled(_) => {
+                    return Err(Error::Other(
+                        "view registration receipt named a different attempt".into(),
+                    ));
+                }
+            }
+        }
+        attempts.retain(|attempt| !resolved.contains(&attempt.id));
+        self.checkpoint_view_registration(
+            actions,
+            standalone,
+            ViewCleanupCheckpoint::AwaitingEvidence {
+                creator: creator.clone(),
+                candidates: candidates.clone(),
+                owned: owned.clone(),
+                receipts: receipts.clone(),
+                attempts: attempts.clone(),
+            },
+        )
+        .await?;
+        for attempt in &attempts {
+            if let Some(handoff) = attempt.handoff.filter(|_| verified.contains(&attempt.id)) {
+                provider.acknowledge_view_registration(handoff).await?;
+                resolved.insert(attempt.id);
+            }
+        }
+        attempts.retain(|attempt| !resolved.contains(&attempt.id));
+        candidates.retain(|object| {
+            !owned.contains(object)
+                && (unbound.contains(object)
+                    || !examined.contains(object)
+                    || attempts
+                        .iter()
+                        .any(|attempt| attempt.objects.contains(object)))
+        });
+        let settled = attempts.is_empty();
+        let cleanup = if !candidates.is_empty() || !settled {
+            ViewCleanupCheckpoint::AwaitingEvidence {
+                creator,
+                candidates,
+                owned,
+                receipts,
+                attempts,
+            }
+        } else if !owned.is_empty() {
+            ViewCleanupCheckpoint::AwaitingAuthority {
+                creator,
+                objects: owned,
+                receipts,
+            }
+        } else {
+            ViewCleanupCheckpoint::None
+        };
+        self.checkpoint_view_registration(actions, standalone, cleanup)
+            .await?;
+        Ok(settled)
     }
 }

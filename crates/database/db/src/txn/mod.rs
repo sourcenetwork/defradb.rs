@@ -158,6 +158,24 @@ pub(crate) struct ViewRegistrationEvidence {
     pub(crate) created: Vec<RegisteredAcpObject>,
     pub(crate) unattributed: Vec<RegisteredAcpObject>,
     pub(crate) receipts: Vec<(RegisteredAcpObject, acp::VeraRegistrationReceipt)>,
+    pub(crate) handoffs: Vec<acp::ViewRegistrationHandoff>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ViewRegistrationIntent {
+    pub(crate) id: acp::AppAttemptId,
+    pub(crate) objects: Vec<RegisteredAcpObject>,
+    pub(crate) handoff: Option<acp::ViewRegistrationHandoff>,
+}
+
+pub(crate) trait ViewRegistrationCheckpoint<Future>:
+    FnOnce(Vec<RegisteredAcpObject>, Vec<acp::ViewRegistrationAttempt>) -> Future
+{
+}
+
+impl<Checkpoint, Future> ViewRegistrationCheckpoint<Future> for Checkpoint where
+    Checkpoint: FnOnce(Vec<RegisteredAcpObject>, Vec<acp::ViewRegistrationAttempt>) -> Future
+{
 }
 
 /// A registration that failed, with its evidence kept for cleanup.
@@ -167,21 +185,6 @@ pub(crate) struct PartialRegistration {
 }
 
 impl OwedAcpRegistration {
-    pub(crate) fn cleanup_candidates(&self) -> Vec<RegisteredAcpObject> {
-        self.schemas
-            .iter()
-            .filter(|schema| schema.is_branchable)
-            .filter_map(|schema| {
-                let policy = schema.policy.as_ref()?;
-                Some(RegisteredAcpObject {
-                    policy_id: policy.id.clone(),
-                    resource: policy.resource_name.clone(),
-                    object_id: schema.collection_id.clone(),
-                })
-            })
-            .collect()
-    }
-
     /// The collections whose ACP objects it registers.
     pub(crate) fn object_ids(&self) -> Vec<String> {
         self.schemas
@@ -220,16 +223,33 @@ impl OwedAcpRegistration {
     }
 
     pub(crate) async fn run(self) -> Result<()> {
-        self.run_keeping_prefix()
+        self.run_registration(false, |_, _| std::future::ready(Ok(())))
             .await
             .map(|_| ())
             .map_err(|partial| partial.error)
     }
 
     /// [`Self::run`], preserving the provider's attribution on either outcome.
-    pub(crate) async fn run_keeping_prefix(
+    pub(crate) async fn run_keeping_prefix<Checkpoint, Future>(
         self,
-    ) -> std::result::Result<ViewRegistrationEvidence, Box<PartialRegistration>> {
+        checkpoint: Checkpoint,
+    ) -> std::result::Result<ViewRegistrationEvidence, Box<PartialRegistration>>
+    where
+        Checkpoint: ViewRegistrationCheckpoint<Future>,
+        Future: std::future::Future<Output = Result<()>>,
+    {
+        self.run_registration(true, checkpoint).await
+    }
+
+    async fn run_registration<Checkpoint, Future>(
+        self,
+        view: bool,
+        checkpoint: Checkpoint,
+    ) -> std::result::Result<ViewRegistrationEvidence, Box<PartialRegistration>>
+    where
+        Checkpoint: ViewRegistrationCheckpoint<Future>,
+        Future: std::future::Future<Output = Result<()>>,
+    {
         let creator = self.creator;
         let schemas = self.schemas;
         let restoration = self.shared_transport_sentinel;
@@ -252,15 +272,17 @@ impl OwedAcpRegistration {
                             && schema.policy.as_ref().is_some_and(|policy| {
                                 policy.id == query.policy && policy.resource_name == query.resource
                             });
-                        let verified = acp
-                            .verify_transport_sentinel(query)
-                            .await
-                            .map_err(|error| (error, ViewRegistrationEvidence::default()))?;
+                        let verified =
+                            acp.verify_transport_sentinel(query)
+                                .await
+                                .map_err(|error| {
+                                    (Error::from(error), ViewRegistrationEvidence::default())
+                                })?;
                         if !matching || !verified {
                             return Err((
-                                acp::Error::PermissionDenied(
+                                Error::from(acp::Error::PermissionDenied(
                                     "shared transport sentinel evidence does not match".into(),
-                                ),
+                                )),
                                 ViewRegistrationEvidence::default(),
                             ));
                         }
@@ -272,7 +294,7 @@ impl OwedAcpRegistration {
                         schema,
                     )
                     .await
-                    .map_err(|error| (error, ViewRegistrationEvidence::default()))?
+                    .map_err(|error| (Error::from(error), ViewRegistrationEvidence::default()))?
                     {
                         if !owed.contains(&object) {
                             owed.push(object);
@@ -286,8 +308,30 @@ impl OwedAcpRegistration {
                 }
                 if owed.is_empty() {
                     Ok(ViewRegistrationEvidence::default())
+                } else if !view {
+                    acp.register_objects(&creator, &owed)
+                        .await
+                        .map(|()| ViewRegistrationEvidence::default())
+                        .map_err(|error| (Error::from(error), ViewRegistrationEvidence::default()))
                 } else {
-                    let answer = acp.register_view_objects(&creator, &owed).await;
+                    let mut attempts = Vec::new();
+                    if let Some(limit) = acp.view_registration_batch_limit() {
+                        for start in (0..owed.len()).step_by(limit.get()) {
+                            let len = (owed.len() - start).min(limit.get());
+                            if len > 1 {
+                                attempts.push(registration_attempt(start, len));
+                            }
+                            attempts.extend(
+                                (start..start + len).map(|index| registration_attempt(index, 1)),
+                            );
+                        }
+                    }
+                    checkpoint(registered.clone(), attempts.clone())
+                        .await
+                        .map_err(|error| (error, ViewRegistrationEvidence::default()))?;
+                    let (answer, handoffs) = acp
+                        .register_bound_view_objects(&creator, &owed, &attempts)
+                        .await;
                     let resolve = |indices: Vec<usize>| {
                         indices
                             .into_iter()
@@ -304,6 +348,7 @@ impl OwedAcpRegistration {
                                 Some((registered.get(index)?.clone(), receipt))
                             })
                             .collect(),
+                        handoffs,
                     };
                     match answer.result {
                         Ok(()) => Ok(evidence),
@@ -312,19 +357,14 @@ impl OwedAcpRegistration {
                                 acp::Error::Registration(failure) => failure.error,
                                 error => error,
                             };
-                            Err((error, evidence))
+                            Err((Error::from(error), evidence))
                         }
                     }
                 }
             },
         )
         .await
-        .map_err(|(error, evidence)| {
-            Box::new(PartialRegistration {
-                error: Error::from(error),
-                evidence,
-            })
-        })
+        .map_err(|(error, evidence)| Box::new(PartialRegistration { error, evidence }))
     }
 
     pub(crate) async fn unregister(
@@ -366,6 +406,14 @@ impl OwedAcpRegistration {
         )
         .await
         .map_err(Error::from)
+    }
+}
+
+fn registration_attempt(start: usize, len: usize) -> acp::ViewRegistrationAttempt {
+    acp::ViewRegistrationAttempt {
+        id: acp::AppAttemptId::from_bytes(rand::random()),
+        start,
+        len,
     }
 }
 
