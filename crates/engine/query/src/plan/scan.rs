@@ -24,6 +24,22 @@ use crate::planner::{Doc, ExecInfo, PlanNode};
 /// before it falls back to scoring the whole collection.
 pub(crate) const MAX_VECTOR_CANDIDATES: usize = 4096;
 
+fn point_id_in_conditions(conditions: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    if let Some(id) = conditions
+        .get("_docID")
+        .and_then(|value| value.as_object())
+        .and_then(|ops| ops.get("_eq"))
+        .and_then(|value| value.as_str())
+    {
+        return Some(id);
+    }
+    conditions
+        .get("_and")
+        .and_then(|value| value.as_array())?
+        .iter()
+        .find_map(|item| point_id_in_conditions(item.as_object()?))
+}
+
 /// ScanNode scans documents from a collection.
 ///
 /// This is the primary data source node in query plans.
@@ -49,6 +65,10 @@ pub struct ScanNode {
     filter: Option<Filter>,
     /// Optional document IDs supplied separately from the scan filter
     doc_ids: Option<Vec<String>>,
+    /// Exact document ID derived from the query filter when the full filter is
+    /// evaluated above this scan (e.g., a complex `_and` combining `_docID`
+    /// with a nested JSON or relation conjunct).
+    point_doc_id: Option<String>,
     /// Documents this scan is restricted to, by short id.
     ///
     /// The fetcher seeks each short id. Multiple [`ScanNode::doc_ids`] still
@@ -122,6 +142,7 @@ impl ScanNode {
             document_mapping,
             filter: None,
             doc_ids: None,
+            point_doc_id: None,
             doc_short_ids: None,
             chunk_source_index: None,
             chunk_source_ids: None,
@@ -357,6 +378,13 @@ impl ScanNode {
         self
     }
 
+    /// Set an exact document ID derived from the query filter when the full
+    /// filter is evaluated above this scan rather than pushed into `ScanNode`.
+    pub(crate) fn with_point_doc_id(mut self, doc_id: String) -> Self {
+        self.point_doc_id = Some(doc_id);
+        self
+    }
+
     /// Set whether to include deleted documents
     pub fn with_show_deleted(mut self, show_deleted: bool) -> Self {
         self.show_deleted = show_deleted;
@@ -384,7 +412,12 @@ impl ScanNode {
     /// A root equality is conjunctive with the remaining filter. Keep that
     /// filter on the fetched document; narrowing cannot satisfy its other terms.
     fn point_id(&self) -> Option<&str> {
-        Self::point_id_for(self.doc_ids.as_deref(), self.filter.as_ref())
+        if let Some(ids) = self.doc_ids.as_deref() {
+            return (ids.len() == 1).then(|| ids[0].as_str());
+        }
+        self.point_doc_id
+            .as_deref()
+            .or_else(|| Self::point_id_for(None, self.filter.as_ref()))
     }
 
     pub(crate) fn point_id_for<'a>(
@@ -394,12 +427,7 @@ impl ScanNode {
         if let Some(ids) = doc_ids {
             return (ids.len() == 1).then(|| ids[0].as_str());
         }
-        filter?
-            .conditions()
-            .get("_docID")?
-            .as_object()?
-            .get("_eq")?
-            .as_str()
+        point_id_in_conditions(filter?.conditions())
     }
 
     pub(crate) fn with_chunk_source_index(mut self, index_name: String) -> Self {
@@ -1092,6 +1120,77 @@ mod stream_tests {
         workers::block_on(async {
             let mut node = ScanNode::new(collection_fixture(), mapping_fixture());
             assert!(node.init().await.is_err());
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn point_id_for_handles_nested_and_without_lifting_or_or_not() {
+        let nested_and = Filter::from_conditions(serde_json::Map::from_iter([(
+            "_and".to_string(),
+            serde_json::json!([
+                {"meta": {"k": {"_eq": "v"}}},
+                {"_and": [{"_docID": {"_eq": "doc-nested"}}]}
+            ]),
+        )]));
+        assert_eq!(
+            ScanNode::point_id_for(None, Some(&nested_and)),
+            Some("doc-nested")
+        );
+
+        let or_filter = Filter::from_conditions(serde_json::Map::from_iter([(
+            "_or".to_string(),
+            serde_json::json!([
+                {"_docID": {"_eq": "doc-or"}},
+                {"meta": {"k": {"_eq": "v"}}}
+            ]),
+        )]));
+        assert_eq!(ScanNode::point_id_for(None, Some(&or_filter)), None);
+
+        let not_filter = Filter::from_conditions(serde_json::Map::from_iter([(
+            "_not".to_string(),
+            serde_json::json!({"_docID": {"_eq": "doc-not"}}),
+        )]));
+        assert_eq!(ScanNode::point_id_for(None, Some(&not_filter)), None);
+
+        let and_with_or = Filter::from_conditions(serde_json::Map::from_iter([(
+            "_and".to_string(),
+            serde_json::json!([
+                {"_or": [{"_docID": {"_eq": "doc-or"}}, {"name": {"_eq": "Alice"}}]},
+                {"meta": {"k": {"_eq": "v"}}}
+            ]),
+        )]));
+        assert_eq!(ScanNode::point_id_for(None, Some(&and_with_or)), None);
+    }
+
+    #[test]
+    fn with_point_doc_id_seeks_without_changing_explain() {
+        workers::block_on(async {
+            let id = document::DocID::new_v0_from_seed("point-doc-id");
+            let doc = Document::with_id(id.clone(), crate::test_utils::test_collection(&[]));
+            let pulled = Arc::new(AtomicUsize::new(0));
+            let mut docs = vec![(crate::test_utils::test_doc(&[]), false); 10];
+            docs.push((doc, false));
+            let fetcher = Arc::new(CountingFetcher {
+                docs,
+                pulled: pulled.clone(),
+            });
+            let mut node = ScanNode::new(collection_fixture(), mapping_fixture())
+                .with_fetcher(fetcher)
+                .with_point_doc_id(id.to_string());
+
+            let explain = node.explain();
+            assert_eq!(explain["scanNode"]["filter"], serde_json::json!(null));
+            assert_eq!(
+                explain["scanNode"]["prefixes"],
+                serde_json::json!([format!("/{}", collection_fixture().resolved_root_id())])
+            );
+
+            node.init().await.unwrap();
+            assert!(node.next().await.unwrap());
+            assert_eq!(node.value().doc_id(), Some(id.to_string().as_str()));
+            assert!(!node.next().await.unwrap());
+            assert_eq!(pulled.load(Ordering::SeqCst), 0);
         })
         .unwrap()
     }

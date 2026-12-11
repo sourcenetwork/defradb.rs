@@ -69,7 +69,7 @@ fn raw_pages_stay_within_the_byte_limit_and_keep_every_document() {
         let fetcher = db::AutoCommitFetcher::new(db);
 
         let mut scan = fetcher
-            .open_raw_collection_stream("Blob", false, false, None)
+            .open_raw_collection_stream("Blob", &version.version_id, false, false, None)
             .await
             .unwrap()
             .unwrap();
@@ -90,7 +90,7 @@ fn raw_pages_stay_within_the_byte_limit_and_keep_every_document() {
             cursor_seek: None,
         };
         let mut index = fetcher
-            .open_raw_index_stream("Blob", &params, false, false, None)
+            .open_raw_index_stream("Blob", &version.version_id, &params, false, false, None)
             .await
             .unwrap()
             .unwrap();

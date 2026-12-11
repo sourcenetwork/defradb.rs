@@ -37,6 +37,11 @@ pub enum AddCollectionError {
     /// The node's own storage failed while serving the request.
     #[error("{0}")]
     Storage(String),
+    /// Node access control could not decide or record in the transaction that
+    /// creates the collections, so nothing was created. The typed cause is
+    /// kept, as the explicit-transaction add keeps it; its text is unchanged.
+    #[error(transparent)]
+    Nac(crate::nac::error::Error),
 }
 
 impl AddCollectionError {
@@ -45,6 +50,17 @@ impl AddCollectionError {
         match self {
             Self::UnsupportedFieldType(refusals) => Some(refusals.code()),
             _ => None,
+        }
+    }
+
+    /// The answer an add gives for `error`: a refusal keeps its own variant,
+    /// node access control keeps its typed cause, and anything else is the
+    /// creating transaction's failure in text.
+    pub(crate) fn wrapping(error: crate::Error) -> Self {
+        match error {
+            crate::Error::AddCollection(refused) => refused,
+            crate::Error::Nac(source) => Self::Nac(source),
+            other => Self::Create(other.to_string()),
         }
     }
 }

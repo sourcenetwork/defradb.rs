@@ -22,8 +22,10 @@ mod relay;
 mod request_write;
 mod send_ahead;
 mod sticky_disconnect;
+mod tcp_carrier;
 mod topics;
 mod two_stream;
+mod ws_carrier;
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -64,7 +66,7 @@ pub(super) async fn hub_with(relay: bool) -> String {
     let mut config = HubConfig::new(seed(), loopback());
     config.relay = relay;
     config.members = crate::PincAllowlistConfig::AcceptAll;
-    let (ticket, task) = spawn_hub(config, edge::testing::edge()).await.unwrap();
+    let (ticket, _, task) = spawn_hub(config, edge::testing::edge()).await.unwrap();
     // ponytail: the hub runs until the test edge closes with the process.
     std::mem::forget(task);
     ticket

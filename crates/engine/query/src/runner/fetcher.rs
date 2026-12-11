@@ -418,18 +418,26 @@ impl DocFetcher for FetcherWrapper {
     async fn open_raw_collection_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
     ) -> Result<Option<Box<dyn RawDocStream>>> {
         self.get_fetcher()
-            .open_raw_collection_stream(collection_name, show_deleted, need_doc_id, limit_hint)
+            .open_raw_collection_stream(
+                collection_name,
+                expected_version_id,
+                show_deleted,
+                need_doc_id,
+                limit_hint,
+            )
             .await
     }
 
     async fn open_raw_index_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         params: &IndexScanParams,
         show_deleted: bool,
         need_doc_id: bool,
@@ -441,6 +449,7 @@ impl DocFetcher for FetcherWrapper {
         self.get_fetcher()
             .open_raw_index_stream(
                 collection_name,
+                expected_version_id,
                 params,
                 show_deleted,
                 need_doc_id,

@@ -160,4 +160,413 @@ theorem case_nodes_linear (depth : Nat) : caseNodes depth = 3 * depth + 1 := by
   -- One more level adds three nodes to a count that was already 3 * n + 1.
   | succ n ih => unfold caseNodes; omega
 
+-- Abstract filter tree matching `point_id_in_conditions` in `crates/engine/query/src/plan/scan.rs`
+-- and index selection in `crates/engine/query/src/sagax_bridge/lower.rs`.
+inductive FilterShape where
+  -- Direct `_docID: {_eq: "..."}` predicate.
+  | docIdEq
+  -- Conjunction `_and: [f1, ..., fn]`.
+  | conj (children : List FilterShape)
+  -- Disjunction `_or` whose branches can be served by secondary indexes (`or_filter_to_index_scan`).
+  | indexedOr
+  -- Equality/range predicate served by a secondary index (`select_best_index`).
+  | indexedField
+  -- Any other predicate (unindexed scalar, `_not`, non-indexed `_or`, etc.).
+  | other
+
+mutual
+  -- Mirrors `point_id_in_conditions`: recursively checks whether a filter narrows to an exact
+  -- `_docID` via `_eq`, descending only through `_and` (`conj`).
+  def hasPointDocId : FilterShape → Bool
+    | FilterShape.docIdEq => true
+    | FilterShape.conj children => hasPointDocIdList children
+    | FilterShape.indexedOr => false
+    | FilterShape.indexedField => false
+    | FilterShape.other => false
+
+  -- Checks whether any conjunct in a `_and` list narrows to an exact `_docID`.
+  def hasPointDocIdList : List FilterShape → Bool
+    | [] => false
+    | c :: cs => hasPointDocId c || hasPointDocIdList cs
+end
+
+-- If any element of a conjunction list satisfies `hasPointDocId`, the list check returns true.
+theorem has_point_doc_id_list_of_mem {children : List FilterShape} {child : FilterShape}
+    (hMem : child ∈ children) (hPoint : hasPointDocId child = true) :
+    hasPointDocIdList children = true := by
+  induction children with
+  | nil => cases hMem
+  | cons c cs ih =>
+    cases hMem with
+    | head => simp [hasPointDocIdList, hPoint]
+    | tail _ hTail => simp [hasPointDocIdList, ih hTail]
+
+-- Structural witness that a filter tree contains `docIdEq` at the root or nested at arbitrary
+-- depth inside `_and` conjunctions (`conj`).
+inductive ContainsConjDocId : FilterShape → Prop where
+  | root : ContainsConjDocId FilterShape.docIdEq
+  | inConj {children : List FilterShape} {child : FilterShape} :
+      child ∈ children → ContainsConjDocId child → ContainsConjDocId (FilterShape.conj children)
+
+-- Any filter containing a conjunctive `docIdEq` at any `_and` depth is detected by `hasPointDocId`.
+theorem contains_conj_doc_id_implies_has_point_doc_id {f : FilterShape}
+    (h : ContainsConjDocId f) : hasPointDocId f = true := by
+  induction h with
+  | root => rfl
+  | inConj hMem _ ih => exact has_point_doc_id_list_of_mem hMem ih
+
+-- Query shapes handled by `crates/engine/query/src/sagax_bridge/lower.rs`.
+inductive QueryShape where
+  -- Flat select (`lower_flat_select`).
+  | flat (filter : Option FilterShape)
+  -- Top-level scalar aggregate (`lower_top_level_aggregate`) carrying `target.filter`.
+  | topLevelAggregate (targetFilter : Option FilterShape)
+  -- Grouped select (`lower_group_by`).
+  | groupBy (filter : Option FilterShape)
+
+-- The filter inspected by the lowering gate and index selector for each query shape.
+def QueryShape.effectiveFilter : QueryShape → Option FilterShape
+  | QueryShape.flat f => f
+  | QueryShape.topLevelAggregate tf => tf
+  | QueryShape.groupBy f => f
+
+-- Whether a query shape can fall back to an ordering index when no filter index matches.
+def QueryShape.supportsOrderingIndex : QueryShape → Bool
+  | QueryShape.flat _ => true
+  | QueryShape.topLevelAggregate _ => false
+  | QueryShape.groupBy _ => true
+
+-- Lowering outcome of `lower_select` / `lower_top_level_aggregate` / `lower_group_by`.
+inductive LoweringOutcome where
+  -- Declined by sagax (`Ok(None)`), returning control to `execute_select_attempt`
+  -- (`crates/engine/query/src/runner/query/select.rs`).
+  | deferToPlanner
+  -- Lowered to an indexed `RawIndexStream`.
+  | loweredIndexScan
+  -- Lowered to a `RawCollectionStream`.
+  | loweredCollectionScan
+  deriving DecidableEq
+
+-- Inputs to the sagax lowering decision (`crates/engine/query/src/sagax_bridge/lower.rs`).
+structure LoweringInput where
+  shape : QueryShape
+  hasDocIds : Bool
+  showDeleted : Bool
+  supportsIndexQueries : Bool
+  hasIndexes : Bool
+  hasOrderingIndex : Bool
+
+-- Decision function modelling `lower_select`, `lower_top_level_aggregate`, `lower_group_by`,
+-- and `select_index_plan` in `crates/engine/query/src/sagax_bridge/lower.rs`.
+def decideLowering (inp : LoweringInput) : LoweringOutcome :=
+  let filter := inp.shape.effectiveFilter
+  let isPointDocId := filter.map hasPointDocId |>.getD false
+  if inp.hasDocIds || (!inp.showDeleted && isPointDocId) then
+    LoweringOutcome.deferToPlanner
+  else if inp.supportsIndexQueries && !inp.showDeleted && inp.hasIndexes then
+    match filter with
+    | some FilterShape.indexedField => LoweringOutcome.loweredIndexScan
+    | some FilterShape.indexedOr => LoweringOutcome.deferToPlanner
+    | _ =>
+      if inp.hasOrderingIndex && inp.shape.supportsOrderingIndex then
+        LoweringOutcome.loweredIndexScan
+      else
+        LoweringOutcome.loweredCollectionScan
+  else
+    LoweringOutcome.loweredCollectionScan
+
+-- Promise: any live query (flat select, top-level aggregate, or groupBy) whose effective filter
+-- contains a conjunctive `_docID: {_eq}` at any `_and` nesting depth is declined by sagax
+-- lowering (`deferToPlanner`) rather than lowered to a streaming scan.
+theorem point_doc_id_filter_never_lowers_to_scan (inp : LoweringInput) (f : FilterShape)
+    (hLive : inp.showDeleted = false)
+    (hFilter : inp.shape.effectiveFilter = some f)
+    (hDocId : ContainsConjDocId f) :
+    decideLowering inp = LoweringOutcome.deferToPlanner := by
+  have hPoint := contains_conj_doc_id_implies_has_point_doc_id hDocId
+  simp [decideLowering, hLive, hFilter, hPoint]
+
+-- Top-level aggregate routing in `execute_select_attempt`
+-- (`crates/engine/query/src/runner/query/select.rs`) once sagax lowering defers.
+inductive TopLevelAggregateRoute where
+  -- Routed to `execute_top_level_aggregate_with_planner`, where `ScanNode::point_id_for`
+  -- issues a validated `get_by_ids` point read for exact `_docID: {_eq}` filters.
+  | planner
+  -- Routed to `execute_top_level_aggregate` (unvalidated `fetcher.get_all` scan).
+  | fullScan
+  deriving DecidableEq
+
+-- Decision function modelling the top-level aggregate routing branch in
+-- `execute_select_attempt` (`crates/engine/query/src/runner/query/select.rs`).
+def routeTopLevelAggregate (inp : LoweringInput) (hasRelationFilter isChunk : Bool)
+    (targetFilter : Option FilterShape) : TopLevelAggregateRoute :=
+  let canUseIndex := inp.supportsIndexQueries && inp.hasIndexes && targetFilter.isSome
+  let isPointRead := !inp.showDeleted && (targetFilter.map hasPointDocId |>.getD false)
+  if hasRelationFilter || canUseIndex || isPointRead || isChunk then
+    TopLevelAggregateRoute.planner
+  else
+    TopLevelAggregateRoute.fullScan
+
+-- Promise: a live top-level aggregate whose target filter contains a conjunctive `_docID: {_eq}`
+-- at any `_and` depth both defers out of sagax lowering and routes to the planner (not the
+-- unvalidated full scan), whether or not the collection defines any secondary indexes.
+theorem top_level_aggregate_point_doc_id_routes_to_planner (inp : LoweringInput)
+    (f : FilterShape) (hasRelationFilter isChunk : Bool)
+    (hShape : inp.shape = QueryShape.topLevelAggregate (some f))
+    (hLive : inp.showDeleted = false)
+    (hDocId : ContainsConjDocId f) :
+    decideLowering inp = LoweringOutcome.deferToPlanner ∧
+      routeTopLevelAggregate inp hasRelationFilter isChunk (some f) =
+        TopLevelAggregateRoute.planner := by
+  have hPoint := contains_conj_doc_id_implies_has_point_doc_id hDocId
+  refine ⟨?_, ?_⟩
+  · exact point_doc_id_filter_never_lowers_to_scan inp f hLive
+      (by simp [hShape, QueryShape.effectiveFilter]) hDocId
+  · simp [routeTopLevelAggregate, hLive, hPoint]
+
+-- Promise: a live top-level aggregate with an indexed `_or` target filter never drops to an
+-- unindexed collection scan when index queries are supported and the collection has indexes.
+theorem top_level_aggregate_indexed_or_never_collection_scans (inp : LoweringInput)
+    (hShape : inp.shape = QueryShape.topLevelAggregate (some FilterShape.indexedOr))
+    (hLive : inp.showDeleted = false)
+    (hIdxSupport : inp.supportsIndexQueries = true)
+    (hHasIdx : inp.hasIndexes = true) :
+    decideLowering inp ≠ LoweringOutcome.loweredCollectionScan := by
+  cases hDoc : inp.hasDocIds <;>
+    simp [decideLowering, QueryShape.effectiveFilter, hasPointDocId,
+      hShape, hLive, hIdxSupport, hHasIdx, hDoc]
+
+-- Promise: a live `groupBy` query with an indexed filter never drops to an unindexed
+-- collection scan when index queries are supported and the collection has indexes.
+theorem group_by_indexed_filter_never_collection_scans (inp : LoweringInput)
+    (hShape : inp.shape = QueryShape.groupBy (some FilterShape.indexedField))
+    (hLive : inp.showDeleted = false)
+    (hIdxSupport : inp.supportsIndexQueries = true)
+    (hHasIdx : inp.hasIndexes = true) :
+    decideLowering inp ≠ LoweringOutcome.loweredCollectionScan := by
+  cases hDoc : inp.hasDocIds <;>
+    simp [decideLowering, QueryShape.effectiveFilter, hasPointDocId,
+      hShape, hLive, hIdxSupport, hHasIdx, hDoc]
+
+-- Promise: a live flat select with a non-indexed filter and a matching ordering index uses
+-- an index scan rather than dropping to an unindexed collection scan.
+theorem non_indexed_filter_with_ordering_index_never_collection_scans (inp : LoweringInput)
+    (hShape : inp.shape = QueryShape.flat (some FilterShape.other))
+    (hLive : inp.showDeleted = false)
+    (hIdxSupport : inp.supportsIndexQueries = true)
+    (hHasIdx : inp.hasIndexes = true)
+    (hOrderIdx : inp.hasOrderingIndex = true) :
+    decideLowering inp ≠ LoweringOutcome.loweredCollectionScan := by
+  cases hDoc : inp.hasDocIds <;>
+    simp [decideLowering, QueryShape.effectiveFilter, QueryShape.supportsOrderingIndex,
+      hasPointDocId, hShape, hLive, hIdxSupport, hHasIdx, hOrderIdx, hDoc]
+
+-- Raw stream implementations in `crates/database/db/src/read/sagax_raw.rs`.
+inductive StreamKind where
+  -- `RawCollectionStream` (ascending collection scan).
+  | collection
+  -- `RawIndexStream` (index entries joined with raw document bodies).
+  | index
+
+-- How a raw stream checks a visited document's deletion marker.
+inductive MarkerStrategy where
+  -- Ascending `DeletedCursor` keys-only iterator (`ScanCheck::Stretch`, read-only only).
+  | deletedCursor
+  -- Lazy `has_no_markers` prefix probe (read-only index scans only).
+  | lazyNoMarkersProbe
+  -- Per-document validated `collection.is_deleted` (`datastore.has`) point read.
+  | perDocPointRead
+  deriving DecidableEq
+
+-- Strategy selector in `RawCollectionStream::open` and `RawIndexStream::open`.
+-- The concurrent-delete commit-validation race that requires this gate is verified in
+-- `proofs/tla/SagaxRawStreamIsolation.tla`.
+def selectMarkerStrategy (kind : StreamKind) (readOnly : Bool) : MarkerStrategy :=
+  if !readOnly then
+    MarkerStrategy.perDocPointRead
+  else
+    match kind with
+    | StreamKind.collection => MarkerStrategy.deletedCursor
+    | StreamKind.index => MarkerStrategy.lazyNoMarkersProbe
+
+-- Pure decision lemma: `selectMarkerStrategy` picks `perDocPointRead` for writable streams.
+-- Commit-time conflict under concurrent soft-delete is verified by
+-- `INV_WritableCollectionDeleteConflicts` and `INV_WritableIndexDeleteConflicts` in
+-- `proofs/tla/SagaxRawStreamIsolation.tla`.
+theorem writable_raw_stream_uses_per_doc_point_read (kind : StreamKind) :
+    selectMarkerStrategy kind false = MarkerStrategy.perDocPointRead := by
+  cases kind <;> rfl
+
+-- Corollary for indexed raw streams specifically.
+theorem writable_index_scan_never_elides_deleted_point_read :
+    selectMarkerStrategy StreamKind.index false = MarkerStrategy.perDocPointRead :=
+  writable_raw_stream_uses_per_doc_point_read StreamKind.index
+
+-- Snapshot-time facts checked before opening a raw zero-copy stream for sagax.
+-- Models crates/engine/query/src/sagax_bridge/mod.rs is_sagax_eligible_collection,
+-- crates/database/db/src/read/sagax_raw.rs raw_stream_matches, and
+-- crates/database/db/src/read/lensed/autocommit/migration.rs has_migrations_in_systemstore.
+structure RawStreamCheck where
+  -- Version ID the query was lowered against.
+  expectedVersion : Nat
+  -- Version ID actually loaded inside the stream's read snapshot.
+  snapshotVersion : Nat
+  -- Whether the snapshot's collection still holds the index the plan lowered against.
+  indexInSnapshot : Bool
+  -- Whether the snapshot collection carries an inline ACP policy.
+  hasPolicy : Bool
+  -- Whether the snapshot collection carries a synced policy CID binding.
+  hasPolicyCid : Bool
+  -- Whether the snapshot collection is a view.
+  isView : Bool
+  -- Whether the snapshot collection is a `@chunk` child collection.
+  isChunk : Bool
+  -- Whether the snapshot collection is embedded-only.
+  isEmbeddedOnly : Bool
+  -- Whether any version of the collection in the snapshot has a lens transform.
+  hasMigrations : Bool
+
+-- Whether the collection schema itself is eligible for raw sagax execution and P2P catalog registration.
+def isCollectionEligible (c : RawStreamCheck) : Bool :=
+  -- No inline policy, no bound policy CID, not a view, not a chunk collection, and not embedded-only.
+  !c.hasPolicy && !c.hasPolicyCid && !c.isView && !c.isChunk && !c.isEmbeddedOnly
+
+-- Whether a raw stream may be opened in the read snapshot: the version matches, the schema is
+-- eligible, and no lens migration applies in that snapshot.
+def admitRawStream (c : RawStreamCheck) : Bool :=
+  -- Version match closes TOCTOU schema/policy swaps and pinned-version bypasses; eligibility and
+  -- migration checks ensure ACP, views, chunks, and lenses are never skipped.
+  (c.expectedVersion == c.snapshotVersion) && isCollectionEligible c && !c.hasMigrations
+
+-- Promise: a raw stream is never opened when the snapshot's collection version differs from the
+-- version the query was lowered against.
+theorem raw_stream_rejects_version_mismatch (c : RawStreamCheck)
+    (hDiff : c.expectedVersion ≠ c.snapshotVersion) :
+    admitRawStream c = false := by
+  -- Because the two version IDs differ, their boolean equality check evaluates to false.
+  have hNeq : (c.expectedVersion == c.snapshotVersion) = false := beq_false_of_ne hDiff
+  -- Substituting false into the leading conjunction short-circuits admission to false.
+  simp [admitRawStream, hNeq]
+
+-- Whether a raw index stream may be opened in the read snapshot: collection admission, plus the
+-- index the plan lowered against still being in the snapshot. A dropped index keeps the version
+-- ID, so only this check can tell the plan is stale.
+def admitRawIndexStream (c : RawStreamCheck) : Bool :=
+  -- The index must be there for the plan to read what it planned to read.
+  admitRawStream c && c.indexInSnapshot
+
+-- Promise: a raw index stream is never opened for an index the snapshot no longer holds, which is
+-- what a plan lowered before the index was dropped names.
+theorem raw_stream_rejects_dropped_index (c : RawStreamCheck)
+    (hDropped : c.indexInSnapshot = false) :
+    admitRawIndexStream c = false := by
+  -- The trailing conjunct is false.
+  simp [admitRawIndexStream, hDropped]
+
+-- Promise: a raw stream is never opened for a collection with a policy, policy CID, view query,
+-- chunk parent, embedded-only flag, or lens migration.
+theorem raw_stream_rejects_protected_or_migrated (c : RawStreamCheck)
+    (hBlocked : c.hasPolicy = true ∨ c.hasPolicyCid = true ∨ c.isView = true ∨
+      c.isChunk = true ∨ c.isEmbeddedOnly = true ∨ c.hasMigrations = true) :
+    admitRawStream c = false := by
+  -- Inspect whichever blocking condition holds; each forces a negated conjunct to false.
+  rcases hBlocked with h | h | h | h | h | h <;>
+    simp [admitRawStream, isCollectionEligible, h]
+
+-- Transaction context checked before a select may touch global sagax bindings or remembered queries.
+-- Models crates/engine/query/src/runner/query/select.rs and
+-- crates/engine/query/src/runner/turn.rs.
+structure TxnSagaxGate where
+  -- Whether the request runs inside an explicit transaction.
+  inExplicitTxn : Bool
+  -- Whether the transaction is read-only.
+  isReadonly : Bool
+  -- Whether the collection schema matches the database's committed schema.
+  matchesCommittedSchema : Bool
+
+-- Whether lowering through the shared sagax runtime is allowed without polluting global bindings.
+def mayLowerInTxn (g : TxnSagaxGate) : Bool :=
+  -- Read-only transactions see only committed schemas; writable ones must match committed state.
+  g.isReadonly || g.matchesCommittedSchema
+
+-- Whether a query may be stored in the global remembered-query cache.
+def mayRememberInTxn (g : TxnSagaxGate) : Bool :=
+  -- Only standalone read-only queries may populate the global remembered cache.
+  !g.inExplicitTxn && g.isReadonly
+
+-- Request facts the select decides the fused path on before lowering.
+-- Models crates/engine/query/src/runner/query/select.rs QueryRunner::execute_select_attempt.
+structure SelectGate where
+  -- Whether the request selects a collection version rather than the active one.
+  selectsVersion : Bool
+  -- Whether the cached collection the plan would be lowered against is eligible.
+  collectionEligible : Bool
+
+-- Whether a select may answer on the fused path at all.
+def mayUseFusedPath (g : SelectGate) : Bool :=
+  -- A selected version may predate the policy its collection's active version binds, so the
+  -- fused path, which makes no access decision, never serves one.
+  !g.selectsVersion && g.collectionEligible
+
+-- Promise: a request that selects a collection version never answers on the fused path.
+theorem selected_version_never_uses_fused_path (g : SelectGate)
+    (hSelected : g.selectsVersion = true) :
+    mayUseFusedPath g = false := by
+  -- Negating true gives false, and false short-circuits the conjunction.
+  simp [mayUseFusedPath, hSelected]
+
+-- Promise: an uncommitted schema change inside a writable transaction never lowers through the
+-- global sagax runtime and never writes to the global remembered-query cache.
+theorem uncommitted_schema_never_pollutes_sagax (g : TxnSagaxGate)
+    (hWrite : g.isReadonly = false)
+    (hUncommitted : g.matchesCommittedSchema = false) :
+    mayLowerInTxn g = false ∧ mayRememberInTxn g = false := by
+  -- Both predicates reduce directly to false when writable and uncommitted.
+  simp [mayLowerInTxn, mayRememberInTxn, hWrite, hUncommitted]
+
+-- Promise: an explicit transaction never writes to the global remembered-query cache.
+theorem explicit_txn_never_remembers (g : TxnSagaxGate)
+    (hExplicit : g.inExplicitTxn = true) :
+    mayRememberInTxn g = false := by
+  -- Negating true gives false immediately.
+  simp [mayRememberInTxn, hExplicit]
+
+-- Result produced by running a remembered query through sagax.
+-- Models crates/engine/query/src/runner/remembered.rs run_remembered / answer_remembered.
+inductive RememberedOutcome where
+  -- The remembered plan produced a JSON answer.
+  | answered
+  -- The fetcher declined raw streaming (or an index owes a reindex), so Volcano should run.
+  | declined
+  -- Execution or the query deadline returned an error.
+  | failed
+
+-- Action the runner takes after attempting a remembered query.
+inductive RememberedAction where
+  -- Return the answered JSON response immediately.
+  | returnAnswer
+  -- Fall back to the full parse/plan/Volcano path.
+  | fallbackToVolcano
+  -- Return the execution or timeout error immediately without re-running the query.
+  | propagateError
+  deriving DecidableEq
+
+-- Decision mapping a remembered execution outcome to the runner's action.
+def handleRemembered (o : RememberedOutcome) : RememberedAction :=
+  match o with
+  -- Answered: return the result directly.
+  | RememberedOutcome.answered => RememberedAction.returnAnswer
+  -- Declined: fall back to Volcano cleanly.
+  | RememberedOutcome.declined => RememberedAction.fallbackToVolcano
+  -- Failed (including timeout): propagate the error immediately.
+  | RememberedOutcome.failed => RememberedAction.propagateError
+
+-- Promise: an execution or timeout error from a remembered query is propagated immediately and
+-- never triggers a second full query execution.
+theorem remembered_error_never_falls_back :
+    handleRemembered RememberedOutcome.failed = RememberedAction.propagateError ∧
+    handleRemembered RememberedOutcome.failed ≠ RememberedAction.fallbackToVolcano := by
+  -- Both conjuncts hold directly by definition unfolding and constructor distinctness.
+  exact ⟨rfl, by decide⟩
+
 end SagaxBridgeLowering

@@ -15,6 +15,33 @@ use crate::config::Config;
 use crate::error::Result;
 
 impl Node {
+    /// The pinc endpoint `config` describes: its bind, its public addresses,
+    /// the peers it admits, the hubs it names and its session limit, plus the
+    /// certificate it trusts beside the system's roots for a `wss://` hub
+    /// carrier. Split out of [`Node::setup_pinc_p2p`] so a test can read the
+    /// endpoint the CLI start path would build, without starting a node.
+    pub(crate) fn pinc_endpoint_config(
+        config: &Config,
+        seed: zeroize::Zeroizing<[u8; 32]>,
+        bind: std::net::SocketAddr,
+        node_identity: Option<Arc<identity::RawIdentity>>,
+    ) -> defra_pinc::PincEndpointConfig {
+        let mut endpoint = defra_pinc::PincEndpointConfig::new(seed, bind);
+        endpoint.public_addrs = config.net.pinc_public_addrs.clone();
+        endpoint.node_identity = node_identity;
+        endpoint.allowlist = if config.net.pinc_allowed_peers.is_empty() {
+            defra_pinc::PincAllowlistConfig::AcceptAll
+        } else {
+            defra_pinc::PincAllowlistConfig::Explicit(
+                config.net.pinc_allowed_peers.iter().cloned().collect(),
+            )
+        };
+        endpoint.hubs = config.net.pinc_hubs.clone();
+        endpoint.hub_ca = config.net.pinc_hub_ca.clone();
+        endpoint.max_connections = config.net.pinc_max_connections;
+        endpoint
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn setup_pinc_p2p(
         store: Arc<storage::DynStore>,
@@ -36,18 +63,7 @@ impl Node {
             Some(seed) => seed,
             None => defra_pinc::generate_seed()?,
         };
-        let mut endpoint = defra_pinc::PincEndpointConfig::new(seed, bind);
-        endpoint.public_addrs = config.net.pinc_public_addrs.clone();
-        endpoint.node_identity = node_identity;
-        endpoint.allowlist = if config.net.pinc_allowed_peers.is_empty() {
-            defra_pinc::PincAllowlistConfig::AcceptAll
-        } else {
-            defra_pinc::PincAllowlistConfig::Explicit(
-                config.net.pinc_allowed_peers.iter().cloned().collect(),
-            )
-        };
-        endpoint.hubs = config.net.pinc_hubs.clone();
-        endpoint.max_connections = config.net.pinc_max_connections;
+        let endpoint = Self::pinc_endpoint_config(config, seed, bind, node_identity);
         // Without a hub topics reach no peer, which matters only to a node
         // configured to have some: a peerless node starts quietly.
         match (endpoint.hubs.is_empty(), config.net.peers.is_empty()) {

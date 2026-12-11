@@ -18,7 +18,7 @@ mod server_query;
 
 use clap::Args;
 
-use crate::config::Config;
+use crate::config::{Config, NetSetting};
 use crate::error::{Error, Result};
 use identity::Identity;
 use storage::backends::DurabilityMode;
@@ -64,9 +64,16 @@ pub struct StartArgs {
     #[arg(long, value_delimiter = ',')]
     pub pinc_public_addrs: Option<Vec<std::net::SocketAddr>>,
 
-    /// The pinc hubs topics run through, each `<peer id>@<udp address>`
+    /// The pinc hubs topics run through, each `<peer id>@<address>` with one
+    /// address: `<ip>:<port>` for UDP, `tcp://<ip>:<port>` for a plain TCP
+    /// carrier, `ws://<ip>:<port>` or `wss://<ip>:<port>` for a WebSocket one
     #[arg(long, value_delimiter = ',')]
     pub pinc_hubs: Option<Vec<String>>,
+
+    /// A PEM certificate the node trusts besides the system's roots when it
+    /// dials a `wss://` hub carrier (a self-signed hub's own)
+    #[arg(long)]
+    pub pinc_hub_ca: Option<std::path::PathBuf>,
 
     /// Peer ids allowed to open an inbound connection (default: any peer)
     #[arg(long, value_delimiter = ',')]
@@ -608,9 +615,11 @@ impl StartArgs {
         }
         if let Some(addr) = self.pinc_bind_addr {
             config.net.pinc_bind_addr = Some(addr);
+            config.net_setting_replaced(NetSetting::BindAddr);
         }
         if let Some(port) = self.pinc_bind_port {
             config.net.pinc_bind_port = Some(port);
+            config.net_setting_replaced(NetSetting::BindPort);
         }
         if let Some(addrs) = &self.pinc_public_addrs {
             config.net.pinc_public_addrs = addrs.clone();
@@ -618,8 +627,19 @@ impl StartArgs {
         if let Some(ref hubs) = self.pinc_hubs {
             config.net.pinc_hubs = hubs.clone();
         }
+        if let Some(ref ca) = self.pinc_hub_ca {
+            // `Config::load` resolved the file's paths against `rootdir`
+            // already; a flag given here is relative to the same directory,
+            // and the endpoint reads it from whatever the process's working
+            // directory is, so resolve it now.
+            config.net.pinc_hub_ca = Some(match ca.is_absolute() {
+                true => ca.clone(),
+                false => config.rootdir.join(ca),
+            });
+        }
         if let Some(ref peers) = self.pinc_allowed_peers {
             config.net.pinc_allowed_peers = peers.clone();
+            config.net_setting_replaced(NetSetting::Allowlist);
         }
         if let Some(max) = self.pinc_max_connections {
             config.net.pinc_max_connections = max;
@@ -809,6 +829,26 @@ impl StartArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--pinc-hub-ca` reaches the pinc endpoint the start path builds: a
+    /// node naming a self-signed `wss://` hub must dial with the CA trusted.
+    /// The embedder path copies it in `pinc_runtime`, and this is the CLI's.
+    #[test]
+    fn the_hub_ca_flag_reaches_the_pinc_endpoint() {
+        let mut config = Config::default();
+        config.net.pinc_hub_ca = Some(std::path::PathBuf::from("/srv/node/certs/hub.pem"));
+        let endpoint = Node::pinc_endpoint_config(
+            &config,
+            zeroize::Zeroizing::new([7u8; 32]),
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            None,
+        );
+        assert_eq!(
+            endpoint.hub_ca,
+            Some(std::path::PathBuf::from("/srv/node/certs/hub.pem")),
+            "a `wss://` hub's CA must reach the endpoint, or the handshake fails"
+        );
+    }
 
     const SECP256K1_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

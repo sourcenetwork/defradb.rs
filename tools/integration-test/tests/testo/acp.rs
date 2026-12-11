@@ -20,6 +20,7 @@ mod dac {
     mod avg;
     mod bind_existing;
     mod bind_existing_deactivate;
+    mod bind_existing_pinned;
     mod bls_identity;
     mod branchable {
         mod collection_commits;
@@ -93,6 +94,7 @@ mod dac {
         mod with_cid_shared_field;
     }
     mod owed_drain_retry;
+    mod query_fast_path;
     mod register_and_delete;
     mod register_and_read;
     mod register_and_update;
@@ -153,6 +155,8 @@ mod nac {
     mod add_p2p_document;
     mod add_p2p_replicator;
     mod add_view;
+    mod collection_grants;
+    mod collection_scope;
     mod connect_p2p_peer;
     mod core_decision;
     mod create_collection_grant;

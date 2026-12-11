@@ -301,7 +301,8 @@ where
         request: QueryRequest,
         handle: &TransactionHandle,
     ) -> QueryResponse {
-        let runner = self.for_query(&request);
+        let mut runner = self.for_query(&request);
+        runner.in_explicit_txn = true;
         let (context, deadline) = (runner.context(), runner.deadline());
         let outcome = runner
             .drive(&request, Start::Text, |job| {
@@ -573,6 +574,30 @@ where
             .await
     }
 
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        self.registry
+            .add_nac_collection_relationship_as(context, collection, relation, target_actor)
+            .await
+    }
+
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        self.registry
+            .delete_nac_collection_relationship_as(context, collection, relation, target_actor)
+            .await
+    }
+
     async fn set_migration_as(
         &self,
         context: &RequestContext,
@@ -813,6 +838,17 @@ where
                             )
                             .await
                     } else {
+                        let result = runner
+                            .execute_selects_internal(
+                                &selects,
+                                runner.fetcher.as_ref(),
+                                identity,
+                                &mut warnings,
+                            )
+                            .await?;
+                        // `run_prepared` serves one request outside any explicit
+                        // transaction; a transaction's turn skips remembering
+                        // itself (see `run_turn_with_delegation`).
                         if prepared.is_none() {
                             runner
                                 .remember(
@@ -824,14 +860,7 @@ where
                                 )
                                 .await;
                         }
-                        runner
-                            .execute_selects_internal(
-                                selects,
-                                runner.fetcher.as_ref(),
-                                identity,
-                                &mut warnings,
-                            )
-                            .await
+                        Ok(result)
                     }
                 }
                 ParsedOperation::Mutation {

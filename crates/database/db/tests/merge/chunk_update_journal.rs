@@ -310,9 +310,19 @@ async fn create_chunk_named(
     // A signed chunk keeps the ID of its first block, as a protected parent's does.
     let named = match (source.as_deref(), signing.is_some()) {
         (Some(source), false) => Some(
-            db::chunk::id::chunk_doc_id(chunks.collection_id(), parent, source, &piece.hash)
-                .unwrap()
-                .to_string(),
+            db::chunk::id::chunk_doc_id(
+                chunks.collection_id(),
+                chunks
+                    .schema()
+                    .embedding_generation
+                    .as_deref()
+                    .unwrap_or(""),
+                parent,
+                source,
+                &piece.hash,
+            )
+            .unwrap()
+            .to_string(),
         ),
         _ => None,
     };

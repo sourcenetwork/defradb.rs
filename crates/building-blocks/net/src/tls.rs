@@ -3,17 +3,24 @@
 //! The provider is chosen explicitly everywhere: another part of the binary
 //! may enable a different one in the same process.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use edge::Edge;
 use regolith::sync::{Lazy, Notify, OnceCell};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::CertificateDer;
-use rustls::{ClientConfig, RootCertStore, SupportedProtocolVersion};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::RootCertStore;
+#[cfg(any(test, feature = "connect"))]
+use rustls::SupportedProtocolVersion;
 
+pub use futures_rustls::client::TlsStream as ClientTlsStream;
+pub use futures_rustls::server::TlsStream as ServerTlsStream;
 pub use futures_rustls::{TlsAcceptor, TlsConnector};
-pub use rustls::ServerConfig;
+pub use rustls::pki_types::ServerName;
+pub use rustls::{ClientConfig, ServerConfig};
 
 /// Why a TLS configuration could not be built.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -31,6 +38,8 @@ pub enum TlsError {
     RootLoaderSpawn(#[source] Arc<std::io::Error>),
     #[error("the system root certificate loader panicked")]
     RootLoaderPanicked,
+    #[error("{0}")]
+    Io(String),
 }
 
 /// A TLS protocol version a client can be held to.
@@ -43,7 +52,9 @@ pub enum Version {
 
 /// A root certificate a client trusts besides the system's.
 #[derive(Debug, Clone)]
-pub struct Certificate(CertificateDer<'static>);
+pub struct Certificate(
+    #[cfg_attr(not(any(test, feature = "connect")), allow(dead_code))] CertificateDer<'static>,
+);
 
 impl Certificate {
     pub fn from_der(der: &[u8]) -> crate::Result<Self> {
@@ -78,6 +89,7 @@ pub fn provider() -> Arc<CryptoProvider> {
 }
 
 /// What a client's TLS configuration is built from.
+#[cfg(any(test, feature = "connect"))]
 #[derive(Debug, Clone)]
 pub(crate) struct ClientTls {
     pub(crate) system_roots: bool,
@@ -87,6 +99,7 @@ pub(crate) struct ClientTls {
     pub(crate) alpn: Vec<Vec<u8>>,
 }
 
+#[cfg(any(test, feature = "connect"))]
 impl Default for ClientTls {
     fn default() -> Self {
         Self {
@@ -94,7 +107,10 @@ impl Default for ClientTls {
             roots: Vec::new(),
             min: None,
             max: None,
+            #[cfg(feature = "http2")]
             alpn: vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+            #[cfg(not(feature = "http2"))]
+            alpn: vec![b"http/1.1".to_vec()],
         }
     }
 }
@@ -231,6 +247,15 @@ where
         .map(drop)
 }
 
+/// The system's roots through the process-wide single-flight loader, off
+/// this thread: one loader at a time, as every dial in this module does.
+async fn system_roots_async() -> Result<RootCertStore, TlsError> {
+    let roots = SYSTEM_ROOTS
+        .get_with(|loader| spawn_loader_thread(loader, system_roots))
+        .await?;
+    Ok((*roots).clone())
+}
+
 fn system_roots() -> RootCertStore {
     let found = rustls_native_certs::load_native_certs();
     if let Some(error) = found.errors.first() {
@@ -246,10 +271,91 @@ fn system_roots() -> RootCertStore {
     roots
 }
 
+/// A server's TLS certificate chain and key, read from PEM files.
+///
+/// Invalid or mismatched keys are rejected rather than falling back to
+/// plaintext, and the files are read on a blocking thread of `edge` so no
+/// network task waits on the disk.
+pub async fn server_config_from_pem(
+    cert: impl AsRef<Path>,
+    key: impl AsRef<Path>,
+    edge: &Edge,
+) -> crate::Result<Arc<ServerConfig>> {
+    let cert = cert.as_ref().to_path_buf();
+    let key = key.as_ref().to_path_buf();
+    edge.spawn_blocking(move || {
+        let certificates = CertificateDer::pem_file_iter(&cert)
+            .and_then(Iterator::collect::<std::result::Result<Vec<_>, _>>)
+            .map_err(|e| TlsError::Io(format!("certificate {}: {e}", cert.display())))?;
+        let key = PrivateKeyDer::from_pem_file(&key)
+            .map_err(|e| TlsError::Io(format!("private key {}: {e}", key.display())))?;
+        ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| TlsError::Config(e.to_string()))
+            .and_then(|builder| {
+                builder
+                    .with_no_client_auth()
+                    .with_single_cert(certificates, key)
+                    .map_err(|e| TlsError::Config(e.to_string()))
+            })
+            .map(Arc::new)
+    })
+    .await
+    .map_err(|e| TlsError::Io(e.to_string()))?
+    .map_err(Into::into)
+}
+
+/// A server's root certificates: the system's, plus `extra` when given.
+///
+/// The system's roots come from the process-wide loader off this thread, so
+/// a caller with a TLS dial in flight never reads the OS store itself.
+pub async fn server_roots_with(extra: Option<&Path>) -> crate::Result<RootCertStore> {
+    let mut roots = system_roots_async().await?;
+    if let Some(path) = extra {
+        let certificates = CertificateDer::pem_file_iter(path)
+            .and_then(Iterator::collect::<std::result::Result<Vec<_>, _>>)
+            .map_err(|e| TlsError::Io(format!("certificate {}: {e}", path.display())))?;
+        for certificate in certificates {
+            roots
+                .add(certificate)
+                .map_err(|e| TlsError::Certificate(e.to_string()))?;
+        }
+    }
+    Ok(roots)
+}
+
+/// A client's TLS configuration for a protocol spoken over a socket
+/// directly (`wss://`): the system's roots plus the certificates in
+/// `extra_ca`, HTTP/1.1 by ALPN and no proxy.
+///
+/// As [`server_roots_with`], the system's roots load off this thread.
+pub async fn client_config_with(extra_ca: Option<&Path>) -> crate::Result<Arc<ClientConfig>> {
+    let mut roots = system_roots_async().await?;
+    if let Some(path) = extra_ca {
+        let certificates = CertificateDer::pem_file_iter(path)
+            .and_then(Iterator::collect::<std::result::Result<Vec<_>, _>>)
+            .map_err(|e| TlsError::Io(format!("certificate {}: {e}", path.display())))?;
+        for certificate in certificates {
+            roots
+                .add(certificate)
+                .map_err(|e| TlsError::Certificate(e.to_string()))?;
+        }
+    }
+    let mut config = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| TlsError::Config(e.to_string()))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
+#[cfg(any(test, feature = "connect"))]
 impl ClientTls {
     /// Checks version bounds and added certificates without loading the system
     /// root store, so plain HTTP builders fail fast on bad TLS settings while
     /// avoiding OS certificate I/O until an HTTPS connection is opened.
+    #[cfg(feature = "client")]
     pub(crate) fn validate(&self) -> Result<(), TlsError> {
         if self.versions().is_empty() {
             return Err(TlsError::NoVersion);
@@ -307,6 +413,7 @@ impl ClientTls {
     }
 }
 
+#[cfg(any(test, feature = "connect"))]
 struct LazyTlsInner {
     spec: ClientTls,
     built: OnceCell<Result<TlsConnector, TlsError>>,
@@ -314,9 +421,11 @@ struct LazyTlsInner {
 
 /// Builds a client's [`TlsConnector`] on the first TLS dial so plain HTTP
 /// clients never pay to load the system root certificates.
+#[cfg(any(test, feature = "connect"))]
 #[derive(Clone)]
 pub(crate) struct LazyTls(Arc<LazyTlsInner>);
 
+#[cfg(any(test, feature = "connect"))]
 impl LazyTls {
     pub(crate) fn new(spec: ClientTls) -> Self {
         Self(Arc::new(LazyTlsInner {
@@ -325,6 +434,7 @@ impl LazyTls {
         }))
     }
 
+    #[cfg(feature = "connect")]
     pub(crate) async fn get(&self) -> Result<TlsConnector, TlsError> {
         self.get_with(&SYSTEM_ROOTS, |loader| {
             spawn_loader_thread(loader, system_roots)

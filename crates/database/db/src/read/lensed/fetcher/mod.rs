@@ -874,14 +874,21 @@ where
     async fn open_raw_collection_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
     ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        if self.projection.is_some() {
+            return Ok(None);
+        }
         let txn = self.shared_txn()?;
         let (collection, _, _) =
             crate::collection::loader::get_collection_with_lazy_load_query(&*txn, collection_name)
                 .await?;
+        if !crate::read::sagax_raw::raw_stream_matches(&collection, expected_version_id) {
+            return Ok(None);
+        }
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
         if has_migrations {
             return Ok(None);
@@ -889,6 +896,7 @@ where
         crate::read::sagax_raw::open_txn_raw_collection_stream(
             &txn,
             collection_name,
+            expected_version_id,
             show_deleted,
             need_doc_id,
             limit_hint,
@@ -899,15 +907,22 @@ where
     async fn open_raw_index_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         params: &query::planner::index_selection::IndexScanParams,
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
     ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        if self.projection.is_some() {
+            return Ok(None);
+        }
         let txn = self.shared_txn()?;
         let (collection, _, _) =
             crate::collection::loader::get_collection_with_lazy_load_query(&*txn, collection_name)
                 .await?;
+        if !crate::read::sagax_raw::raw_stream_matches(&collection, expected_version_id) {
+            return Ok(None);
+        }
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
         if has_migrations {
             return Ok(None);
@@ -915,6 +930,7 @@ where
         crate::read::sagax_raw::open_txn_raw_index_stream(
             &txn,
             collection_name,
+            expected_version_id,
             params,
             crate::read::sagax_raw::RawIndexStreamOpts {
                 show_deleted,
@@ -926,5 +942,109 @@ where
             },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projected_fetcher_declines_raw_streams() {
+        workers::block_on(async {
+            let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+            let db = Arc::new(DB::open_from_arc(store).await.unwrap());
+            let version = db
+                .add_collection(
+                    &defra_core::RequestContext::ambient(),
+                    r#"type ProjectedProbe { key: String @index n: Int }"#,
+                )
+                .await
+                .unwrap()
+                .remove(0);
+
+            let params = query::planner::index_selection::IndexScanParams {
+                index_name: "ProjectedProbe_key_ASC".to_owned(),
+                scan_type: query::planner::index_selection::IndexScanType::ExactMatch {
+                    values: vec![document::NormalValue::String("a".to_owned())],
+                },
+                limit: None,
+                offset: 0,
+                value_filter: None,
+                cursor_seek: None,
+            };
+
+            let unprojected = LensedDocFetcher::new(
+                Arc::clone(&db),
+                db.new_txn(false).await.unwrap(),
+                db.lens_store().clone(),
+            );
+            let mut col_stream = unprojected
+                .open_raw_collection_stream(
+                    "ProjectedProbe",
+                    &version.version_id,
+                    false,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap()
+                .expect("unprojected fetcher should open raw collection stream");
+            col_stream.close().await.unwrap();
+            drop(col_stream);
+            let mut idx_stream = unprojected
+                .open_raw_index_stream(
+                    "ProjectedProbe",
+                    &version.version_id,
+                    &params,
+                    false,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap()
+                .expect("unprojected fetcher should open raw index stream");
+            idx_stream.close().await.unwrap();
+            drop(idx_stream);
+            unprojected.take_txn().await.unwrap().discard().unwrap();
+
+            let projected = LensedDocFetcher::new_projected(
+                Arc::clone(&db),
+                db.new_txn(false).await.unwrap(),
+                db.lens_store().clone(),
+                RapidHashSet::from_iter(["key".to_owned()]),
+            );
+            assert!(
+                projected
+                    .open_raw_collection_stream(
+                        "ProjectedProbe",
+                        &version.version_id,
+                        false,
+                        false,
+                        None,
+                    )
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "projected fetcher must decline raw collection stream"
+            );
+            assert!(
+                projected
+                    .open_raw_index_stream(
+                        "ProjectedProbe",
+                        &version.version_id,
+                        &params,
+                        false,
+                        false,
+                        None,
+                    )
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "projected fetcher must decline raw index stream"
+            );
+            projected.take_txn().await.unwrap().discard().unwrap();
+        })
+        .unwrap();
     }
 }

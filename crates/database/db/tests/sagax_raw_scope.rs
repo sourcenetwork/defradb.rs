@@ -13,17 +13,18 @@ use storage::RegolithStore;
 
 async fn database(sdl: &str) -> (Arc<DB<RegolithStore>>, schema::CollectionVersion) {
     let options = db::DbOptions::new().with_development(true);
-    let mut db =
+    let mut raw =
         DB::open_from_arc_with_options(Arc::new(RegolithStore::in_memory().unwrap()), options)
             .await
             .unwrap();
-    db.set_lens_store(Arc::new(lens::MemoryTransformStore::new()));
+    raw.set_lens_store(Arc::new(lens::MemoryTransformStore::new()));
+    let db = Arc::new(raw);
     let version = db
         .add_collection(&RequestContext::ambient(), sdl)
         .await
         .unwrap()
         .remove(0);
-    (Arc::new(db), version)
+    (db, version)
 }
 
 #[test]
@@ -44,7 +45,7 @@ fn skipped_rows_yield_the_core_and_leave_only_live_rows() {
         }
         let fetcher = db::AutoCommitFetcher::new(db);
         let mut stream = fetcher
-            .open_raw_collection_stream("Note", false, true, None)
+            .open_raw_collection_stream("Note", &version.version_id, false, true, None)
             .await
             .unwrap()
             .unwrap();
@@ -78,7 +79,7 @@ fn a_collection_with_a_migration_is_declined_and_one_without_gets_a_stream() {
         let path = directory.path().join("copy.wasm");
         std::fs::write(&path, b"module").unwrap();
         let (db, _) = database("type Users { age: Int }").await;
-        let (plain, _) = database("type Users { age: Int }").await;
+        let (plain, plain_version) = database("type Users { age: Int }").await;
         let patch =
             r#"[ { "op": "replace", "path": "/Users/Fields/age/Kind", "value": "String" } ]"#;
         let config =
@@ -86,17 +87,23 @@ fn a_collection_with_a_migration_is_declined_and_one_without_gets_a_stream() {
         db.patch_collection(&RequestContext::ambient(), patch, Some(config))
             .await
             .unwrap();
+        let migrated_version = db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .version_id()
+            .to_owned();
 
         let migrated = LensedAutoCommitFetcher::new(db);
         assert!(migrated
-            .open_raw_collection_stream("Users", false, false, None)
+            .open_raw_collection_stream("Users", &migrated_version, false, false, None)
             .await
             .unwrap()
             .is_none());
 
         let free = LensedAutoCommitFetcher::new(plain);
         assert!(free
-            .open_raw_collection_stream("Users", false, false, None)
+            .open_raw_collection_stream("Users", &plain_version.version_id, false, false, None)
             .await
             .unwrap()
             .is_some());

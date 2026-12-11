@@ -61,6 +61,20 @@ impl Node {
         ScopedNode::new(self, Scope::default().with_origin(origin.into()))
     }
 
+    /// This node's queries working through collection version `version`,
+    /// possibly inactive, or the active version for `None`: they read that
+    /// version's fields and are authorized as the collection's active version
+    /// is (`defra.acp.bind_existing`).
+    pub fn with_collection_version<O>(&self, version: O) -> ScopedNode<'_>
+    where
+        O: Into<Option<String>>,
+    {
+        ScopedNode::new(
+            self,
+            Scope::default().with_collection_version(version.into()),
+        )
+    }
+
     /// This node running in the explicit transaction `id`, begun elsewhere.
     /// The transaction stays the caller's: dropping the scope leaves it open.
     pub fn with_transaction(&self, id: TxnId) -> TxnNode<'_> {

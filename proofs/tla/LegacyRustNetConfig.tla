@@ -1,51 +1,60 @@
 ---- MODULE LegacyRustNetConfig ----
 \* An operator starts the node with a saved config. The CLI first removes
-\* retired settings and then parses the remaining settings strictly.
-\* An old default must not prevent startup. An unknown key or old access
-\* restriction must still prevent startup until the operator fixes it.
+\* retired settings, rejects a legacy access restriction it cannot migrate,
+\* and migrates a usable one; then it parses strictly. An old default must not
+\* prevent startup. Unknown keys must still prevent startup, and a rejected
+\* restriction stops normalization before the parser sees anything.
 \* Rust owners: config/mod.rs Config::load_from_file, removed_keys.rs apply,
 \* and sections.rs NetConfig, under crates/entry-points/cli/src/.
 \* Select which loader rule to break, or "None" for the real rules.
 CONSTANT Bug
-\* The saved key category, the key still on hand, and the loader's phase.
+\* The saved key category, the normalized key, and the loader's phase.
 VARIABLES saved, remaining, phase
-\* Cover the presence or absence of an old allowlist restriction separately.
+\* Invalid/conflicting restrictions differ from valid migratable restrictions.
 Init ==
-    \* Try each kind of entry that could appear in the saved file.
-    /\ saved \in {"retired", "empty allowlist", "restricted", "unknown", "current"}
-    \* Before processing, the entry is still present.
+    \* Try every kind of saved setting, including one that must be migrated.
+    /\ saved \in {"retired", "empty allowlist", "restricted", "migratable", "unknown", "current"}
+    \* Before normalization the key has its old spelling.
     /\ remaining = saved
     \* Start just after reading the file.
     /\ phase = "read"
-\* Remove only the retired entries that the new transport can safely ignore.
+\* Normalize old keys before the strict parser sees them.
 Normalize ==
-    \* Normalize once, after reading the file.
+    \* Apply normalization exactly once after reading the file.
     /\ phase = "read"
-    \* The normal rule removes known retired keys and empty allowlists.
-    \* The broken rules skip removal or also drop an access restriction.
+    \* Ignore retired defaults and carry a usable restriction into the current
+    \* allowlist instead of dropping it. `apply` refuses an invalid
+    \* restriction itself, so normalization rejects it, not the parser.
     /\ remaining' = IF (saved \in {"retired", "empty allowlist"} /\ Bug # "Skip")
                        \/ (saved = "restricted" /\ Bug = "DropRestriction")
-                    THEN "absent" ELSE saved
-    \* The parser can now check what remains.
-    /\ phase' = "normalized"
-    \* Remember what was originally in the file.
+                       \/ (saved = "migratable" /\ Bug = "DropMigration")
+                    THEN "absent"
+                    ELSE IF saved = "migratable" THEN "current restriction" ELSE saved
+    \* An invalid restriction ends the load here; the rest is normalized.
+    /\ phase' = IF remaining' = "restricted" THEN "rejected" ELSE "normalized"
+    \* Keep the saved input for the invariants.
     /\ UNCHANGED saved
-\* Strict parsing happens after normalization and accepts current settings.
+\* Parsing early wrongly rejects retired keys; accepting unknowns hides typos.
 Parse ==
-    \* The broken ordering allows parsing immediately after reading the file.
+    \* Normal parsing waits for normalization; ParseFirst removes that rule.
     /\ phase = "normalized" \/ (phase = "read" /\ Bug = "ParseFirst")
-    \* The broken parser accepts everything. The normal parser accepts
-    \* an entry it knows or a slot cleared by normalization.
-    /\ phase' = IF remaining \in {"current", "absent"} \/ Bug = "AcceptUnknown"
+    \* Only current settings and removed slots are accepted by strict parsing.
+    /\ phase' = IF remaining \in {"current", "current restriction", "absent"}
+                       \/ Bug = "AcceptUnknown"
                 THEN "loaded" ELSE "rejected"
-    \* Parsing decides success without modifying either copy of the entry.
+    \* Parsing leaves both saved and normalized maps unchanged.
     /\ UNCHANGED <<saved, remaining>>
-\* Each loader state either normalizes or parses, then stops.
+\* Normalize, then parse, then leave the final state alone.
 Spec == Init /\ [][Normalize \/ Parse]_<<saved, remaining, phase>>
-\* The old defaults load, and unknown keys and access restrictions fail.
+\* Promise: compatible old files load, unknown settings and invalid
+\* restrictions fail, and a migrated restriction remains under its current key.
 INV_Compatibility ==
-    \* Rejection requires a real problem in the file.
-    /\ phase = "rejected" => saved \in {"restricted", "unknown"}
-    \* A successful load cannot hide a problem in the file.
-    /\ phase = "loaded" => saved \notin {"restricted", "unknown"}
+    \* Reject only inputs that really need an operator correction.
+    /\ (phase = "rejected" => saved \in {"restricted", "unknown"})
+    \* Never accept an invalid restriction or an unknown setting.
+    /\ (phase = "loaded" => saved \notin {"restricted", "unknown"})
+    \* A valid restriction stays in effect after migration.
+    /\ (phase = "loaded" /\ saved = "migratable" => remaining = "current restriction")
+    \* An invalid restriction is refused before strict parsing reads the map.
+    /\ (saved = "restricted" /\ phase = "normalized" => FALSE)
 ====

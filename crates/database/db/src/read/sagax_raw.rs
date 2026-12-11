@@ -115,7 +115,7 @@ pub(crate) struct RawCollectionStream {
     need_doc_id: bool,
     remaining: Option<usize>,
     exhausted: bool,
-    deleted: DeletedCursor,
+    deleted: Option<DeletedCursor>,
     buffer: Vec<KvPair>,
     buffer_pos: usize,
     source_done: bool,
@@ -130,6 +130,7 @@ impl RawCollectionStream {
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
+        read_only: bool,
     ) -> Result<Self> {
         let prefix = collection.collection_key_prefix();
         let prefix_len = prefix.len();
@@ -147,7 +148,10 @@ impl RawCollectionStream {
             need_doc_id,
             remaining: limit_hint,
             exhausted: false,
-            deleted: DeletedCursor::new(),
+            // A writable transaction must point-read each visited document's deletion marker so a
+            // concurrent delete conflicts at commit; only read-only snapshots may use the
+            // keys-only `DeletedCursor` iterator.
+            deleted: read_only.then(DeletedCursor::new),
             buffer: Vec::new(),
             buffer_pos: 0,
             source_done: false,
@@ -158,7 +162,9 @@ impl RawCollectionStream {
     async fn close_iters(&mut self) -> Result<()> {
         self.buffer.clear();
         self.buffer_pos = 0;
-        self.deleted.close().await?;
+        if let Some(cursor) = self.deleted.as_mut() {
+            cursor.close().await?;
+        }
         if let Some(mut iter) = self.iter.take() {
             iter.close()
                 .await
@@ -227,10 +233,18 @@ impl RawDocStream for RawCollectionStream {
             let Ok(short_id) = decode_doc_short_id(&pair.key[self.prefix_len..]) else {
                 continue;
             };
-            let deleted = self
-                .deleted
-                .is_deleted(&self.collection, &self.datastore, short_id)
-                .await?;
+            let deleted = match self.deleted.as_mut() {
+                Some(cursor) => {
+                    cursor
+                        .is_deleted(&self.collection, &self.datastore, short_id)
+                        .await?
+                }
+                None => self
+                    .collection
+                    .is_deleted(&self.datastore, short_id)
+                    .await
+                    .map_err(|e| QueryError::execution(format!("storage error: {e}")))?,
+            };
             if deleted && !self.show_deleted {
                 continue;
             }
@@ -354,6 +368,7 @@ impl RawIndexStream {
         systemstore: NamespaceView,
         params: &IndexScanParams,
         opts: RawIndexStreamOpts<'_>,
+        read_only: bool,
     ) -> Result<Option<Self>> {
         let RawIndexStreamOpts {
             show_deleted,
@@ -364,16 +379,22 @@ impl RawIndexStream {
             dedup_limit,
         } = opts;
         let short_id = collection.resolved_root_id();
-        let wanted = collection
+        // A plan is lowered against the cached collection and the stream opens
+        // at its own snapshot. An index dropped in between is gone from this
+        // snapshot while the version still matches, so the plan is stale: the
+        // read declines and the caller replans instead of failing a request
+        // the ordinary path answers.
+        let Some(at) = collection
             .write_indexes()
             .iter()
-            .position(|desc| desc.name == params.index_name);
+            .position(|desc| desc.name == params.index_name)
+        else {
+            return Ok(None);
+        };
         let index_manager = IndexManager::from_indexes(
             short_id,
             collection.schema(),
-            wanted.map_or(collection.write_indexes(), |at| {
-                &collection.write_indexes()[at..=at]
-            }),
+            &collection.write_indexes()[at..=at],
             collection.crdts(),
         )
         .map_err(|e| QueryError::execution(format!("failed to create index manager: {e}")))?;
@@ -496,7 +517,10 @@ impl RawIndexStream {
             remaining,
             exhausted: false,
             deleted: DeletedCursor::new(),
-            no_markers: None,
+            // A writable transaction must point-read each matched document's deletion marker so a
+            // concurrent delete conflicts at commit; only read-only snapshots may elide it via a
+            // prefix probe.
+            no_markers: (!read_only).then_some(false),
             dedup_limit,
             held: None,
         }))
@@ -752,6 +776,15 @@ where
     }
 }
 
+/// Verify on the snapshot-loaded `collection` that its version matches what
+/// the query was lowered against and that it has no ACP policy, bound policy
+/// CID, view query, chunk parent, or embedded-only flag.
+pub(crate) fn raw_stream_matches(collection: &Collection, expected_version_id: &str) -> bool {
+    let schema = collection.schema();
+    schema.version_id == expected_version_id
+        && query::sagax_bridge::is_sagax_eligible_collection(schema)
+}
+
 /// A read-only transaction with a collection loaded in it: the collection a caller checks is the
 /// one its stream reads, at the stream's own snapshot.
 pub(crate) struct AutocommitScope<S>
@@ -768,18 +801,30 @@ impl<S> AutocommitScope<S>
 where
     S: Store + 'static,
 {
-    pub(crate) async fn begin(db: &Arc<DB<S>>, collection_name: &str) -> Result<Self> {
+    pub(crate) async fn begin(
+        db: &Arc<DB<S>>,
+        collection_name: &str,
+        expected_version_id: &str,
+    ) -> Result<Option<Self>> {
         let txn = db
             .new_txn(true)
             .await
             .map_err(|e| QueryError::execution(format!("failed to create txn: {e}")))?;
         match get_collection_with_lazy_load_query(&txn, collection_name).await {
-            Ok((collection, datastore, systemstore)) => Ok(Self {
-                txn,
-                collection,
-                datastore,
-                systemstore,
-            }),
+            Ok((collection, datastore, systemstore)) => {
+                if !raw_stream_matches(&collection, expected_version_id) {
+                    drop(datastore);
+                    drop(systemstore);
+                    let _ = txn.discard();
+                    return Ok(None);
+                }
+                Ok(Some(Self {
+                    txn,
+                    collection,
+                    datastore,
+                    systemstore,
+                }))
+            }
             Err(e) => {
                 let _ = txn.discard();
                 Err(e)
@@ -791,7 +836,23 @@ where
         &self.collection
     }
 
+    pub(crate) fn systemstore(&self) -> &NamespaceView {
+        &self.systemstore
+    }
+
+    /// The committed schema version this scope's snapshot answers, `None` when
+    /// no committed version names its view (its own catalog writes, which a
+    /// read-only scope makes none of).
+    pub(crate) async fn schema_version(&self) -> Result<Option<u64>> {
+        self.txn
+            .schema_version()
+            .await
+            .map_err(|e| QueryError::execution(format!("failed to read schema version: {e}")))
+    }
+
     pub(crate) fn discard(self) {
+        drop(self.datastore);
+        drop(self.systemstore);
         let _ = self.txn.discard();
     }
 
@@ -814,6 +875,7 @@ where
             show_deleted,
             need_doc_id,
             limit_hint,
+            true,
         )
         .await
         {
@@ -852,7 +914,8 @@ where
                 }
             }
             let maybe_stream =
-                RawIndexStream::open(collection, datastore, systemstore, params, opts).await?;
+                RawIndexStream::open(collection, datastore, systemstore, params, opts, true)
+                    .await?;
             Ok(maybe_stream.map(|s| Box::new(s) as Box<dyn RawDocStream>))
         }
         .await;
@@ -873,6 +936,7 @@ where
 pub(crate) async fn open_autocommit_raw_collection_stream<S>(
     db: &Arc<DB<S>>,
     collection_name: &str,
+    expected_version_id: &str,
     show_deleted: bool,
     need_doc_id: bool,
     limit_hint: Option<usize>,
@@ -880,8 +944,11 @@ pub(crate) async fn open_autocommit_raw_collection_stream<S>(
 where
     S: Store + 'static,
 {
-    AutocommitScope::begin(db, collection_name)
-        .await?
+    let Some(scope) = AutocommitScope::begin(db, collection_name, expected_version_id).await?
+    else {
+        return Ok(None);
+    };
+    scope
         .collection_stream(show_deleted, need_doc_id, limit_hint)
         .await
 }
@@ -889,21 +956,24 @@ where
 pub(crate) async fn open_autocommit_raw_index_stream<S>(
     db: &Arc<DB<S>>,
     collection_name: &str,
+    expected_version_id: &str,
     params: &IndexScanParams,
     opts: RawIndexStreamOpts<'_>,
 ) -> Result<Option<Box<dyn RawDocStream>>>
 where
     S: Store + 'static,
 {
-    AutocommitScope::begin(db, collection_name)
-        .await?
-        .index_stream(params, opts)
-        .await
+    let Some(scope) = AutocommitScope::begin(db, collection_name, expected_version_id).await?
+    else {
+        return Ok(None);
+    };
+    scope.index_stream(params, opts).await
 }
 
 pub(crate) async fn open_txn_raw_collection_stream<S>(
     txn: &LentTxn<S>,
     collection_name: &str,
+    expected_version_id: &str,
     show_deleted: bool,
     need_doc_id: bool,
     limit_hint: Option<usize>,
@@ -913,6 +983,10 @@ where
 {
     let (collection, datastore, systemstore) =
         get_collection_with_lazy_load_query(&**txn, collection_name).await?;
+    if !raw_stream_matches(&collection, expected_version_id) {
+        return Ok(None);
+    }
+    let read_only = txn.is_readonly().unwrap_or(false);
     let stream = RawCollectionStream::open(
         collection,
         datastore,
@@ -920,6 +994,7 @@ where
         show_deleted,
         need_doc_id,
         limit_hint,
+        read_only,
     )
     .await?;
     Ok(Some(Box::new(stream)))
@@ -928,6 +1003,7 @@ where
 pub(crate) async fn open_txn_raw_index_stream<S>(
     txn: &LentTxn<S>,
     collection_name: &str,
+    expected_version_id: &str,
     params: &IndexScanParams,
     opts: RawIndexStreamOpts<'_>,
 ) -> Result<Option<Box<dyn RawDocStream>>>
@@ -936,6 +1012,9 @@ where
 {
     let (collection, datastore, systemstore) =
         get_collection_with_lazy_load_query(&**txn, collection_name).await?;
+    if !raw_stream_matches(&collection, expected_version_id) {
+        return Ok(None);
+    }
     if opts.check_owed {
         let owed = crate::definition::migration::reindex_owed(
             &systemstore,
@@ -947,7 +1026,8 @@ where
             return Ok(None);
         }
     }
+    let read_only = txn.is_readonly().unwrap_or(false);
     let maybe_stream =
-        RawIndexStream::open(collection, datastore, systemstore, params, opts).await?;
+        RawIndexStream::open(collection, datastore, systemstore, params, opts, read_only).await?;
     Ok(maybe_stream.map(|s| Box::new(s) as Box<dyn RawDocStream>))
 }
