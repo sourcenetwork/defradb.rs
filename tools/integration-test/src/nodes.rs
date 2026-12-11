@@ -79,6 +79,8 @@ pub struct NodeSpec {
     /// The addresses a node started from a Go config lists first, from its
     /// `net.pinc_public_addrs`.
     pub pinc_public_addrs: Vec<std::net::SocketAddr>,
+    /// Inbound peer IDs from `net.pinc_allowed_peers`.
+    pub pinc_allowed_peers: Vec<String>,
     /// A node configured through the CLI's loader keeps `defradb start`'s
     /// default pinc port, and binds `pinc_bind` on every start as the CLI
     /// does, not the address it had.
@@ -278,9 +280,9 @@ impl Started {
 impl NodeSpec {
     /// Admission limits, replay pacing, a loaded Go config, a refused-reads
     /// hook, a write validator, a replication filter, a Badger datastore, a
-    /// relaying hub, a pinc bind and bootstrap peers are a Rust node's
-    /// options: under go-http such a node is a Rust node reached over HTTP,
-    /// as rust-http does.
+    /// relaying hub, a pinc bind, bootstrap peers and an inbound allowlist are
+    /// a Rust node's options: under go-http such a node is a Rust node reached
+    /// over HTTP, as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
             || self.replay_pacing.is_some()
@@ -296,6 +298,8 @@ impl NodeSpec {
             || self.merge_hold.is_some()
             || self.relay_hub
             || self.pinc_bind.is_some()
+            || self.cli_default_port
+            || !self.pinc_allowed_peers.is_empty()
             || !self.bootstrap_peers.is_empty()
             || !self.pinc_hubs.is_empty()
             || self.peer_key.is_some()
@@ -875,6 +879,13 @@ fn pinc_transport(
     let mut config = defra_node::PincConfig {
         bind,
         public_addrs: spec.pinc_public_addrs.clone(),
+        allowlist: if spec.pinc_allowed_peers.is_empty() {
+            defra_pinc::PincAllowlistConfig::AcceptAll
+        } else {
+            defra_pinc::PincAllowlistConfig::Explicit(
+                spec.pinc_allowed_peers.iter().cloned().collect(),
+            )
+        },
         peer_key: defra_node::PeerKeySource::Store,
         max_connections: 16,
         hubs: match spec.local_links {
