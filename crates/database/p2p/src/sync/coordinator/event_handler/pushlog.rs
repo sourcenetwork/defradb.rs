@@ -280,8 +280,12 @@ where
                 self.runtime.transport.local_peer_id().as_str(),
             )
         });
-        let is_explicit_replicator =
-            is_explicit_replicator || explicit_replay_authorization.is_some();
+        // Like handle_pushlog_request, consult the receiver's registration
+        // for this peer and collection. This ordinary flag applies to a new
+        // root, not an upgrade of an already pending root.
+        let is_explicit_replicator = is_explicit_replicator
+            || explicit_replay_authorization.is_some()
+            || self.is_registered_replicator(peer_id.as_str(), &request.collection_id);
         let broadcast = PushLogBroadcast::from_request(&request);
         // A replicator's direct push meets the receive gate too.
         let process_result = if let Some(refusal) = self.arrival_refusal(&broadcast).await {

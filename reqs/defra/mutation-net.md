@@ -433,6 +433,15 @@ When no connected peer answered, one taking the request and never replying and o
 
 A node whose only connected peer admits no request (its rate bucket is empty and does not refill) syncs an `@branchable` collection; the peer answers with its rate-limit error and the sync fails with `branchable collection sync refused by every peer that answered: rate limited: too many requests, retry later`.
 
+# `defra.net.replicator.collection_scope`: The receiving node scopes the ordinary replicator exception by collection
+
+- **Parents:** ["go.net.replicator.push"]
+- **Scenarios:** ["net::simple::replicator::collection_scope::a_registered_sender_delivers_a_protected_document_after_a_schema_patch", "p2p::sync::coordinator::access_tests::two_stream_registration_applies_only_to_the_registered_collection"]
+
+For a new root received over a two-stream push, the receiver checks whether the sender is a registered replicator for the named collection. When the block's schema version is active in the receiver's cache, the receiver resolves the stable collection ID from that version. With document ACP and strict replicated-document access (remote DAC), the ordinary replicator exception for composite and encrypted-link checks on a policy collection requires a registered scope matching the resolved collection. A missing or different scope does not confer the exception; ordinary access checks still apply. A new schema version does not change the stable collection ID. The rules for separate explicit replay authorization do not change.
+
+The public scenario covers delivery within the same registered scope after a schema patch. `two_stream_registration_applies_only_to_the_registered_collection` checks the receiving node's registration on a new push. The supplemental merge predicate test `a_grant_does_not_cross_collections` checks matching, different, and absent scopes directly. The P2P tests for blank reply and collection-ID recovery check metadata propagation, not the access decision.
+
 # `defra.net.replicator.list_shape`: Replicator list response shape
 
 - **Parents:** ["defra.net"]
