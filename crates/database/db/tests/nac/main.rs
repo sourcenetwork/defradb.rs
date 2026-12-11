@@ -3,6 +3,7 @@
 mod common;
 
 mod chunk_switch_race;
+mod collection_grants;
 mod collection_owner;
 mod dropped_write;
 mod permission_race;

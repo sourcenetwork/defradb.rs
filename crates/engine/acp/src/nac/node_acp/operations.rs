@@ -7,8 +7,8 @@ use crate::error::{Error, Result};
 use crate::nac::delegation::{DelegationFacts, NacRelation};
 use crate::nac::permission::NodePermission;
 use crate::nac::policy::{
-    ADMIN_RELATION, COLLECTION_OWNER_RELATION, COLLECTION_RESOURCE_NAME, NODE_POLICY_ID,
-    NODE_RESOURCE_NAME,
+    ADMIN_RELATION, COLLECTION_OWNER_RELATION, COLLECTION_READER_RELATION,
+    COLLECTION_RESOURCE_NAME, NODE_POLICY_ID, NODE_RESOURCE_NAME,
 };
 use zanzibar::{Relationship, Subject, ZanzibarStore};
 
@@ -692,5 +692,75 @@ where
             );
         }
         Ok(owned.len())
+    }
+
+    /// Whether `identity` holds the `owner` relation on collection `object_id`.
+    /// The wildcard never owns a collection.
+    pub async fn is_collection_owner(&self, object_id: &str, identity: &Did) -> Result<bool> {
+        if identity.is_wildcard() {
+            return Ok(false);
+        }
+        Ok(self
+            .store
+            .has_relationship(
+                NODE_POLICY_ID,
+                COLLECTION_RESOURCE_NAME,
+                object_id,
+                COLLECTION_OWNER_RELATION,
+                &Subject::Entity(identity.clone()),
+            )
+            .await?)
+    }
+
+    /// Write a collection `reader` tuple on the store this `NodeACP` is bound
+    /// to, assuming the caller has already authorized the change in the same
+    /// transaction. Returns `true` when newly added and `false` when it
+    /// already existed.
+    pub async fn store_collection_reader_in_write(
+        &self,
+        object_id: &str,
+        target: &Did,
+    ) -> Result<bool> {
+        let subject = Subject::Entity(target.clone());
+        let exists = self
+            .store
+            .has_relationship(
+                NODE_POLICY_ID,
+                COLLECTION_RESOURCE_NAME,
+                object_id,
+                COLLECTION_READER_RELATION,
+                &subject,
+            )
+            .await?;
+        if exists {
+            return Ok(false);
+        }
+
+        let rel = Relationship::new(
+            COLLECTION_RESOURCE_NAME,
+            object_id,
+            COLLECTION_READER_RELATION,
+            subject,
+        );
+        self.store.store_relationship(NODE_POLICY_ID, &rel).await?;
+        Ok(true)
+    }
+
+    /// Delete a collection `reader` tuple on the store this `NodeACP` is bound
+    /// to, assuming the caller has already authorized the change in the same
+    /// transaction. Returns `true` when the relationship was present and
+    /// removed.
+    pub async fn delete_collection_reader_in_write(
+        &self,
+        object_id: &str,
+        target: &Did,
+    ) -> Result<bool> {
+        let rel = Relationship::with_entity(
+            COLLECTION_RESOURCE_NAME,
+            object_id,
+            COLLECTION_READER_RELATION,
+            target.clone(),
+        );
+        Ok(self.store.delete_relationship(NODE_POLICY_ID, &rel).await?)
     }
 }
