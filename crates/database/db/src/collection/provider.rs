@@ -310,13 +310,30 @@ where
         .await
     }
 
+    /// The policy that governs `version` at this transaction's snapshot.
+    ///
+    /// Resolved from the transaction's own systemstore, so the policy a read
+    /// decides by is the one its rows are read at: a read whose snapshot
+    /// predates a `@policy` binding must not decide by the newer policy.
+    /// The process-wide binding map is deliberately not consulted here. It
+    /// exists to cover the window between a binding's commit and the
+    /// collection cache publishing the new active version, and a transaction
+    /// reads the committed definition directly, so that window does not
+    /// exist for it; consulting it would only reintroduce the skew.
     async fn effective_policy_for_version(
         &self,
         version: &CollectionVersion,
     ) -> QueryResult<Option<PolicyDescription>> {
-        self.db
-            .effective_policy_for_version(version)
-            .map_err(snapshot_error)
+        let txn = self.txn()?;
+        let systemstore = txn.systemstore().map_err(snapshot_error)?;
+        let active_policy =
+            crate::get_collections_by_collection_id(&systemstore, &version.collection_id)
+                .await
+                .map_err(snapshot_error)?
+                .into_iter()
+                .find(|candidate| candidate.is_active)
+                .and_then(|active| active.policy.clone());
+        Ok(active_policy.or_else(|| version.policy.clone()))
     }
 }
 
@@ -331,3 +348,7 @@ mod schema_reuse_tests;
 #[cfg(test)]
 #[path = "provider_view_stamp_tests.rs"]
 mod view_stamp_tests;
+
+#[cfg(test)]
+#[path = "provider_policy_snapshot_tests.rs"]
+mod policy_snapshot_tests;

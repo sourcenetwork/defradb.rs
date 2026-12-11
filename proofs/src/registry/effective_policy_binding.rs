@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "db, p2p-adapter, schema";
+pub(super) const CRATES: &str = "db, p2p-adapter, query, schema";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -12,6 +12,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_BindExistingPolicy_{Green,Green_EmptyDeactivate,Red_ActivateBeforeRegistration,Red_ServeOldVersionPolicy,Red_ActivateOld}.cfg",
         tiers: &[Behavioral],
         bound_by: "crates/database/db/tests/collection/acp.rs binding_a_policy_registers_retained_documents_in_the_new_version, binding_a_policy_refuses_an_anonymous_caller_before_scanning_documents, a_bound_policy_cannot_be_replaced_or_removed; crates/surfaces/p2p-adapter/src/read_gate.rs a_bound_policy_governs_blocks_retained_at_the_previous_version; tools/integration-test/tests/testo/acp/dac/bind_existing.rs binding_a_policy_keeps_existing_documents_and_protects_them; tools/integration-test/tests/testo/acp/dac/bind_existing_deactivate.rs binding_a_policy_survives_empty_collection_deactivation",
+    },
+    Property {
+        family: "Effective policy binding",
+        name: "INV_PinnedReadAuthorized",
+        axis: Tla,
+        anchor: "crates/engine/query/src/runner/pinned.rs PinnedProvider::with_effective_policy; crates/engine/query/src/planner/builder/mod.rs Planner::acp_read; crates/database/db/src/collection/provider.rs TxnCollectionProvider::effective_policy_for_version; crates/database/db/src/collection/ops/lookup.rs DB::effective_policy_for_version; crates/engine/query/src/runner/commits.rs execute_commits_query",
+        model_ref: "MC_PinReadAuthorization_{Green,Red_NoActivePolicy,Red_ProcessWidePolicy}.cfg",
+        tiers: &[Behavioral],
+        bound_by: "crates/database/db/src/collection/provider_policy_snapshot_tests.rs a_snapshot_before_the_binding_does_not_decide_by_it, tools/integration-test/tests/testo/acp/dac/bind_existing_pinned.rs a_transaction_that_saw_the_binding_gates_its_query_and_its_commits_alike, tools/integration-test/tests/testo/acp/dac/bind_existing_pinned.rs a_stranger_pinned_to_the_policy_less_version_reads_nothing, tools/integration-test/tests/testo/acp/dac/bind_existing_pinned.rs the_owner_pinned_to_the_policy_less_version_still_reads_its_row_and_commits",
     },
     Property {
         family: "Effective policy binding",
