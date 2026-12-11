@@ -159,3 +159,22 @@ A node remembers each query it answered by the exact text of the request, and an
 - **Scenarios:** ["node::compiled_queries::a_peer_compiles_a_query_shape_another_node_ran", "node::compiled_queries::a_node_with_sharing_off_tells_its_peers_nothing"]
 
 A node with P2P on tells its admitted peers each query shape it compiled to machine code after running it for its own clients, on the application topic `defradb/compiled-queries/1`. A peer that hears a shape it does not have prepares and compiles it in the background, so its first query of that shape finds it ready. A shape names collections, fields, operators, order and limits; it never carries a compared value, a document, or a query on a collection under an access policy. A node tells only the shapes it ran for its own clients, so a shape it only heard is never passed on, and a shape it heard never changes an answer: the node checks the shape against its own collections and refuses one that does not fit. Sharing is on unless the node is started with it off (`NodeBuilder::with_compiled_query_sharing(false)`, `api.compiled_query_sharing: false`, or `defradb start --no-compiled-query-sharing`), and a node with compiled queries off shares and accepts nothing. `Node::compiled_query_stats` reports the shapes a node shared, the shapes it received and prepared, the messages it refused, and the compiled shapes that did not reach its peers.
+
+# `defra.node.close.releases_compiled_query_cache`: Closing a node releases its compiled-queries directory
+
+- **Parents:** ["defra.node_options.compiled_queries.cache"]
+- **Scenarios:** ["defra_node::compiled_query_release::a_reopened_node_always_finds_its_compiled_query_directory_free"]
+
+A node holds its compiled-queries directory for as long as it is open, and a shutdown that succeeds (`Node::shutdown`, and with it `defradb start`'s shutdown) returns only once that directory is released: the close runs after the wait for a running round described in `defra.node_options.compiled_queries.cache`, so a close never meets a job still holding the store. A node built over the same store directory in the same process afterwards therefore never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`, over any number of open, close and reopen cycles. A close that fails fails the shutdown with `compiled queries could not close: <reason>`, and the directory stays locked until the runtime drops.
+
+# `defra.node_options.compiled_queries.uncommitted_schema`: A compiled query never outlives or predates its collection's committed definition
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["acp::dac::query_fast_path::a_transaction_that_adds_a_collection_registers_nothing_until_it_commits", "acp::dac::query_fast_path::a_read_only_transaction_answers_without_remembering_the_query"]
+- **Scope:** "in-process only: the compiled-query report, and a transaction's uncommitted definition, are Rust surfaces with no HTTP, CLI or Go counterpart"
+
+A node's compiled queries and remembered queries describe committed definitions only. Adding or patching a collection, or creating or dropping an index, inside an explicit transaction changes nothing the node has compiled or remembered until that transaction commits; a transaction that discards leaves no trace, and another caller is answered from the committed definition throughout. A read whose compiled plan names an index that has since been dropped is answered by the ordinary path, not refused with an error, and the request may still succeed.
+
+A remembered query whose execution fails or times out reports that error once. It is never re-run from scratch, so a caller sees one error and one attempt, not two, and a timeout is not doubled. A collection's lens history that cannot be read fails the read rather than being served without its migrations.
+
+Query compilation never changes an answer or an error: the rows, their order, their field values and every error are the same on a node with compiled queries on and on one with them off.

@@ -438,6 +438,15 @@ impl SagaxRuntime {
         let _ = self.notifier.waker.set(waker);
     }
 
+    /// Release the compiled-queries directory: from here on this runtime compiles, prepares and
+    /// answers nothing from the cache, and a node built over the same store directory in this
+    /// process can open it at once. Idempotent; a failure says the cache was busy.
+    pub fn close(&self) -> Result<()> {
+        self.engine
+            .close()
+            .map_err(|e| QueryError::execution(format!("compiled queries could not close: {e}")))
+    }
+
     /// Run one pending background job; `false` when none is queued.
     pub fn run_job(&self) -> bool {
         self.engine.run_job()
