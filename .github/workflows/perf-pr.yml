@@ -135,6 +135,11 @@ jobs:
       DEFRA_BASELINE_OPERATIONS: '256'
       DEFRA_BASELINE_LOAD_GUARD: ${{ github.workspace }}/loadguard.json
       DEFRA_BASELINE_PROFILE: release-fast
+      # As in ci.yml: with the dirty flag pinned, defra-node's build script
+      # stops watching .git/index, so a git command between passes does not
+      # rebuild every bench; a fixed build time keeps sccache hits.
+      DEFRA_NODE_BUILD_TIME_OVERRIDE: ci
+      DEFRA_NODE_GIT_DIRTY_OVERRIDE: ''
     steps:
       - if: github.event.pull_request.head.repo.full_name == github.repository
         uses: runs-on/action@v2

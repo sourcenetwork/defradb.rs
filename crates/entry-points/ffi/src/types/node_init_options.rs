@@ -112,28 +112,35 @@ pub struct NodeInitOptions {
     /// HTTP idle timeout in milliseconds. Not supported yet.
     pub http_idle_timeout_ms: i64,
 
-    /// Document ACP: "local" (default). The legacy remote ACP fields
-    /// remain part of the C API and must be unset.
+    /// Document ACP: "local" (default), or "vera" for a Vera node reached
+    /// over JSON-RPC, configured by the `vera_` fields ("remote", Go's name,
+    /// means "vera"). Needs a build with the `vera` feature: on by default,
+    /// and in the released full Linux and macOS libraries; the lean libraries
+    /// and the iOS framework leave it out.
     pub document_acp_type: *const c_char,
     /// Separate document ACP store path. Not supported: document ACP lives
     /// in the node's store.
     pub document_acp_path: *const c_char,
-    /// Unsupported remote ACP option. Leave null or pass an empty string.
+    /// Go's chain ACP log ID. Not supported: leave null or empty.
     pub remote_dac_log_id: *const c_char,
-    /// Unsupported remote ACP option. Leave null or pass an empty string.
+    /// Go's chain ACP gRPC address. Not supported: leave null or empty; a
+    /// Vera node's address is `vera_rpc_address`.
     pub remote_dac_grpc_address: *const c_char,
-    /// Unsupported remote ACP option. Leave null or pass an empty string.
+    /// Go's chain ACP CometBFT address. Not supported: leave null or empty.
     pub remote_dac_comet_rpc_address: *const c_char,
 
     /// Separate node ACP store path. Not supported: node ACP lives in the
     /// node's store.
     pub node_acp_path: *const c_char,
 
-    /// Unsupported remote ACP option. Leave null or pass an empty string.
+    /// Go's chain ID. Not supported: leave null or empty; a Vera node's
+    /// deployment is `vera_deployment_id`.
     pub vera_chain_id: *const c_char,
-    /// Unsupported remote ACP option. Leave null.
+    /// The raw 32-byte secp256k1 private key that owns this node's Vera
+    /// policies, or null to use the `identity_ptr` identity's key, which must
+    /// then be a secp256k1 key the library holds.
     pub vera_signer_key: *const u8,
-    /// Unsupported remote ACP option. Leave zero.
+    /// Length of `vera_signer_key` in bytes.
     pub vera_signer_key_len: c_int,
     /// Reserved, so the struct has no padding: leave it zero. Short of a C API
     /// break (`c-api:break`), it never becomes a field and new fields go last.
@@ -192,13 +199,18 @@ pub struct NodeInitOptions {
     /// migration entry point, so such a store must keep starting without a
     /// keyring or move its data to a new path. A store started with a keyring
     /// is refused without one. A start with `p2p_private_key` uses that key
-    /// and leaves the keyring alone. Use one keyring namespace per node.
+    /// and leaves the keyring alone. A node with "vera" document ACP keeps
+    /// its Vera worker's signing key there too, under a name of its own. Use
+    /// one keyring namespace per node.
     ///
-    /// The node calls the callbacks on its network edge thread, not
-    /// necessarily the thread that calls `defra_node_new`. An Android host
-    /// must attach that thread to its JVM before the callback can reach the
-    /// Keystore. The callbacks must be quick and nonblocking, and must not
-    /// prompt, so startup does not stall the edge thread. They must be
+    /// The node calls the callbacks on its network edge thread, and a node
+    /// with "vera" document ACP also on a blocking-pool thread its Vera
+    /// worker runs on; neither is necessarily the thread that calls
+    /// `defra_node_new`. An Android host must attach each calling thread to
+    /// its JVM before the callback can reach the Keystore, for example by
+    /// attaching in the callback when the thread is not attached yet. The
+    /// callbacks must be quick and nonblocking, and must not prompt, so
+    /// startup does not stall those threads. They must be
     /// thread-safe and must not call back into DefraDB. They and
     /// `peer_keyring_context` must stay valid until `defra_node_close`.
     #[cfg_attr(
@@ -304,6 +316,29 @@ pub struct NodeInitOptions {
     /// those slots. A peer past the limit is refused; no open session is
     /// closed for it.
     pub pinc_max_connections: usize,
+    /// The Vera node's HTTP JSON-RPC address (`http://host:port`), which
+    /// also serves its headers by WebSocket. Required for "vera" document ACP.
+    pub vera_rpc_address: *const c_char,
+    /// The deployment's consensus key in hex, which every Vera read is
+    /// verified against. It must come from the deployment's operators, not
+    /// from the node being asked. Required for "vera" document ACP.
+    pub vera_consensus_key: *const c_char,
+    /// The deployment's genesis block identifier, 32 bytes in hex (an `0x`
+    /// prefix is allowed), from its operators. Null or empty refuses every
+    /// term above 0, so verified reads fail once the deployment switches its
+    /// active device.
+    pub vera_genesis_id: *const c_char,
+    /// The deployment the node's Vera worker signs for, in decimal. Required
+    /// for "vera" document ACP.
+    pub vera_deployment_id: *const c_char,
+    /// Where the Vera worker journals a submission until Vera confirms it; it
+    /// must survive restarts. Null or empty uses `<db_path>/vera-worker`, so a
+    /// node whose store is in memory must set it. The worker's signing key is
+    /// kept in the host keyring when `peer_keyring_get` and
+    /// `peer_keyring_set` are set, and otherwise in a file keyring at
+    /// `<vera_worker_dir>/keys`, unlocked by the `DEFRA_KEYRING_SECRET`
+    /// environment variable.
+    pub vera_worker_dir: *const c_char,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -384,6 +419,11 @@ impl Default for NodeInitOptions {
             max_links: 0,
             _reserved6: 0,
             pinc_max_connections: 0,
+            vera_rpc_address: ptr::null(),
+            vera_consensus_key: ptr::null(),
+            vera_genesis_id: ptr::null(),
+            vera_deployment_id: ptr::null(),
+            vera_worker_dir: ptr::null(),
         }
     }
 }
