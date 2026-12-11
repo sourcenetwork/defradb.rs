@@ -190,9 +190,8 @@ pub struct NewNode {
     /// authenticates as a node.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub without_node_identity: bool,
-    /// A Rust node started from this Go-written `config.yaml` body, loaded
-    /// through the CLI's config loader: its `net` section decides whether the
-    /// node runs P2P and where it listens.
+    /// A Rust node started from this `config.yaml` body, loaded through the
+    /// CLI. Its `net` section configures the node's pinc endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub go_config: Option<String>,
     /// A Rust node started on a data directory that already holds the
@@ -208,6 +207,12 @@ pub struct NewNode {
     /// place of the process's shared hubs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinc_hubs: Vec<Text>,
+    /// The certificate this node trusts besides the system's roots for a
+    /// `wss://` hub carrier, as the PEM path a `StartCliHub { ws_tls: true }`
+    /// captured at `/ca`. Boxed to keep `Actions` within clippy's
+    /// `large_enum_variant` bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinc_hub_ca: Option<Box<Text>>,
     /// A Rust node whose pinc peer id comes from this seed
     /// (`scenario::identity::peer_id`), so a hub can list it before it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -321,6 +326,7 @@ impl Op for NewNode {
         probe.go_config = None;
         probe.go_datastore = false;
         probe.pinc_hubs = Vec::new();
+        probe.pinc_hub_ca = None;
         probe.peer_key_seed = None;
         probe.relay_hub = false;
         probe.default_pinc_bind = false;
@@ -469,6 +475,11 @@ impl Op for NewNode {
         };
         let local_links = self.local_links(state)?;
         let store = start.store;
+        let data = self.expected_data.get("configWarnings").map(|_| {
+            json!({
+                "configWarnings": start.ignored_keys.clone(),
+            })
+        });
         let spec = NodeSpec {
             local_links,
             network: self.spec_network(&start),
@@ -477,6 +488,7 @@ impl Op for NewNode {
             dir,
             pinc_bind: start.pinc_bind,
             pinc_public_addrs: start.pinc_public_addrs,
+            pinc_allowed_peers: start.pinc_allowed_peers,
             cli_default_port: self.cli_default_port,
             go_config: cli_config,
             bootstrap_peers: start.bootstrap_peers,
@@ -489,6 +501,7 @@ impl Op for NewNode {
                 .iter()
                 .map(|hub| hub.as_str().to_owned())
                 .collect(),
+            pinc_hub_ca: self.pinc_hub_ca.as_ref().map(|ca| ca.as_str().into()),
             peer_key: self
                 .peer_key_seed
                 .map(|seed| crate::scenario::identity::peer_key_seed(seed.into())),
@@ -553,7 +566,7 @@ impl Op for NewNode {
         Self::check_own_process_node(state.client_type(), &spec)?;
         state.check_p2p_peers(self.common.node(), &spec)?;
         state.try_start_node(self.common.node(), spec)?;
-        Ok(json!({}))
+        Ok(data.unwrap_or_else(|| json!({})))
     }
 }
 
@@ -576,6 +589,10 @@ struct CliStart {
     pinc_public_addrs: Vec<std::net::SocketAddr>,
     /// The peers it dials at start.
     bootstrap_peers: Vec<String>,
+    /// The peers it admits.
+    pinc_allowed_peers: Vec<String>,
+    /// Warnings about ignored or migrated config keys.
+    ignored_keys: Vec<String>,
     /// How many blocks it merges in one go; `None` keeps the harness's default.
     max_merge_depth: Option<usize>,
     /// `--development`; `None` keeps the harness's default.
@@ -613,9 +630,10 @@ type CliStore = (storage::StoreTuning, storage::StoreProfile);
 /// <flags>` does, and answers whether the node runs P2P, where `defradb
 /// start` binds its pinc endpoint for it, the public addresses it lists
 /// first, the peers (`net.peers`, `--peers`) it dials once started, whether
-/// it runs in development mode and who owns its node ACP. Go's listen
-/// addresses are libp2p's, which a pinc node has no use for, so the bind is
-/// the CLI's own: loopback unless `net.pinc_bind_addr` names another.
+/// it runs in development mode, who owns its node ACP, the peers it admits
+/// and the config warnings. Go's listen addresses are libp2p's, which a pinc
+/// node has no use for, so the bind is the CLI's own: loopback unless
+/// `net.pinc_bind_addr` names another.
 /// A node that names no port binds one the OS picks rather than `defradb
 /// start`'s 9171 unless `keep_default_port`: tests run side by side and 9171
 /// holds one node. A port the flags or config name, 9171 included, is kept.
@@ -667,6 +685,8 @@ fn cli_config_start(
         pinc_bind: Some(bind),
         pinc_public_addrs: config.net.pinc_public_addrs.clone(),
         bootstrap_peers: config.net.peers.clone(),
+        pinc_allowed_peers: config.net.pinc_allowed_peers,
+        ignored_keys: config.ignored_keys,
         max_merge_depth: Some(config.datastore.max_merge_depth),
         development: Some(config.development),
         node_acp_owner: config.acp.node_owner.clone(),
@@ -914,6 +934,8 @@ impl NewNode {
                 .then(|| defra_node::PincConfig::default().bind),
             pinc_public_addrs: Vec::new(),
             bootstrap_peers: Vec::new(),
+            pinc_allowed_peers: Vec::new(),
+            ignored_keys: Vec::new(),
             development: None,
             node_acp_owner: None,
             max_merge_depth: None,

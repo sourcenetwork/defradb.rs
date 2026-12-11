@@ -245,6 +245,47 @@ where
         .await
     }
 
+    /// Stage a collection-level NAC relationship change inside an explicit
+    /// transaction `txn_id`. A refusal or failure rolls back its statement
+    /// savepoint without touching earlier staged work in `txn_id`, and any
+    /// audit event runs only when `txn_id` commits.
+    pub(crate) async fn change_nac_collection_relationship_in_txn(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        change: crate::nac::NacChange,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> Result<bool> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let collection = collection.to_owned();
+        let relation = relation.to_owned();
+        let target_actor = target_actor.to_owned();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                if owned.alone()?.is_readonly()? {
+                    return Err(Error::Storage(storage::Error::ReadOnlyTxn));
+                }
+                owned.begin_operation_statement()?;
+                let outcome = db
+                    .change_nac_collection_relationship_with_txn(
+                        owned.alone()?,
+                        &request,
+                        change,
+                        &collection,
+                        &relation,
+                        &target_actor,
+                    )
+                    .await
+                    .map_err(Error::from);
+                finish_statement(owned, outcome)
+            })
+        })
+        .await
+    }
+
     fn owners(&self) -> std::result::Result<&Owners<OwnedTxn<S>, Caller>, Unavailable> {
         self.owners
             .as_ref()

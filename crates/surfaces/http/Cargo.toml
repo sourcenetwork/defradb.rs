@@ -24,7 +24,6 @@ server = [
     "net/hybrid-tls",
     "dep:nuclei",
     "dep:hyper",
-    "dep:rustls",
     "dep:telemetry",
     "dep:tower",
     "dep:tower-http",
@@ -86,7 +85,6 @@ kovan-queue.workspace = true
 
 # HTTP server
 axum = { workspace = true, optional = true }
-rustls = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
 tower-http = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }

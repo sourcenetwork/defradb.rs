@@ -69,7 +69,7 @@ impl Op for AddCollection {
     }
 
     fn run(&self, state: &State) -> crate::Result<Value> {
-        let identity = self.common.client_identity(Self::name())?;
+        let identity = self.common.acting_identity(Self::name(), state)?;
         let (node, scope) = (
             state.node_on(self.common.node())?,
             state.scope_as_on(self.common.node(), self.txn, identity),
@@ -170,7 +170,7 @@ impl Action for AddCollection {
 impl HttpRun for AddCollection {
     fn execute_http(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
-            let identity = action.common.client_identity(Self::name())?;
+            let identity = action.common.acting_identity(Self::name(), state)?;
             action.check_go(state)?;
             if let Some(expected) = action.expected_http_status {
                 return action.refused_with(state, expected);
@@ -194,7 +194,7 @@ impl HttpRun for AddCollection {
 impl CliRun for AddCollection {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
-            let identity = action.common.client_identity(Self::name())?;
+            let identity = action.common.acting_identity(Self::name(), state)?;
             let mut args = vec!["collection", "add", action.sdl.as_str()];
             if action.if_missing {
                 args.push("--if-missing");

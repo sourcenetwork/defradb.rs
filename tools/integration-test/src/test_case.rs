@@ -395,6 +395,7 @@ impl State {
             signing: None,
             txn: self.context(txn).txn(),
             origin: None,
+            collection_version: None,
         }
     }
 

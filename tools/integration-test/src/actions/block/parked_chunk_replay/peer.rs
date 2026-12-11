@@ -65,7 +65,11 @@ pub(super) async fn install(
     }));
     let (cid, bytes) = put(
         blocks,
-        Block::new(CrdtDelta::CollectionDefinition(payload), vec![], links),
+        Block::new(
+            CrdtDelta::CollectionDefinition(Box::new(payload)),
+            vec![],
+            links,
+        ),
     )
     .await;
     let outcome = handler

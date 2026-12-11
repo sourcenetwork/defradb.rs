@@ -699,6 +699,7 @@ pub(crate) async fn execute_lowered(
         let Some(s) = fetcher
             .open_raw_index_stream(
                 &lowered.collection_name,
+                &lowered.version_id,
                 &ip.params,
                 lowered.show_deleted,
                 need_eager_doc_id,
@@ -713,6 +714,7 @@ pub(crate) async fn execute_lowered(
         let Some(s) = fetcher
             .open_raw_collection_stream(
                 &lowered.collection_name,
+                &lowered.version_id,
                 lowered.show_deleted,
                 need_eager_doc_id,
                 lowered.raw_scan_limit_hint,

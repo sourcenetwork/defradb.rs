@@ -568,6 +568,7 @@ where
     async fn open_raw_collection_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
@@ -576,6 +577,7 @@ where
         crate::read::sagax_raw::open_txn_raw_collection_stream(
             &txn,
             collection_name,
+            expected_version_id,
             show_deleted,
             need_doc_id,
             limit_hint,
@@ -586,6 +588,7 @@ where
     async fn open_raw_index_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         params: &IndexScanParams,
         show_deleted: bool,
         need_doc_id: bool,
@@ -595,6 +598,7 @@ where
         crate::read::sagax_raw::open_txn_raw_index_stream(
             &txn,
             collection_name,
+            expected_version_id,
             params,
             crate::read::sagax_raw::RawIndexStreamOpts {
                 show_deleted,

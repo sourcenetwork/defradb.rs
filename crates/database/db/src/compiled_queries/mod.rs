@@ -260,10 +260,15 @@ fn register_all(collections: &EpochedCollections, runtime: &SagaxRuntime) {
 
 /// The versions a query's `get_collection` returns for the collections in `map`, in a fixed
 /// order so ids match across starts. Registration at start and on every change calls this.
+/// Collections that `sagax` can never execute (policy-protected, views, chunk collections,
+/// embedded-only) are kept out of the catalog, so a peer's plan never names one. A
+/// collection that gains a policy later keeps the binding it already had: `Bindings` only
+/// grows, and a plan for it is declined at admission.
 fn versions_of(map: &CollectionMap) -> Vec<Arc<CollectionVersion>> {
     let mut versions: Vec<_> = map
         .names()
         .filter_map(|name| map.get(name).map(Collection::schema_for_queries))
+        .filter(|version| query::sagax_bridge::is_sagax_eligible_collection(version))
         .collect();
     versions.sort_by(|a, b| a.version_id.cmp(&b.version_id));
     versions

@@ -494,6 +494,39 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         .into())
     }
 
+    /// Give `target_actor` (a named DID) `relation` (`reader` only) on
+    /// `collection`, the caller `context` names asking; whether it existed
+    /// already.
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported in this configuration",
+        )
+        .into())
+    }
+
+    /// Take `relation` (`reader` only) on `collection` from `target_actor`
+    /// (a named DID), the caller `context` names asking; whether it was there.
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported in this configuration",
+        )
+        .into())
+    }
+
     /// Register the lens migration `config` (JSON) in the transaction
     /// `context` carries, if any; the transform ID.
     async fn set_migration_as(

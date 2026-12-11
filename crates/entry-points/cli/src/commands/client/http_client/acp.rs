@@ -73,6 +73,17 @@ pub struct NacRelationshipRequest {
     pub actor: String,
 }
 
+/// Collection-level NAC relationship request
+#[derive(Debug, Serialize)]
+pub struct CollectionNacRelationshipRequest {
+    #[serde(rename = "Collection")]
+    pub collection: String,
+    #[serde(rename = "Relation")]
+    pub relation: String,
+    #[serde(rename = "TargetActor")]
+    pub actor: String,
+}
+
 impl HttpClient {
     pub async fn acp_add_policy(
         &self,
@@ -187,6 +198,62 @@ impl HttpClient {
             actor: actor.to_string(),
         })?;
         self.request_json("DELETE", &url, Some(&body)).await
+    }
+
+    pub async fn nac_add_collection_relationship(
+        &self,
+        collection: &str,
+        relation: &str,
+        actor: &str,
+        txn: Option<&str>,
+    ) -> Result<JsonValue> {
+        let body = serde_json::to_string(&CollectionNacRelationshipRequest {
+            collection: collection.to_string(),
+            relation: relation.to_string(),
+            actor: actor.to_string(),
+        })?;
+        if txn.is_none() {
+            let url = format!("{}/api/v0/acp/collection/relationship", self.base_url);
+            return self.request_json("POST", &url, Some(&body)).await;
+        }
+        self.send(
+            net::http::Method::POST,
+            "acp/collection/relationship",
+            &[],
+            Some(body),
+            txn,
+        )
+        .await?
+        .json()
+        .await
+    }
+
+    pub async fn nac_remove_collection_relationship(
+        &self,
+        collection: &str,
+        relation: &str,
+        actor: &str,
+        txn: Option<&str>,
+    ) -> Result<JsonValue> {
+        let body = serde_json::to_string(&CollectionNacRelationshipRequest {
+            collection: collection.to_string(),
+            relation: relation.to_string(),
+            actor: actor.to_string(),
+        })?;
+        if txn.is_none() {
+            let url = format!("{}/api/v0/acp/collection/relationship", self.base_url);
+            return self.request_json("DELETE", &url, Some(&body)).await;
+        }
+        self.send(
+            net::http::Method::DELETE,
+            "acp/collection/relationship",
+            &[],
+            Some(body),
+            txn,
+        )
+        .await?
+        .json()
+        .await
     }
 
     /// Stage one edge of a node permission's source graph in transaction

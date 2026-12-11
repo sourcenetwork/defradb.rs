@@ -161,7 +161,7 @@ tempfile = "3.17"
 portpicker = "0.1"
 # Delegations a test signs as a caller of `--document-acp-type vera-embedded`.
 vera-delegation = { path = "../../engine/vera-delegation" }
-vera-crypto = "0.2.0"
+vera-crypto = { version = "0.2.1", default-features = false }
 mantra-macros = "0.9"
 
 [lints]

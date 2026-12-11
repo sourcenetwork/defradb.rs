@@ -6,8 +6,17 @@ use super::{NacStatus, NodeACP, NODE_OBJECT_ID};
 use crate::error::{Error, Result};
 use crate::nac::delegation::{DelegationFacts, NacRelation};
 use crate::nac::permission::NodePermission;
-use crate::nac::policy::{ADMIN_RELATION, NODE_POLICY_ID, NODE_RESOURCE_NAME};
+use crate::nac::policy::{
+    ADMIN_RELATION, COLLECTION_OWNER_RELATION, COLLECTION_READER_RELATION,
+    COLLECTION_RESOURCE_NAME, NODE_POLICY_ID, NODE_RESOURCE_NAME,
+};
 use zanzibar::{Relationship, Subject, ZanzibarStore};
+
+/// Tries the ownership-clearing revoke gets, the first included: the engine's
+/// default retry budget, so a lost commit is re-run like any other write.
+fn revoke_attempts() -> u32 {
+    storage::corekv::engine_retry_options(storage::corekv::DEFAULT_MAX_TXN_RETRIES).max_attempts
+}
 
 /// Who a node relationship change names.
 #[derive(Debug, Clone, Copy)]
@@ -150,6 +159,48 @@ where
             .collect()
     }
 
+    /// Whether `identity` holds any one of `permissions` on the node, in one
+    /// evaluation with one result cache and a fresh work budget per
+    /// permission, stopping at the first it holds. NAC that is not enabled
+    /// grants them all, so `true` answers an empty list too.
+    pub async fn check_any(&self, identity: &Did, permissions: &[NodePermission]) -> Result<bool> {
+        if *self.status.load() != NacStatus::Enabled {
+            return Ok(true);
+        }
+        let granted = self
+            .engine
+            .snapshot()
+            .check_any(
+                NODE_POLICY_ID,
+                NODE_RESOURCE_NAME,
+                NODE_OBJECT_ID,
+                permissions.iter().map(NodePermission::as_str),
+                identity,
+            )
+            .await?;
+        if granted {
+            // The engine does not say which permission matched, and auditing
+            // every one would record a grant the caller does not hold: one
+            // event names the set the check accepted.
+            tracing::info!(
+                target: "nac::audit",
+                event = "permission_granted",
+                identity = %identity,
+                permissions = ?permissions,
+                "NAC holds one of the requested permissions"
+            );
+        } else {
+            tracing::info!(
+                target: "nac::audit",
+                event = "permission_denied",
+                identity = %identity,
+                permissions = ?permissions,
+                "NAC holds none of the requested permissions"
+            );
+        }
+        Ok(granted)
+    }
+
     /// Whether `identity` holds `permission` in the stored relationships,
     /// whatever the current status: the owner holds every permission. Go
     /// checks re-enabling this way while NAC is disabled.
@@ -282,22 +333,91 @@ where
     /// Only the owner or existing admins can remove admins.
     /// The owner cannot be removed.
     /// Write operations are blocked when NAC is disabled to prevent privilege escalation.
+    ///
+    /// The `admin` delete and the removal of the `owner` relations it implies
+    /// are one write: both land together or neither does. On a store that owns
+    /// its scopes the try runs there and re-runs on what committed when its
+    /// commit loses, so a collection added or deleted between the scan and the
+    /// commit is re-read rather than missed; a store already bound to a
+    /// caller's transaction writes through it, where the caller's own
+    /// transaction is the unit.
     pub async fn remove_admin(&self, requestor: &Did, target: &Did) -> Result<bool> {
         // Block write operations when disabled to prevent privilege escalation
-        let status = *self.status.load();
-        if status == NacStatus::DisabledTemporarily {
+        if *self.status.load() == NacStatus::DisabledTemporarily {
             return Err(Error::InvalidPolicy(
                 "cannot modify relationships while NAC is disabled - re-enable NAC first".into(),
             ));
         }
 
-        // Cannot remove owner
+        let asked = (requestor.clone(), target.clone());
+        let attempt = move |store: std::sync::Arc<dyn ZanzibarStore>| {
+            let (requestor, target) = asked.clone();
+            async move {
+                // Decide inside the scope that writes: the authority read and
+                // the delete commit together, so a change that commits first
+                // is re-decided instead of missed. The scope's node access
+                // control loads its own policy snapshot from the store, as
+                // every other retried write does.
+                let scoped = NodeACP::new(store);
+                scoped.load().await?;
+                if scoped.status().await == NacStatus::DisabledTemporarily {
+                    return Err(Error::InvalidPolicy(
+                        "cannot modify relationships while NAC is disabled - re-enable NAC first"
+                            .into(),
+                    ));
+                }
+                if scoped.is_owner(&target).await {
+                    return Err(Error::InvalidRelation(
+                        "cannot remove owner's admin access".into(),
+                    ));
+                }
+                scoped
+                    .authorize_change(
+                        &requestor,
+                        NacRelation::Admin,
+                        ChangeSubject::Actor(&target),
+                        true,
+                        "remove admin",
+                    )
+                    .await?;
+                scoped.remove_admin_in_write(&target).await
+            }
+        };
+
+        let outcome = self
+            .transact::<bool, Error, _, _>(revoke_attempts(), attempt)
+            .await?;
+        let deleted = match outcome {
+            Some(Ok(deleted)) => deleted,
+            Some(Err(refusal)) => return Err(refusal),
+            // No scopes of its own: the store is a caller's transaction, which
+            // is already the write unit, so write and decide there.
+            None => self.remove_admin_direct(requestor, target).await?,
+        };
+
+        if deleted {
+            tracing::info!(
+                target: "nac::audit",
+                event = "admin_removed",
+                requestor = %requestor,
+                target = %target,
+                "NAC admin relationship removed"
+            );
+        }
+        Ok(deleted)
+    }
+
+    /// The checks and the write, on the store this node access control is
+    /// bound to: the fallback for a store that is already a caller's
+    /// transaction. Ownership does not outlive the node `admin` relation, so
+    /// the same write removes the `owner` relation this DID holds on every
+    /// collection, leaving its other collection relations.
+    async fn remove_admin_direct(&self, requestor: &Did, target: &Did) -> Result<bool> {
         if self.is_owner(target).await {
             return Err(Error::InvalidRelation(
                 "cannot remove owner's admin access".into(),
             ));
         }
-
         self.authorize_change(
             requestor,
             NacRelation::Admin,
@@ -306,7 +426,13 @@ where
             "remove admin",
         )
         .await?;
+        self.remove_admin_in_write(target).await
+    }
 
+    /// Deletes the target's node `admin` tuple and, when that tuple was there,
+    /// the `owner` tuple it holds on every collection — in the store this node
+    /// access control is bound to, so on a scope they are one write.
+    async fn remove_admin_in_write(&self, target: &Did) -> Result<bool> {
         // Convert target DID to appropriate Subject (wildcard "*" -> Subject::Wildcard)
         let target_subject = if target.is_wildcard() {
             Subject::Wildcard
@@ -327,15 +453,8 @@ where
             .await?;
 
         if deleted {
-            tracing::info!(
-                target: "nac::audit",
-                event = "admin_removed",
-                requestor = %requestor,
-                target = %target,
-                "NAC admin relationship removed"
-            );
+            self.clear_collection_ownership(target).await?;
         }
-
         Ok(deleted)
     }
 
@@ -489,5 +608,159 @@ fn audit(identity: &Did, permission: NodePermission, granted: bool) {
             permission = %permission,
             "NAC permission denied"
         );
+    }
+}
+
+/// A collection's own access-control object: its `owner` tuple written when
+/// the collection is added, every relation removed when the collection is
+/// deleted, and the ownership a revoked node admin loses.
+///
+/// Model: `proofs/tla/CollectionOwnership.tla` (`INV_OwnerMatchesCreator`,
+/// `INV_AdminRevokeClearsOwner`).
+impl<S> NodeACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
+    /// Record `owner` as the collection `object_id`'s `owner`, in the store
+    /// this node access control is bound to. The collection's object is its
+    /// stable collection ID.
+    pub async fn record_collection_owner(&self, object_id: &str, owner: &Did) -> Result<()> {
+        let rel = Relationship::with_entity(
+            COLLECTION_RESOURCE_NAME,
+            object_id,
+            COLLECTION_OWNER_RELATION,
+            owner.clone(),
+        );
+        self.store.store_relationship(NODE_POLICY_ID, &rel).await?;
+        tracing::info!(
+            target: "nac::audit",
+            event = "collection_owner_recorded",
+            collection = %object_id,
+            owner = %owner,
+            "Collection ownership recorded"
+        );
+        Ok(())
+    }
+
+    /// Remove every relationship on the collection `object_id` (`owner` and
+    /// `reader`), in the store this node access
+    /// control is bound to.
+    pub async fn clear_collection_relations(&self, object_id: &str) -> Result<()> {
+        self.store
+            .delete_object_relationships(NODE_POLICY_ID, COLLECTION_RESOURCE_NAME, object_id)
+            .await?;
+        tracing::info!(
+            target: "nac::audit",
+            event = "collection_relations_cleared",
+            collection = %object_id,
+            "Collection relations removed with the collection"
+        );
+        Ok(())
+    }
+
+    /// Remove every `owner` relationship `subject` holds on any collection,
+    /// leaving its `reader` relationships in place.
+    /// The scan decides the set it removes, so a store that serves concurrent
+    /// writers validates it: a collection whose owner tuple lands in the scan
+    /// after this snapshot aborts the revoke.
+    pub async fn clear_collection_ownership(&self, subject: &Did) -> Result<usize> {
+        let owned = self
+            .store
+            .objects_with_relation_subject(
+                NODE_POLICY_ID,
+                COLLECTION_RESOURCE_NAME,
+                COLLECTION_OWNER_RELATION,
+                &Subject::Entity(subject.clone()),
+            )
+            .await?;
+        for object_id in &owned {
+            let rel = Relationship::with_entity(
+                COLLECTION_RESOURCE_NAME,
+                object_id.clone(),
+                COLLECTION_OWNER_RELATION,
+                subject.clone(),
+            );
+            self.store.delete_relationship(NODE_POLICY_ID, &rel).await?;
+        }
+        if !owned.is_empty() {
+            tracing::info!(
+                target: "nac::audit",
+                event = "collection_ownership_cleared",
+                subject = %subject,
+                collections = owned.len(),
+                "Collection ownership removed with the node admin relation"
+            );
+        }
+        Ok(owned.len())
+    }
+
+    /// Whether `identity` holds the `owner` relation on collection `object_id`.
+    /// The wildcard never owns a collection.
+    pub async fn is_collection_owner(&self, object_id: &str, identity: &Did) -> Result<bool> {
+        if identity.is_wildcard() {
+            return Ok(false);
+        }
+        Ok(self
+            .store
+            .has_relationship(
+                NODE_POLICY_ID,
+                COLLECTION_RESOURCE_NAME,
+                object_id,
+                COLLECTION_OWNER_RELATION,
+                &Subject::Entity(identity.clone()),
+            )
+            .await?)
+    }
+
+    /// Write a collection `reader` tuple on the store this `NodeACP` is bound
+    /// to, assuming the caller has already authorized the change in the same
+    /// transaction. Returns `true` when newly added and `false` when it
+    /// already existed.
+    pub async fn store_collection_reader_in_write(
+        &self,
+        object_id: &str,
+        target: &Did,
+    ) -> Result<bool> {
+        let subject = Subject::Entity(target.clone());
+        let exists = self
+            .store
+            .has_relationship(
+                NODE_POLICY_ID,
+                COLLECTION_RESOURCE_NAME,
+                object_id,
+                COLLECTION_READER_RELATION,
+                &subject,
+            )
+            .await?;
+        if exists {
+            return Ok(false);
+        }
+
+        let rel = Relationship::new(
+            COLLECTION_RESOURCE_NAME,
+            object_id,
+            COLLECTION_READER_RELATION,
+            subject,
+        );
+        self.store.store_relationship(NODE_POLICY_ID, &rel).await?;
+        Ok(true)
+    }
+
+    /// Delete a collection `reader` tuple on the store this `NodeACP` is bound
+    /// to, assuming the caller has already authorized the change in the same
+    /// transaction. Returns `true` when the relationship was present and
+    /// removed.
+    pub async fn delete_collection_reader_in_write(
+        &self,
+        object_id: &str,
+        target: &Did,
+    ) -> Result<bool> {
+        let rel = Relationship::with_entity(
+            COLLECTION_RESOURCE_NAME,
+            object_id,
+            COLLECTION_READER_RELATION,
+            target.clone(),
+        );
+        Ok(self.store.delete_relationship(NODE_POLICY_ID, &rel).await?)
     }
 }
