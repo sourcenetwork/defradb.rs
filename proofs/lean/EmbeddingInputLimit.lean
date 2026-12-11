@@ -20,20 +20,19 @@ names, a natural number is a token, byte or character limit, and text is a list
 of characters, each taking some number of bytes. A provider is a predicate on
 the text it is sent: it accepts or refuses.
 
-The promises: a known limit comes from the override, else the provider, else
-the published table, else the refusal's own words, and an unknown model whose
-refusal names nothing has none; a text that fits goes
-whole; a model with no known limit is never cut; a refused text is sent at
-most three times in all; a cut keeps whole characters from the start, never
-more bytes than its limit; an explicit `maxTokens` bounds the characters sent;
-and a chunk width capped by `maxTokens` never needs a cut.
+The promises: a known limit comes from the override, else what the provider
+reports, else the refusal's own words, and a model whose refusal names nothing
+has none; a text that fits goes whole; a model with no known limit is never cut;
+a refused text is sent at most three times in all; a cut keeps whole characters
+from the start, never more bytes than its limit; an explicit `maxTokens` bounds
+the characters sent; and a chunk width capped by `maxTokens` never needs a cut.
 
 Rust anchors:
   crates/building-blocks/inputs/src/embeddings/fit.rs call_embeddings_fitting,
   send_each, limit_in_refusal, named_refusal_limit, allowed_retry_bytes,
   cut_to_chars, MAX_TRUNCATED_RETRIES;
   crates/building-blocks/inputs/src/embeddings/limit.rs
-  known_embedding_input_tokens, truncate_embedding_input;
+  reported_embedding_input_limit, truncate_embedding_input;
   crates/database/db/src/remote_inputs/embeddings.rs Embeddings::fetch,
   ProbedLimit;
   crates/engine/query/src/sdl_parse/chunk.rs synthesize_chunk_types.
@@ -44,48 +43,17 @@ namespace EmbeddingInputLimit
 -- The smallest chunk the schema accepts, in characters.
 def minChunkWidth : Nat := 64
 
--- The name an Ollama model is matched by: the part before its `:tag`, so
--- `nomic-embed-text:latest` is `nomic-embed-text`. Other providers' names
--- are matched whole.
-def baseName (provider model : String) : String :=
-  -- Only Ollama names carry a tag.
-  if provider = "ollama" then model.takeWhile (· ≠ ':') else model
-
--- The model limits compiled into the resolver for supported models, looked
--- up by the model's base name.
-def knownLimit (provider name : String) : Option Nat :=
-  -- Match on the name before any Ollama tag.
-  let model := baseName provider name
-  -- OpenAI's current text embedding models all accept 8191 input tokens.
-  if provider = "openai" ∧
-      (model = "text-embedding-3-small" ∨
-       model = "text-embedding-3-large" ∨
-       model = "text-embedding-ada-002") then
-    some 8191
-  -- Nomic and BGE-M3 accept 8192 tokens through Ollama.
-  else if provider = "ollama" ∧ (model = "nomic-embed-text" ∨ model = "bge-m3") then
-    some 8192
-  -- All-MiniLM accepts 256 tokens.
-  else if provider = "ollama" ∧ model = "all-minilm" then
-    some 256
-  -- MXBAI Embed Large accepts 512 tokens.
-  else if provider = "ollama" ∧ model = "mxbai-embed-large" then
-    some 512
-  -- Any other model has no compiled limit.
-  else
-    none
-
 -- The limit a refused text is cut to: a positive override, else what the
--- provider reports, else the published table, else the limit the refusal
--- names (`named`), else none at all.
-def refusalLimit (provider model : String) (override reported named : Option Nat) :
+-- provider reports, else the limit the refusal names (`named`), else none at
+-- all.
+def refusalLimit (override reported named : Option Nat) :
     Option Nat :=
   -- Look at the explicit override first.
   match override with
   -- A non-zero override is the answer.
-  | some n => if n > 0 then some n else (reported.or (knownLimit provider model)).or named
-  -- Without an override, the provider's word, then the table, then the refusal's.
-  | none => (reported.or (knownLimit provider model)).or named
+  | some n => if n > 0 then some n else reported.or named
+  -- Without an override, the provider's word, then the refusal's.
+  | none => reported.or named
 
 -- The bytes a list of characters takes, each character `size` bytes.
 def bytes {α : Type} (size : α → Nat) : List α → Nat
@@ -171,49 +139,29 @@ def checkedChunkWidth (configured : Nat) (override : Option Nat) : Option Nat :=
   if width < minChunkWidth then none else some width
 
 -- Promise: a positive explicit override is the limit a refused text is cut to.
-theorem override_takes_precedence {provider model : String} {n : Nat} (reported named : Option Nat)
-    (hn : 0 < n) : refusalLimit provider model (some n) reported named = some n := by
+theorem override_takes_precedence {n : Nat} (reported named : Option Nat) (hn : 0 < n) :
+    refusalLimit (some n) reported named = some n := by
   -- Open the resolver and use the positive override branch.
   simp [refusalLimit, hn]
 
--- Promise: without an override, a limit the provider reports wins over the table.
-theorem reported_limit_comes_next {provider model : String} {n : Nat} (named : Option Nat) :
-    refusalLimit provider model none (some n) named = some n := by
+-- Promise: without an override, a limit the provider reports wins over the one a
+-- refusal names.
+theorem reported_limit_comes_next {n : Nat} (named : Option Nat) :
+    refusalLimit none (some n) named = some n := by
   -- `Option.or` keeps the reported value.
   simp [refusalLimit]
 
--- Promise: a supported OpenAI model derives its published limit.
-theorem known_model_is_derived :
-    refusalLimit "openai" "text-embedding-3-small" none none none = some 8191 := by
-  -- Evaluate the compiled provider/model table.
-  simp [refusalLimit, knownLimit, baseName]
+-- Promise: a model that reports nothing, refused with no limit named, has no
+-- limit at all.
+theorem unknown_model_has_no_limit : refusalLimit none none none = none := by
+  -- Nothing was overridden, reported or named.
+  simp [refusalLimit]
 
--- Promise: an Ollama name whose part before the tag is a known model takes
--- that model's limit (`nomic-embed-text:latest` cuts to `nomic-embed-text`;
--- string cutting is stated as the hypothesis, the kernel does not run it).
-theorem tagged_ollama_model_is_derived (name : String)
-    (cut : name.takeWhile (· ≠ ':') = "nomic-embed-text") :
-    refusalLimit "ollama" name none none none = some 8192 := by
-  -- The base name is the known model, so the table answers.
-  have base : baseName "ollama" name = "nomic-embed-text" := by
-    simp only [baseName, if_pos rfl]
-    exact cut
-  simp only [refusalLimit, knownLimit, base]
-  decide
-
--- Promise: an unknown model that reports nothing, refused with no limit
--- named, has no limit at all.
-theorem unknown_model_has_no_limit :
-    refusalLimit "other" "other" none none none = none := by
-  -- The compiled table has no entry and nothing was reported or named.
-  simp [refusalLimit, knownLimit, baseName]
-
--- Promise: an unknown model that reports nothing is cut to the limit its
--- refusal names.
+-- Promise: a model that reports nothing is cut to the limit its refusal names.
 theorem unknown_model_takes_the_named_limit (n : Nat) :
-    refusalLimit "other" "other" none none (some n) = some n := by
-  -- The table and the provider are silent, so the refusal's limit stands.
-  simp [refusalLimit, knownLimit, baseName]
+    refusalLimit none none (some n) = some n := by
+  -- The provider is silent, so the refusal's limit stands.
+  simp [refusalLimit]
 
 -- Promise: a text the provider accepts is sent once, whole.
 theorem fitting_text_is_sent_whole {α : Type} (size : α → Nat) (accepts : List α → Bool)
