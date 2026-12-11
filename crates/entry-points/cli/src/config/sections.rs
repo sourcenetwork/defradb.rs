@@ -441,9 +441,9 @@ mod tests {
     }
 }
 
-/// Network configuration. An unknown key fails the load, naming it: a stale
-/// `net.iroh_allowed_peers` or a misspelt `net.pinc_allowed_peers` would
-/// otherwise leave the node accepting every peer without a word.
+/// Network configuration. After legacy-key migration, an unknown key fails the
+/// load, naming it: a misspelt `net.pinc_allowed_peers` would otherwise leave
+/// the node accepting every peer without a word.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NetConfig {

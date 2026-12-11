@@ -176,10 +176,13 @@ pub(crate) fn check_harness(scenario: &Value, without_db: bool) -> Result<(), St
             return Err(format!("{op} is not in requires"));
         }
         let check = &step.check;
+        let eventual = matches!(op.as_str(), "query.execute" | "peer.active");
         if check.eventually.is_some()
-            && (op != "query.execute" || check.expect.is_none() || check.expect_error.is_some())
+            && (!eventual || check.expect.is_none() || check.expect_error.is_some())
         {
-            return Err(format!("{op}: eventually needs a query with expect"));
+            return Err(format!(
+                "{op}: eventually needs a query or peer.active with expect"
+            ));
         }
         if let Some(message) = &check.expect_error {
             let exclusive = check.expect.is_none()

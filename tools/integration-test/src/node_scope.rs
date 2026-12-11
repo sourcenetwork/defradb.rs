@@ -15,6 +15,8 @@ pub struct NodeScope {
     pub signing: Option<SigningConfig>,
     pub txn: Option<TxnId>,
     pub origin: Option<String>,
+    /// The collection version the call works through, possibly inactive.
+    pub collection_version: Option<String>,
 }
 
 impl NodeScope {
@@ -29,6 +31,7 @@ impl NodeScope {
             .with_bearer(self.bearer.clone())
             .with_signing(self.signing.clone())
             .with_origin(self.origin.clone())
+            .with_collection_version(self.collection_version.clone())
     }
 
     /// This scope carrying the client origin tag `origin`.
@@ -88,6 +91,16 @@ impl Scoped<'_> {
             doc_id: &str,
             relation: &str,
             target: &str,
+        ) -> bool;
+        fn add_nac_collection_relationship(
+            collection: &str,
+            relation: &str,
+            target_actor: &str,
+        ) -> bool;
+        fn delete_nac_collection_relationship(
+            collection: &str,
+            relation: &str,
+            target_actor: &str,
         ) -> bool;
         fn add_collection(sdl: &str) -> Vec<schema::CollectionVersion>;
         fn add_collection_if_missing(sdl: &str) -> Vec<schema::CollectionVersion>;
