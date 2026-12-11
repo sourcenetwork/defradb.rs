@@ -254,13 +254,17 @@ where
                             },
                         )
                         .await;
-                    // A release can commit even when its caller loses the answer.
-                    // Do not replace the durable phases with the in-memory plan.
-                    registered.attempts = self
-                        .db
-                        .cancel_view_registration_plan(dispatch.key)
-                        .await
-                        .map_err(|error| Error::ViewBuild(Box::new(error)))?;
+                    if registered.attempts.iter().any(|attempt| {
+                        matches!(attempt.dispatch, Some(ViewRegistrationPhase::Planned(_)))
+                    }) {
+                        // A release can commit even when its caller loses the answer.
+                        // Do not replace the durable phases with the in-memory plan.
+                        registered.attempts = self
+                            .db
+                            .cancel_view_registration_plan(dispatch.key)
+                            .await
+                            .map_err(|error| Error::ViewBuild(Box::new(error)))?;
+                    }
                     let provider_error = match provider_result {
                         Ok(evidence) => {
                             registered.record(evidence);
