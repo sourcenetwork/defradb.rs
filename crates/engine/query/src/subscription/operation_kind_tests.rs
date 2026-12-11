@@ -1,28 +1,27 @@
-use super::{selected_operation_is_subscription, selected_operation_is_subscription_with_limits};
+use super::selected_operation_is_subscription_with_limits;
+
+fn routes_to_stream(query: &str, operation_name: Option<&str>) -> bool {
+    selected_operation_is_subscription_with_limits(
+        query,
+        operation_name,
+        crate::QueryLimits::default(),
+    )
+}
 
 #[test]
 fn semantic_errors_do_not_change_the_selected_operation_kind() {
-    assert!(selected_operation_is_subscription(
-        "subscription { _join { label } }",
-        None,
-    ));
-    assert!(selected_operation_is_subscription(
-        "subscription { _nope { label } }",
-        None,
-    ));
+    assert!(routes_to_stream("subscription { _join { label } }", None,));
+    assert!(routes_to_stream("subscription { _nope { label } }", None,));
 }
 
 #[test]
 fn routing_uses_the_selected_operation_not_the_first_keyword() {
     let document = "query Read { Doc { label } } subscription Watch { _join { label } }";
-    assert!(selected_operation_is_subscription(document, Some("Watch")));
-    assert!(!selected_operation_is_subscription(document, Some("Read")));
-    assert!(!selected_operation_is_subscription(
-        document,
-        Some("Missing")
-    ));
-    assert!(!selected_operation_is_subscription(document, None));
-    assert!(!selected_operation_is_subscription(
+    assert!(routes_to_stream(document, Some("Watch")));
+    assert!(!routes_to_stream(document, Some("Read")));
+    assert!(!routes_to_stream(document, Some("Missing")));
+    assert!(!routes_to_stream(document, None));
+    assert!(!routes_to_stream(
         "subscription Watch { Doc { label } } query Watch { Doc { label } }",
         Some("Watch"),
     ));
@@ -35,7 +34,7 @@ fn malformed_and_non_subscription_documents_do_not_select_a_stream() {
         "{ Doc { label } }",
         "query { Doc { label } }",
     ] {
-        assert!(!selected_operation_is_subscription(document, None));
+        assert!(!routes_to_stream(document, None));
     }
 }
 
@@ -46,9 +45,9 @@ fn multiple_expanded_roots_keep_plain_transport() {
         "subscription { ...Fields } fragment Fields on Subscription { Doc { label } Other { label } }",
         "subscription { ... on Subscription { Doc { label } Other { label } } }",
     ] {
-        assert!(!selected_operation_is_subscription(document, None), "{document}");
+        assert!(!routes_to_stream(document, None), "{document}");
     }
-    assert!(!selected_operation_is_subscription(
+    assert!(!routes_to_stream(
         "query Read { Doc { label } } subscription Watch { Doc { label } Other { label } }",
         Some("Watch"),
     ));
@@ -60,21 +59,18 @@ fn single_fragment_roots_keep_semantic_errors_on_sse() {
         "subscription { ...Fields } fragment Fields on Subscription { _join { label } }",
         "subscription { ... on Subscription { SIMILARITY { label } } }",
     ] {
-        assert!(
-            selected_operation_is_subscription(document, None),
-            "{document}"
-        );
+        assert!(routes_to_stream(document, None), "{document}");
     }
 }
 
 #[test]
 fn routing_honors_fragment_cycles_and_the_nodes_nesting_limit() {
-    assert!(!selected_operation_is_subscription(
+    assert!(!routes_to_stream(
         "subscription { ...Loop } fragment Loop on Subscription { ...Loop }",
         None,
     ));
     let document = "subscription { ...Outer } fragment Outer on Subscription { ...Inner } fragment Inner on Subscription { Doc { label } }";
-    assert!(selected_operation_is_subscription(document, None));
+    assert!(routes_to_stream(document, None));
     assert!(!selected_operation_is_subscription_with_limits(
         document,
         None,
@@ -83,4 +79,38 @@ fn routing_honors_fragment_cycles_and_the_nodes_nesting_limit() {
             ..Default::default()
         },
     ));
+}
+
+#[test]
+fn inline_wrappers_do_not_use_the_named_fragment_budget() {
+    let limits = crate::QueryLimits::default();
+    let depth = limits.max_fragment_nesting + 1;
+    let document = format!(
+        "subscription {{ {}Doc {{ label }}{} }}",
+        "... on Subscription { ".repeat(depth),
+        " }".repeat(depth),
+    );
+    assert!(selected_operation_is_subscription_with_limits(
+        &document, None, limits
+    ));
+    crate::subscription::validate_subscription_with_limits(&document, None, limits).unwrap();
+}
+
+#[test]
+fn nested_fragment_depth_is_checked_after_routing() {
+    let limits = crate::QueryLimits {
+        max_fragment_nesting: 1,
+        ..Default::default()
+    };
+    let document = "subscription { Doc { ...Outer } } fragment Outer on Doc { ...Inner } fragment Inner on Doc { label }";
+    assert!(selected_operation_is_subscription_with_limits(
+        document, None, limits
+    ));
+    crate::subscription::validate_subscription_with_limits(document, None, limits).unwrap();
+    let error =
+        crate::query_parse::parse_request_with_limits(document, None, None, limits).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        crate::query_parse::fragment_nesting_error(1).to_string()
+    );
 }

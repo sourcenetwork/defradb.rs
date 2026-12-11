@@ -1,41 +1,101 @@
-use integration_test::TestCluster;
-use serde_json::json;
+use integration_test::actions::{
+    Actions, AddCollection, SubscriptionHttpError, SubscriptionRequest, SubscriptionTransport,
+};
+use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 
-#[nuclei::test]
+#[test]
 #[mantra_macros::req_test("defra.events.subscription.roots")]
-async fn multiple_root_subscriptions_keep_plain_json_transport() {
-    edge::compat(async {
-        let cluster = TestCluster::builder().rust_nodes(1).build().await.unwrap();
-        cluster
-            .client(0)
-            .schema_add("type Doc { label: String } type Other { label: String }")
-            .unwrap();
-        let client = net::http::Client::new(edge::testing::edge());
-        for (query, operation_name) in [
-            ("subscription { Doc { label } Other { label } }", None),
-            ("subscription { ...Fields } fragment Fields on Subscription { Doc { label } Other { label } }", None),
-            ("subscription { ... on Subscription { Doc { label } Other { label } } }", None),
-            ("query Read { Doc { label } } subscription Watch { Doc { label } Other { label } }", Some("Watch")),
-        ] {
-            let response = client
-                .post(format!("{}/api/v0/graphql", cluster.api_url(0)))
-                .header("Accept", "text/event-stream")
-                .json(&json!({"query": query, "operationName": operation_name}))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), net::http::StatusCode::OK);
-            assert!(response.headers()["content-type"]
-                .to_str()
-                .unwrap()
-                .starts_with("application/json"));
-            let body: serde_json::Value = response.json().await.unwrap();
-            assert_eq!(
-                body["errors"][0]["message"],
-                "parse error: subscription must have exactly one root field",
-                "{query}"
-            );
-        }
-    })
-    .await;
+fn multiple_root_subscriptions_keep_plain_json_transport() {
+    let cases = [
+        ("subscription { Doc { label } Other { label } }", None),
+        ("subscription { ...Fields } fragment Fields on Subscription { Doc { label } Other { label } }", None),
+        ("subscription { ... on Subscription { Doc { label } Other { label } } }", None),
+        ("query Read { Doc { label } } subscription Watch { Doc { label } Other { label } }", Some("Watch")),
+    ];
+    scenario(
+        integration_test::scenario_id!(),
+        cases.map(|(query, operation)| SubscriptionRequest {
+            request: Some(query.into()),
+            expected_http_error: Some(SubscriptionHttpError {
+                operation_name: operation.map(str::to_owned),
+                transport: SubscriptionTransport::Json,
+                message: "parse error: subscription must have exactly one root field".into(),
+            }),
+            ..Default::default()
+        }),
+    )
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.roots")]
+fn inline_depth_and_missing_roots_keep_sse_error_responses() {
+    let depth = query::QueryLimits::default().max_fragment_nesting + 1;
+    let deep = format!(
+        "subscription {{ {}_join {{ label }}{} }}",
+        "... on Subscription { ".repeat(depth),
+        " }".repeat(depth),
+    );
+    scenario(
+        integration_test::scenario_id!(),
+        [
+            (deep, "_join"),
+            ("subscription { _nope { label } }".into(), "_nope"),
+        ]
+        .map(|(query, root)| SubscriptionRequest {
+            request: Some(query.into()),
+            expected_http_error: Some(SubscriptionHttpError {
+                operation_name: None,
+                transport: SubscriptionTransport::Sse,
+                message: format!("Cannot query field \"{root}\" on type \"Subscription\"."),
+            }),
+            ..Default::default()
+        }),
+    )
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.roots")]
+fn nested_fragment_budget_errors_stay_on_sse() {
+    let limit = query::QueryLimits::default().max_fragment_nesting;
+    let mut document = "subscription { Doc { ...F0 } }".to_owned();
+    for depth in 0..limit {
+        document.push_str(&format!(
+            " fragment F{depth} on Doc {{ ...F{} }}",
+            depth + 1
+        ));
+    }
+    document.push_str(&format!(" fragment F{limit} on Doc {{ label }}"));
+    scenario(
+        integration_test::scenario_id!(),
+        [SubscriptionRequest {
+            request: Some(document.into()),
+            expected_http_error: Some(SubscriptionHttpError {
+                operation_name: None,
+                transport: SubscriptionTransport::Sse,
+                message: format!("parse error: query nests fragments more than {limit} deep; raise the node's api.query_max_fragment_nesting (--query-max-fragment-nesting) to allow it"),
+            }),
+            ..Default::default()
+        }],
+    )
+    .execute();
+}
+
+fn scenario<I>(id: &'static str, requests: I) -> TestCase
+where
+    I: IntoIterator<Item = SubscriptionRequest>,
+{
+    let mut actions = vec![AddCollection {
+        sdl: "type Doc { label: String } type Other { label: String }".into(),
+        ..Default::default()
+    }
+    .into()];
+    actions.extend(requests.into_iter().map(Actions::from));
+    TestCase {
+        id,
+        client_types: Some(&[ClientType::RustHttp]),
+        ..TestCase::from_actions(actions)
+    }
 }

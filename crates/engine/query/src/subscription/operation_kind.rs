@@ -2,13 +2,8 @@ use graphql_parser::query::{Definition, OperationDefinition};
 
 use crate::QueryLimits;
 
-/// Whether the document selects one subscription with one expanded root field.
+/// Select the subscription transport under the node's named fragment nesting limit.
 /// Unsupported single fields still need SSE to report their semantic errors.
-pub fn selected_operation_is_subscription(query: &str, operation_name: Option<&str>) -> bool {
-    selected_operation_is_subscription_with_limits(query, operation_name, QueryLimits::default())
-}
-
-/// Select the subscription transport under the node's fragment nesting limit.
 pub fn selected_operation_is_subscription_with_limits(
     query: &str,
     operation_name: Option<&str>,

@@ -151,7 +151,11 @@ async fn validate_select_collection(
         if let Some(suggested) = suggestion {
             msg.push_str(&format!(" Did you mean \"{}\"?", suggested));
         }
-        return Err(QueryError::parse(msg));
+        return Err(if root_type == "Subscription" {
+            QueryError::unknown_field(msg)
+        } else {
+            QueryError::parse(msg)
+        });
     };
 
     validate_similarity(&select.fields, &collection, provider).await

@@ -71,22 +71,51 @@ theorem existing_underscore_opens : opens .underscoreCollection true = true := b
   -- A present schema entry admits the collection.
   rfl
 
--- Whether the selected operation is a subscription, not whether its fields plan.
-def routesToStream (selectedSubscription : Bool) (rootCount : Nat)
+-- The transport checks document cycles and named depth reaching root fields.
+-- The ordinary query at SSE open validates any selections beneath a root.
+def routesToStream (selectedSubscription acyclic : Bool) (rootCount namedDepth limit : Nat)
     (_semanticSuccess : Bool) : Bool :=
   -- Arity is checked before routing; semantic errors stay inside the selected stream.
-  selectedSubscription && decide (rootCount = 1)
+  selectedSubscription && acyclic && decide (namedDepth ≤ limit) && decide (rootCount = 1)
 
 -- A semantic error cannot change a subscription into a plain JSON request.
-theorem semantic_error_stays_streamed : routesToStream true 1 false = true := by
+theorem semantic_error_stays_streamed : routesToStream true true 1 0 0 false = true := by
   -- One expanded root selects SSE even when its field is unsupported.
   rfl
 
 -- Every invalid root count uses plain transport, regardless of semantic validation.
 theorem invalid_root_count_stays_plain (count : Nat) (notOne : count ≠ 1)
-    (selected semantic : Bool) : routesToStream selected count semantic = false := by
+    (selected acyclic semantic : Bool) (depth limit : Nat) :
+    routesToStream selected acyclic count depth limit semantic = false := by
   -- The root-count guard is false for every non-singleton expansion.
   simp [routesToStream, notOne]
+
+-- A cyclic fragment graph never selects SSE.
+theorem cyclic_stays_plain (selected semantic : Bool) (count depth limit : Nat) :
+    routesToStream selected false count depth limit semantic = false := by
+  simp [routesToStream]
+
+-- Too many named spreads above a root select the plain parse-error path.
+theorem over_budget_stays_plain (selected acyclic semantic : Bool) (count depth limit : Nat)
+    (over : limit < depth) : routesToStream selected acyclic count depth limit semantic = false := by
+  simp [routesToStream, Nat.not_le.mpr over]
+
+-- An inline fragment preserves the depth of its child selection.
+def namedDepth (named _inline : Nat) : Nat := named
+
+-- Any number of inline fragments leaves the single root within its budget.
+theorem inline_stays_streamed (inline : Nat) :
+    routesToStream true true 1 (namedDepth 0 inline) 0 false = true := by
+  rfl
+
+-- The missing subscription field uses the bare GraphQL lookup diagnostic.
+def undefinedRoot (field : String) : String :=
+  "Cannot query field \"" ++ field ++ "\" on type \"Subscription\"."
+
+-- An unknown underscore name is not presented as a parser failure.
+theorem unknown_underscore_message :
+    undefinedRoot "_nope" = "Cannot query field \"_nope\" on type \"Subscription\"." := by
+  rfl
 
 -- After filtering by operation name, exactly one operation must remain.
 def selectedKind : List Bool → Option Bool

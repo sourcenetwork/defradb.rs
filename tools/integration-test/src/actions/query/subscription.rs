@@ -42,6 +42,9 @@ pub struct SubscriptionRequest {
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error: Option<String>,
+    /// Check the exact error envelope of an HTTP open, without keeping a stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_http_error: Option<SubscriptionHttpError>,
     /// The client origin tag the subscription carries (the `x-defradb-origin`
     /// header over HTTP): it skips the updates requests with the same tag
     /// made. Go has no such tag and ignores the header.
@@ -56,6 +59,53 @@ pub struct SubscriptionRequest {
     pub expected_skipped: Option<u64>,
     #[serde(flatten)]
     pub common: Common,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionHttpError {
+    pub operation_name: Option<String>,
+    pub transport: SubscriptionTransport,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SubscriptionTransport {
+    Json,
+    Sse,
+}
+
+impl SubscriptionHttpError {
+    fn check_response(&self, response: &net::http::Response) -> crate::Result<()> {
+        let expected = match self.transport {
+            SubscriptionTransport::Json => "application/json",
+            SubscriptionTransport::Sse => "text/event-stream",
+        };
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok());
+        if response.status() != net::http::StatusCode::OK
+            || !content_type.is_some_and(|value| value.split(';').next() == Some(expected))
+        {
+            return Err(Failure::operation(format!(
+                "expected HTTP 200 {expected}, got {} {content_type:?}",
+                response.status(),
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_body(&self, value: &Value) -> crate::Result<Value> {
+        if value["errors"][0]["message"].as_str() != Some(self.message.as_str()) {
+            return Err(Failure::operation(format!(
+                "expected the first GraphQL error to be {:?}, got {value}",
+                self.message,
+            )));
+        }
+        Ok(json!({"data": null}))
+    }
 }
 
 /// An open subscription: the node's update events since it opened, and the
@@ -136,6 +186,17 @@ impl Op for SubscriptionRequest {
     }
 
     fn run(&self, state: &State) -> crate::Result<Value> {
+        if self.expected_http_error.is_some()
+            && (self.request.is_none()
+                || !matches!(
+                    state.client_type(),
+                    ClientType::RustHttp | ClientType::GoHttp
+                ))
+        {
+            return Err(Failure::unsupported(
+                "expectedHttpError requires an HTTP subscription open",
+            ));
+        }
         let identity = self.common.client_identity(Self::name())?;
         match (&self.request, state.client_type()) {
             (Some(_), ClientType::Cli) => Err(Failure::unsupported(format!(
@@ -208,10 +269,17 @@ impl SubscriptionRequest {
             .expect("a token for a test identity")
         });
         let origin = self.origin.clone();
-        let body = match &self.variables {
+        let mut body = match &self.variables {
             Some(variables) => json!({ "query": query, "variables": variables }),
             None => json!({ "query": query }),
         };
+        if let Some(name) = self
+            .expected_http_error
+            .as_ref()
+            .and_then(|check| check.operation_name.as_ref())
+        {
+            body["operationName"] = json!(name);
+        }
         let edge = network_edge();
         let response = state
             .block_on(edge.spawn({
@@ -234,6 +302,16 @@ impl SubscriptionRequest {
             }))
             .expect("run on the network edge")
             .map_err(|e| Failure::operation(e.to_string()))?;
+        if let Some(check) = &self.expected_http_error {
+            check.check_response(&response)?;
+            if check.transport == SubscriptionTransport::Json {
+                let body = state
+                    .block_on(edge.spawn(response.json::<Value>()))
+                    .expect("run on the network edge")
+                    .map_err(|error| Failure::operation(error.to_string()))?;
+                return check.check_body(&body);
+            }
+        }
         if !response.status().is_success() {
             let text = state
                 .block_on(edge.spawn(response.text()))
@@ -243,6 +321,17 @@ impl SubscriptionRequest {
         }
         let (sender, responses) = async_channel::unbounded();
         let reader = edge.spawn(read_events(response, sender));
+        if let Some(check) = &self.expected_http_error {
+            let first = state.block_on(workers::timeout(EVENT_WAIT, responses.recv()));
+            reader.abort();
+            return match first {
+                Ok(Ok(Ok(value))) => check.check_body(&value),
+                Ok(Ok(Err(error))) => Err(Failure::operation(error)),
+                _ => Err(Failure::operation(
+                    "expected an SSE next event with a GraphQL error".into(),
+                )),
+            };
+        }
         // The stream's open check sends a refusal as its first event, before
         // any update; a valid stream sends nothing until one. An open that
         // expects a refusal waits for it as long as for any expected event,

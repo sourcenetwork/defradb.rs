@@ -18,9 +18,7 @@ use crate::query_parse::{parse_request_with_limits, ParsedOperation};
 use crate::{QueryLimits, QueryResponse};
 
 mod operation_kind;
-pub use operation_kind::{
-    selected_operation_is_subscription, selected_operation_is_subscription_with_limits,
-};
+pub use operation_kind::selected_operation_is_subscription_with_limits;
 
 type FragmentMap<'a> = RapidHashMap<String, &'a FragmentDefinition<'static, String>>;
 
@@ -455,7 +453,7 @@ fn collect_root_fields(
         match item {
             Selection::Field(field) => out.push(field.clone()),
             Selection::InlineFragment(inline) => {
-                collect_root_fields(&inline.selection_set.items, walk, visiting, depth + 1, out)?;
+                collect_root_fields(&inline.selection_set.items, walk, visiting, depth, out)?;
             }
             Selection::FragmentSpread(spread) => {
                 if !visiting.insert(spread.fragment_name.clone()) {
