@@ -2965,6 +2965,87 @@ async fn branchable_sync_reply_remerges_locally_complete_unmerged_head() {
     }
 }
 
+/// Re-merges a locally complete head named by a BranchableSync reply from a
+/// peer registered as a replicator for `collection1`, and returns the merge's
+/// collection and grant.
+async fn branchable_reply_remerge_grant(reply_collection_id: &str) -> (String, bool) {
+    use defra_core::{Block, CompositeDeltaPayload, CrdtDelta};
+
+    let replicators = Arc::new(ReplicatorRegistry::new());
+    let peer = random_peer_id();
+    replicators.add_replicator("collection1", peer.as_str());
+
+    let transport = NoopTransport::new();
+    let local_peer_id = transport.local_peer_id().to_string();
+    let broadcaster = Broadcaster::new(transport.clone());
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+
+    let block = Block::new(
+        CrdtDelta::Composite(CompositeDeltaPayload {
+            collection_version_id: "collection1".to_string(),
+            priority: 1,
+            status: 1,
+        }),
+        vec![],
+        vec![],
+    );
+    let cid = block.generate_cid().unwrap();
+    blockstore
+        .put(&cid, &block.to_dag_cbor().unwrap())
+        .await
+        .unwrap();
+
+    let (coordinator, mut events) =
+        create_test_coordinator_with_blockstore(TestCoordinatorParams {
+            sync_config: SyncConfig::default(),
+            request_rate_limiter: Arc::new(PeerRateLimiter::default()),
+            access_mode: AccessMode::Open,
+            replicators,
+            peer_state: Arc::new(PeerStateTracker::new()),
+            transport,
+            local_peer_id,
+            broadcaster,
+            blockstore,
+            rate_limiter: Arc::new(PeerRateLimiter::default()),
+        });
+
+    coordinator
+        .handle_transport_event(branchable_sync_reply_event(
+            peer,
+            reply_collection_id,
+            vec![cid],
+        ))
+        .await
+        .unwrap();
+
+    match recv_block_received(&mut events).await {
+        SyncEvent::BlockReceived {
+            collection_id,
+            is_explicit_replicator,
+            ..
+        } => (collection_id, is_explicit_replicator),
+        other => panic!("expected BlockReceived for unmerged BranchableSync head, got {other:?}"),
+    }
+}
+
+/// A reply naming no collection learns the collection from the block, but the
+/// grant stays scoped to the collection the reply named: filling the blank
+/// does not make the sender a replicator for the block's collection.
+#[nuclei::test(threads = 0)]
+async fn branchable_sync_blank_reply_remerges_without_a_grant() {
+    assert_eq!(
+        branchable_reply_remerge_grant("collection1").await,
+        ("collection1".to_string(), true),
+        "a reply naming the registered collection carries its grant"
+    );
+    assert_eq!(
+        branchable_reply_remerge_grant("").await,
+        ("collection1".to_string(), false),
+        "a blank reply is filled from the block and carries no grant"
+    );
+}
+
 #[nuclei::test(threads = 0)]
 async fn gossip_subscribed_collection_accepts_without_peer_connection_cache() {
     let replicators = Arc::new(ReplicatorRegistry::new());

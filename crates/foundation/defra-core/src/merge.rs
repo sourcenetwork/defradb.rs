@@ -354,7 +354,11 @@ impl<'a> BlockMetadata<'a> {
             return self.explicit_replay_authorizer_for(collection_id).is_some();
         }
 
-        self.is_explicit_replicator
+        // The flag describes the collection this metadata was built for. A
+        // merge resolves its collection from the block, so a sender naming one
+        // collection in an envelope and sending a block from another must not
+        // have the grant apply to the block's collection.
+        self.is_explicit_replicator && self.collection_id == Some(collection_id)
     }
 
     /// Check if any metadata is missing.
@@ -541,6 +545,32 @@ mod tests {
         assert!(!RecoveredBlockMetadata::new("", "col1", "did:key:creator").is_complete());
         assert!(!RecoveredBlockMetadata::new("doc1", "", "did:key:creator").is_complete());
         assert!(!RecoveredBlockMetadata::new("doc1", "col1", "").is_complete());
+    }
+
+    /// The flag describes the collection its metadata was built for. A merge
+    /// resolves its collection from the block, so a grant derived from a
+    /// peer-named envelope must not authorise a block from another collection.
+    #[test]
+    fn a_grant_does_not_cross_collections() {
+        let meta = BlockMetadata::normal("doc1", "A", "did:key:creator", None, true);
+        assert!(
+            meta.allows_explicit_replay_for("A"),
+            "the granted collection"
+        );
+        assert!(
+            !meta.allows_explicit_replay_for("B"),
+            "a grant for A does not authorise B"
+        );
+        // A metadata with no collection cannot be said to match any: a missing
+        // scope must deny, not accept everything.
+        let unscoped = BlockMetadata {
+            collection_id: None,
+            ..BlockMetadata::normal("doc1", "A", "did:key:creator", None, true)
+        };
+        assert!(
+            !unscoped.allows_explicit_replay_for("A"),
+            "a missing scope denies rather than matches everything"
+        );
     }
 
     #[test]

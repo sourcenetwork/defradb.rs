@@ -424,6 +424,15 @@ When no connected peer answered, one taking the request and never replying and o
 
 A node whose only connected peer admits no request (its rate bucket is empty and does not refill) syncs an `@branchable` collection; the peer answers with its rate-limit error and the sync fails with `branchable collection sync refused by every peer that answered: rate limited: too many requests, retry later`.
 
+# `defra.net.replicator.collection_scope`: The receiving node scopes the ordinary replicator exception by collection
+
+- **Parents:** ["go.net.replicator.push"]
+- **Scenarios:** ["defra_core::merge::tests::a_grant_does_not_cross_collections"]
+
+When the receiving node has document ACP and strict replicated-document access (remote DAC), the composite and encrypted-link merge checks apply an ordinary replicator grant carried into the merge only if its scope equals the stable collection ID resolved locally from the block's schema version. On paths that look up the grant, the receiver checks the sender's registration for the collection named on receipt. A missing or different scope does not confer the exception; ordinary access checks still apply. A new schema version does not change the stable collection ID. The rules for separate explicit replay authorization do not change.
+
+The merge predicate unit test checks matching, different, and absent scopes. The P2P unit tests check metadata propagation, not the merge's access decision. There is no testo coverage for same-scope protected delivery through the ordinary grant: PINC two-stream, the transport used by ordinary replicator pushes, does not derive that grant from the receiving node's registry. Delivery through ordinary document read permission or separate explicit replay authorization does not demonstrate this grant.
+
 # `defra.net.replicator.list_shape`: Replicator list response shape
 
 - **Parents:** ["defra.net"]
