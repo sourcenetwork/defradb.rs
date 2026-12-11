@@ -63,6 +63,7 @@ pub(super) struct ParsedTypeDirectives {
     pub(super) governance_root: Option<String>,
     pub(super) chunked_fields: Vec<schema::ChunkedField>,
     pub(super) chunk_of: Option<schema::ChunkSource>,
+    pub(super) embedding_defaults: schema::VectorEmbeddingDefaults,
 }
 
 impl Default for ParsedTypeDirectives {
@@ -80,6 +81,7 @@ impl Default for ParsedTypeDirectives {
             governance_root: None,
             chunked_fields: Vec::new(),
             chunk_of: None,
+            embedding_defaults: schema::VectorEmbeddingDefaults::default(),
         }
     }
 }

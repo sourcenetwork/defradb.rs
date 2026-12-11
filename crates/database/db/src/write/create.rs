@@ -53,7 +53,7 @@ pub(crate) async fn embed<S>(
 where
     S: Store + 'static,
 {
-    let config = db.options().embedding_config();
+    let config = db.options().embedding_config_for(collection.schema());
     let embeddings = &collection.schema().vector_embeddings;
     match inputs {
         Some(inputs) => crate::search::embedding::set_embedding_from_inputs(

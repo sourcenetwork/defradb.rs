@@ -147,7 +147,7 @@ where
                 collection.name()
             ))
         })?;
-        let config = self.db.options().embedding_config();
+        let config = self.db.options().embedding_config_for(collection.schema());
         // Schema checks make this unreachable today. A chunk is never written
         // again, so one stored without its vector would stay without one.
         for embedding in embeddings {
@@ -157,6 +157,7 @@ where
                 let missing = match missing {
                     crate::search::embedding::MissingEmbeddingConfig::Url => "URL",
                     crate::search::embedding::MissingEmbeddingConfig::Model => "model",
+                    crate::search::embedding::MissingEmbeddingConfig::Provider => "provider",
                 };
                 return Err(QueryError::execution(format!(
                     "a chunk embedding needs a {missing}: set it on the @embedding or in the node's embedding config. Field: {}.{}",

@@ -743,9 +743,10 @@ fn set_embedding_and_a_hybrid_query_embed_from_a_thread_without_a_runtime() {
         let request = db::DenseHybridSearchRequest::new("Docs", "question", "vector", ["text"])
             .with_embedding_url(&server.url)
             .with_embedding_model("test-model");
-        let result = db::hybrid_search_dense(&runner, &db::EmbeddingClientConfig::new(), &request)
-            .await
-            .unwrap();
+        let result =
+            db::hybrid_search_dense(&runner, &db::EmbeddingClientConfig::new(), None, &request)
+                .await
+                .unwrap();
         assert_eq!(result.query_vector_dimensions, 2);
         assert_eq!(result.hits.len(), 1);
     });

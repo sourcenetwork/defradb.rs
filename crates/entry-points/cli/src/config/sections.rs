@@ -254,6 +254,8 @@ impl ApiConfig {
 #[serde(default)]
 pub struct EmbeddingConfig {
     #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
     pub url: String,
     #[serde(default)]
     pub model: String,
@@ -268,6 +270,7 @@ fn default_embedding_api_key_env() -> String {
 impl Default for EmbeddingConfig {
     fn default() -> Self {
         Self {
+            provider: String::new(),
             url: String::new(),
             model: String::new(),
             api_key_env: default_embedding_api_key_env(),

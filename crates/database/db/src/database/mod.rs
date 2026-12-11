@@ -47,6 +47,8 @@ pub struct DbOptions {
     /// - Authenticating with the ACP (Access Control Policy) system
     /// - Identifying this node in P2P interactions
     pub node_identity: Option<Arc<RawIdentity>>,
+    /// Fallback embedding provider name.
+    pub embedding_provider: String,
     /// Fallback OpenAI-compatible embedding base URL.
     pub embedding_url: String,
     /// Fallback embedding model name.
@@ -99,6 +101,7 @@ impl std::fmt::Debug for DbOptions {
                 }),
             )
             .field("embedding_url", &self.embedding_url)
+            .field("embedding_provider", &self.embedding_provider)
             .field("embedding_model", &self.embedding_model)
             .field(
                 "embedding_api_key_configured",
@@ -237,6 +240,12 @@ impl DbOptions {
         self
     }
 
+    /// Sets the fallback embedding provider name.
+    pub fn with_embedding_provider(mut self, provider: impl Into<String>) -> Self {
+        self.embedding_provider = provider.into();
+        self
+    }
+
     /// Sets the fallback embedding model name.
     pub fn with_embedding_model(mut self, model: impl Into<String>) -> Self {
         self.embedding_model = model.into();
@@ -258,9 +267,32 @@ impl DbOptions {
     /// Returns the embedding client configuration for this database.
     pub fn embedding_config(&self) -> EmbeddingClientConfig {
         EmbeddingClientConfig::new()
+            .with_provider(self.embedding_provider.clone())
             .with_url(self.embedding_url.clone())
             .with_model(self.embedding_model.clone())
             .with_api_key(self.embedding_api_key.clone())
+    }
+
+    /// The embedding client configuration a write to `collection` uses: this
+    /// node's settings under the collection's own defaults, resolved now
+    /// rather than stored, so a node whose defaults change embeds with the
+    /// new ones.
+    pub fn embedding_config_for(
+        &self,
+        collection: &schema::CollectionVersion,
+    ) -> EmbeddingClientConfig {
+        self.embedding_config()
+            .with_collection_defaults(&collection.vector_embedding_defaults)
+    }
+
+    /// The embedding settings this node supplies to fields and collections
+    /// that do not name them.
+    pub fn embedding_defaults(&self) -> schema::VectorEmbeddingDefaults {
+        schema::VectorEmbeddingDefaults {
+            provider: self.embedding_provider.clone(),
+            model: self.embedding_model.clone(),
+            url: self.embedding_url.clone(),
+        }
     }
 }
 

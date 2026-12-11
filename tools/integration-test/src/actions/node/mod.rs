@@ -18,7 +18,8 @@ pub use get_identity::GetNodeIdentity;
 pub use kill::Kill;
 pub use merge_hold::{ExpectHeldMergesEnded, ReleaseMerges, WaitMergeHeld};
 pub use new::{
-    AdmissionSpec, GenesisReadAccessSpec, HoldMerges, LocalLinksSpec, NewNode, ReplayPacing,
+    AdmissionSpec, GenesisReadAccessSpec, HoldMerges, LocalLinksSpec, NewNode, NodeEmbedding,
+    ReplayPacing,
 };
 pub use options::NodeOptions;
 pub use purge::Purge;

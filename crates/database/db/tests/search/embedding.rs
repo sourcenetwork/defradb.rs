@@ -33,26 +33,69 @@ fn resolve_embedding_config_prefers_schema_values() {
     assert_eq!(
         resolved,
         ResolvedEmbeddingConfig {
+            provider: "openai",
             url: "https://schema.example/v1",
             model: "schema-model",
         }
     );
 }
 
+/// A field naming its provider is its own bundle: the node's endpoint for
+/// that provider stands in for its missing URL, but the node's model never
+/// stands in for its missing model.
 #[test]
-fn resolve_embedding_config_falls_back_to_node_values() {
+#[mantra_macros::req_test("defra.embedding.defaults.node")]
+fn a_field_naming_a_provider_takes_no_model_from_the_node() {
     let embedding = embedding_with("", "");
     let config = EmbeddingClientConfig::new()
         .with_url("https://node.example/v1")
         .with_model("node-model");
 
-    let resolved = resolve_embedding_config(&embedding, &config).unwrap();
+    assert!(matches!(
+        resolve_embedding_config(&embedding, &config),
+        Err(db::Error::EmbeddingConfig(MissingEmbeddingConfig::Model))
+    ));
+    assert_eq!(
+        resolve_embedding_config(&embedding_with("", "field-model"), &config).unwrap(),
+        ResolvedEmbeddingConfig {
+            provider: "openai",
+            url: "https://node.example/v1",
+            model: "field-model",
+        }
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.node")]
+fn resolve_embedding_config_falls_back_to_node_provider() {
+    let embedding = embedding_with_provider("", "", "");
+    let config = EmbeddingClientConfig::new()
+        .with_provider("ollama")
+        .with_url("https://node.example/api")
+        .with_model("node-model");
 
     assert_eq!(
-        resolved,
+        resolve_embedding_config(&embedding, &config).unwrap(),
         ResolvedEmbeddingConfig {
-            url: "https://node.example/v1",
+            provider: "ollama",
+            url: "https://node.example/api",
             model: "node-model",
+        }
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.inference")]
+fn resolve_embedding_config_infers_provider_from_a_node_model() {
+    let embedding = embedding_with_provider("", "", "");
+    let config = EmbeddingClientConfig::new().with_model("nomic-embed-text");
+
+    assert_eq!(
+        resolve_embedding_config(&embedding, &config).unwrap(),
+        ResolvedEmbeddingConfig {
+            provider: "ollama",
+            url: "http://localhost:11434/api",
+            model: "nomic-embed-text",
         }
     );
 }
@@ -65,6 +108,7 @@ fn resolve_embedding_config_uses_openai_default_url() {
     assert_eq!(
         resolve_embedding_config(&embedding, &config).unwrap(),
         ResolvedEmbeddingConfig {
+            provider: "openai",
             url: "https://api.openai.com/v1",
             model: "schema-model",
         }
@@ -79,10 +123,107 @@ fn resolve_embedding_config_uses_ollama_default_url() {
     assert_eq!(
         resolve_embedding_config(&embedding, &config).unwrap(),
         ResolvedEmbeddingConfig {
+            provider: "ollama",
             url: "http://localhost:11434/api",
             model: "schema-model",
         }
     );
+}
+
+/// A field's own model infers nothing: only what a collection or the node
+/// supplies does, so a node holding an unrelated default does not complete a
+/// field that names only a model.
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.inference")]
+fn resolve_embedding_config_infers_only_from_shared_settings() {
+    let field_only = embedding_with_provider("", "", "nomic-embed-text");
+    let unrelated = EmbeddingClientConfig::new().with_model("other-model");
+
+    // Nothing names a provider, so nothing names an endpoint either, and the
+    // URL is reported first; had the field's model inferred `ollama`, its
+    // endpoint would have answered.
+    assert!(matches!(
+        resolve_embedding_config(&field_only, &unrelated),
+        Err(db::Error::EmbeddingConfig(MissingEmbeddingConfig::Url))
+    ));
+    assert!(matches!(
+        resolve_embedding_config(&field_only, &EmbeddingClientConfig::new()),
+        Err(db::Error::EmbeddingConfig(MissingEmbeddingConfig::Url))
+    ));
+    // With an endpoint of its own, the field reaches the provider check.
+    let with_url = embedding_with_provider("", "http://localhost:11434/api", "nomic-embed-text");
+    assert!(matches!(
+        resolve_embedding_config(&with_url, &unrelated),
+        Err(db::Error::EmbeddingConfig(MissingEmbeddingConfig::Provider))
+    ));
+
+    // A node that names its provider completes a field that names nothing
+    // of its own, and one that names only a model infers from that model.
+    let inheriting = embedding_with_provider("", "", "");
+    let named = EmbeddingClientConfig::new()
+        .with_provider("openai")
+        .with_model("other-model");
+    assert_eq!(
+        resolve_embedding_config(&inheriting, &named).unwrap(),
+        ResolvedEmbeddingConfig {
+            provider: "openai",
+            url: "https://api.openai.com/v1",
+            model: "other-model",
+        }
+    );
+}
+
+/// A field naming only its URL is its own bundle: a model the node supplies
+/// neither completes it nor names its provider.
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.inference")]
+fn a_field_naming_only_a_url_takes_no_model_from_the_node() {
+    let embedding = embedding_with_provider("", "http://localhost:11434/api", "");
+    let config = EmbeddingClientConfig::new().with_model("nomic-embed-text");
+
+    assert!(matches!(
+        resolve_embedding_config(&embedding, &config),
+        Err(db::Error::EmbeddingConfig(MissingEmbeddingConfig::Model))
+    ));
+}
+
+/// A field naming no setting takes its collection's bundle whole: a
+/// collection naming only an OpenAI model on an Ollama node embeds with
+/// OpenAI at its default endpoint, not the node's Ollama endpoint, and a
+/// collection whose model names no provider takes neither the node's
+/// provider nor its endpoint.
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.inference")]
+fn resolve_embedding_config_takes_the_collections_bundle_over_the_nodes() {
+    let embedding = embedding_with_provider("", "", "");
+    let node = EmbeddingClientConfig::new()
+        .with_provider("ollama")
+        .with_model("nomic-embed-text")
+        .with_url("http://localhost:11434");
+    let collection = schema::VectorEmbeddingDefaults {
+        model: "text-embedding-3-small".into(),
+        ..Default::default()
+    };
+    let config = node.clone().with_collection_defaults(&collection);
+
+    assert_eq!(
+        resolve_embedding_config(&embedding, &config).unwrap(),
+        ResolvedEmbeddingConfig {
+            provider: "openai",
+            url: "https://api.openai.com/v1",
+            model: "text-embedding-3-small",
+        }
+    );
+
+    let unknown = schema::VectorEmbeddingDefaults {
+        model: "my-model".into(),
+        ..Default::default()
+    };
+    let config = node.with_collection_defaults(&unknown);
+    assert!(matches!(
+        resolve_embedding_config(&embedding, &config),
+        Err(db::Error::EmbeddingConfig(MissingEmbeddingConfig::Url))
+    ));
 }
 
 #[test]
@@ -93,6 +234,18 @@ fn resolve_embedding_config_requires_model() {
     assert!(matches!(
         resolve_embedding_config(&embedding, &config),
         Err(db::Error::EmbeddingConfig(MissingEmbeddingConfig::Model))
+    ));
+}
+
+/// With neither a URL nor a model, the URL is reported first, as before
+/// shared defaults.
+#[test]
+fn resolve_embedding_config_reports_a_missing_url_before_the_model() {
+    let embedding = embedding_with_provider("", "", "");
+
+    assert!(matches!(
+        resolve_embedding_config(&embedding, &EmbeddingClientConfig::new()),
+        Err(db::Error::EmbeddingConfig(MissingEmbeddingConfig::Url))
     ));
 }
 

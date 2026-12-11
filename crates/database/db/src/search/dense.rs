@@ -8,8 +8,9 @@
 //!
 //! Model-specific behavior such as query instructions, pooling strategy,
 //! normalization, and any asymmetric query/document preprocessing is expected to
-//! be handled by the embedding service itself. The caller selects the provider,
-//! endpoint, and model compatible with the vectors stored in the collection.
+//! be handled by the embedding service itself. A vector field with an
+//! `@embedding` embeds the query with the provider and model its documents
+//! were embedded with; the caller may only name the endpoint.
 //! Ollama vectors are normalized using the document embedding contract.
 
 use rapidhash::{HashMapExt, RapidHashMap};
@@ -35,8 +36,9 @@ const SIMILARITY_ALIAS: &str = "dense_v1_similarity_score";
 ///   names, not SDL snippets.
 /// - `fulltext_fields` are BM25 field paths and may include dot-separated paths.
 /// - `filter` must be a JSON object matching DefraDB's GraphQL filter shape.
-/// - `embedding_model` must match the family/dimensions used to populate
-///   `vector_field`.
+/// - On a vector field with an `@embedding`, `embedding_provider` and
+///   `embedding_model` may only name what the field embeds with; elsewhere
+///   they must match the family/dimensions used to populate `vector_field`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DenseHybridSearchRequest {
     pub collection_name: String,
@@ -49,7 +51,8 @@ pub struct DenseHybridSearchRequest {
     pub candidate_limit: usize,
     pub exclude_doc_ids: Vec<String>,
     pub embedding_model: Option<String>,
-    /// Defaults to OpenAI for existing callers; may also be `ollama`.
+    /// `openai` or `ollama`. Unset, the vector field's provider, or for a
+    /// field with no `@embedding` the node's.
     #[serde(default)]
     pub embedding_provider: Option<String>,
     /// Overrides the node endpoint for this request only. A different endpoint
@@ -57,8 +60,7 @@ pub struct DenseHybridSearchRequest {
     #[serde(default)]
     pub embedding_url: Option<String>,
     /// The vector field's `maxTokens`, which cuts the query text as it cuts
-    /// the field's documents. A node fills it from the collection when the
-    /// request leaves it out.
+    /// the field's documents. Unset, the field's own.
     #[serde(default)]
     pub max_tokens: Option<u32>,
 }
@@ -175,9 +177,17 @@ pub struct DenseHybridSearchResponse {
 }
 
 /// Run dense-search v1 over an arbitrary collection using any `QueryExecutor`.
+///
+/// `field` is the `@embedding` of the searched vector field, when it has one,
+/// and `embedding_config` the node's settings with the defaults of the
+/// collection that holds it (`DbOptions::embedding_config_for`). The query
+/// text then embeds as the field's documents do, and a request naming
+/// another provider or model is refused. A vector field with no `@embedding`
+/// takes the provider, model and URL the request names, else the node's.
 pub async fn hybrid_search_dense<E>(
     executor: &E,
     embedding_config: &EmbeddingClientConfig,
+    field: Option<&schema::VectorEmbeddingDescription>,
     request: &DenseHybridSearchRequest,
 ) -> Result<DenseHybridSearchResponse>
 where
@@ -190,34 +200,25 @@ where
     } else {
         request.candidate_limit.max(request.limit)
     };
-    let embedding_model = request
-        .embedding_model
-        .clone()
-        .or_else(|| {
-            let default_model = embedding_config.model.trim();
-            (!default_model.is_empty()).then_some(default_model.to_string())
-        })
-        .ok_or_else(|| Error::other("dense-search request is missing an embedding model"))?;
-    let mut request_config = embedding_config.clone();
-    if let Some(url) = &request.embedding_url {
-        request_config.url.clone_from(url);
-        // A node credential must not follow a request to another endpoint.
-        // The same normalized form the request itself uses, so an override
-        // differing only by whitespace or a trailing slash keeps it.
-        if normalized_embedding_url(url) != normalized_embedding_url(&embedding_config.url) {
-            request_config.api_key.clear();
-        }
-    }
+    let input = match field {
+        Some(field) => crate::search::embedding::field_query_input(
+            field,
+            embedding_config,
+            crate::search::embedding::QuerySettings {
+                provider: request.embedding_provider.as_deref(),
+                model: request.embedding_model.as_deref(),
+                url: request.embedding_url.as_deref(),
+                max_tokens: request.max_tokens,
+            },
+            &request.query_text,
+        )
+        .map_err(Error::other)?,
+        None => unbound_query_input(embedding_config, request)?,
+    };
+    let embedding_model = input.model.clone();
     // The query's text goes through the process's embedding service, on its
     // network runtime, never from the calling task.
-    let query_vector = crate::search::embedding::embed_query(
-        &request_config,
-        request.embedding_provider.as_deref().unwrap_or("openai"),
-        &request.query_text,
-        Some(&embedding_model),
-        request.max_tokens,
-    )
-    .await?;
+    let query_vector = crate::search::embedding::embed_query(input).await?;
     let bm25_query =
         render_dense_ranked_query(request, &query_vector, candidate_limit, RankedOrder::Bm25)?;
     let dense_query =
@@ -256,6 +257,40 @@ where
         bm25_candidates,
         dense_candidates,
     })
+}
+
+/// The embedding input of a query over a vector field with no `@embedding`:
+/// the request's provider, model and endpoint, else the node's.
+fn unbound_query_input(
+    embedding_config: &EmbeddingClientConfig,
+    request: &DenseHybridSearchRequest,
+) -> Result<crate::search::embedding::EmbeddingInput> {
+    let embedding_model = request
+        .embedding_model
+        .clone()
+        .or_else(|| {
+            let default_model = embedding_config.model.trim();
+            (!default_model.is_empty()).then_some(default_model.to_string())
+        })
+        .ok_or_else(|| Error::other("dense-search request is missing an embedding model"))?;
+    let mut request_config = embedding_config.clone();
+    if let Some(url) = &request.embedding_url {
+        request_config.url.clone_from(url);
+        // A node credential must not follow a request to another endpoint.
+        // The same normalized form the request itself uses, so an override
+        // differing only by whitespace or a trailing slash keeps it.
+        if normalized_embedding_url(url) != normalized_embedding_url(&embedding_config.url) {
+            request_config.api_key.clear();
+        }
+    }
+    crate::search::embedding::query_input(
+        &request_config,
+        request.embedding_provider.as_deref().unwrap_or_default(),
+        &request.query_text,
+        Some(&embedding_model),
+        request.max_tokens,
+    )
+    .map_err(|message| inputs::embeddings::EmbeddingCallError::final_error(message).into())
 }
 
 pub fn require_query_success(response: query::QueryResponse, context: &str) -> Result<JsonValue> {
