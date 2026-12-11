@@ -107,8 +107,20 @@ theorem efficiency_absorbs (performance efficiency unknown quota setAside : Nat)
   simp only [Nat.min_eq_left left]
   exact Nat.max_eq_right hybrid
 
--- Promise: with no performance core the count is the usable CPUs less the set-aside, as the homogeneous path sizes it.
-theorem performance_only (efficiency unknown quota setAside : Nat) :
+-- Promise: when efficiency cores cannot cover the set-aside, the performance cores give up the rest, with a floor of one worker.
+theorem performance_gives_rest (performance efficiency unknown quota setAside : Nat)
+    (hybrid : 0 < performance) (shortfall : efficiency < setAside) :
+    count performance efficiency unknown quota setAside <=
+      Nat.max 1 (performance - (setAside - efficiency)) := by
+  -- Efficiency contributes every core; subtract the uncovered share from performance.
+  unfold count candidate keptFromPerformance keptFromEfficiency
+  simp only [hybrid, if_true, Nat.min_eq_left (Nat.le_of_lt shortfall)]
+  -- The quota can only lower the candidate, and the same floor applies to both sides.
+  exact Nat.max_le.2
+    ⟨Nat.le_max_left 1 _, Nat.le_trans (Nat.min_le_left _ _) (Nat.le_max_right 1 _)⟩
+
+-- Promise: with no performance core the count is the usable CPUs less the set-aside, with a floor of one as on the homogeneous path.
+theorem no_performance (efficiency unknown quota setAside : Nat) :
     count 0 efficiency unknown quota setAside =
       Nat.max 1 (usable (all 0 efficiency unknown) quota - setAside) := by
   -- With no performance core the candidate is all CPUs less the set-aside, so only the quota can bind.
@@ -125,6 +137,7 @@ theorem performance_only (efficiency unknown quota setAside : Nat) :
 #print axioms within_usable
 #print axioms at_most_performance
 #print axioms efficiency_absorbs
-#print axioms performance_only
+#print axioms performance_gives_rest
+#print axioms no_performance
 
 end WorkerAutoCount

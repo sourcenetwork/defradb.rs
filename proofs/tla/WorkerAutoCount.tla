@@ -54,8 +54,8 @@ KeptFromPerformance ==
 \* The worker candidate before the quota cap and the minimum-one floor.
 Candidate ==
   IF performance > 0 /\ Bug # "hybrid"
-    \* A hybrid starts from performance cores unless the bug ignores the core kind.
-    THEN Sub(performance, KeptFromPerformance)
+    \* A hybrid gives up the remaining set-aside unless that subtraction is broken.
+    THEN IF Bug = "performance" THEN performance ELSE Sub(performance, KeptFromPerformance)
     \* The homogeneous base starts from all cores.
     ELSE Sub(All, setAside)
 \* The candidate the quota caps, unless that guard is broken.
@@ -94,6 +94,11 @@ INV_AtMostPerformance == performance = 0 \/ count <= performance
 INV_EfficiencyAbsorbs ==
   ~(performance > 0 /\ setAside <= efficiency /\ Sub(Usable, setAside) >= performance)
     \/ count = performance
+\* Promise: when efficiency cores cannot cover the set-aside, performance cores
+\* give up the rest, with a floor of one worker.
+INV_PerformanceGivesRest ==
+  ~(performance > 0 /\ setAside > efficiency)
+    \/ count <= Max(1, Sub(performance, setAside - efficiency))
 \* Promise: without performance cores, use the usable CPUs less the set-aside, with a floor of one.
-INV_PerformanceOnly == performance # 0 \/ count = Max(1, Sub(Usable, setAside))
+INV_NoPerformance == performance # 0 \/ count = Max(1, Sub(Usable, setAside))
 ====
