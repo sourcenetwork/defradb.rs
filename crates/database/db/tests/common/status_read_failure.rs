@@ -22,6 +22,7 @@ where
 {
     inner: Arc<S>,
     fault: Arc<Fault>,
+    fail_status_read: bool,
 }
 
 impl<S> StatusReadFailure<S>
@@ -32,6 +33,15 @@ where
         Self {
             inner,
             fault: Arc::default(),
+            fail_status_read: true,
+        }
+    }
+
+    pub fn without_read_failure(inner: Arc<S>) -> Self {
+        Self {
+            inner,
+            fault: Arc::default(),
+            fail_status_read: false,
         }
     }
 
@@ -68,7 +78,8 @@ where
         attempt: RetryAttempt,
     ) -> std::result::Result<RetryAttemptValue, RetryAttemptError> {
         let outcome = self.inner.transact_retry(options, attempt).await;
-        if matches!(&outcome, Err(RetryAttemptError::Storage(error))
+        if self.fail_status_read
+            && matches!(&outcome, Err(RetryAttemptError::Storage(error))
             if error.commit_outcome() == Some(defra_core::CommitOutcome::Indeterminate))
         {
             self.fault.armed.store(true, Ordering::SeqCst);

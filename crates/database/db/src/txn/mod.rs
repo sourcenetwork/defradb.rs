@@ -36,25 +36,32 @@ pub(crate) const VIEW_ACP_CLEANING_PREFIX: &[u8] = b"cleaning:";
 pub(crate) const VIEW_ACP_CLEANED_PREFIX: &[u8] = b"cleaned:";
 pub(crate) const VIEW_ACP_REGISTERED_PREFIX: &str = "registered:";
 
+pub(crate) type ViewAcpCleanupToken = u128;
+
+pub(crate) fn view_acp_durable_token(id: u64) -> ViewAcpCleanupToken {
+    // The high word keeps durable IDs distinct from every legacy u64 token.
+    (1u128 << 64) + u128::from(id)
+}
+
 #[derive(Clone)]
 pub(crate) struct ViewAcpCleanupClaim {
-    pub(crate) token: u64,
+    pub(crate) token: ViewAcpCleanupToken,
     pub(crate) event: Arc<regolith::sync::Event>,
 }
 
-pub(crate) fn view_acp_cleanup_value(token: u64) -> Vec<u8> {
+pub(crate) fn view_acp_cleanup_value(token: ViewAcpCleanupToken) -> Vec<u8> {
     let mut value = VIEW_ACP_CLEANING_PREFIX.to_vec();
     value.extend_from_slice(token.to_string().as_bytes());
     value
 }
 
-pub(crate) fn view_acp_cleaned_value(token: u64) -> Vec<u8> {
+pub(crate) fn view_acp_cleaned_value(token: ViewAcpCleanupToken) -> Vec<u8> {
     let mut value = VIEW_ACP_CLEANED_PREFIX.to_vec();
     value.extend_from_slice(token.to_string().as_bytes());
     value
 }
 
-pub(crate) fn view_acp_cleanup_token(value: &[u8]) -> Option<u64> {
+pub(crate) fn view_acp_cleanup_token(value: &[u8]) -> Option<ViewAcpCleanupToken> {
     std::str::from_utf8(value.strip_prefix(VIEW_ACP_CLEANING_PREFIX)?)
         .ok()?
         .parse()
@@ -188,18 +195,7 @@ impl OwedAcpRegistration {
     }
 
     fn matches_schemas(&self, schemas: &[CollectionVersion]) -> bool {
-        fn targets(
-            schemas: &[CollectionVersion],
-        ) -> impl Iterator<Item = (&str, bool, Option<&schema::PolicyDescription>)> {
-            schemas.iter().map(|schema| {
-                (
-                    schema.collection_id.as_str(),
-                    schema.is_branchable,
-                    schema.policy.as_ref(),
-                )
-            })
-        }
-        targets(&self.schemas).eq(targets(schemas))
+        view_acp::same_registration_schemas(&self.schemas, schemas)
     }
 
     pub(crate) async fn run(self) -> Result<()> {

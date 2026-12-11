@@ -6,13 +6,15 @@ use std::sync::Arc;
 
 use acp::DocumentACP;
 use async_trait::async_trait;
+use bytes::Bytes;
 use db::{CollectionSelector, DbTransactionRegistry, DB};
 use defra_core::{ActionStatus, RequestContext};
 use regolith::sync::{Event, SegQueue};
 use schema::{CollectionVersion, QuerySource};
 use storage::corekv::{
     private::Sealed, Key, RetryAttempt, RetryAttemptError, RetryAttemptFn, RetryAttemptFuture,
-    RetryAttemptValue, RetryOptions, RetryTxn, Store, Txn,
+    RetryAttemptIO, RetryAttemptValue, RetryOptions, RetryTxn, Store, TransactionConflict, Txn,
+    TxnCallbacks,
 };
 use storage::keys::systemstore::ViewAcpRegistrationKey;
 use storage::RegolithStore;
@@ -196,7 +198,9 @@ impl Store for LostCommitAnswer {
                     .transact_retry(options, Box::new(LostAfterRun { inner: attempt }))
                     .await;
             }
-            let _value = self.inner.transact_retry(options, attempt).await?;
+            self.inner
+                .transact_retry(options, Box::new(LostCompletion { inner: attempt }))
+                .await?;
             return Err(RetryAttemptError::Storage(
                 storage::Error::CommitIndeterminate(Box::new(storage::Error::Other(
                     "the commit's answer was lost".into(),
@@ -208,6 +212,59 @@ impl Store for LostCommitAnswer {
 
     async fn close(&self) -> storage::corekv::Result<()> {
         self.inner.close().await
+    }
+}
+
+struct LostCompletion {
+    inner: RetryAttempt,
+}
+
+impl RetryAttemptFn for LostCompletion {
+    fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+        Box::pin(async move { self.inner.run(&mut NoCompletionTxn { inner: retry }).await })
+    }
+}
+
+struct NoCompletionTxn<'a> {
+    inner: &'a mut dyn RetryTxn,
+}
+
+impl Sealed for NoCompletionTxn<'_> {}
+
+#[async_trait]
+impl RetryTxn for NoCompletionTxn<'_> {
+    fn previous_conflict(&self) -> Option<TransactionConflict> {
+        self.inner.previous_conflict()
+    }
+
+    async fn get(&self, key: &[u8]) -> storage::corekv::Result<Option<Bytes>> {
+        self.inner.get(key).await
+    }
+
+    async fn has(&self, key: &[u8]) -> storage::corekv::Result<bool> {
+        self.inner.has(key).await
+    }
+
+    async fn set(&mut self, key: &[u8], value: &[u8]) -> storage::corekv::Result<()> {
+        self.inner.set(key, value).await
+    }
+
+    async fn delete(&mut self, key: &[u8]) -> storage::corekv::Result<()> {
+        self.inner.delete(key).await
+    }
+
+    fn begin_attempt_io(&mut self) -> storage::corekv::Result<Box<dyn RetryAttemptIO>> {
+        self.inner.begin_attempt_io()
+    }
+
+    fn finish_attempt_io(
+        &mut self,
+        io: Box<dyn RetryAttemptIO>,
+        mut callbacks: TxnCallbacks,
+    ) -> storage::corekv::Result<()> {
+        callbacks.run_before_commit()?;
+        // The commit can land, but its completion is never dispatched.
+        self.inner.finish_attempt_io(io, TxnCallbacks::new(false))
     }
 }
 

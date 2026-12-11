@@ -1,4 +1,4 @@
-/-!+An explicit transaction keeps prepared ACP registrations on commit and
+/-! An explicit transaction keeps prepared ACP registrations on commit and
 hands them to conditional cleanup on abort. An object a committed twin uses
 is retained in either case. Rust: `txn/registry/views.rs` `add_view_attempt`.
 -/

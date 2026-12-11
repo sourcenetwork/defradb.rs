@@ -1,4 +1,4 @@
-/-!+A failed read is not a failed commit. An absent record proves completion;
+/-! A failed read is not a failed commit. An absent record proves completion;
 any other observation requires a transaction that decides from current
 presence. That transaction fails a present record and never recreates an
 absent one. Rust: `database/action/view_outcome.rs` `reconcile_view_actions`.
@@ -36,4 +36,24 @@ theorem failure_requires_presence (present : Bool) (failed : settle present = .f
     present = true := by
   -- The absent case cannot construct this result.
   cases present <;> simp_all [settle]
+end ViewActionOutcome
+
+namespace ViewActionOutcome
+-- Completion preserves every leased action's identity while attaching its final outcome.
+def completedEvents (actions : List α) : List (α × Resolution) :=
+  -- The same map is used for both absence-observation paths.
+  actions.map fun action => (action, .completed)
+
+-- Each leased action gets exactly one completion event.
+theorem completion_count (actions : List α) : (completedEvents actions).length = actions.length := by
+  -- Mapping neither drops nor duplicates an action.
+  simp [completedEvents]
+
+-- Every restored notification reports completion, never a false error.
+theorem completion_status (actions : List α) (entry : α × Resolution)
+    (present : entry ∈ completedEvents actions) : entry.2 = .completed := by
+  -- Membership in the mapped list names the action and its attached status.
+  obtain ⟨action, _, same⟩ := List.mem_map.mp present
+  cases same
+  rfl
 end ViewActionOutcome

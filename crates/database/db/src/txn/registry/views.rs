@@ -7,16 +7,16 @@ use query::mutator::DocMutator;
 use query::txn::TxnTurn;
 use rapidhash::RapidHashSet;
 use schema::CollectionVersion;
-use std::sync::atomic::Ordering;
 use storage::corekv::{IterOptions, Iterator as KvIterator, OnAbort, OnCommit};
 use storage::keys::systemstore::ViewAcpRegistrationKey;
+use storage::keys::view_acp_cleanup::ViewAcpCleanupSequenceKey;
 
 use crate::database::action::{ActionExecutionLease, ViewActionOutcome};
 use crate::downsample::BootstrapInputs;
 use crate::txn::{
     may_have_committed, view_acp_cleaned_value, view_acp_cleanup_token, view_acp_cleanup_value,
-    DbTxn, LentTxn, OwedAcpRegistration, RegisteredAcpObject, ViewAcpCleanupClaim,
-    ViewAcpRegistrationInput,
+    view_acp_durable_token, DbTxn, LentTxn, OwedAcpRegistration, RegisteredAcpObject,
+    ViewAcpCleanupClaim, ViewAcpCleanupToken, ViewAcpRegistrationInput,
 };
 
 #[derive(Clone, Default)]
@@ -30,7 +30,7 @@ where
     S: Store + 'static,
 {
     db: Arc<crate::database::DB<S>>,
-    token: u64,
+    token: ViewAcpCleanupToken,
     ids: Vec<String>,
 }
 
@@ -62,7 +62,7 @@ where
     claimed: Vec<RegisteredAcpObject>,
     active: Vec<String>,
     waiting: Vec<String>,
-    token: u64,
+    token: ViewAcpCleanupToken,
     guard: Option<ViewAcpCleanupClaimGuard<S>>,
 }
 
@@ -123,7 +123,7 @@ where
                             break Err(partial.error);
                         }
                     }
-                    registered.inputs.push(input);
+                    input.replace_in(&mut registered.inputs);
                 }
                 Err(error @ Error::ViewCollectionAcpCleanup(_)) if context.txn().is_some() => {
                     break Err(error);
@@ -436,7 +436,10 @@ where
             });
         }
 
-        let token = self.view_acp_cleanup_tokens.fetch_add(1, Ordering::Relaxed) + 1;
+        let reservation = storage::stores::Systemstore::new(self.store().clone())
+            .allocate(&ViewAcpCleanupSequenceKey.bytes(), 1)
+            .await?;
+        let token = view_acp_durable_token(reservation.start);
         let mut candidates = Vec::new();
         let mut waiting = Vec::new();
         for object in unique {
@@ -521,7 +524,7 @@ where
     async fn finish_view_acp_cleanup(
         self: &Arc<Self>,
         objects: &[RegisteredAcpObject],
-        token: u64,
+        token: ViewAcpCleanupToken,
     ) -> Result<()> {
         let objects = objects.to_vec();
         let finishing = objects.clone();
@@ -564,7 +567,7 @@ where
         }
     }
 
-    fn release_view_acp_cleanup_claim(&self, id: &str, token: u64) {
+    fn release_view_acp_cleanup_claim(&self, id: &str, token: ViewAcpCleanupToken) {
         if let Some(claim) = self
             .view_acp_cleanup_events
             .remove_if(id, |claim| claim.token == token)
@@ -627,8 +630,8 @@ where
             .await?;
         let mut cleaning_keys = Vec::new();
         while let Some(pair) = iter.next().await? {
-            if view_acp_cleanup_token(&pair.value).is_some() {
-                cleaning_keys.push(pair.key);
+            if let Some(token) = view_acp_cleanup_token(&pair.value) {
+                cleaning_keys.push((pair.key, token));
             }
         }
         iter.close().await?;
@@ -637,8 +640,10 @@ where
             txn.discard()?;
             return Ok(());
         }
-        for key in cleaning_keys {
-            systemstore.set(&key, &view_acp_cleaned_value(0)).await?;
+        for (key, token) in cleaning_keys {
+            systemstore
+                .set(&key, &view_acp_cleaned_value(token))
+                .await?;
         }
         drop(systemstore);
         txn.commit().await
@@ -716,7 +721,7 @@ where
                                 .iter()
                                 .map(|col| col.collection_id.clone())
                                 .collect(),
-                        ))
+                        ));
                     }
                 };
                 result.map_err(|error| Error::ViewBuild(Box::new(error)))?;

@@ -11,15 +11,16 @@
 \* txn/registry/views.rs add_view_collections; view/ops.rs refresh_views.
 EXTENDS Naturals
 \* Naturals is available for the ordinary finite-state checker.
-CONSTANTS ReadFails, Policy, CheckRecord, Validate
+CONSTANTS ReadFails, Policy, CheckRecord, Validate, PublishCompleted
+\* PublishCompleted restores notifications after the engine dropped commit callbacks.
 \* ReadFails injects the first read failure. Policy is reconcile, fail, or
 \* keep. CheckRecord requires presence before failure; Validate keeps the
 \* transaction's snapshot valid through commit.
-VARIABLES phase, landed, record, observed, snapshot, cleaned
+VARIABLES phase, landed, record, observed, snapshot, cleaned, completed
 \* phase is the resolver step; landed records the work's durable outcome;
 \* record is absent, pending, or failed; observed is the first read result;
 \* snapshot is the settlement transaction's read; cleaned tracks ACP undo.
-vars == <<phase, landed, record, observed, snapshot, cleaned>>
+vars == <<phase, landed, record, observed, snapshot, cleaned, completed>>
 \* Every state a step or stutter can change.
 Init ==
   /\ phase = "observe" \* Work already returned an uncertain answer.
@@ -27,11 +28,12 @@ Init ==
   /\ record = IF landed THEN "absent" ELSE "pending" \* Completion deleted its record atomically.
   /\ observed = "none" /\ snapshot = "none" \* Neither follow-up has read it yet.
   /\ cleaned = FALSE \* The request still holds its ACP registrations.
+  /\ completed = 0 \* An indeterminate commit has run no completion callback.
 Observe ==
   /\ phase = "observe" \* Observe outside the settlement transaction.
   /\ observed' = IF ReadFails THEN "error" ELSE record \* A failed read says nothing about presence.
   /\ phase' = "decide" \* Choose the next operation from that observation.
-  /\ UNCHANGED <<landed, record, snapshot, cleaned>> \* Observing changes no outcome.
+  /\ UNCHANGED <<landed, record, snapshot, cleaned, completed>> \* Observing changes no outcome.
 Decide ==
   /\ phase = "decide" \* The first observation is available.
   /\ IF observed = "absent" \* This record cannot be recreated under the held lease.
@@ -41,25 +43,29 @@ Decide ==
         ELSE IF Policy = "fail" \* RED treats a failed observation as a failed commit.
           THEN /\ phase' = "done" /\ record' = "failed" /\ cleaned' = TRUE \* It can undo landed work.
           ELSE /\ phase' = "done" /\ UNCHANGED <<record, cleaned>> \* RED abandons pending work.
+  /\ completed' = IF observed = "absent" /\ PublishCompleted THEN 1 ELSE completed
+     \* A missing action proves completion and restores its one notification.
   /\ UNCHANGED <<landed, observed, snapshot>> \* The policy does not change whether work landed.
 Read ==
   /\ phase = "read" \* A fresh settlement transaction begins.
   /\ snapshot' = record /\ phase' = "write" \* Its deciding point read is validated.
-  /\ UNCHANGED <<landed, record, observed, cleaned>> \* Reading alone settles nothing.
+  /\ UNCHANGED <<landed, record, observed, cleaned, completed>> \* Reading alone settles nothing.
 WorkLands ==
   /\ ~landed /\ record = "pending" /\ phase /= "done" \* An outstanding original commit may win first.
   /\ landed' = TRUE /\ record' = "absent" \* Work and action deletion land atomically.
-  /\ UNCHANGED <<phase, observed, snapshot, cleaned>> \* It changes no cached observation.
+  /\ UNCHANGED <<phase, observed, snapshot, cleaned, completed>> \* A lost answer runs no callback.
 Retry ==
   /\ phase = "write" /\ snapshot /= record /\ Validate \* Regolith detected a changed deciding read.
   /\ phase' = "read" \* The engine re-runs the transaction on fresh state.
-  /\ UNCHANGED <<landed, record, observed, snapshot, cleaned>> \* An aborted attempt publishes nothing.
+  /\ UNCHANGED <<landed, record, observed, snapshot, cleaned, completed>> \* An aborted attempt publishes nothing.
 Settle ==
   /\ phase = "write" /\ (Validate => snapshot = record) \* Only a current snapshot commits.
   /\ phase' = "done" \* The failure path can now finish consistently.
   /\ IF CheckRecord /\ snapshot = "absent" \* A missing record is never recreated as failed.
       THEN /\ UNCHANGED record /\ cleaned' = FALSE \* Keep the successful work and its ACP objects.
       ELSE /\ record' = "failed" /\ cleaned' = TRUE \* Fail only the still-present action, then undo owned ACP objects.
+  /\ completed' = IF CheckRecord /\ snapshot = "absent" /\ PublishCompleted THEN 1 ELSE completed
+     \* Transactional reconciliation also restores a landed action's notification.
   /\ UNCHANGED <<landed, observed, snapshot>> \* Settlement cannot change the original work's result.
 Next == Observe \/ Decide \/ Read \/ WorkLands \/ Retry \/ Settle \/ UNCHANGED vars
 \* Either operation advances, or a completed request remains complete.
@@ -69,6 +75,8 @@ INV_LandedIsKept == landed => (record /= "failed" /\ ~cleaned)
 \* A landed operation never acquires a false failure or loses its ACP object.
 INV_UnlandedSettles == (phase = "done" /\ ~landed) => (record = "failed" /\ cleaned)
 \* An unlanded operation settles its failed action and undoes its own registration.
+INV_LandedPublishesCompletion == (phase = "done" /\ landed) => completed = 1
+\* A reconciled landed action emits exactly the completion its callback could not send.
 LIVE_OutcomeSettles == <>(phase = "done")
 \* A transient failed observation does not leave unfinished work behind.
 ====

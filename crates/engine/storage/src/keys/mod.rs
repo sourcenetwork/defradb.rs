@@ -47,6 +47,7 @@ pub mod headstore;
 pub mod peerstore;
 pub mod systemstore;
 pub mod utils;
+pub mod view_acp_cleanup;
 
 // Re-export commonly used types
 pub use blockstore::{BlockstoreKey, ToMergeIndexKey, MERGE_PREFIX};

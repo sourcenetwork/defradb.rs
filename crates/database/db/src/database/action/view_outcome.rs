@@ -26,7 +26,10 @@ where
         reason: &str,
     ) -> Result<ViewActionOutcome> {
         match self.any_action_record_exists(actions).await {
-            Ok(false) => return Ok(ViewActionOutcome::Completed),
+            Ok(false) => {
+                self.restore_completed_view_actions(actions).await?;
+                return Ok(ViewActionOutcome::Completed);
+            }
             Ok(true) => {}
             Err(error) => {
                 tracing::warn!(%error, "view action observation failed; reconciling in a transaction");
@@ -98,7 +101,17 @@ where
         Ok(if failed {
             ViewActionOutcome::Failed
         } else {
+            self.restore_completed_view_actions(actions).await?;
             ViewActionOutcome::Completed
         })
+    }
+
+    async fn restore_completed_view_actions(&self, actions: &[ActionExecutionLease]) -> Result<()> {
+        // An uncertain commit may have lost its cache-publication callback too.
+        self.load_collections().await?;
+        for action in actions {
+            self.publish_completed_action(action);
+        }
+        Ok(())
     }
 }

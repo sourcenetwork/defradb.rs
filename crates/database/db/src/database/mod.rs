@@ -392,7 +392,6 @@ where
     pub(crate) view_acp_cleanup_events: HopscotchMap<String, Arc<ViewAcpCleanupClaim>, RandomState>,
     /// Names one live ACP cleanup so stale durable claims cannot be mistaken
     /// for it.
-    pub(crate) view_acp_cleanup_tokens: AtomicU64,
     replication_runtime: Arc<replication::ReplicationRuntime>,
 }
 
@@ -463,7 +462,6 @@ where
             txn_broadcaster: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
-            view_acp_cleanup_tokens: AtomicU64::new(0),
             replication_runtime: Arc::default(),
         })
     }
@@ -546,7 +544,6 @@ where
             txn_broadcaster: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
-            view_acp_cleanup_tokens: AtomicU64::new(0),
             replication_runtime: Arc::default(),
         })
     }

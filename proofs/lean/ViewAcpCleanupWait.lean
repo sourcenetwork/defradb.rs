@@ -1,4 +1,4 @@
-/-!+An explicit AddView cannot refresh its transaction's snapshot by waiting.
+/-! An explicit AddView cannot refresh its transaction's snapshot by waiting.
 When that snapshot names an ACP cleanup claim it returns a typed cleanup
 error; an autocommit request can wait and try a fresh transaction.
 Rust: `txn/registry/views.rs` `add_view_collections`, and the

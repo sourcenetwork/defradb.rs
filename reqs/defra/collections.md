@@ -477,22 +477,24 @@ A view's items are not indexed, so a unique index a view declares refuses nothin
 # `defra.view.add_checks.acp_cleanup.partial`: A failed AddView undoes every registration the provider holds
 
 - **Parents:** ["defra.view.add_checks"]
-- **Scenarios:** ["access::external_view_cleanup::a_view_list_refused_part_way_undoes_the_registrations_before_it", "access::external_view_cleanup::a_lost_registration_answer_undoes_every_object_the_provider_holds", "access::external_view_cleanup::a_partial_twin_keeps_only_the_object_its_view_uses", "access::external_view_retry::an_owned_registration_survives_a_cleanup_wait_until_failure", "access::external_view_snapshot::discarding_an_explicit_add_view_undoes_its_registration"]
+- **Scenarios:** ["access::external_view_cleanup::a_view_list_refused_part_way_undoes_the_registrations_before_it", "access::external_view_cleanup::a_lost_registration_answer_undoes_every_object_the_provider_holds", "access::external_view_cleanup::a_partial_twin_keeps_only_the_object_its_view_uses", "access::external_view_retry::an_owned_registration_survives_a_cleanup_wait_until_failure", "access::external_view_snapshot::discarding_an_explicit_add_view_undoes_its_registration", "access::external_view_snapshot::committing_an_explicit_add_view_keeps_its_registration"]
 - **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs, external_view_retry.rs and external_view_snapshot.rs: no testo client configures these external ACP registration and transaction-cleanup faults"
 
 When `register_objects` fails, cleanup asks the provider for the owner of every object it tried, rather than trusting a failure index that an all-or-none provider may not be able to report. Objects owned by the AddView creator are unregistered unless a committed view now uses them, and cleanup decides object by object. A provider that registers the first view and refuses the second, a provider that registers the whole list and loses the answer, and a twin that commits only one view all leave no registration behind for a view no committed definition uses.
 
 Waiting for cleanup invalidates prepared provider answers, not the request's record of objects it registered. If a later provider check skips an already-owned object and the request then fails, that earlier registration is still undone.
 
-When an explicit AddView statement succeeds, its transaction owns the prepared registrations until commit. Discarding or aborting that transaction undoes its registrations unless a committed view uses them.
+When an explicit AddView statement succeeds, its transaction owns the prepared registrations until commit. Discarding or aborting that transaction undoes its registrations unless a committed view uses them. Committing keeps those registrations.
 
 # `defra.view.add_checks.acp_cleanup.twin`: Cleanup cannot take an object from a committed twin AddView
 
 - **Parents:** ["defra.view.add_checks"]
-- **Scenarios:** ["access::external_view_cleanup::a_losing_add_view_keeps_the_object_its_committed_twin_uses", "access::external_view_cleanup::a_twin_add_view_started_during_cleanup_keeps_its_object", "access::external_view_cleanup::a_stale_cleanup_claim_does_not_hang_the_next_add_view", "access::external_view_retry::a_provider_answer_from_before_cleanup_is_checked_again_before_commit"]
-- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs: no testo client orders a second AddView between cleanup's catalog read and provider unregistration"
+- **Scenarios:** ["access::external_view_cleanup::a_losing_add_view_keeps_the_object_its_committed_twin_uses", "access::external_view_cleanup::a_twin_add_view_started_during_cleanup_keeps_its_object", "access::external_view_cleanup::a_stale_cleanup_claim_does_not_hang_the_next_add_view", "access::external_view_retry::a_provider_answer_from_before_cleanup_is_checked_again_before_commit", "access::external_view_generations::a_legacy_tombstone_cannot_make_a_delayed_owner_answer_current", "access::external_view_generations::a_view_cleanup_generation_is_not_reused_after_reopening_the_store"]
+- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs, external_view_retry.rs and external_view_generations.rs: no testo client orders a second AddView between cleanup's catalog read and provider unregistration"
 
 An AddView writes a per-view ACP registration claim in the transaction that defines the view. Cleanup changes the same claim to `cleaning` only after a validated catalog scan shows no active view uses the object. A twin AddView that races the claim conflicts, waits for cleanup to finish, registers the object again, and commits its own claim. A finished cleanup leaves a tombstone that makes the next AddView check the provider again, and an unreachable claim left by a stopped process is settled as a tombstone rather than waited on forever. Cleanup therefore never unregisters an object a committed twin depends on.
+
+Cleanup generations come from the engine's durable allocator and do not repeat after the store is reopened. Their encoding is distinct from legacy process-local tokens, so an old tombstone cannot match a new cleanup. A delayed provider answer is checked again after cleanup even if it observed a legacy tombstone before the call. Prepared inputs retain only the latest answer for each requested schema list, without forgetting registrations the request owns.
 
 # `defra.view.atomic_materialization`: View materialization is part of the statement
 
@@ -526,12 +528,14 @@ An AddView whose explicit transaction snapshot holds a cleanup claim returns the
 # `defra.view.atomic_materialization.actions.indeterminate`: An uncertain AddView does not leave an unfinished refresh action
 
 - **Parents:** ["defra.view.atomic_materialization.actions"]
-- **Scenarios:** ["access::external_view_cleanup::an_add_view_whose_commit_is_unknown_keeps_its_registration", "access::external_view_cleanup::an_add_view_whose_commit_did_not_land_ends_its_refresh_action", "access::external_view_cleanup::a_refresh_whose_commit_landed_leaves_no_failed_action", "access::external_view_outcome::a_landed_add_view_is_not_failed_when_its_action_read_fails", "access::external_view_outcome::an_unlanded_add_view_settles_when_its_action_read_fails", "access::external_view_outcome::a_landed_refresh_is_not_failed_when_its_action_read_fails", "access::external_view_outcome::an_unlanded_refresh_settles_when_its_action_read_fails"]
+- **Scenarios:** ["access::external_view_cleanup::an_add_view_whose_commit_is_unknown_keeps_its_registration", "access::external_view_cleanup::an_add_view_whose_commit_did_not_land_ends_its_refresh_action", "access::external_view_cleanup::a_refresh_whose_commit_landed_leaves_no_failed_action", "access::external_view_outcome::a_landed_add_view_is_not_failed_when_its_action_read_fails", "access::external_view_outcome::an_unlanded_add_view_settles_when_its_action_read_fails", "access::external_view_outcome::a_landed_refresh_is_not_failed_when_its_action_read_fails", "access::external_view_outcome::an_unlanded_refresh_settles_when_its_action_read_fails", "access::external_view_outcome::a_landed_add_view_reports_completion_without_commit_callbacks", "access::external_view_outcome::a_landed_refresh_reports_completion_without_commit_callbacks"]
 - **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs and external_view_outcome.rs: no testo action can inject a lost commit answer followed by an action-state read failure"
 
 If an AddView or RefreshViews commit answers indeterminate, its durable refresh-action record decides whether the commit landed. When the record is gone, the commit that deleted it landed, so the view, cache replacement and ACP registration stay. When the record is still present, the view commit did not land; cleanup removes the ACP registration and changes the refresh action to ERRORED, never leaving IN_PROGRESS work nobody is doing.
 
 A transient failure reading that outcome is not evidence of a failed commit. Both operations must resolve the actual durable outcome: a landed commit must not acquire an ERRORED record, and an unlanded one must still settle its action and undo its own ACP registration.
+
+When an indeterminate commit landed without dispatching its commit callbacks, both operations restore the collection cache from durable state before publishing COMPLETED for every recovered action, including when the first outcome read fails. A missing durable action record must not silently suppress completion events. A failed cache reload does not announce completion or undo the landed operation.
 
 # `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
 

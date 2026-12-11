@@ -21,6 +21,7 @@ mod external_registration;
 mod external_settlement;
 mod external_staging;
 mod external_view_cleanup;
+mod external_view_generations;
 mod external_view_outcome;
 mod external_view_retry;
 mod external_view_snapshot;

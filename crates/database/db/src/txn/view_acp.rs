@@ -21,6 +21,37 @@ pub struct ViewAcpRegistrationInput {
     markers: Vec<RegistrationMarker>,
 }
 
+impl ViewAcpRegistrationInput {
+    pub(super) fn replace_in(self, inputs: &mut Vec<Self>) {
+        if let Some(previous) = inputs
+            .iter_mut()
+            .find(|previous| same_registration_schemas(&previous.schemas, &self.schemas))
+        {
+            *previous = self;
+        } else {
+            inputs.push(self);
+        }
+    }
+}
+
+pub(super) fn same_registration_schemas(
+    left: &[CollectionVersion],
+    right: &[CollectionVersion],
+) -> bool {
+    fn targets(
+        schemas: &[CollectionVersion],
+    ) -> impl Iterator<Item = (&str, bool, Option<&schema::PolicyDescription>)> {
+        schemas.iter().map(|schema| {
+            (
+                schema.collection_id.as_str(),
+                schema.is_branchable,
+                schema.policy.as_ref(),
+            )
+        })
+    }
+    targets(left).eq(targets(right))
+}
+
 impl<S> DbTxn<S>
 where
     S: storage::corekv::Store,
@@ -112,3 +143,7 @@ where
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/txn/view_acp_inputs.rs"]
+mod tests;

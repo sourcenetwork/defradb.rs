@@ -65,6 +65,9 @@ View ACP cleanup and action recovery:
 - `ViewAcpCleanupWait.explicit_returns`: *(no axioms)*; `waiting_is_autocommit`: `[propext]`. An explicit transaction returns rather than waiting on its immutable cleanup snapshot.
 - `ViewAcpPreparation.stale_answer_is_rejected`, `reuse_has_current_marker`: `[propext, Quot.sound]`; `ownership_survives_a_skipped_registration`, `ownership_survives_recheck`: *(no axioms)*. Provider answers are tied to their cleanup marker, while owned registrations survive rechecks.
 - `ViewActionOutcome.read_failure_requires_transaction`, `absent_record_stays_completed`, `present_record_is_settled`: *(no axioms)*; `failure_requires_presence`: `[propext]`. A failed observation requires a deciding transaction, which never recreates a completed action.
+- `ViewActionOutcome.completion_count`: `[propext]`; `completion_status`: `[propext, Quot.sound]`. Recovery reports every completed action.
+- `ViewOutcomeVisibility.eventPresenceImpliesCacheRestored`, `nonlandedDoesNotAnnounce`: `[propext]`; `failedReloadDoesNotAnnounce`: *(no axioms)*. Recovery announces only durable state whose live catalog was restored.
+- `ViewAcpCleanupGeneration.legacy_is_distinct`, `encoded_token_fits`: `[propext, Quot.sound]`; `encoding_is_injective`: `[propext]`; `allocation_order_is_preserved`: *(no axioms)*. Durable cleanup tokens remain distinct from legacy tokens and preserve engine allocation order.
 
 HTTP client redirects (`HttpClient.Redirect`):
 
