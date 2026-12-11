@@ -994,6 +994,20 @@ impl Node {
             }
         }
 
+        // Nothing reaches the compiled queries any more: the job task is stopped and its round
+        // waited for (`defra.node_options.compiled_queries.cache`), every request is drained and
+        // every task that could wake a job has stopped, so release the directory now. A node built
+        // over the same store directory in this process must find it free as soon as shutdown
+        // returns (`defra.node.close.releases_compiled_query_cache`), and the runtime is still held
+        // by the query runner, so waiting for the drop would not do. A failure is returned after
+        // the rest of the teardown has run: the directory would otherwise stay locked for the next
+        // open.
+        #[cfg(not(target_arch = "wasm32"))]
+        let compiled_queries_closed = match &self.compiled_queries {
+            Some(runtime) => runtime.close().map_err(Error::from),
+            None => Ok(()),
+        };
+
         // Nothing reaches the data path any more: the worker pool finishes
         // what it admitted and stops, then the store closes.
         let closed = self.database.close().await;
@@ -1054,6 +1068,8 @@ impl Node {
         closed.map_err(Error::from)?;
         #[cfg(feature = "embedded-vera")]
         vera_stopped?;
+        #[cfg(not(target_arch = "wasm32"))]
+        compiled_queries_closed?;
         Ok(())
     }
 

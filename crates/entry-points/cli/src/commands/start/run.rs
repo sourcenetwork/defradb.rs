@@ -77,6 +77,8 @@ impl Node {
     #[doc(hidden)]
     pub async fn run_until(mut self, signals: &mut Signals) -> Result<RunOutcome> {
         info!("DefraDB node started");
+        // The first teardown failure, kept so a purge wipes only after a clean stop.
+        let mut teardown_failure: Option<String> = None;
         let scheme = if self.config.api.tls_enabled() {
             "https"
         } else {
@@ -234,7 +236,22 @@ impl Node {
         if let Some(sharing) = self.compiled_query_sharing.take() {
             sharing.stopped().await;
         }
-        drop(self.compiled_queries.take());
+        if let Some(queries) = self.compiled_queries.take() {
+            // Stop the job task and wait for the round a blocking thread still runs: that round
+            // holds the segment store, and the close is refused while it does. The release then
+            // happens here, before the drop, so a purge that restarts in this process finds the
+            // directory free, and a refusal counts as a teardown failure.
+            let (runtime, task) = queries.into_task();
+            if let Some(task) = task {
+                task.abort();
+                let _ = timeout(std::time::Duration::from_secs(1), task.ended()).await;
+            }
+            if let Err(error) = runtime.close() {
+                warn!("Compiled queries did not close: {error}");
+                teardown_failure
+                    .get_or_insert_with(|| format!("the compiled queries did not close: {error}"));
+            }
+        }
 
         if let Some(task) = self.downsample_task.take() {
             info!("Stopping downsample worker...");
@@ -281,7 +298,6 @@ impl Node {
         // The servers and P2P have stopped, so nothing asks for an access
         // decision any more: the Vera node stops, up to its deadline.
         // A purge wipes only after a clean stop: the first failure is kept.
-        let mut teardown_failure: Option<String> = None;
         #[cfg(feature = "embedded-vera")]
         if let Some(vera) = self.embedded_vera.take() {
             info!("Stopping embedded Vera node...");
