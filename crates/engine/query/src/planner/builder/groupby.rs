@@ -5,6 +5,7 @@
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::{AggregateType, Filter, Requestable, Select};
+use crate::plan::aggregate::field_index_stores_floats;
 use crate::plan::groupby::ChildSelectMeta;
 use crate::plan::{
     AllDocsNode, GroupAlias, GroupByNode, InnerAggregateDef, LimitNode, OrderByNode, SelectNode,
@@ -28,6 +29,7 @@ impl super::Planner {
     ) -> Result<Box<dyn PlanNode>> {
         let has_group_by = select.group_by.is_some();
         let mut groups_keep_source_order = true;
+        let host_collection = self.get_collection(&select.collection_name);
 
         if has_group_by {
             // WITH GROUP BY: GroupByNode → Aggregates → OrderBy → Limit
@@ -90,10 +92,27 @@ impl super::Planner {
                                         } else {
                                             0
                                         };
+                                        // The value is read from the physical
+                                        // field at `field_index`, so that field
+                                        // decides the arithmetic — not a child
+                                        // alias that shadows its name.
                                         inner_aggs.push(InnerAggregateDef {
                                             aggregate_type: inner_agg.aggregate_type,
                                             output_key: inner_agg.output_name().to_string(),
                                             field_index,
+                                            // The value is read from the
+                                            // physical field at
+                                            // `field_index`, so that field
+                                            // decides the arithmetic — not a
+                                            // child alias that shadows its name.
+                                            float: host_collection.as_deref().is_some_and(
+                                                |collection| {
+                                                    field_index_stores_floats(
+                                                        collection,
+                                                        field_index,
+                                                    )
+                                                },
+                                            ),
                                         });
                                     }
                                 }
@@ -149,6 +168,16 @@ impl super::Planner {
                                                             .output_name()
                                                             .to_string(),
                                                         field_index,
+                                                        // The physical field the
+                                                        // renderer reads decides.
+                                                        float: host_collection
+                                                            .as_deref()
+                                                            .is_some_and(|collection| {
+                                                                field_index_stores_floats(
+                                                                    collection,
+                                                                    field_index,
+                                                                )
+                                                            }),
                                                     });
                                                 }
                                             }

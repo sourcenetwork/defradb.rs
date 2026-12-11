@@ -7,11 +7,18 @@ use schema::{CollectionVersion, FieldKind, ScalarKind};
 use serde_json::Value as JsonValue;
 
 use crate::error::Result;
-use crate::mapper::{AggregateTarget, Requestable, Select};
-use crate::plan::aggregate::{Extreme, Extremum};
+use crate::mapper::{AggregateTarget, AggregateType, Requestable, Select};
+use crate::plan::aggregate::{Extreme, Extremum, SumTotal};
 use crate::txn::TransactionRegistry;
 
 use super::super::{DocFetcher, QueryRunner};
+
+struct RelationAggregate<'a> {
+    output_name: &'a str,
+    aggregate_type: AggregateType,
+    targets: Vec<(&'a AggregateTarget, Option<Float32Sum>)>,
+    float_sum: bool,
+}
 
 impl<F, R> QueryRunner<F, R>
 where
@@ -31,31 +38,33 @@ where
         aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
         float32_targets: &RapidHashMap<String, Float32Sum>,
     ) -> Result<Vec<JsonValue>> {
-        use crate::mapper::AggregateType;
-
-        // Collect info about relation aggregates with full target references
-        let mut aggregates_info: Vec<(
-            String,
-            AggregateType,
-            Vec<&crate::mapper::AggregateTarget>,
-        )> = Vec::new();
-
+        let mut aggregates_info = Vec::new();
         for requestable in &select.fields {
-            if let Requestable::Aggregate(agg) = requestable {
-                let mut relation_targets = Vec::new();
-                for target in &agg.targets {
-                    // Skip _group targets - they're handled by GroupByNode and aggregate nodes
-                    if !target.host_name.is_empty() && target.host_name != "GROUP" {
-                        relation_targets.push(target);
-                    }
+            let Requestable::Aggregate(agg) = requestable else {
+                continue;
+            };
+            let mut targets = Vec::new();
+            let mut float_sum = false;
+            for target in &agg.targets {
+                // GROUP targets are handled by GroupByNode and aggregate nodes.
+                if target.host_name.is_empty() || target.host_name == "GROUP" {
+                    continue;
                 }
-                if !relation_targets.is_empty() {
-                    aggregates_info.push((
-                        agg.output_name().to_string(),
-                        agg.aggregate_type,
-                        relation_targets,
-                    ));
-                }
+                let precision = if agg.aggregate_type == AggregateType::Sum {
+                    float32_targets.get(&float32_target_key(target)).copied()
+                } else {
+                    None
+                };
+                float_sum |= precision.is_some();
+                targets.push((target, precision));
+            }
+            if !targets.is_empty() {
+                aggregates_info.push(RelationAggregate {
+                    output_name: agg.output_name(),
+                    aggregate_type: agg.aggregate_type,
+                    targets,
+                    float_sum,
+                });
             }
         }
 
@@ -114,8 +123,8 @@ where
 
         // Collect all relation names used by aggregates (for deferred cleanup)
         let mut aggregate_relation_names: RapidHashSet<String> = RapidHashSet::new();
-        for (_, _, targets) in &aggregates_info {
-            for target in targets {
+        for aggregate in &aggregates_info {
+            for (target, _) in &aggregate.targets {
                 aggregate_relation_names.insert(target.host_name.clone());
             }
         }
@@ -144,15 +153,26 @@ where
         // Process each result
         for result in &mut results {
             if let JsonValue::Object(ref mut obj) = result {
-                for (output_name, agg_type, targets) in &aggregates_info {
-                    let mut total_value: f64 = 0.0;
+                for aggregate in &aggregates_info {
+                    let output_name = aggregate.output_name;
+                    let agg_type = aggregate.aggregate_type;
+                    // A declared float target chooses the arithmetic for the
+                    // whole SUM, before any integer operands can be added.
+                    let mut total = if aggregate.float_sum {
+                        SumTotal::Float {
+                            total: 0.0,
+                            spelled: false,
+                        }
+                    } else {
+                        SumTotal::default()
+                    };
                     let mut total_count: i64 = 0;
                     let mut extremum = match agg_type {
                         AggregateType::Min => Extremum::new(Extreme::Min),
                         _ => Extremum::new(Extreme::Max),
                     };
 
-                    for target in targets {
+                    for &(target, precision) in &aggregate.targets {
                         let relation_name = &target.host_name;
                         let field_name = target.field_name.as_deref();
 
@@ -286,37 +306,49 @@ where
                                             None => final_items.len() as i64,
                                         };
                                     }
-                                    AggregateType::Sum | AggregateType::Average => {
-                                        let float32 = if *agg_type == AggregateType::Sum
-                                            && !float32_targets.is_empty()
-                                        {
-                                            float32_targets.get(&float32_target_key(target))
-                                        } else {
-                                            None
-                                        };
-                                        let values = final_items
-                                            .iter()
-                                            .filter_map(|item| extract_numeric(item, field_name));
-                                        match float32 {
-                                            Some(Float32Sum::InFloat32) => {
-                                                let mut sum = 0f32;
-                                                for n in values {
-                                                    sum += n as f32;
-                                                    total_count += 1;
-                                                }
-                                                total_value += f64::from(sum);
+                                    AggregateType::Sum => match precision {
+                                        // Inline Float32 arrays contribute one subtotal
+                                        // added in Float32, not separately widened values.
+                                        Some(Float32Sum::InFloat32) => {
+                                            let subtotal = final_items
+                                                .iter()
+                                                .filter_map(|item| {
+                                                    extract_numeric(item, field_name)
+                                                })
+                                                .map(|value| value as f32)
+                                                .reduce(|sum, value| sum + value);
+                                            if let Some(sum) = subtotal {
+                                                total.offer_float(f64::from(sum));
                                             }
-                                            Some(Float32Sum::Widened) => {
-                                                for n in values {
-                                                    total_value += f64::from(n as f32);
-                                                    total_count += 1;
+                                        }
+                                        Some(Float32Sum::Widened) => {
+                                            for value in final_items.iter().filter_map(|item| {
+                                                extract_numeric(item, field_name)
+                                            }) {
+                                                total.offer_float(f64::from(value as f32));
+                                            }
+                                        }
+                                        Some(Float32Sum::Float64) | None => {
+                                            for item in &final_items {
+                                                if let Some(JsonValue::Number(number)) =
+                                                    extract_value(item, field_name)
+                                                {
+                                                    total.offer(number);
                                                 }
                                             }
-                                            None => {
-                                                for n in values {
-                                                    total_value += n;
-                                                    total_count += 1;
+                                        }
+                                    },
+                                    // AVG adds the rendered values in f64 without narrowing.
+                                    AggregateType::Average => {
+                                        for item in &final_items {
+                                            if let Some(JsonValue::Number(number)) =
+                                                extract_value(item, field_name)
+                                            {
+                                                match number.as_f64() {
+                                                    Some(value) => total.offer_float(value),
+                                                    None => total.offer(number),
                                                 }
+                                                total_count += 1;
                                             }
                                         }
                                     }
@@ -331,13 +363,21 @@ where
                             } else {
                                 // Scalar data: multi-field per-document aggregate
                                 // e.g., _avg(HeightM: {}, Age: {}) where HeightM is a scalar
-                                if let Some(n) = relation_data.as_f64() {
+                                if let JsonValue::Number(number) = relation_data {
                                     match agg_type {
                                         AggregateType::Count => {
                                             total_count += 1;
                                         }
-                                        AggregateType::Sum | AggregateType::Average => {
-                                            total_value += n;
+                                        AggregateType::Sum => {
+                                            total.offer(number);
+                                        }
+                                        // AVG accumulates the rendered value
+                                        // in `f64`, as it always has.
+                                        AggregateType::Average => {
+                                            match number.as_f64() {
+                                                Some(value) => total.offer_float(value),
+                                                None => total.offer(number),
+                                            }
                                             total_count += 1;
                                         }
                                         AggregateType::Min | AggregateType::Max => {
@@ -352,21 +392,10 @@ where
                     // Store the computed aggregate value
                     let computed_value = match agg_type {
                         AggregateType::Count => JsonValue::Number(total_count.into()),
-                        AggregateType::Sum => {
-                            if total_value == total_value.floor()
-                                && total_value.abs() < i64::MAX as f64
-                            {
-                                JsonValue::Number((total_value as i64).into())
-                            } else {
-                                JsonValue::Number(
-                                    serde_json::Number::from_f64(total_value)
-                                        .unwrap_or_else(|| 0.into()),
-                                )
-                            }
-                        }
+                        AggregateType::Sum => total.to_integral_json(),
                         AggregateType::Average => {
                             if total_count > 0 {
-                                let avg = total_value / total_count as f64;
+                                let avg = total.as_f64().unwrap_or(0.0) / total_count as f64;
                                 if avg == avg.floor() && avg.abs() < i64::MAX as f64 {
                                     JsonValue::Number((avg as i64).into())
                                 } else {
@@ -383,7 +412,7 @@ where
                         AggregateType::Min | AggregateType::Max => extremum.to_integral_json(),
                     };
 
-                    obj.insert(output_name.clone(), computed_value);
+                    obj.insert(output_name.to_owned(), computed_value);
                 }
 
                 // Deferred cleanup: remove relation data only used for aggregation.
@@ -429,7 +458,7 @@ where
         if let Some(ref filter) = select.filter {
             let aggregate_output_names: RapidHashSet<&str> = aggregates_info
                 .iter()
-                .map(|(name, _, _)| name.as_str())
+                .map(|aggregate| aggregate.output_name)
                 .collect();
 
             // Check if filter has _alias conditions referencing aggregate names
@@ -518,7 +547,7 @@ where
         if let Some(ref order_by) = select.order_by {
             let aggregate_output_names: RapidHashSet<&str> = aggregates_info
                 .iter()
-                .map(|(name, _, _)| name.as_str())
+                .map(|aggregate| aggregate.output_name)
                 .collect();
 
             let needs_post_sort = order_by.conditions.iter().any(|c| {
@@ -625,7 +654,7 @@ fn float32_target_key(target: &AggregateTarget) -> String {
     )
 }
 
-/// How Go sums a Float32 aggregate target.
+/// The floating arithmetic prescribed for a SUM target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Float32Sum {
     /// A field of a related collection: Go widens each value and adds in
@@ -634,11 +663,13 @@ pub(crate) enum Float32Sum {
     /// An inline `[Float32]` array: Go adds the `f32` values in `f32` and
     /// widens only the total, so `4.9 + 4.5` is `9.399999618530273`.
     InFloat32,
+    /// A `Float64` field: whole values render as JSON integers, so the sum
+    /// must add them as floats — `[2^62, 1, -2^62]` is 0 in `f64`, not 1.
+    Float64,
 }
 
-/// The aggregate targets of `select` whose values are Float32, and how Go
-/// sums each. Their values render as the shortest decimal of their `f32`, so a
-/// sum narrows each back first.
+/// Identify the floating sources of a relation SUM from their schema,
+/// including whole Float64 values that render as integer JSON numbers.
 pub(crate) fn float32_relation_targets(
     select: &Select,
     collection: &CollectionVersion,
@@ -654,16 +685,32 @@ pub(crate) fn float32_relation_targets(
         let Requestable::Aggregate(agg) = field else {
             continue;
         };
+        if agg.aggregate_type != AggregateType::Sum {
+            continue;
+        }
         for target in &agg.targets {
             let Some(host) = collection.field_by_name(&target.host_name) else {
                 continue;
             };
             let sum = match (&host.kind, target.field_name.as_deref()) {
-                (FieldKind::ScalarArray(array), None) => matches!(
-                    array.element_kind(),
-                    ScalarKind::NillableFloat32 | ScalarKind::Float32
-                )
-                .then_some(Float32Sum::InFloat32),
+                (FieldKind::ScalarArray(array), None) => match array.element_kind() {
+                    ScalarKind::NillableFloat32 | ScalarKind::Float32 => {
+                        Some(Float32Sum::InFloat32)
+                    }
+                    ScalarKind::NillableFloat64 | ScalarKind::Float64 => Some(Float32Sum::Float64),
+                    _ => None,
+                },
+                // A per-document scalar field: the value *is* the aggregate
+                // input, so a whole `Float64` still adds as a float.
+                (
+                    FieldKind::Scalar(
+                        ScalarKind::Float32
+                        | ScalarKind::NillableFloat32
+                        | ScalarKind::Float64
+                        | ScalarKind::NillableFloat64,
+                    ),
+                    None,
+                ) => Some(Float32Sum::Float64),
                 (kind, Some(name)) if kind.is_relation() => {
                     // An empty target id is a self-reference, as in the join planner.
                     let related = match kind.relation_collection_id() {
@@ -673,15 +720,15 @@ pub(crate) fn float32_relation_targets(
                     };
                     related
                         .and_then(|related| related.field_by_name(name))
-                        .is_some_and(|f| {
-                            matches!(
-                                f.kind,
-                                FieldKind::Scalar(
-                                    ScalarKind::Float32 | ScalarKind::NillableFloat32
-                                )
-                            )
+                        .and_then(|f| match f.kind {
+                            FieldKind::Scalar(
+                                ScalarKind::Float32 | ScalarKind::NillableFloat32,
+                            ) => Some(Float32Sum::Widened),
+                            FieldKind::Scalar(
+                                ScalarKind::Float64 | ScalarKind::NillableFloat64,
+                            ) => Some(Float32Sum::Float64),
+                            _ => None,
                         })
-                        .then_some(Float32Sum::Widened)
                 }
                 _ => None,
             };
@@ -754,5 +801,64 @@ mod float32_tests {
         assert_eq!(targets.get("children.rating"), Some(&Float32Sum::Widened));
         assert_eq!(targets.get("scores."), Some(&Float32Sum::InFloat32));
         assert_eq!(targets.len(), 3);
+    }
+
+    #[test]
+    fn mixed_sums_respect_declared_precision_even_without_float_values() {
+        use crate::runner::QueryRunner;
+        use crate::test_utils::MockFetcher;
+        use document::Document;
+        use serde_json::json;
+
+        workers::block_on(async {
+            let mut collections = crate::parse_sdl(
+                "type Scores { ints: [Int] floats: [Float64] emptyFloats: [Float64] smallFloats: [Float32] }",
+            )
+            .unwrap();
+            let collection = collections.pop().unwrap();
+            let doc = Document::from_json_str(
+                r#"{
+                    "_docID": "bae-7b649bba-3168-5c05-827c-514c0f8d56fd",
+                    "ints": [9007199254740992, 1, 1, -9007199254740992],
+                    "floats": [0.5],
+                    "emptyFloats": [],
+                    "smallFloats": [4.9, 4.5]
+                }"#,
+                collection.clone(),
+            )
+            .unwrap();
+            let fetcher = MockFetcher::new();
+            fetcher.add_doc("Scores", doc);
+            let runner = QueryRunner::new(fetcher, vec![collection]);
+
+            let result = runner
+                .execute_query(
+                    r#"query {
+                        Scores {
+                            intOnly: SUM(ints: {})
+                            intsFirst: SUM(ints: {}, floats: {})
+                            floatsFirst: SUM(floats: {}, ints: {})
+                            emptyFloat: SUM(ints: {}, emptyFloats: {})
+                            withFloat32: SUM(ints: {}, smallFloats: {})
+                        }
+                    }"#,
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(
+                result,
+                json!({
+                    "Scores": [{
+                        "intOnly": 2,
+                        "intsFirst": 0.5,
+                        "floatsFirst": 0,
+                        "emptyFloat": 0,
+                        "withFloat32": 9.399999618530273,
+                    }]
+                }),
+            );
+        })
+        .unwrap();
     }
 }
