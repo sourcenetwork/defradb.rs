@@ -18,7 +18,7 @@ regolith.workspace = true
 # 0.12, with vera-client and acp-light-client: the workspace builds 0.13 with
 # `rustls-no-provider`, so `Client::new()` panics in a test binary that
 # installs no provider.
-reqwest = { version = "0.12", features = ["json", "stream"] }
+reqwest = { version = "0.13", features = ["json", "stream"] }
 serde_json.workspace = true
 thiserror.workspace = true
 # Node processes, log tails and HTTP calls run on the tokio runtime of whoever

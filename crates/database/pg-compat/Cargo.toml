@@ -20,10 +20,10 @@ schema = { path = "../../foundation/schema" }
 identity = { path = "../../building-blocks/identity" }
 
 # Postgres wire protocol
-pgwire = { version = "0.38", default-features = false, features = ["server-api-aws-lc-rs", "pg-ext-types"] }
+pgwire = { version = "0.43", default-features = false, features = ["server-api-aws-lc-rs", "pg-ext-types"] }
 
 # SQL parsing
-sqlparser = { version = "0.55", features = ["visitor"] }
+sqlparser = { version = "0.64", features = ["visitor"] }
 
 # Async runtime: connections on nuclei sockets, each a task of the network edge
 nuclei.workspace = true
