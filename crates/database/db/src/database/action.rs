@@ -375,8 +375,12 @@ where
         context: &defra_core::RequestContext,
         collection_id: &str,
     ) -> Result<RapidHashMap<u32, ActionExecution>> {
-        self.check_node_access_as(context, acp::nac::NodePermission::IndexList)
-            .await?;
+        self.check_collection_or_node_access_as(
+            context,
+            (!collection_id.is_empty()).then_some(collection_id),
+            acp::nac::NodePermission::IndexList,
+        )
+        .await?;
 
         let txn = self.new_txn(true).await?;
         let systemstore = txn.systemstore()?;

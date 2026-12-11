@@ -89,6 +89,7 @@ where
 /// collection; a write its own permission, after `get-collection` (see
 /// [`NodePermission::go_order`]). Introspection reads no collection, so,
 /// as in Go, it needs none.
+#[cfg(test)]
 pub(super) fn permission_for_operation(parsed: &ParsedOperation) -> Option<NodePermission> {
     match parsed {
         ParsedOperation::Introspection { .. } => None,
@@ -146,14 +147,35 @@ where
     F: DocFetcher + 'static,
     R: TransactionRegistry,
 {
-    check_nac_permission(runner, identity, permission_for_operation(parsed)?).await
+    if !runner.registry.nac_enabled() {
+        return None;
+    }
+    let checks =
+        match super::nac_scope::checks_for_operation(parsed, runner.effective_provider().as_ref())
+            .await
+        {
+            Ok(checks) => checks,
+            // A collection the provider could not be asked about fails the
+            // request with the provider's error, never as a refusal.
+            Err(error) => {
+                return Some(QueryResponse::error(QueryResponseError::from_query_error(
+                    error,
+                )))
+            }
+        };
+    for check in &checks {
+        if let Some(refusal) = check_nac_scoped(runner, identity, check).await {
+            return Some(refusal);
+        }
+    }
+    None
 }
 
-/// [`check_nac`] for one `permission`.
-pub(super) async fn check_nac_permission<F, R>(
+/// [`check_nac`] for one [`ScopedCheck`](super::nac_scope::ScopedCheck).
+pub(super) async fn check_nac_scoped<F, R>(
     runner: &QueryRunner<F, R>,
     identity: &Option<Did>,
-    permission: NodePermission,
+    check: &super::nac_scope::ScopedCheck,
 ) -> Option<QueryResponse>
 where
     F: DocFetcher + 'static,
@@ -165,11 +187,21 @@ where
         .into_owned()
         .with_txn(None)
         .with_identity(runner.acting_identity(identity.as_ref()));
-    let refusal = runner
-        .registry
-        .check_node_access_as(&context, permission)
-        .await
-        .err()?;
+    let result = match &check.scope {
+        super::nac_scope::CheckScope::Collection(collection_id) => {
+            runner
+                .registry
+                .check_collection_access_as(&context, collection_id, check.permission)
+                .await
+        }
+        super::nac_scope::CheckScope::Node => {
+            runner
+                .registry
+                .check_node_access_as(&context, check.permission)
+                .await
+        }
+    };
+    let refusal = result.err()?;
     // A refusal stands until the caller is granted the permission, so a
     // subscription sends it and ends; a failure to decide may pass.
     let message = refusal.to_string();
@@ -520,6 +552,63 @@ where
         self.registry
             .check_node_access_as(context, permission)
             .await
+    }
+
+    async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        self.registry
+            .check_collection_access_as(context, collection_id, permission)
+            .await
+    }
+
+    async fn check_subscription_access_as(
+        &self,
+        context: &RequestContext,
+        query: &str,
+        variables: Option<&serde_json::Value>,
+        operation_name: Option<&str>,
+    ) -> crate::Result<()> {
+        let vars = variables.and_then(|value| match value {
+            serde_json::Value::Object(map) => Some(
+                map.iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<RapidHashMap<String, serde_json::Value>>(),
+            ),
+            _ => None,
+        });
+        let checks = match crate::query_parse::parse_request_with_limits(
+            query,
+            vars.as_ref(),
+            operation_name,
+            self.query_limits,
+        ) {
+            Ok(parsed) => {
+                super::nac_scope::checks_for_operation(&parsed, self.effective_provider().as_ref())
+                    .await?
+            }
+            Err(_) => vec![super::nac_scope::ScopedCheck::node(
+                NodePermission::CollectionGet,
+            )],
+        };
+        for check in checks {
+            match check.scope {
+                super::nac_scope::CheckScope::Collection(collection_id) => {
+                    self.registry
+                        .check_collection_access_as(context, &collection_id, check.permission)
+                        .await?;
+                }
+                super::nac_scope::CheckScope::Node => {
+                    self.registry
+                        .check_node_access_as(context, check.permission)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {

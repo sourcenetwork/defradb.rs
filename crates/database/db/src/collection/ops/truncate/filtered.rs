@@ -18,6 +18,7 @@ where
     /// a branchable collection their history stays, as a purge keeps it.
     pub(super) async fn truncate_matching(
         self: &Arc<Self>,
+        context: &RequestContext,
         collection: &Collection,
         filter: &query::Filter,
     ) -> Result<usize>
@@ -27,7 +28,7 @@ where
         let mut doc_count = 0;
         loop {
             let purged = self
-                .truncate_filtered_chunk(collection, filter, CHUNK_SIZE)
+                .truncate_filtered_chunk(context, collection, filter, CHUNK_SIZE)
                 .await?;
             if purged == 0 {
                 return Ok(doc_count);
@@ -41,6 +42,7 @@ where
     /// conflicts and the retry chooses the matches afresh.
     async fn truncate_filtered_chunk(
         self: &Arc<Self>,
+        context: &RequestContext,
         collection: &Collection,
         filter: &query::Filter,
         limit: usize,
@@ -49,13 +51,22 @@ where
         S: 'static,
     {
         let db = Arc::clone(self);
+        let context = context.clone();
         let collection = collection.clone();
         let filter = filter.clone();
         self.transact_db_with_txn(move |txn| {
             let db = Arc::clone(&db);
+            let context = context.clone();
             let collection = collection.clone();
             let filter = filter.clone();
             Box::pin(async move {
+                db.check_collection_access_in_txn(
+                    &context,
+                    txn.acpstore()?,
+                    collection.collection_id(),
+                    acp::nac::NodePermission::CollectionTruncate,
+                )
+                .await?;
                 txn.validate_collection_for_write(&collection).await?;
                 let doc_ids =
                     matching_doc_ids_in_attempt(&db, txn, &collection, &filter, limit).await?;

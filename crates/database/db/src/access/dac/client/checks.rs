@@ -108,8 +108,17 @@ where
         if database.dac_policies().is_none() {
             return Err(crate::DacPolicyError::AcpNotAvailable.into());
         }
+        let target_cid = (!collection.is_empty())
+            .then(|| database.get_collection(collection))
+            .transpose()?
+            .flatten()
+            .map(|col| col.collection_id().to_owned());
         database
-            .check_node_access(did.as_ref(), NodePermission::CollectionGet)
+            .check_collection_or_node_access_as(
+                &crate::access::nac::ambient_as(did.as_ref()),
+                target_cid.as_deref(),
+                NodePermission::CollectionGet,
+            )
             .await?;
         if collection.is_empty() {
             return Err(DocAcpError::CollectionNameEmpty);
@@ -162,9 +171,22 @@ where
         if database.dac_policies().is_none() {
             return Err(crate::DacPolicyError::AcpNotAvailable.into());
         }
-        check_txn_node_permission(
+        let target_cid = if !collection.is_empty() {
+            fetcher
+                .transaction_collection(collection)
+                .await
+                .map_err(|error| DocAcpError::CollectionLookup {
+                    collection: collection.to_owned(),
+                    source: Box::new(crate::Error::Query(error)),
+                })?
+                .map(|col| col.collection_id.clone())
+        } else {
+            None
+        };
+        check_txn_collection_or_node_permission(
             fetcher,
             database,
+            target_cid.as_deref(),
             did.as_ref(),
             NodePermission::CollectionGet,
         )
@@ -282,6 +304,20 @@ async fn check_txn_node_permission<S>(
 where
     S: Store + 'static,
 {
+    check_txn_collection_or_node_permission(fetcher, database, None, actor, permission).await
+}
+
+/// [`check_txn_node_permission`] scoped to `collection_id` when known.
+async fn check_txn_collection_or_node_permission<S>(
+    fetcher: &dyn DocFetcher,
+    database: &crate::DB<S>,
+    collection_id: Option<&str>,
+    actor: Option<&Did>,
+    permission: NodePermission,
+) -> Result<()>
+where
+    S: Store + 'static,
+{
     if database.nac_manager().is_none() {
         return Ok(());
     }
@@ -292,10 +328,19 @@ where
         return Ok(());
     }
     let actor = actor.cloned().unwrap_or_else(Did::wildcard);
-    match fetcher
-        .check_bound_node_permissions(&actor, &[permission], false)
-        .await?
-    {
+    let decision = match collection_id.filter(|id| !id.is_empty()) {
+        Some(collection_id) => {
+            fetcher
+                .check_bound_collection_permissions(collection_id, &actor, &[permission], false)
+                .await?
+        }
+        None => {
+            fetcher
+                .check_bound_node_permissions(&actor, &[permission], false)
+                .await?
+        }
+    };
+    match decision {
         Some(acp::nac::NodeDecision::Granted) => Ok(()),
         Some(acp::nac::NodeDecision::Refused(permission)) => Err(crate::Error::NotAuthorized {
             permission: permission.as_str().to_owned(),
