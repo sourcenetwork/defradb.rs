@@ -104,9 +104,7 @@ pub struct NewNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
     /// The vector rebuild and merge sweep interval of a Rust node hosted by the
-    /// test harness: raising it pushes every sweep but the one at open past a
-    /// test's lifetime, so a write made after the node opened stays out of the
-    /// graph.
+    /// test harness: raised, it keeps a write made after open out of the graph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_rebuild_sweep_ms: Option<u64>,
     /// A Rust node whose vector indexes may keep this many bytes in memory

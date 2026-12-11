@@ -227,9 +227,8 @@ fn a_graph_only_grouped_chunk_query_is_refused() {
     run(integration_test::scenario_id!(), actions);
 }
 
-/// A `GROUP` is a virtual field, no relation, so the open check has to resolve
-/// it through its parent collection: a chunk subscription grouping by
-/// `_sourceID` is refused before it opens rather than failing on every event.
+/// A `GROUP` is a virtual field, not a relation, so the open check resolves it
+/// through its parent collection.
 #[test]
 #[mantra_macros::req_test("defra.query.simple.similarity.graph_only.subscription")]
 fn a_graph_only_grouped_chunk_subscription_is_refused_before_opening() {

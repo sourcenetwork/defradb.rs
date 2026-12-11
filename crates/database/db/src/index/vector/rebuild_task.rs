@@ -29,11 +29,8 @@ impl<S> DB<S>
 where
     S: Store + 'static,
 {
-    /// Starts the vector index rebuild job on the database's pool: a sweep
-    /// now, then one every [`crate::database::DbOptions::vector_rebuild_sweep`]
-    /// on its worker's deadline queue, until it is aborted or its worker stops.
-    /// A configured interval below [`SWEEP_FLOOR`] runs at the floor rather
-    /// than spinning.
+    /// Starts the vector index rebuild job: a sweep now, then one every
+    /// [`crate::database::DbOptions::vector_rebuild_sweep`] until aborted.
     ///
     /// HNSW maintenance is lazy by design: updates keep the graph reachable
     /// but leave waste behind, and a whole-graph rebuild is far too heavy to

@@ -24,10 +24,10 @@ set holds; a graph-only query on a synchronous untrained index misses a
 document; the option changes anything on an index without pending writes; or
 the default stops reading the pending writes.
 
-Rust anchors: `vector_routing::route` and `refuse_unrouted_graph_only` in
-`crates/engine/query/src/planner/vector_routing.rs`; `keeps_pending_writes` on
-`VectorAlgorithm` and `VectorIndexDescription` in
-`crates/foundation/schema/src/index.rs`;
+Rust anchors: `route` and `refuse_unrouted_graph_only` in
+`crates/engine/query/src/planner/vector_routing.rs`;
+`crates/foundation/schema/src/index.rs`
+`keeps_pending_writes`, `VectorAlgorithm`, `VectorIndexDescription`;
 `VectorIndex::search_counted` in `crates/database/db/src/index/vector/index.rs`;
 `DiskAnn::search_where_with_pending` and `DiskAnn::search_graph` in
 `crates/database/db/src/index/vector/engine/diskann/`; and the fallbacks in

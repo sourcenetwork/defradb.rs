@@ -275,8 +275,7 @@ pub fn refuse_unrouted_graph_only(
     Ok(())
 }
 
-/// The graph-only similarities `select` scores with: its own and, a group's
-/// members being the same collection's documents, those of its `GROUP` children.
+/// `select`'s graph-only similarities and those of its `GROUP` children.
 fn graph_only_similarities(select: &Select) -> Vec<&Similarity> {
     let mut similarities = Vec::new();
     for field in &select.fields {
