@@ -123,6 +123,11 @@ pub enum ProviderError {
     #[error("config error: {0}")]
     Config(String),
 
+    /// Text that is not a deployment's consensus public key.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("invalid consensus key: {0}")]
+    ConsensusKey(#[from] crate::vera_rs::ConsensusKeyError),
+
     /// Vera is temporarily unreachable (a timeout or a failed connection).
     /// All access decisions must fail-closed when this is returned.
     #[error("Vera unavailable: {0}")]

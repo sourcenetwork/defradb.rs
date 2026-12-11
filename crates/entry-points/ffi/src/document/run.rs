@@ -62,7 +62,8 @@ impl DocumentCall {
             .with_txn(request.target.txn_id())
             .with_dac_bypass(dac_bypass)
             .with_batch_session(signing.as_ref().map(|s| s.public_key_hex.clone()))
-            .with_signing(signing);
+            .with_signing(signing)
+            .with_signing_override(args.signing);
         Ok(Self {
             identity: request.did()?,
             target: request.target,

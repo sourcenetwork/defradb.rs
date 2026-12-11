@@ -114,12 +114,20 @@ impl keyring::Keyring for HostKeyring {
 pub(crate) fn from_options(
     options: &NodeInitOptions,
 ) -> Result<Option<defra_node::PeerKeyring>, String> {
+    Ok(host_keyring(options)?.map(defra_node::PeerKeyring::new))
+}
+
+/// The host keyring `options` sets, as a [`keyring::Keyring`] other node
+/// keys (the Vera worker's) are kept in too.
+pub(crate) fn host_keyring(
+    options: &NodeInitOptions,
+) -> Result<Option<Arc<dyn keyring::Keyring>>, String> {
     match (options.peer_keyring_get, options.peer_keyring_set) {
-        (Some(get), Some(set)) => Ok(Some(defra_node::PeerKeyring::new(Arc::new(HostKeyring {
+        (Some(get), Some(set)) => Ok(Some(Arc::new(HostKeyring {
             get,
             set,
             context: options.peer_keyring_context,
-        })))),
+        }))),
         (None, None) => Ok(None),
         _ => Err("peer_keyring_get and peer_keyring_set must be set together".to_string()),
     }

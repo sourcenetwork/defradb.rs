@@ -90,7 +90,7 @@ fn creates_updated_at_once_under_load_project_without_refusal() {
         });
         let node = starting_with(
             directory.path(),
-            EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),
+            EmbeddedVeraActor::Secp256k1Key(vec![42; 32].into()),
             Vec::new(),
             None,
             |builder| {

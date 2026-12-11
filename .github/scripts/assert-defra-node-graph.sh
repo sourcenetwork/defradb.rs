@@ -89,10 +89,10 @@ assert_absent  ffi cosmrs "${LEAN_FFI[@]}"
 # No-transport ffi (#1653): no pinc anywhere in the graph.
 assert_absent ffi pinc --no-default-features --features native
 
-# Default ffi carries pinc and Lens migrations, and no Vera client: no FFI
-# option configures one.
+# Default ffi carries pinc, Lens migrations and the Vera client the vera_
+# options configure (#4122). The lean builds above still leave Vera out.
 assert_present ffi pinc
-assert_absent ffi vera
+assert_present ffi vera
 assert_present ffi wasmtime
 
 # Delegation minting (#3038) builds wherever a client runs: no vera.rs client
