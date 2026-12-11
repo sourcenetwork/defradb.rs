@@ -184,6 +184,10 @@ impl GroupBy {
     }
 }
 
+/// A `groupBy` query's virtual field: no schema carries it, so it resolves
+/// through the collection it groups.
+pub const GROUP_FIELD: &str = "GROUP";
+
 /// A simple field reference
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
@@ -664,6 +668,12 @@ impl Select {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Whether this is a `groupBy` query's virtual `GROUP` field, whose members
+    /// are the grouping collection's own documents.
+    pub fn is_group(&self) -> bool {
+        self.field.name == GROUP_FIELD
     }
 
     /// Create a version of this Select filtered to a specific document ID.

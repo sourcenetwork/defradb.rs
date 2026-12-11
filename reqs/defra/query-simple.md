@@ -536,9 +536,9 @@ A graph-only query on such an index must be answered from the vector index: orde
 # `defra.query.simple.similarity.graph_only.subscription`: A graph-only subscription is refused before it opens
 
 - **Parents:** ["defra.query.simple.similarity.graph_only"]
-- **Scenarios:** ["query::simple::with_similarity_graph_only::a_graph_only_subscription_on_a_vector_index_is_refused_before_opening", "query::simple::with_similarity_graph_only::a_graph_only_subscription_under_a_join_is_refused_before_opening"]
+- **Scenarios:** ["query::simple::with_similarity_graph_only::a_graph_only_subscription_on_a_vector_index_is_refused_before_opening", "query::simple::with_similarity_graph_only::a_graph_only_subscription_under_a_join_is_refused_before_opening", "chunk::rank_graph_only::a_graph_only_grouped_chunk_subscription_is_refused_before_opening"]
 
-A subscription that selects `includePending: false` on such an index is refused before it opens, with the refusal an unrouted shape gets: every event-scoped query carries the event's `docID` and `cid`, which the vector index never answers. The open check runs before the first event is rendered, so no client is handed a stream that would fail on every update. It looks through a `_join` as well as through relations: a join names its target collection outright rather than a relation field of the parent, and a graph-only selection under one is refused the same way.
+A subscription that selects `includePending: false` on such an index is refused before it opens, with the refusal an unrouted shape gets: every event-scoped query carries the event's `docID` and `cid`, which the vector index never answers. The open check runs before the first event is rendered, so no client is handed a stream that would fail on every update. It looks through a `_join` as well as through relations: a join names its target collection outright rather than a relation field of the parent, and a graph-only selection under one is refused the same way. It looks through `GROUP` too: a group is a virtual field that no collection's schema holds, and its members are the grouping collection's own documents, so a chunk subscription grouping by `_sourceID` with a graph-only similarity inside `GROUP` is refused the same way.
 
 # `defra.query.simple.similarity.graph_only.chunk`: A graph-only chunk similarity follows the same rules
 

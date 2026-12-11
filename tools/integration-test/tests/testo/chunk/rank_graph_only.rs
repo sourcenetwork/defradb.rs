@@ -1,7 +1,7 @@
 //! A graph-only similarity (`includePending: false`) on a `@chunk` parent
 //! follows its chunks' vector index (`defra.query.simple.similarity.graph_only`).
 
-use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
+use integration_test::actions::{Actions, AddCollection, AddDoc, Request, SubscriptionRequest};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -14,6 +14,10 @@ use super::support::CHUNKS;
 
 /// Rust-only: Go has neither the option nor DISKANN.
 const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
+/// The HTTP handler runs the open check; the in-process client opens a
+/// subscription without passing through it.
+const SUBSCRIPTION_CLIENTS: &[ClientType] = &[ClientType::RustHttp];
 
 /// An untrained DISKANN index on the chunks: under 1024 vectors it has no
 /// graph, every vector is in its exact staging set and nothing is pending.
@@ -63,6 +67,27 @@ fn run(id: &'static str, actions: Vec<Actions>) {
         ..TestCase::from_actions(actions)
     }
     .execute();
+}
+
+fn run_over(id: &'static str, clients: &'static [ClientType], actions: Vec<Actions>) {
+    TestCase {
+        id,
+        client_types: Some(clients),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// The grouped chunks' graph-only query: `GROUP` holds the similarity.
+fn grouped_graph_only() -> String {
+    format!(
+        "{CHUNKS}(groupBy: [_sourceID], limit: 2) {{
+            _sourceID
+            GROUP(limit: 2, order: {{_alias: {{score: DESC}}}}) {{
+                text score: SIMILARITY(body_v: {{vector: [1, 0, 0], includePending: false}})
+            }}
+        }}"
+    )
 }
 
 fn found() -> Vec<Value> {
@@ -193,19 +218,34 @@ fn a_graph_only_grouped_chunk_query_is_refused() {
     let mut actions = articles(UNTRAINED_DISKANN);
     actions.push(
         Request {
-            request: format!(
-                "query {{ {CHUNKS}(groupBy: [_sourceID], limit: 2) {{
-                    _sourceID
-                    GROUP(limit: 2, order: {{_alias: {{score: DESC}}}}) {{
-                        text score: SIMILARITY(body_v: {{vector: [1, 0, 0], includePending: false}})
-                    }}
-                }} }}"
-            )
-            .into(),
+            request: format!("query {{ {} }}", grouped_graph_only()).into(),
             expected_error: Some(UNROUTED_ERROR.into()),
             ..Default::default()
         }
         .into(),
     );
     run(integration_test::scenario_id!(), actions);
+}
+
+/// A `GROUP` is a virtual field, no relation, so the open check has to resolve
+/// it through its parent collection: a chunk subscription grouping by
+/// `_sourceID` is refused before it opens rather than failing on every event.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.subscription")]
+fn a_graph_only_grouped_chunk_subscription_is_refused_before_opening() {
+    let mut actions = articles(UNTRAINED_DISKANN);
+    actions.push(
+        SubscriptionRequest {
+            subscription: "stream".into(),
+            request: Some(format!("subscription {{ {} }}", grouped_graph_only()).into()),
+            expected_error: Some(UNROUTED_ERROR.into()),
+            ..Default::default()
+        }
+        .into(),
+    );
+    run_over(
+        integration_test::scenario_id!(),
+        SUBSCRIPTION_CLIENTS,
+        actions,
+    );
 }

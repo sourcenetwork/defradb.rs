@@ -25,22 +25,15 @@ fn sweep_period(every: std::time::Duration) -> std::time::Duration {
     every.max(SWEEP_FLOOR)
 }
 
-/// Whether the sweep runs once as the task starts: the open sweep catches up
-/// on what a restart left due, and a configured interval waits that out.
-fn sweeps_at_start(configured: Option<std::time::Duration>) -> bool {
-    configured.is_none()
-}
-
 impl<S> DB<S>
 where
     S: Store + 'static,
 {
     /// Starts the vector index rebuild job on the database's pool: a sweep
-    /// now when no interval is configured, then one every
-    /// [`crate::database::DbOptions::vector_rebuild_sweep`] on its worker's
-    /// deadline queue, until it is aborted or its worker stops. An interval
-    /// below [`SWEEP_FLOOR`] runs at the floor rather than spinning, and a
-    /// configured one delays the first sweep by itself.
+    /// now, then one every [`crate::database::DbOptions::vector_rebuild_sweep`]
+    /// on its worker's deadline queue, until it is aborted or its worker stops.
+    /// A configured interval below [`SWEEP_FLOOR`] runs at the floor rather
+    /// than spinning.
     ///
     /// HNSW maintenance is lazy by design: updates keep the graph reachable
     /// but leave waste behind, and a whole-graph rebuild is far too heavy to
@@ -52,7 +45,6 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_vector_rebuild_task(self: Arc<Self>) -> crate::Background {
         let pool = self.pool().cloned();
-        let configured = self.options().vector_rebuild_sweep;
         let every = self.options().vector_rebuild_sweep();
         workers::spawn_background(pool.as_ref(), "db::vector_rebuild", move || async move {
             let sweep = || async {
@@ -60,10 +52,9 @@ where
                     tracing::warn!(error = %error, "Vector index rebuild sweep failed");
                 }
             };
-            // The open sweep only catches up on a restart, so the interval may delay it.
-            if sweeps_at_start(configured) {
-                sweep().await;
-            }
+            // The open sweep catches up on what a restart left due; `every`
+            // sleeps a whole period, so it must run before the loop.
+            sweep().await;
             let Err(error) = workers::every(sweep_period(every), sweep).await;
             tracing::error!(%error, "the vector rebuild job stopped: it runs only on a worker");
         })
@@ -222,7 +213,7 @@ where
 mod tests {
     use std::time::Duration;
 
-    use super::{sweep_period, sweeps_at_start, SWEEP_FLOOR, SWEEP_INTERVAL};
+    use super::{sweep_period, SWEEP_FLOOR, SWEEP_INTERVAL};
 
     /// A zero or sub-microsecond interval would make `workers::sleep` return at
     /// once every time, and an empty sweep never suspends, so the worker would
@@ -232,14 +223,6 @@ mod tests {
         assert_eq!(sweep_period(Duration::ZERO), SWEEP_FLOOR);
         assert_eq!(sweep_period(Duration::from_nanos(999)), SWEEP_FLOOR);
         assert_eq!(sweep_period(SWEEP_FLOOR), SWEEP_FLOOR);
-    }
-
-    /// A configured interval delays the first sweep too, so a test that raises
-    /// it keeps a write pending across startup; the default catches up.
-    #[test]
-    fn a_configured_interval_delays_the_first_sweep() {
-        assert!(sweeps_at_start(None));
-        assert!(!sweeps_at_start(Some(SWEEP_INTERVAL)));
     }
 
     /// The default and anything above it is kept as configured.

@@ -19,9 +19,9 @@ const WIDE_PAGE: usize = 1_100;
 /// One wider than the 4096-candidate budget a routed search widens to.
 const WIDER_THAN_THE_BUDGET: usize = 4_097;
 
-/// Keep the post-training write pending for the assertions that skip it: both
-/// the drain that would apply it and the sweep that would merge it into the
-/// graph (its startup run included) are pushed past any test's lifetime.
+/// Keep the write made after the node opened out of the graph: the sweep's
+/// start run is before that write exists, and the drain and the next sweep are
+/// pushed past any test's lifetime.
 const NO_SWEEP_MS: u64 = 24 * 60 * 60 * 1_000;
 
 const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
@@ -86,6 +86,31 @@ fn add(name: &str, vector: Value) -> Actions {
         ..Default::default()
     }
     .into()
+}
+
+/// One document in the index and one write after it, the sweep pushed past any
+/// test's lifetime, for a refusal decided from the index description alone.
+fn indexed_with_a_pending_write() -> Vec<Actions> {
+    vec![
+        NewNode {
+            deferred_index_sweep_ms: Some(NO_SWEEP_MS),
+            vector_rebuild_sweep_ms: Some(NO_SWEEP_MS),
+            ..Default::default()
+        }
+        .into(),
+        collection(DISKANN_SDL),
+        add("graph-near", json!([0.9, 0.1])),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": "pending-near", "vector": [1.0, 0.0] })),
+            common: Common {
+                capture: captures([("pendingNear", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ]
 }
 
 /// Enough documents to train the index, `graph-near` the nearest of them to
@@ -284,7 +309,7 @@ fn a_graph_only_query_on_an_untrained_deferred_index_stays_short() {
 #[test]
 #[mantra_macros::req_test("defra.query.simple.similarity.graph_only.answered_by_the_index")]
 fn a_graph_only_cid_query_on_a_vector_index_is_refused() {
-    let mut actions = trained_with_a_pending_write();
+    let mut actions = indexed_with_a_pending_write();
     actions.extend([
         Request {
             request: Text::concat([
@@ -350,7 +375,7 @@ fn a_graph_only_query_the_index_does_not_answer_is_refused() {
 #[test]
 #[mantra_macros::req_test("defra.query.simple.similarity.graph_only.answered_by_the_index")]
 fn a_graph_only_doc_id_query_on_a_vector_index_is_refused() {
-    let mut actions = trained_with_a_pending_write();
+    let mut actions = indexed_with_a_pending_write();
     actions.push(
         Request {
             request: Text::concat([

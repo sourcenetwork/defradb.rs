@@ -22,7 +22,7 @@
 
 use crate::error::QueryError;
 use crate::executor::{GqlWarning, WARNING_CODE_VECTOR_INDEX_UNUSED};
-use crate::mapper::{OrderDirection, Requestable, Select};
+use crate::mapper::{OrderDirection, Requestable, Select, Similarity};
 use schema::{DistanceMetric, IndexDescription, VectorIndexDescription};
 use serde_json::Value as JsonValue;
 
@@ -253,13 +253,7 @@ pub fn refuse_unrouted_graph_only(
     if routed && select.doc_ids.is_none() {
         return Ok(());
     }
-    for field in &select.fields {
-        let Requestable::Similarity(similarity) = field else {
-            continue;
-        };
-        if similarity.include_pending {
-            continue;
-        }
+    for similarity in graph_only_similarities(select) {
         let keeps_pending = vector_indexes_on(indexes, &similarity.target_field)
             .iter()
             .filter(|(_, vector)| {
@@ -279,6 +273,24 @@ pub fn refuse_unrouted_graph_only(
         }
     }
     Ok(())
+}
+
+/// The graph-only similarities `select` scores with: its own and, a group's
+/// members being the same collection's documents, those of its `GROUP` children.
+fn graph_only_similarities(select: &Select) -> Vec<&Similarity> {
+    let mut similarities = Vec::new();
+    for field in &select.fields {
+        match field {
+            Requestable::Similarity(similarity) if !similarity.include_pending => {
+                similarities.push(similarity);
+            }
+            Requestable::Select(nested) if nested.is_group() => {
+                similarities.extend(graph_only_similarities(nested));
+            }
+            _ => {}
+        }
+    }
+    similarities
 }
 
 /// The warning a declined routing raises, or `None` when there is nothing worth

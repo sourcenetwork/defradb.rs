@@ -806,10 +806,12 @@ where
                     continue;
                 };
                 // A `_join` names its collection outright, so it is no relation
-                // field of the parent and the relation lookup would skip it.
-                let target = match nested.general_join.is_some() {
-                    true => self.get_collection(&nested.collection_name).await.ok(),
-                    false => {
+                // field of the parent and the relation lookup would skip it. A
+                // `GROUP` is no field at all: its members are the parent's own.
+                let target = match (nested.is_group(), nested.general_join.is_some()) {
+                    (true, _) => Some(collection.clone()),
+                    (false, true) => self.get_collection(&nested.collection_name).await.ok(),
+                    (false, false) => {
                         self.related_collection(&collection, &nested.field.name, &mut collections)
                             .await?
                     }
