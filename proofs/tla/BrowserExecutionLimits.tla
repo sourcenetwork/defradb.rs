@@ -9,6 +9,8 @@ EXTENDS Naturals
 OrdinarySelectedOnly == TRUE
 IntroDocumentWide == TRUE
 EnforceWidth == TRUE
+\* A configured zero leaves the width unlimited.
+ZeroIsUnlimited == TRUE
 \* Configurations replace one guard with this disabled setting.
 Off == FALSE
 \* The request inputs stay fixed while validating and selecting.
@@ -26,7 +28,7 @@ Init == /\ intro \in BOOLEAN
 DepthFails == selectedDeep \/ (otherDeep /\ (IF intro THEN IntroDocumentWide
                                                               ELSE ~OrdinarySelectedOnly))
 \* Width counts included root fields and is disabled at zero.
-TooWide == intro /\ limit /= 0 /\ width > limit
+TooWide == intro /\ (~ZeroIsUnlimited \/ limit /= 0) /\ width > limit
 \* Validation rejects excess depth first, then excess included width.
 Validate == /\ phase = "received"
             /\ phase' = IF DepthFails THEN "depth"
@@ -41,4 +43,6 @@ IntrospectionDepth == intro /\ (selectedDeep \/ otherDeep) => phase \in {"receiv
 \* Included root selections obey the configured limit exactly.
 IntrospectionWidth == intro /\ ~selectedDeep /\ ~otherDeep /\ phase /= "received" =>
                       (phase = "width" <=> TooWide)
+\* Independently of the implementation predicate, zero never refuses width.
+ZeroLimitUnlimited == intro /\ limit = 0 => phase /= "width"
 =============================================================================

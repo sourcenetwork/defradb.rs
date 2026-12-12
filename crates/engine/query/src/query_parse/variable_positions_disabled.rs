@@ -114,7 +114,24 @@ impl<'a> Positions<'a> {
         }
     }
 
-    fn field(&self, parent: &str, name: &str) -> Option<FieldPosition> {
+    pub(crate) fn field(&self, parent: &str, name: &str) -> Option<FieldPosition> {
+        if parent.starts_with("__") || (parent == "Query" && matches!(name, "__schema" | "__type"))
+        {
+            let return_type = match Self::known_output_shape(parent, name) {
+                OutputShape::Unknown => return None,
+                OutputShape::Leaf => None,
+                OutputShape::Object(name) => Some(name),
+            };
+            let args = match (parent, name) {
+                ("Query", "__type") => vec![("name".into(), "String!".into())],
+                ("__Type", "fields" | "inputFields" | "enumValues")
+                | ("__Field" | "__Directive", "args") => {
+                    vec![("includeDeprecated".into(), "Boolean!".into())]
+                }
+                _ => vec![],
+            };
+            return Some(FieldPosition { return_type, args });
+        }
         match parent {
             "Query" => self.query_field(name),
             "Mutation" => self.mutation_field(name),
@@ -168,7 +185,7 @@ impl<'a> Positions<'a> {
         }
     }
 
-    pub(crate) fn output_shape(&self, parent: &str, field: &str) -> OutputShape {
+    fn known_output_shape(parent: &str, field: &str) -> OutputShape {
         let object = match (parent, field) {
             ("Query", "__schema") => Some("__Schema"),
             ("Query", "__type")
@@ -223,6 +240,14 @@ impl<'a> Positions<'a> {
         ) {
             return OutputShape::Leaf;
         }
+        OutputShape::Unknown
+    }
+
+    pub(crate) fn output_shape(&self, parent: &str, field: &str) -> OutputShape {
+        let known = Self::known_output_shape(parent, field);
+        if known != OutputShape::Unknown {
+            return known;
+        }
         match self.field(parent, field) {
             Some(FieldPosition {
                 return_type: Some(name),
@@ -255,15 +280,10 @@ impl<'a> Positions<'a> {
         ) || self.collections.contains_key(parent)
     }
 
+    #[cfg(all(test, feature = "introspection"))]
     pub(crate) fn has_field_argument(&self, parent: &str, field: &str, argument: &str) -> bool {
-        match (parent, field) {
-            ("Query", "__type") => argument == "name",
-            ("__Type", "fields" | "inputFields" | "enumValues")
-            | ("__Field" | "__Directive", "args") => argument == "includeDeprecated",
-            _ => self
-                .field(parent, field)
-                .is_some_and(|position| position.args.iter().any(|(name, _)| name == argument)),
-        }
+        self.field(parent, field)
+            .is_some_and(|position| position.args.iter().any(|(name, _)| name == argument))
     }
 
     fn query_field(&self, name: &str) -> Option<FieldPosition> {
@@ -663,9 +683,9 @@ impl<'a> Positions<'a> {
     }
 }
 
-struct FieldPosition {
-    return_type: Option<String>,
-    args: Vec<(String, String)>,
+pub(crate) struct FieldPosition {
+    pub(crate) return_type: Option<String>,
+    pub(crate) args: Vec<(String, String)>,
 }
 
 struct Walk<'a, 'document, 'source> {

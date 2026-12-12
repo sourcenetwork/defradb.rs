@@ -16,6 +16,34 @@ fn runner() -> QueryRunner<MockFetcher> {
     )
 }
 
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn unselected_meta_fields_validate_variable_positions() {
+    workers::block_on(async {
+        let runner = runner();
+        for (other, message) in [
+            (r#"query B($n: Int!) { __type(name: $n) { name } }"#,
+                r#"Variable "$n" of type "Int!" used in position expecting type "String!"."#),
+            (r#"query B($d: String!) { __type(name: "User") { fields(includeDeprecated: $d) { name } } }"#,
+                r#"Variable "$d" of type "String!" used in position expecting type "Boolean!"."#),
+            (r#"query B($f: Boolean) { __type(name: "User") { name @skip(if: $f) } }"#,
+                r#"Variable "$f" of type "Boolean" used in position expecting type "Boolean!"."#),
+        ] {
+            let query = format!("query A {{ __typename }} {other}");
+            let result = runner.execute(QueryRequest::new(query).with_operation_name("A")).await;
+            assert_eq!(result.errors.len(), 1, "{result:?}");
+            assert_eq!(result.errors[0].message, message);
+        }
+        let result = runner.execute(QueryRequest::new(
+            r#"query A { __typename } query B($name: String!, $deprecated: Boolean!, $skip: Boolean!) {
+                __type(name: $name) { fields(includeDeprecated: $deprecated) { name @skip(if: $skip) } }
+            }"#,
+        ).with_operation_name("A")).await;
+        assert!(result.errors.is_empty(), "{result:?}");
+        assert_eq!(result.data, Some(json!({"__typename": "Query"})));
+    }).unwrap();
+}
+
 #[cfg(not(feature = "introspection"))]
 #[test]
 #[mantra_macros::req_test("defra.wasm.schema_introspection")]

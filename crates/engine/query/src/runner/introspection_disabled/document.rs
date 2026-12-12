@@ -197,9 +197,18 @@ fn validate_selections(
                         continue;
                     }
                     let has_children = !field.selection_set.items.is_empty();
-                    let output = parent.as_deref().map_or(OutputShape::Unknown, |parent| {
-                        positions.output_shape(parent, &field.name)
-                    });
+                    let position = parent
+                        .as_deref()
+                        .and_then(|parent| positions.field(parent, &field.name));
+                    let output = match position.as_ref() {
+                        Some(position) => position
+                            .return_type
+                            .as_ref()
+                            .map_or(OutputShape::Leaf, |name| OutputShape::Object(name.clone())),
+                        None => parent.as_deref().map_or(OutputShape::Unknown, |parent| {
+                            positions.output_shape(parent, &field.name)
+                        }),
+                    };
                     if let Some(parent) = parent.as_deref() {
                         if output == OutputShape::Unknown && positions.has_complete_output(parent) {
                             return Err(QueryError::introspection(format!(
@@ -209,7 +218,9 @@ fn validate_selections(
                         }
                         if output != OutputShape::Unknown {
                             for (argument, _) in &field.arguments {
-                                if !positions.has_field_argument(parent, &field.name, argument) {
+                                if !position.as_ref().is_some_and(|position| {
+                                    position.args.iter().any(|(name, _)| name == argument)
+                                }) {
                                     return Err(QueryError::introspection(format!(
                                         "Unknown argument \"{argument}\" on field \"{}\" of type \"{parent}\".",
                                         field.name,

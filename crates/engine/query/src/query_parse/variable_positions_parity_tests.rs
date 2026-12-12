@@ -196,6 +196,28 @@ fn browser_document_output_tables_cover_the_native_registry() {
                     expected,
                     "{parent}.{name}"
                 );
+                if parent.starts_with("__") || name == "__type" || name == "__schema" {
+                    let position = positions.field(parent, name).expect("known meta field");
+                    assert_eq!(
+                        position.return_type.as_deref(),
+                        match &expected {
+                            OutputShape::Object(name) => Some(name.as_str()),
+                            _ => None,
+                        }
+                    );
+                    assert_eq!(position.args.len(), field.args.len(), "{parent}.{name}");
+                    for argument in field.args.keys() {
+                        assert_eq!(
+                            position
+                                .args
+                                .iter()
+                                .find(|(name, _)| name == argument)
+                                .map(|(_, ty)| ty),
+                            Some(&field.args[argument].ty),
+                            "{parent}.{name}({argument})"
+                        );
+                    }
+                }
                 for argument in field.args.keys() {
                     assert!(
                         positions.has_field_argument(parent, name, argument),

@@ -74,6 +74,8 @@ theorem deeper_branch_preserved (left right : Plan) :
   -- The maximum is at least either branch's depth.
   exact Nat.le_max_right _ _
 -- A cache records an expanded fragment and its total expansion count together.
+-- Rust: parser.rs parse_selection_to_selects owns one cache per root scope;
+-- fragment_depth.rs check_selected validates depth before deduplication.
 def remember (fragment : Nat) (seen : List Nat) (count : Nat) : List Nat × Nat :=
   -- A cache hit does no work; a miss adds one name and one expansion.
   if fragment ∈ seen then (seen, count) else (fragment :: seen, count + 1)
@@ -150,6 +152,7 @@ theorem valid_child_shapes (children : Nat) :
   simp [childShapeValid]
 
 -- Operation names use the same insertion contract as fragment names.
+-- Rust: query_parse/parser.rs parse_operation_document, before route classification.
 -- An already declared name cannot be added to the selection table.
 theorem repeated_operation_refused (seen : List String) (name : String)
     (repeated : name ∈ seen) : insertFragment seen name = none :=

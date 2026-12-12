@@ -187,4 +187,14 @@ theorem builtin_filter_position_wins (position collection : Option Ty) :
     preferBuiltin (some position) collection = position := by
   rfl
 
+-- Meta objects are traversed just like collection objects; name is String!
+-- and includeDeprecated and nested inclusion directives are Boolean!.
+-- Rust: variable_positions_disabled.rs Positions::field and Walk::selections.
+theorem meta_positions_refuse_mismatches :
+    compatible (.required (.named "Int")) (.required (.named "String")) = false ∧
+    compatible (.required (.named "String")) (.required (.named "Boolean")) = false ∧
+    compatible (.named "Boolean") (.required (.named "Boolean")) = false := by
+  -- Distinct scalar names and missing non-null wrappers cannot fit.
+  decide
+
 end VariablePosition

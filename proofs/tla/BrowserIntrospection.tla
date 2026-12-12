@@ -4,6 +4,8 @@
 \* fragment is analyzed once and expanded only once after an included spread.
 \* Rust: crates/engine/query/src/runner/introspection_disabled.rs execute/included,
 \* its document.rs validate, and query_parse/fragment_depth.rs check.
+\* Ordinary roots: parser.rs parse_selection_to_selects uses a per-operation
+\* expansion set after fragment_depth.rs check_selected checks all paths.
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 \* Each RED configuration removes one real validation or memoization guard.
 CONSTANTS CheckReferences, CheckOtherOperations, CheckTypes, CheckFieldShape,

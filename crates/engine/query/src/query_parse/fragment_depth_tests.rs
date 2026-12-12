@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn selected_depth_checks_every_shared_path_but_not_other_operations() {
+    let document = graphql_parser::parse_query::<String>(
+        "query Read { ...C ...A } query Kind { __typename } fragment A on Query { ...B } fragment B on Query { ...C } fragment C on Query { User { _docID } }",
+    ).unwrap();
+    check_selected(&document.definitions, Some("Kind"), 0).unwrap();
+    assert!(check_selected(&document.definitions, Some("Read"), 2).is_err());
+    check_selected(&document.definitions, Some("Read"), 3).unwrap();
+}
+
+#[test]
 fn shared_fragment_bodies_are_summarized_once() {
     let document = graphql_parser::parse_query::<String>(
         "{ ...A ...B } fragment A on Query { ...C ...C } fragment B on Query { ...C } fragment C on Query { __typename }",

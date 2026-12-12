@@ -1,17 +1,16 @@
 ---------------------- MODULE BrowserDocumentReview ----------------------
-\* A browser checks the document before selection, including hidden fields.
+\* A browser checks document shape before selection; this model covers shape guards.
 \* Rust: runner/introspection_disabled/document.rs validate,
 \* validate_selections, validate_directives and fragment_condition.
 \* Red bypasses one guard; green bypasses none.
 CONSTANT Bypass
 \* A document has one witness and records whether validation completed.
-VARIABLES witness, hidden, incompatibleParent, phase
+VARIABLES witness, incompatibleParent, phase
 \* Use one invalid witness per guard and keep two valid boundary cases.
 Invalid == {"unknownField", "unknownArgument", "missingChildren",
             "nonComposite", "mixedAnonymous", "repeatedDirective"}
 \* An incomplete table cannot prove that a field is absent from the schema.
 Init == /\ witness \in Invalid \cup {"valid", "incompleteTable"}
-        /\ hidden \in BOOLEAN \* Selection or inclusion may never reach this witness.
         /\ incompatibleParent \in BOOLEAN \* An enum spread can also mismatch its parent.
         /\ phase = "checking" \* No execution selection has happened.
 \* Validation depends on the document, not on whether a witness will run.
@@ -21,9 +20,9 @@ Check == /\ phase = "checking"
                           THEN "incompatible" ELSE "nonComposite"
                      ELSE IF witness \in Invalid /\ witness /= Bypass
                           THEN "rejected" ELSE "accept"
-         /\ UNCHANGED <<witness, hidden, incompatibleParent>>
+         /\ UNCHANGED <<witness, incompatibleParent>>
 \* Validation can wait, or it can take its one decision.
-Spec == Init /\ [][Check]_<<witness, hidden, incompatibleParent, phase>>
+Spec == Init /\ [][Check]_<<witness, incompatibleParent, phase>>
 \* An exhaustive parent cannot accept an absent field.
 UnknownFieldRefused == phase = "accept" => witness /= "unknownField"
 \* A known field cannot accept an argument outside its input names.

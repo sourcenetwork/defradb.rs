@@ -17,7 +17,7 @@ Init == /\ entry \in {"direct", "prepare", "turn"} \* Any of the three Rust entr
         \* Nested commit links and version counts need the same validation as root arguments.
         /\ path \in {"argument", "rootCommitLink", "versionCommitLink", "versionCount",
                       "commitAggregate", "commitSignature", "commitGroup", "arrayFilter",
-                      "journalDirective"}
+                      "journalDirective", "metaArgument", "metaNestedArgument", "metaDirective"}
         /\ fits \in BOOLEAN \* The declaration might or might not fit.
         \* No entry has run its check yet.
         /\ phase = "received"

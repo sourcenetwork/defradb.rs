@@ -16,7 +16,6 @@ pub(crate) mod export;
 mod filter_shape;
 mod filters;
 mod fragment_cycles;
-#[cfg(any(test, not(feature = "introspection")))]
 pub(crate) mod fragment_depth;
 pub(crate) use fragment_cycles::check_fragment_cycles;
 pub mod limits;

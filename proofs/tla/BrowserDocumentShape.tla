@@ -2,6 +2,7 @@
 \* The browser checks every operation before choosing one. An unselected or
 \* skipped field can still be invalid, and two operations cannot share a name.
 \* Rust: runner/introspection_disabled/document.rs validate, validate_selections.
+\* Ordinary routing: query_parse/parser.rs parse_operation_document checks names first.
 EXTENDS Sequences, FiniteSets
 \* Each switch can remove one guard independently.
 CONSTANTS CheckNames, CheckLeaves

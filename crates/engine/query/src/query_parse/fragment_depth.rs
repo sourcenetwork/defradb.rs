@@ -1,7 +1,11 @@
 use graphql_parser::query::{Definition, OperationDefinition, Selection, SelectionSet};
-use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use rapidhash::{HashMapExt, RapidHashMap};
+#[cfg(any(test, not(feature = "introspection")))]
+use rapidhash::{HashSetExt, RapidHashSet};
 
-use crate::error::{QueryError, Result};
+#[cfg(any(test, not(feature = "introspection")))]
+use crate::error::QueryError;
+use crate::error::Result;
 
 #[derive(Default)]
 struct Summary<'document> {
@@ -30,6 +34,7 @@ struct Depths<'document> {
 }
 
 /// Validates the longest fragment chain independently of field depth or execution skips.
+#[cfg(any(test, not(feature = "introspection")))]
 pub(crate) fn check(definitions: &[Definition<'_, String>], max_nesting: usize) -> Result<()> {
     check_graph(definitions)?;
     let depths = analyze(definitions);
@@ -41,6 +46,7 @@ pub(crate) fn check(definitions: &[Definition<'_, String>], max_nesting: usize) 
     Ok(())
 }
 
+#[cfg(any(test, not(feature = "introspection")))]
 pub(super) fn check_graph(definitions: &[Definition<'_, String>]) -> Result<()> {
     let mut seen = RapidHashSet::new();
     for definition in definitions {
@@ -78,7 +84,27 @@ fn summarize<'document>(selections: &'document SelectionSet<'_, String>) -> Summ
     summary
 }
 
+#[cfg(any(test, not(feature = "introspection")))]
 fn analyze<'document>(definitions: &'document [Definition<'_, String>]) -> Depths<'document> {
+    analyze_selected(definitions, None)
+}
+
+pub(super) fn check_selected(
+    definitions: &[Definition<'_, String>],
+    operation_name: Option<&str>,
+    max_nesting: usize,
+) -> Result<()> {
+    let depths = analyze_selected(definitions, operation_name);
+    if depths.maximum > max_nesting {
+        return Err(super::limits::fragment_nesting_error(max_nesting));
+    }
+    Ok(())
+}
+
+fn analyze_selected<'document>(
+    definitions: &'document [Definition<'_, String>],
+    operation_name: Option<&str>,
+) -> Depths<'document> {
     let mut summaries = RapidHashMap::new();
     let mut depths = Depths {
         heights: RapidHashMap::new(),
@@ -116,6 +142,13 @@ fn analyze<'document>(definitions: &'document [Definition<'_, String>]) -> Depth
         }
     }
     for definition in definitions {
+        if let Definition::Operation(operation) = definition {
+            if operation_name.is_some()
+                && super::parser::operation_name_of(operation) != operation_name
+            {
+                continue;
+            }
+        }
         let root = match definition {
             Definition::Fragment(_) => continue,
             Definition::Operation(OperationDefinition::Query(operation)) => {

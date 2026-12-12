@@ -48,6 +48,7 @@ mod cyclic_fragments;
 mod export_directive;
 mod general_join;
 mod mutation_introspection;
+mod operation_routing;
 mod optional_variables;
 mod relation_field_args;
 mod relation_order_with_filter;
