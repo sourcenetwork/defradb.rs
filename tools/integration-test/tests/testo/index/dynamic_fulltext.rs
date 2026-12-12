@@ -92,7 +92,22 @@ fn a_populated_collection_gains_lists_and_loses_a_fulltext_index() {
             .into(),
             article("Compiler", "A guide to the rust compiler").into(),
             article("Baking", "Sourdough needs time and warmth").into(),
-            fulltext("body").into(),
+            NewIndex {
+                expected_data: json!({
+                    "Name": "__fulltext__:body",
+                    "ID": 1,
+                    "Fields": [{"Name": "body", "Descending": false}],
+                    "Kind": 2,
+                    "KindDescription": {
+                        "FieldName": "body",
+                        "Language": "english",
+                        "K1": 1.4,
+                        "B": 0.7,
+                    },
+                    "Unique": false,
+                }),
+                ..fulltext("body")
+            }.into(),
             Request {
                 request: r#"query { Article(filter: {body: {_eq: "Sourdough needs time and warmth"}}) { title } }"#.into(),
                 expected_data: json!({ "Article": [{ "title": "Baking" }] }),

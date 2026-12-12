@@ -48,6 +48,7 @@ mod new;
 mod new_composite;
 mod new_duplicate;
 mod new_get;
+mod new_output;
 mod new_unique;
 mod new_unique_composite;
 mod new_unique_composite_one_to_one;

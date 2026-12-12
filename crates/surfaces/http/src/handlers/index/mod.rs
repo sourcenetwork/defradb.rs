@@ -5,6 +5,7 @@
 //! All endpoints enforce NAC permissions when NAC is enabled.
 
 mod go_api;
+mod go_description;
 
 pub use go_api::{
     go_create_index, go_delete_index, go_list_all_indexes, go_list_indexes, GoCreateIndexRequest,
