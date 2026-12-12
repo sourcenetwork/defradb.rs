@@ -68,6 +68,9 @@
 //!
 //! ## Storage
 //! - `GET /api/v1/storage/stats` - Logical storage usage (Rust only)
+//! - `POST /api/v1/storage/backups` - Back the store up (Rust only)
+//! - `GET /api/v1/storage/backups` - List store backups (Rust only)
+//! - `POST /api/v1/storage/backups/purge` - Purge old store backups (Rust only)
 //!
 //! ## Backup (requires the node's `db::Client`)
 //! - `POST /api/v1/backup/export` - Export a block backup, streamed

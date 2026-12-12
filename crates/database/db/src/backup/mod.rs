@@ -14,6 +14,8 @@ mod error;
 mod export_gate;
 #[cfg(not(target_arch = "wasm32"))]
 mod links;
+#[cfg(not(target_arch = "wasm32"))]
+mod store;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use car_check::{InspectedCollection, Inspection, Inspector, Verifier, VerifyFile};
@@ -27,3 +29,7 @@ pub use car_import::{
 };
 pub use error::BackupError;
 pub use export_gate::{ExportGate, ExportStep};
+#[cfg(not(target_arch = "wasm32"))]
+pub use storage::{ListedStoreBackup, StoreBackup};
+#[cfg(not(target_arch = "wasm32"))]
+pub use store::{create_store_backup_as, list_store_backups_as, purge_store_backups_as};

@@ -412,6 +412,16 @@ impl Config {
         }
     }
 
+    /// The full path of the store backup directory; none when
+    /// `datastore.backup_path` is empty (`defra.backup.store`).
+    pub fn backup_path(&self) -> Option<PathBuf> {
+        let path = Path::new(&self.datastore.backup_path);
+        match path.as_os_str().is_empty() {
+            true => None,
+            false => Some(self.rootdir.join(path)),
+        }
+    }
+
     /// Get the full keyring path
     #[allow(dead_code)]
     pub fn keyring_path(&self) -> PathBuf {

@@ -440,6 +440,12 @@ impl Op for NewNode {
                 Failure::operation(format!("could not make the node's directory: {e}"))
             })?)),
         };
+        let backups = match &dir {
+            Some(_) => Some(Arc::new(tempfile::tempdir().map_err(|e| {
+                Failure::operation(format!("could not make the node's backup directory: {e}"))
+            })?)),
+            None => None,
+        };
         if let (true, Some(dir)) = (self.go_datastore, &dir) {
             std::fs::write(dir.path().join("MANIFEST"), GO_BADGER_MANIFEST).map_err(|e| {
                 Failure::operation(format!("could not write the Go datastore's MANIFEST: {e}"))
@@ -491,6 +497,7 @@ impl Op for NewNode {
             store_tuning: store.0,
             store_profile: store.1,
             dir,
+            backups,
             pinc_bind: start.pinc_bind,
             pinc_public_addrs: start.pinc_public_addrs,
             pinc_allowed_peers: start.pinc_allowed_peers,

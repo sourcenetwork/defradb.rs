@@ -349,6 +349,9 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/api/v0/debug/dump", "GET", "dynamic"),
     ("/api/v0/purge", "POST", "dynamic"),
     ("/api/v0/storage/stats", "GET", "dynamic"),
+    ("/api/v0/storage/backups", "POST", "dynamic"),
+    ("/api/v0/storage/backups", "GET", "dynamic"),
+    ("/api/v0/storage/backups/purge", "POST", "dynamic"),
     ("/api/v0/node/options", "GET", "dynamic"),
     ("/api/v0/node/identity", "GET", "dynamic"),
 ];

@@ -23,6 +23,7 @@ fn c_type(rust: &str) -> &'static str {
         "usize" => "uintptr_t",
         "u32" => "uint32_t",
         "i64" => "int64_t",
+        "u64" => "uint64_t",
         "c_int" => "int",
         "*const c_char" => "const char *",
         "*const u8" => "const uint8_t *",
@@ -123,8 +124,8 @@ fn every_sized_call_has_its_inline_wrapper() {
 }
 
 #[test]
-fn the_api_has_seventy_calls_with_options() {
-    assert_eq!(expected().len(), 70);
+fn the_api_has_seventy_three_calls_with_options() {
+    assert_eq!(expected().len(), 73);
 }
 
 #[test]

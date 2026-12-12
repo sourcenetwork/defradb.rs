@@ -328,6 +328,14 @@ pub(crate) fn create_router_with_state_and_body_limits(
         // Utility endpoints (Go-compatible)
         .route("/purge", post(handlers::utility::purge))
         .route("/storage/stats", get(handlers::storage_stats::get))
+        .route(
+            "/storage/backups",
+            post(handlers::storage_backups::create).get(handlers::storage_backups::list),
+        )
+        .route(
+            "/storage/backups/purge",
+            post(handlers::storage_backups::purge),
+        )
         .route("/node/options", get(handlers::utility::get_node_options))
         .route("/node/identity", get(handlers::utility::get_node_identity))
         .with_state(state);

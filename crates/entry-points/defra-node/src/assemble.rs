@@ -128,6 +128,7 @@ where
         backup_export_gate,
         backfill_batch_docs,
         commit_gate,
+        backup_dir,
     } = config;
     let introspection_cache = introspection_cache.unwrap_or(true);
     #[cfg(not(feature = "p2p"))]
@@ -239,6 +240,16 @@ where
     if let TransportConfig::Pinc(pinc) = &transport {
         db_options = db_options.with_max_merge_depth(pinc.max_merge_depth);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let backups = match persistence {
+            crate::Persistence::Persistent => storage::StoreBackups::on_disk(&store, backup_dir)?,
+            crate::Persistence::Memory => storage::StoreBackups::in_memory(),
+        };
+        db_options = db_options.with_store_backups(Arc::new(backups));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = backup_dir;
     let embedding_config = db_options.embedding_config();
     #[cfg(not(target_arch = "wasm32"))]
     let transaction_stats = storage::Store::transaction_stats_handle(store.as_ref());

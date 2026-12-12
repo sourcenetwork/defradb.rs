@@ -44,6 +44,9 @@ use acp::nac::NodePermission::*;
 ///   anything is read.
 /// - `BackupImport`: `import_backup_as` (`backup/car_import/`), before
 ///   anything is read or written.
+/// - `BackupStore`: `create_store_backup_as`, `list_store_backups_as` and
+///   `purge_store_backups_as` (`crates/database/db/src/backup/store.rs`),
+///   before the store or the backup directory is touched.
 /// - `DacStatus`: the policy reads in `access/dac/`.
 /// - `SignatureVerify`: `block/verify.rs` (`check_signature_access`), before
 ///   any block is read.
@@ -68,6 +71,7 @@ const DB_METHOD_GATED: &[NodePermission] = &[
     SignatureVerify,
     BackupExport,
     BackupImport,
+    BackupStore,
 ];
 
 /// Gated at a boundary that holds a DB handle (cli adapter, `TxnRegistry` txn

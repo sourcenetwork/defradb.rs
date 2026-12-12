@@ -143,6 +143,31 @@ where
         crate::backup::import_backup_as(context, self.registry.db()).await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn create_store_backup(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<crate::backup::ListedStoreBackup> {
+        crate::backup::create_store_backup_as(context, self.registry.db()).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn list_store_backups(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<Vec<crate::backup::ListedStoreBackup>> {
+        crate::backup::list_store_backups_as(context, self.registry.db()).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn purge_store_backups(
+        &self,
+        context: &RequestContext,
+        keep: usize,
+    ) -> crate::Result<()> {
+        crate::backup::purge_store_backups_as(context, self.registry.db(), keep).await
+    }
+
     async fn print_dump(&self, context: &RequestContext) -> crate::Result<Vec<String>> {
         self.registry.db().print_dump_as(context).await
     }

@@ -3862,6 +3862,76 @@
         "x-defra-permission": "dynamic"
       }
     },
+    "/storage/backups": {
+      "get": {
+        "description": "Back the store up into the node's backup directory (POST) or list its backups, oldest first (GET). Needs backup-store, or development mode with node ACP off. A create is not bound by the request timeout, and answers {\"id\", \"error\"} when the new backup's description does not read.",
+        "operationId": "get_storage_backups",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "storage"
+        ],
+        "x-defra-permission": "dynamic"
+      },
+      "post": {
+        "description": "Back the store up into the node's backup directory (POST) or list its backups, oldest first (GET). Needs backup-store, or development mode with node ACP off. A create is not bound by the request timeout, and answers {\"id\", \"error\"} when the new backup's description does not read.",
+        "operationId": "post_storage_backups",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "storage"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
+    "/storage/backups/purge": {
+      "post": {
+        "description": "Delete every store backup but the `keep` newest, given as {\"keep\": n}. Needs backup-store, or development mode with node ACP off. Not bound by the request timeout.",
+        "operationId": "post_storage_backups_purge",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "storage"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/storage/stats": {
       "get": {
         "description": "Return logical key and value byte counts by store, collection, field and index from one read-only snapshot. One scan runs at a time; a request while one runs answers 503.",

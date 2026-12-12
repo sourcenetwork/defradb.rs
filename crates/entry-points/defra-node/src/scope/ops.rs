@@ -377,6 +377,22 @@ macro_rules! standalone_ops {
             #[cfg(not(target_arch = "wasm32"))]
             fn import_backup() -> crate::Result<db::backup::BackupUpload>;
 
+            /// Back the node's whole store up into its backup directory,
+            /// and describe the backup (`defra.backup.store.create`). The
+            /// copy runs off the database's workers.
+            #[cfg(not(target_arch = "wasm32"))]
+            fn create_store_backup() -> crate::Result<db::backup::ListedStoreBackup>;
+
+            /// Every backup in the node's backup directory, oldest first
+            /// (`defra.backup.store.list`).
+            #[cfg(not(target_arch = "wasm32"))]
+            fn list_store_backups() -> crate::Result<Vec<db::backup::ListedStoreBackup>>;
+
+            /// Delete every backup in the node's backup directory but the
+            /// `keep` newest (`defra.backup.store.purge`).
+            #[cfg(not(target_arch = "wasm32"))]
+            fn purge_store_backups(keep: usize) -> crate::Result<()>;
+
             /// What `actor` still owes the remote document ACP provider, for
             /// that actor or the node's principal.
             fn owed_acp(actor: &str) -> crate::Result<Vec<acp::OwedEntry>>;

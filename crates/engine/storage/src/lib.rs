@@ -117,6 +117,10 @@ pub use wipe::{check as check_wipe, wipe, WipeTarget};
 // Re-export commonly used types for convenience.
 #[cfg(not(target_arch = "wasm32"))]
 pub use backends::start_pool;
+#[cfg(not(target_arch = "wasm32"))]
+pub use backends::{
+    restore_store_backup, ListedStoreBackup, StoreBackup, StoreBackupError, StoreBackups,
+};
 pub use backends::{
     with_worker_io, MemoryBudget, RegolithStore, RegolithStoreOptions, StoreProfile, StoreTuning,
     WorkerIo, MIN_STORE_MEMORY_BUDGET,

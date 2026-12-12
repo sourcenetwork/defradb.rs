@@ -208,3 +208,77 @@ An incremental backup holds the blocks the node has now that no backup in its pa
 - **Parents:** ["defra.backup.car.incremental"]
 
 Importing an incremental backup into a node that has no record of importing its parent (the record a completed import leaves) fails with `incremental backup needs its parent <trailer CID> imported first`, before anything is written. An incremental export whose parent's header names another node fails with `the parent backup was made by another node`.
+
+# `defra.backup.store`: Store backups
+
+- **Parents:** ["defra"]
+
+A store backup is a copy of a node's whole store on disk, taken for disaster recovery of that node: not documents and their blocks, as a block backup holds, but the storage engine's own files, in a backup directory of the node's. Backups in one directory share every file they have in common, so a backup of a store that changed little since the last one adds little. A store encrypted at rest stays sealed in its backups. A store backup is restored only into an empty store directory, with no node running on it, and the node started there then answers every query as the node did when the backup was taken.
+
+A store backup holds the store and nothing else. The node's keyring (the at-rest encryption key, the node identity's key and the searchable encryption key) and an embedded Vera node's `vera` and `vera-worker` directories are not in it: back them up alongside it, since a store encrypted at rest does not open without its key and a node restored without its identity is a different node.
+
+The backup directory is `datastore.backup_path` in `defradb start`'s config (`backups` under the root directory when unset, a relative path read from the root directory, and no backup directory when set to an empty string), `NodeBuilder::with_backup_dir` for an embedded node, and the `backup_dir` node option over FFI. A node whose backup directory is its store directory, or inside it, refuses to start with `backup directory <dir> is inside the store directory <store dir>: choose a directory outside it`.
+
+Over HTTP a store backup a node cannot run answers with the status its cause calls for: a backup directory in use by another process 409, a node shutting down 503, a store or backup directory that is full 507, a failure of the storage engine 500, and the refusals of `defra.backup.store.memory` 400.
+
+# `defra.backup.store.access`: Who may back up the store
+
+- **Parents:** ["defra.backup.store"]
+
+With node ACP enabled, creating, listing and purging store backups need the node permission `backup-store`, on every client: the embedded node, HTTP, the CLI and FFI. The node owner and the node's admins hold it, as they hold every other node permission; another identity holds it only once it is granted it. An identity without it, or no identity, is refused before the store or the backup directory is read or written, with `not authorized to perform operation. Permission: backup-store` (HTTP status 401). `backup-export` and `backup-import` do not grant it, and it grants neither. With node ACP disabled, only a node in development mode serves them; any other node refuses with `operation not permitted whilst development mode is disabled` (HTTP status 403).
+
+A store backup holds every document whatever its document ACP, so the permission comes with no document permission and none is asked for.
+
+# `defra.backup.store.create`: Creating a store backup
+
+- **Parents:** ["defra.backup.store"]
+
+`defradb client storage backup create`, `POST /api/v0/storage/backups`, `defra_store_backup_create` and the embedded node's `create_store_backup` back up the running node's store into its backup directory, creating the directory when it does not exist. The answer names the backup: `{"id": <n>, "createdAt": <unix seconds>, "files": <tables copied>, "bytes": <their size>}`. A backup that was created but whose description then cannot be read answers `{"id": <n>, "error": "<why>"}`: the backup is there, and lists and restores as any other. Ids start at 1 and each backup's is one past the largest the directory holds.
+
+Writes go on while a backup is created. The backup holds every write acknowledged before the create was asked for, and no write is half in it: a write acknowledged while it runs is in it whole or not at all. The copying runs off the database's workers, so queries and writes keep being served while a large store is copied. A file the store holds that an earlier backup in the directory already holds is not copied again. While a backup copies, the store's compaction waits for the copy to end: a long backup under heavy writes can slow writes down, and then refuse them as a store that cannot compact does, until the copy ends.
+
+A create, and a purge, take as long as the store and the backup directory call for. Neither is bound by the HTTP request timeout, and the CLI waits for the answer however long it takes and sends the request once, never again on a failure, so a create it reports failed did not run twice.
+
+Creates and purges on one node take turns: one waits for the one before it to end, so neither sees the other's work half done. A backup directory another process is creating, purging or restoring from at the same moment refuses with `backup directory <dir> is in use by another process`, and changes nothing.
+
+A node that stops while a backup is under way closes its store without waiting for a backup that has not yet captured the store, and that backup ends with an error. Once a backup has captured the store, its copy holds the store's compactions off, so a stop that has to end a compaction waiting behind the copy waits for the copy to end; the stop is bounded by the copy, never longer.
+
+# `defra.backup.store.list`: Listing store backups
+
+- **Parents:** ["defra.backup.store"]
+
+`defradb client storage backup list`, `GET /api/v0/storage/backups`, `defra_store_backup_list` and `list_store_backups` answer every backup in the node's backup directory, oldest first, each as `create` names it. A backup whose description cannot be read is listed as `{"id": <n>, "error": "<why>"}` rather than left out; a backup a purge under way deletes while the list reads is left out, as it is gone. A backup directory that does not exist holds no backup: the list is `[]`. A list does not wait for a create or a purge under way.
+
+# `defra.backup.store.purge`: Purging old store backups
+
+- **Parents:** ["defra.backup.store"]
+
+`defradb client storage backup purge --keep <n>`, `POST /api/v0/storage/backups/purge` with `{"keep": <n>}`, `defra_store_backup_purge` and `purge_store_backups` delete every backup but the `n` newest, and every file no remaining backup holds. `--keep 0` deletes them all. The backups kept list and restore as before. A purge waits for a create under way on the node to end, and a create waits for a purge, so a purge never deletes a file a backup being created has copied.
+
+# `defra.backup.store.memory`: A node without a store on disk has no store backups
+
+- **Parents:** ["defra.backup.store"]
+
+A node that keeps its store in memory refuses to create, list or purge store backups with `store backups need a store on disk, and this node keeps its store in memory`. An embedded node with a store on disk built without a backup directory refuses with `store backups need a backup directory, and this node was started without one`. Both refusals come after the access check.
+
+# `defra.backup.store.restore`: Restoring a store backup
+
+- **Parents:** ["defra.backup.store"]
+
+`defradb storage restore [--from <backup dir>] [--id <n>] [--into <store dir>]` restores a store backup with no node running: backup `n` (the newest readable one when `--id` is not given) from `<backup dir>` (the config's backup directory when not given) into `<store dir>` (the config's store directory when not given). It prints `restored store backup <n> into <store dir>`. A node started on the store directory then answers every query, documents, commits and indexes alike, as the backed-up node did when the backup was created.
+
+A backup directory holding no backup refuses with `backup directory <dir> holds no store backup to restore`, and an id it does not hold with `backup directory <dir> holds no store backup <n>`. A restore holds the backup directory as a create or a purge does, for its whole run, so a node's create or purge in it meanwhile is refused, and a backup directory a node is creating or purging in refuses the restore with `backup directory <dir> is in use by another process`. A restore that refuses, for any reason, writes nothing: the store directory is as it was (one that did not exist still does not), and the backup directory gains at most the lock file every backup directory a node wrote into already holds.
+
+# `defra.backup.store.restore.live`: A restore never writes into a store in use
+
+- **Parents:** ["defra.backup.store.restore"]
+
+A restore writes the store in place, into the store directory itself, so a store directory that is a mounted volume or a link to a directory restores as any other. It first marks the store directory as being restored, durably, and removes the mark last, once the store is whole; a node started on a marked store directory refuses to open it, with `a store restore into <dir> was cut short: run defradb storage restore again`, and changes nothing in it. The store directory must not exist or be empty. One that holds a store, the stopped node's own included, refuses with `store directory <dir> already holds a store: restore into an empty directory`, and one that holds anything else with `store directory <dir> is not empty: restore into an empty directory`; both leave it as it was. A restore into the store directory of a running node refuses with `store directory <dir> is in use by a running node: stop the node before restoring into it`, before it writes anything, and the node keeps running unchanged. A restore holds the store directory's lock, the one an open store takes, from before it writes until the store is whole, so no node opens the store directory while it runs.
+
+A restore cut short (killed, or a crash) leaves the store directory marked, so no node opens the store half restored. The next restore into the same store directory clears what the one cut short wrote, keeping the mark until its own store is whole, and restores as any other. A restore that fails (a full disk, a failure of the storage engine) removes what it wrote, the mark last, and leaves the store directory as it found it. A second restore into the store directory while one runs, and a node started on it meanwhile, refuse with `store directory <dir> is being restored by another process`.
+
+# `defra.backup.store.restore.encrypted`: Restoring a store encrypted at rest
+
+- **Parents:** ["defra.backup.store.restore"]
+
+A backup of a store encrypted at rest is restored with the at-rest key provider the config names (`datastore.at_rest_encryption` and the keyring's `encryption-key`, with its previous keys), and the restored store is sealed under its current key. Restored without a key, it refuses with `store backup <n> is encrypted at rest: restore it with the node's at-rest encryption key`, and writes nothing.

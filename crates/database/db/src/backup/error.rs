@@ -11,6 +11,10 @@ pub enum BackupError {
         action: &'static str,
         source: storage::Error,
     },
+    /// A store backup was refused or failed (`defra.backup.store`).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error(transparent)]
+    Store(std::sync::Arc<storage::corekv::StoreBackupFailure>),
     /// An export named a collection the node does not have.
     #[error("failed to get collection: collection not found. Name: {0}")]
     CollectionNotFound(String),
@@ -133,6 +137,8 @@ impl BackupError {
             Self::Dump { source, .. } | Self::Blockstore(blockstore::Error::Storage(source)) => {
                 source.is_storage_full()
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Store(failure) => failure.cause().is_storage_full(),
             _ => false,
         }
     }

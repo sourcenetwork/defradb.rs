@@ -15,6 +15,9 @@ pub enum DevelopmentOperation {
     BackupExport,
     /// A block backup import, when node access control is off.
     BackupImport,
+    /// Creating, listing or purging store backups, when node access control
+    /// is off.
+    BackupStore,
     /// A lens module read from a file on the node's disk.
     LensFilePath,
 }
@@ -24,7 +27,7 @@ impl DevelopmentOperation {
     pub fn refusal(self) -> &'static str {
         match self {
             Self::Dump => "dump is only available in development mode",
-            Self::BackupExport | Self::BackupImport => {
+            Self::BackupExport | Self::BackupImport | Self::BackupStore => {
                 "operation not permitted whilst development mode is disabled"
             }
             Self::LensFilePath => {

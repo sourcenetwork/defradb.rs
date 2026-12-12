@@ -193,3 +193,60 @@ fn an_export_reads_an_empty_format_as_car_and_refuses_json() {
     assert!(!file.exists());
     close(node);
 }
+
+/// A node with its store on disk backs it up into the backup directory its
+/// `backup_dir` option names, lists and purges those backups; a node with no
+/// backup directory, and one with its store in memory, refuse.
+#[test]
+#[mantra_macros::req_test("defra.backup.store.create")]
+#[mantra_macros::req_test("defra.backup.store.memory")]
+fn a_node_backs_its_store_up_into_its_backup_directory() {
+    use super::{defra_store_backup_create, defra_store_backup_list, defra_store_backup_purge};
+
+    let root = tempfile::tempdir().unwrap();
+    let data = cstr(&root.path().join("data").to_string_lossy());
+    let backups = cstr(&root.path().join("backups").to_string_lossy());
+    let node = node_with(NodeInitOptions {
+        db_path: data.as_ptr(),
+        backup_dir: backups.as_ptr(),
+        ..development_options()
+    });
+    add_collection(node, "type User { name: String }");
+    query(
+        node,
+        r#"mutation { add_User(input: {name: "Alice"}) { _docID } }"#,
+    );
+    assert_eq!(
+        ok_json(defra_store_backup_create(node, 0))["id"],
+        serde_json::json!(1)
+    );
+    assert_eq!(
+        ok_json(defra_store_backup_create(node, 0))["id"],
+        serde_json::json!(2)
+    );
+    ok(defra_store_backup_purge(node, 1, 0));
+    let listed = ok_json(defra_store_backup_list(node, 0));
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["id"], serde_json::json!(2));
+    close(node);
+
+    let undirected = node_with(NodeInitOptions {
+        db_path: data.as_ptr(),
+        ..development_options()
+    });
+    assert_eq!(
+        err(defra_store_backup_create(undirected, 0)),
+        "store backups need a backup directory, and this node was started without one"
+    );
+    close(undirected);
+
+    let memory = node_with(NodeInitOptions {
+        backup_dir: backups.as_ptr(),
+        ..development_options()
+    });
+    assert_eq!(
+        err(defra_store_backup_list(memory, 0)),
+        "store backups need a store on disk, and this node keeps its store in memory"
+    );
+    close(memory);
+}

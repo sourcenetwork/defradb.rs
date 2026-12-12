@@ -478,6 +478,26 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
     }
 }
 
+/// The status a store backup's refusal or failure answers with
+/// (`defra.backup.store`): a backup directory another process holds is a
+/// conflict, a node shutting down is unavailable, the engine's failure is
+/// the node's, and the rest are the request's.
+#[cfg(not(target_arch = "wasm32"))]
+fn store_backup_status(cause: &storage::StoreBackupError, message: String) -> HttpError {
+    use storage::StoreBackupError;
+    match cause {
+        StoreBackupError::DirectoryInUse(_) => HttpError::Conflict(message),
+        #[cfg(feature = "server")]
+        StoreBackupError::Worker(workers::Error::ShutDown) => {
+            HttpError::ServiceUnavailable(message)
+        }
+        StoreBackupError::Engine { .. } | StoreBackupError::Worker(_) => {
+            HttpError::Internal(message)
+        }
+        _ => HttpError::BadRequest(message),
+    }
+}
+
 fn http_status_from_db_error(err: &DbError) -> HttpError {
     let message = err.to_string();
 
@@ -489,6 +509,10 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         DbError::NotAuthorized { .. } => HttpError::Unauthorized(message),
         // A backup that fills the store is the store's fault, as a write's.
         DbError::Backup(_) if err.is_storage_full() => HttpError::StorageFull(message),
+        #[cfg(not(target_arch = "wasm32"))]
+        DbError::Backup(db::backup::BackupError::Store(failure)) => {
+            store_backup_status(failure.cause(), message)
+        }
         // An export names its collections in the request: an unknown one is
         // the request's fault (`defra.backup.car.export.stream`).
         DbError::Backup(db::backup::BackupError::CollectionNotFound(_)) => {
@@ -1077,6 +1101,50 @@ mod storage_failure_tests {
         });
         let response = HttpError::from(error).into_response();
         assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+    }
+
+    /// A store backup answers with the status its cause calls for: another
+    /// process holding the backup directory, a node shutting down, a full
+    /// disk and the engine's failure each have their own.
+    #[test]
+    #[mantra_macros::req_test("defra.backup.store")]
+    fn a_store_backup_answers_with_its_causes_status() {
+        use storage::StoreBackupError;
+        let answer = |cause: StoreBackupError| match storage::Error::from(cause) {
+            storage::Error::StoreBackup(failure) => {
+                HttpError::from(DbError::Backup(db::backup::BackupError::Store(failure)))
+                    .into_response()
+                    .status()
+            }
+            other => panic!("not a store backup failure: {other}"),
+        };
+        let engine = |kind: std::io::ErrorKind| StoreBackupError::Engine {
+            action: "failed to create a store backup".into(),
+            source: regolith::Error::Io(std::io::Error::new(kind, "injected")),
+        };
+        for (cause, status) in [
+            (
+                StoreBackupError::DirectoryInUse("backups".into()),
+                StatusCode::CONFLICT,
+            ),
+            (
+                StoreBackupError::Worker(workers::Error::ShutDown),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                engine(std::io::ErrorKind::StorageFull),
+                StatusCode::INSUFFICIENT_STORAGE,
+            ),
+            (
+                engine(std::io::ErrorKind::PermissionDenied),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (StoreBackupError::InMemory, StatusCode::BAD_REQUEST),
+            (StoreBackupError::NoDirectory, StatusCode::BAD_REQUEST),
+        ] {
+            let shown = cause.to_string();
+            assert_eq!(answer(cause), status, "{shown}");
+        }
     }
 
     #[test]

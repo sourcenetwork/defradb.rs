@@ -209,6 +209,7 @@ impl Node {
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         node_identity: Option<Arc<identity::RawIdentity>>,
         se_key: Option<[u8; 32]>,
+        store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
         edge: &edge::Edge,
     ) -> Result<ServerSetup> {
@@ -226,6 +227,7 @@ impl Node {
             zanzibar_store,
             node_identity,
             se_key,
+            store_backups,
             pool,
             edge,
         )
@@ -311,6 +313,7 @@ impl Node {
                     true,
                 )?;
                 let backend = storage::RegolithStore::open_with_options("memory", options)?;
+                let backups = Arc::new(storage::StoreBackups::in_memory());
                 let store = storage::DynStore::new(Arc::new(backend));
                 let store = Arc::new(store);
                 let acp_store: Arc<dyn acp::AcpStore> =
@@ -327,6 +330,7 @@ impl Node {
                     zanzibar_store,
                     node_identity.clone(),
                     se_key,
+                    backups,
                     &pool,
                     &edge,
                 )
@@ -345,6 +349,10 @@ impl Node {
                         true,
                     )?,
                 )?;
+                let backups = Arc::new(storage::StoreBackups::on_disk(
+                    &backend,
+                    config.backup_path(),
+                )?);
                 let store = storage::DynStore::new(Arc::new(backend));
                 Self::init_persistent_store_and_server(
                     Arc::new(store),
@@ -353,6 +361,7 @@ impl Node {
                     user_identity.clone(),
                     node_identity.clone(),
                     se_key,
+                    backups,
                     &pool,
                     &edge,
                 )

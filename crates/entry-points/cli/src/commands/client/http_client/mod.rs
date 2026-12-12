@@ -754,6 +754,9 @@ impl HttpClient {
 
     // Lens
 
+    // Store backups
+    endpoint!(store_backup_list,   GET  "/api/v1/storage/backups" => Vec<db::backup::ListedStoreBackup>);
+
     // Node
     endpoint!(node_identity,       GET  "/api/v0/node/identity"      => JsonValue);
     endpoint!(purge,               POST "/api/v0/purge");

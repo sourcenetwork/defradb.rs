@@ -213,6 +213,8 @@ pub enum NodePermission {
     BackupExport,
     /// Import a block backup (used by POST /api/v0/backup/import)
     BackupImport,
+    /// Create, list and purge store backups (used by /api/v0/storage/backups)
+    BackupStore,
 }
 
 impl NodePermission {
@@ -296,6 +298,7 @@ impl NodePermission {
             // Backup
             Self::BackupExport => "backup-export",
             Self::BackupImport => "backup-import",
+            Self::BackupStore => "backup-store",
         }
     }
 
@@ -386,6 +389,7 @@ impl NodePermission {
             // Backup
             Self::BackupExport,
             Self::BackupImport,
+            Self::BackupStore,
         ]
     }
 
@@ -458,6 +462,7 @@ impl NodePermission {
             // Backup
             "backup-export" => Self::BackupExport,
             "backup-import" => Self::BackupImport,
+            "backup-store" => Self::BackupStore,
             _ => return None,
         })
     }
@@ -483,7 +488,7 @@ mod tests {
 
     #[test]
     fn test_all_permissions_count() {
-        assert_eq!(NodePermission::all().len(), 54);
+        assert_eq!(NodePermission::all().len(), 55);
     }
 
     #[test]

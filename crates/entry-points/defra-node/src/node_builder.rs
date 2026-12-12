@@ -542,6 +542,13 @@ impl NodeBuilder {
         self
     }
 
+    /// Back the store up into `dir` when asked (`defra.backup.store`). A
+    /// node with a store on disk built without one refuses store backups.
+    pub fn with_backup_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config.backup_dir = Some(dir.into());
+        self
+    }
+
     /// Indexes at most `docs` documents per backfill transaction.
     pub fn with_backfill_batch_docs(mut self, docs: usize) -> Self {
         self.config.backfill_batch_docs = Some(docs.max(1));

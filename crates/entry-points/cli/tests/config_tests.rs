@@ -394,6 +394,22 @@ fn test_data_path_absolute() {
     assert_eq!(config.data_path(), PathBuf::from("/custom/data"));
 }
 
+/// The backup directory is read from the root directory when relative, as
+/// the store's is, and an empty one is no backup directory.
+#[test]
+#[mantra_macros::req_test("defra.backup.store")]
+fn the_backup_path_is_read_from_the_root_directory_and_empty_is_none() {
+    let mut config = Config {
+        rootdir: PathBuf::from("/root"),
+        ..Default::default()
+    };
+    assert_eq!(config.backup_path(), Some(PathBuf::from("/root/backups")));
+    config.datastore.backup_path = "/custom/backups".to_string();
+    assert_eq!(config.backup_path(), Some(PathBuf::from("/custom/backups")));
+    config.datastore.backup_path = String::new();
+    assert_eq!(config.backup_path(), None);
+}
+
 #[test]
 fn test_keyring_path_relative() {
     let mut config = Config {

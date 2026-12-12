@@ -76,6 +76,15 @@ pub struct DefraBackupImportOptions {
     pub identity: usize,
 }
 
+/// Options of `defra_store_backup_create`, `defra_store_backup_list` and
+/// `defra_store_backup_purge`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DefraStoreBackupOptions {
+    /// The caller's identity (0 for none).
+    pub identity: usize,
+}
+
 /// Options of `defra_print_dump`.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -90,6 +99,7 @@ zero_default!(
     DefraLensOptions,
     DefraBackupExportOptions,
     DefraBackupImportOptions,
+    DefraStoreBackupOptions,
     DefraPrintDumpOptions,
 );
 
@@ -222,6 +232,55 @@ pub unsafe extern "C" fn defra_backup_import_sized(
 ) -> DefraResult {
     let opts = options!(opts, opts_size);
     backup::defra_backup_import(target, filepath, opts.identity)
+}
+
+/// Backs the node's whole store up into its backup directory
+/// (`defra.backup.store.create`), and answers the backup as JSON.
+///
+/// # Safety
+///
+/// `opts` must be null or point to `opts_size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn defra_store_backup_create_sized(
+    target: usize,
+    opts: *const DefraStoreBackupOptions,
+    opts_size: u32,
+) -> DefraResult {
+    let opts = options!(opts, opts_size);
+    backup::defra_store_backup_create(target, opts.identity)
+}
+
+/// Answers every backup in the node's backup directory as a JSON array,
+/// oldest first (`defra.backup.store.list`).
+///
+/// # Safety
+///
+/// As [`defra_store_backup_create_sized`].
+#[no_mangle]
+pub unsafe extern "C" fn defra_store_backup_list_sized(
+    target: usize,
+    opts: *const DefraStoreBackupOptions,
+    opts_size: u32,
+) -> DefraResult {
+    let opts = options!(opts, opts_size);
+    backup::defra_store_backup_list(target, opts.identity)
+}
+
+/// Deletes every backup in the node's backup directory but the `keep`
+/// newest (`defra.backup.store.purge`).
+///
+/// # Safety
+///
+/// As [`defra_store_backup_create_sized`].
+#[no_mangle]
+pub unsafe extern "C" fn defra_store_backup_purge_sized(
+    target: usize,
+    keep: u64,
+    opts: *const DefraStoreBackupOptions,
+    opts_size: u32,
+) -> DefraResult {
+    let opts = options!(opts, opts_size);
+    backup::defra_store_backup_purge(target, keep, opts.identity)
 }
 
 /// Logs every key of the node's store, with its value's size. Unwise on a

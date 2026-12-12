@@ -284,6 +284,9 @@ pub struct DatastoreConfig {
     /// Store sizing profile when no explicit tuning replaces a value.
     pub store_profile: StoreProfile,
     pub path: String,
+    /// The directory store backups go into (`defra.backup.store`), read from
+    /// the root directory when relative, as `path` is.
+    pub backup_path: String,
     pub max_txn_retries: u32,
     /// Datastore value log file size in bytes. Set only by `--valuelogfilesize`.
     ///
@@ -354,6 +357,7 @@ impl Default for DatastoreConfig {
             store: DatastoreType::Regolith,
             store_profile: StoreProfile::Server,
             path: "data".to_string(),
+            backup_path: "backups".to_string(),
             max_txn_retries: 5,
             valuelogfilesize: None,
             memory_budget: None,
