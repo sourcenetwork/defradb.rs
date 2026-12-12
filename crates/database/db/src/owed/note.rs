@@ -29,6 +29,11 @@ impl Asks {
         }
     }
 
+    /// The drain the attempt asks.
+    pub(crate) fn requests(&self) -> &Requests {
+        &self.requests
+    }
+
     /// Whether this is the attempt's first owe of `target`. A target it was
     /// not built with always counts as first.
     fn first(&self, target: Target) -> bool {

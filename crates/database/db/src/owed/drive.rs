@@ -17,7 +17,10 @@ where
 {
     fn name(&self) -> &'static str;
 
-    fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>, String>;
+    fn targets<'a>(
+        &'a self,
+        db: &'a DB<S>,
+    ) -> LocalBoxFuture<'a, Result<Vec<(String, Target)>, String>>;
 
     fn turn<'a>(
         &'a self,
@@ -42,8 +45,11 @@ where
         self.0.name()
     }
 
-    fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>, String> {
-        self.0.targets(db).map_err(|error| error.to_string())
+    fn targets<'a>(
+        &'a self,
+        db: &'a DB<S>,
+    ) -> LocalBoxFuture<'a, Result<Vec<(String, Target)>, String>> {
+        Box::pin(async move { self.0.targets(db).await.map_err(|error| error.to_string()) })
     }
 
     fn turn<'a>(

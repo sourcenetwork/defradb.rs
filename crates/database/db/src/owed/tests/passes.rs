@@ -46,7 +46,7 @@ impl Kind<RegolithStore> for Scripted {
         KIND
     }
 
-    fn targets(&self, _db: &DB<RegolithStore>) -> Result<Vec<(String, Target)>, Error> {
+    async fn targets(&self, _db: &DB<RegolithStore>) -> Result<Vec<(String, Target)>, Error> {
         let targets = self.0.targets.load_clone();
         Ok(targets.iter().map(|t| (t.id.to_string(), *t)).collect())
     }

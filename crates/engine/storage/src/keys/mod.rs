@@ -45,6 +45,7 @@ pub mod document;
 pub mod encstore;
 pub mod headstore;
 pub mod peerstore;
+pub mod sync_query;
 pub mod systemstore;
 pub mod utils;
 

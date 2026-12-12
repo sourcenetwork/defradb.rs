@@ -25,7 +25,7 @@ async fn publish_head(txn: &db::DbTxn<RegolithStore>, cid: Cid, priority: u64, p
     publish(&view, &set, &mut write, &head(cid), priority, parents)
         .await
         .unwrap();
-    commit(&view, DOC, &write).await.unwrap();
+    commit(&view, DOC, &write, None).await.unwrap();
 }
 async fn live(view: &datastore::NamespaceView) -> Vec<Cid> {
     let mut iter = iterator(
@@ -182,7 +182,7 @@ fn live_heads_agree_forward_reverse_and_after_seek() {
                         write.supersede(&name);
                     }
                 }
-                commit(&view, DOC, &write).await.unwrap();
+                commit(&view, DOC, &write, None).await.unwrap();
             }
             txn.commit().await.unwrap();
 

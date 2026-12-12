@@ -151,7 +151,9 @@ fn guards_an_earlier_run_left_go_at_open() {
             write.add(&document::name("name", &parent), 1);
             write.supersede(&document::name("name", &parent));
             write.add(&document::name("name", &child), 2);
-            document::commit(&headstore, DOC, &write).await.unwrap();
+            document::commit(&headstore, DOC, &write, None)
+                .await
+                .unwrap();
             for cid in [parent, child] {
                 let head = HeadstoreDocKey::new(DOC, "name", cid);
                 headstore

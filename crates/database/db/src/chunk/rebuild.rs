@@ -328,6 +328,7 @@ impl Edits<'_> {
             db.kms().as_ref(),
             None,
             None,
+            Some(&db.owed.requests),
         )
         .await
         .map_err(failed)?;

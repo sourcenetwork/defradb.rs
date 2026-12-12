@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use prolly::{tree::DEFAULT_TARGET, Store as _, Tree};
 
-use super::{entries, entry, leaf, node_keys, publish, stored, sweep, ProllyNodes, ROOTS_KEY};
+use super::{
+    entries, entry, leaf, node_keys, publish, stored, sweep, tree_roots, ProllyNodes, TREE,
+};
 use crate::backends::RegolithStore;
 use crate::corekv::{
     engine_retry_options, transact, RetryAttemptError, RetryAttemptFn, RetryAttemptFuture,
@@ -24,10 +26,7 @@ async fn caller(store: &RegolithStore) -> Option<Vec<u8>> {
 }
 
 async fn stored_roots(store: &RegolithStore) -> Option<Vec<u8>> {
-    let txn = crate::corekv::Store::new_txn(store, true).await.unwrap();
-    let value = txn.get(ROOTS_KEY).await.unwrap();
-    txn.discard();
-    value.map(|bytes| bytes.to_vec())
+    tree_roots(store, TREE).await
 }
 
 /// A caller's attempt: stages `publication` beside a write of its own. With
@@ -49,7 +48,8 @@ impl RetryAttemptFn for StageWith {
             txn.set(CALLER_KEY, b"written").await?;
             if self.lose_first && run == 0 {
                 let mut other = ProllyNodes::new(Arc::clone(&self.store), engine_retry_options(5));
-                publish(&mut other, &[]).await;
+                let other_root = other.put(leaf()).await.unwrap();
+                publish(&mut other, &[other_root]).await;
             }
             if self.abort {
                 return Err(RetryAttemptError::Abort(Box::new("the caller gave up")));
@@ -86,7 +86,7 @@ fn a_publication_staged_in_a_callers_transaction_commits_with_its_writes() {
             .await
             .unwrap();
         let root = tree.root().unwrap();
-        let publication = nodes.publication(&[root]);
+        let publication = nodes.publication(TREE, &[root]);
         let (attempt, runs) = staged(&store, &publication, true, false);
 
         transact::<_, ()>(&*store, engine_retry_options(5), None, attempt)
@@ -107,7 +107,11 @@ fn a_publication_staged_in_a_callers_transaction_commits_with_its_writes() {
         assert_eq!(stored_roots(&store).await, Some(root.0.to_vec()));
         let fresh = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
         assert_eq!(entries(&tree, &fresh).await.len(), 2_000);
-        assert_eq!(sweep(&store).await.deleted, 0);
+        assert_eq!(
+            sweep(&store).await.deleted,
+            1,
+            "only the leaf the replaced root named goes"
+        );
     })
     .unwrap()
 }
@@ -122,7 +126,7 @@ fn a_publication_staged_in_an_explicit_transaction_commits_with_it() {
             .await
             .unwrap();
         let root = tree.root().unwrap();
-        let publication = nodes.publication(&[root]);
+        let publication = nodes.publication(TREE, &[root]);
         let mut txn = crate::corekv::Store::new_txn(&*store, false).await.unwrap();
         publication.stage(&mut *txn).await.unwrap();
         txn.set(CALLER_KEY, b"written").await.unwrap();
@@ -145,6 +149,72 @@ fn a_publication_staged_in_an_explicit_transaction_commits_with_it() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.publish.per_tree")]
+fn publications_of_two_trees_commit_side_by_side() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let mut first = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
+        let mut second = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
+        let first_root = first.put(leaf()).await.unwrap();
+        let mut second_leaf = leaf();
+        second_leaf.items[0].value = b"second tree".to_vec();
+        let second_root = second.put(second_leaf).await.unwrap();
+
+        let mut first_txn = crate::corekv::Store::new_txn(&*store, false).await.unwrap();
+        let mut second_txn = crate::corekv::Store::new_txn(&*store, false).await.unwrap();
+        first
+            .publication(b"first", &[first_root])
+            .stage(&mut *first_txn)
+            .await
+            .unwrap();
+        second
+            .publication(b"second", &[second_root])
+            .stage(&mut *second_txn)
+            .await
+            .unwrap();
+        first_txn.commit().await.unwrap();
+        second_txn
+            .commit()
+            .await
+            .expect("another tree's publication is no conflict");
+        assert_eq!(
+            tree_roots(&store, b"first").await,
+            Some(first_root.0.to_vec())
+        );
+        assert_eq!(
+            tree_roots(&store, b"second").await,
+            Some(second_root.0.to_vec())
+        );
+
+        let mut replacement = leaf();
+        replacement.items[0].value = b"replacement".to_vec();
+        let replacement_root = first.put(replacement).await.unwrap();
+        let mut replaced = crate::corekv::Store::new_txn(&*store, false).await.unwrap();
+        let mut emptied = crate::corekv::Store::new_txn(&*store, false).await.unwrap();
+        first
+            .publication(b"first", &[replacement_root])
+            .stage(&mut *replaced)
+            .await
+            .unwrap();
+        first
+            .publication(b"first", &[])
+            .stage(&mut *emptied)
+            .await
+            .unwrap();
+        replaced.commit().await.unwrap();
+        assert!(
+            emptied.commit().await.is_err(),
+            "two publications of one tree side by side: the second loses"
+        );
+        assert_eq!(
+            tree_roots(&store, b"first").await,
+            Some(replacement_root.0.to_vec())
+        );
+    })
+    .unwrap()
+}
+
+#[test]
 #[mantra_macros::req_test("defra.prolly.publish.in_txn")]
 fn a_publication_in_an_aborted_transaction_writes_nothing() {
     workers::block_on(async {
@@ -155,7 +225,7 @@ fn a_publication_in_an_aborted_transaction_writes_nothing() {
             .unwrap();
         let root = tree.root().unwrap();
         let pending = nodes.pending_bytes();
-        let publication = nodes.publication(&[root]);
+        let publication = nodes.publication(TREE, &[root]);
         let (attempt, _) = staged(&store, &publication, false, true);
 
         let error = transact::<_, ()>(&*store, engine_retry_options(5), None, attempt)
@@ -171,7 +241,7 @@ fn a_publication_in_an_aborted_transaction_writes_nothing() {
         assert_eq!(caller(&store).await, None);
         assert_eq!(nodes.pending_bytes(), pending, "every node stays pending");
 
-        nodes.publish(&[root]).await.unwrap();
+        nodes.publish(TREE, &[root]).await.unwrap();
         let fresh = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
         assert_eq!(entries(&tree, &fresh).await.len(), 2_000);
     })
@@ -188,7 +258,7 @@ fn a_node_put_after_the_publication_was_taken_stays_pending() {
         let mut second = leaf();
         second.items[0].value = b"second".to_vec();
         let first_hash = nodes.put(first.clone()).await.unwrap();
-        let publication = nodes.publication(&[first_hash]);
+        let publication = nodes.publication(TREE, &[first_hash]);
         let second_hash = nodes.put(second.clone()).await.unwrap();
         nodes.put(first.clone()).await.unwrap();
         let (attempt, _) = staged(&store, &publication, false, false);
@@ -209,7 +279,10 @@ fn a_node_put_after_the_publication_was_taken_stays_pending() {
             Some(&second)
         );
 
-        nodes.publish(&[first_hash, second_hash]).await.unwrap();
+        nodes
+            .publish(TREE, &[first_hash, second_hash])
+            .await
+            .unwrap();
         assert_eq!(nodes.pending_bytes(), 0);
         assert_eq!(stored(&store, &second).await, Some(second.encode()));
     })
