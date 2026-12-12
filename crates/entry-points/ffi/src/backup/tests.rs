@@ -2,13 +2,11 @@
 
 use std::ptr;
 
-use serde_json::Value;
-
 use super::{defra_backup_export, defra_backup_import};
 use crate::identities::{defra_identity_free, defra_identity_new};
 use crate::test_support::{
-    add_collection, close, cstr, development_node, development_options, err, node, node_with, ok,
-    ok_json, query, query_as,
+    add_collection, backup_collections, close, cstr, development_node, development_options, err,
+    node, node_with, ok, ok_json, query, query_as,
 };
 use crate::types::NodeInitOptions;
 
@@ -38,19 +36,18 @@ fn an_export_of_named_collections_holds_only_those() {
     );
 
     let directory = tempfile::tempdir().unwrap();
-    let file = directory.path().join("backup.json");
+    let file = directory.path().join("backup.car");
     let path = cstr(&file.to_string_lossy());
     let collections = cstr("Address");
     ok(unsafe {
         defra_backup_export(node, path.as_ptr(), collections.as_ptr(), ptr::null(), 0, 0)
     });
 
-    let exported: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert!(exported.get("Address").is_some(), "{exported}");
-    assert!(exported.get("User").is_none(), "{exported}");
-    let address = &exported["Address"][0];
-    assert_eq!(address["city"], "NYC");
-    assert!(address.get("_docID").is_some(), "{exported}");
+    assert_eq!(backup_collections(&file), [("Address".to_string(), 1)]);
+    assert!(
+        !directory.path().join("backup.car.temp").exists(),
+        "the temporary file is renamed"
+    );
     close(node);
 }
 
@@ -120,7 +117,7 @@ fn node_access_control_refuses_an_export_to_a_stranger() {
         owner,
     );
     let directory = tempfile::tempdir().unwrap();
-    let file = directory.path().join("backup.json");
+    let file = directory.path().join("backup.car");
     let path = cstr(&file.to_string_lossy());
 
     let export_as = |caller| unsafe {
@@ -128,15 +125,41 @@ fn node_access_control_refuses_an_export_to_a_stranger() {
     };
     assert_eq!(
         err(export_as(stranger)),
-        "not authorized to perform operation. Permission: read-document"
+        "not authorized to perform operation. Permission: backup-export"
     );
     assert!(!file.exists(), "a refused export writes no file");
 
     ok(export_as(owner));
-    let exported: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(exported["User"][0]["name"], "Alice", "{exported}");
+    assert_eq!(backup_collections(&file), [("User".to_string(), 1)]);
 
     close(node);
     defra_identity_free(owner);
     defra_identity_free(stranger);
+}
+
+/// An empty format is a block backup, as is `car` in any case; any other is
+/// refused before a file is written, as HTTP refuses it.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.export.stream")]
+fn an_export_reads_an_empty_format_as_car_and_refuses_json() {
+    let node = development_node();
+    add_collection(node, "type User { name: String }");
+    let directory = tempfile::tempdir().unwrap();
+    let export_as = |name: &str, format: &str| {
+        let file = directory.path().join(name);
+        let path = cstr(&file.to_string_lossy());
+        let format = cstr(format);
+        let result =
+            unsafe { defra_backup_export(node, path.as_ptr(), ptr::null(), format.as_ptr(), 0, 0) };
+        (file, result)
+    };
+    for (name, format) in [("empty.car", ""), ("car.car", "car"), ("upper.car", "CAR")] {
+        let (file, result) = export_as(name, format);
+        ok(result);
+        assert!(file.exists(), "{format:?}");
+    }
+    let (file, result) = export_as("json.json", "json");
+    assert_eq!(err(result), "unsupported export format: json");
+    assert!(!file.exists());
+    close(node);
 }

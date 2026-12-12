@@ -1,19 +1,36 @@
-use super::file::{refuse_go, BackupFile};
+use std::io::Write;
+use std::path::PathBuf;
+
+use super::file::refuse_go;
+use super::files::inspect_file;
 use crate::clients::{CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
+use futures::future::{select, Either};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use testo::prelude::*;
 
-/// The `backup.export` op.
+/// The `backup.export` op: a block backup written to a file the test keeps
+/// under `file`, answered with what the file holds (see
+/// `files::summary`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportBackup {
     pub collections: Vec<String>,
-    pub format: String,
+    pub include_keys: bool,
+    /// The name later actions read the backup by; `backup.car` when empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// Write it under a directory that does not exist.
     pub missing_file: bool,
-    pub pretty: bool,
+    /// A GraphQL request run on the node while the export, its snapshot
+    /// taken, is held at its first document check
+    /// (`crate::export_hold`): what it writes is not in the export's
+    /// snapshot (`defra.backup.car.export.snapshot`). Only the in-process
+    /// client holds the export there.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub meanwhile: String,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37,15 +54,60 @@ impl Op for ExportBackup {
 
     fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
-        let content = state
-            .block_on(
-                state
-                    .scope_as(None, identity)
-                    .scoped(&*state.node_on(self.common.node())?)
-                    .export_backup(&self.collections, self.pretty),
-            )
+        let path = self.path(state)?;
+        let options = db::backup::ExportOptions {
+            collections: self.collections.clone(),
+            include_keys: self.include_keys,
+        };
+        let node = state.node_on(self.common.node())?;
+        let scope = state.scope_as(None, identity);
+        let hold = match self.meanwhile.is_empty() {
+            true => None,
+            false => Some(state.node(self.common.node())?.spec.export_hold.arm()),
+        };
+        state
+            .block_on(async {
+                let scoped = scope.scoped(&node);
+                let export = scoped.export_backup(options);
+                let mut stream = match &hold {
+                    None => export.await?,
+                    Some(hold) => {
+                        // The export took its snapshot and waits at its first
+                        // document check: the write commits before the export
+                        // writes any document.
+                        let mut export = Box::pin(export);
+                        if let Either::Left((answer, _)) =
+                            select(export.as_mut(), Box::pin(hold.held.wait())).await
+                        {
+                            hold.open();
+                            answer?;
+                            return Err("the export checked no document: the meanwhile \
+                                        request has no moment to run in"
+                                .into());
+                        }
+                        let request = query::QueryRequest::new(self.meanwhile.as_str());
+                        let response = scope.on(&node).execute_request(request).await;
+                        hold.open();
+                        if !response.errors.is_empty() {
+                            return Err(format!(
+                                "the meanwhile request failed: {:?}",
+                                response.errors
+                            )
+                            .into());
+                        }
+                        export.await?
+                    }
+                };
+                let mut file = std::fs::File::create(&path)
+                    .map_err(|e| format!("failed to create file: {e}"))?;
+                while let Some(chunk) = stream.next().await? {
+                    file.write_all(&chunk)
+                        .map_err(|e| format!("failed to write file: {e}"))?;
+                }
+                Ok::<(), Box<dyn std::error::Error>>(())
+            })
             .map_err(|e| Failure::operation(e.to_string()))?;
-        self.through_file(&content)
+        inspect_file(&path)
     }
 }
 
@@ -58,11 +120,19 @@ impl Action for ExportBackup {
 }
 
 impl ExportBackup {
-    /// The export as the file it was written to.
-    fn through_file(&self, content: &str) -> crate::Result<Value> {
-        let file = BackupFile::new(self.missing_file)?;
-        file.write(content)?;
-        Ok(json!({ "content": file.read()? }))
+    fn path(&self, state: &State) -> crate::Result<PathBuf> {
+        state.backups.path(&self.file, self.missing_file)
+    }
+
+    /// A client that sends the export in one call has no moment between its
+    /// start and its first byte to run [`Self::meanwhile`] in.
+    fn refuse_meanwhile(&self) -> crate::Result<()> {
+        match self.meanwhile.is_empty() {
+            true => Ok(()),
+            false => Err(Failure::unsupported(
+                "backup.export meanwhile: only the in-process client holds the stream",
+            )),
+        }
     }
 }
 
@@ -71,14 +141,18 @@ impl HttpRun for ExportBackup {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
             refuse_go(state, Self::name())?;
-            let (collections, pretty) = (action.collections.clone(), action.pretty);
-            let content = state
+            action.refuse_meanwhile()?;
+            let path = action.path(state)?;
+            let (collections, include_keys) = (action.collections.clone(), action.include_keys);
+            let file = path.clone();
+            state
                 .http_as(action.common.node(), identity, |client| async move {
-                    let selected = (!collections.is_empty()).then_some(collections.as_slice());
-                    client.backup_export(selected, pretty).await
+                    client
+                        .backup_export(&file, &collections, include_keys)
+                        .await
                 })?
                 .map_err(|e| Failure::operation(e.to_string()))?;
-            action.through_file(&content)
+            inspect_file(&path)
         });
     }
 }
@@ -87,18 +161,20 @@ impl CliRun for ExportBackup {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
-            let file = BackupFile::new(action.missing_file)?;
-            let mut args = vec!["backup", "export", file.as_str()];
+            action.refuse_meanwhile()?;
+            let path = action.path(state)?;
+            let file = path.to_string_lossy();
+            let mut args = vec!["backup", "export", file.as_ref()];
             for collection in &action.collections {
                 args.extend(["--collections", collection.as_str()]);
             }
-            if action.pretty {
-                args.push("--pretty");
+            if action.include_keys {
+                args.push("--include-keys");
             }
             state
                 .defra_client_as_harness(action.common.node(), None, identity, &args)
                 .map_err(Failure::operation)?;
-            Ok(json!({ "content": file.read()? }))
+            inspect_file(&path)
         });
     }
 }

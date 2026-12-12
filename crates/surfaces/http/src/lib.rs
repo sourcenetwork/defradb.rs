@@ -70,7 +70,7 @@
 //! - `GET /api/v1/storage/stats` - Logical storage usage (Rust only)
 //!
 //! ## Backup (requires the node's `db::Client`)
-//! - `POST /api/v1/backup/export` - Export database
+//! - `POST /api/v1/backup/export` - Export a block backup, streamed
 //! - `POST /api/v1/backup/import` - Import database
 //!
 //! ## Views (requires the node's `db::Client`)

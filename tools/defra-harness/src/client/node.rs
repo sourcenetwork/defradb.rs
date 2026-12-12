@@ -32,15 +32,20 @@ impl DefraClient {
 
     // ---- Backup operations ----
 
-    /// Export backup.
-    pub fn backup_export(&self, file: &str, collections: &[&str], pretty: bool) -> Result<String> {
+    /// Export a block backup to `file`.
+    pub fn backup_export(
+        &self,
+        file: &str,
+        collections: &[&str],
+        include_keys: bool,
+    ) -> Result<String> {
         let mut args = vec!["client", "backup", "export", file];
         for c in collections {
             args.push("-c");
             args.push(c);
         }
-        if pretty {
-            args.push("--pretty");
+        if include_keys {
+            args.push("--include-keys");
         }
         self.exec(&args)
     }

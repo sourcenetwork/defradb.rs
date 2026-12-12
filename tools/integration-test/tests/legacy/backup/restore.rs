@@ -45,29 +45,24 @@ async fn backup_restore_test(cluster: TestCluster) {
     let full_path = format!("{}/full.json", node_dir);
     let users_path = format!("{}/users.json", node_dir);
 
-    // 3. Full backup export
-    backup_export(&client, node_url, &full_path, &[], true).expect("backup_export full failed");
-
-    // Verify file exists with content
-    let full_content = std::fs::read_to_string(&full_path).expect("failed to read full.json");
-    assert!(
-        full_content.contains("Alice"),
-        "full backup should contain Alice"
-    );
-    assert!(
-        full_content.contains("Hello World"),
-        "full backup should contain posts"
-    );
-
-    // 4. Partial backup (Users only)
-    backup_export(&client, node_url, &users_path, &["User"], false)
-        .expect("backup_export users failed");
-
-    let users_content = std::fs::read_to_string(&users_path).expect("failed to read users.json");
-    assert!(
-        users_content.contains("Alice"),
-        "users backup should contain Alice"
-    );
+    // 3. The JSON backups an import reads: every collection, and Users only.
+    // Export writes block backups (`defra.backup.car.export`), which this
+    // JSON import does not read.
+    let users = json!([
+        {"_docID": alice_id, "name": "Alice"},
+        {"_docID": bob_id, "name": "Bob"},
+    ]);
+    let posts = json!([
+        {"title": "Hello World"},
+        {"title": "Rust Tips"},
+        {"title": "P2P Guide"},
+    ]);
+    std::fs::write(
+        &full_path,
+        json!({"User": users, "Post": posts}).to_string(),
+    )
+    .expect("write full.json");
+    std::fs::write(&users_path, json!({ "User": users }).to_string()).expect("write users.json");
 
     // 5. Truncate both collections
     client
@@ -156,24 +151,6 @@ fn assert_restored_users(client: &DefraClient, expected: &[(&str, &str)]) {
             .expect("query restored user with non-matching filter");
         assert_eq!(filtered["User"], json!([]));
     }
-}
-
-fn backup_export(
-    client: &DefraClient,
-    node_url: &str,
-    file: &str,
-    collections: &[&str],
-    pretty: bool,
-) -> Result<String, String> {
-    let mut args = vec!["client", "backup", "export", file];
-    for collection in collections {
-        args.push("-c");
-        args.push(collection);
-    }
-    if pretty {
-        args.push("--pretty");
-    }
-    exec(client, node_url, &args)
 }
 
 fn backup_import(client: &DefraClient, node_url: &str, file: &str) -> Result<String, String> {

@@ -58,14 +58,15 @@ pub trait Client: MaybeSendSync {
         names: Option<Vec<String>>,
     ) -> crate::Result<()>;
 
-    /// Go's `BasicExport`: the documents of `collections`, or of every
-    /// collection when it is empty, as JSON.
+    /// A block backup of `options.collections`, or of every collection when
+    /// it is empty (`defra.backup.car.export`): the file's bytes as the
+    /// export writes them. Every refusal comes back here, before any byte.
+    #[cfg(not(target_arch = "wasm32"))]
     async fn export_backup(
         &self,
         context: &RequestContext,
-        collections: &[String],
-        pretty: bool,
-    ) -> crate::Result<String>;
+        options: crate::backup::ExportOptions,
+    ) -> crate::Result<crate::backup::BackupStream>;
 
     /// Go's `BasicImport` of `data`: every create and relation patch is a
     /// request sent through `host`, the request path of the edge the import

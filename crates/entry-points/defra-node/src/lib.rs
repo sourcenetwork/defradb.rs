@@ -129,9 +129,12 @@ pub use config::PincConfig;
 #[cfg(feature = "p2p")]
 pub use config::SyncTuning;
 pub use config::{
-    ActionStartGateHandle, CommitGateHandle, DocumentAcpConfig, IndexBuildGateHandle, NodeConfig,
-    NodeSigning, Persistence, ReplicationFilterHandle, SigningKey, TransportConfig,
+    ActionStartGateHandle, BackupExportGateHandle, CommitGateHandle, DocumentAcpConfig,
+    IndexBuildGateHandle, NodeConfig, NodeSigning, Persistence, ReplicationFilterHandle,
+    SigningKey, TransportConfig,
 };
+/// The hook [`NodeBuilder::with_backup_export_gate`] takes.
+pub use db::backup::{ExportGate, ExportStep};
 /// The hook [`NodeBuilder::with_index_build_gate`] takes.
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
@@ -1546,6 +1549,9 @@ mod vera_mode_signing_tests;
 
 #[cfg(all(test, feature = "http"))]
 mod http_signing_tests;
+
+#[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
+mod export_stop_tests;
 
 #[cfg(all(test, feature = "http"))]
 #[path = "../tests/unit/http_acp.rs"]

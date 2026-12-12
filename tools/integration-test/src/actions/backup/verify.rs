@@ -1,0 +1,110 @@
+use std::path::PathBuf;
+
+use super::files::backup_failure;
+use crate::clients::{defradb_offline, CliRun, HttpRun};
+use crate::scenario::{Common, Failure, Op};
+use crate::test_case::State;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use testo::prelude::*;
+
+/// The `backup.verify` op: `defradb backup verify` over backups the test
+/// wrote, with no node, answered with how many files verified
+/// (`{"verified": n}`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyBackup {
+    /// The backups by the names they were kept under, in order; the one
+    /// default backup when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Verify every block's signature too.
+    pub signatures: bool,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_error: Option<String>,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+impl Op for VerifyBackup {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        self.expected_error.as_deref()
+    }
+
+    fn run(&self, state: &State) -> crate::Result<Value> {
+        let mut verifier = db::backup::Verifier::new(self.signatures);
+        let paths = self.paths(state)?;
+        for path in &paths {
+            let bytes = std::fs::read(path)
+                .map_err(|e| Failure::operation(format!("failed to open file: {e}")))?;
+            let mut file = verifier.file().map_err(backup_failure)?;
+            file.feed(&bytes).map_err(backup_failure)?;
+            file.finish().map_err(backup_failure)?;
+        }
+        Ok(json!({ "verified": paths.len() }))
+    }
+}
+
+impl Action for VerifyBackup {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}
+
+impl VerifyBackup {
+    fn paths(&self, state: &State) -> crate::Result<Vec<PathBuf>> {
+        match self.files.is_empty() {
+            true => Ok(vec![state.backups.path("", false)?]),
+            false => self
+                .files
+                .iter()
+                .map(|name| state.backups.path(name, false))
+                .collect(),
+        }
+    }
+}
+
+/// Verifying reads files on the test's own host, whichever client reaches
+/// the node.
+impl HttpRun for VerifyBackup {
+    fn execute_http(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}
+
+impl CliRun for VerifyBackup {
+    fn execute_cli(&self, state: &mut State) {
+        crate::scenario::execute_with(self, state, |action, state| {
+            let paths: Vec<String> = action
+                .paths(state)?
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            let mut args = vec!["backup", "verify"];
+            args.extend(paths.iter().map(String::as_str));
+            if action.signatures {
+                args.push("--signatures");
+            }
+            let printed = defradb_offline(&args).map_err(Failure::operation)?;
+            let verified = printed
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.starts_with("ok "))
+                .count();
+            Ok(json!({ "verified": verified }))
+        });
+    }
+}
