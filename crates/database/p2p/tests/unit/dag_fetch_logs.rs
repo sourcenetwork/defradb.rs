@@ -243,7 +243,11 @@ async fn each_window_ending_is_classified_by_what_ended_it() {
             &fetch.blockstore,
             &PeerId::new("hub".to_string()),
             &fetch.context,
-            ClosureDepth::initial(),
+            FetchWindow {
+                depth: ClosureDepth::initial(),
+                deadline: crate::rt::time::Instant::now()
+                    + fetch.context.block_sync_completion_watchdog(),
+            },
         )
         .await;
 
@@ -254,6 +258,90 @@ async fn each_window_ending_is_classified_by_what_ended_it() {
             "{expected:?}"
         );
     }
+}
+
+/// Before a block arrives, a clock-dispatched window keeps the configured 305 s
+/// watchdog instead of ending at the attempt quantum. The no-progress line
+/// names that window and only the provider that was actually asked.
+#[nuclei::test(start_paused = true)]
+async fn a_waiting_window_logs_its_configured_deadline_and_asked_provider() {
+    let fetch = fetch(None);
+    let transport = &fetch.transport;
+    transport.set_drip_delay(CLOCK_ATTEMPT_QUANTUM + Duration::from_secs(1));
+    transport.set_connected_peers(peers(&["hub", "spoke"]));
+    let manager = crate::sync::manager::SyncManager::new(
+        fetch.blockstore.clone(),
+        Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
+        crate::sync::manager::SyncConfig {
+            block_sync_timeout: Duration::from_secs(300),
+            ..Default::default()
+        },
+    )
+    .0;
+    assert!(manager.insert_pending_dag_for_test(
+        fetch.root_cid,
+        crate::sync::manager::PendingDag {
+            doc_id: "doc-id".to_string(),
+            collection_id: "collection-id".to_string(),
+            head_priority: None,
+            creator: "creator-id".to_string(),
+            missing: RapidHashSet::from_iter([fetch.child_cid]),
+            source_peer: Some("hub".to_string()),
+            alternate_providers: vec!["spoke".to_string()],
+            is_explicit_replicator: false,
+            explicit_replay_authorization: None,
+            is_recovery_registered: false,
+            inserted_at: web_time::Instant::now(),
+            attempts: 0,
+            fetch_failures: 0,
+            last_fetch_error: None,
+            next_retry_at: crate::rt::time::Instant::now(),
+            key_arrival_pending: false,
+            dispatches: 0,
+            incomplete_attempts: 0,
+            merge_continuation: false,
+            storage_blocker: None,
+            origin: crate::sync::manager::pending::PendingOrigin::Push,
+            estimates: Default::default(),
+        },
+    ));
+    let context = DagFetchContext::new(
+        "doc-id".to_string(),
+        "collection-id".to_string(),
+        "creator-id".to_string(),
+        PeerId::new("hub".to_string()),
+    )
+    .with_alternate_providers(peers(&["spoke"]))
+    .with_block_sync_timeout(Duration::from_secs(300))
+    .with_pending_lease(manager.pending_dag_lease(fetch.root_cid));
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+
+    let (event_tx, _event_rx) = mpsc::channel(1);
+    poll_fetch_dag(
+        fetch.transport,
+        fetch.blockstore,
+        event_tx,
+        fetch.root_cid,
+        context,
+        DagFetchLimiter::new(2),
+        diagnostics(),
+    )
+    .await;
+
+    let line = capture
+        .lines()
+        .into_iter()
+        .find(|line| {
+            line.message
+                .contains("Selective block batch made no progress")
+        })
+        .expect("the cut window logs no progress");
+    assert_eq!(line.field("watchdog_secs"), Some("305"));
+    assert_eq!(
+        line.field("provider_outcomes"),
+        Some("hub:timed_out,spoke:timed_out")
+    );
 }
 
 /// Fast refusals rotate at once and spend the attempt's free refusals, not its

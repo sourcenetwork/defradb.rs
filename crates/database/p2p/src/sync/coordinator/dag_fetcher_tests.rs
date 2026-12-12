@@ -16,6 +16,10 @@ mod dag_readiness;
 mod dispatch_merge_fifo;
 #[path = "../../../tests/unit/durable_overflow_rotation.rs"]
 mod durable_overflow_rotation;
+#[path = "../../../tests/unit/fetch_deadline.rs"]
+mod fetch_deadline;
+#[path = "../../../tests/unit/first_progress.rs"]
+mod first_progress;
 #[path = "../../../tests/unit/missing_link_walk.rs"]
 mod missing_link_walk;
 #[path = "../../../tests/unit/productive_quantum.rs"]
@@ -42,7 +46,7 @@ use kovan::{Atom, AtomOption};
 use kovan_map::HopscotchMap;
 use kovan_queue::seg_queue::SegQueue;
 use multihash_codetable::{Code, MultihashDigest};
-use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
+use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use serde_ipld_dagcbor::codec::DagCborCodec;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -50,6 +54,7 @@ use std::time::Duration;
 use storage::RegolithStore;
 
 type StreamedBlocks = Arc<AtomOption<Vec<(Cid, Vec<u8>)>>>;
+type EncodedBlocks = Vec<(Cid, Vec<u8>)>;
 type CompletionSlot = Arc<AtomOption<crate::sync::manager::BlockSyncCompletionTracker>>;
 type FailureAnswer = Arc<
     AtomOption<(
@@ -910,7 +915,10 @@ async fn exact_selective_batch_does_not_wait_for_a_lost_completion_signal() {
         &blockstore,
         &PeerId::new("remote-peer".to_string()),
         &context,
-        ClosureDepth::initial(),
+        FetchWindow {
+            depth: ClosureDepth::initial(),
+            deadline: crate::rt::time::Instant::now() + context.block_sync_completion_watchdog(),
+        },
     )
     .await;
 
@@ -947,7 +955,10 @@ async fn exact_selective_failure_before_waiter_registration_is_observed_immediat
         &blockstore,
         &PeerId::new("remote-peer".to_string()),
         &context,
-        ClosureDepth::initial(),
+        FetchWindow {
+            depth: ClosureDepth::initial(),
+            deadline: crate::rt::time::Instant::now() + context.block_sync_completion_watchdog(),
+        },
     )
     .await;
 
@@ -1158,6 +1169,23 @@ fn single_child_dag() -> (Cid, Vec<u8>, Cid, Vec<u8>) {
     (root_cid, root_data, child_cid, child_data)
 }
 
+/// A root whose history is a chain of `length` missing blocks.
+fn long_history(length: usize) -> (Cid, Vec<u8>, EncodedBlocks) {
+    let mut chain = Vec::with_capacity(length);
+    let mut below = None;
+    for step in 0..length {
+        let data = match below {
+            None => encode_ipld(ipld!({ "step": step as u64 })),
+            Some(child) => encode_ipld(ipld!({ "step": step as u64, "child": child })),
+        };
+        let cid = make_cid(&data);
+        chain.push((cid, data));
+        below = Some(cid);
+    }
+    let root_data = encode_ipld(ipld!({ "child": below.unwrap() }));
+    (make_cid(&root_data), root_data, chain)
+}
+
 /// A dead source peer must not fail the walk: the batch rotates to the
 /// alternate provider and the fetch completes on the first attempt.
 #[nuclei::test(start_paused = true)]
@@ -1200,6 +1228,212 @@ async fn poll_fetch_dag_rotates_to_alternate_provider_on_no_progress() {
         transport.sync_providers(),
         vec!["dead-peer".to_string(), "alt-peer".to_string()]
     );
+}
+
+/// A provider that keeps delivering for longer than the old fixed 35 s window
+/// is still allowed the timeout the pinc endpoint was configured with.
+#[nuclei::test(start_paused = true)]
+async fn configured_block_sync_timeout_above_the_legacy_watchdog_holds() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let (root_cid, root_data, child_cid, child_data) = single_child_dag();
+    blockstore.put(&root_cid, &root_data).await.unwrap();
+    let transport = TestTransport::new(
+        blockstore.clone(),
+        RapidHashMap::from_iter([(child_cid, child_data)]),
+    );
+    transport.set_drip_delay(Duration::from_secs(36));
+    let context = DagFetchContext::new(
+        "doc-id".to_string(),
+        "collection-id".to_string(),
+        "creator-id".to_string(),
+        PeerId::new("remote-peer".to_string()),
+    )
+    .with_block_sync_timeout(Duration::from_secs(40));
+    let started = crate::rt::time::Instant::now();
+    let (event_tx, mut event_rx) = mpsc::channel(1);
+
+    poll_fetch_dag(
+        transport,
+        blockstore.clone(),
+        event_tx,
+        root_cid,
+        context,
+        DagFetchLimiter::new(2),
+        diagnostics(),
+    )
+    .await;
+
+    assert!(matches!(
+        event_rx.recv().await,
+        Some(SyncEvent::DagReady { root_cid: ready_cid, .. }) if ready_cid == root_cid
+    ));
+    assert!(started.elapsed() >= Duration::from_secs(36));
+    assert!(matches!(blockstore.has(&child_cid).await, Ok(true)));
+}
+
+#[test]
+fn free_refusals_fit_the_configured_completion_watchdog() {
+    assert_eq!(free_refusals_for_window(Duration::from_secs(6)), 2);
+    assert_eq!(
+        free_refusals_for_window(Duration::from_secs(45)),
+        MAX_FREE_REFUSALS
+    );
+}
+
+/// A clock-dispatched attempt whose provider keeps delivering is released at
+/// its quantum without counting as incomplete, whether the configured block
+/// sync timeout is below or above that quantum.
+#[nuclei::test(start_paused = true)]
+async fn a_trickling_clock_fetch_is_preempted_without_exhaustion() {
+    for timeout in [Duration::from_secs(30), Duration::from_secs(300)] {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let (root_cid, root_data, chain) = long_history(200);
+        blockstore.put(&root_cid, &root_data).await.unwrap();
+        let transport = TestTransport::new(blockstore.clone(), RapidHashMap::from_iter(chain));
+        transport.set_drip_delay(Duration::from_secs(10));
+        let manager = crate::sync::manager::SyncManager::new(
+            blockstore.clone(),
+            Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
+            crate::sync::manager::SyncConfig {
+                block_sync_timeout: timeout,
+                ..Default::default()
+            },
+        )
+        .0;
+        assert!(manager.insert_pending_dag_for_test(
+            root_cid,
+            crate::sync::manager::PendingDag {
+                doc_id: "doc".to_string(),
+                collection_id: "collection".to_string(),
+                head_priority: None,
+                creator: "creator".to_string(),
+                missing: RapidHashSet::new(),
+                source_peer: Some("remote-peer".to_string()),
+                alternate_providers: Vec::new(),
+                is_explicit_replicator: false,
+                explicit_replay_authorization: None,
+                is_recovery_registered: false,
+                inserted_at: web_time::Instant::now(),
+                attempts: 0,
+                fetch_failures: 0,
+                last_fetch_error: None,
+                next_retry_at: Instant::now(),
+                key_arrival_pending: false,
+                dispatches: 0,
+                incomplete_attempts: 0,
+                merge_continuation: false,
+                storage_blocker: None,
+                origin: crate::sync::manager::pending::PendingOrigin::Push,
+                estimates: Default::default(),
+            },
+        ));
+        let context = DagFetchContext::new(
+            "doc".to_string(),
+            "collection".to_string(),
+            "creator".to_string(),
+            PeerId::new("remote-peer".to_string()),
+        )
+        .with_block_sync_timeout(timeout)
+        .with_pending_lease(manager.pending_dag_lease(root_cid));
+        let (event_tx, mut event_rx) = mpsc::channel(1);
+        let diagnostics = diagnostics();
+        let started = crate::rt::time::Instant::now();
+
+        let outcome = poll_fetch_dag(
+            transport,
+            blockstore,
+            event_tx,
+            root_cid,
+            context,
+            DagFetchLimiter::new(2),
+            diagnostics.clone(),
+        )
+        .await;
+
+        assert_eq!(outcome, (FetchTaskEnd::Preempted, AttemptSample::Preempted));
+        assert_eq!(started.elapsed(), CLOCK_ATTEMPT_QUANTUM);
+        assert!(event_rx.recv().await.is_none());
+        assert_eq!(diagnostics.snapshot().pending_dag_fetch_exhausted, 0);
+    }
+}
+
+/// Before the first block arrives there is no productive work to preempt, so
+/// a reply inside the configured timeout is allowed to outlast the quantum.
+#[nuclei::test(start_paused = true)]
+async fn a_waiting_clock_fetch_uses_the_configured_timeout() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let (root_cid, root_data, chain) = long_history(1);
+    blockstore.put(&root_cid, &root_data).await.unwrap();
+    let transport = TestTransport::new(blockstore.clone(), RapidHashMap::from_iter(chain));
+    transport.set_drip_delay(Duration::from_secs(70));
+    let manager = crate::sync::manager::SyncManager::new(
+        blockstore.clone(),
+        Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
+        crate::sync::manager::SyncConfig {
+            block_sync_timeout: Duration::from_secs(300),
+            ..Default::default()
+        },
+    )
+    .0;
+    assert!(manager.insert_pending_dag_for_test(
+        root_cid,
+        crate::sync::manager::PendingDag {
+            doc_id: "doc".to_string(),
+            collection_id: "collection".to_string(),
+            head_priority: None,
+            creator: "creator".to_string(),
+            missing: RapidHashSet::new(),
+            source_peer: Some("remote-peer".to_string()),
+            alternate_providers: Vec::new(),
+            is_explicit_replicator: false,
+            explicit_replay_authorization: None,
+            is_recovery_registered: false,
+            inserted_at: web_time::Instant::now(),
+            attempts: 0,
+            fetch_failures: 0,
+            last_fetch_error: None,
+            next_retry_at: Instant::now(),
+            key_arrival_pending: false,
+            dispatches: 0,
+            incomplete_attempts: 0,
+            merge_continuation: false,
+            storage_blocker: None,
+            origin: crate::sync::manager::pending::PendingOrigin::Push,
+            estimates: Default::default(),
+        },
+    ));
+    let context = DagFetchContext::new(
+        "doc".to_string(),
+        "collection".to_string(),
+        "creator".to_string(),
+        PeerId::new("remote-peer".to_string()),
+    )
+    .with_block_sync_timeout(Duration::from_secs(300))
+    .with_pending_lease(manager.pending_dag_lease(root_cid));
+    let (event_tx, mut event_rx) = mpsc::channel(1);
+    let started = crate::rt::time::Instant::now();
+
+    let outcome = poll_fetch_dag(
+        transport,
+        blockstore.clone(),
+        event_tx,
+        root_cid,
+        context,
+        DagFetchLimiter::new(2),
+        diagnostics(),
+    )
+    .await;
+
+    let event = event_rx.recv().await;
+    assert!(
+        matches!(&event, Some(SyncEvent::DagReady { root_cid: ready_cid, .. }) if *ready_cid == root_cid),
+        "{outcome:?} after {:?}: {event:?}",
+        started.elapsed()
+    );
+    assert!(started.elapsed() >= Duration::from_secs(70));
 }
 
 /// An attempt that stalls (no blocks served) must be retried after
@@ -1640,7 +1874,10 @@ async fn exact_selective_success_completion_waits_for_blocks_still_landing() {
         &blockstore,
         &PeerId::new("remote-peer".to_string()),
         &context,
-        ClosureDepth::initial(),
+        FetchWindow {
+            depth: ClosureDepth::initial(),
+            deadline: crate::rt::time::Instant::now() + context.block_sync_completion_watchdog(),
+        },
     )
     .await;
 
@@ -1743,7 +1980,10 @@ async fn late_success_completion_keeps_the_full_landing_grace() {
         &blockstore,
         &PeerId::new("remote-peer".to_string()),
         &context,
-        ClosureDepth::initial(),
+        FetchWindow {
+            depth: ClosureDepth::initial(),
+            deadline: crate::rt::time::Instant::now() + context.block_sync_completion_watchdog(),
+        },
     )
     .await;
 

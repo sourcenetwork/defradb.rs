@@ -330,7 +330,11 @@ async fn run(
         stream_protocols,
         advertised,
         max_tasks: config.max_tasks,
-        block_sync_timeout: config.block_sync_timeout,
+        block_sync_timeout: if config.block_sync_timeout.is_zero() {
+            crate::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT
+        } else {
+            config.block_sync_timeout
+        },
         request_write_timeout: config.request_write_timeout,
         publishes,
         fetch_stats,

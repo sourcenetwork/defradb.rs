@@ -189,6 +189,8 @@ pub struct SyncStatus {
     pub disconnect_gate: Option<crate::transport::DisconnectGateSnapshot>,
     /// Per-peer measurements of our CAR fetches; empty for transports without them.
     pub peer_fetches: Vec<crate::transport::PeerFetchStats>,
+    /// Effective block-sync timeout used by DAG fetches.
+    pub block_sync_timeout_secs: u64,
     /// What holds each pending-DAG fetch slot (#2571).
     pub pending_dag_fetch_slots: fetch_slots::PendingDagFetchSlots,
     /// Current/high-water occupancy of bounded non-authoritative mutation
@@ -1298,6 +1300,7 @@ where
             inbound_budget,
             disconnect_gate,
             peer_fetches,
+            block_sync_timeout_secs: self.manager.block_sync_timeout().as_secs(),
             pending_dag_fetch_slots: self.runtime.shutdown.pending_dag_fetch_slots(),
             non_authoritative_broadcast_tasks,
             non_authoritative_broadcast_high_water,

@@ -64,12 +64,8 @@ pub(super) fn sanitized_node_options(
                 .map(u64::from)
                 .map(seconds_as_nanos)
                 .collect::<Vec<_>>(),
-            // The CLI runs pinc's default; no setting changes it.
             "P2PBlockSyncTimeout": (!config.net.p2p_disabled).then(|| {
-                u64::try_from(
-                    defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT.as_nanos(),
-                )
-                .unwrap_or(u64::MAX)
+                seconds_as_nanos(config.net.p2p_block_sync_timeout)
             }),
             "LensRuntime": "wasmtime",
             "LensPoolSize": 0,
@@ -123,6 +119,7 @@ mod tests {
         config.datastore.path = "/private/data".into();
         config.datastore.valuelogfilesize = Some(1_048_576);
         config.net.pinc_bind_port = Some(9171);
+        config.net.p2p_block_sync_timeout = 40;
         config.net.peers = vec!["example@10.0.0.2:9171".into()];
         config.net.pinc_public_addrs = vec!["203.0.113.7:9171".parse().unwrap()];
         config.api.address = "127.0.0.1:9181".into();
@@ -137,7 +134,7 @@ mod tests {
         assert_eq!(options["Store"]["BadgerFileSize"], 1_048_576);
         assert_eq!(options["DB"]["Identity"], "<redacted>");
         assert_eq!(options["DB"]["EnableSigning"], true);
-        assert_eq!(options["DB"]["P2PBlockSyncTimeout"], 30_000_000_000u64);
+        assert_eq!(options["DB"]["P2PBlockSyncTimeout"], 40_000_000_000u64);
         assert_eq!(
             options["P2P"],
             json!({

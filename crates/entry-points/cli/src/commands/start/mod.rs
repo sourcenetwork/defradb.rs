@@ -86,6 +86,10 @@ pub struct StartArgs {
     #[arg(long)]
     pub pinc_max_connections: Option<usize>,
 
+    /// Seconds a block sync waits for a provider's blocks. Default: 30.
+    #[arg(long, env = "DEFRA_P2P_BLOCK_SYNC_TIMEOUT")]
+    pub p2p_block_sync_timeout: Option<u64>,
+
     /// Specify the maximum number of retries per transaction
     #[arg(long)]
     pub max_txn_retries: Option<u32>,
@@ -644,6 +648,9 @@ impl StartArgs {
         if let Some(max) = self.pinc_max_connections {
             config.net.pinc_max_connections = max;
         }
+        if let Some(timeout) = self.p2p_block_sync_timeout {
+            config.net.p2p_block_sync_timeout = timeout;
+        }
         if let Some(retries) = self.max_txn_retries {
             config.datastore.max_txn_retries = retries;
         }
@@ -816,6 +823,7 @@ impl StartArgs {
         if let Some(ref api_key_env) = self.embedding_api_key_env {
             config.embedding.api_key_env = api_key_env.clone();
         }
+        config.net.normalize_block_sync_timeout();
         config.validate()?;
         // The datastore is validated here, past the flags, so an override can fix it.
         config.datastore.validate()?;

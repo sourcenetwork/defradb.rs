@@ -489,6 +489,7 @@ impl Op for NewNode {
             pinc_bind: start.pinc_bind,
             pinc_public_addrs: start.pinc_public_addrs,
             pinc_allowed_peers: start.pinc_allowed_peers,
+            block_sync_timeout: start.block_sync_timeout,
             cli_default_port: self.cli_default_port,
             go_config: cli_config,
             bootstrap_peers: start.bootstrap_peers,
@@ -587,6 +588,8 @@ struct CliStart {
     pinc_bind: Option<std::net::SocketAddr>,
     /// The addresses it lists first.
     pinc_public_addrs: Vec<std::net::SocketAddr>,
+    /// Seconds a block sync waits for a provider's blocks.
+    block_sync_timeout: Option<Duration>,
     /// The peers it dials at start.
     bootstrap_peers: Vec<String>,
     /// The peers it admits.
@@ -684,6 +687,7 @@ fn cli_config_start(
         network: !config.net.p2p_disabled,
         pinc_bind: Some(bind),
         pinc_public_addrs: config.net.pinc_public_addrs.clone(),
+        block_sync_timeout: Some(Duration::from_secs(config.net.p2p_block_sync_timeout)),
         bootstrap_peers: config.net.peers.clone(),
         pinc_allowed_peers: config.net.pinc_allowed_peers,
         ignored_keys: config.ignored_keys,
@@ -933,6 +937,7 @@ impl NewNode {
                 .default_pinc_bind
                 .then(|| defra_node::PincConfig::default().bind),
             pinc_public_addrs: Vec::new(),
+            block_sync_timeout: None,
             bootstrap_peers: Vec::new(),
             pinc_allowed_peers: Vec::new(),
             ignored_keys: Vec::new(),
