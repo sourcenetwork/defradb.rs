@@ -33,6 +33,8 @@ pub mod rt;
 pub mod se_correlator;
 pub mod signing;
 pub mod sync;
+#[cfg(test)]
+mod test_alloc;
 pub mod topics;
 pub mod tracked_task;
 pub mod transport;

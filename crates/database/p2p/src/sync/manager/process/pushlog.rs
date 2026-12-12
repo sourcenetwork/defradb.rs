@@ -1039,16 +1039,47 @@ pub(super) mod tests {
             self.inner.load_all().await
         }
 
+        async fn expire_quarantined(
+            &self,
+            now_unix_secs: u64,
+            view: &Arc<PersistedView>,
+        ) -> Result<usize> {
+            self.inner.expire_quarantined(now_unix_secs, view).await
+        }
+
         async fn is_quarantined(&self, root_cid: &Cid) -> Result<bool> {
             self.inner.is_quarantined(root_cid).await
+        }
+
+        async fn restorable(&self, root_cid: &Cid) -> Result<Option<PersistedPendingDag>> {
+            self.inner.restorable(root_cid).await
+        }
+
+        async fn upgrade_head_priority(
+            &self,
+            root_cid: &Cid,
+            head_priority: u64,
+            view: &Arc<PersistedView>,
+        ) -> Result<bool> {
+            self.inner
+                .upgrade_head_priority(root_cid, head_priority, view)
+                .await
+        }
+
+        async fn quarantined_count(&self) -> Result<usize> {
+            self.inner.quarantined_count().await
         }
 
         async fn load_quarantined(&self) -> Result<Vec<(Cid, PersistedQuarantinedDag)>> {
             self.inner.load_quarantined().await
         }
 
-        async fn remove_quarantined(&self, root_cid: &Cid) -> Result<()> {
-            self.inner.remove_quarantined(root_cid).await
+        async fn remove_quarantined(
+            &self,
+            root_cid: &Cid,
+            view: &Arc<PersistedView>,
+        ) -> Result<()> {
+            self.inner.remove_quarantined(root_cid, view).await
         }
     }
 

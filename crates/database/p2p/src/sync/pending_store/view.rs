@@ -178,10 +178,21 @@ impl PersistedView {
         record: Option<&PersistedPendingDag>,
         newly_quarantined: bool,
     ) -> TxnCallback {
-        let view = Arc::clone(self);
         let scope = record
             .and_then(|record| scope_head(root, record))
             .map(|(scope, _)| scope);
+        self.removed_in(root, scope, newly_quarantined)
+    }
+
+    /// The commit of a transition that took away `root`, whose record was in
+    /// `scope`, if it was in one.
+    pub(super) fn removed_in(
+        self: &Arc<Self>,
+        root: Cid,
+        scope: Option<Scope>,
+        newly_quarantined: bool,
+    ) -> TxnCallback {
+        let view = Arc::clone(self);
         Box::new(move || {
             view.release(&root);
             if let Some(scope) = &scope {
@@ -195,6 +206,24 @@ impl PersistedView {
             }
             if newly_quarantined {
                 view.count_quarantined();
+            }
+        })
+    }
+
+    /// The commit of a quarantine that dropped `evicted` older records: the
+    /// gauge is the number currently retained, so it moves by the net change.
+    pub(super) fn quarantine_dropped(self: &Arc<Self>, evicted: usize) -> TxnCallback {
+        let view = Arc::clone(self);
+        Box::new(move || {
+            for _ in 0..evicted {
+                // Saturating: a decrement below zero means the gauge was never
+                // seeded, and wrapping to `usize::MAX` would be worse than a
+                // stale zero that the next install corrects.
+                let _ =
+                    view.quarantined
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                            Some(count.saturating_sub(1))
+                        });
             }
         })
     }

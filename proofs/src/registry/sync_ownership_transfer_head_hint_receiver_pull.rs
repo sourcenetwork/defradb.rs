@@ -656,6 +656,55 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // A validated write consumes the sorted victim batch only until the
+        // incoming row fits. The resync owner attempts expiry before skipping
+        // live reconciliation; the model checks expiry commits, not tick
+        // scheduling. This inbound model excludes legacy rows and unreadable claims.
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "Bounded quarantine evidence evicts oldest first and holds one paid admission through re-push and removal",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/pending_store/store.rs register, take_new, quarantine, make_quarantine_room, oldest_quarantined_batch, expire_quarantined, retain_page, drop_evidence, release_if_last, discharge; crates/database/p2p/src/sync/manager/process/pending_dag.rs resync_persisted_pending_dags",
+        model_ref: "MC_PendingDagQuarantineRetention_{Green,Red_DropPreviousOnOversize,Red_DropRepush,Red_FreeOnReject,Red_KeepExpired,Red_NewestFirst,Red_NoBytes,Red_NoCount,Red_ReadmitRepush,Red_StalePlan}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/p2p/src/sync/pending_store/tests.rs quarantine_is_bounded_and_drops_the_oldest, a_replacement_evicts_another_record_not_itself, legacy_eviction_keeps_newest_by_stamp_then_key, quarantine_moves_the_root_and_counts_it_once, quarantine_removal_returns_capacity_once, quarantine_repush_reuses_its_charge, expired_quarantine_returns_capacity, expiry_preserves_admitted_repush, expiry_preserves_unreadable_live_capacity; crates/database/p2p/src/sync/manager/process/pending_dag_tests.rs resync_expires_quarantined_leftover_without_redriving, resync_keeps_admitted_repush_of_quarantined_root; tools/integration-test/tests/testo/quarantine.rs a_quarantined_root_still_uses_its_peers_share, installation_keeps_the_newest_evidence_within_both_bounds, expiry_preserves_recent_evidence_and_returns_the_expired_admission, a_repush_holds_its_admission_until_both_claims_are_removed",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "ACT_KeepRefreshed: an over-budget retention plan cannot remove a different value at the same key, timestamp and footprint",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/pending_store/store.rs expire_quarantined, retain_page, quarantine, make_quarantine_room",
+        model_ref: "MC_PendingDagQuarantineRetention_{Green_SameSecond,Red_TimestampOnly}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/p2p/src/sync/pending_store/tests.rs retention_keeps_same_second_refresh",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "Making room drops an oldest prefix and leaves evidence within both bounds; release does not free another root's slot",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/sync/pending_store/store.rs make_quarantine_room, oldest_quarantined_batch; crates/database/p2p/src/sync/pending_store/slots.rs free_if_owned",
+        model_ref: "PendingDagQuarantineRetention.lean; makeRoom_fits, keeps_new_owner",
+        tiers: &[Contract],
+        bound_by: "crates/database/p2p/src/sync/pending_store/tests.rs a_replacement_evicts_another_record_not_itself, quarantine_is_bounded_and_drops_the_oldest, legacy_eviction_keeps_newest_by_stamp_then_key, quarantine_removal_returns_capacity_once",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_StartupEligibleAndBounded / INV_StartupKeepsNewestThatFit: individually oversized legacy evidence does not displace eligible records",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/pending_store/store.rs expire_quarantined; crates/database/p2p/src/sync/manager/process/mod.rs install_pending_dag_store; crates/database/p2p/src/sync/manager/process/pending_dag.rs resync_persisted_pending_dags",
+        model_ref: "MC_PendingDagQuarantineRetention_{Green_Startup,Red_StartupKeepOversized,Red_StartupNoOversizePrefilter}.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/quarantine.rs installation_discards_oversized_legacy_evidence_between_eligible_rows; crates/database/p2p/src/sync/pending_store/tests.rs retention_discards_oversized_middle_row_without_evicting_valid_evidence",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "Evidence may reuse its own slot or repair a missing marker without overwriting another root's slot",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/sync/pending_store/store.rs register; crates/database/p2p/src/sync/pending_store/slots.rs validate_evidence_owner",
+        model_ref: "PendingDagQuarantineRetention.lean; evidence_slot_admissible, evidence_slot_reuses_without_write, evidence_slot_repairs_missing, evidence_slot_keeps_other_owner",
+        tiers: &[Contract],
+        bound_by: "crates/database/p2p/src/sync/pending_store/tests.rs repush_restores_a_missing_evidence_slot_marker, repush_does_not_restore_the_marker_of_an_unused_slot, repush_refuses_evidence_naming_another_roots_slot",
+    },
+    Property {
         // With no pending store installed a success ack is backed only in
         // memory, and a restart loses it. Every production embedding installs
         // a store.
