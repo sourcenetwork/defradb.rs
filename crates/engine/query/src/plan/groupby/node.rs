@@ -250,9 +250,7 @@ impl GroupByNode {
             (None | Some(JsonValue::Null), _) => std::cmp::Ordering::Less,
             (_, None | Some(JsonValue::Null)) => std::cmp::Ordering::Greater,
             (Some(JsonValue::Number(na)), Some(JsonValue::Number(nb))) => {
-                let fa = na.as_f64().unwrap_or(0.0);
-                let fb = nb.as_f64().unwrap_or(0.0);
-                fa.partial_cmp(&fb).unwrap_or(std::cmp::Ordering::Equal)
+                crate::plan::aggregate::compare_numbers(na, nb)
             }
             (Some(JsonValue::String(sa)), Some(JsonValue::String(sb))) => sa.cmp(sb),
             (Some(JsonValue::Bool(ba)), Some(JsonValue::Bool(bb))) => ba.cmp(bb),

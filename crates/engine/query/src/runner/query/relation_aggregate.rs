@@ -13,6 +13,34 @@ use crate::txn::TransactionRegistry;
 
 use super::super::{DocFetcher, QueryRunner};
 
+/// Two filter operands that name the same number are equal whatever their
+/// JSON spelling, and everything else compares as JSON.
+fn same_value(value: &JsonValue, expected: &JsonValue) -> bool {
+    match (value.as_number(), expected.as_number()) {
+        (Some(value), Some(expected)) => {
+            crate::plan::aggregate::compare_numbers(value, expected) == std::cmp::Ordering::Equal
+        }
+        _ => value == expected,
+    }
+}
+
+/// Order exact numbers (so a `MAX` of `2^53 + 1` is above `2^53`) and actual
+/// strings, not their JSON encodings. A null sorts below every value.
+fn order(value: &JsonValue, expected: &JsonValue) -> std::cmp::Ordering {
+    match (value, expected) {
+        (JsonValue::Null, JsonValue::Null) => std::cmp::Ordering::Equal,
+        (JsonValue::Null, _) => std::cmp::Ordering::Less,
+        (_, JsonValue::Null) => std::cmp::Ordering::Greater,
+        (JsonValue::String(value), JsonValue::String(expected)) => value.cmp(expected),
+        _ => match (value.as_number(), expected.as_number()) {
+            (Some(value), Some(expected)) => {
+                crate::plan::aggregate::compare_numbers(value, expected)
+            }
+            _ => value.to_string().cmp(&expected.to_string()),
+        },
+    }
+}
+
 impl<F, R> QueryRunner<F, R>
 where
     F: DocFetcher + 'static,
@@ -445,59 +473,8 @@ where
                                 // Evaluate each alias condition
                                 for (alias_name, condition) in alias_obj {
                                     if let Some(value) = obj.get(alias_name) {
-                                        // Parse and evaluate the operator conditions
-                                        if let Some(cond_obj) = condition.as_object() {
-                                            for (op_str, expected) in cond_obj {
-                                                if let Some(op) =
-                                                    crate::mapper::FilterOp::parse(op_str)
-                                                {
-                                                    match op {
-                                                        crate::mapper::FilterOp::Eq
-                                                            if value != expected =>
-                                                        {
-                                                            return false;
-                                                        }
-                                                        crate::mapper::FilterOp::Ne
-                                                            if value == expected =>
-                                                        {
-                                                            return false;
-                                                        }
-                                                        crate::mapper::FilterOp::Gt => {
-                                                            let v = value.as_f64().unwrap_or(0.0);
-                                                            let e =
-                                                                expected.as_f64().unwrap_or(0.0);
-                                                            if v <= e {
-                                                                return false;
-                                                            }
-                                                        }
-                                                        crate::mapper::FilterOp::Gte => {
-                                                            let v = value.as_f64().unwrap_or(0.0);
-                                                            let e =
-                                                                expected.as_f64().unwrap_or(0.0);
-                                                            if v < e {
-                                                                return false;
-                                                            }
-                                                        }
-                                                        crate::mapper::FilterOp::Lt => {
-                                                            let v = value.as_f64().unwrap_or(0.0);
-                                                            let e =
-                                                                expected.as_f64().unwrap_or(0.0);
-                                                            if v >= e {
-                                                                return false;
-                                                            }
-                                                        }
-                                                        crate::mapper::FilterOp::Lte => {
-                                                            let v = value.as_f64().unwrap_or(0.0);
-                                                            let e =
-                                                                expected.as_f64().unwrap_or(0.0);
-                                                            if v > e {
-                                                                return false;
-                                                            }
-                                                        }
-                                                        _ => {}
-                                                    }
-                                                }
-                                            }
+                                        if !matches_alias_condition(value, condition) {
+                                            return false;
                                         }
                                     } else {
                                         // Alias field not found in result, filter it out
@@ -534,9 +511,12 @@ where
                         let field = &condition.fields[0];
                         let a_val = a.as_object().and_then(|o| o.get(field));
                         let b_val = b.as_object().and_then(|o| o.get(field));
-                        let a_f = a_val.and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let b_f = b_val.and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let ord = a_f.partial_cmp(&b_f).unwrap_or(std::cmp::Ordering::Equal);
+                        let ord = match (a_val, b_val) {
+                            (Some(a), Some(b)) => order(a, b),
+                            (Some(_), None) => std::cmp::Ordering::Greater,
+                            (None, Some(_)) => std::cmp::Ordering::Less,
+                            (None, None) => std::cmp::Ordering::Equal,
+                        };
                         let ord =
                             if matches!(condition.direction, crate::mapper::OrderDirection::Desc) {
                                 ord.reverse()
@@ -754,5 +734,136 @@ mod float32_tests {
         assert_eq!(targets.get("children.rating"), Some(&Float32Sum::Widened));
         assert_eq!(targets.get("scores."), Some(&Float32Sum::InFloat32));
         assert_eq!(targets.len(), 3);
+    }
+}
+
+/// Whether `value` satisfies every operator condition in `condition`.
+fn matches_alias_condition(value: &JsonValue, condition: &JsonValue) -> bool {
+    use crate::mapper::FilterOp;
+
+    let Some(conditions) = condition.as_object() else {
+        return true;
+    };
+    for (op_str, expected) in conditions {
+        let Some(op) = FilterOp::parse(op_str) else {
+            continue;
+        };
+        let satisfied = match op {
+            FilterOp::Eq => same_value(value, expected),
+            FilterOp::Ne => !same_value(value, expected),
+            // A null alias sorts first but does not satisfy a numeric range filter.
+            FilterOp::Gt | FilterOp::Gte | FilterOp::Lt | FilterOp::Lte
+                if value.is_null() && expected.is_number() =>
+            {
+                false
+            }
+            FilterOp::Gt => order(value, expected) == std::cmp::Ordering::Greater,
+            FilterOp::Gte => order(value, expected) != std::cmp::Ordering::Less,
+            FilterOp::Lt => order(value, expected) == std::cmp::Ordering::Less,
+            FilterOp::Lte => order(value, expected) != std::cmp::Ordering::Greater,
+            _ => true,
+        };
+        if !satisfied {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod alias_order_tests {
+    use serde_json::json;
+
+    use super::{matches_alias_condition, order};
+
+    /// Adjacent totals above 2^53 still order exactly, which `f64` cannot.
+    #[test]
+    fn adjacent_totals_order_exactly() {
+        let low = json!(9_007_199_254_740_992i64);
+        let high = json!(9_007_199_254_740_993i64);
+        assert_eq!(order(&low, &high), std::cmp::Ordering::Less);
+        assert_eq!(order(&high, &low), std::cmp::Ordering::Greater);
+        assert_eq!(order(&high, &high), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn relation_alias_order_compares_secondary_strings_before_json_escaping() {
+        assert_eq!(order(&json!("a\n"), &json!("a ")), std::cmp::Ordering::Less);
+        assert_eq!(
+            order(&json!("a "), &json!("a\n")),
+            std::cmp::Ordering::Greater
+        );
+    }
+
+    /// No numeric bound admits an empty MAX, even though null sorts first.
+    #[test]
+    fn empty_max_alias_matches_no_numeric_range() {
+        let null = json!(null);
+        let zero = json!(0);
+        assert!(!matches_alias_condition(&null, &json!({"_gt": 0})));
+        assert!(!matches_alias_condition(&null, &json!({"_geq": 0})));
+        assert!(!matches_alias_condition(&null, &json!({"_lt": 0})));
+        assert!(!matches_alias_condition(&null, &json!({"_lt": 4.9})));
+        assert!(!matches_alias_condition(&null, &json!({"_leq": 0})));
+        assert!(!matches_alias_condition(&null, &json!({"_eq": 0})));
+        assert!(matches_alias_condition(&null, &json!({"_neq": 0})));
+        assert!(matches_alias_condition(
+            &zero,
+            &json!({"_geq": 0, "_leq": 0})
+        ));
+        assert!(matches_alias_condition(&zero, &json!({"_lt": 4.9})));
+    }
+
+    #[test]
+    fn max_alias_preserves_comparisons_to_null() {
+        let null = json!(null);
+        let zero = json!(0);
+        assert!(matches_alias_condition(&null, &json!({"_eq": null})));
+        assert!(!matches_alias_condition(&null, &json!({"_neq": null})));
+        assert!(matches_alias_condition(&zero, &json!({"_neq": null})));
+        assert!(matches_alias_condition(
+            &null,
+            &json!({"_geq": null, "_leq": null})
+        ));
+        assert!(!matches_alias_condition(&null, &json!({"_gt": null})));
+        assert!(!matches_alias_condition(&null, &json!({"_lt": null})));
+        assert!(matches_alias_condition(&zero, &json!({"_gt": null})));
+        assert!(!matches_alias_condition(&zero, &json!({"_leq": null})));
+    }
+
+    #[test]
+    fn empty_max_alias_sorts_before_one_ascending() {
+        assert_eq!(
+            order(&json!(null), &json!(1)),
+            std::cmp::Ordering::Less,
+            "an empty aggregate sorts before a value"
+        );
+        assert_eq!(order(&json!(1), &json!(null)), std::cmp::Ordering::Greater);
+        assert_eq!(order(&json!(null), &json!(null)), std::cmp::Ordering::Equal);
+    }
+
+    /// A `MAX` alias of 2^53 + 1 is above 2^53, is not equal to it, and the
+    /// float spelling `9007199254740992.0` names the lower total only.
+    #[test]
+    fn a_relation_max_alias_compares_exactly() {
+        let low = json!(9_007_199_254_740_992i64);
+        let high = json!(9_007_199_254_740_993i64);
+        assert!(matches_alias_condition(&high, &json!({"_gt": 0})));
+        assert!(matches_alias_condition(
+            &high,
+            &json!({"_gt": 9_007_199_254_740_992i64})
+        ));
+        assert!(!matches_alias_condition(
+            &low,
+            &json!({"_gt": 9_007_199_254_740_992i64})
+        ));
+        assert!(!matches_alias_condition(
+            &high,
+            &json!({"_eq": 9_007_199_254_740_992i64})
+        ));
+        assert!(matches_alias_condition(
+            &low,
+            &json!({"_eq": 9_007_199_254_740_992.0f64})
+        ));
     }
 }

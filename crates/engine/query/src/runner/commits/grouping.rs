@@ -125,9 +125,7 @@ where
 
                 match (ja, jb) {
                     (Some(JsonValue::Number(na)), Some(JsonValue::Number(nb))) => {
-                        let fa = na.as_f64().unwrap_or(0.0);
-                        let fb = nb.as_f64().unwrap_or(0.0);
-                        fa.partial_cmp(&fb).unwrap_or(Ordering::Equal)
+                        crate::plan::aggregate::compare_numbers(&na, &nb)
                     }
                     (Some(JsonValue::String(sa)), Some(JsonValue::String(sb))) => sa.cmp(&sb),
                     (Some(a), Some(b)) => a.to_string().cmp(&b.to_string()),
