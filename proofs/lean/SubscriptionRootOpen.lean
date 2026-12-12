@@ -4,6 +4,7 @@ Collection names may start with an underscore. Aggregates, encrypted query
 roots and system selections do not have that subscription shape. This models
 `root_shape` in `crates/engine/query/src/subscription.rs`, schema lookup in
 `validate_select_collection` in `crates/engine/query/src/query_parse/validation.rs`,
+the root walk in `crates/engine/query/src/subscription/root_fields.rs`,
 and `selected_operation_is_subscription_with_limits` in
 `crates/engine/query/src/subscription/operation_kind.rs`. Authorization still
 decides whether an existing collection can be read.

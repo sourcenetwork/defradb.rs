@@ -114,3 +114,28 @@ fn nested_fragment_depth_is_checked_after_routing() {
         crate::query_parse::fragment_nesting_error(1).to_string()
     );
 }
+
+#[test]
+fn repeated_root_spreads_keep_stream_routing_and_shared_suffix_depth() {
+    assert!(routes_to_stream(
+        "subscription { ...F ...F } fragment F on Subscription { Doc { label } }",
+        None,
+    ));
+    let query = "subscription { ...Shared ...Outer } fragment Shared on Subscription { ...Leaf } fragment Leaf on Subscription { Doc { label } } fragment Outer on Subscription { ...Shared }";
+    assert!(!selected_operation_is_subscription_with_limits(
+        query,
+        None,
+        crate::QueryLimits {
+            max_fragment_nesting: 2,
+            ..Default::default()
+        },
+    ));
+    assert!(selected_operation_is_subscription_with_limits(
+        query,
+        None,
+        crate::QueryLimits {
+            max_fragment_nesting: 3,
+            ..Default::default()
+        },
+    ));
+}

@@ -4,7 +4,7 @@
 \* root field. Inline wrappers do not count; work beneath the root is
 \* validated by the ordinary query parser during SSE open.
 \* Rust: crates/engine/query/src/subscription/operation_kind.rs
-\* selected_operation_is_subscription_with_limits; subscription.rs collect_root_fields.
+\* selected_operation_is_subscription_with_limits; subscription/root_fields.rs collect_root_fields.
 EXTENDS Naturals
 \* Each RED case changes one part of transport selection.
 CONSTANTS CheckCycles, CheckDepth, CountInline

@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
+use rapidhash::RapidHashMap;
 
 use graphql_parser::query::{
     Definition, Field, FragmentDefinition, OperationDefinition, Query as GqlQuery, Selection,
@@ -18,7 +18,9 @@ use crate::query_parse::{parse_request_with_limits, ParsedOperation};
 use crate::{QueryLimits, QueryResponse};
 
 mod operation_kind;
+mod root_fields;
 pub use operation_kind::selected_operation_is_subscription_with_limits;
+use root_fields::single_root_field;
 
 type FragmentMap<'a> = RapidHashMap<String, &'a FragmentDefinition<'static, String>>;
 
@@ -218,7 +220,7 @@ pub fn subscription_to_scoped_query(
 
 /// [`subscription_to_scoped_query`] under the node's `limits`: the root's
 /// fragments nest no deeper than `max_fragment_nesting`, the bound the
-/// parser keeps, since expanding them recurses.
+/// parser keeps. The root walk uses an explicit stack and memoized suffix depths.
 pub fn subscription_to_scoped_query_with_limits(
     subscription_query: &str,
     event_doc_id: &str,
@@ -309,7 +311,7 @@ pub fn validate_subscription_with_limits(
         &fragment_map,
         limits.max_fragment_nesting,
     )?;
-    root_shape(&root).map(|_| ())
+    root_shape(root).map(|_| ())
 }
 
 /// Index of the one subscription operation a request selects.
@@ -387,95 +389,12 @@ fn scope_root_selection(
     event_cid: &str,
     max_nesting: usize,
 ) -> Result<()> {
-    let mut field = single_root_field(selection_set, fragments, max_nesting)?;
+    let mut field = single_root_field(selection_set, fragments, max_nesting)?.clone();
     scope_root_field(&mut field, event_doc_id, event_cid)?;
     // The root becomes the resolved field. A fragment that fed only the root
     // is left unreferenced in the emitted document, which the executor's
     // parser does not mind.
     selection_set.items = vec![Selection::Field(field)];
-    Ok(())
-}
-
-/// Resolve a subscription's root selection to the one field it selects.
-///
-/// A root fragment is legal GraphQL: the spec's "exactly one root field" rule
-/// (5.2.3.1) is about the selection after fragments are expanded, not before.
-/// Expansion mirrors the query parser -- same cycle detection, and inline
-/// fragment type conditions are ignored for the same reason, that DefraDB has
-/// no interface or union types.
-fn single_root_field(
-    selection_set: &SelectionSet<'static, String>,
-    fragments: &FragmentMap<'_>,
-    max_nesting: usize,
-) -> Result<Field<'static, String>> {
-    let mut fields = Vec::new();
-    let walk = RootWalk {
-        fragments,
-        max_nesting,
-    };
-    collect_root_fields(
-        &selection_set.items,
-        &walk,
-        &mut RapidHashSet::new(),
-        0,
-        &mut fields,
-    )?;
-
-    if fields.len() != 1 {
-        return Err(QueryError::parse(format!(
-            "subscription must have exactly one root field, found {}",
-            fields.len()
-        )));
-    }
-    Ok(fields.remove(0))
-}
-
-/// What a root walk reads: the document's fragments and how deep they may
-/// nest.
-struct RootWalk<'walk, 'doc> {
-    fragments: &'walk FragmentMap<'doc>,
-    max_nesting: usize,
-}
-
-fn collect_root_fields(
-    items: &[Selection<'static, String>],
-    walk: &RootWalk<'_, '_>,
-    visiting: &mut RapidHashSet<String>,
-    depth: usize,
-    out: &mut Vec<Field<'static, String>>,
-) -> Result<()> {
-    if depth > walk.max_nesting {
-        return Err(crate::query_parse::fragment_nesting_error(walk.max_nesting));
-    }
-    let fragments = walk.fragments;
-
-    for item in items {
-        match item {
-            Selection::Field(field) => out.push(field.clone()),
-            Selection::InlineFragment(inline) => {
-                collect_root_fields(&inline.selection_set.items, walk, visiting, depth, out)?;
-            }
-            Selection::FragmentSpread(spread) => {
-                if !visiting.insert(spread.fragment_name.clone()) {
-                    return Err(QueryError::parse(format!(
-                        "circular fragment reference detected: '{}'",
-                        spread.fragment_name
-                    )));
-                }
-                let fragment = fragments.get(&spread.fragment_name).ok_or_else(|| {
-                    QueryError::parse(format!("Unknown fragment \"{}\".", spread.fragment_name))
-                })?;
-                collect_root_fields(
-                    &fragment.selection_set.items,
-                    walk,
-                    visiting,
-                    depth + 1,
-                    out,
-                )?;
-                visiting.remove(&spread.fragment_name);
-            }
-        }
-    }
     Ok(())
 }
 

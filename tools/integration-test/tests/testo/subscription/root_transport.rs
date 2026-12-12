@@ -125,6 +125,33 @@ fn nested_fragment_budget_errors_stay_on_sse() {
     .execute();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.roots")]
+fn repeated_root_fragments_keep_sse_transport() {
+    let mut dag = "subscription { ...F0 ...F0 }".to_owned();
+    for level in 0..8 {
+        dag.push_str(&format!(
+            " fragment F{level} on Subscription {{ ...F{} ...F{} }}",
+            level + 1,
+            level + 1,
+        ));
+    }
+    dag.push_str(" fragment F8 on Subscription { _nope { label } }");
+    scenario(
+        integration_test::scenario_id!(),
+        [SubscriptionRequest {
+            request: Some(dag.into()),
+            expected_http_error: Some(SubscriptionHttpError {
+                operation_name: None,
+                transport: SubscriptionTransport::Sse,
+                message: "Cannot query field \"_nope\" on type \"Subscription\".".into(),
+            }),
+            ..Default::default()
+        }],
+    )
+    .execute();
+}
+
 fn scenario<I>(id: &'static str, requests: I) -> TestCase
 where
     I: IntoIterator<Item = SubscriptionRequest>,
