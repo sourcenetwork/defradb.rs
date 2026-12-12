@@ -33,7 +33,7 @@ server = [
 ]
 # HTTP/2 serving on the HTTP server (pulls `h2` and `tokio-util` via `net`).
 http2 = ["net?/http2"]
-test-utils = ["server"]
+test-utils = ["server", "db/testing"]
 
 [lib]
 bench = false

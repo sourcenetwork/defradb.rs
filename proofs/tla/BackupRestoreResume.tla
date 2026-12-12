@@ -191,8 +191,19 @@
 \*     which writes the tuple under a key derived from the tuple itself, and
 \*     delete_relationship, which deletes that key and its index entry only
 \*     when the tuple exists, so removing a relationship is idempotent.
-\* The frame-entry check, the mark retry, the relationship reconciliation and
-\* the recorded-CID check are not written yet: they are the restore of #4114.
+\* The restore of #4114 is crates/database/db/src/backup/car_import/restore.rs
+\* Restore: it stores each block (Restore::flush), merges it through the
+\* merge handler, and marks the heads it merged merged (Restore::span,
+\* through the block store's mark_batch_as_merged). Run again, it reads
+\* every block again and the APPLIED guard and the merged mark skip what
+\* was done: its skip is per block, a finer grain than this model's
+\* frame-entry check, so a frame the model skips is one whose every block the
+\* code skips. A finished import records its trailer CID
+\* (car_import/record.rs record), and a recorded backup is skipped whole
+\* (car_import/record.rs imported), the reimport. Relationships are
+\* installed, never removed (car_import/state.rs store_relationships): the
+\* code restores full backups only and
+\* refuses an incremental one, so the removal of what a parent held is #4116's.
 \* The frames themselves are the compression cut of #4113, and the records are
 \* the state records of defra.backup.car.format.records.
 EXTENDS Naturals, Sequences

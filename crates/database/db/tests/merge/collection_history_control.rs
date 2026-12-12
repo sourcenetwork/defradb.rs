@@ -57,6 +57,7 @@ impl DriverFailure {
                 context: [3; 32],
                 generation: [4; 16],
                 reason: "bad ancestor".into(),
+                refusal: None,
             })),
             2 => MergeError::NeedsDecryptionKey(self.root),
             _ => MergeError::DepthExceeded {

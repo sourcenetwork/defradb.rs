@@ -140,11 +140,47 @@ async fn view_add_rejects_oversized_body() {
     );
 }
 
+/// A backup import to `config`'s server whose body is `body_len` bytes and
+/// that declares `declared` as its length, if any.
+async fn post_import(config: ServerConfig, declared: Option<usize>, body_len: usize) -> StatusCode {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/backup/import")
+        .header("content-type", "application/vnd.ipld.car+zstd");
+    if let Some(length) = declared {
+        request = request.header("content-length", length);
+    }
+    server(config)
+        .router()
+        .expect("router builds")
+        .oneshot(request.body(Body::from("x".repeat(body_len))).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+/// `max_backup_size` counts an import's bytes: an upload declaring more is
+/// refused before it is read, one declaring no length cannot be bounded
+/// before it starts and is refused too, and one sending more than it
+/// declared is stopped once its count passes the cap.
 #[nuclei::test]
-async fn backup_import_rejects_oversized_body() {
+#[mantra_macros::req_test("defra.backup.car.import.size")]
+async fn a_backup_import_over_max_backup_size_is_refused() {
     assert_eq!(
-        post(backup_limited(), "/api/v1/backup/import", OVERSIZED).await,
+        post_import(backup_limited(), Some(OVERSIZED), OVERSIZED).await,
         StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        post_import(backup_limited(), None, OVERSIZED).await,
+        StatusCode::LENGTH_REQUIRED
+    );
+    assert_eq!(
+        post_import(backup_limited(), Some(LIMIT as usize), OVERSIZED).await,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        post_import(backup_limited(), Some(LIMIT as usize), LIMIT as usize).await,
+        StatusCode::OK
     );
 }
 
@@ -177,47 +213,20 @@ async fn zero_means_unlimited() {
     );
 }
 
-/// `--max-backup-size` used to be unable to raise the effective cap: the
-/// handler carried its own hardcoded 100 MiB check that the route layer never
-/// saw, so `0` did not mean unlimited and a larger flag value did nothing.
-/// The bound now lives entirely in the flag, whose default preserves the
-/// backstop the hardcoded check used to provide.
-#[test]
-fn backup_import_is_capped_by_default() {
-    let config = ServerConfig::default();
-    assert_eq!(
-        config.max_backup_size,
-        100 * 1024 * 1024,
-        "a default node must keep the 100 MiB import backstop"
-    );
-    assert_eq!(
-        server(config.clone()).route_body_limit(config.max_backup_size),
-        Some(100 * 1024 * 1024)
-    );
-}
-
-#[test]
-fn explicit_zero_disables_the_backup_cap() {
-    let config = ServerConfig {
-        max_backup_size: 0,
-        ..Default::default()
-    };
-    assert_eq!(
-        server(config.clone()).route_body_limit(config.max_backup_size),
-        None,
-        "0 must mean unlimited, as the flag documents"
-    );
-}
-
-/// The flag must be able to raise the cap, not only lower it.
+/// An import streams its body: neither the global body limit nor a default
+/// cap bounds it.
 #[nuclei::test]
-async fn backup_import_accepts_a_body_above_the_old_hardcoded_check() {
+#[mantra_macros::req_test("defra.backup.car.import.size")]
+async fn a_backup_import_is_not_bound_by_the_body_limit() {
+    assert_eq!(ServerConfig::default().max_backup_size, 0);
     let config = ServerConfig {
-        max_backup_size: 0,
+        max_body_size: LIMIT,
         ..Default::default()
     };
-    let status = post(config, "/api/v1/backup/import", ABOVE_AXUM_DEFAULT).await;
-    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        post_import(config, None, ABOVE_AXUM_DEFAULT).await,
+        StatusCode::OK
+    );
 }
 
 /// The interaction that could have made this whole fix inert: when
@@ -528,6 +537,44 @@ fn a_backup_export_is_not_bound_by_the_request_timeout() {
         );
         release.set();
         assert_eq!(export.await.unwrap().unwrap().status(), StatusCode::OK);
+    });
+}
+
+/// A backup import reads its upload for as long as the upload takes: the
+/// request timeout leaves its route out too.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn a_backup_import_is_not_bound_by_the_request_timeout() {
+    edge::testing::paused(|edge| async move {
+        let router = server_on(
+            ServerConfig {
+                request_timeout: 1,
+                ..Default::default()
+            },
+            edge.clone(),
+        )
+        .router()
+        .expect("router builds");
+
+        let entered = std::sync::Arc::new(regolith::sync::Event::new());
+        let release = std::sync::Arc::new(regolith::sync::Event::new());
+        let import = edge
+            .spawn(router.oneshot(gated_request(
+                "/api/v1/backup/import",
+                b"backup",
+                entered.clone(),
+                release.clone(),
+            )))
+            .within(std::time::Duration::MAX);
+        entered.wait().await;
+        assert!(
+            nuclei::time::timeout(UNTIL_IDLE, std::future::pending::<()>())
+                .await
+                .is_err(),
+            "a pending future never completes"
+        );
+        release.set();
+        assert_eq!(import.await.unwrap().unwrap().status(), StatusCode::OK);
     });
 }
 

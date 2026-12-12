@@ -3,10 +3,10 @@ use super::{Axis::*, Property, Tier::*};
 /// The crates this family's models cover.
 pub(super) const CRATES: &str = "db, blockstore, car (#3293)";
 
-// The CAR codec's models anchor the code #4112 lands and the export's anchor
-// `backup/car_export`, which #4113 lands, so those anchors name functions on
-// disk. The restore (#4114, #4116) models anchor the merge a restore replays
-// through, where that phase's code is still to land.
+// The CAR codec's models anchor the code #4112 lands, the export's anchor
+// `backup/car_export`, which #4113 lands, and the restore's anchor
+// `backup/car_import`, which #4114 lands, and the merge a restore replays
+// through; so every anchor names functions on disk.
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "CAR block backup",
@@ -21,19 +21,19 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "CAR block backup",
         name: "INV_NoStall / INV_AllMerged / INV_AllApplied / INV_SameHeads: a restore in stream order meets every block's definition, key, signature and linked fields before the block and a chunk delete after its parent's delete, applies every field delta (a missing key stops the restore instead of skipping the field), and ends with the source's head set in any parent order",
         axis: Tla,
-        anchor: "crates/database/db/src/merge/merge_handler/composite.rs process_composite_delta_merge; crates/database/db/src/merge/merge_handler/encryption.rs decrypt_block_data_from; crates/database/db/src/chunk/peer_delete.rs delete_verdict; crates/database/db/src/merge/merge_handler/batch.rs try_batch_merge; crates/database/db/src/block/heads/document.rs publish",
+        anchor: "crates/database/db/src/backup/car_import/restore.rs Restore::block, Restore::span, Restore::merge_awaited, Restore::flush, merge, applied; crates/database/db/src/merge/merge_handler/composite_fields.rs handle_encryption; crates/database/db/src/merge/merge_handler/error.rs MergeError::RestoreKeyMissing; crates/database/db/src/merge/merge_handler/composite.rs process_composite_delta_merge; crates/database/db/src/merge/merge_handler/encryption.rs decrypt_block_data_from; crates/database/db/src/chunk/peer_delete.rs delete_verdict; crates/database/db/src/merge/merge_handler/batch.rs try_batch_merge; crates/database/db/src/block/heads/document.rs publish",
         model_ref: "MC_BackupRestoreOrder_{Green,Green_ChildFirst,Red_DataBeforeDefinition,Red_FieldDefAfterCollection,Red_NewerVersionFirst,Red_DataBeforeKey,Red_DataBeforeKeyGuarded,Red_CompositeBeforeField,Red_SignatureAfterBlock,Red_ChunkDeleteFirst,Red_NoAheadHold}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs an_import_pushed_in_small_pieces_lands_every_document, an_import_into_an_empty_node_gives_back_the_same_documents, an_import_reads_an_encrypted_document_back_with_its_key, an_import_whose_key_comes_after_its_document_is_refused; tools/integration-test/tests/testo/chunk/embed_backup.rs importing_an_articles_backup_brings_its_chunk_vectors_without_the_model",
     },
     Property {
         family: "CAR block backup",
         name: "INV_ExactlyOnce / INV_Complete / INV_NoRewalk / INV_ReimportNoOp / INV_LocalKept / PROP_Finishes: a restore run again after a crash or a lost merged mark skips exactly the frames whose blocks are finalized and whose relationships are reconciled, applies every delta once, retries lost marks, removes only relationships the chain revoked, finishes once crashes stop, and a second import of a finished backup changes nothing",
         axis: Tla,
-        anchor: "crates/engine/blockstore/src/traits.rs put, mark_as_merged; crates/database/db/src/merge/merge_handler/batch.rs process_block_in_txn; crates/database/db/src/merge/merge_handler/field_ops.rs apply_field_op_once",
+        anchor: "crates/database/db/src/backup/car_import/restore.rs Restore::flush, Restore::created; crates/database/db/src/backup/car_import/record.rs record, imported, genesis_mark, doc_mark; crates/database/db/src/backup/car_import/state.rs store_relationships; crates/engine/blockstore/src/traits.rs put, mark_as_merged; crates/database/db/src/merge/merge_handler/batch.rs process_block_in_txn; crates/database/db/src/merge/merge_handler/field_ops.rs apply_field_op_once",
         model_ref: "MC_BackupRestoreResume_{Green,Red_SkipStored,Red_NoMergeGuard,Red_NoMarkRetry,Red_SkipIgnoresRecords,Red_WalkFinishedFrame,Red_InsertOnly,Red_SkipBeforeRemoval,Red_RemoveLocal,Red_ReimportReconciles}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs a_cut_off_import_fails_and_the_whole_file_finishes_it, an_import_into_a_node_with_data_adds_and_a_second_changes_nothing",
     },
     Property {
         family: "CAR block backup",

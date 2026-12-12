@@ -40,7 +40,8 @@ trailer must follow. The trailer record is the last record of the stream, so
 `ArchiveReader` in `crates/building-blocks/car/src/reader.rs` checks that the
 sections it read end with one and reports `backup is truncated: no trailer` when
 they do not, whatever the file stopped inside; resuming a truncated import is the
-restore's (planned #4114). This model proves the framing.
+restore's (`crates/database/db/src/backup/car_import/restore.rs`, #4114). This
+model proves the framing.
 
 Assumed, not modelled: the block payload is opaque bytes (its DAG-CBOR is
 modelled elsewhere) and the header bytes are not parsed (`{version, roots}` is
@@ -61,8 +62,9 @@ reads a section length, takes that many bytes, reads a CID off their front with
 section until the rest arrives, refusing a section shorter than its CID. The
 CAR header it takes first is `CarHeader` in the same file, and the p2p CAR those
 sections came from is still `decode_car` in `crates/database/p2p/src/sync/car.rs`.
-The export that feeds this codec is planned (#4113), and what an import does with
-the sections is planned (#4114).
+The export that feeds this codec is `crates/database/db/src/backup/car_export`
+(#4113), and the import that reads its sections is
+`crates/database/db/src/backup/car_import` (#4114).
 -/
 
 namespace CarSection

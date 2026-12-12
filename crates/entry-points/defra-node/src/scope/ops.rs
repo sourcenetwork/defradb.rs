@@ -371,10 +371,11 @@ macro_rules! standalone_ops {
             /// the `read-document` check its HTTP route applies.
             fn print_dump() -> crate::Result<Vec<String>>;
 
-            /// Import the documents of backup `data`; they get new document
-            /// IDs, as Go's import gives them. One admitted request, run to
-            /// its end if its caller stops waiting. Go's `BasicImport`.
-            fn import_backup(data: &str) -> crate::Result<()>;
+            /// Starts a block backup import (`defra.backup.car.import`):
+            /// push the file into the upload, then finish it. Every refusal
+            /// comes here, before the file's first byte is read.
+            #[cfg(not(target_arch = "wasm32"))]
+            fn import_backup() -> crate::Result<db::backup::BackupUpload>;
 
             /// What `actor` still owes the remote document ACP provider, for
             /// that actor or the node's principal.

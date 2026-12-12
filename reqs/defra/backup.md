@@ -4,13 +4,15 @@
 
 A backup is a file holding the blocks a node's documents are made of, not their values. Importing it into another node gives back the same documents: the same document IDs, the same commits and signatures, the same CRDT state, and the same answers to every query. It replaces the JSON backup, which recreated each document under a new ID and lost its history. This is a Rust-only format; Go's JSON backup is not read or written.
 
-These requirements describe the CAR backup that #3293 builds. `backup export` writes it (#4113). Until #4114 switches `backup import` over, that command still reads the JSON backup that `defra.backup.import.*` and `defra.node_options.development` describe; #4114 retires or rewrites those requirements as it changes the behaviour. Where the two disagree (who may run them, whether imported documents replicate, document IDs), the CAR backup's rule here is the one being built.
+These requirements describe the CAR backup that #3293 builds. `backup export` writes it (#4113) and `backup import` reads it (#4114). The JSON backup and its import are gone: a JSON backup, from an older version or from Go, is refused (`defra.backup.car.import.not_a_backup`), and a Go node's documents move to this node by replication, whose blocks and CIDs are the same, not by a backup.
 
 # `defra.backup.car.access`: Who may export and import
 
 - **Parents:** ["defra.backup.car"]
 
 With node ACP enabled, exporting a backup needs the node permission `backup-export` and importing one needs `backup-import`, on every client: the embedded node, HTTP, the CLI and FFI. The node owner and the node's admins hold both, as they hold every other node permission; another identity holds one only once it is granted it. An identity without the permission, or no identity, is refused before anything is read or written, with `not authorized to perform operation. Permission: backup-export` for an export and `not authorized to perform operation. Permission: backup-import` for an import. A backup holds every document whatever its document ACP, so neither permission comes with `read-document` or `update-document`. With node ACP disabled, only a node in development mode exports or imports; any other node refuses with `operation not permitted whilst development mode is disabled` (HTTP status 403).
+
+An import refused for either reason reads no byte of the file and writes nothing; the refusal comes before the upload is taken, so over HTTP it answers before the body is read.
 
 # `defra.backup.car.export`: Exporting
 
@@ -107,7 +109,11 @@ The header comes first, then the collection definitions with their versions olde
 
 - **Parents:** ["defra.backup.car"]
 
-`defradb client backup import <file>`, `POST /api/v0/backup/import` with the file as the body, and `defra_backup_import` import a backup.
+`defradb client backup import <file>`, `POST /api/v0/backup/import` with the file as the body, and `defra_backup_import` import a backup. The node reads the file as it arrives and holds a bounded part of it at a time, whatever its size: each block is checked and merged as it is read, never the whole file in memory. The import drives its own merges through the merge handler in the file's order, never through the deferred re-drive or the P2P merge coordinator, which merge in arrival order. A file that would make the node hold more than that bound fails, before the node holds it: definitions, policies and records before the first document over 32 MiB or 65536 records with `backup prelude is larger than an import holds: over 33554432 bytes of definitions and policies or 65536 records`, more than 4096 signatures whose blocks have not come with `backup holds more than 4096 signatures whose blocks have not come`, and more than 1048576 heads named and not yet held with `backup names more than 1048576 heads it has not held yet`.
+
+The import checks before each of its writes that its caller may still import: a `backup-import` permission revoked while it runs stops it with the error a refused import gives, and what was written before stays. An embedded node runs the import as one of its requests: shutdown refuses an import that has not started, with `the network runtime is shutting down`, and waits for one under way to end. When the import fails over HTTP early in a large file, the CLI and the HTTP client report the import's error, not the connection the node closed on the rest of the upload.
+
+Over HTTP the import is exempt from the server's request timeout and from its request body limit: its only size limit is `max_backup_size` (`defra.backup.car.import.size`). The CLI streams the file as the request body with its length declared, on a client with no whole-request time limit, and sends it once, never retrying it. When the node takes no more of the file, and has not answered, for two minutes, the CLI gives up with `the backup import stalled: the server took nothing for 120 s`.
 
 # `defra.backup.car.import.faithful`: An import gives back the same documents
 
@@ -121,31 +127,33 @@ A collection that is a downsample source restores its documents too, although th
 
 - **Parents:** ["defra.backup.car.import"]
 
-Imported into a node that already has documents, a backup merges like blocks received from a peer: a document both hold ends with both histories merged, and documents only the node has are untouched. A collection of the same name with a different collection ID fails the import with `collection <name> exists with a different collection ID`, and a local policy ID holding a different policy fails it with `policy <id> exists with a different body`, both before any document is written. A unique index the merged documents violate fails as a peer's merge would.
+Imported into a node that already has documents, a backup merges like blocks received from a peer: a document both hold ends with both histories merged, and documents only the node has are untouched. A block of a document the node held before is checked as a peer's is: one signed by an identity that may not update the protected document fails with `backup block <cid> was not merged: signer <did> lacks update permission on protected document <docID>`. Whether a document is one the node held is told from the document a head's own history belongs to, not from the genesis its record names: a record whose head belongs to another document fails with `backup head <cid> belongs to document <docID>, not to document <docID> its record names` before the head is merged. A collection record names no document, so it may name only its collection's own heads: one naming a document's head fails with `backup collection record for <collectionID> names head <cid>, which belongs to document <docID>` before the head is merged. A collection of the same name with a different collection ID fails the import with `collection <name> exists with a different collection ID`, and a local policy ID holding a different policy fails it with `policy <id> exists with a different body`, both before any document is written. A backup that gives a policy to a collection version the node serves without one fails with `backup gives collection version <versionID> a policy, but this node serves it without one`. A unique index the merged documents violate fails as a peer's merge would. Every block must merge or be one the node holds already: any other skip or rejection fails with `backup block <cid> was not merged: <reason>`.
 
 # `defra.backup.car.import.local`: An import stays on this node
 
 - **Parents:** ["defra.backup.car.import"]
 
-An import is not replication. Imported documents are not pushed to replicators, the node's replication filter does not drop any, and no peer is asked for a block or a key: everything comes from the file. Subscribers see each imported document's update as they would a peer's merge.
+An import is not replication. Imported documents are not pushed to replicators, the node's replication filter does not drop any, and no peer is asked for a block or a key: everything comes from the file. Subscribers see each imported document's update as they would a peer's merge. A downsampled view fed by a collection the import restores is not fed by the import's documents.
 
 # `defra.backup.car.import.integrity`: A damaged file is refused
 
 - **Parents:** ["defra.backup.car.import"]
 
-Each block's bytes are checked against its CID before anything of its document is written: a mismatch fails with `backup block does not match its CID: <cid>`. A block whose signature does not verify fails with `backup block <cid> has an invalid signature`. A file that ends before its trailer fails with `backup is truncated: no trailer`, and a frame whose checksum fails with `backup frame <n> is corrupt`. When the trailer is read, the import checks its block count, byte count and digest against the blocks it read; a mismatch fails with `backup trailer does not match its contents`, and the import is not recorded as completed. Documents imported before a failure stay imported.
+Each block's bytes are checked against its CID before anything of its document is written: a mismatch fails with `backup block does not match its CID: <cid>`. A block whose signature does not verify fails with `backup block <cid> has an invalid signature`. A file that ends before its trailer fails with `backup is truncated: no trailer`, and a frame whose checksum fails with `backup frame <n> is corrupt`. A version, policy or lens record after the definitions ended fails with `backup <kind> record is out of order: it comes after the definitions ended`. When the trailer is read, the import checks its block count, byte count and digest against the blocks it read; a mismatch fails with `backup trailer does not match its contents`, and the import is not recorded as completed. Documents imported before a failure stay imported.
 
 # `defra.backup.car.import.resume`: An import can be run again
 
 - **Parents:** ["defra.backup.car.import"]
 
-An import interrupted part way (the node stopped, the connection dropped) finishes when it is run again from the start, skipping the frames whose blocks are all already merged and whose records are all applied. A completed import records its backup's trailer CID on the node, and importing a backup the node has recorded changes nothing: no counter is applied twice, no commit is added, and no relationship is added or removed, even one granted or revoked on the node since the first import.
+An import interrupted part way (the node stopped, the connection dropped) finishes when it is run again from the start: the second run checks every block again and skips each one already merged and each record already applied, so the node keeps no progress of its own beyond what it stored and the documents it marked as created by the backup. A completed import records its backup's trailer CID on the node, and importing a backup the node has recorded changes nothing: no counter is applied twice, no commit is added, and no relationship is added or removed, even one granted or revoked on the node since the first import. A file with a recorded header and another trailer applies nothing either, and fails once its trailer is read with `backup was imported before with trailer CID <recorded>, and this file's trailer CID is <trailer>`.
 
 # `defra.backup.car.import.access_control`: Owners and relationships come back
 
 - **Parents:** ["defra.backup.car.import"]
 
-With local document ACP, an imported document has the owner it had, and every relationship granted on it since is restored: an identity that could read or update it on the exporting node can on the importing node, and no other can. With remote ACP (Vera), the backup carries no relationships; the importing node reads them from the chain.
+With local document ACP, an imported document has the owner it had, and every relationship granted on it since is restored: an identity that could read or update it on the exporting node can on the importing node, and no other can. A relationship is restored only on a document the backup created on this node, and only if it suits its policy as a relationship added on the node must (a relation its policy does not declare fails with `relation not found: <relation> in resource <resource>`): a relationship on a document the node held before fails with `backup relationship names document <docID>, which this import did not create`. With remote ACP (Vera), the backup carries no relationships; the importing node reads them from the chain.
+
+A node on remote document ACP cannot store policies or relationships of its own, so it refuses a backup that holds any (one exported from a node with local document ACP, with a collection that has a policy) rather than restore its documents without them. It fails with `backup holds document access control policies and relationships, which a node on remote document ACP cannot restore: import it into a node with local document ACP, or export it again without the collections that have a policy`. The policies come in the file before any document, so the refusal comes before the import writes anything.
 
 # `defra.backup.car.import.encrypted`: Encrypted documents read back
 
@@ -153,11 +161,23 @@ With local document ACP, an imported document has the owner it had, and every re
 
 An encrypted document exported with `--include-keys` reads back decrypted on the importing node, for the identities allowed to read it, without asking any peer for its key.
 
+# `defra.backup.car.import.missing_key`: A document whose key the file has not delivered is refused
+
+- **Parents:** ["defra.backup.car.import"]
+
+A backup's encryption keys come before the blocks that decrypt with them (`defra.backup.car.format.order`). An import that reaches a document whose encrypted field it cannot decrypt, because the file had not delivered the field's key by the time the document's blocks were merged, fails with `backup is missing the encryption key for document <docID>` instead of restoring the document without the field. The document is not restored; documents before it stay restored. A peer's merge is unchanged: it still skips a field it cannot decrypt.
+
 # `defra.backup.car.import.not_a_backup`: A JSON or foreign file is refused
 
 - **Parents:** ["defra.backup.car.import"]
 
 A file that is not a backup, including a JSON backup from an older version or from Go, fails with `the file is not a DefraDB backup`, and nothing is written.
+
+# `defra.backup.car.import.size`: A node may cap the size of an import over HTTP
+
+- **Parents:** ["defra.backup.car.import"]
+
+`defradb start --max-backup-size <bytes>` (config `api.max_backup_size`) caps the bytes a backup import may upload over HTTP. It is 0 by default, and 0 means no cap. Under a cap, an upload must declare its length: one that declares none is refused with `backup import needs a Content-Length when max_backup_size is set` (HTTP status 411), and one that declares more than the cap is refused with `backup is larger than max_backup_size: <n> bytes` (HTTP status 413), `<n>` being the cap; both refusals come before the body is read, so nothing is restored. The bytes are also counted against the cap as they stream, and the import fails with the same 413 error at the byte that passes it. The CLI declares the file's length, so the node refuses a backup over the cap before it reads any of it. The embedded node and FFI have no cap.
 
 # `defra.backup.car.verify`: Verifying a backup without a node
 

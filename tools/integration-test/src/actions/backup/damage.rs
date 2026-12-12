@@ -1,10 +1,46 @@
+use car::record::{PolicyRef, Record, StateRecord};
+use car::{ArchiveReader, ArchiveWriter, Event, FrameWriter, ReaderOptions, WriterOptions};
+use cid::Cid;
+use defra_core::block::{generate_cid_from_bytes, Block, Encryption, Signature};
+use defra_core::block_signature::{SignatureHeader, SignatureType};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use testo::prelude::*;
 
 use crate::test_case::State;
 
-/// Damages a backup the test wrote, as a cut-off copy or a bad disk would:
-/// keeps only its first `keep` bytes, then flips every bit of its middle
+/// Damages a backup the test wrote, as a cut-off copy, a bad disk or a
+/// careless or hostile tool would. First writes it again, a valid file,
+/// with every rewrite asked for:
+/// - `keys_late`: each encryption block moved to just after the next record,
+///   so the blocks whose fields it opens come before it;
+/// - `prelude_padding`: that many bytes of blocks no node reads, right after
+///   the header, before the definitions end;
+/// - `stray_signatures`: that many signatures no block names, after the
+///   first document record;
+/// - `unsigned`: every signature dropped; the first block that named one
+///   is kept as the capture `unsigned`;
+/// - `late_block`: a block no record names, just before the trailer, kept
+///   as the capture `lateBlock`;
+/// - `end_padding`: that many bytes of blocks no record names, that do not
+///   compress, just before the trailer;
+/// - `version_policy`: each version record without a policy given this one;
+/// - `relationship_object`: each relationship record's document replaced by
+///   the capture of that name;
+/// - `relationship_relation`: each relationship record's relation replaced
+///   by this one;
+/// - `policy_late`: each policy record moved to after the first document
+///   record;
+/// - `forge_genesis`: each document record whose heads hold no genesis
+///   given the genesis of the first document whose heads hold its own,
+///   that genesis block written again right after the record;
+/// - `tamper_block`: the first block after the first document record with
+///   its last byte flipped under the CID it had, kept as the capture
+///   `tampered`; every other section as it was;
+/// - `forge_coll`: each document record whose heads hold no genesis written
+///   as a collection record of its collection with the same heads.
+///
+/// Then keeps only its first `keep` bytes, and flips every bit of its middle
 /// byte when `flip_middle` is set.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +52,49 @@ pub struct DamageBackup {
     pub keep: Option<usize>,
     #[serde(default)]
     pub flip_middle: bool,
+    #[serde(default)]
+    pub keys_late: bool,
+    #[serde(default)]
+    pub prelude_padding: usize,
+    #[serde(default)]
+    pub stray_signatures: usize,
+    #[serde(default)]
+    pub unsigned: bool,
+    #[serde(default)]
+    pub late_block: bool,
+    #[serde(default)]
+    pub end_padding: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_policy: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relationship_object: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relationship_relation: Option<String>,
+    #[serde(default)]
+    pub policy_late: bool,
+    #[serde(default)]
+    pub forge_genesis: bool,
+    #[serde(default)]
+    pub tamper_block: bool,
+    #[serde(default)]
+    pub forge_coll: bool,
+}
+
+impl DamageBackup {
+    fn rewrites(&self) -> bool {
+        self.keys_late
+            || self.prelude_padding > 0
+            || self.stray_signatures > 0
+            || self.unsigned
+            || self.late_block
+            || self.end_padding > 0
+            || self.version_policy.is_some()
+            || self.relationship_object.is_some()
+            || self.relationship_relation.is_some()
+            || self.policy_late
+            || self.forge_genesis
+            || self.forge_coll
+    }
 }
 
 impl Action for DamageBackup {
@@ -28,6 +107,25 @@ impl Action for DamageBackup {
             .unwrap_or_else(|e| panic!("no backup directory: {e}"));
         let mut bytes =
             std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        if self.rewrites() {
+            let object =
+                self.relationship_object
+                    .as_ref()
+                    .map(|name| match state.captures.get(name) {
+                        Some(Value::String(object)) => object.clone(),
+                        other => panic!("capture {name} is not a document ID: {other:?}"),
+                    });
+            let mut captured = Vec::new();
+            bytes = rewrite(self, object.as_deref(), &bytes, &mut captured)
+                .unwrap_or_else(|e| panic!("rewrite {}: {e}", path.display()));
+            capture(state, captured);
+        }
+        if self.tamper_block {
+            let mut captured = Vec::new();
+            bytes = tamper(&bytes, &mut captured)
+                .unwrap_or_else(|e| panic!("tamper {}: {e}", path.display()));
+            capture(state, captured);
+        }
         if let Some(keep) = self.keep {
             bytes.truncate(keep);
         }
@@ -37,4 +135,277 @@ impl Action for DamageBackup {
         }
         std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
     }
+}
+
+fn capture(state: &mut State, captured: Vec<(&'static str, Cid)>) {
+    for (name, cid) in captured {
+        state
+            .captures
+            .insert(name.to_owned(), Value::String(cid.to_string()));
+    }
+}
+
+/// The backup `bytes` framed again section by section, as the writer would,
+/// but with the first block after the first document record holding other
+/// bytes than its CID names: the writer refuses such a block, so the
+/// sections are framed here. That CID goes in `captured` as `tampered`.
+fn tamper(bytes: &[u8], captured: &mut Vec<(&'static str, Cid)>) -> car::Result<Vec<u8>> {
+    let options = WriterOptions::default();
+    let mut frames = FrameWriter::new(options.frame_target, options.compression_level)?;
+    let mut out = Vec::new();
+    let mut after_doc = false;
+    let section = |frames: &mut FrameWriter, cid: Option<&Cid>, body: &[u8]| {
+        let mut item = cid.map(Cid::to_bytes).unwrap_or_default();
+        item.extend_from_slice(body);
+        let mut piece = Vec::with_capacity(item.len() + 10);
+        car::encode_varint(item.len() as u64, &mut piece);
+        piece.extend_from_slice(&item);
+        frames.section(&piece)
+    };
+    for event in events(bytes)? {
+        let (cid, body) = match event {
+            Event::Header(header) => {
+                let body = header.encode()?;
+                let cid = car::record_cid(&body)?;
+                let root = car::CarHeader::new(cid).encode()?;
+                out.extend(section(&mut frames, None, &root)?);
+                (cid, body)
+            }
+            Event::Block { cid, mut bytes } => {
+                if after_doc && captured.is_empty() {
+                    if let Some(last) = bytes.last_mut() {
+                        *last ^= 0x01;
+                    }
+                    captured.push(("tampered", cid));
+                }
+                (cid, bytes)
+            }
+            Event::Record(record) => {
+                after_doc |= matches!(record, Record::Doc(_));
+                let body = record.encode()?;
+                (car::record_cid(&body)?, body)
+            }
+            Event::Trailer { record, cid } => (cid, record.encode()?),
+            Event::Unknown { .. } | Event::End => continue,
+        };
+        out.extend(section(&mut frames, Some(&cid), &body)?);
+    }
+    out.extend(frames.finish()?.0);
+    Ok(out.concat())
+}
+
+/// Whether `bytes` are an encryption block, told apart as the import tells
+/// them: neither a block nor a signature, and an encryption block's shape.
+fn is_encryption(bytes: &[u8]) -> bool {
+    Block::from_dag_cbor(bytes).is_err()
+        && serde_ipld_dagcbor::from_slice::<Signature>(bytes).is_err()
+        && Encryption::from_dag_cbor(bytes).is_ok()
+}
+
+fn is_signature(bytes: &[u8]) -> bool {
+    Block::from_dag_cbor(bytes).is_err()
+        && serde_ipld_dagcbor::from_slice::<Signature>(bytes).is_ok()
+}
+
+/// The largest block a padding writes.
+const PAD_BLOCK: usize = 1 << 20;
+
+/// Blocks no node reads, `total` bytes together, each its own: `seed` and a
+/// counter fill them, so they compress unless `noisy`, when a xorshift
+/// stream does.
+fn padding(total: usize, seed: u8, noisy: bool) -> Vec<(Cid, Vec<u8>)> {
+    let mut blocks = Vec::new();
+    let mut state = 0x9e37_79b9_7f4a_7c15u64 ^ u64::from(seed);
+    let mut left = total;
+    let mut count = 0u32;
+    while left > 0 {
+        let size = left.clamp(4, PAD_BLOCK);
+        let mut bytes = vec![seed; size];
+        bytes[..4].copy_from_slice(&count.to_be_bytes());
+        if noisy {
+            for byte in bytes.iter_mut().skip(4) {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                *byte = state as u8;
+            }
+        }
+        let cid = generate_cid_from_bytes(&bytes).expect("a CID for padding");
+        blocks.push((cid, bytes));
+        left = left.saturating_sub(size);
+        count += 1;
+    }
+    blocks
+}
+
+/// Signatures no block names, `count` of them, each its own.
+fn stray_signatures(count: usize) -> Vec<(Cid, Vec<u8>)> {
+    (0..count)
+        .map(|index| {
+            let signature = Signature {
+                header: SignatureHeader::new(
+                    SignatureType::ES256K,
+                    (index as u64).to_be_bytes().to_vec(),
+                ),
+                value: vec![0; 64],
+            };
+            let bytes = serde_ipld_dagcbor::to_vec(&signature).expect("a signature encodes");
+            let cid = generate_cid_from_bytes(&bytes).expect("a CID for a signature");
+            (cid, bytes)
+        })
+        .collect()
+}
+
+fn events(bytes: &[u8]) -> car::Result<Vec<Event>> {
+    let mut reader = ArchiveReader::new(ReaderOptions::default())?;
+    let mut events = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (now, later) = rest.split_at(reader.input_room().clamp(1, rest.len()));
+        reader.feed(now)?;
+        while let Some(event) = reader.next_event()? {
+            events.push(event);
+        }
+        rest = later;
+    }
+    events.extend(reader.finish()?);
+    Ok(events)
+}
+
+/// The backup `bytes` written again, a valid file, with `damage`'s rewrites;
+/// the CIDs it keeps as captures go in `captured`.
+fn rewrite(
+    damage: &DamageBackup,
+    object: Option<&str>,
+    bytes: &[u8],
+    captured: &mut Vec<(&'static str, Cid)>,
+) -> car::Result<Vec<u8>> {
+    let mut writer = ArchiveWriter::new(WriterOptions::default())?;
+    let mut out = Vec::new();
+    let mut held: Vec<(Cid, Vec<u8>)> = Vec::new();
+    let mut late_policies: Vec<Record> = Vec::new();
+    let mut first_doc = true;
+    let all = events(bytes)?;
+    // The genesis a forged record names, with its block.
+    let fresh: Option<(Cid, Vec<u8>)> = damage
+        .forge_genesis
+        .then(|| {
+            all.iter().find_map(|event| match event {
+                Event::Record(Record::Doc(doc)) if doc.heads.contains(&doc.genesis) => {
+                    Some(doc.genesis)
+                }
+                _ => None,
+            })
+        })
+        .flatten()
+        .and_then(|genesis| {
+            all.iter().find_map(|event| match event {
+                Event::Block { cid, bytes } if *cid == genesis => Some((*cid, bytes.clone())),
+                _ => None,
+            })
+        });
+    let mut forged_block: Option<(Cid, Vec<u8>)> = None;
+    for event in all {
+        let mut chunks = Vec::new();
+        let mut release = false;
+        match event {
+            Event::Header(header) => {
+                chunks.extend(writer.header(&header)?);
+                for (cid, bytes) in padding(damage.prelude_padding, 0x5a, false) {
+                    chunks.extend(writer.block(&cid, &bytes)?);
+                }
+            }
+            Event::Block { cid, bytes } if damage.keys_late && is_encryption(&bytes) => {
+                held.push((cid, bytes));
+                continue;
+            }
+            Event::Block { bytes, .. } if damage.unsigned && is_signature(&bytes) => continue,
+            Event::Block { cid, bytes } => {
+                if damage.unsigned
+                    && !captured.iter().any(|(name, _)| *name == "unsigned")
+                    && Block::from_dag_cbor(&bytes).is_ok_and(|block| block.signature.is_some())
+                {
+                    captured.push(("unsigned", cid));
+                }
+                chunks.extend(writer.block(&cid, &bytes)?);
+            }
+            Event::Record(Record::Doc(doc))
+                if damage.forge_coll && !doc.heads.contains(&doc.genesis) =>
+            {
+                let coll = car::record::CollRecord::new(doc.collection_id, doc.heads.clone());
+                chunks.extend(writer.record(&Record::Coll(coll))?);
+                release = true;
+            }
+            Event::Record(Record::State(StateRecord::Policy(policy))) if damage.policy_late => {
+                late_policies.push(Record::State(StateRecord::Policy(policy)));
+                continue;
+            }
+            Event::Record(mut record) => {
+                if let (Record::Doc(doc), Some((genesis, block))) = (&mut record, &fresh) {
+                    if !doc.heads.contains(&doc.genesis) {
+                        doc.genesis = *genesis;
+                        forged_block = Some((*genesis, block.clone()));
+                    }
+                }
+                match &mut record {
+                    Record::State(StateRecord::Version(version)) => {
+                        if let (None, Some((id, resource))) =
+                            (&version.policy, &damage.version_policy)
+                        {
+                            version.policy = Some(PolicyRef {
+                                id: id.clone(),
+                                resource: resource.clone(),
+                            });
+                        }
+                    }
+                    Record::State(StateRecord::Relationship(relationship)) => {
+                        if let Some(object) = object {
+                            relationship.object = object.to_owned();
+                        }
+                        if let Some(relation) = &damage.relationship_relation {
+                            relationship.relation = relation.clone();
+                        }
+                    }
+                    _ => {}
+                }
+                let doc = matches!(record, Record::Doc(_));
+                chunks.extend(writer.record(&record)?);
+                if let Some((cid, bytes)) = forged_block.take() {
+                    chunks.extend(writer.block(&cid, &bytes)?);
+                }
+                if doc && first_doc {
+                    first_doc = false;
+                    for (cid, bytes) in stray_signatures(damage.stray_signatures) {
+                        chunks.extend(writer.block(&cid, &bytes)?);
+                    }
+                    for record in late_policies.drain(..) {
+                        chunks.extend(writer.record(&record)?);
+                    }
+                }
+                release = true;
+            }
+            Event::Trailer { .. } => {
+                for (cid, bytes) in held.drain(..) {
+                    chunks.extend(writer.block(&cid, &bytes)?);
+                }
+                if damage.late_block {
+                    let (cid, bytes) = padding(64, 0x1a, false).remove(0);
+                    captured.push(("lateBlock", cid));
+                    chunks.extend(writer.block(&cid, &bytes)?);
+                }
+                for (cid, bytes) in padding(damage.end_padding, 0x3c, true) {
+                    chunks.extend(writer.block(&cid, &bytes)?);
+                }
+                chunks.extend(writer.finish()?.chunks);
+            }
+            Event::Unknown { .. } | Event::End => continue,
+        }
+        if release {
+            for (cid, bytes) in held.drain(..) {
+                chunks.extend(writer.block(&cid, &bytes)?);
+            }
+        }
+        out.extend(chunks.concat());
+    }
+    Ok(out)
 }

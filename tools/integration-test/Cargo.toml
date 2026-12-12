@@ -58,8 +58,10 @@ defra-version = { path = "../../crates/foundation/defra-version" }
 crdt = { path = "../../crates/building-blocks/crdt" }
 # The explicit-transaction commit refusal hook ArmCommitFault registers.
 db = { path = "../../crates/database/db", default-features = false, features = ["testing"] }
-# The backup.read action reads a backup file as any tool would.
+# The backup.read action reads a backup file as any tool would, and
+# backup.damage writes one again with its blocks moved.
 car = { path = "../../crates/building-blocks/car" }
+serde_ipld_dagcbor.workspace = true
 serde.workspace = true
 tempfile = "3.17"
 # Reads whether a scenario's config.yaml names a store, which the loaded config cannot tell.

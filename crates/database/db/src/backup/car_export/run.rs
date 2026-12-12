@@ -28,7 +28,6 @@ use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::{Block, CrdtDelta, DocumentStatus};
 use defra_core::RequestContext;
-use identity::Did;
 use rapidhash::RapidHashSet;
 use storage::corekv::Store;
 
@@ -41,7 +40,7 @@ use super::scope::{resolve, Scope};
 use super::state::{lenses, policies, versions, Lens};
 use super::stream::{Output, Stop};
 use super::{dag, ExportOptions};
-use crate::access::nac::{acting_did, authorized};
+use crate::backup::access::authorize;
 use crate::backup::BackupError;
 use crate::backup::{ExportGate, ExportStep};
 use crate::txn::DbTxn;
@@ -93,56 +92,19 @@ async fn export_in<S>(
 where
     S: Store,
 {
-    authorize(context, database, txn).await?;
+    // With node access control, `backup-export`; else development mode
+    // (`defra.backup.car.access`), decided in the export's snapshot.
+    authorize(
+        context,
+        database,
+        txn,
+        NodePermission::BackupExport,
+        DevelopmentOperation::BackupExport,
+    )
+    .await?;
     let snapshot = Snapshot::of(txn)?;
     let scope = resolve(txn, &snapshot.systemstore, &options.collections).await?;
     write(database, options, output, &snapshot, &scope).await
-}
-
-/// With node access control enabled, the `backup-export` permission; else
-/// development mode (`defra.backup.car.access`). Status and decision come
-/// from one load of node access control in `txn`, the export's snapshot.
-async fn authorize<S>(
-    context: &RequestContext,
-    database: &DB<S>,
-    txn: &DbTxn<S>,
-) -> crate::Result<()>
-where
-    S: Store,
-{
-    let development = || database.require_development(DevelopmentOperation::BackupExport);
-    let Some(nac) = database.nac_manager() else {
-        return development();
-    };
-    if !nac.binds_transactions() {
-        // Decided outside the snapshot, as remote ACP answers are
-        // (`defra.acp.remote_relationship_prepared`).
-        return match nac.is_enabled().await {
-            true => {
-                database
-                    .check_node_access_as(context, NodePermission::BackupExport)
-                    .await
-            }
-            false => development(),
-        };
-    }
-    let identity = acting_did(context);
-    let node = identity.is_some() && identity == database.node_did();
-    let acting = identity.unwrap_or_else(Did::wildcard);
-    let decided = nac
-        .decide_bound_in_txn(
-            txn.acpstore()?,
-            &acting,
-            &NodePermission::BackupExport.go_order(),
-            true,
-        )
-        .await?;
-    match decided {
-        // The node's own identity holds every permission.
-        Some(_) if node => Ok(()),
-        Some(decided) => authorized(decided),
-        None => development(),
-    }
 }
 
 /// The stores of the export's one snapshot.

@@ -138,6 +138,8 @@ pub struct NodeSpec {
     pub commit_gate: Option<Arc<crate::commit_gate::TestCommitGate>>,
     /// The HTTP server's bound on answering a commit; `None` leaves it off.
     pub commit_timeout: Option<Duration>,
+    /// The HTTP server's cap on a backup import's bytes; `None` leaves it off.
+    pub max_backup_size: Option<u64>,
     /// The node's bound on each step of a request; `None` keeps the default.
     pub query_timeout: Option<Duration>,
     /// Compiled queries on or off; `None` keeps the node default.
@@ -406,6 +408,9 @@ impl TestNode {
                 }
                 if let Some(bound) = spec.commit_timeout {
                     config = config.with_commit_timeout(bound);
+                }
+                if let Some(cap) = spec.max_backup_size {
+                    config = config.with_max_backup_size(cap);
                 }
                 let node = Arc::new(build(&spec, &listen, Some(config))?);
                 Ok(Self::new(None, Some(url), spec, Some(node), Vec::new()))

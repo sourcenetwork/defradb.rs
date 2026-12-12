@@ -19,7 +19,7 @@ taking its CID, links those CIDs from the composite, and signs the composite bef
 taking its CID. Every field signature, the composite signature and the collection
 version ID are therefore part of the ID, and whoever builds or verifies the blocks knows
 the ID before anything commits. No path gives a committed document another ID, except
-backup import and the store-upgrade re-key of legacy documents (below). Requirements:
+the store-upgrade re-key of legacy documents (below). Requirements:
 `reqs/defra/document-id.md`; proof: `proofs/lean/Cid/SignedGenesis.lean`
 (`node_commits_precomputed`, `client_signed_commits_precomputed`,
 `peer_commits_creators_id`, each beside a RED theorem that drops its check, and
@@ -34,7 +34,7 @@ backup import and the store-upgrade re-key of legacy documents (below). Requirem
 | P2P merge | the creator's response | the peer keeps a block only when it hashes to the CID it arrived under (`verify_block_cid` on a replicator push, gossip, block sync and CAR fetch) and derives the ID from that CID | `signature::doc_id_determinism::a_peer_shows_the_creators_doc_id`, `signature::peer::*` |
 | Lens migration | unchanged | a migration rewrites field values, never the genesis, so the document is read under its ID | `collection_version::migrations::query::with_doc_id::collection_migration_query_by_doc_id` (unsigned) |
 | Store-upgrade re-key | not kept for a legacy ID | `resolve_legacy_identities` maps a legacy document to its genesis's ID; a stored ID that differs becomes an alias | none: no legacy-store fixture |
-| Backup import | kept only when the same genesis is rebuilt | a new create under its genesis's ID; a file ID that differs becomes an alias | `backup::simple::import_alias::*` |
+| Backup import | the exporting node's | the import keeps a block only when it hashes to its CID (`backup block does not match its CID`) and merges it as a peer's, so the ID derives from the same genesis CID | `backup::car_import::an_import_into_an_empty_node_gives_back_the_same_documents` |
 
 The HTTP guarantee is the client's. The server's websocket signer (`SessionSigner`)
 checks each signature against the session key and compares no ID, so a websocket

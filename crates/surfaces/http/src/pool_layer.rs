@@ -49,14 +49,12 @@ pub const ON_POOL: [&str; 11] = [
 ];
 
 /// The routes under an [`ON_POOL`] prefix that stay on the edge. The backup
-/// import drives a request per batch through the server's request path,
-/// which places each on the pool; run on a worker itself, the driver and
-/// every request's preparation would run there
-/// (`proofs/tla/BackupImportWritePath.tla` `INV_DriverOnCaller`). The backup
-/// export runs as its own pool task and hands the handler a stream: on the
-/// edge, a client that leaves drops the handler and the stream with it, and
-/// the export stops at its next document; on a worker, the handler would run
-/// to its end whoever waits for it.
+/// import and export each run as their own pool task, and the handler only
+/// moves bytes between that task and the socket: the import feeds the task
+/// the request body as it arrives, the export hands the response a stream.
+/// On the edge, a client that leaves drops the handler with its upload or
+/// stream, and the task stops at its next piece; on a worker, the handler
+/// would hold the worker while it waits on the socket.
 pub const ON_EDGE: [&str; 2] = ["/backup/import", "/backup/export"];
 
 /// Whether the route `path` (as matched) runs on the pool.

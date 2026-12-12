@@ -12,7 +12,6 @@ use identity::Did;
 use identity::{Identity as _, RawIdentity};
 
 const CREATE: &str = r#"mutation { add_Fact(input: {value: "one"}) { _docID } }"#;
-const BACKUP: &str = r#"{"Fact":[{"value":"imp"}]}"#;
 const MISMATCH: &str = "explicit signing key must match the selected actor";
 const BYPASS: &str = "explicit embedded signing does not allow DAC bypass";
 const UNSUPPORTED: &str =
@@ -186,6 +185,8 @@ fn execute_does_not_sign_with_a_key_registered_for_the_request_did() {
     .unwrap();
 }
 
+/// A backup import admits its caller as every other entry does: another
+/// actor's key is refused before the import starts.
 #[test]
 fn import_backup_refuses_a_key_of_another_actor() {
     workers::block_on(async {
@@ -193,7 +194,7 @@ fn import_backup_refuses_a_key_of_another_actor() {
         let (_signer, signer_key) = k1_key();
         let (actor, _) = k1_key();
         let error = as_actor(&node, &actor, Some(signer_key))
-            .import_backup(BACKUP)
+            .import_backup()
             .await
             .expect_err("the import must be refused");
         assert!(error.to_string().contains(MISMATCH), "{error}");
@@ -210,26 +211,11 @@ fn import_backup_refuses_a_key_with_dac_bypass() {
         let (actor, actor_key) = k1_key();
         let context = as_actor(&node, &actor, Some(actor_key)).with_dac_bypass(true);
         let error = context
-            .import_backup(BACKUP)
+            .import_backup()
             .await
             .expect_err("the import must be refused");
         assert!(error.to_string().contains(BYPASS), "{error}");
         assert_eq!(fact_count(&node).await, 0);
-        node.shutdown().await.unwrap();
-    })
-    .unwrap();
-}
-
-#[test]
-fn import_backup_signs_with_the_callers_own_key() {
-    workers::block_on(async {
-        let (node, _) = node().await;
-        let (actor, actor_key) = k1_key();
-        as_actor(&node, &actor, Some(actor_key))
-            .import_backup(BACKUP)
-            .await
-            .unwrap();
-        assert_eq!(composite_signer(&node).await, actor);
         node.shutdown().await.unwrap();
     })
     .unwrap();

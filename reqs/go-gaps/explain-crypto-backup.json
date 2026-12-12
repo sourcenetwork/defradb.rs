@@ -959,28 +959,33 @@
   },
   {
     "id": "go.backup.import.documents",
-    "verdict": "partial",
+    "verdict": "diverges",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/backup/restore.rs::backup_restore_test"
+      "tools/integration-test/tests/testo/backup/car_import.rs::an_import_into_an_empty_node_gives_back_the_same_documents",
+      "tools/integration-test/tests/testo/backup/car_import.rs::an_import_into_a_node_with_data_adds_and_a_second_changes_nothing"
     ],
-    "evidence": "restore.rs:105-115 asserts User and Post docs (with _docID keys, two collections) are queryable with their values after import",
-    "note": "Not asserted: import of docs without _docID keys, of an empty object (doc with null fields), or no-key docs across several collections. Note Rust may reassign _docID on import and keeps the original as an alias (restore.rs:144-159)."
+    "evidence": "car_import.rs an_import_into_an_empty_node_gives_back_the_same_documents imports a block backup into a fresh node and reads every document under its exported _docID, values and head commit; an_import_into_a_node_with_data_adds_and_a_second_changes_nothing imports beside the node's own documents",
+    "note": "Diverges by design (#4114): Rust backups are CAR; migration from Go is by replication. The import reads a block backup (defra.backup.car.import) and keeps each document's ID and history, instead of re-creating Go's JSON documents; a JSON file is refused with `the file is not a DefraDB backup`."
   },
   {
     "id": "go.backup.import.relations",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "Searched backup integration tests, FFI backup tests, cli/http backup tests and crates/database/db tests for relation fields in backup files: restore.rs and the FFI tests use only relation-free schemas. No test of _docID -> _docIDNew remapping for one-to-many, one-to-one, double, self-referencing or split primary relations, or for collection order in the file."
+    "verdict": "diverges",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/backup/car_import.rs::an_import_into_an_empty_node_gives_back_the_same_documents"
+    ],
+    "evidence": "car_import.rs an_import_into_an_empty_node_gives_back_the_same_documents restores two collections with their document IDs unchanged",
+    "note": "Diverges by design (#4114): Rust backups are CAR; migration from Go is by replication. Documents keep their IDs, so relation fields need no _docID -> _docIDNew remapping and collection order in the file is the export's (defra.backup.car.format.order)."
   },
   {
     "id": "go.backup.import.errors",
-    "verdict": "partial",
+    "verdict": "diverges",
     "rust_tests": [
       "crates/entry-points/ffi/src/backup/tests.rs::an_import_refuses_a_missing_file",
-      "crates/entry-points/ffi/src/backup/tests.rs::an_import_refuses_a_collection_the_node_does_not_have"
+      "crates/entry-points/ffi/src/backup/tests.rs::an_import_refuses_a_json_backup",
+      "tools/integration-test/tests/testo/backup/car_import.rs::an_import_refuses_a_collection_with_another_id",
+      "tools/integration-test/tests/testo/backup/car_import.rs::an_import_refuses_a_json_backup"
     ],
-    "evidence": "ffi backup/tests.rs an_import_refuses_a_missing_file asserts 'failed to open file'; an_import_refuses_a_collection_the_node_does_not_have asserts an unknown collection fails",
-    "note": "The unknown collection's message ('collection not found. Name: Invalid') is not checked; untested: doc ID or alias already exists ('a document with the given ID already exists'), unknown field ('the given field does not exist. Name: INVALID') committing none of the file's docs, and unique one-to-one violation."
+    "evidence": "ffi backup/tests.rs an_import_refuses_a_missing_file asserts 'failed to open file'; an_import_refuses_a_json_backup and car_import.rs an_import_refuses_a_json_backup assert 'the file is not a DefraDB backup' and that nothing is written; an_import_refuses_a_collection_with_another_id asserts 'collection User exists with a different collection ID'",
+    "note": "Diverges by design (#4114): Rust backups are CAR; migration from Go is by replication. Go's JSON errors (unknown collection or field, a document ID that exists) have no counterpart: a block backup carries its collections, and a document that exists is merged, not created again. The block backup's own refusals are defra.backup.car.import.*."
   }
 ]

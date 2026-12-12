@@ -1,32 +1,24 @@
 use std::ffi::c_char;
 use std::fs;
+use std::io::Read;
 
-use db::backup::{DbJob, ImportHost};
-use defra_core::thread_bounds::MaybeBoxFuture;
-use query::{QueryRequest, QueryResponse};
-
-use crate::document::run::DocumentCall;
-use crate::ffi_entry;
 use crate::request::Request;
 use crate::state::NODES;
 use crate::target::go_string;
-use crate::types::{CollectionOptions, DefraResult};
-use crate::{ffi_async_ok, try_ffi, ERR_INVALID_NODE_HANDLE};
+use crate::types::DefraResult;
+use crate::{ffi_async_ok, ffi_entry, try_ffi, ERR_INVALID_NODE_HANDLE};
 
-/// Import documents from a JSON backup file.
+/// How many bytes of the file one push hands the import.
+const CHUNK: usize = 1 << 20;
+
+/// Imports the block backup at `filepath` (`defra.backup.car.import`). With
+/// node access control the caller needs the `backup-import` permission;
+/// without it only a node in development mode imports.
 ///
-/// The file must be a JSON object mapping collection names to arrays of documents:
-/// ```json
-/// {
-///     "User": [{"_docID": "...", "_docIDNew": "...", "name": "John", "age": 30}],
-///     "Address": [{"_docID": "...", "_docIDNew": "...", "street": "...", "city": "..."}]
-/// }
-/// ```
-///
-/// Self-referencing FK fields are stripped before creation and applied
-/// via update afterward, matching Go DefraDB behavior. Every create and
-/// patch is a document call of the caller, signed and broadcast as
-/// `defra_document_add`'s writes are.
+/// The import runs on the node's pool; the file is read on the caller's
+/// thread a chunk at a time as the import takes it. A damaged file fails
+/// with the error the import gives; what was merged before it stays merged,
+/// and importing the file again finishes it.
 ///
 /// # Safety
 ///
@@ -39,50 +31,43 @@ pub unsafe fn defra_backup_import(
     ffi_entry! {
         let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let node_ptr = try_ffi!(request.require_node("backup import"));
-        let path_str = go_string(filepath);
+        let filepath = go_string(filepath);
 
-        let (database, pool) = match NODES.get(node_ptr, |state| {
-            (state.database.clone(), state.database.pool().cloned())
-        }) {
-            Some(r) => r,
-            None => return DefraResult::error(ERR_INVALID_NODE_HANDLE),
-        };
-        let call = try_ffi!(DocumentCall::begin(node_ptr, &CollectionOptions::default(), identity_ptr));
-        let context = call.context();
-        let target = call.target().clone();
-        let host = FfiHost { call, pool };
-        ffi_async_ok!(target &target, {
-            let content = fs::read_to_string(&path_str).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    format!("failed to open file '{}': {}", path_str, e)
-                } else {
-                    format!("failed to read file '{}': {}", path_str, e)
-                }
-            })?;
+        let database = try_ffi!(NODES
+            .get(node_ptr, |state| state.database.clone())
+            .ok_or_else(|| DefraResult::error(ERR_INVALID_NODE_HANDLE)));
 
-            db::backup::import_database_as(&context, &database, &host, &content)
+        let context = request.context();
+        ffi_async_ok!(caller, {
+            let file = fs::File::open(&filepath)
+                .map_err(|e| format!("failed to open file '{}': {}", filepath, e))?;
+            let upload = db::backup::import_backup_as(&context, &database)
                 .await
-                .map(drop)
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            read_into(file, upload, &filepath).await
         })
     }
 }
 
-/// The FFI's request path for an import's writes: each is a document call
-/// of the caller; store jobs go to the node's workers.
-struct FfiHost {
-    call: DocumentCall,
-    pool: Option<workers::Pool>,
-}
-
-impl ImportHost for FfiHost {
-    fn run(&self, request: QueryRequest) -> MaybeBoxFuture<'_, QueryResponse> {
-        Box::pin(self.call.execute(request))
+/// Pushes `file` into `upload` a chunk at a time and finishes it.
+async fn read_into(
+    mut file: fs::File,
+    mut upload: db::backup::BackupUpload,
+    path: &str,
+) -> Result<(), String> {
+    loop {
+        let mut chunk = vec![0; CHUNK];
+        let read = file
+            .read(&mut chunk)
+            .map_err(|e| format!("failed to read file '{}': {}", path, e))?;
+        if read == 0 {
+            break;
+        }
+        chunk.truncate(read);
+        upload
+            .push(chunk)
+            .await
+            .map_err(|error| error.to_string())?;
     }
-
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
-        Box::pin(async move {
-            workers::run_on(self.pool.as_ref(), workers::Target::LeastLoaded, job).await?
-        })
-    }
+    upload.finish().await.map_err(|error| error.to_string())
 }

@@ -133,21 +133,29 @@ fn an_old_policy_is_rewritten_in_place_and_its_grants_survive() {
 }
 
 /// The body the build before `backup-export` stored: this build's, with the
-/// `collection` resource, less that one permission. It loads, its grants
-/// decide as before, and the upgrade rewrites it to this build's body.
+/// `collection` resource, less the permissions added since (`backup-export`
+/// and `backup-import`). It loads, its grants decide as before, and the
+/// upgrade rewrites it to this build's body.
 #[test]
 #[mantra_macros::req_test("defra.acp.nac_collection_scope.policy_upgrade")]
 fn a_body_from_before_backup_export_loads_and_is_upgraded() {
     workers::block_on(async {
-        let added = NodePermission::BackupExport.as_str();
+        let added = [
+            NodePermission::BackupExport.as_str(),
+            NodePermission::BackupImport.as_str(),
+        ];
         let mut before = create_node_policy();
         for resource in &mut before.resources {
             if resource.name != NODE_RESOURCE_NAME {
                 continue;
             }
-            resource.relations.retain(|relation| relation.name != added);
+            resource
+                .relations
+                .retain(|relation| !added.contains(&relation.name.as_str()));
             for relation in &mut resource.relations {
-                relation.manages.retain(|managed| managed != added);
+                relation
+                    .manages
+                    .retain(|managed| !added.contains(&managed.as_str()));
             }
         }
         assert_ne!(before, create_node_policy());
@@ -181,12 +189,13 @@ fn a_body_from_before_backup_export_loads_and_is_upgraded() {
             .check_permission(&granted, NodePermission::CollectionPatch)
             .await
             .unwrap());
-        assert!(
-            nac.check_permission(&owner, NodePermission::BackupExport)
-                .await
-                .unwrap(),
-            "the owner holds the new permission"
-        );
+        for permission in [NodePermission::BackupExport, NodePermission::BackupImport] {
+            assert!(
+                nac.check_permission(&owner, permission).await.unwrap(),
+                "the owner holds the new permission {}",
+                permission.as_str()
+            );
+        }
 
         assert!(nac.upgrade_policy().await.unwrap(), "the body is rewritten");
         assert_eq!(

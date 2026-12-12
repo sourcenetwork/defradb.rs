@@ -15,7 +15,6 @@ use defra_core::RequestContext;
 use identity::Did;
 use schema::{CollectionSelector, CollectionVersion};
 
-use crate::backup::{ImportHost, ImportStats};
 use crate::{DocRelationship, RelationshipChange};
 
 pub use db_client::DbClient;
@@ -68,15 +67,14 @@ pub trait Client: MaybeSendSync {
         options: crate::backup::ExportOptions,
     ) -> crate::Result<crate::backup::BackupStream>;
 
-    /// Go's `BasicImport` of `data`: every create and relation patch is a
-    /// request sent through `host`, the request path of the edge the import
-    /// came in by.
+    /// Starts restoring a block backup (`defra.backup.car.import`): the
+    /// caller pushes the file's bytes into the upload and finishes it. Every
+    /// refusal comes back here, before any byte is read.
+    #[cfg(not(target_arch = "wasm32"))]
     async fn import_backup(
         &self,
         context: &RequestContext,
-        host: &dyn ImportHost,
-        data: &str,
-    ) -> crate::Result<ImportStats>;
+    ) -> crate::Result<crate::backup::BackupUpload>;
 
     /// Go's `PrintDump`: every key and value of the store, one line each.
     async fn print_dump(&self, context: &RequestContext) -> crate::Result<Vec<String>>;

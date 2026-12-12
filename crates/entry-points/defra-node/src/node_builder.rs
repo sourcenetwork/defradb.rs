@@ -904,6 +904,7 @@ impl NodeBuilder {
                 address: http_cfg.address,
                 request_timeout: crate::timeout_secs(http_cfg.request_timeout),
                 commit_timeout_ms: crate::timeout_millis(http_cfg.commit_timeout),
+                max_backup_size: http_cfg.max_backup_size,
                 query_limits,
                 no_signing: identity_only,
                 ..Default::default()

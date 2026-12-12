@@ -144,6 +144,10 @@ pub struct NewNode {
     /// many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_timeout_ms: Option<u64>,
+    /// A Rust node whose HTTP server refuses a backup import of more than
+    /// this many bytes (`api.max_backup_size`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_backup_size: Option<u64>,
     /// A node in a process of its own, which `Kill` and `CrashCommit` end:
     /// a plain Rust node under rust-http and cli, Go's node under go-http.
     /// It keeps its data in `databaseDir`, which it needs.
@@ -351,6 +355,7 @@ impl Op for NewNode {
         probe.index_gate = None;
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
+        probe.max_backup_size = None;
         probe.max_txn_retries = None;
         probe.deferred_index_sweep_ms = None;
         probe.vector_memory_budget = None;
@@ -381,12 +386,12 @@ impl Op for NewNode {
             .then(|| self.key_type.unwrap_or_default());
         let txn_ttl = self.txn_ttl(state.client_type())?;
         let index_gate = self.index_gate(state.client_type())?;
-        if (self.commit_gate || self.commit_timeout_ms.is_some())
+        if (self.commit_gate || self.commit_timeout_ms.is_some() || self.max_backup_size.is_some())
             && !matches!(state.client_type(), ClientType::RustHttp | ClientType::Cli)
         {
             return Err(Failure::unsupported(format!(
-                "{} arguments commitGate and commitTimeoutMs under {:?}: they need a Rust \
-                 node's HTTP server in this process",
+                "{} arguments commitGate, commitTimeoutMs and maxBackupSize under {:?}: they \
+                 need a Rust node's HTTP server in this process",
                 Self::name(),
                 state.client_type()
             )));
@@ -528,6 +533,7 @@ impl Op for NewNode {
                 .then(crate::commit_gate::TestCommitGate::default)
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
+            max_backup_size: self.max_backup_size,
             max_txn_retries,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vector_memory_budget,
