@@ -377,6 +377,9 @@ pub enum QueryError {
     )]
     HistoryPruned { doc_id: String, cid: String },
 
+    #[error("document {doc_id} history was compacted at checkpoint {checkpoint}")]
+    HistoryCompacted { doc_id: String, checkpoint: String },
+
     /// Invalid document ID format
     #[error("invalid document id: {0}")]
     InvalidDocId(String),
@@ -467,6 +470,7 @@ impl QueryError {
             | Self::RequiredFieldMissing(_)
             | Self::InvalidMutationInput(_)
             | Self::HistoryPruned { .. }
+            | Self::HistoryCompacted { .. }
             | Self::PermissionDenied(_)
             | Self::DelegationOutsideWindow { .. }
             | Self::Introspection(_)

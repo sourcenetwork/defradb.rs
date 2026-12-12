@@ -298,6 +298,20 @@ where
     db.validate_downsample_write(stores.datastore, stores.systemstore, collection, doc, None)
         .await
         .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    let proof_orders = if collection.schema().proof_history {
+        if context.batch_session().is_some() {
+            return Err(query::error::QueryError::execution(
+                "proof history requires unsigned writes",
+            ));
+        }
+        Some(
+            computed
+                .proof_field_orders()
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?,
+        )
+    } else {
+        None
+    };
     insert_computed_blocks(
         stores.blockstore,
         stores.headstore,
@@ -329,14 +343,27 @@ where
     // index persistence need the derived one.
     let mut doc = doc.clone();
     doc.set_id(doc_id.clone());
-    write_local_create(
-        stores.datastore,
-        collection,
-        &doc,
-        computed.doc_short_id,
-        index_manager,
-    )
-    .await?;
+    if let Some(orders) = &proof_orders {
+        collection
+            .create_with_indexes_and_orders(
+                stores.datastore,
+                &doc,
+                computed.doc_short_id,
+                index_manager,
+                Some(orders),
+            )
+            .await
+            .map_err(|error| crate::error::index_write_query_error("create", error))?;
+    } else {
+        write_local_create(
+            stores.datastore,
+            collection,
+            &doc,
+            computed.doc_short_id,
+            index_manager,
+        )
+        .await?;
+    }
     let collection_block = write_branchable_collection_block(
         db,
         collection_name,

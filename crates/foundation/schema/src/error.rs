@@ -89,6 +89,9 @@ pub enum SchemaError {
     #[error("invalid retention configuration: {0}")]
     InvalidRetention(String),
 
+    #[error("Invalid proof history: {0}")]
+    InvalidProofHistory(String),
+
     #[error("non-materialized collections are not supported. Collection: {0}")]
     NonMaterializedCollection(String),
 

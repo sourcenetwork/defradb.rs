@@ -1,14 +1,15 @@
 //! CAR fetch event handling for the sync coordinator.
 
-use blockstore::{verify_block_cid, Blockstore};
+use blockstore::{verify_replication_block_cid, Blockstore};
 use cid::Cid;
 
 use crate::access::BlockClass;
 use crate::error::Result;
 use crate::message::CarFetchRequest;
 use crate::sync::car::{
-    collect_exact_blocks, collect_missing_region, decode_car, decode_car_oversized,
-    encode_car_response, CarCollectOutcome,
+    collect_exact_blocks, collect_missing_region, decode_car, decode_car_checkpoint,
+    decode_car_oversized, encode_car_with_checkpoint, CarCheckpoint, CarCollectOutcome,
+    CAR_MAX_CHECKPOINT_BYTES,
 };
 use crate::sync::coordinator::SyncCoordinator;
 use crate::transport::{P2PTransport, PeerId};
@@ -19,10 +20,35 @@ use super::super::authorizer::AccessAuthorizer;
 pub(crate) enum CarIngestDisposition {
     Completed,
     SizeLimit(Cid),
+    CheckpointStaged {
+        missing: Cid,
+        cut: Cid,
+    },
     /// A root or shared descendant already has a storage owner. Wake this
     /// fetch with a non-success terminal result so its sole paced retry/provider
     /// rotation can re-offer the response after the owner completes.
     StorageContended,
+}
+
+fn checkpoint_was_requested(root: Cid, wanted: &[Cid], missing: Cid) -> bool {
+    if wanted.is_empty() {
+        root == missing
+    } else {
+        wanted.contains(&missing)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn checkpoint_response_must_match_an_actual_want() {
+    let cid = |bytes| defra_core::block::generate_cid_from_bytes(bytes).unwrap();
+    let root = cid(&b"root"[..]);
+    let ancestor = cid(&b"ancestor"[..]);
+    let unrelated = cid(&b"unrelated"[..]);
+    assert!(checkpoint_was_requested(root, &[], root));
+    assert!(checkpoint_was_requested(root, &[ancestor], ancestor));
+    assert!(!checkpoint_was_requested(root, &[ancestor], unrelated));
+    assert!(!checkpoint_was_requested(root, &[ancestor], root));
 }
 
 fn sample_cids(cids: &[Cid]) -> Vec<String> {
@@ -117,6 +143,12 @@ where
             .diagnostics
             .record_car_served_bytes(blocks.iter().map(|(_, data)| data.len()).sum());
 
+        let checkpoint = if blockstore_miss_count > 0 {
+            self.serve_checkpoint(&peer_id, &request).await
+        } else {
+            None
+        };
+
         if blocks.is_empty() {
             self.manager.diagnostics.record_car_no_blocks_served();
             // Normal race: peer asked for blocks we have not yet received
@@ -129,6 +161,9 @@ where
                     recursive = request.recursive,
                     requested_count = request.wanted_cids.len(),
                     root_present = ?root_present,
+                    blockstore_hit_count,
+                    blockstore_miss_count,
+                    filtered_count,
                     "CAR handler: no blocks found for request"
                 );
             } else {
@@ -155,7 +190,12 @@ where
             // the libp2p response handler errors on empty bytes and the
             // requester-side car_empty_responses counter stays at zero
             // (issue #858 review feedback).
-            let car_data = encode_car_response(&response_roots, &[], &served.oversized_blocks)?;
+            let car_data = encode_car_with_checkpoint(
+                &response_roots,
+                &[],
+                &served.oversized_blocks,
+                checkpoint.as_ref(),
+            )?;
             let token = token.ok_or_else(|| crate::transport::no_reply_stream("CAR"))?;
             self.runtime
                 .transport
@@ -165,7 +205,12 @@ where
         }
 
         let block_refs: Vec<(&Cid, &[u8])> = blocks.iter().map(|(c, d)| (c, d.as_ref())).collect();
-        let car_data = encode_car_response(&response_roots, &block_refs, &served.oversized_blocks)?;
+        let car_data = encode_car_with_checkpoint(
+            &response_roots,
+            &block_refs,
+            &served.oversized_blocks,
+            checkpoint.as_ref(),
+        )?;
 
         tracing::debug!(
             root_cid = %request.root_cid,
@@ -195,6 +240,69 @@ where
             .send_car_response_token(token, car_data)
             .await?;
         Ok(())
+    }
+
+    async fn serve_checkpoint(
+        &self,
+        peer: &PeerId,
+        request: &CarFetchRequest,
+    ) -> Option<CarCheckpoint> {
+        let wants = if request.wanted_cids.is_empty() {
+            std::slice::from_ref(&request.root_cid)
+        } else {
+            &request.wanted_cids
+        };
+        for cid in wants.iter().take(16) {
+            if !self.may_serve_checkpoint_block(peer, cid).await {
+                tracing::debug!(%peer, %cid, "checkpoint request has no readable block attribution");
+                continue;
+            }
+            let Some(notice) = self.classifier.checkpoint_for(cid).await else {
+                tracing::debug!(%peer, %cid, "no retained checkpoint covers the requested block");
+                continue;
+            };
+            if notice.missing == *cid
+                && notice.cut != *cid
+                && !notice.evidence.is_empty()
+                && notice.evidence.len() <= CAR_MAX_CHECKPOINT_BYTES
+                && self.may_serve_checkpoint_block(peer, &notice.cut).await
+            {
+                return Some(notice);
+            }
+            tracing::debug!(%peer, %cid, cut = %notice.cut, "checkpoint notice did not pass serving checks");
+        }
+        None
+    }
+
+    async fn may_serve_checkpoint_block(&self, peer: &PeerId, cid: &Cid) -> bool {
+        if self.access.access_mode.is_open() {
+            return true;
+        }
+        let Some(BlockClass::Data(meta)) = self.classifier.classify_indexed(cid).await else {
+            return false;
+        };
+        if self
+            .access
+            .replicators
+            .is_filtered_replicator(&meta.collection_id, peer.as_str())
+        {
+            return false;
+        }
+        if self
+            .access
+            .replicators
+            .is_replicator(&meta.collection_id, peer.as_str())
+        {
+            return true;
+        }
+        let Some(serve) = self.serve_acp.get() else {
+            return false;
+        };
+        let identity = match serve.resolver.resolve(peer).await {
+            Some(did) => acp::Identity::Authenticated(did),
+            None => acp::Identity::Anonymous,
+        };
+        serve.gate.may_read(&identity, &meta).await
     }
 
     async fn filter_car_response_blocks(
@@ -458,21 +566,64 @@ where
         }
     }
 
-    /// Handle an inbound CAR fetch response: decode and store blocks.
+    #[cfg(test)]
     pub(crate) async fn handle_car_fetch_response(
         &self,
         peer_id: PeerId,
         root_cid: Cid,
         car_data: Vec<u8>,
     ) -> Result<CarIngestDisposition> {
-        self.handle_car_fetch_response_inner(peer_id, root_cid, car_data)
+        self.handle_car_fetch_response_inner(peer_id, root_cid, None, car_data)
             .await
+    }
+
+    pub(super) async fn handle_correlated_car_response(
+        &self,
+        peer_id: PeerId,
+        root_cid: Cid,
+        requested_cids: &[Cid],
+        car_data: Vec<u8>,
+    ) -> Result<CarIngestDisposition> {
+        self.handle_car_fetch_response_inner(peer_id, root_cid, Some(requested_cids), car_data)
+            .await
+    }
+
+    async fn stage_correlated_checkpoint(
+        &self,
+        peer_id: &PeerId,
+        root_cid: Cid,
+        requested_cids: Option<&[Cid]>,
+        car_data: &[u8],
+    ) -> Option<CarCheckpoint> {
+        let wanted = requested_cids?;
+        if !self.classifier.receives_checkpoints() {
+            return None;
+        }
+        let Ok(Some(notice)) = decode_car_checkpoint(car_data) else {
+            return None;
+        };
+        if !checkpoint_was_requested(root_cid, wanted, notice.missing) {
+            return None;
+        }
+        match self
+            .classifier
+            .stage_checkpoint(&notice.missing, &notice)
+            .await
+        {
+            Ok(true) => Some(notice),
+            Ok(false) => None,
+            Err(error) => {
+                tracing::debug!(%peer_id, %root_cid, %error, "Checkpoint notice rejected");
+                None
+            }
+        }
     }
 
     async fn handle_car_fetch_response_inner(
         &self,
         peer_id: PeerId,
         root_cid: Cid,
+        requested_cids: Option<&[Cid]>,
         car_data: Vec<u8>,
     ) -> Result<CarIngestDisposition> {
         // Raw-empty: transport received zero bytes (peer had nothing for
@@ -492,6 +643,15 @@ where
         let oversized = decode_car_oversized(&car_data)?;
 
         if blocks.is_empty() {
+            if let Some(notice) = self
+                .stage_correlated_checkpoint(&peer_id, root_cid, requested_cids, &car_data)
+                .await
+            {
+                return Ok(CarIngestDisposition::CheckpointStaged {
+                    missing: notice.missing,
+                    cut: notice.cut,
+                });
+            }
             self.manager.diagnostics.record_car_empty_response();
             // Peer replied with a parseable but block-less CAR (provider
             // had nothing for this root). Debug: transport layer surfaces
@@ -509,7 +669,7 @@ where
 
         // Verify all block CIDs before storing (finding 03-35).
         for (cid, data) in &blocks {
-            if let Err(e) = verify_block_cid(cid, data) {
+            if let Err(e) = verify_replication_block_cid(cid, data) {
                 let p2p_err = crate::error::blockstore_verify_to_p2p(e, cid);
                 tracing::warn!(
                     root_cid = %root_cid,
@@ -527,6 +687,9 @@ where
         if !self.gate_fetched(&root_cid, &blocks).await {
             return Ok(CarIngestDisposition::Completed);
         }
+
+        self.stage_correlated_checkpoint(&peer_id, root_cid, requested_cids, &car_data)
+            .await;
 
         let blocks = self.drop_held_blocks(&root_cid, blocks).await;
 

@@ -1,3 +1,6 @@
+#[path = "../tests/unit/p2p_checkpoint_recovery.rs"]
+mod checkpoint_recovery;
+
 #[path = "../tests/unit/p2p_selected_delivery.rs"]
 mod selected_delivery;
 

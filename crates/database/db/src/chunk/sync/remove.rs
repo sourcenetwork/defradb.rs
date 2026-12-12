@@ -86,6 +86,7 @@ async fn remove_checked(
         &doc_id.to_string(),
         doc_short_id,
         collection.version_id(),
+        collection.schema().proof_history,
         None,
         None,
         None,

@@ -46,6 +46,7 @@ kovan-queue.workspace = true
 
 # Cryptography (for CID generation)
 sha2.workspace = true
+blake2s_simd = "1"
 rand.workspace = true
 zeroize = { version = "1.8", features = ["derive"] }
 

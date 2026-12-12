@@ -152,6 +152,9 @@ pub enum Error {
     )]
     HistoryPruned { doc_id: String, cid: String },
 
+    #[error("document {doc_id} history was compacted at checkpoint {checkpoint}")]
+    HistoryCompacted { doc_id: String, checkpoint: String },
+
     #[error("collection not found. collection version: {0}")]
     CollectionVersionNotFound(String),
 

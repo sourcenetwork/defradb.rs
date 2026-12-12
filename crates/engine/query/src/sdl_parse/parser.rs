@@ -57,6 +57,7 @@ pub(super) struct ParsedTypeDirectives {
     pub(super) downsample_retention: Option<String>,
     pub(super) retention_max_depth: Option<u64>,
     pub(super) is_branchable: bool,
+    pub(super) proof_history: bool,
     pub(super) policy: Option<PolicyConfig>,
     /// The governance root from `@governed(root:)`, a self-addressing
     /// identifier rather than a bare public key, so it survives key rotation.
@@ -76,6 +77,7 @@ impl Default for ParsedTypeDirectives {
             downsample_retention: None,
             retention_max_depth: None,
             is_branchable: false,
+            proof_history: false,
             policy: None,
             governance_root: None,
             chunked_fields: Vec::new(),

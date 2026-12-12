@@ -409,6 +409,10 @@ pub struct CollectionDefinitionDeltaPayload {
     #[serde(rename = "branchable", default, skip_serializing_if = "is_false")]
     pub is_branchable: bool,
 
+    /// Whether document history uses the BLAKE2s and CID-order proof profile.
+    #[serde(rename = "proofHistory", default, skip_serializing_if = "is_false")]
+    pub proof_history: bool,
+
     /// The collection's policy, as a CID over its reference.
     ///
     /// Present in the delta the version ID is taken over and absent from the
@@ -540,6 +544,7 @@ impl CollectionDefinitionDeltaPayload {
             query_transform: None,
             governance_root: None,
             is_branchable: false,
+            proof_history: false,
             policy_cid: None,
             chunked_fields: Vec::new(),
             chunk_of: None,

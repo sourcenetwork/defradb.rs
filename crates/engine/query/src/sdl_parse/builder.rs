@@ -846,6 +846,7 @@ impl<'a> SdlParser<'a> {
         let commitments = schema::Commitments {
             governance_root: type_def.directives.governance_root.as_deref(),
             is_branchable: type_def.directives.is_branchable,
+            proof_history: type_def.directives.proof_history,
             // The collection ID never carries the policy: see below.
             policy_cid: None,
             chunked_fields: &type_def.directives.chunked_fields,
@@ -1127,6 +1128,7 @@ impl<'a> SdlParser<'a> {
         collection.downsample_retention = type_def.directives.downsample_retention.clone();
         collection.retention_max_depth = type_def.directives.retention_max_depth;
         collection.is_branchable = type_def.directives.is_branchable;
+        collection.proof_history = type_def.directives.proof_history;
         collection
             .governance_root
             .clone_from(&type_def.directives.governance_root);
@@ -1142,6 +1144,9 @@ impl<'a> SdlParser<'a> {
             .chunk_of
             .clone_from(&type_def.directives.chunk_of);
 
+        collection
+            .validate_proof_history()
+            .map_err(|error| QueryError::parse(error.to_string()))?;
         Ok(collection)
     }
 }

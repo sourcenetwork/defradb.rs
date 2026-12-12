@@ -149,6 +149,8 @@ async fn a_fetched_car_with_a_block_not_matching_its_cid_is_refused() {
             query_id: None,
             peer_id: random_peer_id(),
             root_cid: head_cid,
+            requested_cids: Vec::new(),
+            checkpoint_accepted: None,
             car_data: car,
         })
         .await;

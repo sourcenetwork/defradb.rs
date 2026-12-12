@@ -459,6 +459,9 @@ where
                 crate::error::Error::HistoryPruned { doc_id, cid } => {
                     query::error::QueryError::HistoryPruned { doc_id, cid }
                 }
+                crate::error::Error::HistoryCompacted { doc_id, checkpoint } => {
+                    query::error::QueryError::HistoryCompacted { doc_id, checkpoint }
+                }
                 other => query::error::QueryError::execution(other.to_string()),
             })
     }
@@ -495,6 +498,9 @@ where
             .map_err(|e| match e {
                 crate::error::Error::HistoryPruned { doc_id, cid } => {
                     query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                crate::error::Error::HistoryCompacted { doc_id, checkpoint } => {
+                    query::error::QueryError::HistoryCompacted { doc_id, checkpoint }
                 }
                 other => query::error::QueryError::execution(other.to_string()),
             })

@@ -227,6 +227,7 @@ where
         // still succeed. The head must not be written and the block must not
         // be discharged while one is outstanding.
         let mut unprocessed: Option<String> = None;
+        let mut checkpoint_links = Vec::new();
         if let Some(links) = &block.links {
             for dag_link in links {
                 let link_cid = &dag_link.link;
@@ -241,6 +242,18 @@ where
                 let linked_data = match self.blockstore.get(link_cid).await {
                     Ok(Some(data)) => data,
                     Ok(None) => {
+                        let txn = self.db.new_txn(true).await?;
+                        if checkpoint_covers_link(
+                            &txn.systemstore()?,
+                            &payload.collection_version_id,
+                            metadata.collection_id,
+                            link_cid,
+                        )
+                        .await?
+                        {
+                            checkpoint_links.push(*link_cid);
+                            continue;
+                        }
                         tracing::warn!(
                             link_cid = %link_cid,
                             "Linked block not found in blockstore"
@@ -399,14 +412,25 @@ where
                 .await
                 .map_err(MergeError::Database)?;
         }
-        let short_id = if let Ok(systemstore) = txn.systemstore() {
+        let systemstore = txn.systemstore()?;
+        for linked in checkpoint_links {
+            if !checkpoint_covers_link(
+                &systemstore,
+                &payload.collection_version_id,
+                metadata.collection_id,
+                &linked,
+            )
+            .await?
+            {
+                return Ok(MergeOutcome::retryable_skip(format!(
+                    "checkpoint coverage changed for linked block {linked}"
+                )));
+            }
+        }
+        let short_id =
             crate::collection::require_persisted_collection_short_id(&systemstore, collection_id)
-                .await?
-        } else {
-            return Err(MergeError::Database(crate::error::Error::Other(
-                "failed to access systemstore while resolving collection root_id".to_string(),
-            )));
-        };
+                .await?;
+        drop(systemstore);
         append_merged_collection_head(&txn.headstore()?, short_id, block, cid, payload.priority)
             .await?;
         txn.force_commit().await?;
@@ -606,6 +630,16 @@ where
                 let linked_data = match self.blockstore.get(link_cid).await {
                     Ok(Some(data)) => data,
                     Ok(None) => {
+                        if checkpoint_covers_link(
+                            systemstore,
+                            &payload.collection_version_id,
+                            metadata.collection_id,
+                            link_cid,
+                        )
+                        .await?
+                        {
+                            continue;
+                        }
                         unprocessed
                             .get_or_insert_with(|| format!("linked block {link_cid} not held"));
                         continue;
@@ -764,6 +798,26 @@ where
             ))
         }
     }
+}
+
+async fn checkpoint_covers_link(
+    systemstore: &NamespaceView,
+    collection_version: &str,
+    claimed_collection: Option<&str>,
+    linked: &Cid,
+) -> std::result::Result<bool, MergeError> {
+    let Some((doc, _)) =
+        crate::block::compaction::compacted_document_block(systemstore, linked).await?
+    else {
+        return Ok(false);
+    };
+    let schema =
+        crate::block::compaction::checkpoint_collection_schema(systemstore, collection_version)
+            .await?;
+    Ok(schema.is_some_and(|schema| {
+        schema.root_id == doc.collection_short_id
+            && claimed_collection.is_none_or(|claimed| claimed == schema.collection_id)
+    }))
 }
 
 /// Add a replicated collection block to its collection's head set, in the

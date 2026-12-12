@@ -141,3 +141,48 @@ fn collection_cid_doc_id_filter_accepts_an_alias() {
     })
     .unwrap()
 }
+
+#[test]
+fn compacted_document_version_reports_its_checkpoint() {
+    use defra_core::block::generate_cid_from_bytes;
+    use storage::{corekv::Key, keys::headstore::HeadstorePriorityKey, RegolithStore};
+
+    workers::block_on(async {
+        let missing = generate_cid_from_bytes(b"old version").unwrap();
+        let checkpoint = generate_cid_from_bytes(b"checkpoint").unwrap();
+        let doc_id = document::DocID::new_v0(missing).to_string();
+        let db = db::DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let txn = db.new_txn(false).await.unwrap();
+        {
+            let system = txn.systemstore().unwrap();
+            db::docid::map::set_doc_id_mapping(&system, 7, 1, &doc_id)
+                .await
+                .unwrap();
+            let mut key = b"/compaction/removed/v1/".to_vec();
+            key.extend(1u64.to_be_bytes());
+            key.extend(missing.to_bytes());
+            system.set(&key, &checkpoint.to_bytes()).await.unwrap();
+            txn.headstore()
+                .unwrap()
+                .set(&HeadstorePriorityKey::new(1, 1, missing).bytes(), &[])
+                .await
+                .unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        let read = db.new_txn(true).await.unwrap();
+        let error = VersionedFetcher::new(Arc::new(read))
+            .get_documents_at_cid(
+                &missing.to_string(),
+                Some(&doc_id),
+                Some(7),
+                Arc::new(crate::common::schema::version("v1")),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, db::Error::HistoryCompacted {
+            doc_id: owner, checkpoint: cut
+        } if owner == doc_id && cut == checkpoint.to_string()));
+    })
+    .unwrap();
+}

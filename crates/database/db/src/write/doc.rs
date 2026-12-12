@@ -603,7 +603,7 @@ where
             &heads,
         )
         .await?;
-        update_pipeline::write_local(
+        let prebuilt = update_pipeline::write_local(
             &self.db,
             &stores,
             &target,
@@ -613,6 +613,7 @@ where
             &heads,
             query::update_parts::Run::First,
             &self.prepared_inputs,
+            context,
         )
         .await?;
         let update_pipeline::Updated {
@@ -628,6 +629,7 @@ where
             heads,
             context,
             Some(&self.prepared_inputs),
+            prebuilt,
         )
         .await?;
 
@@ -778,6 +780,7 @@ where
                 &canonical_doc_id.to_string(),
                 doc_short_id,
                 collection_version_id,
+                collection.schema().proof_history,
                 sign_config,
                 context.batch_session(),
                 Some(&self.prepared_inputs),

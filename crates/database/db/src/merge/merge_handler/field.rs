@@ -151,6 +151,11 @@ where
         let collection = self
             .block_collection(field_delta.collection_version_id, fallback_collection_id)
             .await?;
+        super::require_document_cid_profile(
+            cid,
+            field_delta.collection_version_id,
+            collection.as_ref(),
+        )?;
         let declared = collection
             .as_ref()
             .and_then(|collection| collection.schema().field_by_name(field_delta.field_name));
@@ -191,6 +196,7 @@ where
                     crdt,
                     field,
                     &field_delta,
+                    cid,
                     collection.as_ref(),
                     doc_id_str,
                     doc_short_id,

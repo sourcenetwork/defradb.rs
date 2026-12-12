@@ -68,6 +68,13 @@ pub enum MergeError {
     #[error("{0}")]
     RetryRejected(String),
 
+    /// The peer must reconcile against this checkpoint before merging the branch.
+    #[error("merge ancestry was compacted at checkpoint {checkpoint}")]
+    HistoryCompacted { checkpoint: Cid },
+
+    #[error("document was retired by finalized checkpoint {checkpoint}")]
+    DocumentRetired { checkpoint: Cid },
+
     /// Database error.
     #[error("database error: {0}")]
     Database(#[source] crate::error::Error),
@@ -152,7 +159,9 @@ impl MergeError {
     /// leaves the block parked ([`MergeError::needs_key`]).
     pub fn fails_block(&self) -> bool {
         match self {
-            MergeError::Storage(_) | MergeError::AdmissionTimedOut => false,
+            MergeError::Storage(_)
+            | MergeError::AdmissionTimedOut
+            | MergeError::HistoryCompacted { .. } => false,
             MergeError::Database(error) => !matches!(
                 error,
                 crate::error::Error::Storage(_)
@@ -184,6 +193,7 @@ impl MergeError {
             | Self::UniqueConstraintViolation(_)
             | Self::ChunkRejected(_)
             | Self::RetryRejected(_)
+            | Self::DocumentRetired { .. }
             | Self::SignatureVerificationFailed { .. }
             | Self::DepthExceeded { .. } => MergeErrorDisposition::Terminal,
             Self::MissingMetadata(_)
@@ -197,6 +207,7 @@ impl MergeError {
             | Self::NeedsBatchDecryptionKey { .. }
             | Self::NeedsInput(_)
             | Self::HistoryRequired
+            | Self::HistoryCompacted { .. }
             | Self::HistoryAborted(_)
             | Self::AdmissionTimedOut => MergeErrorDisposition::Retryable,
         }

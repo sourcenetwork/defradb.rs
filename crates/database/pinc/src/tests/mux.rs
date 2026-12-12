@@ -129,6 +129,103 @@ fn a_car_fetch_rides_the_same_connection_at_bulk_urgency() {
 }
 
 #[test]
+fn a_checkpoint_only_reply_preserves_the_original_selective_request() {
+    assert_checkpoint_reply(true);
+    assert_checkpoint_reply(false);
+}
+
+fn assert_checkpoint_reply(verified: bool) {
+    use p2p::sync::car::{
+        car_has_any_block, decode_car_checkpoint, encode_car_with_checkpoint, CarCheckpoint,
+    };
+
+    run(async move {
+        let mut receiver = TestNode::spawn().await;
+        let mut provider = TestNode::spawn().await;
+        connect(&receiver.transport, &provider.transport).await;
+        let root = cid_for_test();
+        let missing = defra_core::block::generate_cid_from_bytes(b"compacted ancestor").unwrap();
+        let cut = defra_core::block::generate_cid_from_bytes(b"checkpoint cut").unwrap();
+        let notice = CarCheckpoint {
+            missing,
+            cut,
+            evidence: vec![1, 2, 3],
+        };
+
+        let query = receiver
+            .transport
+            .sync_blocks_within(
+                root,
+                vec![provider.id.clone()],
+                vec![missing],
+                0,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let token = provider
+            .next(|event| match event {
+                TransportEvent::CarFetchRequest {
+                    request,
+                    token: Some(token),
+                    ..
+                } if request.root_cid == root && request.wanted_cids == [missing] => Some(token),
+                _ => None,
+            })
+            .await;
+        let reply = encode_car_with_checkpoint(&[missing], &[], &[], Some(&notice)).unwrap();
+        provider
+            .transport
+            .send_car_response_token(token, reply)
+            .await
+            .unwrap();
+
+        let (requested, response, accepted) = receiver
+            .next(|event| match event {
+                TransportEvent::CarFetchResponse {
+                    query_id: Some(for_query),
+                    root_cid,
+                    requested_cids,
+                    car_data,
+                    checkpoint_accepted,
+                    ..
+                } if for_query == query && root_cid == root => {
+                    Some((requested_cids, car_data, checkpoint_accepted))
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(requested, vec![missing]);
+        assert!(!car_has_any_block(&response));
+        assert_eq!(decode_car_checkpoint(&response).unwrap(), Some(notice));
+        accepted.unwrap().send(verified).unwrap();
+        let aggregate = p2p::rt::time::timeout(
+            std::time::Duration::from_millis(if verified { 50 } else { 1000 }),
+            receiver.next(|event| match event {
+                TransportEvent::BlockSyncComplete {
+                    query_id,
+                    success,
+                    cause,
+                    ..
+                } if query_id == query => Some((success, cause)),
+                _ => None,
+            }),
+        )
+        .await;
+        if verified {
+            assert!(aggregate.is_err());
+        } else {
+            assert_eq!(
+                aggregate.unwrap(),
+                (false, Some(p2p::transport::FetchFailureCause::NoBlocks)),
+            );
+        }
+        receiver.shutdown().await;
+        provider.shutdown().await;
+    });
+}
+
+#[test]
 fn a_reset_stream_does_not_tear_down_the_connection() {
     run(async {
         let a = TestNode::spawn().await;

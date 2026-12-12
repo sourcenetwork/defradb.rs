@@ -20,6 +20,7 @@ use storage::corekv::{IterOptions, Store};
 use storage::keys::doc_id_index::decode_doc_short_id;
 use storage::keys::{DELETED_KEY_PREFIX, DOC_KEY_PREFIX};
 
+use crate::block::compaction::{active_lww_snapshot, LwwCheckpointSnapshot};
 use crate::error::{Error, Result};
 use crate::txn::{DbTxn, LentTxn};
 
@@ -137,9 +138,9 @@ where
         // Load the target block first to validate and get doc info. A missing
         // target can still be one of this document's pruned commits: its
         // retained priority entry names it after the block is gone.
-        let target_block = match self.load_block(txn, &target_cid).await {
-            Ok(block) => block,
-            Err(error) => {
+        let target_block = match self.find_block(txn, &target_cid).await? {
+            Some(block) => block,
+            None => {
                 if let Some(doc_id) = self
                     .pruned_target(
                         txn,
@@ -150,12 +151,41 @@ where
                     )
                     .await?
                 {
-                    return Err(Error::HistoryPruned {
-                        doc_id,
-                        cid: target_cid.to_string(),
-                    });
+                    return Err(Self::missing_history(txn, &doc_id, &target_cid).await?);
                 }
-                return Err(error);
+                if collection.policy.is_none() && collection.policy_cid.is_none() {
+                    use crate::block::compaction::{
+                        document_for_retired_deletion, retired_deletion_checkpoint,
+                    };
+                    let system = txn.systemstore()?;
+                    let doc_id = match expected_doc_id {
+                        Some(id) => Some(id.to_owned()),
+                        None => {
+                            document_for_retired_deletion(
+                                &system,
+                                &collection.collection_id,
+                                &target_cid,
+                            )
+                            .await?
+                        }
+                    };
+                    if let Some(doc_id) = doc_id {
+                        if let Some(checkpoint) = retired_deletion_checkpoint(
+                            &system,
+                            &doc_id,
+                            &collection.collection_id,
+                            &target_cid,
+                        )
+                        .await?
+                        {
+                            return Err(Error::HistoryCompacted {
+                                doc_id,
+                                checkpoint: checkpoint.to_string(),
+                            });
+                        }
+                    }
+                }
+                return Err(Error::Serialization(BLOCK_NOT_FOUND.into()));
             }
         };
 
@@ -211,10 +241,17 @@ where
             return Ok(Vec::new());
         }
 
-        // Collect all blocks from target CID back to genesis
+        let snapshot = match members.as_slice() {
+            [doc_id] => active_lww_snapshot(txn, doc_id, &collection).await?,
+            _ => None,
+        };
+        let cut = snapshot.as_ref().map(|snapshot| &snapshot.cut);
         let blocks = self
-            .collect_blocks_to_genesis(txn, &target_cid, &target_block, &members)
+            .collect_blocks_to_genesis(txn, &target_cid, &target_block, &members, cut)
             .await?;
+        let seed = snapshot
+            .as_ref()
+            .filter(|snapshot| blocks.contains_key(&snapshot.cut));
 
         // Sort blocks by priority (ascending) for forward replay
         let mut sorted_blocks: Vec<(Cid, Block)> = blocks.into_iter().collect();
@@ -227,6 +264,7 @@ where
                 &collection,
                 &sorted_blocks,
                 &doc_id,
+                seed,
             )?);
         }
         Ok(documents)
@@ -268,6 +306,8 @@ where
         // Each collection block links to one document composite block.
         // We track doc_id → (priority, composite_cid) keeping highest priority per doc.
         let mut doc_composites: RapidHashMap<String, (u64, Cid)> = RapidHashMap::new();
+        let mut compacted = std::collections::BTreeMap::new();
+        let system = txn.systemstore()?;
         let mut visited: RapidHashSet<Cid> = RapidHashSet::new();
         let mut queue: VecDeque<(Cid, Block)> = VecDeque::new();
 
@@ -307,6 +347,24 @@ where
                                 }
                             }
                         }
+                    } else if let Some((doc, checkpoint)) =
+                        crate::block::compaction::compacted_document_block(
+                            &system,
+                            &doc_composite_cid,
+                        )
+                        .await?
+                    {
+                        if doc.collection_short_id
+                            == collection_short_id.unwrap_or(collection.root_id)
+                        {
+                            if let Some(doc_id) =
+                                crate::docid::map::get_doc_id(&system, doc.doc_short_id).await?
+                            {
+                                if expected_doc_id.as_deref().is_none_or(|id| id == doc_id) {
+                                    compacted.entry(doc_id).or_insert(checkpoint);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -340,23 +398,41 @@ where
                 None => continue,
             };
 
-            // Collect all blocks from this composite back to genesis
+            let snapshot = active_lww_snapshot(txn, &doc_id, &collection).await?;
+            let cut = snapshot.as_ref().map(|snapshot| &snapshot.cut);
             let blocks = self
                 .collect_blocks_to_genesis(
                     txn,
                     composite_cid,
                     &composite_block,
                     std::slice::from_ref(&doc_id),
+                    cut,
                 )
                 .await?;
-
+            let seed = snapshot
+                .as_ref()
+                .filter(|snapshot| blocks.contains_key(&snapshot.cut));
+            if let Some(checkpoint) = compacted.remove(&doc_id) {
+                if seed.is_none() {
+                    return Err(Error::HistoryCompacted {
+                        doc_id,
+                        checkpoint: checkpoint.to_string(),
+                    });
+                }
+            }
             let mut sorted_blocks: Vec<(Cid, Block)> = blocks.into_iter().collect();
             sorted_blocks.sort_by_key(|(_, block)| block.delta.priority());
 
-            let document = replay_deltas(txn.crdts(), &collection, &sorted_blocks, &doc_id)?;
+            let document = replay_deltas(txn.crdts(), &collection, &sorted_blocks, &doc_id, seed)?;
             documents.push(document);
         }
 
+        if let Some((doc_id, checkpoint)) = compacted.into_iter().next() {
+            return Err(Error::HistoryCompacted {
+                doc_id,
+                checkpoint: checkpoint.to_string(),
+            });
+        }
         Ok(documents)
     }
 
@@ -470,10 +546,7 @@ where
                         let doc_id = get_doc_id(&store, short_id)
                             .await?
                             .unwrap_or_else(|| doc_id.to_string());
-                        return Err(Error::HistoryPruned {
-                            doc_id,
-                            cid: root.to_string(),
-                        });
+                        return Err(Self::missing_history(txn, &doc_id, &root).await?);
                     };
                     self.collect_history(txn, root, block, &mut blocks, &mut missing)
                         .await;
@@ -502,12 +575,11 @@ where
         self.decrypt_blocks(txn, &cid, &mut blocks).await?;
         let mut blocks: Vec<_> = blocks.into_iter().collect();
         blocks.sort_unstable_by_key(|(cid, block)| (block.delta.priority(), *cid));
-        replay_deltas(txn.crdts(), collection, &blocks, &doc_id)
+        replay_deltas(txn.crdts(), collection, &blocks, &doc_id, None)
             .map(|document| AnchoredDocument::At(Box::new(document)))
     }
 
-    /// The document whose retained priority entries name `cid`, when this read
-    /// names a commit a history prune deleted.
+    /// The document whose retained history metadata names a pruned commit.
     async fn pruned_target(
         &self,
         txn: &DbTxn<S>,
@@ -521,9 +593,36 @@ where
         if let Some(expected) = expected_doc_id {
             let canonical = self.canonical_doc_id(txn, expected).await?;
             if let Some(doc_ref) = crate::docid::map::get_doc_ref(&systemstore, &canonical).await? {
-                short_ids.push(doc_ref.doc_short_id);
+                if collection_short_id.is_none_or(|id| id == doc_ref.collection_short_id) {
+                    short_ids.push(doc_ref.doc_short_id);
+                }
             }
-        } else if collection_short_id.is_some() && collection.retention_max_depth.is_some() {
+        } else {
+            for owner in
+                crate::docid::map::get_doc_ids_for_block(&systemstore, &cid.to_string()).await?
+            {
+                let Some(doc_ref) = crate::docid::map::get_doc_ref(&systemstore, &owner).await?
+                else {
+                    continue;
+                };
+                if collection_short_id.is_none_or(|id| id == doc_ref.collection_short_id)
+                    && crate::block::compaction::compacted_at(
+                        &systemstore,
+                        doc_ref.doc_short_id,
+                        cid,
+                    )
+                    .await?
+                    .is_some()
+                {
+                    return Ok(Some(owner));
+                }
+            }
+        }
+
+        if expected_doc_id.is_none()
+            && collection_short_id.is_some()
+            && collection.retention_max_depth.is_some()
+        {
             let datastore = txn.datastore()?;
             for prefix in [DOC_KEY_PREFIX, DELETED_KEY_PREFIX] {
                 let mut prefix = prefix.to_vec();
@@ -546,6 +645,12 @@ where
 
         let headstore = txn.headstore()?;
         for doc_short_id in short_ids {
+            if crate::block::compaction::compacted_at(&systemstore, doc_short_id, cid)
+                .await?
+                .is_some()
+            {
+                return crate::docid::map::get_doc_id(&systemstore, doc_short_id).await;
+            }
             let entries =
                 crate::block::priority::document_entries(&headstore, doc_short_id).await?;
             if entries.iter().any(|(_, entry)| entry == cid) {
@@ -566,6 +671,7 @@ where
         start_cid: &Cid,
         start_block: &Block,
         doc_ids: &[String],
+        cut: Option<&Cid>,
     ) -> Result<RapidHashMap<Cid, Block>> {
         let mut missing = Vec::new();
         let mut blocks = RapidHashMap::new();
@@ -575,6 +681,10 @@ where
         // Start with the target block
         blocks.insert(*start_cid, start_block.clone());
         visited.insert(*start_cid);
+
+        if cut == Some(start_cid) {
+            return Ok(blocks);
+        }
 
         // Queue up heads for traversal
         if let Some(ref heads) = start_block.heads {
@@ -607,6 +717,11 @@ where
                 }
                 Err(_) => continue,
             };
+
+            if cut == Some(&cid) {
+                blocks.insert(cid, block);
+                continue;
+            }
 
             // Queue heads for further traversal
             if let Some(ref heads) = block.heads {
@@ -688,13 +803,28 @@ where
             let entries =
                 crate::block::priority::document_entries(&headstore, doc_ref.doc_short_id).await?;
             if let Some((_, cid)) = entries.iter().find(|(_, cid)| missing.contains(cid)) {
-                return Err(Error::HistoryPruned {
-                    doc_id: doc_id.clone(),
-                    cid: cid.to_string(),
-                });
+                return Err(Self::missing_history(txn, doc_id, cid).await?);
             }
         }
         Ok(())
+    }
+
+    async fn missing_history(txn: &DbTxn<S>, doc_id: &str, cid: &Cid) -> Result<Error> {
+        let system = txn.systemstore()?;
+        if let Some(doc_ref) = crate::docid::map::get_doc_ref(&system, doc_id).await? {
+            if let Some(cut) =
+                crate::block::compaction::compacted_at(&system, doc_ref.doc_short_id, cid).await?
+            {
+                return Ok(Error::HistoryCompacted {
+                    doc_id: doc_id.to_owned(),
+                    checkpoint: cut.to_string(),
+                });
+            }
+        }
+        Ok(Error::HistoryPruned {
+            doc_id: doc_id.to_owned(),
+            cid: cid.to_string(),
+        })
     }
 
     /// A block from the blockstore by CID, its payload as stored, or `None`
@@ -918,6 +1048,7 @@ fn replay_deltas(
     collection: &Arc<CollectionVersion>,
     blocks: &[(Cid, Block)],
     doc_id: &str,
+    seed: Option<&LwwCheckpointSnapshot>,
 ) -> Result<Document> {
     let mut fields: RapidHashMap<String, StoredField> = RapidHashMap::new();
     let mut histories: RapidHashMap<String, Vec<CausalBlock>> = RapidHashMap::new();
@@ -925,10 +1056,42 @@ fn replay_deltas(
     let mut is_deleted = false;
     let mut max_composite_priority: u64 = 0;
 
+    if let Some(seed) = seed {
+        let profile = if collection.proof_history {
+            defra_core::BlockCidProfile::Blake2s256
+        } else {
+            defra_core::BlockCidProfile::Sha2_256
+        };
+        for (name, field) in &seed.fields {
+            let state = match profile {
+                defra_core::BlockCidProfile::Blake2s256 => {
+                    let definition = collection.field_by_name(name).ok_or_else(|| {
+                        Error::Serialization("checkpoint field is absent from its schema".into())
+                    })?;
+                    field.to_stored_state(definition, profile)?
+                }
+                defra_core::BlockCidProfile::Sha2_256 => StoredField {
+                    name: name.clone(),
+                    kind: crdt::stored::ValueKind::Lww,
+                    priority: field.priority,
+                    value: field.value.clone(),
+                },
+            };
+            fields.insert(name.clone(), state);
+        }
+        is_deleted = seed.deleted;
+        max_composite_priority = seed
+            .heads
+            .iter()
+            .find(|head| head.field == "C" && head.cid == seed.cut)
+            .ok_or_else(|| Error::Serialization("checkpoint is missing its composite head".into()))?
+            .priority;
+    }
+
     // An Immutable block replays as the LWW field deltas it replaces.
     let deltas = blocks.iter().flat_map(|(cid, block)| {
         let deltas = match &block.delta {
-            CrdtDelta::Immutable(payload) => payload
+            CrdtDelta::Immutable(payload) if !collection.proof_history => payload
                 .lww_deltas()
                 .map(|delta| std::borrow::Cow::Owned(CrdtDelta::Lww(delta)))
                 .collect(),
@@ -937,6 +1100,35 @@ fn replay_deltas(
         deltas.into_iter().map(move |delta| (cid, block, delta))
     });
     for (cid, block, delta) in deltas {
+        if seed.is_some_and(|seed| seed.cut == *cid) {
+            continue;
+        }
+        if collection.proof_history {
+            let profile = defra_core::BlockCidProfile::Blake2s256;
+            let canonical = block
+                .to_dag_cbor()
+                .map_err(|error| Error::Serialization(error.to_string()))?;
+            blockstore::verify_dag_block_cid(cid, &canonical, profile)
+                .map_err(|error| Error::Serialization(error.to_string()))?;
+            if block.signature.is_some() || block.encryption.is_some() || block.no_owner {
+                return Err(Error::Serialization(
+                    "unsupported proof-profile history block".into(),
+                ));
+            }
+            match &block.delta {
+                CrdtDelta::Lww(delta) => {
+                    replay_proof_field(collection, &mut fields, cid, delta)?;
+                    continue;
+                }
+                CrdtDelta::Composite(delta)
+                    if delta.collection_version_id == collection.version_id => {}
+                _ => {
+                    return Err(Error::Serialization(
+                        "unsupported proof-profile history delta".into(),
+                    ))
+                }
+            }
+        }
         if let Some(field_delta) = delta.field() {
             if !causal_history(
                 crdts,
@@ -1014,6 +1206,7 @@ fn replay_deltas(
             continue;
         }
         match state.materialize(crdts) {
+            Some(value) if collection.proof_history && value.is_nil() => {}
             Some(value) => document.set_unchecked(field_name, value),
             None => tracing::warn!(
                 field_name = %field_name,
@@ -1112,6 +1305,44 @@ fn tagged_history(
         }
     }
     true
+}
+
+fn replay_proof_field(
+    collection: &CollectionVersion,
+    fields: &mut RapidHashMap<String, StoredField>,
+    cid: &Cid,
+    delta: &defra_core::LwwDeltaPayload,
+) -> Result<()> {
+    use crdt::{field::LwwField, FieldCrdt};
+
+    let field = collection
+        .field_by_name(&delta.field_name)
+        .filter(|field| {
+            field.crdt_type == CType::LwwRegister
+                && delta.collection_version_id == collection.version_id
+        })
+        .ok_or_else(|| {
+            Error::Serialization("proof-profile field is absent from its schema".into())
+        })?;
+    let digest = cid
+        .hash()
+        .digest()
+        .try_into()
+        .map_err(|_| Error::Serialization("invalid proof-profile winner digest".into()))?;
+    let incoming = LwwField
+        .block_state_with_digest(field, delta.priority, digest, &delta.data)
+        .map_err(|error| Error::Serialization(error.to_string()))?;
+    match fields.get_mut(&delta.field_name) {
+        Some(state) => {
+            LwwField.merge(state, incoming).ok_or_else(|| {
+                Error::Serialization("invalid proof-profile register state".into())
+            })?;
+        }
+        None => {
+            fields.insert(delta.field_name.clone(), incoming);
+        }
+    }
+    Ok(())
 }
 
 /// Merge one field block into the replayed states, through the CRDT that

@@ -230,3 +230,60 @@ fn a_text_operand_replaces_the_stored_text_whatever_its_priority() {
     );
     assert!(text(1, "a").apply(lww, &Crdts::default()).is_none());
 }
+
+#[test]
+fn proof_lww_preserves_cid_order_and_winner_across_serialization() {
+    use crdt::FieldCrdt;
+
+    let field = FieldDescription::new("1", "name", FieldKind::string(), CType::LwwRegister);
+    let losing = LwwField
+        .block_state_with_digest(&field, 5, &[1; 32], b"\x61z")
+        .unwrap();
+    let winner = LwwField
+        .block_state_with_digest(&field, 5, &[2; 32], b"\x61a")
+        .unwrap();
+    for (mut state, incoming) in [(losing.clone(), winner.clone()), (winner.clone(), losing)] {
+        LwwField.merge(&mut state, incoming).unwrap();
+        let document = StoredDocument {
+            fields: [(1, state)].into(),
+        };
+        let decoded = StoredDocument::decode(&document.encode().unwrap()).unwrap();
+        let state = &decoded.fields[&1];
+        assert_eq!(LwwField::winner_digest(state.part()), Some(&[2; 32]));
+        assert_eq!(
+            state.materialize(&Crdts::default()),
+            Some(NormalValue::String("a".into()))
+        );
+    }
+
+    let older = LwwField
+        .block_state_with_digest(&field, 4, &[3; 32], b"\x61b")
+        .unwrap();
+    let smaller_cid = LwwField
+        .block_state_with_digest(&field, 5, &[1; 32], b"\x61z")
+        .unwrap();
+    let states = [older, smaller_cid, winner.clone()];
+    for [first, second, third] in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut left = states[first].clone();
+        LwwField.merge(&mut left, states[second].clone()).unwrap();
+        LwwField.merge(&mut left, states[third].clone()).unwrap();
+
+        let mut right = states[second].clone();
+        LwwField.merge(&mut right, states[third].clone()).unwrap();
+        LwwField.merge(&mut right, states[first].clone()).unwrap();
+        LwwField.merge(&mut right, winner.clone()).unwrap();
+
+        assert_eq!(left, winner);
+        assert_eq!(right, winner);
+    }
+
+    let mut legacy = LwwField.block_state(&field, 5, b"\x61z").unwrap();
+    assert!(LwwField.merge(&mut legacy, winner).is_none());
+}

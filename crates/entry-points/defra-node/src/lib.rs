@@ -47,6 +47,8 @@ mod benchmark_queries;
 mod benchmark_stats;
 #[doc(hidden)]
 pub mod benchmark_support;
+#[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
+pub mod checkpoint;
 pub mod coding_search;
 pub mod config;
 
@@ -97,6 +99,8 @@ mod transaction;
 #[cfg(feature = "vera")]
 mod vera_config;
 pub mod version;
+#[cfg(feature = "p2p")]
+mod watermark_sync;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -205,6 +209,7 @@ use network::NodeEdge;
 /// An embedded DefraDB node with query execution and event subscription.
 pub struct Node {
     database: Arc<db::DB<storage::RegolithStore>>,
+    checkpoint_verifier: Option<Arc<dyn db::block::compaction::CheckpointVerifier + Send + Sync>>,
     txn_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
     nac_manager: Arc<dyn db::NacManagerApi>,
     local_zanzibar_store: Option<Arc<dyn acp::ZanzibarStore>>,
@@ -733,6 +738,21 @@ impl Node {
     /// The database the node runs on.
     pub fn database(&self) -> &Arc<db::DB<storage::RegolithStore>> {
         &self.database
+    }
+
+    /// Access compaction operations using the verifier configured at startup.
+    pub fn checkpoint_store(
+        &self,
+    ) -> Option<
+        db::block::compaction::CheckpointStore<
+            '_,
+            storage::RegolithStore,
+            &(dyn db::block::compaction::CheckpointVerifier + Send + Sync),
+        >,
+    > {
+        self.checkpoint_verifier.as_deref().map(|verifier| {
+            db::block::compaction::CheckpointStore::new(self.database.as_ref(), verifier)
+        })
     }
 
     /// The registry of the node's explicit transactions.

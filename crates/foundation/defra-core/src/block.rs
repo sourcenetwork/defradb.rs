@@ -35,6 +35,35 @@ pub const DAG_CBOR_CODEC: u64 = 0x71;
 /// SHA2-256 multihash code (multicodec 0x12)
 pub const SHA2_256_CODE: u64 = 0x12;
 
+/// Hash profile for CIDv1 DAG-CBOR blocks.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BlockCidProfile {
+    #[default]
+    Sha2_256,
+    Blake2s256,
+}
+
+impl BlockCidProfile {
+    /// The multihash algorithm encoded in this profile's CID.
+    pub const fn multihash_code(self) -> u64 {
+        match self {
+            Self::Sha2_256 => SHA2_256_CODE,
+            Self::Blake2s256 => 0xb260,
+        }
+    }
+
+    /// Hash the canonical bytes without changing their encoding.
+    pub fn cid(self, bytes: &[u8]) -> Result<Cid> {
+        let digest: [u8; 32] = match self {
+            Self::Sha2_256 => Sha256::digest(bytes).into(),
+            Self::Blake2s256 => *blake2s_simd::blake2s(bytes).as_array(),
+        };
+        let hash = Multihash::<64>::wrap(self.multihash_code(), &digest)
+            .map_err(|error| Error::BlockError(format!("Failed to create multihash: {error}")))?;
+        Ok(Cid::new_v1(DAG_CBOR_CODEC, hash))
+    }
+}
+
 // ============================================================================
 // Block - The fundamental unit of content-addressed storage
 // ============================================================================
@@ -182,6 +211,11 @@ impl Block {
     pub fn generate_cid(&self) -> Result<Cid> {
         let bytes = self.to_dag_cbor()?;
         generate_cid_from_bytes(&bytes)
+    }
+
+    /// Generate the block CID under an explicitly chosen hash profile.
+    pub fn generate_cid_with_profile(&self, profile: BlockCidProfile) -> Result<Cid> {
+        profile.cid(&self.to_dag_cbor()?)
     }
 
     /// Get all CID links in this block (heads + named links)
@@ -464,15 +498,5 @@ impl CrdtDelta {
 /// Use this when you already have the serialized bytes to avoid
 /// double-serializing (e.g., when you called `to_dag_cbor()` separately).
 pub fn generate_cid_from_bytes(bytes: &[u8]) -> Result<Cid> {
-    // Hash with SHA2-256
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-
-    // Create multihash
-    let mh = Multihash::<64>::wrap(SHA2_256_CODE, &digest)
-        .map_err(|e| Error::BlockError(format!("Failed to create multihash: {}", e)))?;
-
-    // Create CIDv1 with DAG-CBOR codec
-    Ok(Cid::new_v1(DAG_CBOR_CODEC, mh))
+    BlockCidProfile::Sha2_256.cid(bytes)
 }

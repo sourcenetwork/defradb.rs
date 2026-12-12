@@ -45,6 +45,7 @@ kovan-queue.workspace = true
 futures.workspace = true
 futures-lite.workspace = true
 rapidhash.workspace = true
+ciborium = { workspace = true, optional = true }
 serde.workspace = true
 serde_bytes.workspace = true
 serde_ipld_dagcbor.workspace = true
@@ -75,7 +76,7 @@ wasmtime-runtime = ["db/wasmtime-runtime", "lens/wasmtime-runtime"]
 # services that come with it.
 kms = ["dep:kms", "p2p/kms"]
 # The pinc peer: the transport, its adapter and its restore.
-pinc = ["native", "kms", "dep:defra-pinc"]
+pinc = ["native", "kms", "dep:defra-pinc", "dep:ciborium"]
 
 [lints]
 workspace = true

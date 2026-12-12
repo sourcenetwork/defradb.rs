@@ -167,6 +167,7 @@ pub async fn set_doc_id_mapping(
     doc_short_id: u64,
     doc_id: &str,
 ) -> Result<()> {
+    require_unretired_doc_id(systemstore, doc_id).await?;
     systemstore
         .set(
             &DocShortIDToDocIDKey::new(doc_short_id).bytes(),
@@ -322,6 +323,7 @@ pub async fn set_doc_id_alias(
         return Ok(());
     }
 
+    require_unretired_doc_id(systemstore, alias_doc_id).await?;
     let new_ref = DocRef::new(collection_short_id, doc_short_id);
     if let Some(existing_ref) = get_doc_ref(systemstore, alias_doc_id).await? {
         if existing_ref != new_ref {
@@ -346,6 +348,17 @@ pub async fn set_doc_id_alias(
         )
         .await
         .map_err(Error::from)
+}
+
+async fn require_unretired_doc_id(system: &NamespaceView, doc_id: &str) -> Result<()> {
+    if let Some(checkpoint) = crate::block::compaction::retired_document_cut(system, doc_id).await?
+    {
+        return Err(Error::HistoryCompacted {
+            doc_id: doc_id.to_owned(),
+            checkpoint: checkpoint.to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Return every public DocID mapped to a document short ID.
@@ -433,6 +446,34 @@ pub async fn get_doc_ids_for_block(
         }
     }
     Ok(doc_ids)
+}
+
+/// Require the requested owner and no other owner, validating the owner range
+/// against concurrent writes if the caller commits a pruning transaction.
+pub(crate) async fn block_exclusively_owned_by(
+    systemstore: &NamespaceView,
+    block_cid: &str,
+    doc_id: &str,
+) -> Result<bool> {
+    use storage::corekv::IterOptions;
+
+    let mut owners = systemstore
+        .iterator(
+            IterOptions::new()
+                .with_prefix(BlockCIDToDocIDKey::block_prefix(block_cid))
+                .with_keys_only(true)
+                .with_validation(true),
+        )
+        .await?;
+    let owner_key = BlockCIDToDocIDKey::bytes_for(block_cid, doc_id);
+    let first_matches = owners
+        .next()
+        .await
+        .map_err(Error::Storage)?
+        .is_some_and(|entry| entry.key == owner_key);
+    let exclusive = first_matches && owners.next().await.map_err(Error::Storage)?.is_none();
+    owners.close().await.map_err(Error::Storage)?;
+    Ok(exclusive)
 }
 
 /// Whether any document owns `block_cid`, by a validated scan: an owner edge

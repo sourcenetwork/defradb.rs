@@ -1581,6 +1581,80 @@ async fn car_fetch_controlled_mode_filters_unauthorized_data_block() {
 }
 
 #[nuclei::test(threads = 0)]
+async fn a_corrupt_car_does_not_stage_its_checkpoint() {
+    use crate::sync::car::{encode_car_with_checkpoint, CarCheckpoint};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct CheckpointReceiver(AtomicUsize);
+
+    #[async_trait]
+    impl BlockClassifier for CheckpointReceiver {
+        async fn classify(&self, _cid: &Cid, _data: &[u8]) -> BlockClass {
+            BlockClass::Allow
+        }
+
+        fn receives_checkpoints(&self) -> bool {
+            true
+        }
+
+        async fn stage_checkpoint(
+            &self,
+            _requested: &Cid,
+            _notice: &CarCheckpoint,
+        ) -> crate::Result<bool> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(true)
+        }
+    }
+
+    let (mut coordinator, _events) = create_test_coordinator(
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(PeerStateTracker::new()),
+    );
+    let receiver = Arc::new(CheckpointReceiver::default());
+    coordinator.classifier = receiver.clone();
+    let missing = Cid::new_v1(0x71, Code::Sha2_256.digest(b"ancestor"));
+    let cut = Cid::new_v1(0x71, Code::Sha2_256.digest(b"cut"));
+    let notice = CarCheckpoint {
+        missing,
+        cut,
+        evidence: vec![1],
+    };
+    let response = |query_id, blocks: &[(&Cid, &[u8])]| TransportEvent::CarFetchResponse {
+        query_id: Some(query_id),
+        peer_id: random_peer_id(),
+        root_cid: cut,
+        requested_cids: vec![missing],
+        checkpoint_accepted: None,
+        car_data: encode_car_with_checkpoint(&[cut], blocks, &[], Some(&notice)).unwrap(),
+    };
+
+    assert!(coordinator
+        .handle_transport_event(response(QueryId(1), &[(&cut, b"corrupt")]))
+        .await
+        .is_err());
+    assert_eq!(receiver.0.load(Ordering::Relaxed), 0);
+
+    let mut completion = coordinator
+        .manager()
+        .block_sync_completion_tracker()
+        .register(QueryId(2));
+    coordinator
+        .handle_transport_event(response(QueryId(2), &[]))
+        .await
+        .unwrap();
+    assert_eq!(receiver.0.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        completion.try_recv().unwrap(),
+        crate::sync::manager::FetchCompletion::Failure(
+            crate::transport::FetchFailureCause::CheckpointRequired { missing, cut }
+        ),
+    );
+}
+
+#[nuclei::test(threads = 0)]
 async fn duplicate_car_ingest_defers_without_waiting_for_root_owner() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());
@@ -1606,6 +1680,8 @@ async fn duplicate_car_ingest_defers_without_waiting_for_root_owner() {
             query_id: Some(QueryId(1)),
             peer_id: peer.clone(),
             root_cid,
+            requested_cids: Vec::new(),
+            checkpoint_accepted: None,
             car_data: car_data.clone(),
         })
         .await
@@ -1640,6 +1716,8 @@ async fn duplicate_car_ingest_defers_without_waiting_for_root_owner() {
             query_id: Some(QueryId(2)),
             peer_id: peer,
             root_cid,
+            requested_cids: Vec::new(),
+            checkpoint_accepted: None,
             car_data,
         })
         .await
@@ -1696,6 +1774,8 @@ async fn car_put_many_conflict_is_reported_once_and_not_re_run() {
                     query_id: Some(query),
                     peer_id: peer,
                     root_cid,
+                    requested_cids: Vec::new(),
+                    checkpoint_accepted: None,
                     car_data,
                 })
                 .await
@@ -3964,6 +4044,8 @@ async fn concurrent_same_cid_pushlog_and_car_have_one_storage_owner() {
                     query_id: Some(query_id),
                     peer_id: peer,
                     root_cid,
+                    requested_cids: Vec::new(),
+                    checkpoint_accepted: None,
                     car_data,
                 })
                 .await
@@ -4456,6 +4538,8 @@ async fn busy_replies_complete_block_sync_waiters_as_busy() {
             query_id: None,
             peer_id: hub,
             root_cid: root,
+            requested_cids: Vec::new(),
+            checkpoint_accepted: None,
             car_data: crate::sync::car::encode_car_busy(&root).unwrap(),
         },
         TransportEvent::BlockSyncComplete {
@@ -4871,6 +4955,8 @@ async fn a_fetched_car_the_gate_refuses_is_not_imported() {
             query_id: None,
             peer_id: random_peer_id(),
             root_cid: head_cid,
+            requested_cids: Vec::new(),
+            checkpoint_accepted: None,
             car_data: car,
         })
         .await

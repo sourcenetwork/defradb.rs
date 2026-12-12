@@ -86,6 +86,7 @@ schema = { path = "../../foundation/schema" }
 lens = { path = "../../foundation/lens", default-features = false }
 tracing.workspace = true
 async-trait = "0.1"
+cid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -113,6 +114,8 @@ net = { path = "../../building-blocks/net", default-features = false, features =
 mimalloc.workspace = true
 
 [dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+commonware-codec = "=2026.10.0"
 async-tungstenite = "0.35.0"
 # The replicated blocks the embedded Vera replica test merges.
 blockstore = { path = "../../engine/blockstore" }
