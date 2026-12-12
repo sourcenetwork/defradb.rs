@@ -19,15 +19,29 @@ const YIELD_EVERY: u32 = 256;
 /// What one drain will apply, read from a snapshot.
 pub(crate) struct Plan {
     pub(crate) size: PageSize,
-    pub(crate) first: u64,
-    pub(crate) through: u64,
+    /// The log positions this page actually read. They need not be dense: a
+    /// selective sweep can leave a gap, and only what was read may be removed.
+    pub(crate) positions: Vec<u64>,
     pub(crate) docs: Vec<u64>,
 }
 
 impl Plan {
-    /// Positions are dense from the head, so this is how many entries it takes.
+    /// How many log rows this page holds.
     pub(crate) fn entries(&self) -> usize {
-        usize::try_from(self.through - self.first + 1).unwrap_or(usize::MAX)
+        self.positions.len()
+    }
+
+    /// The contiguous position runs to truncate after the page is applied: a
+    /// gap may separate them, and a truncate covers only a range.
+    pub(crate) fn runs(&self) -> Vec<std::ops::RangeInclusive<u64>> {
+        let mut runs: Vec<std::ops::RangeInclusive<u64>> = Vec::new();
+        for position in self.positions.iter().copied() {
+            match runs.last_mut() {
+                Some(run) if *run.end() + 1 == position => *run = *run.start()..=position,
+                _ => runs.push(position..=position),
+            }
+        }
+        runs
     }
 
     /// Whether the plan stopped at its size, so more may be owed behind it.
@@ -62,26 +76,25 @@ where
     let entries = read.await;
     let _ = snapshot.discard();
     let entries = entries?;
-    let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+    if entries.is_empty() {
         return Ok(None);
-    };
-    let (first, through) = (first.0, last.0);
+    }
+    let mut positions: Vec<u64> = entries.iter().map(|(position, _)| *position).collect();
+    positions.sort_unstable();
     let mut docs: Vec<u64> = entries.into_iter().map(|(_, doc)| doc).collect();
     docs.sort_unstable();
     docs.dedup();
     Ok(Some(Plan {
         size,
-        first,
-        through,
+        positions,
         docs,
     }))
 }
 
-/// Moves each planned document's entries to its live value and truncates the
-/// log through the plan. The position record is the one read that decides: a
-/// drain racing this one on a document makes one of them run again. A
-/// document that cannot be read or decoded is appended again instead, so it
-/// stays owed without holding back the others.
+/// Moves the planned entries to their live values, then trims the planned log
+/// rows. The position record validates a competing move. The deletion marker
+/// and version validate liveness; the field values are only hints. A
+/// document that cannot be read or decoded stays owed without blocking others.
 pub(crate) async fn apply(
     txn: &mut datastore::BasicTxn,
     name: &str,
@@ -105,9 +118,9 @@ pub(crate) async fn apply(
             .cloned()
     });
     let (Some(collection), Some(desc)) = (collection, desc) else {
-        datastore
-            .truncate_log(&log, plan.first..=plan.through)
-            .await?;
+        for run in plan.runs() {
+            datastore.truncate_log(&log, run).await?;
+        }
         return Ok(Worked {
             moved: plan.docs.clone(),
             progressed: true,
@@ -181,9 +194,9 @@ pub(crate) async fn apply(
     for doc in carry {
         datastore.append(&log, &doc.to_be_bytes(), None).await?;
     }
-    datastore
-        .truncate_log(&log, plan.first..=plan.through)
-        .await?;
+    for run in plan.runs() {
+        datastore.truncate_log(&log, run).await?;
+    }
     drained.progressed = shrinks;
     Ok(drained)
 }
@@ -465,6 +478,90 @@ pub(super) mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn a_drain_of_a_document_created_after_truncate_cannot_commit_after_its_removal() {
+        workers::block_on(async {
+            for truncate in [false, true] {
+                let (db, short_id, index_id) = indexed().await;
+                let context = defra_core::RequestContext::ambient();
+                db.truncate_collection_as(&context, NAME, None)
+                    .await
+                    .unwrap();
+                let id = create(&db, 1).await;
+                increment(&db, &id).await;
+                let planned = plan(&db, short_id, index_id, PageSize::default())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut staged = datastore::BasicTxn::new(db.store().as_ref(), 0, false)
+                    .await
+                    .unwrap();
+                let worked = apply(
+                    &mut staged,
+                    NAME,
+                    short_id,
+                    index_id,
+                    &planned,
+                    &RapidHashSet::new(),
+                    db.lens_store(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(worked.moved, planned.docs);
+
+                if truncate {
+                    db.truncate_collection_as(&context, NAME, None)
+                        .await
+                        .unwrap();
+                } else {
+                    assert_eq!(
+                        db.purge_by_doc_ids_as(&context, NAME, &[id]).await.unwrap(),
+                        1
+                    );
+                }
+                assert!(
+                    staged.commit().await.is_err(),
+                    "the live read must be invalidated by removal (truncate: {truncate})"
+                );
+                if !truncate {
+                    // Purge leaves the old index entry for its owed drain.
+                    let drained = drain_index(
+                        &db,
+                        NAME,
+                        index_id,
+                        &RapidHashSet::new(),
+                        PageSize::default(),
+                    )
+                    .await
+                    .unwrap()
+                    .expect("purge owes the removal of its previously indexed value");
+                    assert_eq!(drained.moved, planned.docs);
+                }
+                let snapshot = datastore::BasicTxn::new(db.store().as_ref(), 0, true)
+                    .await
+                    .unwrap();
+                let datastore = snapshot.datastore();
+                let collection = db.require_collection(NAME).unwrap();
+                let key = collection.doc_key(planned.docs[0]);
+                assert!(
+                    !datastore.has(&key).await.unwrap(),
+                    "removal did not commit"
+                );
+                let prefix = storage::keys::IndexDataStoreKey::index_prefix(short_id, index_id);
+                let mut entries = datastore
+                    .iterator(datastore::IterOptions::new().with_prefix(prefix))
+                    .await
+                    .unwrap();
+                assert!(
+                    entries.next().await.unwrap().is_none(),
+                    "the stale drain left an entry"
+                );
+                entries.close().await.unwrap();
+            }
+        })
+        .unwrap();
+    }
+
     /// A drain that fails on one document names it.
     #[test]
     fn a_failed_drain_names_the_document() {
@@ -585,8 +682,7 @@ pub(super) mod tests {
     fn only_a_short_plan_only_renumbers() {
         let plan = |size: usize, entries: u64| Plan {
             size: PageSize::of(size),
-            first: 1,
-            through: entries,
+            positions: (1..=entries).collect(),
             docs: (1..=entries).collect(),
         };
         assert!(plan(8192, 300).only_renumbers(300));

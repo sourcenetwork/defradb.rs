@@ -8,6 +8,7 @@ use storage::keys::{index_pending_log, index_position_prefix, IndexDataStoreKey,
 use storage::RegolithStore;
 
 use super::drain::tests::{create, increment, indexed, NAME};
+use super::drain::{plan, Plan};
 use super::kind::drain_index;
 use crate::database::DB;
 use crate::index::IndexManager;
@@ -201,10 +202,16 @@ fn a_drop_page_truncates_at_most_its_limit() {
         let mut left = Vec::new();
         loop {
             let txn = BasicTxn::new(db.store().as_ref(), 0, false).await.unwrap();
-            let (removed, last) =
-                super::remove_page(&txn.datastore(), short_id, index_id, after.as_deref(), 2)
-                    .await
-                    .unwrap();
+            let (removed, last) = super::remove_page(
+                &txn.datastore(),
+                short_id,
+                index_id,
+                after.as_deref(),
+                2,
+                None,
+            )
+            .await
+            .unwrap();
             txn.commit().await.unwrap();
             left.push(keys(&db, log.clone()).await.len());
             if removed < 2 {
@@ -217,6 +224,223 @@ fn a_drop_page_truncates_at_most_its_limit() {
         assert!(keys(&db, index_position_prefix(short_id, index_id))
             .await
             .is_empty());
+    })
+    .unwrap();
+}
+
+/// Full pages of live records and log rows must not hide later stale work.
+/// The sweep leaves surviving work at its original positions, and the
+/// fixture's only drain is the one explicitly run below.
+#[test]
+#[mantra_macros::req_test("defra.collection.truncate.deferred_indexes")]
+fn cleanup_keeps_a_surviving_documents_deferred_work() {
+    workers::block_on(async {
+        let (db, short_id, index_id) = indexed().await;
+        let first = create(&db, 10).await;
+        let second = create(&db, 20).await;
+        let third = create(&db, 30).await;
+        let victim = create(&db, 40).await;
+        for id in [&first, &second, &victim, &third, &victim] {
+            increment(&db, id).await;
+        }
+
+        let log = index_pending_log(short_id, index_id);
+        let records = keys(&db, index_position_prefix(short_id, index_id)).await;
+        assert_eq!(records.len(), 4);
+        let pending: [_; 5] = keys(&db, log.entry_prefix().to_vec())
+            .await
+            .try_into()
+            .expect("five pending increments");
+        let collection = db.require_collection(NAME).unwrap();
+
+        // This is the document-body removal that precedes the metadata
+        // sweep; it leaves the victim's deferred work for that sweep.
+        let txn = BasicTxn::new(db.store().as_ref(), 0, false).await.unwrap();
+        let victim = collection
+            .resolve_doc_short_id(&txn.systemstore(), &victim)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            records[3],
+            storage::keys::index_position_key(short_id, index_id, victim)
+        );
+        txn.datastore()
+            .delete(&collection.doc_key(victim))
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        // Both kinds of page can be full with nothing to remove. The
+        // exclusive cursor still has to reach the stale work behind them.
+        let mut after = None;
+        for (count, expected) in [
+            (2, &records[1]),
+            (2, &records[3]),
+            (2, &pending[1]),
+            (2, &pending[3]),
+            (1, &pending[4]),
+        ] {
+            let txn = BasicTxn::new(db.store().as_ref(), 0, false).await.unwrap();
+            let (visited, last) = super::remove_page(
+                &txn.datastore(),
+                short_id,
+                index_id,
+                after.as_deref(),
+                2,
+                Some(collection.collection_id()),
+            )
+            .await
+            .unwrap();
+            txn.commit().await.unwrap();
+            assert_eq!((visited, last.as_ref()), (count, Some(expected)));
+            after = last;
+        }
+        assert_eq!(
+            keys(&db, index_position_prefix(short_id, index_id))
+                .await
+                .as_slice(),
+            &records[..3]
+        );
+        let [first_row, second_row, _, third_row, _] = pending;
+        let surviving = [first_row, second_row, third_row];
+        assert_eq!(keys(&db, log.entry_prefix().to_vec()).await, surviving);
+
+        let page = plan(&db, short_id, index_id, PageSize::of(4))
+            .await
+            .unwrap()
+            .expect("surviving increments are owed");
+        let [first_at, second_at, third_at] = surviving
+            .each_ref()
+            .map(|key| crate::owed::position(key).unwrap());
+        assert_eq!(page.runs(), [first_at..=second_at, third_at..=third_at]);
+        let skip = RapidHashSet::from_iter(page.docs);
+        let worked = drain_index(&db, NAME, index_id, &skip, PageSize::of(4))
+            .await
+            .unwrap()
+            .expect("surviving increments are owed");
+        assert!(!worked.progressed);
+        assert_eq!(keys(&db, log.entry_prefix().to_vec()).await, surviving);
+
+        drain(&db, index_id).await;
+        for (before, after) in [(10, 11), (20, 21), (30, 31)] {
+            assert!(keys(&db, at(short_id, index_id, before)).await.is_empty());
+            assert_eq!(keys(&db, at(short_id, index_id, after)).await.len(), 1);
+        }
+        assert!(keys(&db, log.entry_prefix().to_vec()).await.is_empty());
+    })
+    .unwrap();
+}
+
+/// Cleanup can leave a gap in the log. A page's plan then holds only the rows
+/// it read, in one run per contiguous stretch: counting positions as dense
+/// would claim progress and ask to truncate rows nobody read.
+#[test]
+fn cleanup_gaps_do_not_make_a_short_drain_report_progress() {
+    workers::block_on(async {
+        let (db, short_id, index_id) = indexed().await;
+        let id = create(&db, 0).await;
+        for _ in 0..3 {
+            increment(&db, &id).await;
+        }
+        let log = index_pending_log(short_id, index_id);
+        assert_eq!(keys(&db, log.entry_prefix().to_vec()).await.len(), 3);
+
+        // One page of two entries reads the oldest two rows, and only those
+        // are its runs.
+        let page = plan(&db, short_id, index_id, PageSize::of(2))
+            .await
+            .unwrap()
+            .expect("three rows are owed");
+        assert_eq!(page.entries(), 2);
+        let runs = page.runs();
+        assert_eq!(runs.len(), 1, "the oldest two rows are contiguous");
+        assert_eq!(runs[0], page.positions[0]..=page.positions[1]);
+
+        // A gap splits the runs: nothing crosses the removed position.
+        let (first, second) = (page.positions[0], page.positions[1]);
+        let gapped = Plan {
+            size: PageSize::of(2),
+            positions: vec![first, second + 2],
+            docs: page.docs.clone(),
+        };
+        let runs = gapped.runs();
+        assert_eq!(runs.len(), 2, "a removed position splits the run");
+        assert_eq!(runs[0], first..=first);
+        assert_eq!(runs[1], second + 2..=second + 2);
+    })
+    .unwrap();
+}
+
+/// A gap does not let a drain claim progress it did not make: a page whose
+/// surviving entries are all skipped must report no work, not re-append them
+/// as if it had read more rows.
+#[test]
+fn a_gapped_page_of_skipped_entries_reports_no_progress() {
+    workers::block_on(async {
+        let (db, short_id, index_id) = indexed().await;
+        let first = create(&db, 0).await;
+        let second = create(&db, 1).await;
+        let third = create(&db, 2).await;
+        for id in [&first, &second, &third] {
+            increment(&db, id).await;
+        }
+        let log = index_pending_log(short_id, index_id);
+        assert_eq!(keys(&db, log.entry_prefix().to_vec()).await.len(), 3);
+
+        // Remove the middle entry, leaving a gap the cleanup path can create.
+        // The items (document ids) are what a drain skips by.
+        let txn = BasicTxn::new(db.store().as_ref(), 0, true).await.unwrap();
+        let mut entries: Vec<(u64, u64)> = Vec::new();
+        let mut iter = txn
+            .datastore()
+            .iterator(IterOptions::default().with_prefix(log.entry_prefix().to_vec()))
+            .await
+            .unwrap();
+        while let Some(pair) = iter.next().await.unwrap() {
+            entries.push((
+                crate::owed::position(&pair.key).unwrap(),
+                u64::from_be_bytes(<[u8; 8]>::try_from(&pair.value[..]).unwrap()),
+            ));
+        }
+        iter.close().await.unwrap();
+        drop(txn);
+        entries.sort_unstable();
+        assert_eq!(entries.len(), 3);
+        let middle = entries[1].0;
+        let items: [u64; 2] = [entries[0].1, entries[2].1];
+        let txn = BasicTxn::new(db.store().as_ref(), 0, false).await.unwrap();
+        txn.datastore()
+            .truncate_log(&log, middle..=middle)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        // Both remaining items fail to move, and the page has room for three:
+        // nothing was done, so nothing may be reported as progress.
+        let worked = drain_index(
+            &db,
+            NAME,
+            index_id,
+            &RapidHashSet::from_iter(items),
+            PageSize::of(3),
+        )
+        .await
+        .unwrap()
+        .expect("the log is not empty");
+        assert!(!worked.progressed, "nothing moved, so nothing progressed");
+        let mut remaining: Vec<u64> = keys(&db, log.entry_prefix().to_vec())
+            .await
+            .into_iter()
+            .map(|key| crate::owed::position(&key).unwrap())
+            .collect();
+        let mut expected = vec![entries[0].0, entries[2].0];
+        expected.sort_unstable();
+        remaining.sort_unstable();
+        assert_eq!(
+            remaining, expected,
+            "the two surviving rows stay at their own positions"
+        );
     })
     .unwrap();
 }

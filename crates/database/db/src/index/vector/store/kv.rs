@@ -245,6 +245,9 @@ where
             for key in batch {
                 self.txn.delete(&key).await?;
             }
+            // A full batch means more work remains in this transaction; give
+            // the worker a turn rather than monopolising it.
+            workers::yield_now().await;
         }
         if let Some(tail) = self.pending_log_tail().await? {
             let head = self.pending_log_head().await?;

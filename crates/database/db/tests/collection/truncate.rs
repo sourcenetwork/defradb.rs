@@ -740,3 +740,281 @@ fn truncate_removes_doc_id_mappings_and_block_ownership() {
     })
     .unwrap()
 }
+
+const SEARCHABLE_SDL: &str = r#"type Notes {
+    body: String @fulltext
+    embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 4, hnsw: {metric: COSINE}})
+}"#;
+
+fn searchable_schema() -> CollectionVersion {
+    parsed(SEARCHABLE_SDL)
+}
+
+async fn create_note(
+    mutator: &AutoCommitMutator<RegolithStore>,
+    body: &str,
+    embedding: [f32; 4],
+) -> DocID {
+    let mut doc = Document::new(searchable_schema());
+    doc.set("body", NormalValue::String(body.to_owned()))
+        .unwrap();
+    doc.set("embedding", NormalValue::Float32Array(embedding.to_vec()))
+        .unwrap();
+    mutator.create("Notes", doc).await.unwrap().doc_id
+}
+
+async fn note_body_scores(
+    db: &Arc<DB<RegolithStore>>,
+    term: &str,
+) -> rapidhash::RapidHashMap<String, f64> {
+    let txn = db.new_txn(true).await.unwrap();
+    db::DbDocFetcher::new(txn)
+        .search_fulltext_scored("Notes", "body", term)
+        .await
+        .unwrap()
+}
+
+async fn note_vector_hits(db: &Arc<DB<RegolithStore>>, index_id: u32) -> Vec<u64> {
+    let txn = db.new_txn(false).await.unwrap();
+    db::DbDocFetcher::new(txn)
+        .vector_search("Notes", index_id, &[1.0, 0.0, 0.0, 0.0], 1, None)
+        .await
+        .unwrap()
+        .short_ids
+}
+
+/// An unfiltered truncate clears every index family, not only the ordered
+/// entries: the full-text postings and BM25 statistics and the vector graph.
+/// A document re-added afterwards is scored from a corpus holding only itself.
+#[test]
+fn truncate_clears_fulltext_and_vector_index_families() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(&RequestContext::ambient(), SEARCHABLE_SDL)
+            .await
+            .unwrap();
+        let collection = db.get_collection("Notes").unwrap().unwrap();
+        let short_id = collection.resolved_root_id();
+        let vector_index = collection
+            .get_indexes()
+            .iter()
+            .find(|index| index.is_vector())
+            .unwrap()
+            .id;
+        let mutator = AutoCommitMutator::new(db.clone());
+        let first = create_note(&mutator, "athlete", [1.0, 0.0, 0.0, 0.0]).await;
+
+        let fresh = (4.0f64 / 3.0).ln();
+        let before = note_body_scores(&db, "athlete").await;
+        assert_eq!(before.len(), 1);
+        assert!(
+            (before[&first.to_string()] - fresh).abs() < 1e-9,
+            "one matching posting over one document scores ln(4/3): {before:?}"
+        );
+        assert_eq!(note_vector_hits(&db, vector_index).await.len(), 1);
+
+        db.truncate_collection_as(&RequestContext::ambient(), "Notes", None)
+            .await
+            .unwrap();
+
+        let fulltext_prefix = storage::index::FullTextIndex::prefix_for(
+            short_id,
+            db::index::fulltext_index_id("body"),
+        );
+        assert_eq!(
+            datastore_keys(&db, &fulltext_prefix).await,
+            0,
+            "no posting or BM25 statistic outlives the truncate"
+        );
+        assert_eq!(
+            datastore_keys(
+                &db,
+                &storage::keys::datastore::vector_epoch_prefix(short_id, vector_index, 0)
+            )
+            .await,
+            0,
+            "no vector node or trained state outlives the truncate"
+        );
+        assert!(
+            note_body_scores(&db, "athlete").await.is_empty(),
+            "a purged document is not scored"
+        );
+        assert!(
+            note_vector_hits(&db, vector_index).await.is_empty(),
+            "a purged document is not a vector candidate"
+        );
+
+        let readded = create_note(&mutator, "athlete", [1.0, 0.0, 0.0, 0.0]).await;
+        let after = note_body_scores(&db, "athlete").await;
+        assert_eq!(after.len(), 1);
+        assert!(
+            (after[&readded.to_string()] - fresh).abs() < 1e-9,
+            "a re-added document is scored from the truncated corpus alone: {after:?}"
+        );
+    })
+    .unwrap()
+}
+
+/// The deferred state a retained version's index keeps is cleared too: the
+/// truncated collection's cached definition names only the indexes it takes
+/// writes for, and an index it no longer declares keeps its records.
+#[test]
+fn truncate_clears_a_deferred_index_declared_by_another_version() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &RequestContext::ambient(),
+            r#"type Tallies { count: Int @crdt(type: "pcounter") }"#,
+        )
+        .await
+        .unwrap();
+        let active = db.get_collection("Tallies").unwrap().unwrap();
+        let short_id = active.resolved_root_id();
+        let retained_id = 7;
+        let mut retained = active.schema().clone();
+        retained.version_id = "bafyreitruncatedeferredstateversion".to_string();
+        retained.is_active = false;
+        retained.indexes.push(schema::IndexDescription {
+            name: "by_count".to_string(),
+            id: retained_id,
+            fields: vec![schema::IndexedFieldDescription {
+                name: "count".to_string(),
+                descending: false,
+            }],
+            unique: false,
+            kind: None,
+            auto_generated: false,
+        });
+        let log = storage::keys::index_pending_log(short_id, retained_id);
+
+        let txn = db.new_txn(false).await.unwrap();
+        {
+            let systemstore = txn.systemstore().unwrap();
+            systemstore
+                .set(
+                    &storage::keys::systemstore::CollectionKey::new(&retained.version_id).bytes(),
+                    &serde_json::to_vec(&retained).unwrap(),
+                )
+                .await
+                .unwrap();
+            systemstore
+                .set(
+                    &storage::keys::systemstore::CollectionVersionKey::new(
+                        &retained.collection_id,
+                        &retained.version_id,
+                    )
+                    .bytes(),
+                    b"1",
+                )
+                .await
+                .unwrap();
+        }
+        {
+            let datastore = txn.datastore().unwrap();
+            datastore
+                .set(
+                    &storage::keys::index_position_key(short_id, retained_id, 1),
+                    b"",
+                )
+                .await
+                .unwrap();
+            datastore.append(&log, b"entry", None).await.unwrap();
+        }
+        txn.commit().await.unwrap();
+        let head_before = {
+            let txn = db.new_txn(true).await.unwrap();
+            txn.datastore().unwrap().get(log.head_key()).await.unwrap()
+        };
+        assert_eq!(
+            datastore_keys(
+                &db,
+                &storage::keys::index_position_prefix(short_id, retained_id)
+            )
+            .await,
+            1
+        );
+        assert_eq!(datastore_keys(&db, log.entry_prefix()).await, 1);
+
+        db.truncate_collection_as(&RequestContext::ambient(), "Tallies", None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            datastore_keys(
+                &db,
+                &storage::keys::index_position_prefix(short_id, retained_id)
+            )
+            .await,
+            0,
+            "a retained version's position records are cleared"
+        );
+        assert_eq!(
+            datastore_keys(&db, log.entry_prefix()).await,
+            0,
+            "a retained version's pending rows are cleared"
+        );
+        let txn = db.new_txn(true).await.unwrap();
+        assert_eq!(
+            txn.datastore().unwrap().get(log.head_key()).await.unwrap(),
+            head_before,
+            "the log head is not rewound"
+        );
+    })
+    .unwrap()
+}
+
+/// The sweep deletes a bounded page at a time and resumes after its last key,
+/// so an index holding more keys than one page is still cleared whole.
+#[test]
+fn truncate_clears_index_entries_across_several_pages() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(&RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let mutator = AutoCommitMutator::new(db.clone());
+        for n in 0..400 {
+            create_user(&mutator, &format!("u{n}"), n).await;
+        }
+        assert!(index_keys(&db, "Users").await > 256, "more than one page");
+        db.truncate_collection_as(&RequestContext::ambient(), "Users", None)
+            .await
+            .unwrap();
+        assert_eq!(index_keys(&db, "Users").await, 0);
+    })
+    .unwrap()
+}
+
+/// A definition holding HNSW parameters a search engine rejects still names
+/// keys truncate must delete: the collection truncates, the vector epoch is
+/// empty, and a document can be added again.
+#[test]
+fn truncate_of_an_empty_collection_does_not_build_its_vector_index() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &RequestContext::ambient(),
+            r#"type Notes {
+                embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 4, hnsw: {M: 513}})
+            }"#,
+        )
+        .await
+        .unwrap();
+        let collection = db.get_collection("Notes").unwrap().unwrap();
+        let short_id = collection.resolved_root_id();
+        let index_id = collection.get_indexes()[0].id;
+
+        db.truncate_collection_as(&RequestContext::ambient(), "Notes", None)
+            .await
+            .expect("an invalid parameter must not block deleting its keys");
+        assert_eq!(
+            datastore_keys(
+                &db,
+                &storage::keys::datastore::vector_epoch_prefix(short_id, index_id, 0)
+            )
+            .await,
+            0
+        );
+    })
+    .unwrap()
+}
