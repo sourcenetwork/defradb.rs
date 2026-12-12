@@ -47,6 +47,15 @@ fn literal_numbers_compare_as_exact_decimals() {
 }
 
 #[test]
+fn number_text_distinguishes_signed_zero_and_rejects_strings() {
+    let negative_zero = m::number_text("-0.0");
+    assert!(matches(negative_zero.clone(), json!(-0.0)));
+    assert!(!matches(negative_zero.clone(), json!(0.0)));
+    assert!(!matches(negative_zero.clone(), json!(0)));
+    assert!(!matches(negative_zero, json!("-0.0")));
+}
+
+#[test]
 fn literals_reject_extra_and_missing_keys() {
     assert!(!matches(json!({"a": 1}), json!({"a": 1, "b": 2})));
     assert!(!matches(json!({"a": 1, "b": 2}), json!({"a": 1})));

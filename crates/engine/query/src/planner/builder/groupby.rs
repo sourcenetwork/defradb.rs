@@ -94,6 +94,13 @@ impl super::Planner {
                                             aggregate_type: inner_agg.aggregate_type,
                                             output_key: inner_agg.output_name().to_string(),
                                             field_index,
+                                            float: inner_agg.aggregate_type == AggregateType::Sum
+                                                && self.stored_field_is_float(
+                                                    &select.collection_name,
+                                                    inner_agg.targets.first().and_then(|target| {
+                                                        target.field_name.as_deref()
+                                                    }),
+                                                ),
                                         });
                                     }
                                 }
@@ -149,6 +156,16 @@ impl super::Planner {
                                                             .output_name()
                                                             .to_string(),
                                                         field_index,
+                                                        float: third_agg.aggregate_type
+                                                            == AggregateType::Sum
+                                                            && self.stored_field_is_float(
+                                                                &select.collection_name,
+                                                                third_agg.targets.first().and_then(
+                                                                    |target| {
+                                                                        target.field_name.as_deref()
+                                                                    },
+                                                                ),
+                                                            ),
                                                     });
                                                 }
                                             }

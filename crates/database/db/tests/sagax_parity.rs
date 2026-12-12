@@ -918,6 +918,101 @@ fn grouped() -> Vec<String> {
 }
 
 #[test]
+fn sagax_grouped_sum_at_signed_boundary_matches_volcano() {
+    workers::block_on(async {
+        let (db, versions) = open_versions(USER_SDL).await;
+        let boundary = (1_u64 << 63) as f64;
+        let cases = [
+            ("direct", &[boundary][..], serde_json::json!(boundary)),
+            (
+                "computed",
+                &[boundary / 2.0, boundary / 2.0][..],
+                serde_json::json!(boundary),
+            ),
+            (
+                "rounded",
+                &[boundary / 2.0, boundary / 2.0 - 512.0][..],
+                serde_json::json!(boundary),
+            ),
+            (
+                "inside",
+                &[boundary, -boundary / 2.0][..],
+                serde_json::json!(1_i64 << 62),
+            ),
+            ("fractional", &[1.25, 1.25][..], serde_json::json!(2.5)),
+            ("minimum", &[-boundary][..], serde_json::json!(i64::MIN)),
+            (
+                "below",
+                &[-boundary, -boundary / 2.0][..],
+                serde_json::json!(-1.5 * boundary),
+            ),
+        ];
+        let mutator = db::write::autocommit::AutoCommitMutator::new(db.clone());
+        for (city, scores, _) in &cases {
+            for (index, score) in scores.iter().enumerate() {
+                let mut doc = Document::new(versions[0].clone());
+                doc.set("name", NormalValue::String(format!("{city}-{index}")))
+                    .unwrap();
+                doc.set("city", NormalValue::String((*city).into()))
+                    .unwrap();
+                doc.set("score", NormalValue::Float64(*score)).unwrap();
+                let age = if index == 0 { i64::MAX } else { 0 };
+                doc.set("age", NormalValue::Int(age)).unwrap();
+                mutator.create("User", doc).await.unwrap();
+            }
+        }
+
+        let plain = QueryRunner::new(
+            db::LensedAutoCommitFetcher::new(db.clone()),
+            versions.clone(),
+        );
+        let compiled = QueryRunner::new(db::LensedAutoCommitFetcher::new(db), versions)
+            .with_default_sagax()
+            .unwrap();
+        let runtime = compiled.sagax_runtime().unwrap();
+        let query =
+            "query { User(groupBy: [city]) { city f: SUM(GROUP: {field: score}) i: SUM(GROUP: {field: age}) } }";
+        run_json(&compiled, query).await;
+        runtime.drain_all_jobs();
+        let before = runtime.stats().answered;
+        let got = run_json(&compiled, query).await;
+        assert!(runtime.stats().answered > before, "{query}");
+        let want = run_json(&plain, query).await;
+        assert_eq!(canonicalize_unordered(&got), canonicalize_unordered(&want));
+        let shorthand = run_json(
+            &plain,
+            "query { User(groupBy: [city]) { city f: SUM(field: score) i: SUM(field: age) } }",
+        )
+        .await;
+        assert_eq!(
+            canonicalize_unordered(&shorthand),
+            canonicalize_unordered(&want),
+            "a grouped field shorthand reads the same typed values"
+        );
+        let rows = got["User"].as_array().unwrap();
+        let nested = run_json(
+            &plain,
+            "query { User(groupBy: [city]) { city GROUP(groupBy: [city]) { f: SUM(GROUP: {field: score}) i: SUM(GROUP: {field: age}) } } }",
+        )
+        .await;
+        let nested = nested["User"].as_array().unwrap();
+        assert_eq!(rows.len(), cases.len());
+        for (city, _, expected) in cases {
+            let row = rows.iter().find(|row| row["city"] == city).unwrap();
+            assert_eq!(row["f"], expected, "Float total for {city}");
+            assert_eq!(row["i"].as_i64(), Some(i64::MAX), "Int total for {city}");
+            let subgroups = nested.iter().find(|row| row["city"] == city).unwrap()["GROUP"]
+                .as_array()
+                .unwrap();
+            assert_eq!(subgroups.len(), 1);
+            assert_eq!(subgroups[0]["f"], expected, "nested Float total for {city}");
+            assert_eq!(subgroups[0]["i"].as_i64(), Some(i64::MAX), "nested Int total for {city}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn sagax_top_level_aggregate_over_a_non_finite_float_matches_the_volcano_engine() {
     workers::block_on(async {
         let cases: [&[f64]; 10] = [

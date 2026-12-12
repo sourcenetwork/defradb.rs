@@ -46,6 +46,7 @@ mod bm25 {
 }
 mod cyclic_fragments;
 mod export_directive;
+mod float_json_boundary;
 mod general_join;
 mod mutation_introspection;
 mod optional_variables;

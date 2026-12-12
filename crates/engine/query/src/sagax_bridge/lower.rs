@@ -31,15 +31,20 @@ pub(crate) enum DocIdMode {
     Eager,
 }
 
+/// Projected fields and aggregate results have separate JSON number spellings.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ColumnRender {
+    Projection { is_float32: bool },
+    Aggregate(AggregateType),
+}
+
 /// Strategy for rendering an output column of a row query.
 #[derive(Clone, Debug)]
 pub(crate) enum OutputFieldKind {
     /// Read emitted column `col_idx` directly from `DataChunk`.
-    /// When `null_zero_as_float` is `Some(is_float)`, `Null` renders as `0.0` or `0` (for DefraDB `groupBy` `AVG`/`SUM`).
     Col {
         col_idx: usize,
-        is_float32: bool,
-        null_zero_as_float: Option<bool>,
+        render: ColumnRender,
     },
     /// Resolved late `_docID` (by looking up `short_id_col` after execution).
     LateDocId,
@@ -893,8 +898,7 @@ fn lower_group_by(
                             });
                         OutputFieldKind::Col {
                             col_idx: gb_idx,
-                            is_float32,
-                            null_zero_as_float: None,
+                            render: ColumnRender::Projection { is_float32 },
                         }
                     };
                     output_fields.push(OutputField {
@@ -955,12 +959,7 @@ fn lower_group_by(
                     key: agg.output_name().to_owned(),
                     kind: OutputFieldKind::Col {
                         col_idx: out_col_idx,
-                        is_float32: false,
-                        null_zero_as_float: match agg.aggregate_type {
-                            AggregateType::Sum => Some(false),
-                            AggregateType::Average => Some(true),
-                            _ => None,
-                        },
+                        render: ColumnRender::Aggregate(agg.aggregate_type),
                     },
                 });
             }
@@ -1236,8 +1235,7 @@ fn lower_flat_select(
                     key,
                     kind: OutputFieldKind::Col {
                         col_idx,
-                        is_float32,
-                        null_zero_as_float: None,
+                        render: ColumnRender::Projection { is_float32 },
                     },
                 });
             }
@@ -1268,8 +1266,7 @@ fn lower_flat_select(
                         key,
                         kind: OutputFieldKind::Col {
                             col_idx,
-                            is_float32: false,
-                            null_zero_as_float: None,
+                            render: ColumnRender::Projection { is_float32: false },
                         },
                     });
                 } else {
