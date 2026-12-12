@@ -138,7 +138,7 @@ crypto = { path = "../../foundation/crypto" }
 tempfile = "3"
 cid.workspace = true
 base64 = { workspace = true }
-zstd = "0.14"
+zstd.workspace = true
 tar = "0.4"
 # Per-thread CPU time in the p2p_bench concurrent-writers benchmark.
 libc = "0.2"

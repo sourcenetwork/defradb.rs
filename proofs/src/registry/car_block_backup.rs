@@ -1,13 +1,13 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "db, blockstore, p2p (#3293)";
+pub(super) const CRATES: &str = "db, blockstore, car (#3293)";
 
-// #4110 writes these models before the backup's code (#4112, #4113, #4114,
-// #4116). Until that code lands, each anchor names the existing code the
-// model leans on: the head sets and priorities an export reads, the pruning
-// it must refuse, the merge a restore replays through, and the CAR framing
-// the new codec follows. Each phase moves its anchor onto the code it adds.
+// The CAR codec's models anchor the code #4112 lands, so those anchors name
+// functions on disk. The export (#4113) and restore (#4114, #4116) models
+// anchor the head sets and priorities an export reads, the pruning it must
+// refuse and the merge a restore replays through, where those phases' code is
+// still to land.
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "CAR block backup",
@@ -49,7 +49,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "CAR block backup",
         name: "decode_encode / decode_not_minimal / decodeSections_encode / decodeCar_encode: a CAR reader gets back every varint, section and the header a writer wrote, in order, and refuses a non-minimal varint as Rust's reader does",
         axis: Lean,
-        anchor: "crates/database/p2p/src/sync/car.rs read_varint, write_varint, decode_car",
+        anchor: "crates/building-blocks/car/src/varint.rs encode_into, decode; crates/building-blocks/car/src/section.rs SectionReader::next_section",
         model_ref: "CarSection (lake build)",
         tiers: &[Boundary],
         bound_by: "",
@@ -58,8 +58,26 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "CAR block backup",
         name: "frames_reads_original / cut_boundaries_singletons / seek_offset_reads_rest: separated frames cut anywhere read back as the original stream, and a reader seeking to the seek table's compressed offset for frame k decodes exactly the rest",
         axis: Lean,
-        anchor: "crates/database/p2p/src/sync/car.rs decode_car",
+        anchor: "crates/building-blocks/car/src/frames.rs FrameWriter, FrameReader, SeekTable::slice_from",
         model_ref: "BackupFrames (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "CAR block backup",
+        name: "decodeTable_encode / decoded_offsets / frame_start_in_stream / decodeTable_too_short / decodeTable_wrong_magic / decodeTable_wrong_descriptor / decodeTable_wrong_length: a seek table read back gives every frame's sizes, its offsets name where each frame starts in the compressed and decompressed streams, and a table too short, with another mark, with a nonzero descriptor or with a count that does not fill its bytes is refused",
+        axis: Lean,
+        anchor: "crates/building-blocks/car/src/frames.rs SeekTable::encode, SeekTable::decode, SeekTable::offsets",
+        model_ref: "BackupSeekTable (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "CAR block backup",
+        name: "classify_not_a_map / classify_without_dbk / encode_classifies_as_written / classify_state_text_kind / classify_state_without_kind / classify_state_kind_not_text / classify_unknown_state_kind_old / classify_unknown_state_kind_new / classify_unknown_old / classify_unknown_new / unknown_old_is_not_a_block / classify_two_dbks / classify_two_kinds_any_dbk / classify_two_state_kinds / first_section_is_the_header / first_section_must_be_the_header / first_section_header_two_kinds_is_refused / first_section_with_two_dbks_is_refused / first_section_state_kind_not_text_is_refused / first_section_state_two_kinds_is_refused / second_header_is_refused: a block's $dbk key names its record kind: a non-map or a map without $dbk is a plain block, a known $dbk is that kind past the first section, a state record only with a text kind this version writes, an unknown one is an error at this minor or older and an unknown event at a newer one, a map with two $dbk keys or a state record with two kind keys is refused, a header is the first section and a later one is refused",
+        axis: Lean,
+        anchor: "crates/building-blocks/car/src/record/kind.rs read_fields; crates/building-blocks/car/src/record/mod.rs record_kind; crates/building-blocks/car/src/reader.rs push_unknown",
+        model_ref: "BackupRecordKind (lake build)",
         tiers: &[Boundary],
         bound_by: "",
     },

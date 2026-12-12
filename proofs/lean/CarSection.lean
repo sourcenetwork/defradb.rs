@@ -36,30 +36,33 @@ What is promised:
 What a refusal here does not cover: a file cut exactly at a section boundary,
 before the trailer, is not refused by this reader. Its bytes are whole sections,
 so it reads as the sections before the cut; nothing in the framing says a
-trailer must follow. The trailer record is the last record of the stream, so the
-import layer checks that the sections it read end with one and reports
-`backup is truncated: no trailer` when they do not. This model proves the
-framing; the trailer check is the import layer's, and resuming a truncated
-import is the restore's (planned #4114).
+trailer must follow. The trailer record is the last record of the stream, so
+`ArchiveReader` in `crates/building-blocks/car/src/reader.rs` checks that the
+sections it read end with one and reports `backup is truncated: no trailer` when
+they do not, whatever the file stopped inside; resuming a truncated import is the
+restore's (planned #4114). This model proves the framing.
 
 Assumed, not modelled: the block payload is opaque bytes (its DAG-CBOR is
 modelled elsewhere) and the header bytes are not parsed (`{version, roots}` is
 DAG-CBOR too). A CID is CIDv1 only, the shape a backup writes: version 1, a
 codec code, a multihash code, a digest length and a digest. The real reader also
-caps the block count and refuses a varint above `u64` (this model's numbers are
-`Nat`, with no upper bound); a refused stream is `none` here, never a wrong
-section.
+caps one section's length at `max_section` bytes (`SectionTooLong`) and refuses
+a varint above `u64` (this model's numbers are `Nat`, with no upper bound); a
+refused stream is `none` here, never a wrong section.
 
-Rust anchors: `write_varint` and `read_varint`
-(`crates/database/p2p/src/sync/car.rs`) are the LEB128 varint of part 1, written
-with and read by `unsigned-varint` 0.8, whose `decode::u64` refuses a
-non-minimal encoding as `Error::NotMinimal`. `decode_car` in the same file is the
-framing of part 3: it reads a section length, takes that many bytes, reads a CID
-off their front with `Cid::read_bytes`, calls the remainder the block's payload,
-and loops until the bytes run out, refusing a section length longer than what is
-left. The backup codec that writes these sections is planned (#4112); the export
-that feeds it is planned (#4113), and the trailer check is the import planned
-(#4114).
+Rust anchors: `encode_into` and `decode` in
+`crates/building-blocks/car/src/varint.rs` are the LEB128 varint of part 1, the
+writer emitting only minimal encodings and the reader refusing a non-minimal one
+as `Error::VarintNotMinimal` and an oversized one as `Error::VarintOverflow`, the
+way `unsigned-varint` 0.8 reads it. `SectionReader` in
+`crates/building-blocks/car/src/section.rs` is the framing of part 3: `next_section`
+reads a section length, takes that many bytes, reads a CID off their front with
+`cid_len` and `cid_at`, calls the remainder the block's payload, and reports no
+section until the rest arrives, refusing a section shorter than its CID. The
+CAR header it takes first is `CarHeader` in the same file, and the p2p CAR those
+sections came from is still `decode_car` in `crates/database/p2p/src/sync/car.rs`.
+The export that feeds this codec is planned (#4113), and what an import does with
+the sections is planned (#4114).
 -/
 
 namespace CarSection

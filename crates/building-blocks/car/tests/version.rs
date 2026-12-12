@@ -1,0 +1,779 @@
+//! What a newer minor version may add, and what this one refuses.
+
+mod support;
+
+use car::{record_cid, Error, Event, FORMAT_MINOR};
+use ipld_core::ipld::Ipld;
+use support::{build, header_record, read_all, Tail};
+
+/// A DAG-CBOR map of text pairs, as a block of the stream: its CID and bytes.
+fn record_map(pairs: &[(&str, &str)]) -> (cid::Cid, Vec<u8>) {
+    let mut bytes = vec![0xa0 | pairs.len() as u8];
+    for (key, value) in pairs {
+        bytes.push(0x60 | key.len() as u8);
+        bytes.extend_from_slice(key.as_bytes());
+        bytes.push(0x60 | value.len() as u8);
+        bytes.extend_from_slice(value.as_bytes());
+    }
+    (record_cid(&bytes).expect("cid"), bytes)
+}
+
+#[test]
+fn an_unknown_record_at_this_minor_is_refused() {
+    let (cid, bytes) = record_map(&[("$dbk", "future")]);
+    let file = build(
+        &header_record(),
+        &[(cid, bytes)],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    match read_all(&file) {
+        Err(Error::UnknownRecord(kind)) => assert_eq!(kind, "future"),
+        other => panic!("expected an unknown record, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_unknown_record_in_a_newer_minor_is_an_event() {
+    let mut header = header_record();
+    header.minor = FORMAT_MINOR + 1;
+    let (cid, bytes) = record_map(&[("$dbk", "future")]);
+    let file = build(&header, &[(cid, bytes)], None, 1 << 20, Tail::SeekTable);
+    let events = read_all(&file).expect("read");
+    assert_eq!(
+        events.first(),
+        Some(&Event::Header(std::sync::Arc::new(header.clone())))
+    );
+    assert_eq!(events[1], Event::Unknown { cid });
+    assert!(matches!(events[2], Event::Trailer { .. }));
+    assert_eq!(events[3], Event::End);
+}
+
+#[test]
+fn an_indefinite_top_level_map_marked_doc_is_refused_not_stored() {
+    // `{_ "$dbk": "doc" _}` is no DAG-CBOR record — nothing in it has a definite
+    // length — so the strict walk refuses it before reading a key. The block
+    // still names a kind, and an importer must not store it as a payload: the
+    // scan over its pairs finds `$dbk` and the block is refused.
+    let mut map = vec![0xbf, 0x64];
+    map.extend_from_slice(b"$dbk");
+    map.push(0x63);
+    map.extend_from_slice(b"doc");
+    map.push(0xff);
+    let cid = record_cid(&map).expect("cid");
+    let file = build(
+        &header_record(),
+        &[(cid, map.clone())],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("expected the marked map to be refused, got {other:?}"),
+    }
+
+    // An indefinite map naming no kind is still a payload: nothing about it is a
+    // record.
+    let payload = vec![0xbf, 0x61, b'a', 0x01, 0xff];
+    let cid = record_cid(&payload).expect("cid");
+    let file = build(
+        &header_record(),
+        &[(cid, payload.clone())],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    let events = read_all(&file).expect("an unmarked map is a block");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Block { bytes, .. } if *bytes == payload)),
+        "the unmarked payload is stored as a block"
+    );
+}
+
+#[test]
+fn a_newer_minors_trailer_keeps_the_cid_its_section_carries() {
+    // A newer minor may add a trailer field, which this version's decode drops.
+    // The event still names the backup by the CID the section carries: hashing a
+    // re-encode of the fields read would name another file.
+    let mut header = header_record();
+    header.minor = FORMAT_MINOR + 1;
+    let header_bytes = header.encode().expect("header");
+    let header_cid = record_cid(&header_bytes).expect("header cid");
+    let mut digest = car::TrailerDigest::new();
+    digest.section(&header_cid, header_bytes.len());
+    let trailer = digest.trailer();
+
+    // The trailer the writer makes, plus a field a newer minor adds. Building it
+    // as IPLD gives DAG-CBOR's canonical key order without hand-encoding it.
+    let Ipld::Map(mut map) =
+        serde_ipld_dagcbor::from_slice::<Ipld>(&trailer.encode().expect("trailer")).expect("ipld")
+    else {
+        panic!("a trailer is a map")
+    };
+    map.insert("extension".to_string(), Ipld::Bool(true));
+    let bytes = serde_ipld_dagcbor::to_vec(&Ipld::Map(map)).expect("bytes");
+    let cid = record_cid(&bytes).expect("cid");
+
+    let car_header = car::CarHeader::new(header_cid)
+        .encode()
+        .expect("car header");
+    let stream = [
+        support::section(&car_header),
+        support::section(&support::cided(&header_cid, &header_bytes)),
+        support::section(&support::cided(&cid, &bytes)),
+    ]
+    .concat();
+    let file = support::framed(&[stream], 1 << 20);
+    let events = read_all(&file).expect("a newer minor's trailer reads");
+    let event = events
+        .iter()
+        .find(|event| matches!(event, Event::Trailer { .. }))
+        .expect("a trailer event");
+    let Event::Trailer { record, cid: named } = event else {
+        unreachable!()
+    };
+    assert_eq!(
+        *named, cid,
+        "the event names the trailer the section carries"
+    );
+    assert_ne!(
+        car::trailer_cid(record).expect("re-encode"),
+        cid,
+        "the decoded fields alone hash other bytes, which is why the CID is kept"
+    );
+}
+
+#[test]
+fn an_unknown_state_kind_is_refused_at_this_minor() {
+    let (cid, bytes) = record_map(&[("$dbk", "state"), ("kind", "future")]);
+    let file = build(
+        &header_record(),
+        &[(cid, bytes)],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    match read_all(&file) {
+        Err(Error::UnknownRecord(kind)) => assert_eq!(kind, "state/future"),
+        other => panic!("expected an unknown state kind, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_unknown_state_kind_in_a_newer_minor_is_an_event() {
+    let mut header = header_record();
+    header.minor = FORMAT_MINOR + 1;
+    let (cid, bytes) = record_map(&[("$dbk", "state"), ("kind", "future")]);
+    let file = build(&header, &[(cid, bytes)], None, 1 << 20, Tail::SeekTable);
+    let events = read_all(&file).expect("read");
+    assert_eq!(events[1], Event::Unknown { cid });
+}
+
+#[test]
+fn a_map_with_a_non_text_kind_and_no_dbk_is_a_plain_block() {
+    // A payload's own `kind` field is opaque: a block that names no `$dbk` is
+    // stored as bytes whatever its `kind` holds.
+    for kind in [Ipld::Integer(1), Ipld::Bool(true), Ipld::Null] {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("kind".to_string(), kind.clone());
+        map.insert("payload".to_string(), Ipld::String("bytes".to_string()));
+        let bytes = serde_ipld_dagcbor::to_vec(&Ipld::Map(map)).expect("block");
+        let cid = record_cid(&bytes).expect("cid");
+        let file = build(
+            &header_record(),
+            &[(cid, bytes.clone())],
+            None,
+            1 << 20,
+            Tail::SeekTable,
+        );
+        let events = read_all(&file).unwrap_or_else(|e| panic!("kind {kind:?}: {e:?}"));
+        // The whole block comes back as bytes: no record event took its place,
+        // and the block event before the trailer holds exactly what was written.
+        let blocks: Vec<&Vec<u8>> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Block { bytes, .. } => Some(bytes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blocks, vec![&bytes], "kind {kind:?}: not stored as written");
+    }
+}
+
+#[test]
+fn a_newer_minor_record_with_a_non_text_kind_is_unknown() {
+    // A newer minor may put anything in a field this reader does not know, the
+    // `kind` a state record names included: it is reported, not refused.
+    let mut header = header_record();
+    header.minor = FORMAT_MINOR + 1;
+    for kind in [Ipld::Integer(1), Ipld::Bool(true), Ipld::Null] {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("$dbk".to_string(), Ipld::String("future".to_string()));
+        map.insert("kind".to_string(), kind.clone());
+        let bytes = serde_ipld_dagcbor::to_vec(&Ipld::Map(map)).expect("record");
+        let cid = record_cid(&bytes).expect("cid");
+        let file = build(&header, &[(cid, bytes)], None, 1 << 20, Tail::SeekTable);
+        let events = read_all(&file).unwrap_or_else(|e| panic!("kind {kind:?}: {e:?}"));
+        assert!(
+            events.iter().any(|e| matches!(e, Event::Unknown { .. })),
+            "kind {kind:?}: no Unknown event"
+        );
+    }
+}
+
+#[test]
+fn a_record_with_bytes_after_it_is_refused() {
+    // A record is exactly one DAG-CBOR value; bytes after it are damage, not
+    // part of a newer minor's record.
+    let mut header = header_record();
+    header.minor = FORMAT_MINOR + 1;
+    let (_, mut bytes) = record_map(&[("$dbk", "future")]);
+    bytes.extend_from_slice(b"garbage");
+    // The CID covers the whole block, trailing bytes included, so the block
+    // passes its CID check and the record's own shape is what refuses it.
+    let cid = record_cid(&bytes).expect("cid");
+    let file = build(&header, &[(cid, bytes)], None, 1 << 20, Tail::SeekTable);
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("expected bytes after a record to be refused, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_unknown_record_is_checked_against_its_cid() {
+    let mut header = header_record();
+    header.minor = FORMAT_MINOR + 1;
+    let (cid, mut bytes) = record_map(&[("$dbk", "future")]);
+    bytes[0] ^= 0x01;
+    let file = build(&header, &[(cid, bytes)], None, 1 << 20, Tail::SeekTable);
+    match read_all(&file) {
+        Err(Error::BlockCidMismatch(mismatched)) => assert_eq!(mismatched, cid),
+        other => panic!("expected a CID mismatch, got {other:?}"),
+    }
+}
+
+/// `{"zzzz": <n zero bytes>, "$dbk": "future"}`, a newer minor's record with its
+/// keys out of the canonical order DAG-CBOR asks for, and a value longer than one
+/// head byte. In the canonical order the same record is a valid one this reader
+/// reports as unknown, so the ordering is the only thing refusing it.
+fn misordered_with_bytes(n: usize) -> Vec<u8> {
+    let mut bytes = vec![0xa2, 0x64];
+    bytes.extend_from_slice(b"zzzz");
+    match n {
+        0..=23 => bytes.push(0x40 | n as u8),
+        24..=255 => bytes.extend_from_slice(&[0x58, n as u8]),
+        _ => bytes.extend_from_slice(&[0x59, (n >> 8) as u8, n as u8]),
+    }
+    bytes.extend(std::iter::repeat_n(0u8, n));
+    bytes.push(0x64);
+    bytes.extend_from_slice(b"$dbk");
+    bytes.push(0x66);
+    bytes.extend_from_slice(b"future");
+    bytes
+}
+
+/// The same map as [`misordered_with_bytes`], with its keys in the canonical
+/// order: by length, then bytewise, so the five-byte `$dbk` comes first.
+fn ordered_with_bytes(n: usize) -> Vec<u8> {
+    let mut bytes = vec![0xa2, 0x64];
+    bytes.extend_from_slice(b"$dbk");
+    bytes.push(0x66);
+    bytes.extend_from_slice(b"future");
+    bytes.push(0x64);
+    bytes.extend_from_slice(b"zzzz");
+    match n {
+        0..=23 => bytes.push(0x40 | n as u8),
+        24..=255 => bytes.extend_from_slice(&[0x58, n as u8]),
+        _ => bytes.extend_from_slice(&[0x59, (n >> 8) as u8, n as u8]),
+    }
+    bytes.extend(std::iter::repeat_n(0u8, n));
+    bytes
+}
+
+#[test]
+fn a_misordered_record_with_a_long_value_is_refused() {
+    // The `$dbk` is scanned past a value two of whose length bytes are
+    // multi-byte: read least significant first, a 256-byte value reads as one
+    // byte and the scan looks for the next key inside the value, so the record
+    // would be stored as a plain block. The ordered twin of each map is a record
+    // this reader reports as unknown, so the order is what refuses the misordered
+    // one.
+    let mut header = header_record();
+    header.minor = car::FORMAT_MINOR + 1;
+    for n in [16usize, 200, 256] {
+        let ordered = ordered_with_bytes(n);
+        let cid = record_cid(&ordered).expect("cid");
+        let file = build(&header, &[(cid, ordered)], None, 1 << 20, Tail::SeekTable);
+        let events = read_all(&file).unwrap_or_else(|e| panic!("{n}: ordered: {e:?}"));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Unknown { .. })),
+            "{n}: the ordered record is not reported"
+        );
+
+        let bytes = misordered_with_bytes(n);
+        let cid = record_cid(&bytes).expect("cid");
+        let file = build(&header, &[(cid, bytes)], None, 1 << 20, Tail::SeekTable);
+        match read_all(&file) {
+            Err(Error::UnknownRecord(_)) => {}
+            other => panic!("{n}-byte value: expected a refusal, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_misordered_record_with_a_cut_dbk_value_is_refused() {
+    // `kind: 1` then a `$dbk` whose value is cut off: the scan names the record
+    // from the key alone, so it is refused rather than stored as a payload.
+    let mut bytes = vec![0xa2, 0x64];
+    bytes.extend_from_slice(b"kind");
+    bytes.push(0x01);
+    bytes.push(0x64);
+    bytes.extend_from_slice(b"$dbk");
+    bytes.extend_from_slice(&[0x65, b's', b't']);
+    let cid = record_cid(&bytes).expect("cid");
+    let file = build(
+        &header_record(),
+        &[(cid, bytes)],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_indefinite_length_before_the_marker_still_names_the_record() {
+    // DAG-CBOR has no indefinite lengths, so a map holding one before its `$dbk`
+    // is not a record the walk can read. It is still not a payload an importer
+    // may store: the loose scan steps over the indefinite item to the marker, so
+    // the block is refused as a damaged record rather than stored as a block.
+    // The unmarked twin stays opaque, since no scan of it names a kind.
+    let mut header = header_record();
+    header.minor = FORMAT_MINOR + 1;
+
+    // {"a": [_ 1], "$dbk": "future"}: the marker after the indefinite array.
+    let mut marked = vec![0xa2, 0x61, b'a'];
+    marked.extend_from_slice(&[0x9f, 0x01, 0xff]);
+    marked.extend_from_slice(&[0x64]);
+    marked.extend_from_slice(b"$dbk");
+    marked.push(0x66);
+    marked.extend_from_slice(b"future");
+    let cid = record_cid(&marked).expect("cid");
+    let file = build(
+        &header,
+        &[(cid, marked.clone())],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("an indefinite array before $dbk: expected a refusal, got {other:?}"),
+    }
+
+    // The marker after a map holding an indefinite array.
+    let mut marked = vec![0xa2, 0x61, b'a'];
+    marked.extend_from_slice(&[0xa1, 0x61, b'b', 0x9f, 0xff]);
+    marked.extend_from_slice(&[0x64]);
+    marked.extend_from_slice(b"$dbk");
+    marked.push(0x66);
+    marked.extend_from_slice(b"future");
+    let cid = record_cid(&marked).expect("cid");
+    let file = build(&header, &[(cid, marked)], None, 1 << 20, Tail::SeekTable);
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("an indefinite map before $dbk: expected a refusal, got {other:?}"),
+    }
+
+    // An indefinite text string and byte string ahead of the marker, stepped to
+    // their break.
+    for (major, chunk) in [(0x7f, 0x61), (0x5f, 0x41)] {
+        let mut marked = vec![0xa2, 0x61, b'a'];
+        marked.extend_from_slice(&[major, chunk, b'x', 0xff]);
+        marked.extend_from_slice(&[0x64]);
+        marked.extend_from_slice(b"$dbk");
+        marked.push(0x66);
+        marked.extend_from_slice(b"future");
+        let cid = record_cid(&marked).expect("cid");
+        let file = build(&header, &[(cid, marked)], None, 1 << 20, Tail::SeekTable);
+        match read_all(&file) {
+            Err(Error::UnknownRecord(_)) => {}
+            other => {
+                panic!("indefinite {major:#04x} before $dbk: expected a refusal, got {other:?}")
+            }
+        }
+    }
+
+    // The control: an indefinite value and no marker is a payload, and stays one.
+    let mut payload = vec![0xa2, 0x61, b'a'];
+    payload.extend_from_slice(&[0x9f, 0x01, 0xff]);
+    payload.extend_from_slice(&[0x61, b'b', 0x01]);
+    let cid = record_cid(&payload).expect("cid");
+    let file = build(
+        &header,
+        &[(cid, payload.clone())],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    let events = read_all(&file).unwrap_or_else(|e| panic!("unmarked payload: {e:?}"));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Block { bytes, .. } if *bytes == payload)),
+        "the unmarked payload is stored as a block"
+    );
+}
+
+/// `depth` single-item arrays, then the integer one: the bytes of a value nested
+/// `depth` levels deep.
+fn nested_bytes(depth: usize) -> Vec<u8> {
+    let mut out = vec![0x81; depth];
+    out.push(0x01);
+    out
+}
+
+/// A DAG-CBOR map whose first key is `key` with a `depth`-deep value, then the
+/// `$dbk` marker.
+fn marked_after(key: &str, depth: usize) -> Vec<u8> {
+    let mut map = vec![0xa2, 0x60 | key.len() as u8];
+    map.extend_from_slice(key.as_bytes());
+    map.extend(nested_bytes(depth));
+    map.push(0x64);
+    map.extend_from_slice(b"$dbk");
+    map.push(0x66);
+    map.extend_from_slice(b"future");
+    map
+}
+
+#[test]
+fn a_definite_container_inside_an_indefinite_one_is_stepped_over() {
+    // `{"a": [_ [1, 2], {"b": 3}], "$dbk": "future"}`: an indefinite array holding
+    // two definite containers. Its items are stepped over one at a time, so the
+    // inner counts cannot be folded into the indefinite scope or the scan would
+    // stop inside the first of them.
+    let mut header = header_record();
+    header.minor = FORMAT_MINOR + 1;
+    let mut map = vec![0xa2, 0x61, b'a'];
+    map.extend_from_slice(&[0x9f, 0x82, 0x01, 0x02, 0xa1, 0x61, b'b', 0x03, 0xff]);
+    map.push(0x64);
+    map.extend_from_slice(b"$dbk");
+    map.push(0x66);
+    map.extend_from_slice(b"future");
+    let cid = record_cid(&map).expect("cid");
+    let file = build(
+        &header,
+        &[(cid, map.clone())],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("expected the marked map to be refused, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_value_deeper_than_any_fixed_limit_before_the_marker_still_names_the_record() {
+    // The loose scan steps over each value by counting the items left rather
+    // than recursing to a depth budget, so a `$dbk` behind a value of any depth
+    // is found and its block refused instead of stored as a payload. A budget of
+    // 64 (the scan's first shape) stopped at the 70-deep case.
+    let mut header = header_record();
+    header.minor = FORMAT_MINOR + 1;
+    for (label, key, depth) in [
+        // Misordered keys, the value past any 64-level budget but within the
+        // decoder's: the scan is the only thing that reaches the marker.
+        ("misordered, 70 deep", "abcdef", 70),
+        // Canonical order, the value past the decoder's budget: named as a
+        // record, then refused for its nesting.
+        ("canonical, 130 deep", "a", 130),
+    ] {
+        let bytes = marked_after(key, depth);
+        let cid = record_cid(&bytes).expect("cid");
+        let file = build(
+            &header,
+            &[(cid, bytes.clone())],
+            None,
+            1 << 20,
+            Tail::SeekTable,
+        );
+        // Either refusal is the answer this test is about: what must not happen
+        // is the block being stored as a payload.
+        match read_all(&file) {
+            Err(_) => {}
+            Ok(events) => assert!(
+                !events.iter().any(
+                    |event| matches!(event, Event::Block { bytes: stored, .. } if *stored == bytes)
+                ),
+                "{label}: a top-level $dbk map was stored as a payload"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_deep_value_before_the_marker_is_refused_for_its_nesting() {
+    // The 130-deep case is a record, and its nesting is what refuses it: a
+    // payload of the same depth has no marker and stays a block, so the refusal
+    // is the record's and not the depth's.
+    let mut header = header_record();
+    header.minor = FORMAT_MINOR + 1;
+    let bytes = marked_after("a", 130);
+    let cid = record_cid(&bytes).expect("cid");
+    let file = build(&header, &[(cid, bytes)], None, 1 << 20, Tail::SeekTable);
+    match read_all(&file) {
+        Err(Error::RecordTooDeep { max }) => assert_eq!(max, 256, "the decoder's budget"),
+        other => panic!("expected a depth refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_map_with_a_malformed_kind_is_an_error() {
+    // A `$dbk` that is not text.
+    let mut bytes = vec![0xa1, 0x64];
+    bytes.extend_from_slice(b"$dbk");
+    bytes.push(0x01);
+    let cid = record_cid(&bytes).expect("cid");
+    let file = build(
+        &header_record(),
+        &[(cid, bytes)],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("expected a malformed record, got {other:?}"),
+    }
+
+    // Two `$dbk` keys.
+    let (cid, bytes) = record_map(&[("$dbk", "doc"), ("$dbk", "coll")]);
+    let file = build(
+        &header_record(),
+        &[(cid, bytes)],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("expected a malformed record, got {other:?}"),
+    }
+
+    // A map whose keys are not in the canonical order DAG-CBOR asks for, with
+    // `$dbk` second: refused as a record rather than stored as a payload. Its
+    // ordered twin is a newer minor's record this reader reports as unknown, so
+    // the order is the only thing refusing the misordered one.
+    let mut header = header_record();
+    header.minor = car::FORMAT_MINOR + 1;
+    let mut ordered = vec![0xa2, 0x64];
+    ordered.extend_from_slice(b"$dbk");
+    ordered.push(0x66);
+    ordered.extend_from_slice(b"future");
+    ordered.push(0x64);
+    ordered.extend_from_slice(b"kind");
+    ordered.push(0xf5);
+    let cid = record_cid(&ordered).expect("cid");
+    let file = build(&header, &[(cid, ordered)], None, 1 << 20, Tail::SeekTable);
+    let events = read_all(&file).expect("the ordered record reads");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Unknown { .. })),
+        "the ordered record is not reported"
+    );
+
+    let mut bytes = vec![0xa2, 0x64];
+    bytes.extend_from_slice(b"kind");
+    bytes.push(0xf5);
+    bytes.push(0x64);
+    bytes.extend_from_slice(b"$dbk");
+    bytes.push(0x66);
+    bytes.extend_from_slice(b"future");
+    let cid = record_cid(&bytes).expect("cid");
+    let file = build(&header, &[(cid, bytes)], None, 1 << 20, Tail::SeekTable);
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("expected a misordered record to be refused, got {other:?}"),
+    }
+
+    // A state record whose `kind` is not text.
+    let mut bytes = vec![0xa2, 0x64];
+    bytes.extend_from_slice(b"$dbk");
+    bytes.push(0x65);
+    bytes.extend_from_slice(b"state");
+    bytes.push(0x64);
+    bytes.extend_from_slice(b"kind");
+    bytes.push(0x01);
+    let cid = record_cid(&bytes).expect("cid");
+    let file = build(
+        &header_record(),
+        &[(cid, bytes)],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("expected a malformed state record, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_absent_policy_is_omitted_and_a_null_one_is_refused() {
+    use car::record::{PolicyRef, VersionState};
+    use car::StateRecord;
+
+    let collection = record_cid(b"collection").expect("cid");
+    let version = record_cid(b"version").expect("cid");
+    let without = VersionState::new(collection, version, true, Vec::new(), Vec::new(), None);
+    let bytes = StateRecord::Version(without).encode().expect("encode");
+    // The wire bytes, decoded as IPLD: the key is absent, not written as null,
+    // and the rest of the map is where it belongs.
+    let Ipld::Map(map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld") else {
+        panic!("a state record is a map")
+    };
+    assert!(
+        !map.contains_key("policy"),
+        "a version without a policy writes no policy key"
+    );
+    assert_eq!(map.get("active"), Some(&Ipld::Bool(true)));
+
+    let with = VersionState::new(
+        collection,
+        version,
+        true,
+        Vec::new(),
+        Vec::new(),
+        Some(PolicyRef {
+            id: "policy-id".to_string(),
+            resource: "resource".to_string(),
+        }),
+    );
+    let bytes = StateRecord::Version(with).encode().expect("encode");
+    let Ipld::Map(map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld") else {
+        panic!("a state record is a map")
+    };
+    // The key the field is written under, and the object it maps to: a decoder
+    // and an encoder that agreed on a wrong key would still pass a round trip.
+    let Some(Ipld::Map(policy)) = map.get("policy") else {
+        panic!("a version with a policy writes the policy key: {map:?}")
+    };
+    assert_eq!(
+        policy.get("id"),
+        Some(&Ipld::String("policy-id".to_string()))
+    );
+    assert_eq!(
+        policy.get("resource"),
+        Some(&Ipld::String("resource".to_string()))
+    );
+
+    // The format has a policy map or no key at all, so an explicit `null` is
+    // damage rather than an absent policy.
+    let Ipld::Map(mut map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld") else {
+        panic!("a state record is a map")
+    };
+    map.insert("policy".to_string(), Ipld::Null);
+    let nulled = serde_ipld_dagcbor::to_vec(&Ipld::Map(map)).expect("bytes");
+    match StateRecord::decode(&nulled, "version") {
+        Err(Error::Cbor(_)) => {}
+        other => panic!("expected a null policy to be refused, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_marked_map_with_an_integer_key_before_its_dbk_is_refused() {
+    // `{1: 0, "$dbk": "future"}` at a newer minor: the decode stops at the integer
+    // key, but the map still names a kind past it, so it is a damaged record
+    // rather than a payload an importer may store. A scan that gave up at the
+    // first key that is not text would call the block a plain one.
+    let mut header = header_record();
+    header.minor = car::FORMAT_MINOR + 1;
+
+    // Keys in canonical order, so the order is not what refuses it: by length the
+    // one-byte `1` comes before the five-byte `$dbk`.
+    let mut bytes = vec![0xa2, 0x01, 0x00, 0x64];
+    bytes.extend_from_slice(b"$dbk");
+    bytes.push(0x66);
+    bytes.extend_from_slice(b"future");
+    let cid = record_cid(&bytes).expect("cid");
+    let file = build(&header, &[(cid, bytes)], None, 1 << 20, Tail::SeekTable);
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("expected the marked map to be refused, got {other:?}"),
+    }
+
+    // The same bytes at this minor version, where the kind is not one a newer
+    // version may add: still a record, still refused, never a block.
+    let file = build(
+        &header_record(),
+        &[(cid, {
+            let mut bytes = vec![0xa2, 0x01, 0x00, 0x64];
+            bytes.extend_from_slice(b"$dbk");
+            bytes.push(0x66);
+            bytes.extend_from_slice(b"future");
+            bytes
+        })],
+        None,
+        1 << 20,
+        Tail::SeekTable,
+    );
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("expected the marked map to be refused, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_marked_record_with_an_indefinite_length_field_is_refused() {
+    // A newer minor's record whose other field is an indefinite-length array,
+    // which DAG-CBOR forbids and a decoder's permissive skip would step over: the
+    // record is not DAG-CBOR, so it is refused rather than reported as unknown.
+    let mut header = header_record();
+    header.minor = car::FORMAT_MINOR + 1;
+    // `{"$dbk": "future", "zzzz": [_ 1, 2]}`: in canonical order, so the walk
+    // reads the kind first and then meets the field.
+    let mut bytes = vec![0xa2, 0x64];
+    bytes.extend_from_slice(b"$dbk");
+    bytes.push(0x66);
+    bytes.extend_from_slice(b"future");
+    bytes.push(0x64);
+    bytes.extend_from_slice(b"zzzz");
+    bytes.extend_from_slice(&[0x9f, 0x01, 0x02, 0xff]);
+    let cid = record_cid(&bytes).expect("cid");
+    let file = build(&header, &[(cid, bytes)], None, 1 << 20, Tail::SeekTable);
+    match read_all(&file) {
+        Err(Error::UnknownRecord(_)) => {}
+        other => panic!("expected the indefinite-length field to be refused, got {other:?}"),
+    }
+
+    // The same record with a definite-length array is a record this reader
+    // reports, so the indefinite length is what refuses it.
+    let mut ok = vec![0xa2, 0x64];
+    ok.extend_from_slice(b"$dbk");
+    ok.push(0x66);
+    ok.extend_from_slice(b"future");
+    ok.push(0x64);
+    ok.extend_from_slice(b"zzzz");
+    ok.extend_from_slice(&[0x82, 0x01, 0x02]);
+    let cid = record_cid(&ok).expect("cid");
+    let file = build(&header, &[(cid, ok)], None, 1 << 20, Tail::SeekTable);
+    let events = read_all(&file).expect("the definite record reads");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Unknown { .. })),
+        "the definite record is not reported"
+    );
+}

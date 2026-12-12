@@ -46,7 +46,7 @@ jobs:
         -p document -p crypto -p cursor -p datastore -p keyring@0.5.0 -p kms
         -p path+file://${{ github.workspace }}/crates/building-blocks/identity -p path+file://${{ github.workspace }}/crates/building-blocks/zanzibar
         -p path+file://${{ github.workspace }}/crates/engine/acp -p defra-version -p events -p lens
-        -p replication-filter -p telemetry
+        -p replication-filter -p telemetry -p car
       DATA: -p query -p db -p vera -p vera-embedded -p pg-compat
       NETWORK: >-
         -p p2p -p defra-pinc -p defra-p2p-adapter -p orbis -p net -p edge -p inputs
