@@ -29,6 +29,7 @@ impl Node {
         zanzibar_store: Arc<dyn acp::ZanzibarStore>,
         node_identity: Option<Arc<identity::RawIdentity>>,
         se_key: Option<[u8; 32]>,
+        store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
         edge: &edge::Edge,
     ) -> Result<ServerSetup> {
@@ -93,7 +94,8 @@ impl Node {
             .with_vector_memory_budget(config.datastore.vector_memory_budget)
             .with_max_merge_depth(config.datastore.max_merge_depth)
             .with_pool(pool.clone())
-            .with_development(config.development);
+            .with_development(config.development)
+            .with_store_backups(store_backups);
         if let Some(identity) = node_identity.as_ref() {
             db_options = db_options.with_node_identity_arc(identity.clone());
             info!("Database configured with node identity");

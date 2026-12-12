@@ -41,6 +41,16 @@ pub struct MockClient {
     added: AtomicUsize,
     /// Whether the node holds any collection an export names.
     collections: bool,
+    /// Where a store backup create or purge waits, once one is set.
+    store_backup_gate: Option<StoreBackupGate>,
+}
+
+/// A store backup create or purge sets `entered`, then waits for `release`:
+/// a backup as long as a test needs.
+#[derive(Debug, Clone)]
+pub struct StoreBackupGate {
+    pub entered: Arc<regolith::sync::Event>,
+    pub release: Arc<regolith::sync::Event>,
 }
 
 impl Default for MockClient {
@@ -61,6 +71,7 @@ impl MockClient {
             allowed: true,
             added: AtomicUsize::new(0),
             collections: true,
+            store_backup_gate: None,
         }
     }
 
@@ -68,6 +79,12 @@ impl MockClient {
     /// is refused.
     pub fn without_collections(mut self) -> Self {
         self.collections = false;
+        self
+    }
+
+    /// This client's store backup creates and purges waiting at `gate`.
+    pub fn with_store_backup_gate(mut self, gate: StoreBackupGate) -> Self {
+        self.store_backup_gate = Some(gate);
         self
     }
 
@@ -104,6 +121,13 @@ impl MockClient {
     /// How many relationship additions were asked for.
     pub fn add_count(&self) -> usize {
         self.added.load(Ordering::Relaxed)
+    }
+
+    async fn hold_store_backup(&self) {
+        if let Some(gate) = &self.store_backup_gate {
+            gate.entered.set();
+            gate.release.wait().await;
+        }
     }
 
     fn record(
@@ -198,6 +222,36 @@ impl db::Client for MockClient {
             backup.store(file);
             Ok(())
         }))
+    }
+
+    async fn create_store_backup(
+        &self,
+        context: &RequestContext,
+    ) -> Result<db::backup::ListedStoreBackup> {
+        self.record("create_store_backup", context, &[]);
+        self.hold_store_backup().await;
+        Ok(db::backup::ListedStoreBackup::Readable(
+            db::backup::StoreBackup {
+                id: 1,
+                created_at: 0,
+                files: 0,
+                bytes: 0,
+            },
+        ))
+    }
+
+    async fn list_store_backups(
+        &self,
+        context: &RequestContext,
+    ) -> Result<Vec<db::backup::ListedStoreBackup>> {
+        self.record("list_store_backups", context, &[]);
+        Ok(Vec::new())
+    }
+
+    async fn purge_store_backups(&self, context: &RequestContext, _keep: usize) -> Result<()> {
+        self.record("purge_store_backups", context, &[]);
+        self.hold_store_backup().await;
+        Ok(())
     }
 
     async fn print_dump(&self, context: &RequestContext) -> Result<Vec<String>> {

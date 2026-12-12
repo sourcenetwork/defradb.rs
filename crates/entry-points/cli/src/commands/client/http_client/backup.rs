@@ -32,6 +32,34 @@ struct ExportRequest<'a> {
 }
 
 impl HttpClient {
+    /// Backs the node's store up into its backup directory, and its
+    /// description. A backup takes as long as the store calls for, so the
+    /// request is sent on the client no whole-request limit holds, once: a
+    /// retry would copy the store again (`defra.backup.store.create`).
+    pub async fn store_backup_create(&self) -> Result<db::backup::ListedStoreBackup> {
+        let url = format!("{}/api/v1/storage/backups", self.base_url);
+        self.store_backup(&url, None).await?.json().await
+    }
+
+    /// Deletes every store backup but the `keep` newest, sent as a create
+    /// is.
+    pub async fn store_backup_purge(&self, keep: usize) -> Result<()> {
+        let url = format!("{}/api/v1/storage/backups/purge", self.base_url);
+        let body = serde_json::json!({ "keep": keep }).to_string();
+        self.store_backup(&url, Some(&body)).await.map(drop)
+    }
+
+    /// A store backup's POST to `url`, answered with success.
+    async fn store_backup(&self, url: &str, body: Option<&str>) -> Result<Answer> {
+        let answer = self
+            .send_with_retries_on(&self.streaming, "POST", url, body, 0, true, false)
+            .await?;
+        if !answer.status().is_success() {
+            return Err(Self::extract_error(answer).await);
+        }
+        Ok(answer)
+    }
+
     /// Exports a block backup of `collections` (every collection when
     /// empty) to `file`, streaming the response body to `<file>.temp` and
     /// renaming it once the body ended whole; a failed export leaves no file
@@ -429,6 +457,73 @@ mod tests {
         let file = dir.path().join("backup.car");
         client.backup_export(&file, &[], false).await.unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"first second");
+    }
+
+    /// A test server whose store backup routes answer with `status`,
+    /// counting each request.
+    async fn store_server(
+        status: StatusCode,
+        asked: Arc<AtomicUsize>,
+    ) -> (String, nuclei::Task<()>) {
+        let answer = move || {
+            let asked = asked.clone();
+            async move {
+                asked.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"id": 1, "createdAt": 0, "files": 0, "bytes": 0}"#;
+                (status, body).into_response()
+            }
+        };
+        serve(
+            Router::new()
+                .route("/api/v0/version", get(|| async { "{}" }))
+                .route("/api/v1/storage/backups", post(answer.clone()))
+                .route("/api/v1/storage/backups/purge", post(answer)),
+        )
+        .await
+    }
+
+    /// A store backup's create and purge are not held to the whole-request
+    /// limit every other request is.
+    #[nuclei::test]
+    #[mantra_macros::req_test("defra.backup.store.create")]
+    async fn a_store_backup_runs_past_the_whole_request_limit() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (base_url, _server) = store_server(StatusCode::OK, asked.clone()).await;
+        let client = client(&base_url, Duration::ZERO);
+
+        let ordinary = client
+            .send_with_retries(
+                "GET",
+                &format!("{base_url}/api/v0/version"),
+                None,
+                0,
+                false,
+                false,
+            )
+            .await;
+        assert!(
+            matches!(&ordinary, Err(Error::HttpRequest(error)) if error.is_timeout()),
+            "an ordinary request is held to the limit"
+        );
+
+        assert_eq!(client.store_backup_create().await.unwrap().id(), 1);
+        client.store_backup_purge(1).await.unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// A store backup's create and purge are each sent once, even on an
+    /// answer any other request retries.
+    #[nuclei::test]
+    #[mantra_macros::req_test("defra.backup.store.create")]
+    async fn a_store_backup_is_never_retried() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (base_url, _server) =
+            store_server(StatusCode::SERVICE_UNAVAILABLE, asked.clone()).await;
+        let client = client(&base_url, Duration::from_secs(30));
+
+        assert!(client.store_backup_create().await.is_err());
+        assert!(client.store_backup_purge(1).await.is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
     /// A body cut off after its first bytes fails the export, and neither

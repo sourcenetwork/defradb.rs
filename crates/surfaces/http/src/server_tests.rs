@@ -578,6 +578,61 @@ fn a_backup_import_is_not_bound_by_the_request_timeout() {
     });
 }
 
+/// A store backup's create and purge take as long as the store calls for:
+/// the request timeout, which still ends any other request, leaves both out.
+#[test]
+#[mantra_macros::req_test("defra.backup.store.create")]
+fn a_store_backup_is_not_bound_by_the_request_timeout() {
+    for (uri, body) in [
+        ("/api/v1/storage/backups", &b""[..]),
+        ("/api/v0/storage/backups/purge", &br#"{"keep": 1}"#[..]),
+    ] {
+        edge::testing::paused(|edge| async move {
+            let gate = crate::mock::StoreBackupGate {
+                entered: std::sync::Arc::new(regolith::sync::Event::new()),
+                release: std::sync::Arc::new(regolith::sync::Event::new()),
+            };
+            let client = MockClient::new()
+                .without_document_acp()
+                .with_store_backup_gate(gate.clone());
+            let router = Server::with_config(
+                MockQueryExecutor::new(),
+                ServerConfig {
+                    request_timeout: 1,
+                    ..Default::default()
+                },
+                edge.clone(),
+            )
+            .with_client_arc(std::sync::Arc::new(client))
+            .router()
+            .expect("router builds");
+
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            let backup = edge
+                .spawn(router.oneshot(request))
+                .within(std::time::Duration::MAX);
+            gate.entered.wait().await;
+            assert!(
+                nuclei::time::timeout(UNTIL_IDLE, std::future::pending::<()>())
+                    .await
+                    .is_err(),
+                "a pending future never completes"
+            );
+            gate.release.set();
+            assert_eq!(
+                backup.await.unwrap().unwrap().status(),
+                StatusCode::OK,
+                "{uri}"
+            );
+        });
+    }
+}
+
 async fn post_json(client: MockClient, uri: &str, body: &'static str) -> (StatusCode, String) {
     let response = Server::with_config(
         MockQueryExecutor::new(),

@@ -305,6 +305,18 @@ static inline struct DefraResult defra_backup_import(uintptr_t target, const cha
     return defra_backup_import_sized(target, filepath, &opts, (uint32_t)sizeof opts);
 }
 
+static inline struct DefraResult defra_store_backup_create(uintptr_t target, DefraStoreBackupOptions opts) {
+    return defra_store_backup_create_sized(target, &opts, (uint32_t)sizeof opts);
+}
+
+static inline struct DefraResult defra_store_backup_list(uintptr_t target, DefraStoreBackupOptions opts) {
+    return defra_store_backup_list_sized(target, &opts, (uint32_t)sizeof opts);
+}
+
+static inline struct DefraResult defra_store_backup_purge(uintptr_t target, uint64_t keep, DefraStoreBackupOptions opts) {
+    return defra_store_backup_purge_sized(target, keep, &opts, (uint32_t)sizeof opts);
+}
+
 static inline struct DefraResult defra_print_dump(uintptr_t target, DefraPrintDumpOptions opts) {
     return defra_print_dump_sized(target, &opts, (uint32_t)sizeof opts);
 }

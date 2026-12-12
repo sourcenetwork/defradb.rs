@@ -93,6 +93,22 @@ impl State {
         self.nodes.0.get(name)
     }
 
+    /// How node `name` starts, running or stopped.
+    pub fn spec_of(&self, name: &str) -> crate::Result<&NodeSpec> {
+        self.slot(name)
+            .map(|slot| &slot.spec)
+            .ok_or_else(|| Failure::operation(format!("no node {name}")))
+    }
+
+    /// [`State::spec_of`], to change how a stopped node next starts.
+    pub fn spec_of_mut(&mut self, name: &str) -> crate::Result<&mut NodeSpec> {
+        self.nodes
+            .0
+            .get_mut(name)
+            .map(|slot| &mut slot.spec)
+            .ok_or_else(|| Failure::operation(format!("no node {name}")))
+    }
+
     pub fn client_type(&self) -> ClientType {
         self.client_type
             .expect("no client type: the Connect action did not run")

@@ -48,6 +48,9 @@ pub type CidFailure =
     SharedFailure<cid::Error, (Discriminant<cid::Error>, Option<super::IoFailure>)>;
 pub type RetryPayloadFailure =
     SharedFailure<defra_core::Error, (Discriminant<defra_core::Error>, String)>;
+/// A store backup operation's failure; two are equal when their texts are.
+#[cfg(not(target_arch = "wasm32"))]
+pub type StoreBackupFailure = SharedFailure<crate::backends::regolith::StoreBackupError, String>;
 
 #[cfg(test)]
 mod tests {

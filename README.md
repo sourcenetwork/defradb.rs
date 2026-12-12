@@ -338,6 +338,44 @@ not compressed disk usage; document values are never printed. Unknown or
 ambiguous keys are reported separately. `--versions` counts document ownership of field blocks,
 using memory proportional to the number of document/field pairs.
 
+## Store Backups
+
+A store backup copies a running node's whole store into its backup directory,
+`datastore.backup_path` in the config (`backups` under the root directory by
+default; an empty `backup_path` turns store backups off, and a directory
+inside the store directory is refused at start). Backups in one directory
+share the files they have in common, and a store encrypted at rest stays
+encrypted in its backups. A backup copies the store alone: the keyring (the
+at-rest encryption key, the node identity, the searchable-encryption key) and
+an embedded Vera node's `vera` and `vera-worker` directories are not in it, so
+back those up separately. While a backup copies, the store's compactions wait
+for it, so heavy writing during a long backup slows, and stopping the node
+then waits for the copy to end. With Node Access
+Control enabled, the requests need the `backup-store` permission; without it,
+only a node started with `--development` serves them.
+
+```bash
+defradb --url localhost:9181 client storage backup create
+defradb --url localhost:9181 client storage backup list
+defradb --url localhost:9181 client storage backup purge --keep 3
+```
+
+Over HTTP they are `POST /api/v1/storage/backups`, `GET /api/v1/storage/backups`
+and `POST /api/v1/storage/backups/purge` with `{"keep": 3}`.
+
+To restore one, stop the node and restore into a store directory that does
+not exist or is empty. The newest backup is restored unless `--id` names
+another; a restore refuses a directory that holds anything or that a running
+node holds. It writes the store in place, so a mounted volume or a link to a
+directory works as the store directory, and marks the directory until the
+store is whole: a node refuses to start on a store directory a restore was
+cut short in, and running the restore again clears it and restores whole.
+
+```bash
+defradb --rootdir /path/to/node storage restore --into /path/to/new-data
+defradb --rootdir /path/to/node storage restore --id 2 --into /path/to/new-data
+```
+
 Embedded callers can use `DB::storage_stats` on a live read snapshot. Use this
 API rather than the offline command for an at-rest-encrypted store.
 

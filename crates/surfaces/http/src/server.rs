@@ -122,6 +122,25 @@ fn streams_a_backup(path: &str) -> bool {
     })
 }
 
+/// Whether `request` creates or purges store backups, under any API prefix,
+/// with or without a trailing slash: each takes as long as the store and the
+/// backup directory call for (`defra.backup.store.create`).
+fn runs_a_store_backup(request: &axum::extract::Request) -> bool {
+    request.method() == axum::http::Method::POST
+        && crate::go_paths::API_PREFIXES.iter().any(|prefix| {
+            request
+                .uri()
+                .path()
+                .strip_prefix(prefix)
+                .is_some_and(|rest| {
+                    matches!(
+                        rest.trim_end_matches('/'),
+                        "/storage/backups" | "/storage/backups/purge"
+                    )
+                })
+        })
+}
+
 /// A request's task, stopped when its waiter goes away before it finished if
 /// `abort` is set.
 struct AbortIfLeft<T> {
@@ -639,12 +658,14 @@ impl Server {
         // once its documents are checked, which grows with the node, and then
         // streams for as long as the file takes; a backup import reads its
         // file for as long as the upload takes. No whole-request limit fits
-        // either, so their routes are left out.
+        // either, so their routes are left out. So are a store backup's create
+        // and purge, which copy and delete for as long as the store and the
+        // backup directory call for.
         if self.config.request_timeout > 0 {
             let limit = Duration::from_secs(self.config.request_timeout);
             router = router.layer(axum::middleware::from_fn(
                 move |request: axum::extract::Request, next: axum::middleware::Next| async move {
-                    if streams_a_backup(request.uri().path()) {
+                    if streams_a_backup(request.uri().path()) || runs_a_store_backup(&request) {
                         return next.run(request).await;
                     }
                     nuclei::time::timeout(limit, next.run(request))

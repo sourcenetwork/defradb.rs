@@ -66,7 +66,12 @@ pub(super) fn open(
     engine: Options,
     options: &RegolithStoreOptions,
 ) -> Result<OptimisticTransactionDb> {
-    open_with_steps(path, engine, options, &mut |_| {})
+    let db = open_with_steps(path, engine, options, &mut |_| {})?;
+    // A restore that took the directory after the look before the open and
+    // was cut short before the open took it left its mark: the store this
+    // open found is not whole (`defra.backup.store.restore.live`).
+    super::backups::refuse_cut_short(&*options.files_env(), path)?;
+    Ok(db)
 }
 
 fn open_with_steps(
@@ -81,6 +86,7 @@ fn open_with_steps(
     if !Arc::ptr_eq(&env, &regolith::env::std_env()) {
         return open_engine(path, engine);
     }
+    super::backups::refuse_restoring(&*env, path)?;
     super::foreign::refuse_badger(path)?;
     let names = Names::new(path)?;
     let mut lock = None;

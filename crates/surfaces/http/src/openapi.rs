@@ -339,6 +339,10 @@ fn responses_for(path: &str, operation: &mut Value) {
 fn description(path: &str) -> &'static str {
     if path == "/storage/stats" {
         "Return logical key and value byte counts by store, collection, field and index from one read-only snapshot. One scan runs at a time; a request while one runs answers 503."
+    } else if path == "/storage/backups" {
+        "Back the store up into the node's backup directory (POST) or list its backups, oldest first (GET). Needs backup-store, or development mode with node ACP off. A create is not bound by the request timeout, and answers {\"id\", \"error\"} when the new backup's description does not read."
+    } else if path == "/storage/backups/purge" {
+        "Delete every store backup but the `keep` newest, given as {\"keep\": n}. Needs backup-store, or development mode with node ACP off. Not bound by the request timeout."
     } else if path.strip_prefix("/api/v0").unwrap_or(path) == "/graphql/ws" {
         "GraphQL subscriptions over a WebSocket upgrade, which this server does not serve yet: the route answers 501 Not Implemented. Any method is accepted."
     } else {

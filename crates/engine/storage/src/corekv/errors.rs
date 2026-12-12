@@ -88,6 +88,11 @@ pub enum Error {
     #[error(transparent)]
     Worker(#[from] workers::Error),
 
+    /// A store backup was refused or failed (`defra.backup.store`).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error(transparent)]
+    StoreBackup(std::sync::Arc<super::StoreBackupFailure>),
+
     /// A projection's actual actor cannot administer its required source edge.
     #[error(
         "source projection requires an authorized actor; use an explicit owner-authorized repair"

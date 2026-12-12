@@ -30,6 +30,9 @@ pub struct NodeSpec {
     /// The node's data stays here across a restart; `None` keeps it in
     /// memory, where a restart is a no-op, as in Go's harness.
     pub dir: Option<Arc<TempDir>>,
+    /// The node's store backup directory, beside a store on disk
+    /// (`defra.backup.store`).
+    pub backups: Option<Arc<TempDir>>,
     /// The P2P addresses a restarted node listens on again.
     pub listen: Vec<String>,
     /// A stopped Go node's `listen` ports, held so nothing else binds them
@@ -676,6 +679,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     let mut builder = Node::builder();
     if let Some(dir) = &spec.dir {
         builder = builder.data_path(dir.path());
+    }
+    if let Some(backups) = &spec.backups {
+        builder = builder.with_backup_dir(backups.path());
     }
     if let Some(fault) = &spec.fault {
         let mut options = storage::RegolithStoreOptions::default();
