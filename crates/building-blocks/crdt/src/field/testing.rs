@@ -308,7 +308,10 @@ pub fn check_tagged(tagged: &dyn TaggedCrdt, field: &FieldDescription, values: &
     let values: Vec<&NormalValue> = values.iter().filter(|value| !value.is_nil()).collect();
     for &base in &values {
         let first = write(None, base, 1, &[]);
-        assert_eq!(&first.value, base, "first write {base:?}");
+        let first_value = tagged
+            .apply(field, None, &FieldOp::Set(base.clone()))
+            .expect("a first write applies");
+        assert_eq!(first.value, first_value, "first write {base:?}");
         let root = landed(None, &first);
         assert_eq!(
             value(&root),
@@ -323,7 +326,11 @@ pub fn check_tagged(tagged: &dyn TaggedCrdt, field: &FieldDescription, values: &
         );
         for &a in &values {
             let left = write(Some(&root), a, 2, &[0]);
-            assert_eq!(&left.value, a, "{a:?} written on {base:?}");
+            let root_value = value(&root);
+            let left_value = tagged
+                .apply(field, Some(&root_value), &FieldOp::Set(a.clone()))
+                .expect("a write applies to the root");
+            assert_eq!(left.value, left_value, "{a:?} written on {base:?}");
             let operand = encode_operand(&left.operand).expect("operand encodes");
             assert_eq!(
                 decode_operand(&operand).as_ref(),
@@ -369,12 +376,16 @@ pub fn check_tagged(tagged: &dyn TaggedCrdt, field: &FieldDescription, values: &
                     "{a:?} and {b:?}: the replay against the operands"
                 );
                 let next = write(Some(&merged), base, 3, &[1, 2]);
-                assert_eq!(&next.value, base, "{base:?} written on the merge");
+                let merged_value = value(&merged);
+                let next_value = tagged
+                    .apply(field, Some(&merged_value), &FieldOp::Set(base.clone()))
+                    .expect("a write applies to the merge");
+                assert_eq!(next.value, next_value, "{base:?} written on the merge");
                 let mut after = history.to_vec();
                 after.push(block(3, &[1, 2], 3, &next));
                 assert_eq!(
                     value(&replay(&after)),
-                    *base,
+                    next.value,
                     "a write on the merge of {a:?} and {b:?} replayed"
                 );
             }

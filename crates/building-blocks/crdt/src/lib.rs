@@ -16,6 +16,6 @@ pub use deferred_index::deferred_index;
 pub use error::{Error, Result};
 pub use field::{
     history_op, CausalBlock, CausalCrdt, CrdtRef, Crdts, DeltaParts, FieldCrdt, FieldCrdtError,
-    FieldWrite, JsonField, MergeResult, PartCrdts, Registration, RegistryError, TaggedBlock,
-    TaggedCrdt,
+    FieldWrite, JsonField, MergeResult, PartCrdts, Registration, RegistryError, SetField,
+    TaggedBlock, TaggedCrdt,
 };

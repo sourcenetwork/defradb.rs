@@ -15,9 +15,14 @@ use storage::corekv::IterOptions;
 use storage::RegolithStore;
 
 const STATUS_SDL: &str = "type Status { state: String detail: String }";
+const TAGGED_SDL: &str = "type Tagged { name: String tags: [String!] @crdt(type: set) }";
 
 fn status_collection() -> CollectionVersion {
     parsed(STATUS_SDL)
+}
+
+fn tagged_collection() -> CollectionVersion {
+    parsed(TAGGED_SDL)
 }
 
 fn fields(names: &[&str]) -> RapidHashSet<String> {
@@ -107,6 +112,46 @@ fn autocommit_update_writes_only_the_changed_field() {
         );
     })
     .unwrap()
+}
+
+#[test]
+fn autocommit_set_replacement_with_current_value_writes_a_block() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), TAGGED_SDL)
+            .await
+            .unwrap();
+        let auto = AutoCommitMutator::new(Arc::clone(&db));
+        let created = auto
+            .create(
+                "Tagged",
+                Document::from_json_str(
+                    r#"{"name": "one", "tags": ["a", "b"]}"#,
+                    tagged_collection(),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let before = block_count(&db).await;
+        let expected = auto
+            .get_for_update("Tagged", &created.doc_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let result = auto
+            .update_if_unchanged("Tagged", expected.clone(), expected, fields(&["tags"]))
+            .await
+            .unwrap();
+
+        assert!(result.commit_cid.is_some());
+        assert_eq!(block_count(&db).await, before + 2);
+        assert_eq!(
+            result.document.get("tags"),
+            Some(&NormalValue::StringArray(vec!["a".into(), "b".into()]))
+        );
+    })
+    .unwrap();
 }
 
 #[test]

@@ -1,7 +1,9 @@
 use crdt::field::testing::check_field_crdt;
 use crdt::{Crdts, FieldCrdt, FieldCrdtError};
 use defra_core::block::CrdtDelta;
-use defra_core::block_delta::{CounterDeltaPayload, LwwDeltaPayload, TextDeltaPayload};
+use defra_core::block_delta::{
+    CounterDeltaPayload, LwwDeltaPayload, SetDeltaPayload, TextDeltaPayload,
+};
 use document::{FieldOp, NormalValue};
 use proptest::prelude::*;
 use schema::{CType, FieldDescription, FieldKind};
@@ -78,6 +80,372 @@ fn text_meets_the_contract() {
 }
 
 #[test]
+fn sets_meet_the_contract() {
+    let strings = |values: &[&str]| {
+        NormalValue::StringArray(values.iter().map(|value| (*value).into()).collect())
+    };
+    check_field_crdt(
+        crdt(CType::Set),
+        &field(FieldKind::string_array(), CType::Set),
+        &[strings(&["a", "b"]), strings(&["b"]), strings(&[])],
+        &[
+            strings(&["b", "aa"]),
+            strings(&["c"]),
+            strings(&["a", "b", "c"]),
+        ],
+    );
+}
+
+#[test]
+fn set_state_covers_every_non_null_scalar_array_kind() {
+    let time = document::rfc3339::parse_rfc3339("2026-01-02T03:04:05Z").unwrap();
+    let cases = [
+        (FieldKind::bool_array(), NormalValue::BoolArray(vec![true])),
+        (FieldKind::int_array(), NormalValue::IntArray(vec![7])),
+        (
+            FieldKind::float64_array(),
+            NormalValue::Float64Array(vec![1.5]),
+        ),
+        (
+            FieldKind::float32_array(),
+            NormalValue::Float32Array(vec![1.5]),
+        ),
+        (
+            FieldKind::string_array(),
+            NormalValue::StringArray(vec!["value".into()]),
+        ),
+        (
+            FieldKind::datetime_array(),
+            NormalValue::TimeArray(vec![time]),
+        ),
+    ];
+    for (kind, value) in cases {
+        let field = field(kind.clone(), CType::Set);
+        let state = crdt(CType::Set).state(&field, 1, &value).unwrap();
+        assert_eq!(
+            crdt(CType::Set).materialize(state.part()),
+            Some(value),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_set_refuses_an_element_array_of_another_kind() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let error = crdt(CType::Set)
+        .state(&field, 1, &NormalValue::IntArray(vec![1]))
+        .unwrap_err();
+    assert!(error.to_string().contains("takes a list of"), "{error}");
+}
+
+#[test]
+fn set_add_remove_and_readd_follow_their_own_operations() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let tagged = set.tagged().unwrap();
+    let array = |values: &[&str]| {
+        NormalValue::StringArray(values.iter().map(|value| (*value).into()).collect())
+    };
+    let first = crdt::field::tagged::local_write(
+        tagged,
+        &field,
+        None,
+        &FieldOp::Set(array(&["a"])),
+        1,
+        &[],
+        0,
+    )
+    .unwrap();
+    let root = crdt::field::tagged::land(tagged, None, first.operand).unwrap();
+    let add = crdt::field::tagged::local_write(
+        tagged,
+        &field,
+        Some(&root),
+        &FieldOp::Add(array(&["b"])),
+        2,
+        &[vec![0]],
+        1,
+    )
+    .unwrap();
+    let remove = crdt::field::tagged::local_write(
+        tagged,
+        &field,
+        Some(&root),
+        &FieldOp::Remove(array(&["a"])),
+        2,
+        &[vec![0]],
+        2,
+    )
+    .unwrap();
+    let add_then_remove = crdt::field::tagged::land(
+        tagged,
+        Some(&crdt::field::tagged::land(tagged, Some(&root), add.operand.clone()).unwrap()),
+        remove.operand.clone(),
+    )
+    .unwrap();
+    let remove_then_add = crdt::field::tagged::land(
+        tagged,
+        Some(&crdt::field::tagged::land(tagged, Some(&root), remove.operand.clone()).unwrap()),
+        add.operand.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        set.materialize(add_then_remove.part()),
+        set.materialize(remove_then_add.part())
+    );
+    assert_eq!(set.materialize(add_then_remove.part()), Some(array(&["b"])));
+
+    let readd = crdt::field::tagged::local_write(
+        tagged,
+        &field,
+        Some(&add_then_remove),
+        &FieldOp::Add(array(&["a"])),
+        3,
+        &[vec![1], vec![2]],
+        3,
+    )
+    .unwrap();
+    assert_eq!(readd.value, array(&["a", "b"]));
+}
+
+/// A replacement stamps every element it names, including one already
+/// present, so it wins against an older concurrent remove of that element.
+#[test]
+fn a_replacement_wins_against_an_older_remove_of_an_element_it_keeps() {
+    use crdt::field::tagged::{land, local_write};
+    let field = field(FieldKind::string_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let tagged = set.tagged().unwrap();
+    let array = |values: &[&str]| {
+        NormalValue::StringArray(values.iter().map(|value| (*value).into()).collect())
+    };
+    let first = local_write(
+        tagged,
+        &field,
+        None,
+        &FieldOp::Set(array(&["a"])),
+        1,
+        &[],
+        0,
+    )
+    .unwrap();
+    let root = land(tagged, None, first.operand).unwrap();
+    let remove = local_write(
+        tagged,
+        &field,
+        Some(&root),
+        &FieldOp::Remove(array(&["a"])),
+        2,
+        &[vec![0]],
+        1,
+    )
+    .unwrap();
+    let replace = local_write(
+        tagged,
+        &field,
+        Some(&root),
+        &FieldOp::Set(array(&["a", "b"])),
+        3,
+        &[vec![0]],
+        2,
+    )
+    .unwrap();
+    let remove_then_replace = land(
+        tagged,
+        Some(&land(tagged, Some(&root), remove.operand.clone()).unwrap()),
+        replace.operand.clone(),
+    )
+    .unwrap();
+    let replace_then_remove = land(
+        tagged,
+        Some(&land(tagged, Some(&root), replace.operand).unwrap()),
+        remove.operand,
+    )
+    .unwrap();
+    for state in [&remove_then_replace, &replace_then_remove] {
+        assert_eq!(set.materialize(state.part()), Some(array(&["a", "b"])));
+    }
+}
+
+/// A writer lists a block's parents in one order and a receiver in another:
+/// both derive one operation ID, so an equal-priority race has one winner.
+#[test]
+fn a_set_operation_takes_one_id_whatever_the_order_of_its_parents() {
+    let tagged = crdt(CType::Set).tagged().unwrap();
+    let (low, high) = (vec![1, 0x71, 0x12], vec![1, 0x55]);
+    let written = tagged.op_id(2, &[low.clone(), high.clone()], b"op");
+    assert_eq!(
+        written,
+        tagged.op_id(2, &[high.clone(), low.clone()], b"op")
+    );
+    assert_ne!(written, tagged.op_id(2, &[low], b"op"));
+    assert_ne!(written, tagged.op_id(3, &[], b"op"));
+}
+
+/// Every element a write names takes the write's ID, which carries the
+/// write's data: the state holds that ID once, not once per element.
+#[test]
+fn a_set_write_of_many_elements_stores_a_state_linear_in_them() {
+    const ELEMENTS: usize = 512;
+    let field = field(FieldKind::string_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let tagged = set.tagged().unwrap();
+    let value =
+        NormalValue::StringArray((0..ELEMENTS).map(|index| format!("e{index:04}")).collect());
+    let data = tagged
+        .write_data(&field, None, &FieldOp::Set(value.clone()), 0)
+        .unwrap();
+    let id = tagged.op_id(1, &[], &data);
+    let state = tagged
+        .effect(&field, None, &data, &id, 1, &|_| true)
+        .unwrap();
+    assert_eq!(set.materialize(state.part()), Some(value));
+    assert!(
+        state.value.len() < ELEMENTS * 128,
+        "{} bytes for {ELEMENTS} elements",
+        state.value.len()
+    );
+    assert_eq!(
+        tagged.tags(&field, state.part()).unwrap().len(),
+        1,
+        "one write is one operation"
+    );
+}
+
+/// A set's operand never consults the causal past, so it declares no need for
+/// the merge caller's ancestry walk, and its operand lands the same whichever
+/// past it is handed.
+#[test]
+fn a_set_operand_never_reads_the_causal_past() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let tagged = set.tagged().unwrap();
+    assert!(!tagged.needs_past(), "a set needs no ancestry walk");
+    assert!(
+        crdt(CType::Json).tagged().unwrap().needs_past(),
+        "a type that reads the past still asks for it"
+    );
+    let data = tagged
+        .write_data(
+            &field,
+            None,
+            &FieldOp::Set(NormalValue::StringArray(vec!["a".into(), "b".into()])),
+            0,
+        )
+        .unwrap();
+    let id = tagged.op_id(1, &[], &data);
+    let nothing_in_past = tagged
+        .effect(&field, None, &data, &id, 1, &|_| false)
+        .unwrap();
+    let everything_in_past = tagged
+        .effect(&field, None, &data, &id, 1, &|_| true)
+        .unwrap();
+    assert_eq!(nothing_in_past, everything_in_past);
+    assert_eq!(
+        set.materialize(nothing_in_past.part()),
+        Some(NormalValue::StringArray(vec!["a".into(), "b".into()]))
+    );
+}
+
+/// An operation's ID is a fixed-size digest, so a tombstone does not store the
+/// payload of the write that removed an element: the state stays proportional
+/// to the distinct elements and operations, never to their payloads.
+#[test]
+fn a_set_tombstone_stores_a_fixed_size_id_whatever_the_payload() {
+    let tagged = crdt(CType::Set).tagged().unwrap();
+    let small = tagged.op_id(2, &[], b"op");
+    let large = tagged.op_id(2, &[], &[0u8; 64 * 1024]);
+    assert_eq!(small.len(), 32, "a digest is 32 bytes");
+    assert_eq!(large.len(), small.len(), "the payload does not size the ID");
+    assert_ne!(small, large);
+    assert_ne!(
+        tagged.op_id(2, &[], b"op"),
+        crdt(CType::Json).tagged().unwrap().op_id(2, &[], b"op"),
+        "another tagged type's ID of the same block differs"
+    );
+}
+
+/// An add beats a concurrent remove of the same element at the same priority
+/// whatever their digests order. The IDs here are picked so the remove's
+/// digest is the higher one, which is the case the kind rank exists for: the
+/// digest of a block over two payloads is arbitrary, so ordering on it alone
+/// would let a coin flip decide a same-element race.
+#[test]
+fn an_add_beats_a_concurrent_remove_at_equal_priority_whatever_the_id_order() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let tagged = set.tagged().unwrap();
+    let value = NormalValue::StringArray(vec!["a".into()]);
+    let add_data = tagged
+        .write_data(&field, None, &FieldOp::Add(value.clone()), 0)
+        .unwrap();
+    let add = tagged.op_id(1, &[], &add_data);
+    let (remove, remove_data) = (0..)
+        .map(|nonce| {
+            let data = tagged
+                .write_data(&field, None, &FieldOp::Remove(value.clone()), nonce)
+                .unwrap();
+            let remove = tagged.op_id(1, &[], &data);
+            (remove, data)
+        })
+        .find(|(remove, _)| *remove > add)
+        .expect("some remove nonce digests above the add");
+    let add_state = tagged
+        .effect(&field, None, &add_data, &add, 1, &|_| true)
+        .unwrap();
+    let remove_state = tagged
+        .effect(&field, None, &remove_data, &remove, 1, &|_| true)
+        .unwrap();
+
+    let mut add_then_remove = add_state.clone();
+    set.merge(&mut add_then_remove, remove_state.clone())
+        .unwrap();
+    let mut remove_then_add = remove_state.clone();
+    set.merge(&mut remove_then_add, add_state.clone()).unwrap();
+
+    assert_eq!(
+        set.materialize(add_then_remove.part()),
+        Some(value.clone()),
+        "the add wins, though its digest is the lower one"
+    );
+    assert_eq!(remove_then_add, add_then_remove, "the merge is commutative");
+}
+
+/// A create with null writes no set block, so the field is absent rather than
+/// an empty set of an inferred element kind.
+#[test]
+fn a_set_created_as_null_writes_no_block() {
+    assert_eq!(
+        crdt(CType::Set)
+            .block_data(&NormalValue::Null, None)
+            .unwrap(),
+        None
+    );
+}
+
+/// The stored priority is part of the merge result: it must become the higher
+/// operand's priority even when the incoming winners change nothing.
+#[test]
+fn a_set_merge_priority_is_commutative_when_no_winner_changes() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let value = NormalValue::StringArray(vec!["a".into()]);
+    let low = set.state(&field, 1, &value).unwrap();
+    let mut high = low.clone();
+    high.priority = 3;
+
+    let mut low_then_high = low.clone();
+    set.merge(&mut low_then_high, high.clone()).unwrap();
+    let mut high_then_low = high;
+    set.merge(&mut high_then_low, low).unwrap();
+
+    assert_eq!(low_then_high, high_then_low);
+    assert_eq!(low_then_high.priority, 3);
+    assert_eq!(set.materialize(low_then_high.part()), Some(value));
+}
+
+#[test]
 fn only_the_positive_counter_refuses_a_negative_value() {
     let negative = |ctype, creating| crdt(ctype).op(NormalValue::Int(-1), creating);
     assert!(negative(CType::PCounter, false).is_err());
@@ -149,11 +517,19 @@ fn a_block_finds_the_crdt_that_wrote_it() {
         data: Vec::new(),
     });
     let text = text();
+    let set = CrdtDelta::Set(SetDeltaPayload {
+        field_name: "value".into(),
+        priority: 1,
+        collection_version_id: "v".into(),
+        data: Vec::new(),
+    });
     let ctype = |delta, declared| delta_crdt(delta, declared).ok();
     assert_eq!(ctype(&lww, CType::LwwRegister), Some(CType::LwwRegister));
     assert_eq!(ctype(&lww, CType::None), Some(CType::LwwRegister));
     assert_eq!(ctype(&text, CType::Text), Some(CType::Text));
     assert_eq!(ctype(&text, CType::None), Some(CType::Text));
+    assert_eq!(ctype(&set, CType::Set), Some(CType::Set));
+    assert_eq!(ctype(&set, CType::None), Some(CType::Set));
     assert_eq!(ctype(&counter, CType::PnCounter), Some(CType::PnCounter));
     assert_eq!(ctype(&counter, CType::PCounter), Some(CType::PCounter));
     assert_eq!(ctype(&counter, CType::None), Some(CType::PCounter));
@@ -177,6 +553,12 @@ fn a_block_of_another_family_is_refused() {
         data: Vec::new(),
     });
     let text = text();
+    let set = CrdtDelta::Set(SetDeltaPayload {
+        field_name: "value".into(),
+        priority: 1,
+        collection_version_id: "v".into(),
+        data: Vec::new(),
+    });
     let refusal = |delta, declared| match delta_crdt(delta, declared) {
         Err(error) => error.to_string(),
         Ok(ctype) => panic!("{declared} accepted a {} block", ctype),
@@ -202,6 +584,10 @@ fn a_block_of_another_family_is_refused() {
     assert_eq!(
         refusal(&lww, CType::Text),
         "field 'value' is declared Text, but its block is of type LWW"
+    );
+    assert_eq!(
+        refusal(&set, CType::LwwRegister),
+        "field 'value' is declared LwwRegister, but its block is of type set"
     );
     assert_eq!(
         refusal(&counter, CType::Text),
@@ -409,4 +795,128 @@ fn delta_crdt(delta: &CrdtDelta, declared: CType) -> Result<CType, FieldCrdtErro
     Crdts::default()
         .delta(delta, declared)
         .map(|crdt| crdt.ctype())
+}
+
+/// Both spellings of zero are one value, so one element: the key keeps the
+/// sign, and a set written `[0.0, -0.0]` would otherwise read both back.
+#[test]
+fn a_set_holds_zero_once_however_its_sign_is_written() {
+    for (kind, value) in [
+        (
+            FieldKind::float64_array(),
+            NormalValue::Float64Array(vec![0.0, -0.0]),
+        ),
+        (
+            FieldKind::float32_array(),
+            NormalValue::Float32Array(vec![0.0, -0.0]),
+        ),
+    ] {
+        let field = field(kind, CType::Set);
+        let set = crdt(CType::Set);
+        let state = set.state(&field, 1, &value).unwrap();
+        let read = set.materialize(state.part()).unwrap();
+        let elements = match read {
+            NormalValue::Float64Array(values) => values.len(),
+            NormalValue::Float32Array(values) => values.len(),
+            other => panic!("a float set reads as floats, got {other:?}"),
+        };
+        assert_eq!(elements, 1, "{value:?} is one element");
+    }
+}
+
+/// One instant written with two offsets is one element, and an instant before
+/// year 1 is still one: it formats with a signed year that no RFC 3339 parse
+/// accepts, so the state keeps seconds and nanoseconds instead of text.
+#[test]
+fn a_set_keeps_one_element_per_instant_even_before_year_one() {
+    let field = field(FieldKind::datetime_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let same = document::rfc3339::parse_rfc3339("2020-01-01T01:00:00+01:00").unwrap();
+    let utc = document::rfc3339::parse_rfc3339("2020-01-01T00:00:00Z").unwrap();
+    let early = document::rfc3339::parse_rfc3339("0000-01-01T00:00:00+01:00").unwrap();
+    // The instant `early` names, in UTC: the year before, which no RFC 3339
+    // text with an unsigned four-digit year holds.
+    let expected_early = early.to_utc().fixed_offset();
+    assert!(
+        expected_early.format("%Y").to_string().starts_with('-'),
+        "the case is an instant before year 1"
+    );
+    let state = set
+        .state(&field, 1, &NormalValue::TimeArray(vec![same, utc, early]))
+        .unwrap();
+    let read = set.materialize(state.part());
+    assert_eq!(
+        read,
+        Some(NormalValue::TimeArray(vec![expected_early, utc])),
+        "two spellings of one instant are one element, and the earlier one is kept"
+    );
+}
+
+/// The empty bytes are the starting state, which names no operation, so it
+/// carries no tag rather than failing to decode.
+#[test]
+fn a_set_with_no_state_carries_no_tag() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let tagged = crdt(CType::Set).tagged().unwrap();
+    assert_eq!(
+        tagged
+            .tags(
+                &field,
+                crdt::stored::Part {
+                    name: "value",
+                    kind: crdt::stored::ValueKind::Set,
+                    priority: 1,
+                    value: &[],
+                },
+            )
+            .unwrap(),
+        Vec::new()
+    );
+}
+
+/// An operation header can name the field's kind while its elements have
+/// another; such an operation is refused before it lands.
+#[test]
+fn a_set_operation_refuses_elements_of_another_kind() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let tagged = crdt(CType::Set).tagged().unwrap();
+    // A `String` set whose operation names integers.
+    let data = {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(
+            &serde_json::json!({
+                "kind": "String",
+                "add": [{"Int": 7}],
+                "remove": [],
+                "nonce": 0,
+            }),
+            &mut bytes,
+        )
+        .unwrap();
+        bytes
+    };
+    let error = tagged
+        .effect(&field, None, &data, b"id", 1, &|_| true)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("wrong type"),
+        "a mismatched element is refused, got {error}"
+    );
+}
+
+/// Neither starting state names an operation, so merging two of them leaves
+/// the starting state rather than an encoding with no winner.
+#[test]
+fn merging_two_starting_states_keeps_the_starting_state() {
+    let set = crdt(CType::Set);
+    let starting = crdt::stored::StoredField {
+        name: "value".into(),
+        kind: crdt::stored::ValueKind::Set,
+        priority: 1,
+        value: Vec::new(),
+    };
+    let mut state = starting.clone();
+    set.merge(&mut state, starting).unwrap();
+    assert!(state.value.is_empty(), "the starting state has no bytes");
+    assert_eq!(set.materialize(state.part()), Some(NormalValue::Null));
 }

@@ -21,7 +21,15 @@ use serde_json::Value as JsonValue;
 use crate::error::{QueryError, Result};
 
 /// The op names an update input reads as ops rather than fields.
-pub const FIELD_OPS: [&str; 5] = ["set", "increment", "insert", "delete", "replace"];
+pub const FIELD_OPS: [&str; 7] = [
+    "set",
+    "increment",
+    "add",
+    "remove",
+    "insert",
+    "delete",
+    "replace",
+];
 
 /// One explicit op on a field, before its value is read as the field's kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,6 +39,10 @@ pub enum InputOp {
     Set(JsonValue),
     /// Add this amount.
     Increment(JsonValue),
+    /// Add this list of set elements.
+    Add(JsonValue),
+    /// Remove this list of set elements.
+    Remove(JsonValue),
     /// Edit the field's characters, in positions of its current text.
     Text(Vec<TextOp>),
     /// Delete these paths of a Json field.
@@ -66,6 +78,8 @@ where
             let op = match key.as_str() {
                 "set" => InputOp::Set(arg.clone()),
                 "increment" => InputOp::Increment(arg.clone()),
+                "add" => InputOp::Add(set_elements(field, key, arg)?),
+                "remove" => InputOp::Remove(set_elements(field, key, arg)?),
                 "delete" if arg.is_array() => InputOp::JsonDelete(json_paths(field, arg)?),
                 op => InputOp::Text(text_ops(op, field, arg)?),
             };
@@ -78,6 +92,16 @@ where
         return Err(two_ops(field));
     }
     Ok((fields, ops))
+}
+
+fn set_elements(field: &str, op: &str, arg: &JsonValue) -> Result<JsonValue> {
+    if arg.is_array() {
+        Ok(arg.clone())
+    } else {
+        Err(QueryError::parse(format!(
+            "`{op}` on `{field}` takes a list of elements"
+        )))
+    }
 }
 
 pub(crate) fn two_ops(field: &str) -> QueryError {
@@ -192,6 +216,8 @@ mod tests {
             "name": "John",
             "set": {"title": "Dr"},
             "increment": {"visits": 2},
+            "add": {"added": ["a", "b"]},
+            "remove": {"removed": ["b"]},
             "insert": {"body": {"at": 4, "value": "quick "}},
             "replace": {"note": {"at": 0, "length": 2, "value": "x"}},
         }))
@@ -199,6 +225,8 @@ mod tests {
         assert_eq!(fields.keys().collect::<Vec<_>>(), ["name"]);
         assert_eq!(ops["title"], InputOp::Set(json!("Dr")));
         assert_eq!(ops["visits"], InputOp::Increment(json!(2)));
+        assert_eq!(ops["added"], InputOp::Add(json!(["a", "b"])));
+        assert_eq!(ops["removed"], InputOp::Remove(json!(["b"])));
         assert_eq!(
             ops["body"],
             InputOp::Text(vec![TextOp::Insert {
