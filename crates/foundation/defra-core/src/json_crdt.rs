@@ -34,6 +34,12 @@ use crate::{Error, Result};
 /// is the field itself.
 pub type Path = Vec<String>;
 
+/// The most nested containers a JSON value, or the edit that builds it, may
+/// hold. A deeper edit is refused when a block's edits are decoded, before any
+/// value is built from them, and before a local write is encoded, so no
+/// frontier materializes a value deeper than this.
+pub const MAX_JSON_PATH_DEPTH: usize = 128;
+
 /// One edit at one path.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum JsonEdit {
@@ -167,8 +173,36 @@ pub fn block_id(priority: u64, parents: &[Vec<u8>], data: &[u8]) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
+/// The container depth an edit builds when it lands: one per path segment,
+/// one more for a map, and a set's own containers below that.
+pub fn edit_depth(path: &[String], edit: &JsonEdit) -> usize {
+    match edit {
+        JsonEdit::Map => path.len() + 1,
+        JsonEdit::Set(value) => path.len() + value_depth(value),
+        JsonEdit::Delete => path.len(),
+    }
+}
+
+/// Refuse `ops` when any builds more than [`MAX_JSON_PATH_DEPTH`] nested
+/// containers. Every path a block carries passes here before the value built
+/// from it, so a peer cannot make a read recurse without bound.
+pub fn check_path_depths(ops: &[JsonOp]) -> Result<()> {
+    match ops
+        .iter()
+        .map(|op| edit_depth(&op.path, &op.edit))
+        .find(|depth| *depth > MAX_JSON_PATH_DEPTH)
+    {
+        Some(depth) => Err(Error::JsonPathTooDeep {
+            depth,
+            limit: MAX_JSON_PATH_DEPTH,
+        }),
+        None => Ok(()),
+    }
+}
+
 /// The `data` of a JSON block carrying `ops`.
 pub fn encode_ops(ops: &[JsonOp]) -> Result<Vec<u8>> {
+    check_path_depths(ops)?;
     let mut bytes = Vec::new();
     ciborium::into_writer(ops, &mut bytes)
         .map_err(|error| Error::Serialization(format!("json ops: {error}")))?;
@@ -181,6 +215,7 @@ pub fn encode_ops(ops: &[JsonOp]) -> Result<Vec<u8>> {
 /// different IDs ([`block_id`]) and stay two operations, as their CIDs are two
 /// blocks.
 pub fn encode_write(nonce: i64, ops: &[JsonOp]) -> Result<Vec<u8>> {
+    check_path_depths(ops)?;
     let mut bytes = Vec::new();
     ciborium::into_writer(&Write { nonce, ops }, &mut bytes)
         .map_err(|error| Error::Serialization(format!("json ops: {error}")))?;
@@ -208,7 +243,65 @@ pub fn decode_ops(bytes: &[u8]) -> Result<Vec<JsonOp>> {
     } else {
         ciborium::from_reader(bytes)
     };
-    decoded.map_err(|error| Error::Serialization(format!("json ops: {error}")))
+    let ops = decoded.map_err(|error| Error::Serialization(format!("json ops: {error}")))?;
+    check_path_depths(&ops)?;
+    Ok(ops)
+}
+
+/// The depth of the deepest container in `value`, by one walk that builds
+/// nothing. A native JSON value may not have come from the parser, so it is
+/// measured before a diff or expansion recurses through it.
+pub fn value_depth(value: &Value) -> usize {
+    children_of(value).map_or(0, |children| open_depth(vec![(children, 1)], 1))
+}
+
+/// The depth of an array that is not yet a [`Value`]: its own container plus
+/// the deepest below it. A native array is measured before a caller clones it.
+pub fn array_depth(items: &[Value]) -> usize {
+    open_depth(vec![(Children::Array(items.iter()), 1)], 1)
+}
+
+/// One container's children, so the walk holds an iterator per *open*
+/// container: memory follows depth, and a wide array of containers costs no
+/// more than a narrow one.
+enum Children<'a> {
+    Map(serde_json::map::Values<'a>),
+    Array(std::slice::Iter<'a, Value>),
+}
+
+impl<'a> Iterator for Children<'a> {
+    type Item = &'a Value;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Children::Map(values) => values.next(),
+            Children::Array(items) => items.next(),
+        }
+    }
+}
+
+fn children_of(value: &Value) -> Option<Children<'_>> {
+    match value {
+        Value::Object(map) => Some(Children::Map(map.values())),
+        Value::Array(items) => Some(Children::Array(items.iter())),
+        _ => None,
+    }
+}
+
+/// The deepest container in the tree `open` walks, starting from `deepest`.
+fn open_depth<'a>(mut open: Vec<(Children<'a>, usize)>, mut deepest: usize) -> usize {
+    while let Some((iterator, depth)) = open.last_mut() {
+        let Some(child) = iterator.next() else {
+            open.pop();
+            continue;
+        };
+        if let Some(children) = children_of(child) {
+            let nested = *depth + 1;
+            deepest = deepest.max(nested);
+            open.push((children, nested));
+        }
+    }
+    deepest
 }
 
 /// The fewest ops that turn `old` into `new`, both `None` when absent. Maps
@@ -403,6 +496,27 @@ impl Frontier {
         Ok(bytes)
     }
 
+    /// Whether everything it holds is within [`MAX_JSON_PATH_DEPTH`].
+    ///
+    /// Storage keeps a deeper frontier readable and foldable, so a document
+    /// written before the bound is enforced is not lost; materializing it is
+    /// what must not happen. An edit builds containers below its path too, so
+    /// the depth is the one a landing edit builds, not the segment count.
+    pub fn within_path_limit(&self) -> bool {
+        self.deepest_path() <= MAX_JSON_PATH_DEPTH
+    }
+
+    /// The deepest nesting its edits build, counting the containers below
+    /// their paths.
+    pub fn deepest_path(&self) -> usize {
+        self.entries
+            .iter()
+            .map(|entry| edit_depth(&entry.path, &entry.edit))
+            .chain(self.removes.iter().map(|(path, _)| path.len()))
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut frontier: Self = ciborium::from_reader(bytes)
             .map_err(|error| Error::Serialization(format!("json frontier: {error}")))?;
@@ -535,8 +649,16 @@ impl Frontier {
         self.delta(ops, block, priority, |_| true)
     }
 
-    /// The JSON this frontier reads as, `None` when the field is absent.
+    /// The JSON this frontier reads as, `None` when the field is absent or
+    /// when it names a path past the admitted depth.
+    ///
+    /// The depth refusal belongs here, at the only recursive reader: a
+    /// local write materializes the stored frontier before it prepares its
+    /// own ops, so a wrapper-only check would leave that route open.
     pub fn materialize(&self) -> Option<Value> {
+        if !self.within_path_limit() {
+            return None;
+        }
         Index::new(self).build(&mut Vec::new(), &[])
     }
 

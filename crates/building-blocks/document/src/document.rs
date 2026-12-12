@@ -272,6 +272,15 @@ impl Document {
         }
         let crdt_type = definition.crdt_type;
         let value = retype_float32(value.into(), &definition.kind);
+        // A JSON value is bounded here, before any later stage materializes or
+        // encodes it. A value that *is* JSON counts as one whatever the field
+        // claims, since a caller can build it before the check sees the
+        // definition.
+        if crdt_type == CType::Json
+            || matches!(value, NormalValue::Json(_) | NormalValue::JsonArray(_))
+        {
+            crate::encoding::check_value_depth(&value)?;
+        }
         let field_value = FieldValue::new(crdt_type, value)?;
         self.pending_ops.remove(&field_name);
         self.values.insert(field_name, field_value);
@@ -317,7 +326,7 @@ impl Document {
         self.values.keys().map(|s| s.as_str())
     }
 
-    /// Get all values.
+    /// The field values of this document.
     pub fn values(&self) -> &RapidHashMap<String, FieldValue> {
         &self.values
     }
@@ -334,6 +343,11 @@ impl Document {
             op => {
                 if self.crdt_type(&field).is_none() {
                     return Err(Error::FieldNotExist(field));
+                }
+                // A JSON path edit is bounded by what it builds: the path's
+                // containers plus the value's.
+                if self.crdt_type(&field) == Some(CType::Json) {
+                    crate::encoding::check_edit_depths(&op)?;
                 }
                 let op = match self.pending_ops.remove(&field) {
                     Some(pending) => pending.then(op),

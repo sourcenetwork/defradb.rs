@@ -95,6 +95,14 @@ where
                 active_result: false,
             });
         }
+        // A block whose own operations are invalid is never retried: the same
+        // bytes fail identically on every replay.
+        let effect_failed = |error: crdt::FieldCrdtError| match error {
+            crdt::FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. }) => {
+                MergeError::BlockDecode(format!("field '{}': {error}", field.name))
+            }
+            error => MergeError::MergeFailed(error.to_string()),
+        };
         let part = state.as_ref().map(|state| state.part());
         let operand = if parents == heads {
             tagged.effect(field, part, delta.data, &id, delta.priority, &|_| true)
@@ -106,7 +114,7 @@ where
                 past.contains(tag)
             })
         }
-        .map_err(failed)?;
+        .map_err(effect_failed)?;
         let landed = land(tagged, state.as_ref(), operand.clone()).ok_or_else(|| {
             MergeError::MergeFailed(format!("invalid operand on '{}'", field.name))
         })?;

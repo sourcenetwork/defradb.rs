@@ -118,7 +118,7 @@ impl Part<'_> {
     /// Whether the part's bytes are a state of its kind. A custom kind's
     /// bytes are the type's own, checked when the node's type reads them.
     fn is_valid(self) -> bool {
-        crate::field::native_part(self.kind).is_none_or(|native| native.materialize(self).is_some())
+        crate::field::native_part(self.kind).is_none_or(|native| native.state_is_valid(self))
     }
 
     /// The value the part reads as, or `None` when its bytes are not a state

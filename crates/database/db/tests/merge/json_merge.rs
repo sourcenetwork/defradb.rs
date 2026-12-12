@@ -15,7 +15,8 @@ use crypto::{Key, PrivateKey};
 use db::database::DB;
 use db::merge::merge_handler::DbMergeHandler;
 use db::{AutoCommitMutator, LensedAutoCommitFetcher};
-use defra_core::block::Block;
+use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta, DAGLink};
+use defra_core::block_delta::JsonDeltaPayload;
 use defra_core::json_crdt::{JsonEdit, JsonOp};
 use defra_core::merge::{BlockMetadata, MergeHandler};
 use defra_core::signing::{set_signing_config, SigningConfig, SigningKeyType};
@@ -369,6 +370,114 @@ fn a_delete_through_a_missing_path_keeps_a_later_set_in_the_update() {
         assert_eq!(
             node.meta().await,
             NormalValue::Json(serde_json::json!({"a": {}}))
+        );
+    })
+    .unwrap()
+}
+
+fn notes_version_id() -> String {
+    crate::common::schema::parsed(NOTES_SDL).version_id
+}
+
+/// A peer's Json field block naming a path past the CRDT's depth limit is
+/// refused as a terminal decode failure, leaves the document as it was, and a
+/// later local write still merges.
+#[test]
+fn overdeep_json_field_block_is_terminal_and_leaves_document_unchanged() {
+    workers::block_on(async {
+        let alice = Node::open().await;
+        let bob = Node::open().await;
+        let doc_id = alice.create(serde_json::json!({"x": 1})).await;
+        let genesis = alice.heads(&doc_id).await.remove(0);
+        bob.receive(&alice, &doc_id, &genesis).await;
+        let genesis_field = Block::from_dag_cbor(&genesis.1)
+            .unwrap()
+            .links
+            .unwrap()
+            .into_iter()
+            .find(|link| link.name == "meta")
+            .unwrap()
+            .link;
+
+        let deep = (0..=defra_core::json_crdt::MAX_JSON_PATH_DEPTH)
+            .map(|index| format!("k{index}"))
+            .collect::<Vec<_>>();
+        let mut data = Vec::new();
+        ciborium::into_writer(
+            &[JsonOp {
+                path: deep,
+                edit: JsonEdit::Set(serde_json::json!(1)),
+            }],
+            &mut data,
+        )
+        .unwrap();
+        let field = Block::new(
+            CrdtDelta::Json(JsonDeltaPayload {
+                field_name: "meta".into(),
+                priority: 2,
+                collection_version_id: notes_version_id(),
+                data,
+            }),
+            vec![genesis_field],
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        bob.blocks
+            .put(&field_cid, &field.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let composite = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: notes_version_id(),
+                priority: 2,
+                status: 1,
+            }),
+            vec![genesis.0],
+            vec![DAGLink::new("meta", field_cid)],
+        );
+        let composite_cid = composite.generate_cid().unwrap();
+        let composite_bytes = composite.to_dag_cbor().unwrap();
+        bob.blocks
+            .put(&composite_cid, &composite_bytes)
+            .await
+            .unwrap();
+        let outcome = bob
+            .handler
+            .handle_block(
+                &composite_cid,
+                &composite_bytes,
+                BlockMetadata::normal(
+                    &doc_id.to_string(),
+                    &collection_id(),
+                    "did:key:z6MkrJsonMerge",
+                    Some("peer"),
+                    false,
+                ),
+            )
+            .await
+            .unwrap();
+        assert!(
+            outcome.is_rejected(),
+            "an overdeep Json path is terminal: {outcome:?}"
+        );
+        assert_eq!(
+            bob.meta().await,
+            NormalValue::Json(serde_json::json!({"x": 1}))
+        );
+
+        let mut doc = bob.edit(&doc_id);
+        doc.edit(
+            "meta",
+            FieldOp::Paths(vec![JsonOp {
+                path: vec!["y".into()],
+                edit: JsonEdit::Set(serde_json::json!(2)),
+            }]),
+        )
+        .unwrap();
+        bob.update(doc).await;
+        assert_eq!(
+            bob.meta().await,
+            NormalValue::Json(serde_json::json!({"x": 1, "y": 2}))
         );
     })
     .unwrap()

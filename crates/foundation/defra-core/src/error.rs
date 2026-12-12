@@ -53,6 +53,11 @@ pub enum Error {
     #[error("serialization error: {0}")]
     Json(#[from] serde_json::Error),
 
+    /// A JSON operation builds more nested containers than the JSON CRDT
+    /// admits.
+    #[error("JSON value nests {depth} containers; maximum is {limit}")]
+    JsonPathTooDeep { depth: usize, limit: usize },
+
     /// DAG-CBOR encoding errors
     #[error("serialization error: {0}")]
     DagCborEncode(#[from] serde_ipld_dagcbor::EncodeError<TryReserveError>),

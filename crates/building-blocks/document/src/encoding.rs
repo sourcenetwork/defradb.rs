@@ -412,6 +412,176 @@ pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalVal
     }
 }
 
+/// The deepest JSON container a value becomes once encoded.
+///
+/// A document serializes as `{"values": {field: {"crdt_type": …, "value": v}}}`:
+/// the document and its `values` map, then a wrapper per field, then the field's
+/// value. An array of documents adds its own container, and an element array is
+/// one of those. The walk keeps open documents on a stack, so a deeply nested
+/// native document is measured without recursing.
+pub fn normal_value_depth(value: &NormalValue) -> usize {
+    use defra_core::json_crdt;
+
+    enum Node<'a> {
+        Value(&'a NormalValue, usize, bool),
+        Document(&'a crate::Document, usize),
+    }
+
+    let mut deepest = 0;
+    let mut stack = vec![Node::Value(value, 0, false)];
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Value(value, above, nested) => match value {
+                NormalValue::Json(json) => {
+                    deepest = deepest.max(above + json_crdt::value_depth(json));
+                }
+                // At the root a byte string is a hex string; inside a
+                // serialized document it is an array of numbers.
+                NormalValue::Bytes(_) => {
+                    if nested {
+                        deepest = deepest.max(above + 1);
+                    }
+                }
+                // A nillable byte string has no conversion arm of its own, so
+                // Serde renders it as an array wherever it appears.
+                NormalValue::NillableBytes(Some(_)) => {
+                    deepest = deepest.max(above + 1);
+                }
+                // An index leaf serializes as a struct holding its path: a
+                // `Property` part is an externally tagged object, an `Index`
+                // one a bare string.
+                NormalValue::JsonLeaf(leaf) => {
+                    let tagged =
+                        leaf.path.0.iter().any(|part| {
+                            matches!(part, crate::json_path::JsonPathPart::Property(_))
+                        });
+                    deepest = deepest.max(above + 2 + usize::from(tagged));
+                }
+                NormalValue::JsonArray(items) => {
+                    deepest = deepest.max(above + json_crdt::array_depth(items));
+                }
+                NormalValue::Document(document) | NormalValue::NillableDocument(Some(document)) => {
+                    stack.push(Node::Document(document, above));
+                }
+                NormalValue::DocumentArray(documents)
+                | NormalValue::NillableDocumentArray(Some(documents)) => {
+                    deepest = deepest.max(above + 1);
+                    stack.extend(
+                        documents
+                            .iter()
+                            .map(|document| Node::Document(document, above + 1)),
+                    );
+                }
+                NormalValue::NillableDocumentElementArray(documents) => {
+                    deepest = deepest.max(above + 1);
+                    stack.extend(
+                        documents
+                            .iter()
+                            .flatten()
+                            .map(|document| Node::Document(document, above + 1)),
+                    );
+                }
+                // A scalar array is one JSON array; a null nillable array is
+                // nothing; an array of byte strings is an array of arrays.
+                NormalValue::BoolArray(_)
+                | NormalValue::IntArray(_)
+                | NormalValue::Float64Array(_)
+                | NormalValue::Float32Array(_)
+                | NormalValue::StringArray(_)
+                | NormalValue::TimeArray(_)
+                | NormalValue::NillableBoolElementArray(_)
+                | NormalValue::NillableIntElementArray(_)
+                | NormalValue::NillableFloat64ElementArray(_)
+                | NormalValue::NillableFloat32ElementArray(_)
+                | NormalValue::NillableStringElementArray(_)
+                | NormalValue::NillableTimeElementArray(_) => {
+                    deepest = deepest.max(above + 1);
+                }
+                NormalValue::BytesArray(bytes) => {
+                    deepest = deepest.max(above + if bytes.is_empty() { 1 } else { 2 });
+                }
+                NormalValue::NillableBytesArray(Some(bytes)) => {
+                    deepest = deepest.max(above + if bytes.is_empty() { 1 } else { 2 });
+                }
+                NormalValue::NillableBytesArray(None) => {}
+                NormalValue::NillableBytesElementArray(bytes) => {
+                    deepest = deepest
+                        .max(above + 1 + usize::from(bytes.iter().flatten().next().is_some()));
+                }
+                NormalValue::NillableBoolArray(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                NormalValue::NillableIntArray(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                NormalValue::NillableFloat64Array(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                NormalValue::NillableFloat32Array(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                NormalValue::NillableStringArray(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                NormalValue::NillableTimeArray(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                _ => {}
+            },
+            Node::Document(document, above) => {
+                // The document object and its `values` map.
+                deepest = deepest.max(above + 2);
+                for field in document.values().values() {
+                    // Every field serializes its wrapper, a nil or scalar
+                    // value included, so the wrapper alone is a container. A
+                    // custom CRDT names itself as an object in that wrapper.
+                    deepest = deepest.max(above + 3);
+                    if matches!(field.crdt_type(), schema::CType::Custom(_)) {
+                        deepest = deepest.max(above + 4);
+                    }
+                    stack.push(Node::Value(field.value(), above + 3, true));
+                }
+            }
+        }
+    }
+    deepest
+}
+
+/// Refuse an edit whose paths build more containers than the JSON CRDT
+/// admits. A path edit is stored, then copied by every write that carries it,
+/// so it is bounded where it is taken.
+pub fn check_edit_depths(op: &crate::FieldOp) -> Result<()> {
+    let crate::FieldOp::Paths(ops) = op else {
+        return Ok(());
+    };
+    // The depth the refusal names is the path's own, so the caller is told how
+    // deep the edit it sent was.
+    if let Some(depth) = ops
+        .iter()
+        .map(|op| defra_core::json_crdt::edit_depth(&op.path, &op.edit))
+        .find(|depth| *depth > defra_core::json_crdt::MAX_JSON_PATH_DEPTH)
+    {
+        return Err(Error::JsonDepthTooDeep {
+            depth,
+            limit: defra_core::json_crdt::MAX_JSON_PATH_DEPTH,
+        });
+    }
+    Ok(())
+}
+
+/// Refuse `value` when the containers it encodes are deeper than the JSON CRDT
+/// admits, so a write never stores what a read could not materialize.
+pub fn check_value_depth(value: &NormalValue) -> Result<()> {
+    let depth = normal_value_depth(value);
+    if depth > defra_core::json_crdt::MAX_JSON_PATH_DEPTH {
+        return Err(Error::JsonDepthTooDeep {
+            depth,
+            limit: defra_core::json_crdt::MAX_JSON_PATH_DEPTH,
+        });
+    }
+    Ok(())
+}
+
 /// Convert a NormalValue to a JSON value.
 ///
 /// Returns an error if the value contains non-finite floats (NaN, Infinity),

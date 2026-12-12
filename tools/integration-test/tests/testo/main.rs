@@ -16,6 +16,7 @@ mod explain;
 mod export;
 mod index;
 mod issues;
+mod json_depth;
 mod matchers;
 mod mutation;
 mod net;
