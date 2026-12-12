@@ -258,3 +258,68 @@ impl DagFetchContext {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context(collection_id: &str) -> DagFetchContext {
+        DagFetchContext::new(
+            "doc".to_string(),
+            collection_id.to_string(),
+            "creator".to_string(),
+            crate::transport::PeerId::new("peer".to_string()),
+        )
+    }
+
+    /// A blank collection is filled from the block, which is how the fetch path
+    /// learns a document's collection when its envelope named none.
+    #[test]
+    fn a_blank_collection_is_filled_from_the_block() {
+        use defra_core::{Block, CrdtDelta, LwwDeltaPayload};
+        let data = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: "f".to_string(),
+                priority: 1,
+                collection_version_id: "V2".to_string(),
+                data: b"v".to_vec(),
+            }),
+            vec![],
+            vec![],
+        )
+        .to_dag_cbor()
+        .expect("encode");
+
+        let mut context = context("");
+        context.fill_missing_from_block(&data);
+        assert_eq!(context.collection_id, "V2");
+    }
+
+    /// A collection the caller already knows is not replaced by the block's
+    /// version id: after a schema patch those differ, and overwriting would
+    /// lose the stable identity the grant and the merge are keyed on.
+    #[test]
+    fn a_known_collection_survives_a_blocks_version_id() {
+        use defra_core::{Block, CrdtDelta, LwwDeltaPayload};
+        let data = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: "f".to_string(),
+                priority: 1,
+                collection_version_id: "V2".to_string(),
+                data: b"v".to_vec(),
+            }),
+            vec![],
+            vec![],
+        )
+        .to_dag_cbor()
+        .expect("encode");
+
+        let mut context = context("A").with_explicit_replicator_collections(vec!["A".to_string()]);
+        context.fill_missing_from_block(&data);
+        assert_eq!(context.collection_id, "A", "the stable identity survives");
+        assert!(
+            context.is_explicit_replicator,
+            "the grant for A is not cleared by a patched version id"
+        );
+    }
+}
