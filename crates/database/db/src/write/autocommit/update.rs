@@ -398,6 +398,7 @@ where
                     systemstore: &systemstore,
                     blockstore: &blockstore,
                     headstore: &headstore,
+                    staged_downsamples: &[],
                 };
                 let doc_id_text = canonical_doc_id.to_string();
                 let target = pipeline::Target {

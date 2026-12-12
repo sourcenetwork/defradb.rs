@@ -40,6 +40,7 @@ pub(crate) use page::run_page;
 pub(crate) use size::PageSize;
 pub(crate) use status::Board;
 pub(crate) use turn::drain_all;
+pub(crate) use turn::{Progress, TurnReport};
 
 #[cfg(target_arch = "wasm32")]
 pub use timer::PageSleep;

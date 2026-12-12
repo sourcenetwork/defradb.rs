@@ -6,7 +6,7 @@
 use crate::error::{Error, Result};
 use crate::index::backfill::BACKFILL_BATCH_DOCS;
 pub use crate::search::EmbeddingClientConfig;
-use crate::txn::DbTxn;
+use crate::txn::{DbTxn, ViewAcpCleanupClaim};
 use crate::NacManagerApi;
 use cid::Cid;
 use datastore::BasicTxn;
@@ -388,6 +388,10 @@ where
     /// behind. The registry provides cancellation-safe mutual exclusion for
     /// operations running in this database instance.
     pub active_actions: Arc<crate::database::action::ActionRegistry>,
+    /// The live AddView ACP cleanups, by the collection object they own.
+    pub(crate) view_acp_cleanup_events: HopscotchMap<String, Arc<ViewAcpCleanupClaim>, RandomState>,
+    /// Names one live ACP cleanup so stale durable claims cannot be mistaken
+    /// for it.
     replication_runtime: Arc<replication::ReplicationRuntime>,
 }
 
@@ -457,6 +461,7 @@ where
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
+            view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
             replication_runtime: Arc::default(),
         })
     }
@@ -538,6 +543,7 @@ where
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
+            view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
             replication_runtime: Arc::default(),
         })
     }
@@ -603,6 +609,7 @@ where
     {
         self.check_stored_crdts().await?;
         self.load_collections().await?;
+        self.recover_view_acp_cleanup_claims().await?;
         // Before any migration can rewrite an incompatible store, decide
         // whether this build can read its index keys at all.
         self.check_index_format().await?;

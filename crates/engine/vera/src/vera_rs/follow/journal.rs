@@ -71,6 +71,9 @@ pub(crate) struct Confirmation {
     pub submission: B256,
     /// The height it was last confirmed at.
     pub height: u64,
+    /// Certified outcome, absent for entries written before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub success: Option<bool>,
     /// The request exactly as signed.
     #[serde(with = "hex_bytes")]
     pub wire: Vec<u8>,

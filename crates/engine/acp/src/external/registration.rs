@@ -16,6 +16,7 @@
 use std::sync::Arc;
 
 use identity::Did;
+use rapidhash::RapidHashSet;
 use storage::corekv::{Reader, Store, Writer};
 
 use super::settle::MAX_FAILED_SUBMISSIONS;
@@ -25,6 +26,119 @@ use crate::error::{Error, Result};
 use crate::outbox::{OwedAuthority, OwedState};
 use crate::pending::PendingRegistration;
 use crate::recovery::RecoveryFact;
+
+pub(super) enum RegistrationMode<'request> {
+    Legacy,
+    View,
+    Bound(
+        &'request [crate::ViewRegistrationAttempt],
+        &'request dyn crate::ViewRegistrationDispatch,
+    ),
+}
+
+impl<S> ExternalDocumentAcp<S>
+where
+    S: Store + 'static,
+{
+    pub(super) async fn register_batch_with_recovery(
+        &self,
+        identity: &Did,
+        objects: &[crate::AcpObject<'_>],
+        mode: RegistrationMode<'_>,
+    ) -> (
+        crate::ViewRegistrationAnswer,
+        Vec<crate::ViewRegistrationHandoff>,
+    ) {
+        let owner = self.provider.canonical_actor(identity);
+        let facts: Vec<RecoveryFact> = objects
+            .iter()
+            .map(|object| {
+                RecoveryFact::registered(
+                    object.policy_id,
+                    object.resource,
+                    object.object_id,
+                    owner.clone(),
+                )
+            })
+            .collect();
+        if let Err(error) = self.recovery_prepare(&facts).await {
+            return (
+                crate::ViewRegistrationAnswer {
+                    result: Err(crate::RegistrationFailure::new(0, error).into()),
+                    created: Vec::new(),
+                    unattributed: Vec::new(),
+                    receipts: Vec::new(),
+                },
+                Vec::new(),
+            );
+        }
+        let view = !matches!(mode, RegistrationMode::Legacy);
+        let (sent, handoffs) = match mode {
+            RegistrationMode::Bound(attempts, dispatch) => {
+                self.provider
+                    .register_bound_view_objects(identity, objects, attempts, dispatch)
+                    .await
+            }
+            RegistrationMode::View => (
+                self.provider.register_view_objects(identity, objects).await,
+                Vec::new(),
+            ),
+            RegistrationMode::Legacy => (
+                crate::ViewRegistrationAnswer {
+                    result: self.provider.register_objects(identity, objects).await,
+                    created: Vec::new(),
+                    unattributed: Vec::new(),
+                    receipts: Vec::new(),
+                },
+                Vec::new(),
+            ),
+        };
+        if view {
+            let created: RapidHashSet<_> = sent.created.iter().copied().collect();
+            let unattributed: RapidHashSet<_> = sent.unattributed.iter().copied().collect();
+            let answers: Vec<_> = facts
+                .iter()
+                .enumerate()
+                .filter_map(|(index, fact)| {
+                    if sent.result.is_ok() {
+                        // Every object is usable, even when the call did not create it.
+                        Some((fact, true))
+                    } else if unattributed.contains(&index) {
+                        None
+                    } else {
+                        Some((fact, created.contains(&index)))
+                    }
+                })
+                .collect();
+            self.recovery_answered(&answers).await;
+            return (sent, handoffs);
+        }
+        // The objects before a failure are registered. After a refusal the
+        // rest are not: the one refused, and the ones after it that were not
+        // tried. A provider that could not be reached may have taken the
+        // one it stopped at and every one after it, so their intents stay.
+        let (registered, answered) = match &sent.result {
+            Ok(()) => (facts.len(), facts.len()),
+            Err(Error::Registration(failure)) => {
+                let answered = if matches!(failure.error, Error::ProviderUnavailable(_)) {
+                    failure.index
+                } else {
+                    facts.len()
+                };
+                (failure.index, answered)
+            }
+            Err(Error::ProviderUnavailable(_)) => (0, 0),
+            Err(_) => (0, facts.len()),
+        };
+        let answers: Vec<(&RecoveryFact, bool)> = facts[..answered.min(facts.len())]
+            .iter()
+            .enumerate()
+            .map(|(index, fact)| (fact, index < registered))
+            .collect();
+        self.recovery_answered(&answers).await;
+        (sent, handoffs)
+    }
+}
 
 pub(super) trait RegistrationChange: FnOnce(&mut PendingRegistration) {}
 

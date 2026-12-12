@@ -232,6 +232,12 @@ pub enum Error {
     #[error("storage error: {0}")]
     Storage(String),
 
+    #[error("view registration dispatch no longer owns its planned slot")]
+    ViewRegistrationDispatchClosed,
+
+    #[error("view registration dispatch storage error: {0}")]
+    ViewRegistrationDispatchStorage(#[source] storage::Error),
+
     /// Storage read operation failed
     #[error("storage read error: {operation} - {details}")]
     StorageRead { operation: String, details: String },

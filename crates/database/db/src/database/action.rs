@@ -1,6 +1,7 @@
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::{HashMapExt, RapidHashMap};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use defra_core::{Action, ActionExecution, ActionStatus};
@@ -8,6 +9,11 @@ use storage::corekv::{IterOptions, Key, Store};
 use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey, ActionStatusKey};
 
 use crate::error::{Error, Result};
+
+mod view_outcome;
+mod view_recovery;
+pub(crate) use view_outcome::ViewActionOutcome;
+pub(crate) use view_recovery::{view_outcome_drive, ViewCleanupCheckpoint};
 
 /// The wait a collection action takes after committing its start record.
 pub type ActionStartWait<'gate> =
@@ -59,12 +65,18 @@ pub struct ActionKey {
 
 pub struct ActionRegistry {
     pub active: HopscotchMap<ActionKey, (), RandomState>,
+    view_delivered: HopscotchMap<ActionKey, u64, RandomState>,
+    view_resume_after: AtomicU64,
+    view_registration_resume_after: AtomicU64,
 }
 
 impl Default for ActionRegistry {
     fn default() -> Self {
         Self {
             active: HopscotchMap::with_hasher(RandomState::default()),
+            view_delivered: HopscotchMap::with_hasher(RandomState::default()),
+            view_resume_after: AtomicU64::new(0),
+            view_registration_resume_after: AtomicU64::new(0),
         }
     }
 }
@@ -83,8 +95,34 @@ impl ActionRegistry {
 /// the system store remains the externally visible lifecycle record and may be
 /// overwritten by the next execution after a restart or abandoned operation.
 pub struct ActionExecutionLease {
+    claim: Arc<ActiveAction>,
+    view_batch: Option<u64>,
+}
+
+struct ActiveAction {
     registry: Arc<ActionRegistry>,
     key: ActionKey,
+}
+
+impl ActiveAction {
+    fn delivered(&self, batch: Option<u64>) -> bool {
+        batch.is_some_and(|id| self.registry.view_delivered.get(&self.key) == Some(id))
+    }
+
+    fn publish_terminal(
+        &self,
+        batch: Option<u64>,
+        bus: &dyn events::Bus,
+        execution: ActionExecution,
+    ) {
+        if self.delivered(batch) {
+            return;
+        }
+        bus.publish(events::Message::action_execution(execution));
+        if let Some(id) = batch {
+            self.registry.view_delivered.insert(self.key.clone(), id);
+        }
+    }
 }
 
 impl ActionExecutionLease {
@@ -105,19 +143,31 @@ impl ActionExecutionLease {
                 action: action.value(),
             });
         }
-        Ok(Self { registry, key })
+        Ok(Self {
+            claim: Arc::new(ActiveAction { registry, key }),
+            view_batch: None,
+        })
     }
 
     pub(crate) fn collection_id(&self) -> &str {
-        &self.key.collection_id
+        &self.claim.key.collection_id
     }
 
     pub(crate) fn action(&self) -> Action {
-        self.key.action
+        self.claim.key.action
     }
 
     pub(crate) fn subject(&self) -> &str {
-        &self.key.subject
+        &self.claim.key.subject
+    }
+
+    pub(super) fn forget_view_delivery(&self) {
+        if let Some(id) = self.view_batch {
+            self.claim
+                .registry
+                .view_delivered
+                .remove_if(&self.claim.key, |delivered| *delivered == id);
+        }
     }
 }
 
@@ -184,7 +234,7 @@ pub(crate) async fn stage_action_failure(
         .map_err(Error::from)
 }
 
-impl Drop for ActionExecutionLease {
+impl Drop for ActiveAction {
     fn drop(&mut self) {
         self.registry.active.remove(&self.key);
     }
@@ -236,6 +286,9 @@ where
             action,
             subject,
         )?;
+        if action == Action::REFRESH_DATASTORE && subject.is_empty() {
+            view_recovery::check_view_action_available(systemstore, collection_id).await?;
+        }
         stage_action_start(systemstore, collection_id, action, subject).await?;
         Ok(lease)
     }
@@ -256,6 +309,14 @@ where
     }
 
     pub fn publish_started_action(&self, lease: &ActionExecutionLease) {
+        if lease.action() == Action::REFRESH_DATASTORE && lease.subject().is_empty() {
+            // A committed start has already checked that the prior batch no longer owns this key.
+            lease
+                .claim
+                .registry
+                .view_delivered
+                .remove_if(&lease.claim.key, |prior| Some(*prior) != lease.view_batch);
+        }
         self.publish_action(ActionExecution {
             collection_id: lease.collection_id().to_string(),
             action: lease.action(),
@@ -263,6 +324,37 @@ where
             status: ActionStatus::IN_PROGRESS,
             ..Default::default()
         });
+    }
+
+    /// Whether any action of `leases` still has its durable record. A commit
+    /// that completed the action deleted every key of each record in the same
+    /// transaction as the work it describes.
+    pub(crate) async fn any_action_record_exists(
+        &self,
+        leases: &[ActionExecutionLease],
+    ) -> Result<bool> {
+        let txn = self.new_txn(true).await?;
+        let systemstore = txn.systemstore()?;
+        for lease in leases {
+            let key = ActionStatusKey::with_subject(
+                lease.collection_id(),
+                lease.action(),
+                lease.subject(),
+            );
+            if systemstore
+                .get(&key.bytes())
+                .await
+                .map_err(Error::from)?
+                .is_some()
+            {
+                drop(systemstore);
+                txn.discard()?;
+                return Ok(true);
+            }
+        }
+        drop(systemstore);
+        txn.discard()?;
+        Ok(false)
     }
 
     pub async fn fail_action(&self, lease: ActionExecutionLease, reason: &str) -> Result<()> {
@@ -299,27 +391,42 @@ where
     pub async fn complete_action(&self, lease: ActionExecutionLease) -> Result<()> {
         let txn = self.new_txn(false).await?;
         let systemstore = txn.systemstore()?;
-        delete_keys(
-            &systemstore,
-            &action_record_keys(lease.collection_id(), lease.action(), lease.subject()),
-        )
-        .await?;
+        self.stage_action_completion(&systemstore, &lease).await?;
         drop(systemstore);
         txn.commit().await?;
         self.publish_completed_action(&lease);
         Ok(())
     }
 
+    pub(crate) async fn stage_action_completion(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        lease: &ActionExecutionLease,
+    ) -> Result<()> {
+        delete_keys(
+            systemstore,
+            &action_record_keys(lease.collection_id(), lease.action(), lease.subject()),
+        )
+        .await
+    }
+
     /// Announce that the action of `lease` completed, once the commit that
     /// cleared its record has landed.
     pub(crate) fn publish_completed_action(&self, lease: &ActionExecutionLease) {
-        self.publish_action(ActionExecution {
-            collection_id: lease.collection_id().to_string(),
-            action: lease.action(),
-            subject: lease.subject().to_string(),
-            status: ActionStatus::COMPLETED,
-            ..Default::default()
-        });
+        let Some(bus) = self.event_bus() else {
+            return;
+        };
+        lease.claim.publish_terminal(
+            lease.view_batch,
+            bus.as_ref(),
+            ActionExecution {
+                collection_id: lease.collection_id().to_string(),
+                action: lease.action(),
+                subject: lease.subject().to_string(),
+                status: ActionStatus::COMPLETED,
+                ..Default::default()
+            },
+        );
     }
 
     pub async fn clear_action(
@@ -330,6 +437,9 @@ where
     ) -> Result<()> {
         let txn = self.new_txn(false).await?;
         let systemstore = txn.systemstore()?;
+        if action == Action::REFRESH_DATASTORE && subject.is_empty() {
+            view_recovery::check_view_action_available(&systemstore, collection_id).await?;
+        }
         delete_keys(
             &systemstore,
             &action_record_keys(collection_id, action, subject),

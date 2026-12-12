@@ -11,10 +11,16 @@ use acp::{DocumentACP, DocumentPermission, Identity};
 use db::{
     AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB,
 };
+use defra_core::{Action, ActionStatus};
+use events::{Bus, ChannelBus, EventName};
 use identity::Did;
 use query::{QueryExecutor, QueryRequest, QueryRunner};
 use regolith::sync::{HopscotchMap, SegQueue};
+use storage::corekv::Key;
+use storage::keys::systemstore::CollectionNameKey;
 use storage::RegolithStore;
+
+use crate::common::failing_write_store::FailingWriteStore;
 
 pub(super) const POLICY: &str = "remote-policy";
 pub(super) const RESOURCE: &str = "users";
@@ -84,6 +90,12 @@ pub(super) struct RemoteAcp {
     pub(super) journal: regolith::sync::OnceCell<Arc<dyn acp::OwedJournal>>,
     /// Run once an exact observation has its answer, before it returns.
     pub(super) observing: HopscotchMap<(), ObserveHook, rapidhash::fast::RandomState>,
+    /// Run after a registration request has landed.
+    registration_hook: HopscotchMap<(), RegistrationHook, rapidhash::fast::RandomState>,
+    /// Run before the provider answers an owner lookup.
+    owner_lookup_hook: HopscotchMap<(), RegistrationHook, rapidhash::fast::RandomState>,
+    /// Run before an object is unregistered.
+    unregistration_hook: HopscotchMap<(), AsyncHook, rapidhash::fast::RandomState>,
     /// How long a submission of an owed change on each document takes.
     pub(super) slow_submits:
         HopscotchMap<String, std::time::Duration, rapidhash::fast::RandomState>,
@@ -95,6 +107,13 @@ pub(super) struct RemoteAcp {
     refused_objects: Set<String>,
     /// The next list is applied and its answer lost.
     pub(super) lose_list_answer: AtomicBool,
+    pub(super) omit_lost_view_receipt: AtomicBool,
+    pub(super) single_view_receipt: regolith::sync::OnceCell<acp::VeraRegistrationReceipt>,
+    pub(super) view_journal: regolith::sync::OnceCell<acp::ViewJournalId>,
+    pub(super) view_handoffs:
+        HopscotchMap<acp::AppAttemptId, acp::ViewRegistrationHandoff, rapidhash::fast::RandomState>,
+    pub(super) lose_view_ack: AtomicBool,
+    pub(super) view_ack_calls: AtomicUsize,
     /// Documents another settler registers to the caller just before the
     /// next registration request reaches the provider.
     raced: SegQueue<String>,
@@ -114,6 +133,10 @@ pub(super) struct RemoteAcp {
 
 /// What a test runs inside an exact observation, after the provider answered.
 pub(super) type ObserveHook =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
+
+pub(super) type RegistrationHook = Arc<dyn Fn() + Send + Sync>;
+pub(super) type AsyncHook =
     Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
 impl RemoteAcp {
@@ -143,11 +166,20 @@ impl RemoteAcp {
             spellings: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
             journal: regolith::sync::OnceCell::new(),
             observing: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
+            registration_hook: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
+            owner_lookup_hook: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
+            unregistration_hook: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
             slow_submits: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
             submissions: AtomicUsize::new(0),
             lists: SegQueue::new(),
             refused_objects: set(),
             lose_list_answer: AtomicBool::new(false),
+            omit_lost_view_receipt: AtomicBool::new(false),
+            single_view_receipt: regolith::sync::OnceCell::new(),
+            view_journal: regolith::sync::OnceCell::new(),
+            view_handoffs: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
+            lose_view_ack: AtomicBool::new(false),
+            view_ack_calls: AtomicUsize::new(0),
             raced: SegQueue::new(),
             refuse_held: AtomicBool::new(false),
             archives: AtomicBool::new(false),
@@ -184,6 +216,18 @@ impl RemoteAcp {
             Some(error) => self.garbled.insert((), error.to_string()),
             None => self.garbled.remove(&()),
         };
+    }
+
+    pub(super) fn on_registration(&self, hook: RegistrationHook) {
+        self.registration_hook.insert((), hook);
+    }
+
+    pub(super) fn on_owner_lookup(&self, hook: RegistrationHook) {
+        self.owner_lookup_hook.insert((), hook);
+    }
+
+    pub(super) fn on_unregistration(&self, hook: AsyncHook) {
+        self.unregistration_hook.insert((), hook);
     }
 
     /// The node holds `did`'s key.
@@ -323,18 +367,14 @@ impl RemoteAcp {
         }
         self.owners.get(doc_id)
     }
+
+    pub(super) fn registered_objects(&self) -> usize {
+        self.owners.len()
+    }
 }
 
-#[async_trait::async_trait]
-impl DocumentACP for RemoteAcp {
-    async fn register_doc_object(
-        &self,
-        identity: &Did,
-        _policy_id: &str,
-        _resource_name: &str,
-        doc_id: &str,
-        _relationships: &[acp::DerivedRelationship],
-    ) -> acp::Result<()> {
+impl RemoteAcp {
+    fn register_one(&self, identity: &Did, doc_id: &str) -> acp::Result<bool> {
         self.submissions.fetch_add(1, Ordering::SeqCst);
         self.reachable()?;
         self.others_register(identity);
@@ -351,7 +391,10 @@ impl DocumentACP for RemoteAcp {
         if self.garble_registration.load(Ordering::SeqCst) {
             return Err(acp::Error::Storage("code 13".into()));
         }
-        if let Some(owner) = self.owners.get(doc_id) {
+        if let Some(owner) = self
+            .owners
+            .insert_if_absent(doc_id.to_owned(), identity.clone())
+        {
             if owner != *identity {
                 return Err(acp::Error::DocumentAlreadyRegistered(doc_id.into()));
             }
@@ -360,75 +403,215 @@ impl DocumentACP for RemoteAcp {
                     "Vera: transaction error: {doc_id} is registered already"
                 )));
             }
-            return Ok(());
+            return Ok(false);
         }
-        self.owners.insert(doc_id.to_string(), identity.clone());
         self.registrations.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        if let Some(hook) = self.registration_hook.get(&()) {
+            hook();
+        }
+        Ok(true)
+    }
+}
+
+#[async_trait::async_trait]
+impl DocumentACP for RemoteAcp {
+    async fn register_doc_object(
+        &self,
+        identity: &Did,
+        _policy_id: &str,
+        _resource_name: &str,
+        doc_id: &str,
+        _relationships: &[acp::DerivedRelationship],
+    ) -> acp::Result<()> {
+        self.register_one(identity, doc_id).map(|_| ())
     }
 
-    /// A list applied all or none, as vera.rs applies one; a refused list is
-    /// sent again one registration at a time, as the vera.rs provider does.
     async fn register_objects(
         &self,
         identity: &Did,
         objects: &[acp::AcpObject<'_>],
     ) -> acp::Result<()> {
-        if objects.len() < 2 {
-            for (index, object) in objects.iter().enumerate() {
-                self.register_doc_object(
-                    identity,
-                    object.policy_id,
-                    object.resource,
-                    object.object_id,
-                    &[],
-                )
-                .await
-                .map_err(|error| acp::RegistrationFailure::new(index, error))?;
+        self.register_view_objects(identity, objects).await.result
+    }
+
+    async fn register_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[acp::AcpObject<'_>],
+    ) -> acp::ViewRegistrationAnswer {
+        let mut answer = acp::ViewRegistrationAnswer {
+            result: Ok(()),
+            created: Vec::new(),
+            unattributed: Vec::new(),
+            receipts: Vec::new(),
+        };
+        if objects.len() >= 2 {
+            self.submissions.fetch_add(1, Ordering::SeqCst);
+            self.lists.push(
+                objects
+                    .iter()
+                    .map(|object| object.object_id.to_owned())
+                    .collect(),
+            );
+            if let Err(error) = self.reachable() {
+                answer.result = Err(acp::RegistrationFailure::new(0, error).into());
+                return answer;
             }
-            return Ok(());
-        }
-        self.submissions.fetch_add(1, Ordering::SeqCst);
-        self.lists.push(
-            objects
-                .iter()
-                .map(|object| object.object_id.to_string())
-                .collect(),
-        );
-        self.reachable()
-            .map_err(|error| acp::RegistrationFailure::new(0, error))?;
-        self.others_register(identity);
-        let takes = !self.refuse_registration.load(Ordering::SeqCst)
-            && !self.garble_registration.load(Ordering::SeqCst)
-            && objects.iter().all(|object| {
-                !self.refused_objects.contains_key(object.object_id)
-                    && !self.owners.contains_key(object.object_id)
-            });
-        if takes {
-            for object in objects {
-                self.owners
-                    .insert(object.object_id.to_string(), identity.clone());
-                self.registrations.fetch_add(1, Ordering::SeqCst);
+            self.others_register(identity);
+            let takes = !self.refuse_registration.load(Ordering::SeqCst)
+                && !self.garble_registration.load(Ordering::SeqCst)
+                && objects.iter().all(|object| {
+                    !self.refused_objects.contains_key(object.object_id)
+                        && !self.owners.contains_key(object.object_id)
+                });
+            if takes {
+                for (index, object) in objects.iter().enumerate() {
+                    match self
+                        .owners
+                        .insert_if_absent(object.object_id.to_owned(), identity.clone())
+                    {
+                        None => {
+                            answer.created.push(index);
+                            self.registrations.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Some(owner) if owner == *identity => {}
+                        Some(_) => {
+                            answer.result = Err(acp::RegistrationFailure::new(
+                                index,
+                                acp::Error::DocumentAlreadyRegistered(object.object_id.into()),
+                            )
+                            .into());
+                            return answer;
+                        }
+                    }
+                }
+                if let Some(hook) = self.registration_hook.get(&()) {
+                    hook();
+                }
+                if self.lose_list_answer.swap(false, Ordering::SeqCst) {
+                    // The fixture provider can still attribute the effects
+                    // through its receipt even when the command answer is lost.
+                    answer.result = Err(acp::RegistrationFailure::new(
+                        0,
+                        acp::Error::ProviderUnavailable("the answer was lost".into()),
+                    )
+                    .into());
+                    if self.omit_lost_view_receipt.load(Ordering::SeqCst) {
+                        answer.unattributed = std::mem::take(&mut answer.created);
+                    }
+                }
+                return answer;
             }
-            if self.lose_list_answer.swap(false, Ordering::SeqCst) {
-                return Err(acp::RegistrationFailure::new(
-                    0,
-                    acp::Error::ProviderUnavailable("the answer was lost".into()),
-                )
-                .into());
-            }
-            return Ok(());
         }
         for (index, object) in objects.iter().enumerate() {
-            self.register_doc_object(
-                identity,
-                object.policy_id,
-                object.resource,
-                object.object_id,
-                &[],
-            )
+            match self.register_one(identity, object.object_id) {
+                Ok(true) => {
+                    answer.created.push(index);
+                    if objects.len() == 1 {
+                        if let Some(receipt) = self.single_view_receipt.get() {
+                            answer.receipts.push((index, *receipt));
+                        }
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    answer.result = Err(acp::RegistrationFailure::new(index, error).into());
+                    break;
+                }
+            }
+        }
+        answer
+    }
+
+    async fn undo_attributed_view_registration(
+        &self,
+        _actor: &Did,
+        object: acp::AcpObject<'_>,
+    ) -> acp::Result<()> {
+        self.unregister_doc_object(object.policy_id, object.resource, object.object_id)
             .await
-            .map_err(|error| acp::RegistrationFailure::new(index, error))?;
+    }
+
+    fn view_registration_batch_limit(&self) -> Option<std::num::NonZeroUsize> {
+        self.view_journal.get()?;
+        std::num::NonZeroUsize::new(16)
+    }
+
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        self.view_journal.get().copied()
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[acp::AcpObject<'_>],
+        attempts: &[acp::ViewRegistrationAttempt],
+        dispatch: &dyn acp::ViewRegistrationDispatch,
+    ) -> (
+        acp::ViewRegistrationAnswer,
+        Vec<acp::ViewRegistrationHandoff>,
+    ) {
+        let Some(journal) = self.view_journal_id() else {
+            return (
+                self.register_view_objects(identity, objects).await,
+                Vec::new(),
+            );
+        };
+        let list = attempts
+            .iter()
+            .find(|attempt| attempt.start == 0 && attempt.len == objects.len())
+            .expect("one exact list is planned");
+        let permit = dispatch
+            .release(list.id, journal)
+            .await
+            .expect("the list is released");
+        let answer = self.register_view_objects(identity, objects).await;
+        assert!(answer.result.is_ok(), "fixture provider must execute");
+        let handoff = acp::ViewRegistrationHandoff {
+            id: permit.attempt,
+            created: true,
+            receipt: acp::VeraRegistrationReceipt {
+                deployment: 7,
+                submission: [17; 32],
+                revision: 19,
+                execution_block: Some([23; 32]),
+                sequence: 3,
+            },
+        };
+        self.view_handoffs.insert(handoff.id, handoff);
+        (
+            acp::ViewRegistrationAnswer {
+                result: Err(acp::Error::ProviderUnavailable("bound answer lost".into())),
+                created: Vec::new(),
+                unattributed: (0..objects.len()).collect(),
+                receipts: Vec::new(),
+            },
+            Vec::new(),
+        )
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        id: acp::AppAttemptId,
+    ) -> acp::Result<acp::ViewRegistrationLookup> {
+        Ok(self.view_handoffs.get(&id).map_or(
+            acp::ViewRegistrationLookup::Unbound,
+            acp::ViewRegistrationLookup::Settled,
+        ))
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        handoff: acp::ViewRegistrationHandoff,
+    ) -> acp::Result<()> {
+        self.view_ack_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(retained) = self.view_handoffs.remove(&handoff.id) {
+            assert_eq!(retained, handoff);
+            if self.lose_view_ack.swap(false, Ordering::SeqCst) {
+                return Err(acp::Error::ProviderUnavailable(
+                    "handoff acknowledgment lost".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -451,10 +634,14 @@ impl DocumentACP for RemoteAcp {
     ) -> acp::Result<Option<Did>> {
         self.reachable()?;
         self.owner_lookups.fetch_add(1, Ordering::SeqCst);
+        let owner = self.owner(doc_id);
+        if let Some(hook) = self.owner_lookup_hook.get(&()) {
+            hook();
+        }
         if self.malformed_owner.load(Ordering::SeqCst) {
             return Err(acp::Error::Storage("invalid owner DID".into()));
         }
-        Ok(self.owner(doc_id))
+        Ok(owner)
     }
 
     async fn check_doc_access(
@@ -651,6 +838,9 @@ impl DocumentACP for RemoteAcp {
         doc_id: &str,
     ) -> acp::Result<()> {
         self.reachable()?;
+        if let Some(hook) = self.unregistration_hook.get(&()) {
+            hook().await;
+        }
         // A provider that archives on delete keeps the object until its
         // archive lands, as vera.rs does.
         if !self.archives.load(Ordering::SeqCst) {
@@ -760,6 +950,186 @@ async fn create_in_txn(runner: &Runner, identity: Did, name: &str) -> String {
     // The registration may fail after the durable commit; the document stays.
     let _ = runner.commit_txn(&handle).await;
     doc_id
+}
+
+#[test]
+fn creating_a_branchable_view_settles_its_external_registration() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let remote = RemoteAcp::new();
+        let node = node(store.clone(), gate(&remote, store), true).await;
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(alice().to_string()));
+        let views = node.registry.add_view(
+            &context,
+            "Users { name }",
+            r#"type UserView @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#,
+            None,
+            Default::default(),
+        ).await.unwrap();
+        assert_eq!(remote.owner(&views[0].collection_id), Some(alice()));
+        assert_eq!(remote.registrations.load(Ordering::SeqCst), 1);
+        assert!(node.db.get_collection("UserView").unwrap().is_some());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_failed_branchable_view_undoes_its_external_registration() {
+    branchable_materialized_view_refresh(true);
+}
+
+#[test]
+fn a_branchable_view_completes_one_action_across_registration_attempts() {
+    branchable_materialized_view_refresh(false);
+}
+
+fn branchable_materialized_view_refresh(refuse_write: bool) {
+    workers::block_on(async move {
+        let armed = Arc::new(AtomicBool::new(false));
+        let refused = Arc::clone(&armed);
+        let view_name = CollectionNameKey::new("UserView").bytes();
+        let store = Arc::new(FailingWriteStore::in_memory(Arc::new(move |key, value| {
+            if refused.load(Ordering::SeqCst)
+                && value.is_some()
+                && key.strip_prefix(b"s") == Some(&view_name[..])
+            {
+                return Err(storage::Error::Other("view name write refused".into()));
+            }
+            Ok(())
+        })));
+        let remote = RemoteAcp::new();
+        let requested = Arc::clone(&armed);
+        remote.on_registration(Arc::new(move || requested.store(refuse_write, Ordering::SeqCst)));
+        let acp: Arc<dyn DocumentACP> =
+            Arc::new(acp::ExternalDocumentAcp::new(remote.clone(), store.clone()));
+        let mut db = DB::open_from_arc(store).await.unwrap();
+        let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
+        db.set_event_bus(bus.clone());
+        let db = Arc::new(db);
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            r#"type Users @policy(id: "remote-policy", resource: "users") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        db.set_document_acp(acp);
+        let registry = Arc::new(DbTransactionRegistry::new(Arc::clone(&db)));
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(alice().to_string()));
+        let mut events = bus.subscribe(&[EventName::ActionExecution]);
+        let result = registry
+            .add_view(
+                &context,
+                "Users { name }",
+                r#"type UserView @materialized(if: true) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#,
+                None,
+                Default::default(),
+            )
+            .await;
+        let visible = db.get_collection("UserView").unwrap().is_some();
+        let (status, collection_id) = if refuse_write {
+            assert!(result.unwrap_err().to_string().contains("view name write refused"));
+            assert!(!visible);
+            assert_eq!(remote.registered_objects(), 0);
+            let actions = db.list_actions().await.unwrap();
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].status, ActionStatus::ERRORED);
+            (ActionStatus::ERRORED, actions[0].collection_id.clone())
+        } else {
+            let views = result.unwrap();
+            assert!(visible);
+            assert_eq!(remote.owner(&views[0].collection_id), Some(alice()));
+            assert!(db.list_actions().await.unwrap().is_empty());
+            (ActionStatus::COMPLETED, views[0].collection_id.clone())
+        };
+        assert_eq!(remote.registrations.load(Ordering::SeqCst), 1);
+        for status in [ActionStatus::IN_PROGRESS, status] {
+            let event = events.try_recv().unwrap();
+            let execution = event.as_action_execution().unwrap();
+            assert_eq!(execution.collection_id, collection_id);
+            assert_eq!(execution.action, Action::REFRESH_DATASTORE);
+            assert_eq!(execution.status, status);
+        }
+        assert!(events.try_recv().is_err());
+    })
+    .unwrap();
+}
+
+/// A view's refresh announces COMPLETED only once its transaction commits:
+/// an attempt that conflicts at commit and is run again announces nothing.
+#[test]
+fn a_view_attempt_that_conflicts_at_commit_announces_completion_once() {
+    use storage::corekv::{Store as _, Writer as _};
+    workers::block_on(async {
+        let fired = Arc::new(AtomicBool::new(false));
+        // Weak, as the store owns this callback: a strong reference would keep
+        // the store alive past the test.
+        let cell: Arc<regolith::sync::OnceCell<std::sync::Weak<FailingWriteStore>>> =
+            Arc::new(regolith::sync::OnceCell::new());
+        let status_prefix = storage::keys::systemstore::ActionStatusKey::prefix();
+        let (trigger, rival_store) = (Arc::clone(&fired), Arc::clone(&cell));
+        let store = Arc::new(FailingWriteStore::in_memory(Arc::new(move |key, value| {
+            let is_status = key
+                .strip_prefix(b"s")
+                .is_some_and(|key| key.starts_with(&status_prefix));
+            // The attempt that holds the lease clears the action record: commit a
+            // rival write to that key first, so this attempt conflicts at commit.
+            if value.is_none() && is_status && !trigger.swap(true, Ordering::SeqCst) {
+                let store = rival_store.get().unwrap().upgrade().unwrap();
+                let key = key.to_vec();
+                std::thread::spawn(move || {
+                    workers::block_on(async move {
+                        let txn = store.new_txn(false).await.unwrap();
+                        txn.set_shared(&key, b"rival").await.unwrap();
+                        txn.commit().await.unwrap();
+                    })
+                    .unwrap();
+                })
+                .join()
+                .unwrap();
+            }
+            Ok(())
+        })));
+        cell.set(Arc::downgrade(&store)).ok();
+        let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
+        let mut db = DB::open_from_arc(store).await.unwrap();
+        db.set_event_bus(Arc::clone(&bus));
+        let db = Arc::new(db);
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Users { name: String }",
+        )
+        .await
+        .unwrap();
+        let mut events = bus.subscribe(&[EventName::ActionExecution]);
+        let registry = Arc::new(DbTransactionRegistry::new(Arc::clone(&db)));
+        registry
+            .add_view(
+                &defra_core::RequestContext::default(),
+                "Users { name }",
+                "type UserView @materialized(if: true) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(fired.load(Ordering::SeqCst), "the rival write never ran");
+        let mut statuses = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            let execution = event.as_action_execution().unwrap();
+            statuses.push((execution.action, execution.status));
+        }
+        assert_eq!(
+            statuses,
+            vec![
+                (Action::REFRESH_DATASTORE, ActionStatus::IN_PROGRESS),
+                (Action::REFRESH_DATASTORE, ActionStatus::COMPLETED),
+            ],
+            "a conflicting attempt must not announce completion"
+        );
+    })
+    .unwrap();
 }
 
 #[test]

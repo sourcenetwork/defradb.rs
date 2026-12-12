@@ -26,8 +26,59 @@ pub(crate) mod held;
 pub(crate) mod lenses;
 pub(crate) mod owner;
 pub mod registry;
+mod view_acp;
+
+pub use view_acp::ViewAcpRegistrationInput;
 
 pub(crate) struct ProjectionInputs(pub query::prepared::PreparedInputMemo);
+
+pub(crate) const VIEW_ACP_CLEANING_PREFIX: &[u8] = b"cleaning:";
+pub(crate) const VIEW_ACP_CLEANED_PREFIX: &[u8] = b"cleaned:";
+pub(crate) const VIEW_ACP_REGISTERED_PREFIX: &str = "registered:";
+
+pub(crate) type ViewAcpCleanupToken = u128;
+
+pub(crate) fn view_acp_durable_token(id: u64) -> ViewAcpCleanupToken {
+    // The high word keeps durable IDs distinct from every legacy u64 token.
+    (1u128 << 64) + u128::from(id)
+}
+
+#[derive(Clone)]
+pub(crate) struct ViewAcpCleanupClaim {
+    pub(crate) token: ViewAcpCleanupToken,
+    pub(crate) event: Arc<regolith::sync::Event>,
+}
+
+pub(crate) fn view_acp_cleanup_value(token: ViewAcpCleanupToken) -> Vec<u8> {
+    let mut value = VIEW_ACP_CLEANING_PREFIX.to_vec();
+    value.extend_from_slice(token.to_string().as_bytes());
+    value
+}
+
+pub(crate) fn view_acp_cleaned_value(token: ViewAcpCleanupToken) -> Vec<u8> {
+    let mut value = VIEW_ACP_CLEANED_PREFIX.to_vec();
+    value.extend_from_slice(token.to_string().as_bytes());
+    value
+}
+
+pub(crate) fn view_acp_cleanup_token(value: &[u8]) -> Option<ViewAcpCleanupToken> {
+    std::str::from_utf8(value.strip_prefix(VIEW_ACP_CLEANING_PREFIX)?)
+        .ok()?
+        .parse()
+        .ok()
+}
+
+/// Whether `error` leaves the attempt's commit possibly landed.
+pub(crate) fn may_have_committed(error: &Error) -> bool {
+    let storage = match error {
+        Error::Storage(error) | Error::Datastore(datastore::Error::Storage(error)) => error,
+        _ => return false,
+    };
+    matches!(
+        storage.commit_outcome(),
+        Some(defra_core::CommitOutcome::Indeterminate)
+    )
+}
 
 /// Bind the request's context and prepared inputs to `view` for the host's
 /// document projector. Without a projector the view is returned as it is: a
@@ -89,6 +140,80 @@ pub(crate) struct OwedAcpRegistration {
     schemas: Vec<CollectionVersion>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub(crate) struct RegisteredAcpObject {
+    policy_id: String,
+    resource: String,
+    object_id: String,
+}
+
+impl RegisteredAcpObject {
+    pub(crate) fn object_id(&self) -> &str {
+        &self.object_id
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ViewRegistrationEvidence {
+    pub(crate) created: Vec<RegisteredAcpObject>,
+    pub(crate) unattributed: Vec<RegisteredAcpObject>,
+    pub(crate) receipts: Vec<(RegisteredAcpObject, acp::VeraRegistrationReceipt)>,
+    pub(crate) handoffs: Vec<acp::ViewRegistrationHandoff>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ViewRegistrationIntent {
+    pub(crate) id: acp::AppAttemptId,
+    pub(crate) objects: Vec<RegisteredAcpObject>,
+    pub(crate) handoff: Option<acp::ViewRegistrationHandoff>,
+    #[serde(default)]
+    pub(crate) dispatch: Option<ViewRegistrationPhase>,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum ViewRegistrationPhase {
+    Planned(acp::ViewJournalId),
+    Released(acp::ViewJournalId),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ViewRegistrationCheckpointKey {
+    ActionBatch(u64),
+    Standalone(u64),
+}
+
+pub(crate) struct ViewRegistrationDispatch<S>
+where
+    S: Store,
+{
+    pub(crate) db: Arc<crate::database::DB<S>>,
+    pub(crate) key: ViewRegistrationCheckpointKey,
+}
+
+pub(crate) trait ViewRegistrationCheckpoint<Future>:
+    FnOnce(
+    Vec<RegisteredAcpObject>,
+    Vec<acp::ViewRegistrationAttempt>,
+    Option<acp::ViewJournalId>,
+) -> Future
+{
+}
+
+impl<Checkpoint, Future> ViewRegistrationCheckpoint<Future> for Checkpoint where
+    Checkpoint: FnOnce(
+        Vec<RegisteredAcpObject>,
+        Vec<acp::ViewRegistrationAttempt>,
+        Option<acp::ViewJournalId>,
+    ) -> Future
+{
+}
+
+/// A registration that failed, with its evidence kept for cleanup.
+pub(crate) struct PartialRegistration {
+    pub(crate) error: Error,
+    pub(crate) evidence: ViewRegistrationEvidence,
+}
+
 impl OwedAcpRegistration {
     /// The collections whose ACP objects it registers.
     pub(crate) fn object_ids(&self) -> Vec<String> {
@@ -99,7 +224,63 @@ impl OwedAcpRegistration {
             .collect()
     }
 
+    fn new(
+        context: &defra_core::RequestContext,
+        acp: Arc<dyn acp::DocumentACP>,
+        creator: identity::Did,
+        schemas: Vec<CollectionVersion>,
+    ) -> Self {
+        let request_bearer_token = context.bearer_token_for(creator.as_str());
+        Self {
+            acp,
+            creator,
+            request_bearer_token,
+            shared_transport_sentinel: context.shared_transport_sentinel().cloned(),
+            schemas,
+        }
+    }
+
+    fn has_work(&self) -> bool {
+        self.shared_transport_sentinel.is_some()
+            || self
+                .schemas
+                .iter()
+                .any(|schema| schema.is_branchable && schema.policy.is_some())
+    }
+
+    fn matches_schemas(&self, schemas: &[CollectionVersion]) -> bool {
+        view_acp::same_registration_schemas(&self.schemas, schemas)
+    }
+
     pub(crate) async fn run(self) -> Result<()> {
+        self.run_registration(None, |_, _, _| std::future::ready(Ok(())))
+            .await
+            .map(|_| ())
+            .map_err(|partial| partial.error)
+    }
+
+    /// [`Self::run`], preserving the provider's attribution on either outcome.
+    pub(crate) async fn run_keeping_prefix<Checkpoint, Future>(
+        self,
+        dispatch: &dyn acp::ViewRegistrationDispatch,
+        checkpoint: Checkpoint,
+    ) -> std::result::Result<ViewRegistrationEvidence, Box<PartialRegistration>>
+    where
+        Checkpoint: ViewRegistrationCheckpoint<Future>,
+        Future: std::future::Future<Output = Result<()>>,
+    {
+        self.run_registration(Some(dispatch), checkpoint).await
+    }
+
+    async fn run_registration<Checkpoint, Future>(
+        self,
+        dispatch: Option<&dyn acp::ViewRegistrationDispatch>,
+        checkpoint: Checkpoint,
+    ) -> std::result::Result<ViewRegistrationEvidence, Box<PartialRegistration>>
+    where
+        Checkpoint: ViewRegistrationCheckpoint<Future>,
+        Future: std::future::Future<Output = Result<()>>,
+    {
         let creator = self.creator;
         let schemas = self.schemas;
         let restoration = self.shared_transport_sentinel;
@@ -112,6 +293,7 @@ impl OwedAcpRegistration {
                 // registered together: an external provider applies them as
                 // one list. One that two schemas name is registered once.
                 let mut owed: Vec<acp::AcpObject<'_>> = Vec::new();
+                let mut registered = Vec::new();
                 for schema in &schemas {
                     if let Some(query) = &restoration {
                         let matching = schemas.len() == 1
@@ -121,9 +303,18 @@ impl OwedAcpRegistration {
                             && schema.policy.as_ref().is_some_and(|policy| {
                                 policy.id == query.policy && policy.resource_name == query.resource
                             });
-                        if !matching || !acp.verify_transport_sentinel(query).await? {
-                            return Err(acp::Error::PermissionDenied(
-                                "shared transport sentinel evidence does not match".into(),
+                        let verified =
+                            acp.verify_transport_sentinel(query)
+                                .await
+                                .map_err(|error| {
+                                    (Error::from(error), ViewRegistrationEvidence::default())
+                                })?;
+                        if !matching || !verified {
+                            return Err((
+                                Error::from(acp::Error::PermissionDenied(
+                                    "shared transport sentinel evidence does not match".into(),
+                                )),
+                                ViewRegistrationEvidence::default(),
                             ));
                         }
                         continue;
@@ -133,23 +324,141 @@ impl OwedAcpRegistration {
                         Some(&creator),
                         schema,
                     )
-                    .await?
+                    .await
+                    .map_err(|error| (Error::from(error), ViewRegistrationEvidence::default()))?
                     {
                         if !owed.contains(&object) {
                             owed.push(object);
+                            registered.push(RegisteredAcpObject {
+                                policy_id: object.policy_id.to_owned(),
+                                resource: object.resource.to_owned(),
+                                object_id: object.object_id.to_owned(),
+                            });
                         }
                     }
                 }
-                acp.register_objects(&creator, &owed)
-                    .await
-                    .map_err(|error| match error {
-                        acp::Error::Registration(failure) => failure.error,
-                        other => other,
-                    })
+                if owed.is_empty() {
+                    Ok(ViewRegistrationEvidence::default())
+                } else if let Some(dispatch) = dispatch {
+                    let journal = acp.view_journal_id();
+                    let mut attempts = Vec::new();
+                    if let Some(limit) = acp.view_registration_batch_limit() {
+                        if journal.is_none() {
+                            return Err((
+                                Error::DocumentAcp(acp::Error::ViewRegistrationDispatchClosed),
+                                ViewRegistrationEvidence::default(),
+                            ));
+                        }
+                        for start in (0..owed.len()).step_by(limit.get()) {
+                            let len = (owed.len() - start).min(limit.get());
+                            if len > 1 {
+                                attempts.push(registration_attempt(start, len));
+                            }
+                            attempts.extend(
+                                (start..start + len).map(|index| registration_attempt(index, 1)),
+                            );
+                        }
+                    }
+                    checkpoint(registered.clone(), attempts.clone(), journal)
+                        .await
+                        .map_err(|error| (error, ViewRegistrationEvidence::default()))?;
+                    let (answer, handoffs) = acp
+                        .register_bound_view_objects(&creator, &owed, &attempts, dispatch)
+                        .await;
+                    let resolve = |indices: Vec<usize>| {
+                        indices
+                            .into_iter()
+                            .filter_map(|index| registered.get(index).cloned())
+                            .collect()
+                    };
+                    let evidence = ViewRegistrationEvidence {
+                        created: resolve(answer.created),
+                        unattributed: resolve(answer.unattributed),
+                        receipts: answer
+                            .receipts
+                            .into_iter()
+                            .filter_map(|(index, receipt)| {
+                                Some((registered.get(index)?.clone(), receipt))
+                            })
+                            .collect(),
+                        handoffs,
+                    };
+                    match answer.result {
+                        Ok(()) => Ok(evidence),
+                        Err(error) => {
+                            let error = match error {
+                                acp::Error::Registration(failure) => failure.error,
+                                error => error,
+                            };
+                            let error = match error {
+                                acp::Error::ViewRegistrationDispatchClosed
+                                | acp::Error::ViewRegistrationDispatchStorage(_) => {
+                                    Error::DocumentAcp(error)
+                                }
+                                error => Error::from(error),
+                            };
+                            Err((error, evidence))
+                        }
+                    }
+                } else {
+                    acp.register_objects(&creator, &owed)
+                        .await
+                        .map(|()| ViewRegistrationEvidence::default())
+                        .map_err(|error| (Error::from(error), ViewRegistrationEvidence::default()))
+                }
+            },
+        )
+        .await
+        .map_err(|(error, evidence)| Box::new(PartialRegistration { error, evidence }))
+    }
+
+    pub(crate) async fn unregister(
+        context: &defra_core::RequestContext,
+        acp: Arc<dyn acp::DocumentACP>,
+        creator: identity::Did,
+        objects: Vec<RegisteredAcpObject>,
+    ) -> Result<()> {
+        if objects.is_empty() {
+            return Ok(());
+        }
+        let request_bearer_token = context.bearer_token_for(creator.as_str());
+        acp::with_request_bearer(
+            &acp,
+            Some(creator.to_string()),
+            request_bearer_token,
+            |acp| async move {
+                let mut first_error = None;
+                for object in objects {
+                    if let Err(error) = acp
+                        .undo_attributed_view_registration(
+                            &creator,
+                            acp::AcpObject::new(
+                                &object.policy_id,
+                                &object.resource,
+                                &object.object_id,
+                            ),
+                        )
+                        .await
+                    {
+                        first_error.get_or_insert(error);
+                    }
+                }
+                match first_error {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                }
             },
         )
         .await
         .map_err(Error::from)
+    }
+}
+
+fn registration_attempt(start: usize, len: usize) -> acp::ViewRegistrationAttempt {
+    acp::ViewRegistrationAttempt {
+        id: acp::AppAttemptId::from_bytes(rand::random()),
+        start,
+        len,
     }
 }
 
@@ -996,13 +1305,19 @@ where
     }
 
     /// Mark a collection as created inside this transaction.
-    pub fn mark_collection_created(&self, collection_id: impl Into<String>) {
-        self.catalog.mark_created(collection_id.into());
+    pub fn mark_collection_created(&self, collection: &CollectionVersion) {
+        self.catalog.mark_created(collection);
     }
 
     /// Check whether a collection was created inside this transaction.
     pub fn was_collection_created(&self, collection_id: &str) -> bool {
         self.catalog.was_created(collection_id)
+    }
+
+    /// The downsample collections created inside this transaction, which the
+    /// database's own catalog does not hold until the commit.
+    pub(crate) fn created_downsamples(&self) -> Vec<Collection> {
+        self.catalog.created_downsamples()
     }
 
     /// Load the collection and its index-action state from this transaction's
@@ -1145,14 +1460,8 @@ where
         if schemas.is_empty() {
             return;
         }
-        let request_bearer_token = context.bearer_token_for(creator.as_str());
-        self.catalog.owe(OwedAcpRegistration {
-            acp,
-            creator,
-            request_bearer_token,
-            shared_transport_sentinel: context.shared_transport_sentinel().cloned(),
-            schemas,
-        });
+        self.catalog
+            .owe(OwedAcpRegistration::new(context, acp, creator, schemas));
     }
 
     /// Run the staged collection ACP registrations whose ACP joins this

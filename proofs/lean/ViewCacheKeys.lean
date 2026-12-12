@@ -1,6 +1,6 @@
 -- The namespace store uses a view prefix followed by a row index.
 -- Model each prefix as its own natural number, followed by numbered rows.
--- Correspondence: crates/database/db/src/view/cache_replace.rs ReplaceViewCache::run.
+-- Correspondence: crates/database/db/src/view/cache_replace.rs replace_cache_rows.
 namespace ViewCacheKeys
 
 -- A cache entry carries its view prefix and its index and value within that view.

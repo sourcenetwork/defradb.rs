@@ -419,6 +419,7 @@ where
             journal
                 .record(&Confirmation {
                     height: replayed.height,
+                    success: Some(replayed.executed),
                     ..entry
                 })
                 .map_err(failure)?;

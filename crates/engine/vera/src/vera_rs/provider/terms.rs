@@ -120,6 +120,10 @@ impl Follower {
             tracing::debug!(term = certified, "Vera term check waits for the worker");
             return;
         };
+        if let Err(error) = worker.ready() {
+            tracing::warn!(%error, term = certified, "Vera term check waits for worker reopen");
+            return;
+        }
         let (outcome, reported) = {
             let (journal, note) = worker.confirmed_and_note();
             let reported = certificate

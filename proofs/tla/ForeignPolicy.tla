@@ -53,7 +53,9 @@
 \* crates/engine/vera/src/dac/foreign_routes.rs
 \* VeraDocumentACP::add_foreign_policy, unheld_here;
 \* crates/engine/vera/src/dac.rs VeraDocumentACP::add_policy,
-\* home, owned_here, check_doc_access, is_doc_registered, get_doc_owner;
+\* home, owned_here, check_doc_access, is_doc_registered, get_doc_owner,
+\* register_objects, register_view_objects, register_bound_view_objects;
+\* every registration batch checks all policies before sending any object.
 \* crates/engine/vera/src/vera_rs/provider/foreign.rs ForeignProvider
 \* (serving, serves_given, verify_access, query_object_owner, decision_state,
 \* observe),

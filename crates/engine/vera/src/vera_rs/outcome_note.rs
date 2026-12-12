@@ -139,20 +139,61 @@ impl OutcomeNote {
 
 /// Replace `path` with `bytes` so a crash leaves the old file or the new
 /// one, never part of either.
-fn persist(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
+pub(super) fn persist(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
+    persist_before_rename(path, bytes, || Ok(()))
+}
+
+pub(super) fn persist_before_rename<F>(
+    path: &Path,
+    bytes: &[u8],
+    before_rename: F,
+) -> Result<(), ProviderError>
+where
+    F: FnOnce() -> std::io::Result<()>,
+{
     let directory = path
         .parent()
         .ok_or_else(|| failure("the note has no directory"))?;
-    let staging = path.with_extension("json.new");
-    let mut file = File::create(&staging).map_err(failure)?;
-    file.write_all(bytes).map_err(failure)?;
-    file.sync_all().map_err(failure)?;
-    drop(file);
-    fs::rename(&staging, path).map_err(failure)?;
+    let staging = staging_path(path);
+    let replace = || -> std::io::Result<()> {
+        let mut file = File::create(&staging)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        before_rename()?;
+        fs::rename(&staging, path)
+    };
+    if let Err(primary) = replace() {
+        if let Err(cleanup) = remove_staging(path) {
+            tracing::warn!(
+                path = %staging.display(),
+                error = %cleanup,
+                kind = ?cleanup.kind(),
+                "could not remove Vera journal staging file after the write failed"
+            );
+        }
+        return Err(failure(primary));
+    }
+    sync_directory(directory).map_err(failure)
+}
+
+fn staging_path(path: &Path) -> PathBuf {
+    path.with_extension("json.new")
+}
+
+pub(super) fn remove_staging(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(staging_path(path)) {
+        Ok(()) => sync_directory(path.parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "journal has no directory")
+        })?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
-    File::open(directory)
-        .and_then(|directory| directory.sync_all())
-        .map_err(failure)?;
+    File::open(directory)?.sync_all()?;
     #[cfg(not(unix))]
     let _ = directory;
     Ok(())
@@ -161,6 +202,23 @@ fn persist(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_staging_cleanup_does_not_mask_the_primary_write_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("test.json");
+        let staging = staging_path(&path);
+        let error = persist_before_rename(&path, b"record", || {
+            fs::remove_file(&staging)?;
+            fs::create_dir(&staging)?;
+            Err(std::io::Error::other("injected primary write error"))
+        })
+        .unwrap_err();
+        assert!(matches!(error, ProviderError::Unavailable(reason)
+            if reason.contains("injected primary write error")));
+        assert!(!path.exists());
+        assert!(staging.is_dir());
+    }
 
     fn noted(index: usize) -> Noted {
         Noted {

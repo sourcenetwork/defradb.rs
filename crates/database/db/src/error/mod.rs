@@ -370,6 +370,27 @@ pub enum Error {
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),
 
+    #[error("refresh materialized views error: {0}")]
+    ViewBuild(#[source] Box<Error>),
+
+    #[error("bootstrap downsample collections error: {0}")]
+    ViewBootstrap(#[source] Box<Error>),
+
+    #[doc(hidden)]
+    #[error("view collection requires external ACP registration")]
+    ViewCollectionAcpInput(crate::txn::ViewAcpRegistrationInput),
+
+    #[doc(hidden)]
+    #[error("view collection requires refresh action registration")]
+    ViewRefreshActionInput(Vec<String>),
+
+    #[doc(hidden)]
+    #[error("view ACP cleanup is in progress; retry the transaction after cleanup completes")]
+    ViewCollectionAcpCleanup(Vec<String>),
+
+    #[error("invalid downsample definition: {0}")]
+    InvalidViewDownsample(#[source] Box<Error>),
+
     #[error("unsafe policy transition blocked: {0}")]
     UnsafePolicyTransition(String),
 

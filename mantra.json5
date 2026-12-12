@@ -14,6 +14,9 @@
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
+            // External ACP view cleanup tests exercise provider races that no
+            // testo client can order across the provider and transaction.
+            { path: "crates/database/db/tests/access/", source: "content", pattern: "*.rs" },
             // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
             // The embedded node's tests are already covered by crates/engine/vera-embedded/.
             { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },
