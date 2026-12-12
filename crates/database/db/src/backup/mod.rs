@@ -1,16 +1,27 @@
-//! Database export and import, and the store dump: the one implementation
-//! HTTP, the CLI, FFI and the embedded node call.
+//! Block backup export and offline checks, the JSON import, and the store
+//! dump: the one implementation HTTP, the CLI, FFI and the embedded node
+//! call.
 
 mod alias;
 mod batch;
+#[cfg(not(target_arch = "wasm32"))]
+mod car_check;
+#[cfg(not(target_arch = "wasm32"))]
+mod car_export;
 mod dump;
 mod error;
-mod export;
+mod export_gate;
 mod host;
 mod import;
+#[cfg(not(target_arch = "wasm32"))]
+mod links;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use car_check::{InspectedCollection, Inspection, Inspector, Verifier, VerifyFile};
+#[cfg(not(target_arch = "wasm32"))]
+pub use car_export::{export_backup, export_backup_as, BackupStream, ExportOptions};
 pub use error::BackupError;
-pub use export::{export_database, export_database_as};
+pub use export_gate::{ExportGate, ExportStep};
 pub use host::{DbJob, ImportHost, RunnerHost};
 pub use import::{import_database, import_database_as, ImportStats};
 

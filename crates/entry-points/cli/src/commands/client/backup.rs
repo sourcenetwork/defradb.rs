@@ -26,19 +26,28 @@ pub enum BackupCommand {
 }
 
 /// Arguments for backup export command
+///
+/// Writes a block backup: every document of the chosen collections with its
+/// whole history, their definitions, policies and relationships, as a
+/// zstd-compressed CAR. The file is written to `<FILE>.temp` and renamed
+/// once whole, so a failed export leaves no file. Check one with
+/// `defradb backup verify`.
 #[derive(Args, Debug)]
 pub struct BackupExportArgs {
     /// Output file path for the backup
     #[arg(value_name = "FILE")]
     pub file: PathBuf,
 
-    /// Collection(s) to export (can be specified multiple times)
+    /// Collection(s) to export (can be specified multiple times); a
+    /// collection's chunk collections come with it. Every collection when
+    /// none is named.
     #[arg(long, short = 'c')]
     pub collections: Vec<String>,
 
-    /// Pretty print the JSON output
+    /// Write encrypted documents' keys into the backup, in plaintext. An
+    /// export that reaches an encrypted document is refused without it.
     #[arg(long)]
-    pub pretty: bool,
+    pub include_keys: bool,
 }
 
 /// Arguments for backup import command
@@ -71,20 +80,9 @@ impl BackupExportArgs {
             .with_auth_token(ctx.auth_token.clone())
             .with_verbose(ctx.verbose);
 
-        let collections = if self.collections.is_empty() {
-            None
-        } else {
-            Some(self.collections.as_slice())
-        };
-
-        let data = client.backup_export(collections, self.pretty).await?;
-
-        nuclei::fs::write(&self.file, &data)
-            .await
-            .map_err(|e| Error::CreateFile {
-                path: self.file.clone(),
-                source: e,
-            })?;
+        client
+            .backup_export(&self.file, &self.collections, self.include_keys)
+            .await?;
 
         println!("Backup exported to: {}", self.file.display());
         Ok(())

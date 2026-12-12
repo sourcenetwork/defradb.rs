@@ -98,8 +98,10 @@ mod tests {
         assert_eq!(from_gos_name, from_alias);
     }
 
-    /// Go's operations are carried verbatim, so a client generated from this
-    /// server's document is no worse off than one generated from Go's.
+    /// Go's operations are carried verbatim, except the ones this server
+    /// answers otherwise (`crate::openapi::DIVERGED`), so a client generated
+    /// from this server's document is no worse off than one generated from
+    /// Go's.
     #[nuclei::test]
     #[mantra_macros::req_test("defra.http.openapi")]
     async fn gos_operations_survive_the_replacement() {
@@ -111,10 +113,17 @@ mod tests {
                 if !is_operation(method) {
                     continue;
                 }
-                assert_eq!(
-                    &document["paths"][path][method], operation,
-                    "Go's {method} {path} did not survive"
-                );
+                if crate::openapi::DIVERGED.contains(&(method.as_str(), path.as_str())) {
+                    assert_ne!(
+                        &document["paths"][path][method], operation,
+                        "Go's diverged {method} {path} was served as Go's"
+                    );
+                } else {
+                    assert_eq!(
+                        &document["paths"][path][method], operation,
+                        "Go's {method} {path} did not survive"
+                    );
+                }
                 compared += 1;
             }
         }

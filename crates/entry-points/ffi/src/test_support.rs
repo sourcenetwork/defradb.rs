@@ -176,6 +176,25 @@ pub(crate) fn query(handle: usize, request: &str) -> serde_json::Value {
     query_as(handle, request, 0)
 }
 
+/// The collections the backup file at `path` holds, by name, with their
+/// document counts, once the file verified whole.
+pub(crate) fn backup_collections(path: &std::path::Path) -> Vec<(String, u64)> {
+    let bytes = std::fs::read(path).unwrap();
+    let mut verifier = db::backup::Verifier::new(true);
+    let mut file = verifier.file().unwrap();
+    file.feed(&bytes).unwrap();
+    file.finish().unwrap();
+    let mut inspector = db::backup::Inspector::new().unwrap();
+    inspector.feed(&bytes).unwrap();
+    inspector
+        .finish()
+        .unwrap()
+        .collections
+        .into_iter()
+        .map(|collection| (collection.name.unwrap_or_default(), collection.documents))
+        .collect()
+}
+
 /// Collection options selecting the collection `name`.
 pub(crate) struct Named(CString);
 

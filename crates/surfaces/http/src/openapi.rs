@@ -1,8 +1,10 @@
 //! The OpenAPI document generated from [`ROUTES`].
 //!
 //! Go's pinned document (`handlers::openapi::OPENAPI_GO`) is the base:
-//! every operation it describes is carried verbatim, so a client generated
-//! from this document still gets Go's request and response schemas. On top of
+//! every operation it describes is carried verbatim, except `POST
+//! /backup/export`, which this server answers with a block backup instead, so
+//! a client generated from this document still gets Go's request and
+//! response schemas. On top of
 //! that, every route in [`ROUTES`] that Go does not document gets an
 //! operation, which is what makes the served document true of this server
 //! instead of only of Go (#3263).
@@ -76,9 +78,63 @@ pub fn document() -> Value {
     doc["paths"] = paths;
     doc["openapi"] = json!(OPENAPI_VERSION);
     add_rust_error_response(&mut doc);
+    describe_backup_export(&mut doc);
     describe_bearer_scheme(&mut doc);
     add_missing_tags(&mut doc);
     doc
+}
+
+/// Go's operations this server deliberately answers otherwise, by method and
+/// path as the document spells them: replaced, not carried verbatim. The tests
+/// that hold Go's operations to coming out identical skip these.
+#[cfg(test)]
+pub(crate) const DIVERGED: &[(&str, &str)] = &[("post", "/backup/export")];
+
+/// `POST /backup/export` writes a block backup (`defra.backup.car.export`):
+/// Go's operation takes a file path and writes a JSON file on the node's host;
+/// this one takes the collections and `includeKeys` and answers with the
+/// backup itself as the response body.
+fn describe_backup_export(doc: &mut Value) {
+    doc["components"]["schemas"]["backup_export_request"] = json!({
+        "type": "object",
+        "properties": {
+            "collections": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "The collections to export, each with its chunk collections; every collection when empty or absent."
+            },
+            "includeKeys": {
+                "type": "boolean",
+                "description": "Write encrypted documents' keys into the backup in plaintext. An export that reaches an encrypted document is refused without it."
+            }
+        }
+    });
+    doc["paths"]["/backup/export"]["post"] = json!({
+        "description": "Export a block backup: a zstd-compressed CAR of every document of the chosen collections with its whole history, their definitions, policies and relationships, streamed as the response body. Every refusal (a missing `backup-export` permission, development mode, an unknown collection, pruned history, plaintext keys) is an error response before any byte of the backup; a failure after that ends the body without a trailer.",
+        "operationId": "export_backup",
+        "requestBody": {
+            "content": {
+                "application/json": {
+                    "schema": { "$ref": "#/components/schemas/backup_export_request" }
+                }
+            },
+            "required": true
+        },
+        "responses": {
+            "200": {
+                "description": "The backup file.",
+                "content": {
+                    "application/vnd.ipld.car+zstd": {
+                        "schema": { "type": "string", "format": "binary" }
+                    }
+                }
+            },
+            "400": { "$ref": "#/components/responses/rust_error" },
+            "401": { "$ref": "#/components/responses/rust_error" },
+            "403": { "$ref": "#/components/responses/rust_error" }
+        },
+        "tags": ["backup"]
+    });
 }
 
 /// The JSON envelope returned by `HttpError`: `error` is always present, `code`
@@ -552,10 +608,17 @@ mod tests {
                 if !is_operation(method) {
                     continue;
                 }
-                assert_eq!(
-                    &document["paths"][path][method], operation,
-                    "the generated document rewrote Go's {method} {path}"
-                );
+                if DIVERGED.contains(&(method.as_str(), path.as_str())) {
+                    assert_ne!(
+                        &document["paths"][path][method], operation,
+                        "the generated document kept Go's diverged {method} {path}"
+                    );
+                } else {
+                    assert_eq!(
+                        &document["paths"][path][method], operation,
+                        "the generated document rewrote Go's {method} {path}"
+                    );
+                }
                 compared += 1;
             }
         }

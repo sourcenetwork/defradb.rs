@@ -534,6 +534,14 @@ impl NodeBuilder {
         self
     }
 
+    /// Hold every backup export's check at `gate` before each document, and
+    /// tell it when each export's task ends, so a test can watch an export
+    /// whose caller went away stop.
+    pub fn with_backup_export_gate(mut self, gate: Arc<dyn db::backup::ExportGate>) -> Self {
+        self.config.backup_export_gate = Some(crate::BackupExportGateHandle(gate));
+        self
+    }
+
     /// Indexes at most `docs` documents per backfill transaction.
     pub fn with_backfill_batch_docs(mut self, docs: usize) -> Self {
         self.config.backfill_batch_docs = Some(docs.max(1));
@@ -911,7 +919,6 @@ impl NodeBuilder {
             .with_pool(node.pool.clone())
             .with_client_arc(Arc::new(db::DbClient::new(
                 Arc::clone(&node.txn_registry),
-                node.runner.clone(),
                 Arc::clone(&node.document_acp),
                 query_limits,
             )));

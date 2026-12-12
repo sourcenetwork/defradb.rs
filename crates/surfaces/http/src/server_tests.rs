@@ -340,16 +340,30 @@ fn gated_graphql_request(
     entered: std::sync::Arc<regolith::sync::Event>,
     release: std::sync::Arc<regolith::sync::Event>,
 ) -> Request<Body> {
+    gated_request(
+        "/api/v0/graphql",
+        br#"{"query":"{__typename}"}"#,
+        entered,
+        release,
+    )
+}
+
+/// A POST to `uri` whose `body` arrives once `release` is set; `entered` is
+/// set when the server starts reading it.
+fn gated_request(
+    uri: &str,
+    body: &'static [u8],
+    entered: std::sync::Arc<regolith::sync::Event>,
+    release: std::sync::Arc<regolith::sync::Event>,
+) -> Request<Body> {
     let stream = async_stream::stream! {
         entered.set();
         release.wait().await;
-        yield Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(
-            br#"{"query":"{__typename}"}"#,
-        ));
+        yield Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(body));
     };
     Request::builder()
         .method(Method::POST)
-        .uri("/api/v0/graphql")
+        .uri(uri)
         .header("content-type", "application/json")
         .body(Body::from_stream(stream))
         .unwrap()
@@ -467,4 +481,148 @@ fn cancelled_waiter_does_not_leak_concurrency_permit() {
             .unwrap();
         assert_eq!(third.status(), StatusCode::OK);
     });
+}
+
+/// A backup export answers once its documents are checked, however long that
+/// takes: the request timeout, which still ends any other request, leaves
+/// its route out.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.export.stream")]
+fn a_backup_export_is_not_bound_by_the_request_timeout() {
+    edge::testing::paused(|edge| async move {
+        let router = server_on(
+            ServerConfig {
+                request_timeout: 1,
+                ..Default::default()
+            },
+            edge.clone(),
+        )
+        .router()
+        .expect("router builds");
+
+        let entered = std::sync::Arc::new(regolith::sync::Event::new());
+        let never = std::sync::Arc::new(regolith::sync::Event::new());
+        let other = router
+            .clone()
+            .oneshot(gated_graphql_request(entered, never))
+            .await
+            .unwrap();
+        assert_eq!(other.status(), StatusCode::REQUEST_TIMEOUT);
+
+        let entered = std::sync::Arc::new(regolith::sync::Event::new());
+        let release = std::sync::Arc::new(regolith::sync::Event::new());
+        let export = edge
+            .spawn(router.oneshot(gated_request(
+                "/api/v1/backup/export",
+                b"{}",
+                entered.clone(),
+                release.clone(),
+            )))
+            .within(std::time::Duration::MAX);
+        entered.wait().await;
+        assert!(
+            nuclei::time::timeout(UNTIL_IDLE, std::future::pending::<()>())
+                .await
+                .is_err(),
+            "a pending future never completes"
+        );
+        release.set();
+        assert_eq!(export.await.unwrap().unwrap().status(), StatusCode::OK);
+    });
+}
+
+async fn post_json(client: MockClient, uri: &str, body: &'static str) -> (StatusCode, String) {
+    let response = Server::with_config(
+        MockQueryExecutor::new(),
+        ServerConfig::default(),
+        edge::testing::edge(),
+    )
+    .with_client_arc(std::sync::Arc::new(client))
+    .router()
+    .expect("router builds")
+    .oneshot(
+        Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// An export naming a collection the node does not have is the request's
+/// fault: a 400, not a 404.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.backup.car.export.stream")]
+async fn an_export_of_an_unknown_collection_is_a_bad_request() {
+    let client = MockClient::new()
+        .without_document_acp()
+        .without_collections();
+    let (status, body) = post_json(
+        client,
+        "/api/v1/backup/export",
+        r#"{"collections": ["Missing"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body.contains("failed to get collection: collection not found. Name: Missing"),
+        "{body}"
+    );
+}
+
+/// Go's JSON export request, by its format or by the file it names, is
+/// refused as FFI refuses it, before any export starts; a file to write is
+/// refused with any format, since the backup is the response body.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.backup.car.export.stream")]
+async fn a_go_json_export_request_is_refused() {
+    for (request, refusal) in [
+        (r#"{"format": "json"}"#, "unsupported export format: json"),
+        (r#"{"format": "JSON"}"#, "unsupported export format: json"),
+        (
+            r#"{"filepath": "/tmp/backup.json"}"#,
+            "unsupported export format: json",
+        ),
+        (
+            r#"{"filepath": "/tmp/backup.json", "format": "json", "pretty": true}"#,
+            "unsupported export format: json",
+        ),
+        (
+            r#"{"filepath": "/tmp/backup.car", "format": "car"}"#,
+            "unsupported export option: filepath",
+        ),
+        (
+            r#"{"filepath": "/tmp/backup.car", "format": ""}"#,
+            "unsupported export format: json",
+        ),
+    ] {
+        let client = MockClient::new().without_document_acp();
+        let (status, body) = post_json(client, "/api/v1/backup/export", request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{request}");
+        assert!(body.contains(refusal), "{request}: {body}");
+    }
+}
+
+/// An empty format is a block backup, as FFI reads it, and so is `car` in
+/// any case.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.backup.car.export.stream")]
+async fn an_export_with_an_empty_or_car_format_is_a_block_backup() {
+    for request in [
+        r#"{"format": ""}"#,
+        r#"{"format": "CAR"}"#,
+        r#"{"format": null}"#,
+    ] {
+        let client = MockClient::new().without_document_acp();
+        let (status, body) = post_json(client, "/api/v1/backup/export", request).await;
+        assert_eq!(status, StatusCode::OK, "{request}: {body}");
+    }
 }

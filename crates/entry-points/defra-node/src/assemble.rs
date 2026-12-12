@@ -125,6 +125,7 @@ where
         replication_filter,
         index_build_gate,
         action_start_gate,
+        backup_export_gate,
         backfill_batch_docs,
         commit_gate,
     } = config;
@@ -219,6 +220,9 @@ where
     }
     if let Some(gate) = action_start_gate {
         db_options = db_options.with_action_start_gate(gate.0);
+    }
+    if let Some(gate) = backup_export_gate {
+        db_options = db_options.with_backup_export_gate(gate.0);
     }
     if let Some(docs) = backfill_batch_docs {
         db_options = db_options.with_backfill_batch_docs(docs);
@@ -495,6 +499,7 @@ where
         #[cfg(feature = "p2p")]
         if let Some(setup) = p2p_setup.as_mut() {
             kms.set_local_peer_id(setup.local_peer_id.clone());
+            database.set_peer_id(setup.local_peer_id.clone());
 
             // A Weak ref breaks the transport<->kms Arc cycle (transport holds
             // handler -> kms -> transports -> transport).

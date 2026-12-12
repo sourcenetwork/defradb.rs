@@ -38,6 +38,8 @@ pub struct State {
     pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
     /// Root-only pushers kept connected for the rest of the test.
     pub pushers: crate::actions::KeptPushers,
+    /// The block backup files the test wrote, by name.
+    pub backups: crate::actions::BackupFiles,
     /// How many nodes the test has started, Go's next node index.
     pub go_nodes_started: u64,
     /// The Vera node the test's nodes share for document ACP, once a

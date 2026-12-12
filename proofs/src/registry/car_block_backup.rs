@@ -3,20 +3,19 @@ use super::{Axis::*, Property, Tier::*};
 /// The crates this family's models cover.
 pub(super) const CRATES: &str = "db, blockstore, car (#3293)";
 
-// The CAR codec's models anchor the code #4112 lands, so those anchors name
-// functions on disk. The export (#4113) and restore (#4114, #4116) models
-// anchor the head sets and priorities an export reads, the pruning it must
-// refuse and the merge a restore replays through, where those phases' code is
-// still to land.
+// The CAR codec's models anchor the code #4112 lands and the export's anchor
+// `backup/car_export`, which #4113 lands, so those anchors name functions on
+// disk. The restore (#4114, #4116) models anchor the merge a restore replays
+// through, where that phase's code is still to land.
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "CAR block backup",
         name: "INV_ClosedArchive / INV_PrunedRefused / INV_NoFalsePruned / no deadlock: an export read in one snapshot holds every block its documents' heads reach, refuses a document whose history was pruned, refuses none pruned only after it started, and never gets stuck",
         axis: Tla,
-        anchor: "crates/database/db/src/block/heads/document.rs publish; crates/database/db/src/downsample/gc.rs prune_history_in; crates/database/db/src/collection/ops/prune_history.rs prune_doc_in; crates/database/db/src/block/cleanup.rs delete_owned_commit",
+        anchor: "crates/database/db/src/backup/car_export/run.rs export, check_documents; crates/database/db/src/backup/car_export/document.rs walk; crates/database/db/src/backup/car_export/docs.rs heads; crates/database/db/src/collection/ops/prune_history.rs prune_doc_in",
         model_ref: "MC_BackupSnapshot_{Green,Red_NoSnapshot,Red_NoPrunedCheck,Red_RefusedNeedsEntry}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/backup/car_export.rs an_export_reaching_pruned_history_fails_and_writes_nothing, an_export_holds_a_documents_whole_history",
     },
     Property {
         family: "CAR block backup",
@@ -85,7 +84,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "CAR block backup",
         name: "names_lt / sort_is_topological / encryption_first: emitting a document's blocks by (priority, kind) puts every block before the blocks that name it",
         axis: Lean,
-        anchor: "crates/database/db/src/block/builder/write.rs write_document_blocks_with_inputs",
+        anchor: "crates/database/db/src/backup/car_export/document.rs History::order, History::deletes; crates/database/db/src/backup/car_export/run.rs write_documents; crates/database/db/src/block/builder/write.rs write_document_blocks_with_inputs",
         model_ref: "BackupEmissionOrder (lake build)",
         tiers: &[Boundary],
         bound_by: "",

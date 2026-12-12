@@ -6,9 +6,9 @@
 //!
 //! Backup is the one operation whose cost scales with the whole database
 //! rather than with a request, so it is the operation most likely to be
-//! discovered to be slow at exactly the wrong moment. Export renders every
-//! document to JSON through the query engine; import writes every one of them
-//! back through the mutator. Neither had a number.
+//! discovered to be slow at exactly the wrong moment. Export writes every
+//! document's blocks into a block backup; import writes every document of a
+//! JSON backup back through the mutator. Neither had a number.
 //!
 //! Swept by document count, because the question is whether either side grows
 //! worse than linearly.
@@ -72,25 +72,45 @@ async fn fixture(count: usize) -> Fixture {
     Fixture { db, runner }
 }
 
+/// The JSON backup an import reads, holding the documents [`fixture`] adds.
+fn json_dump(count: usize) -> String {
+    let users: Vec<_> = (0..count)
+        .map(|seq| {
+            serde_json::json!({
+                "name": format!("person-{seq}"),
+                "city": format!("city-{}", seq % 10),
+                "age": (seq % 80) as i64 + 18,
+            })
+        })
+        .collect();
+    serde_json::json!({ (COLLECTION): users }).to_string()
+}
+
+/// A block backup of the collection, read to its end.
 fn export(c: &mut Criterion) {
     let rt = common::owned_runtime();
     let mut group = c.benchmark_group("backup_export");
     group.sample_size(10);
     for count in CORPUS {
         let fixture = rt.block_on(fixture(count));
-        let names = vec![COLLECTION.to_string()];
         group.throughput(Throughput::Elements(count as u64));
         group.bench_with_input(BenchmarkId::from_parameter(count), &count, |b, _| {
             b.iter(|| {
-                black_box(
-                    rt.block_on(db::backup::export_database(
-                        &fixture.db,
-                        &fixture.runner,
-                        &names,
-                        false,
-                    ))
-                    .expect("the export to succeed"),
-                )
+                let options = db::backup::ExportOptions {
+                    collections: vec![COLLECTION.to_string()],
+                    include_keys: false,
+                };
+                let bytes = rt
+                    .block_on(async {
+                        let mut stream = db::backup::export_backup(&fixture.db, options).await?;
+                        let mut bytes = 0;
+                        while let Some(chunk) = stream.next().await? {
+                            bytes += chunk.len();
+                        }
+                        db::Result::Ok(bytes)
+                    })
+                    .expect("the export to succeed");
+                black_box(bytes)
             })
         });
     }
@@ -108,17 +128,8 @@ fn import(c: &mut Criterion) {
     let rt = common::owned_runtime();
     let mut group = c.benchmark_group("backup_import");
     group.sample_size(10);
-    let names = vec![COLLECTION.to_string()];
     for count in CORPUS {
-        let source = rt.block_on(fixture(count));
-        let dump = rt
-            .block_on(db::backup::export_database(
-                &source.db,
-                &source.runner,
-                &names,
-                false,
-            ))
-            .expect("the export to succeed");
+        let dump = json_dump(count);
         group.throughput(Throughput::Elements(count as u64));
         group.bench_with_input(BenchmarkId::from_parameter(count), &dump, |b, dump| {
             b.iter_batched_ref(
@@ -146,17 +157,8 @@ fn import_signed_node(c: &mut Criterion) {
     let rt = common::owned_runtime();
     let mut group = c.benchmark_group("backup_import_signed_node");
     group.sample_size(10);
-    let names = vec![COLLECTION.to_string()];
     for count in CORPUS {
-        let source = rt.block_on(fixture(count));
-        let dump = rt
-            .block_on(db::backup::export_database(
-                &source.db,
-                &source.runner,
-                &names,
-                false,
-            ))
-            .expect("the export to succeed");
+        let dump = json_dump(count);
         group.throughput(Throughput::Elements(count as u64));
         group.bench_with_input(BenchmarkId::from_parameter(count), &dump, |b, dump| {
             b.iter_batched_ref(

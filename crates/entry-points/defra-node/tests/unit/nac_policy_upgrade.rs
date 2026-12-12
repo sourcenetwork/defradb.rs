@@ -683,7 +683,7 @@ fn a_disk_node_refuses_a_body_no_build_wrote_and_keeps_it() {
         (
             "collection create rule",
             gated_collection,
-            "not the body this build writes",
+            "not the body this build or an older one with it writes",
         ),
     ] {
         assert_start_refuses_and_keeps(case, body, reason);

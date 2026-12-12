@@ -12,8 +12,8 @@
 //! store ([`OnPool::with_local_acp`]); a remote provider is reached through
 //! the network.
 //!
-//! Every other route stays on the network edge: the backup import
-//! ([`ON_EDGE`]), whose every write reaches the pool on its own, the explicit transaction
+//! Every other route stays on the network edge: the backup import and export
+//! ([`ON_EDGE`]), whose work reaches the pool on its own, the explicit transaction
 //! routes (their requests go to the worker that owns the transaction), the
 //! P2P routes (they reach peers through the network), event and GraphQL
 //! subscription streams, and the routes with no storage behind them. GraphQL
@@ -52,8 +52,12 @@ pub const ON_POOL: [&str; 11] = [
 /// import drives a request per batch through the server's request path,
 /// which places each on the pool; run on a worker itself, the driver and
 /// every request's preparation would run there
-/// (`proofs/tla/BackupImportWritePath.tla` `INV_DriverOnCaller`).
-pub const ON_EDGE: [&str; 1] = ["/backup/import"];
+/// (`proofs/tla/BackupImportWritePath.tla` `INV_DriverOnCaller`). The backup
+/// export runs as its own pool task and hands the handler a stream: on the
+/// edge, a client that leaves drops the handler and the stream with it, and
+/// the export stops at its next document; on a worker, the handler would run
+/// to its end whoever waits for it.
+pub const ON_EDGE: [&str; 2] = ["/backup/import", "/backup/export"];
 
 /// Whether the route `path` (as matched) runs on the pool.
 pub fn runs_on_pool(path: &str) -> bool {
@@ -196,7 +200,6 @@ mod tests {
             "/api/v0/collections",
             "/api/v0/collections/{name}/document/{docID}",
             "/api/v0/collections/{name}/indexes",
-            "/api/v0/backup/export",
             "/api/v0/view/refresh",
             "/api/v0/encrypted-indexes",
             "/api/v0/acp/node/status",
@@ -215,6 +218,8 @@ mod tests {
             "/api/v0/tx/{id}",
             "/api/v0/backup/import",
             "/api/v1/backup/import",
+            "/api/v0/backup/export",
+            "/api/v1/backup/export",
             "/api/v0/p2p/replicators",
             "/api/v0/acp/policy",
             "/api/v0/events",

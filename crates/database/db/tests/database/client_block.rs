@@ -11,7 +11,7 @@ use defra_core::{RequestContext, TxnId};
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::txn::TransactionRegistry;
-use query::{QueryExecutor, QueryLimits, QueryRunner};
+use query::QueryLimits;
 use storage::RegolithStore;
 
 use crate::common::owned::in_txn;
@@ -36,18 +36,13 @@ fn sign_writes() -> String {
 fn a_block_written_in_the_callers_transaction_is_read_before_it_commits() {
     workers::block_on(async {
         let database = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
-        let users = database
+        database
             .add_collection(&RequestContext::ambient(), "type User { name: String }")
             .await
             .unwrap();
-        let runner: Arc<dyn QueryExecutor> = Arc::new(QueryRunner::new(
-            db::AutoCommitFetcher::new(Arc::clone(&database)),
-            users,
-        ));
         let registry = Arc::new(DbTransactionRegistry::new(Arc::clone(&database)));
         let client = DbClient::new(
             Arc::clone(&registry),
-            runner,
             Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new()))),
             QueryLimits::default(),
         );
