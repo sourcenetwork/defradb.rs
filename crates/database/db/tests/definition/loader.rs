@@ -325,7 +325,7 @@ fn test_set_migration_placeholder_persists_short_id_mapping() {
 fn startup_removes_orphaned_version_index_entries() {
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();
-        let db = DB::new(store.clone()).unwrap();
+        let db = Arc::new(DB::new(store.clone()).unwrap());
         let context = defra_core::RequestContext::ambient();
         let collection = db
             .add_collection(&context, "type Users { name: String }")
@@ -367,7 +367,7 @@ fn linking_a_migration_placeholder_removes_its_old_version_index() {
         let patch =
             r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"name","Kind":"String"}}]"#;
 
-        let author = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let author = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         author.add_collection(&context, sdl).await.unwrap();
         author
             .patch_collection(&context, patch, None)
@@ -380,7 +380,7 @@ fn linking_a_migration_placeholder_removes_its_old_version_index() {
             .version_id()
             .to_string();
 
-        let peer = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let peer = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         peer.add_collection(&context, sdl).await.unwrap();
         peer.set_migration(
             LensConfig::new(

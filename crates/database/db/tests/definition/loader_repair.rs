@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use db::definition::migration::format::{CURRENT_INDEX_FORMAT, INDEX_FORMAT_KEY};
 use db::DB;
 use defra_core::RequestContext;
@@ -56,7 +58,7 @@ fn newer_format_is_refused_without_repairing_version_indexes() {
 fn startup_repair_keeps_live_and_unreadable_entries_and_reload_is_read_only() {
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();
-        let db = DB::open(store.clone()).await.unwrap();
+        let db = Arc::new(DB::open(store.clone()).await.unwrap());
         let collection = db
             .add_collection(&RequestContext::ambient(), "type Users { name: String }")
             .await
@@ -139,13 +141,13 @@ fn local_create_removes_the_replaced_placeholder_index() {
     workers::block_on(async {
         let context = RequestContext::ambient();
         let sdl = "type Users { name: String }";
-        let author = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let author = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let definition = author
             .add_collection(&context, sdl)
             .await
             .unwrap()
             .remove(0);
-        let db = DB::open(RegolithStore::in_memory().unwrap()).await.unwrap();
+        let db = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
         db.set_migration(
             LensConfig::new(
                 "missing-source",
