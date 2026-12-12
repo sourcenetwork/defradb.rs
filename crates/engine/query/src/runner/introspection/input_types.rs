@@ -1,13 +1,14 @@
 use async_graphql::dynamic::*;
-use rapidhash::{RapidHashMap, RapidHashSet};
+use rapidhash::RapidHashSet;
 use schema::{CollectionVersion, FieldKind, ScalarArrayKind, ScalarKind};
 
 use super::collection::scalar_to_gql_name;
+use crate::schema_targets::RelationNames;
 
 /// Build filter input type for a collection.
 pub(super) fn build_filter_input_type(
     collection: &CollectionVersion,
-    id_to_name: &RapidHashMap<String, String>,
+    relation_names: &RelationNames<'_>,
 ) -> InputObject {
     let type_name = format!("{}FilterArg", collection.name);
     let mut fields: Vec<(String, InputValue)> = Vec::new();
@@ -61,7 +62,7 @@ pub(super) fn build_filter_input_type(
         let filter_type = if relation_backing_fields.contains(&field.name) {
             "IDOperatorBlock".to_string()
         } else {
-            get_filter_type_for_field(&field.kind, id_to_name, &collection.name)
+            get_filter_type_for_field(&field.kind, relation_names, collection)
         };
         fields.push((
             field.name.clone(),
@@ -82,7 +83,7 @@ pub(super) fn build_filter_input_type(
 /// Build order input type for a collection.
 pub(super) fn build_order_input_type(
     collection: &CollectionVersion,
-    _id_to_name: &RapidHashMap<String, String>,
+    relation_names: &RelationNames<'_>,
 ) -> InputObject {
     let type_name = format!("{}OrderArg", collection.name);
     let mut fields: Vec<(String, InputValue)> = Vec::new();
@@ -103,16 +104,14 @@ pub(super) fn build_order_input_type(
         }
         if field.kind.is_relation() && !field.kind.is_array() {
             // One-to-one relation: reference the related collection's OrderArg type
-            if let Some(related_collection_id) = field.kind.relation_collection_id() {
-                if let Some(related_name) = _id_to_name.get(related_collection_id) {
-                    fields.push((
-                        field.name.clone(),
-                        InputValue::new(
-                            &field.name,
-                            TypeRef::named(format!("{}OrderArg", related_name)),
-                        ),
-                    ));
-                }
+            if let Some(related_name) = relation_names.lookup(collection, &field.kind) {
+                fields.push((
+                    field.name.clone(),
+                    InputValue::new(
+                        &field.name,
+                        TypeRef::named(format!("{}OrderArg", related_name)),
+                    ),
+                ));
             }
         } else if !field.kind.is_relation() {
             fields.push((
@@ -216,8 +215,8 @@ pub(super) fn field_kind_to_input_type_ref(kind: &FieldKind) -> TypeRef {
 /// Get the filter type name for a field kind.
 pub(super) fn get_filter_type_for_field(
     kind: &FieldKind,
-    id_to_name: &RapidHashMap<String, String>,
-    current_name: &str,
+    relation_names: &RelationNames<'_>,
+    collection: &CollectionVersion,
 ) -> String {
     match kind {
         FieldKind::Scalar(scalar) => match scalar.base_kind() {
@@ -245,32 +244,9 @@ pub(super) fn get_filter_type_for_field(
             ScalarArrayKind::NillableStringArray => "StringListOperatorBlock".to_string(),
             _ => "StringListOperatorBlock".to_string(),
         },
-        FieldKind::Relation { collection_id, .. } => {
-            let type_name = id_to_name
-                .get(collection_id)
-                .cloned()
-                .unwrap_or_else(|| collection_id.clone());
-            format!("{}FilterArg", type_name)
-        }
-        FieldKind::SelfRef { relative_id, .. } => {
-            // Empty relative_id means self-reference within the same collection
-            let type_name = if relative_id.is_empty() {
-                current_name.to_string()
-            } else {
-                id_to_name
-                    .get(relative_id)
-                    .cloned()
-                    .unwrap_or_else(|| relative_id.clone())
-            };
-            format!("{}FilterArg", type_name)
-        }
-        FieldKind::Named { name, .. } => {
-            let type_name = id_to_name
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| name.clone());
-            format!("{}FilterArg", type_name)
-        }
-        _ => "StringOperatorBlock".to_string(),
+        _ => relation_names.target(collection, kind).map_or_else(
+            || "StringOperatorBlock".to_string(),
+            |(target, _)| format!("{target}FilterArg"),
+        ),
     }
 }

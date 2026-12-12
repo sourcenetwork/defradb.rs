@@ -1014,9 +1014,19 @@ where
                     // Subscriptions require SSE transport - they cannot be executed via regular request/response
                     Err(crate::error::QueryError::SubscriptionNeedsSse)
                 }
-                ParsedOperation::Introspection { query } => {
+                ParsedOperation::Introspection {
+                    query,
+                    variables,
+                    operation_name,
+                } => {
                     // Introspection queries are executed against the GraphQL schema
-                    runner.execute_introspection(&query).await
+                    runner
+                        .execute_introspection(
+                            &query,
+                            variables.as_ref(),
+                            operation_name.as_deref(),
+                        )
+                        .await
                 }
             }
         });

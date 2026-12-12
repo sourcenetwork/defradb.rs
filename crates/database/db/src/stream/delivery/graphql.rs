@@ -5,11 +5,11 @@ use std::future::Future;
 use defra_core::RequestContext;
 use futures::Stream;
 use identity::Did;
-use query::executor::{QueryRequest, QueryResponse};
+use query::executor::{QueryRequest, QueryResponse, QueryResponseError};
 use query::subscription::{
     open_failure, response_has_data, subscription_accepts_collection, subscription_accepts_doc_id,
     subscription_accepts_origin, subscription_doc_ids_with_limits,
-    subscription_to_scoped_query_with_limits, OpenFailure,
+    subscription_to_scoped_query_with_limits, validate_subscription_with_limits, OpenFailure,
 };
 use query::QueryLimits;
 
@@ -66,7 +66,8 @@ impl SubscriptionRequest {
 /// than [`SubscriptionRequest::collection_id`]: those are skipped before any
 /// query.
 ///
-/// The request first runs once as a plain request: one it refuses as invalid
+/// Unsupported root shapes send an error without invoking a query. Otherwise
+/// the request first runs once as a plain request: one it refuses as invalid
 /// (a filter naming an unknown field) sends its [`DeliveryFrame::Error`] and
 /// completes; one that passes, or fails for a reason that may pass later,
 /// sends [`DeliveryFrame::Ready`]. A lost update ends the results with
@@ -95,7 +96,16 @@ where
     );
     async_stream::stream! {
         let mut closing = std::pin::pin!(closing);
-        let open = queries.run(request.request(request.query.clone()));
+        let open = async {
+            match validate_subscription_with_limits(
+                &request.query,
+                request.operation_name.as_deref(),
+                request.limits,
+            ) {
+                Ok(()) => queries.run(request.request(request.query.clone())).await,
+                Err(error) => QueryResponse::error(QueryResponseError::from_query_error(error)),
+            }
+        };
         let ready = match unless_closing(closing.as_mut(), open).await {
             None => false,
             Some(response) => match open_failure(&response) {

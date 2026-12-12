@@ -701,6 +701,8 @@ jobs:
         run: cargo clippy -p defra-wasm --target wasm32-unknown-unknown --all-targets -- -D warnings
       - name: Clippy (wasm32, no default features)
         run: cargo clippy -p defra-wasm --target wasm32-unknown-unknown --no-default-features --all-targets -- -D warnings
+      - name: Browser query without introspection
+        run: cargo test -p query --no-default-features --lib
       - name: Check Vera provider interfaces and delegation (wasm32)
         run: cargo check -p vera --target wasm32-unknown-unknown --lib
       - name: Install wasm-pack

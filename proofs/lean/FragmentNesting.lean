@@ -25,11 +25,12 @@ The planted bug: a check written `limit < count` instead of
 A selection is a tree: a field, a fragment spread whose fragment holds a
 selection, or two selections side by side.
 
-Rust anchors: `FragmentPath::check_nesting` and its callers in
-`parse_selection_to_selects`, `parse_selection_to_mutations` and
-`parse_selection_set` (`crates/engine/query/src/query_parse/limits.rs`,
-`crates/engine/query/src/query_parse/parser.rs`), and `collect_root_fields`
-(`crates/engine/query/src/subscription.rs`), which keep the same bound.
+Rust anchors: crates/engine/query/src/query_parse/limits.rs FragmentPath::check_nesting;
+crates/engine/query/src/query_parse/parser.rs parse_selection_to_selects, parse_selection_to_mutations;
+crates/engine/query/src/query_parse/selection_collection.rs SelectionCollector::collect;
+crates/engine/query/src/query_parse/fragment_depth.rs check_selected;
+crates/engine/query/src/subscription/root_fields.rs collect_root_fields.
+Each keeps the same fragment nesting bound.
 -/
 
 namespace FragmentNesting
