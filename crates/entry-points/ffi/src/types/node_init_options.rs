@@ -141,8 +141,8 @@ pub struct NodeInitOptions {
     /// Comma-separated pinc hubs topics run through, each
     /// `<peer id>@<address>` with one address (`<ip>:<port>` for the hub's
     /// UDP socket, `tcp://`, `ws://` or `wss://` for a stream carrier), at
-    /// most four. Topic broadcasts and the KMS key exchange reach peers only
-    /// through a hub.
+    /// most four. With none, topic broadcasts and the KMS key exchange go
+    /// directly to connected peers.
     pub pinc_hubs: *const c_char,
     /// Comma-separated peer ids allowed to open an inbound connection. Empty
     /// admits every peer.

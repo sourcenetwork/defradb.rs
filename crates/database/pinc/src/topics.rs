@@ -1,10 +1,11 @@
 //! Topic pubsub over pinc's hub broadcast: join, leave, publish, the peers of
 //! a topic, and what the endpoint's topic events become.
 //!
-//! pinc carries topics through hubs (the relays the endpoint names), and the
-//! publisher signs every message, which pinc verifies before it hands it on.
-//! So the origin of a message is authenticated whichever hub carried it, and
-//! it is the peer that holds the blocks a head hint names.
+//! pinc carries topics through hubs (the relays the endpoint names), or
+//! directly between connected peers when the endpoint names none. A hub
+//! message is signed, and pinc verifies it before handing it on; a direct
+//! message is authenticated by the peer session. Either way the origin is the
+//! peer that holds the blocks a head hint names.
 //!
 //! What the sync engine expects of gossip (Go's gossipsub behaviour) that a hub
 //! does not do by itself, and how this file matches it:
@@ -39,7 +40,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ed25519_dalek::Verifier as _;
+use futures::future::join_all;
 use pinc::{Event, Hosted, NodeId};
+use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
 use p2p::error::{Error, Result};
@@ -48,10 +51,11 @@ use p2p::rt::oneshot;
 use p2p::transport::{MessageId, PeerId, TransportEvent};
 
 use super::addr::node_to_peer_id;
-use super::command::Reply;
+use super::command::{Outbound, Reply};
 use super::endpoint::Node;
 use super::hub::MAX_TOPIC_MESSAGE;
-use super::wire::pinc_error;
+use super::services;
+use super::wire::{self, pinc_error};
 
 /// How long a waiting publish holds for a member of its topic.
 const NEIGHBOR_WAIT: Duration = Duration::from_secs(10);
@@ -87,14 +91,26 @@ impl PublishCounters {
     }
 }
 
-/// How many of a node's publishes never reached its hubs, by why.
+/// Counts of local topic publish failures.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PublishStats {
     /// Refused, to their caller, as larger than one topic message
     /// (`MAX_TOPIC_MESSAGE`).
     pub oversized: u64,
-    /// Waiting publishes that failed after their caller was answered.
+    /// Publishes whose send failed after their caller was answered. Direct
+    /// sends count stream-open and write failures, not receiver resets or
+    /// receive timeouts after the write, and do not acknowledge engine delivery.
     pub failed_after_reply: u64,
+}
+
+/// A topic message sent directly to a connected peer when the node names no
+/// hub. The stream authenticates the sender; the payload keeps the topic
+/// envelope it would have carried through a hub.
+#[derive(Serialize, Deserialize)]
+pub(super) struct DirectTopicMessage {
+    pub(super) topic: String,
+    #[serde(with = "serde_bytes")]
+    pub(super) payload: Vec<u8>,
 }
 
 impl<H> Node<H>
@@ -303,6 +319,47 @@ where
             }));
             return;
         }
+        if !self.has_hubs {
+            if topic.len() > services::MAX_TOPIC_NAME {
+                let _ = reply.send(Err(Error::TopicPublish(format!(
+                    "topic name is longer than {} bytes",
+                    services::MAX_TOPIC_NAME
+                ))));
+                return;
+            }
+            let peers = self.direct_peers();
+            let id = self.next_message_id();
+            if peers.is_empty() {
+                let _ = reply.send(Ok(id));
+                return;
+            }
+            let body = match wire::encode(&DirectTopicMessage {
+                topic: topic.clone(),
+                payload,
+            }) {
+                Ok(body) => body,
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+            };
+            let publisher = Rc::clone(self);
+            let topic_for_task = topic.clone();
+            let spawned = self.spawn(async move {
+                if let Err(error) = publisher.publish_directly(peers, body).await {
+                    publisher
+                        .publishes
+                        .failed_after_reply
+                        .fetch_add(1, Ordering::Relaxed);
+                    warn!(topic = topic_for_task, %error, "pinc direct publish failed after its caller was answered");
+                }
+            });
+            let _ = reply.send(match spawned {
+                Some(_) => Ok(id),
+                None => Err(Error::Transport("the pinc endpoint is busy".to_owned())),
+            });
+            return;
+        }
         // The hub tells a topic's members only to its members, so a waiting
         // publish must be on the topic to see one arrive.
         self.hold_fanout(&topic).await;
@@ -352,11 +409,53 @@ where
     }
 
     pub(super) fn topic_peers(&self, topic: &str) -> Vec<PeerId> {
+        if !self.has_hubs {
+            return self.direct_peers();
+        }
         self.ep
             .neighbors(topic.as_bytes())
             .iter()
             .map(node_to_peer_id)
             .collect()
+    }
+
+    /// Hubless delivery has no remote subscription state: every connected
+    /// peer is a candidate and the receiver applies its own topic filter.
+    fn direct_peers(&self) -> Vec<PeerId> {
+        self.peers.borrow().keys().map(node_to_peer_id).collect()
+    }
+
+    async fn publish_directly(self: &Rc<Self>, peers: Vec<PeerId>, body: Vec<u8>) -> Result<()> {
+        let sends = peers.into_iter().map(|peer| {
+            let publisher = Rc::clone(self);
+            let body = body.clone();
+            async move {
+                let (answer, replied) = oneshot::channel();
+                publisher
+                    .request(
+                        peer.clone(),
+                        services::STREAM_GOSSIP,
+                        body,
+                        Outbound::Tell,
+                        answer,
+                    )
+                    .await;
+                match replied.await {
+                    Ok(Ok(_)) => None,
+                    Ok(Err(error)) => Some(format!("{peer}: {error}")),
+                    Err(_) => Some(format!("{peer}: response channel closed")),
+                }
+            }
+        });
+        let failed: Vec<String> = join_all(sends).await.into_iter().flatten().collect();
+        if failed.is_empty() {
+            return Ok(());
+        }
+        Err(Error::TopicPublish(format!(
+            "direct topic publish failed for {} peer(s): {}",
+            failed.len(),
+            failed.join("; ")
+        )))
     }
 
     /// Turn the endpoint's topic events into transport events until it stops.
@@ -467,7 +566,7 @@ where
 
     /// The transport event a message becomes, or `None` when it is not
     /// delivered.
-    fn delivery(
+    pub(super) fn delivery(
         &self,
         topic: String,
         origin: NodeId,
@@ -519,9 +618,9 @@ fn topic_name(topic: &[u8]) -> String {
     String::from_utf8_lossy(topic).into_owned()
 }
 
-/// pinc verified `publisher`'s signature over the payload, so it is the
-/// provider. A payload that names another origin must carry that origin's
-/// signature.
+/// pinc verified `publisher`'s signature over the payload, or its direct peer
+/// session authenticated it, so it is the provider. A payload that names
+/// another origin must carry that origin's signature.
 fn authenticate_origin(broadcast: &mut PushLogBroadcast, publisher: &PeerId) -> Result<()> {
     let origin = match (
         broadcast.source_peer_id.clone(),

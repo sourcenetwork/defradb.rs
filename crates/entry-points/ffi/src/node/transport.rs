@@ -86,7 +86,8 @@ fn sync_tuning(
 /// The pinc node `options` describe: it binds `listening_addresses` (one
 /// `ip:port`, loopback on a port the OS picks when empty), lists
 /// `pinc_public_addrs` first, dials `peers` once started, runs topics
-/// through `pinc_hubs`, admits the peers `pinc_allowed_peers` names, or
+/// through `pinc_hubs` or directly over its connections when it names none,
+/// admits the peers `pinc_allowed_peers` names, or
 /// every peer when it names none, and holds at most `pinc_max_connections`
 /// sessions with peers.
 ///

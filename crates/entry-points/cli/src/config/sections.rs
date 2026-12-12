@@ -481,9 +481,8 @@ pub struct NetConfig {
     /// The pinc hubs topics run through, at most four, each `<peer
     /// id>@<address>` with one address: `<ip>:<port>` for the hub's UDP
     /// socket, `tcp://<ip>:<port>` for a plain TCP carrier, `ws://<ip>:<port>`
-    /// or `wss://<ip>:<port>` for a WebSocket one. Topic broadcasts and the
-    /// KMS key exchange reach peers only through a hub, so a node that names
-    /// none syncs only over direct requests.
+    /// or `wss://<ip>:<port>` for a WebSocket one. With no hubs, topic broadcasts
+    /// and the KMS key exchange go directly to connected peers.
     #[serde(default)]
     pub pinc_hubs: Vec<String>,
     /// The most established sessions with peers the node holds, 1 to 65,536

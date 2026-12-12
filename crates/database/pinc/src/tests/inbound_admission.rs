@@ -14,19 +14,33 @@ use crate::services::{self, ALPN_MUX};
 use crate::PincTransport;
 use p2p::transport::{P2PTransport, TransportEvent};
 
+#[derive(Clone, Copy)]
+enum StopSide {
+    Request,
+    Reply,
+}
+
 /// What the bare peer saw after writing `tag` and a length of `len`: the
 /// code the node stopped the stream with, or `None` when it did not.
 async fn stop_code(node: &PincTransport, tag: &'static [u8], len: u32) -> Option<u64> {
-    stop_code_after(node, tag, len.to_be_bytes().to_vec(), Duration::ZERO).await
+    stop_code_after(
+        node,
+        tag,
+        len.to_be_bytes().to_vec(),
+        Duration::ZERO,
+        StopSide::Request,
+    )
+    .await
 }
 
-/// What the bare peer saw after writing `tag` and `head`, waiting `pause`,
-/// then writing on: the code the node stopped the stream with, or `None`.
+/// The stop on the chosen stream half after writing `tag` and `head` and
+/// waiting `pause`, or `None` if it was not stopped.
 async fn stop_code_after(
     node: &PincTransport,
     tag: &'static [u8],
     head: Vec<u8>,
     pause: Duration,
+    side: StopSide,
 ) -> Option<u64> {
     let addrs = super::super::addr::socket_addrs(&node.listen_addresses().await.unwrap());
     let target = super::super::addr::node_id(node.local_peer_id()).unwrap();
@@ -57,23 +71,26 @@ async fn stop_code_after(
             let mut to = pinc::NodeAddr::new(target);
             to.direct = addrs;
             let connection = ep.connect(to, ALPN_MUX).await.unwrap();
-            let (mut send, _recv) = connection.open_bi_tagged(tag).await.unwrap();
+            let (mut send, mut recv) = connection.open_bi_tagged(tag).await.unwrap();
             send.write_all(&head).await.unwrap();
             p2p::rt::time::sleep(pause).await;
-            // Keep writing until the node stops the stream, or give up.
+            // A reply reset need not stop an already-consumed request's sending half.
             let code = p2p::rt::time::timeout(Duration::from_secs(3), async {
-                loop {
-                    match send.write(&[0u8; 1024]).await {
-                        Ok(_) => p2p::rt::time::sleep(Duration::from_millis(10)).await,
-                        Err(error) => {
-                            return match error.kind() {
-                                pinc::ErrorKind::Stopped(code) | pinc::ErrorKind::Reset(code) => {
-                                    Some(code)
-                                }
-                                _ => None,
-                            }
+                let error = match side {
+                    StopSide::Reply => match recv.read(&mut [0u8; 1]).await {
+                        Err(error) => error,
+                        Ok(_) => return None,
+                    },
+                    StopSide::Request => loop {
+                        match send.write(&[0u8; 1024]).await {
+                            Err(error) => break error,
+                            Ok(_) => p2p::rt::time::sleep(Duration::from_millis(10)).await,
                         }
-                    }
+                    },
+                };
+                match error.kind() {
+                    pinc::ErrorKind::Stopped(code) | pinc::ErrorKind::Reset(code) => Some(code),
+                    _ => None,
                 }
             })
             .await
@@ -117,6 +134,40 @@ fn an_oversized_message_is_stopped_before_its_body_is_read() {
     });
 }
 
+#[test]
+fn a_direct_topic_payload_over_the_topic_limit_is_stopped() {
+    run(async {
+        let node = TestNode::spawn().await;
+        let body = crate::wire::encode(&crate::topics::DirectTopicMessage {
+            topic: "encryption".to_owned(),
+            payload: vec![7; crate::hub::MAX_TOPIC_MESSAGE + 1],
+        })
+        .unwrap();
+        assert!(body.len() <= services::MAX_DIRECT_TOPIC_MESSAGE);
+        let mut framed = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+        framed.extend_from_slice(&body);
+        assert_eq!(
+            stop_code_after(
+                &node.transport,
+                services::STREAM_GOSSIP,
+                framed,
+                Duration::ZERO,
+                StopSide::Reply
+            )
+            .await,
+            Some(RESET_MESSAGE_TOO_LARGE)
+        );
+        let snapshot = node.transport.inbound_budget().await.unwrap();
+        let priority = services::lookup(services::STREAM_GOSSIP).unwrap().priority;
+        let class = snapshot
+            .iter()
+            .find(|class| class.class == priority.name())
+            .unwrap();
+        assert_eq!(class.oversized_resets, 1);
+        node.shutdown().await;
+    });
+}
+
 /// A peer that names a service, sends one byte of the length and stops holds
 /// a task slot until the idle deadline stops the stream.
 #[test]
@@ -129,7 +180,8 @@ fn a_stream_that_stalls_inside_its_length_is_stopped() {
                 &node.transport,
                 services::STREAM_MANAGE,
                 vec![0],
-                idle + Duration::from_secs(1)
+                idle + Duration::from_secs(1),
+                StopSide::Request
             )
             .await,
             Some(RESET_STALLED)

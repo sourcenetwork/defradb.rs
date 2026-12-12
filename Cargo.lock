@@ -3356,6 +3356,7 @@ dependencies = [
  "rapidhash",
  "regolith",
  "serde",
+ "serde_bytes",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "telemetry",
