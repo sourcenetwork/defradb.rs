@@ -142,6 +142,20 @@ impl State {
     }
 }
 
+/// What `defradb <args>` printed, run with no node: a command that reads
+/// files on its own host, such as `backup verify`. As [`client_result`].
+pub(crate) fn defradb_offline(args: &[&str]) -> Result<Value, String> {
+    let binary = crate::rust_binary();
+    let rootdir = std::env::temp_dir().join("defra-cli-client-no-config");
+    let output = Command::new(&binary)
+        .arg("--rootdir")
+        .arg(&rootdir)
+        .args(args)
+        .output()
+        .map_err(|e| format!("run {}: {e}", binary.display()))?;
+    client_result(&output)
+}
+
 /// The GraphQL response `defra client query` printed, which it prints with
 /// its errors too, or what it printed to stderr when it printed no response.
 /// A response with errors must come with a non-zero exit and `Error: server

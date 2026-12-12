@@ -4,7 +4,7 @@
 
 A backup is a file holding the blocks a node's documents are made of, not their values. Importing it into another node gives back the same documents: the same document IDs, the same commits and signatures, the same CRDT state, and the same answers to every query. It replaces the JSON backup, which recreated each document under a new ID and lost its history. This is a Rust-only format; Go's JSON backup is not read or written.
 
-These requirements describe the CAR backup that #3293 builds. Until #4114 switches `backup export` and `backup import` over, those commands still run the JSON backup that `defra.backup.import.*`, `defra.backup.export.node_access`, `defra.chunk.backup*` and `defra.node_options.development` describe; #4113 and #4114 retire or rewrite those requirements as they change the behaviour. Where the two disagree (who may run them, whether imported documents replicate, document IDs), the CAR backup's rule here is the one being built.
+These requirements describe the CAR backup that #3293 builds. `backup export` writes it (#4113). Until #4114 switches `backup import` over, that command still reads the JSON backup that `defra.backup.import.*` and `defra.node_options.development` describe; #4114 retires or rewrites those requirements as it changes the behaviour. Where the two disagree (who may run them, whether imported documents replicate, document IDs), the CAR backup's rule here is the one being built.
 
 # `defra.backup.car.access`: Who may export and import
 
@@ -48,11 +48,17 @@ A document whose older commits were removed, by downsample retention or by a col
 
 An encrypted document's key is a block of its history; the export reads it from wherever the node keeps it (the encryption store, or the KMS key store) and writes it unencrypted. An export that would include one fails with `the backup would hold plaintext encryption keys: export with --include-keys to allow it`, and leaves no file. With `--include-keys` (HTTP `"includeKeys": true`, FFI option `include_keys`) the keys are written and the encrypted documents export like any other.
 
+# `defra.backup.car.export.missing_keys`: Missing encryption keys are refused
+
+- **Parents:** ["defra.backup.car.export"]
+
+A document whose blocks are all on the node but one of which names an encryption block the node no longer holds can't be restored with its encrypted fields. An export that reaches one fails with `cannot back up documents whose encryption keys are missing: <docID>, <docID>`, naming every such document of the export in document ID order, and leaves no file. A document whose history was also pruned is named by `defra.backup.car.export.pruned` instead, which is checked first; this refusal comes before `defra.backup.car.export.keys`, whatever `--include-keys` says.
+
 # `defra.backup.car.export.stream`: An export streams
 
 - **Parents:** ["defra.backup.car.export"]
 
-The node never holds the whole backup in memory. Before it sends any byte, the export checks its snapshot: every document's history is whole and no plaintext key would be written without `--include-keys`, walking block links without holding block bytes. So the refusals of `defra.backup.car.export.pruned` and `defra.backup.car.export.keys`, like an unknown collection or a missing permission, come back as an ordinary error response (HTTP status 400 or 403) with no backup body. Over HTTP the response body is then the backup, sent as it is produced. A failure after the first byte (a read error, the client going away) ends the body without a trailer, which every reader refuses as `backup is truncated: no trailer`. The CLI and FFI write it to `<file>.temp` and rename it to `<file>` once the export has finished, so a failed export leaves no file at `<file>`. The node itself writes no file.
+The node never holds the whole backup in memory. Before it sends any byte, the export checks its snapshot: every document's history and encryption keys are whole and no plaintext key would be written without `--include-keys`, walking block links without holding block bytes. So the refusals of `defra.backup.car.export.pruned`, `defra.backup.car.export.missing_keys` and `defra.backup.car.export.keys`, like an unknown collection or a missing permission, come back as an ordinary error response (HTTP status 400 or 403) with no backup body. Over HTTP the response body is then the backup, sent as it is produced. A failure after the first byte (a read error, the client going away) ends the body without a trailer, which every reader refuses as `backup is truncated: no trailer`. The CLI and FFI write it to `<file>.temp` and rename it to `<file>` once the export has finished, so a failed export leaves no file at `<file>`. The node itself writes no file. A caller that goes away while the export checks its snapshot (over HTTP, by closing its connection) stops it at the next document, so the node does not finish the check for nobody.
 
 # `defra.backup.car.format`: The file format
 
@@ -95,7 +101,7 @@ An import maps each to the node's own storage: it allocates its own short IDs an
 
 - **Parents:** ["defra.backup.car.format"]
 
-The header comes first, then the collection definitions with their versions oldest first, then collection versions, policies and lens configurations, then lens blocks. Chunk documents come next, without their deletes. Then, for each document, its entry, its encryption key blocks, and its blocks with each block after every block it links to: its parent commits, its field blocks, its signature block and its key. Then the chunk deletes, then each `@branchable` collection's entry and its blocks from the oldest up, then the relationships, and the trailer last. Every block a block names comes before it, or, in an incremental backup, is held by its parent chain, so a reader streaming the file (after the chain) meets each block with everything it needs already read.
+The header comes first, then the collection definitions with their versions oldest first, then collection versions, policies and lens configurations, then lens blocks. Chunk documents come next, without their deletes. Then, for each document, its entry, its encryption key blocks, and its blocks with each block after every block it links to: its parent commits, its field blocks, its signature block and its key. Then the chunk deletes, then each `@branchable` collection's entry and its blocks from the oldest up, then the relationships, and the trailer last. Every block a block names comes before it, or, in an incremental backup, is held by its parent chain, so a reader streaming the file (after the chain) meets each block with everything it needs already read. A `@branchable` collection keeps the history of a document purged from it, which its blocks link: that history's blocks come just before the first collection block that names one of them, each after the blocks it names, as plain blocks with no document entry, so an import stores them and creates no document. Like a document's, that history must be whole and its keys included on request, or the export is refused before its first byte.
 
 # `defra.backup.car.import`: Importing
 

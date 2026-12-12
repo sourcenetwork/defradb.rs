@@ -531,13 +531,6 @@ With the source node stopped, `defradb storage checkpoint <destination>` opens i
 
 An existing destination is refused with `storage checkpoint destination already exists: <path>`. A source with no manifest is refused with `storage checkpoint source has no manifest: <path>`, and an in-memory source fails with `storage checkpoint requires an on-disk database`. On Unix and Windows, the datastore lock refuses a running source before the command creates the destination. A destination created by a failed checkpoint may contain incomplete files. Use a new destination when retrying.
 
-# `defra.backup.export.node_access`: An export needs the read-document node permission
-
-- **Parents:** ["go.backup.export"]
-- **Scenarios:** ["backup::node_access::an_export_by_the_node_owner_returns_the_documents", "backup::node_access::an_export_by_another_identity_is_not_authorized", "backup::node_access::an_export_with_no_identity_is_not_authorized"]
-
-With node ACP enabled, a backup export is checked for the `read-document` node permission before it reads anything, through every client (the embedded node, HTTP, the CLI and FFI alike), as Go's export checks it on each document it reads. The node owner's export returns the documents; an export with another identity, or with none, fails with `not authorized to perform operation. Permission: read-document`.
-
 # `defra.backup.dump`: A dump lists the node's store
 
 - **Parents:** ["go.backup"]

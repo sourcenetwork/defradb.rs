@@ -1,0 +1,691 @@
+//! A block backup read back with the CAR reader: its layout, record by
+//! record, every block after the blocks it names, its frames, and the
+//! documents of the moment the export began; and the refusals that come
+//! before any byte of it.
+
+use std::sync::Arc;
+
+use car::record::{LensState, PolicyState, RelationshipState, VersionState};
+use car::{
+    ArchiveReader, BackupKind, DocRecord, Event, FrameReader, HeaderRecord, ReaderOptions, Record,
+    SeekTableEntry, StateRecord,
+};
+use cid::Cid;
+use db::backup::{ExportOptions, Inspection, Inspector};
+use db::{DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB};
+use defra_core::block::{Block, CrdtDelta};
+use defra_core::RequestContext;
+use ipld_core::ipld::Ipld;
+use query::{QueryExecutor, QueryRequest, QueryRunner};
+use rapidhash::{RapidHashMap, RapidHashSet};
+use serde_json::Value;
+use storage::RegolithStore;
+
+/// A database in development mode, the only one that exports without node
+/// access control, with the collections `sdl` adds and a runner writing to
+/// any of them.
+async fn node(sdl: &str) -> (Arc<DB<RegolithStore>>, Arc<dyn QueryExecutor>) {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let options = db::DbOptions::new().with_development(true);
+    let database = Arc::new(
+        DB::open_from_arc_with_options(store, options)
+            .await
+            .unwrap(),
+    );
+    database
+        .add_collection(&RequestContext::ambient(), sdl)
+        .await
+        .unwrap();
+    let runner: Arc<dyn QueryExecutor> = Arc::new(
+        QueryRunner::with_provider(
+            LensedAutoCommitFetcher::new(database.clone()),
+            DbCollectionProvider::new_arc(database.clone()),
+        )
+        .with_mutator(Arc::new(db::write::autocommit::AutoCommitMutator::new(
+            database.clone(),
+        ))),
+    );
+    (database, runner)
+}
+
+async fn users() -> (Arc<DB<RegolithStore>>, Arc<dyn QueryExecutor>) {
+    node("type User { name: String }").await
+}
+
+/// Runs `request`, which must not fail, and answers its data.
+async fn run(runner: &Arc<dyn QueryExecutor>, request: String) -> Value {
+    let response = runner.execute(QueryRequest::new(request)).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    response.data.unwrap_or_default()
+}
+
+/// Adds a user and answers its DocID.
+async fn add_user(runner: &Arc<dyn QueryExecutor>, name: &str) -> String {
+    let data = run(
+        runner,
+        format!(r#"mutation {{ add_User(input: {{name: "{name}"}}) {{ _docID }} }}"#),
+    )
+    .await;
+    doc_id(&data["add_User"])
+}
+
+fn doc_id(added: &Value) -> String {
+    let added = added
+        .as_array()
+        .and_then(|rows| rows.first())
+        .unwrap_or(added);
+    added["_docID"].as_str().unwrap().to_owned()
+}
+
+/// The head CIDs of the document `doc_id` of `collection`.
+async fn heads(runner: &Arc<dyn QueryExecutor>, collection: &str, doc_id: &str) -> Vec<Cid> {
+    let data = run(
+        runner,
+        format!(r#"{{ {collection}(docID: "{doc_id}") {{ _version {{ cid }} }} }}"#),
+    )
+    .await;
+    data[collection][0]["_version"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|version| Cid::try_from(version["cid"].as_str().unwrap()).unwrap())
+        .collect()
+}
+
+/// Removes the block `cid` from the node, as pruning or a lost key would.
+async fn remove_block(database: &DB<RegolithStore>, cid: &Cid) {
+    let txn = database.new_txn(false).await.unwrap();
+    txn.blockstore()
+        .unwrap()
+        .delete(&cid.to_bytes())
+        .await
+        .unwrap();
+    txn.encstore()
+        .unwrap()
+        .delete(&cid.to_bytes())
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+}
+
+/// A block's bytes from the node.
+async fn block(database: &DB<RegolithStore>, cid: &Cid) -> Block {
+    let txn = database.new_txn(true).await.unwrap();
+    let bytes = txn
+        .blockstore()
+        .unwrap()
+        .get(&cid.to_bytes())
+        .await
+        .unwrap()
+        .unwrap();
+    let _ = txn.discard();
+    Block::from_dag_cbor(&bytes).unwrap()
+}
+
+async fn export(database: &Arc<DB<RegolithStore>>, include_keys: bool) -> db::Result<Vec<u8>> {
+    let options = ExportOptions {
+        collections: Vec::new(),
+        include_keys,
+    };
+    let mut stream = db::backup::export_backup(database, options).await?;
+    let mut file = Vec::new();
+    while let Some(chunk) = stream.next().await? {
+        file.extend_from_slice(&chunk);
+    }
+    Ok(file)
+}
+
+/// The refusal of an export, which comes before the caller holds a stream:
+/// before the file's first byte.
+async fn refused(database: &Arc<DB<RegolithStore>>, include_keys: bool) -> db::Error {
+    let options = ExportOptions {
+        collections: Vec::new(),
+        include_keys,
+    };
+    match db::backup::export_backup(database, options).await {
+        Ok(_) => panic!("the export is refused before its first byte"),
+        Err(error) => error,
+    }
+}
+
+/// Every CID a DAG-CBOR block names.
+fn links(bytes: &[u8]) -> Vec<Cid> {
+    let node: Ipld = serde_ipld_dagcbor::from_slice(bytes).unwrap();
+    let mut links = Vec::new();
+    let mut pending = vec![node];
+    while let Some(node) = pending.pop() {
+        match node {
+            Ipld::Link(link) => links.push(link),
+            Ipld::List(items) => pending.extend(items),
+            Ipld::Map(entries) => pending.extend(entries.into_values()),
+            _ => {}
+        }
+    }
+    links
+}
+
+/// What a backup holds, read back with the CAR reader.
+struct Read {
+    header: HeaderRecord,
+    /// Whether the CAR header named a root: the reader refuses a header
+    /// record whose CID is not that root.
+    root_is_header: bool,
+    /// The file section by section: `header`, `blocks`, each state record's
+    /// kind, `doc <collection>` and `coll <collection>` with the blocks after
+    /// them, `trailer`; a run of the same section once.
+    layout: Vec<String>,
+    versions: Vec<VersionState>,
+    policies: Vec<PolicyState>,
+    relationships: Vec<RelationshipState>,
+    lenses: Vec<LensState>,
+    docs: Vec<DocRecord>,
+    /// The `@branchable` collection blocks, in file order.
+    collection_blocks: Vec<Cid>,
+    /// The blocks the file holds more than once.
+    twice: Vec<Cid>,
+    frames: Vec<SeekTableEntry>,
+}
+
+/// Reads a backup a frame's room at a time, checking that each block comes
+/// after every block it names and that the file ends with its trailer and
+/// seek table.
+fn read(file: &[u8]) -> Read {
+    let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
+    let mut seen = RapidHashSet::default();
+    let mut names: RapidHashMap<Cid, String> = RapidHashMap::default();
+    let mut header = None;
+    let mut root_is_header = false;
+    let mut layout: Vec<String> = Vec::new();
+    let mut in_document = false;
+    let (mut versions, mut policies, mut relationships, mut lenses, mut docs) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut collection_blocks = Vec::new();
+    let mut twice = Vec::new();
+    let mut ended = false;
+    let mut rest = file;
+    loop {
+        let (now, later) = rest.split_at(reader.input_room().min(rest.len()));
+        if now.is_empty() {
+            reader.end();
+        } else {
+            reader.feed(now).unwrap();
+        }
+        while let Some(event) = reader.next_event().unwrap() {
+            match event {
+                Event::Header(record) => {
+                    root_is_header = reader.root().is_some();
+                    header = Some(std::sync::Arc::unwrap_or_clone(record));
+                    section(&mut layout, "header".into());
+                }
+                Event::Block { cid, bytes } => {
+                    if cid.codec() == 0x71 {
+                        for link in links(&bytes) {
+                            assert!(seen.contains(&link), "{cid} comes before {link}");
+                        }
+                        if let Ok(block) = Block::from_dag_cbor(&bytes) {
+                            match &block.delta {
+                                CrdtDelta::CollectionDefinition(definition) => {
+                                    if let Some(name) = &definition.name {
+                                        names.insert(cid, name.clone());
+                                    }
+                                }
+                                CrdtDelta::Collection(_) => collection_blocks.push(cid),
+                                _ => {}
+                            }
+                        }
+                    }
+                    if !seen.insert(cid) {
+                        twice.push(cid);
+                    }
+                    if !in_document {
+                        section(&mut layout, "blocks".into());
+                    }
+                }
+                Event::Record(Record::Doc(doc)) => {
+                    section(
+                        &mut layout,
+                        format!("doc {}", named(&names, &doc.collection_id)),
+                    );
+                    in_document = true;
+                    docs.push(doc);
+                }
+                Event::Record(Record::Coll(coll)) => {
+                    section(
+                        &mut layout,
+                        format!("coll {}", named(&names, &coll.collection_id)),
+                    );
+                    in_document = true;
+                }
+                Event::Record(Record::State(state)) => {
+                    in_document = false;
+                    let kind = match state {
+                        StateRecord::Version(version) => {
+                            versions.push(version);
+                            "version"
+                        }
+                        StateRecord::Policy(policy) => {
+                            policies.push(policy);
+                            "policy"
+                        }
+                        StateRecord::Relationship(relationship) => {
+                            relationships.push(relationship);
+                            "relationship"
+                        }
+                        StateRecord::Lens(lens) => {
+                            lenses.push(lens);
+                            "lens"
+                        }
+                    };
+                    section(&mut layout, kind.into());
+                }
+                Event::Trailer { .. } => section(&mut layout, "trailer".into()),
+                Event::End => ended = true,
+                _ => {}
+            }
+        }
+        if now.is_empty() {
+            break;
+        }
+        rest = later;
+    }
+    assert!(ended, "the file ends after its trailer");
+    let frames = reader
+        .seek_table()
+        .expect("the file ends with a seek table")
+        .entries()
+        .to_vec();
+    Read {
+        header: header.expect("the file opens with its header"),
+        root_is_header,
+        layout,
+        versions,
+        policies,
+        relationships,
+        lenses,
+        docs,
+        collection_blocks,
+        twice,
+        frames,
+    }
+}
+
+fn section(layout: &mut Vec<String>, label: String) {
+    if layout.last() != Some(&label) {
+        layout.push(label);
+    }
+}
+
+/// A collection's name, from its definition block, else its ID.
+fn named(names: &RapidHashMap<Cid, String>, id: &Cid) -> String {
+    names.get(id).cloned().unwrap_or_else(|| id.to_string())
+}
+
+/// Decompresses each frame of `file` on its own, from where the seek table
+/// puts it, answering the uncompressed bytes in order.
+fn frames_alone(file: &[u8], frames: &[SeekTableEntry]) -> Vec<u8> {
+    let mut car = Vec::new();
+    let mut at = 0usize;
+    for entry in frames {
+        let end = at + entry.compressed as usize;
+        let mut alone = FrameReader::new(car::MAX_FRAME).unwrap();
+        alone.feed(&file[at..end]).unwrap();
+        alone.end();
+        let (bytes, read) = alone.next_frame().unwrap().expect("a whole frame");
+        assert_eq!(read, *entry);
+        assert_eq!(bytes.len(), entry.uncompressed as usize);
+        car.extend_from_slice(&bytes);
+        at = end;
+    }
+    car
+}
+
+fn inspect(file: &[u8]) -> Inspection {
+    let mut inspector = Inspector::new().unwrap();
+    inspector.feed(file).unwrap();
+    inspector.finish().unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.format.car")]
+#[mantra_macros::req_test("defra.backup.car.format.records")]
+#[mantra_macros::req_test("defra.backup.car.format.state")]
+#[mantra_macros::req_test("defra.backup.car.format.order")]
+#[mantra_macros::req_test("defra.backup.car.export.snapshot")]
+fn an_export_writes_blocks_links_first_and_reads_one_moment() {
+    workers::block_on(async {
+        let (database, runner) = users().await;
+        add_user(&runner, "Ada").await;
+        add_user(&runner, "Grace").await;
+
+        let options = ExportOptions {
+            collections: Vec::new(),
+            include_keys: false,
+        };
+        let mut stream = db::backup::export_backup(&database, options).await.unwrap();
+        // Written once the export has begun: not in its snapshot.
+        add_user(&runner, "Hedy").await;
+        let mut file = Vec::new();
+        while let Some(chunk) = stream.next().await.unwrap() {
+            file.extend_from_slice(&chunk);
+        }
+
+        let read = read(&file);
+        assert!(read.root_is_header, "the CAR root is the header record");
+        assert_eq!(read.header.kind, BackupKind::Full);
+        assert!(
+            read.header.collections.is_empty(),
+            "every collection is chosen"
+        );
+        assert_eq!(
+            read.layout,
+            ["header", "blocks", "version", "doc User", "trailer"],
+            "definitions, then state, then documents"
+        );
+        assert_eq!(read.docs.len(), 2, "only the documents of the snapshot");
+        assert_eq!(read.versions.len(), 1);
+        assert!(read.versions[0].active, "User's one version is active");
+        assert!(read.policies.is_empty() && read.relationships.is_empty());
+        assert!(read.lenses.is_empty());
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.format.frames")]
+fn an_export_cuts_its_file_into_frames_each_read_alone() {
+    workers::block_on(async {
+        let (database, runner) = users().await;
+        // About 5 MiB of documents: more than one frame of about 4 MiB. Each
+        // name is its own, so each document is too.
+        let name = "n".repeat(100 << 10);
+        for index in 0..50 {
+            add_user(&runner, &format!("{index}{name}")).await;
+        }
+        let file = export(&database, false).await.unwrap();
+
+        let read = read(&file);
+        assert!(read.frames.len() > 1, "{} frames", read.frames.len());
+        let car = frames_alone(&file, &read.frames);
+        assert_eq!(
+            car.len() as u64,
+            read.frames
+                .iter()
+                .map(|entry| u64::from(entry.uncompressed))
+                .sum::<u64>()
+        );
+        assert_eq!(read.docs.len(), 50);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.export.collections")]
+fn an_export_of_an_unknown_collection_is_refused_before_any_byte() {
+    workers::block_on(async {
+        let (database, _runner) = users().await;
+        let options = ExportOptions {
+            collections: vec!["Invalid".into()],
+            include_keys: false,
+        };
+        let Err(error) = db::backup::export_backup(&database, options).await else {
+            panic!("an unknown collection is refused");
+        };
+        assert_eq!(
+            error.to_string(),
+            "failed to get collection: collection not found. Name: Invalid"
+        );
+    })
+    .unwrap();
+}
+
+/// A pruner removes a document's older blocks and keeps its heads, so the
+/// export meets a block a kept block names and the node does not hold.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.export.pruned")]
+fn an_export_names_every_pruned_document_in_docid_order() {
+    workers::block_on(async {
+        let (database, runner) = users().await;
+        let mut pruned = Vec::new();
+        for name in ["Ada", "Grace", "Hedy"] {
+            pruned.push(add_user(&runner, name).await);
+        }
+        let whole = pruned.pop().unwrap();
+        for doc_id in &pruned {
+            run(
+                &runner,
+                format!(
+                    r#"mutation {{ update_User(docID: "{doc_id}", input: {{name: "x"}}) {{ _docID }} }}"#
+                ),
+            )
+            .await;
+            let head = heads(&runner, "User", doc_id).await[0];
+            for parent in block(&database, &head).await.heads.unwrap_or_default() {
+                remove_block(&database, &parent).await;
+            }
+        }
+        pruned.sort();
+
+        let error = refused(&database, false).await;
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot back up documents whose history was pruned: {}",
+                pruned.join(", ")
+            )
+        );
+        assert!(!error.to_string().contains(&whole));
+    })
+    .unwrap();
+}
+
+/// The downsample GC, run for real: a source document's samples older than
+/// the retention before its rollup's last window are pruned, and the export
+/// names the document. The samples are years old, so every window is closed
+/// when the view is added and nothing waits on the clock.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.export.pruned")]
+fn an_export_refuses_a_document_the_downsample_gc_pruned() {
+    const ROLLUP: &str = r#"
+        type MetricRollup @downsample(interval: "1000ms", timeField: "ts", retention: "1400ms") {
+          label: String
+          source_doc_id: String
+          source_height: Int
+          window_start: DateTime
+          window_end: DateTime
+          count: Int
+          sum: Int
+          avg: Float
+          min: Int
+          max: Int
+        }
+    "#;
+    workers::block_on(async {
+        let (database, runner) =
+            node("type Metric { label: String ts: DateTime value: Int }").await;
+        let added = run(
+            &runner,
+            r#"mutation { add_Metric(input: {label: "cpu", ts: "2020-01-01T00:00:00Z", value: 10}) { _docID } }"#
+                .into(),
+        )
+        .await;
+        let source = doc_id(&added["add_Metric"]);
+        for (ts, value) in [
+            ("2020-01-01T00:00:00.500Z", 20),
+            ("2020-01-01T00:00:01Z", 30),
+            ("2020-01-01T00:00:01.500Z", 40),
+        ] {
+            run(
+                &runner,
+                format!(
+                    r#"mutation {{ update_Metric(docID: "{source}", input: {{ts: "{ts}", value: {value}}}) {{ _docID }} }}"#
+                ),
+            )
+            .await;
+        }
+        export(&database, false).await.unwrap();
+
+        DbTransactionRegistry::new(database.clone())
+            .add_view(
+                &RequestContext::ambient(),
+                "Metric { label ts value }",
+                ROLLUP,
+                None,
+                query::QueryLimits::default(),
+            )
+            .await
+            .unwrap();
+        database.gc_downsample_histories(None).await.unwrap();
+
+        let error = refused(&database, false).await;
+        assert_eq!(
+            error.to_string(),
+            format!("cannot back up documents whose history was pruned: {source}")
+        );
+    })
+    .unwrap();
+}
+
+/// A `@branchable` collection's history longer than one segment of its
+/// first walk: every collection block once, each after the blocks it names.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.format.order")]
+fn an_export_writes_a_long_branchable_history_links_first() {
+    workers::block_on(async {
+        let (database, runner) = node("type Log @branchable { n: Int }").await;
+        for n in 0..700 {
+            run(
+                &runner,
+                format!(r#"mutation {{ add_Log(input: {{n: {n}}}) {{ _docID }} }}"#),
+            )
+            .await;
+        }
+        let read = read(&export(&database, false).await.unwrap());
+        assert_eq!(read.docs.len(), 700);
+        assert_eq!(read.twice, Vec::<Cid>::new(), "each block once");
+        assert!(read.collection_blocks.len() >= 700, "a block per commit");
+    })
+    .unwrap();
+}
+
+/// A document purged from a `@branchable` collection keeps its history
+/// there: a block of it the node no longer holds is refused before the
+/// file's first byte, as a document's is.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.format.order")]
+#[mantra_macros::req_test("defra.backup.car.export.stream")]
+fn an_export_refuses_a_purged_history_missing_a_block_before_any_byte() {
+    workers::block_on(async {
+        let (database, runner) = node("type User @branchable { name: String }").await;
+        add_user(&runner, "Ada").await;
+        let purged = add_user(&runner, "Grace").await;
+        let head = heads(&runner, "User", &purged).await[0];
+        let field = block(&database, &head).await.links.unwrap_or_default()[0].link;
+        let purged = document::DocID::from_string(&purged).unwrap();
+        database
+            .purge_by_doc_ids("User", &[purged], None)
+            .await
+            .unwrap();
+        let read = read(&export(&database, false).await.unwrap());
+        assert!(read.collection_blocks.len() >= 2);
+        assert_eq!(read.twice, Vec::<Cid>::new(), "each block once");
+
+        remove_block(&database, &field).await;
+        assert_eq!(
+            refused(&database, false).await.to_string(),
+            format!("the node does not hold block {field}, which the backup needs")
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.export.missing_keys")]
+fn an_export_of_a_document_missing_its_keys_is_refused() {
+    workers::block_on(async {
+        let (database, runner) = users().await;
+        add_user(&runner, "Ada").await;
+        let data = run(
+            &runner,
+            r#"mutation { add_User(input: {name: "Grace"}, encrypt: true) { _docID } }"#.into(),
+        )
+        .await;
+        let encrypted = doc_id(&data["add_User"]);
+        let mut keys = Vec::new();
+        for head in heads(&runner, "User", &encrypted).await {
+            let composite = block(&database, &head).await;
+            keys.extend(composite.encryption);
+            for link in composite.links.unwrap_or_default() {
+                keys.extend(block(&database, &link.link).await.encryption);
+            }
+        }
+        assert!(!keys.is_empty(), "an encrypted document names its keys");
+        for key in &keys {
+            remove_block(&database, key).await;
+        }
+
+        for include_keys in [false, true] {
+            let error = refused(&database, include_keys).await;
+            assert_eq!(
+                error.to_string(),
+                format!("cannot back up documents whose encryption keys are missing: {encrypted}")
+            );
+        }
+    })
+    .unwrap();
+}
+
+const CHUNKED: &str = r#"type Article { body: String @chunk(maxChars: 64) }"#;
+
+/// A chunk document's delete comes after every document, with no record of
+/// its own before it: inspect counts it toward its chunk collection, not the
+/// document written last.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.inspect")]
+fn inspect_counts_a_chunk_delete_toward_its_chunk_collection() {
+    workers::block_on(async {
+        let (database, runner) = node(CHUNKED).await;
+        let body = (0..4)
+            .map(|i| format!("Paragraph {i} is long enough to be a chunk of its own."))
+            .collect::<Vec<_>>()
+            .join("\\n\\n");
+        let data = run(
+            &runner,
+            format!(r#"mutation {{ add_Article(input: {{body: "{body}"}}) {{ _docID }} }}"#),
+        )
+        .await;
+        let article = doc_id(&data["add_Article"]);
+        let before = inspect(&export(&database, false).await.unwrap());
+
+        run(
+            &runner,
+            format!(r#"mutation {{ delete_Article(docID: "{article}") {{ _docID }} }}"#),
+        )
+        .await;
+        let after = inspect(&export(&database, false).await.unwrap());
+
+        let blocks = |inspection: &Inspection, chunks: bool| -> (u64, u64) {
+            inspection
+                .collections
+                .iter()
+                .filter(|c| c.name.as_deref().is_some_and(|n| n != "Article") == chunks)
+                .map(|c| (c.documents, c.blocks))
+                .fold((0, 0), |(d, b), (cd, cb)| (d + cd, b + cb))
+        };
+        let (chunk_docs, chunk_before) = blocks(&before, true);
+        let (_, chunk_after) = blocks(&after, true);
+        let (_, article_before) = blocks(&before, false);
+        let (_, article_after) = blocks(&after, false);
+        assert!(chunk_docs > 1, "the body is cut into chunks");
+        assert_eq!(
+            article_after - article_before,
+            1,
+            "the article's delete counts toward Article"
+        );
+        assert_eq!(
+            chunk_after - chunk_before,
+            chunk_docs,
+            "each chunk's delete counts toward its chunk collection"
+        );
+    })
+    .unwrap();
+}

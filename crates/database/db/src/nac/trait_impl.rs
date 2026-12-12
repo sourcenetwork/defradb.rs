@@ -168,6 +168,9 @@ where
         .map(Some)
         .map_err(|error| super::error::Error::Acp(error.to_string()))?)
     }
+    fn binds_transactions(&self) -> bool {
+        self.nac.supports_transactions()
+    }
     fn edge_refresh_owed(&self) -> storage::corekv::OnCommit {
         self.refresh_edge_on_commit()
     }

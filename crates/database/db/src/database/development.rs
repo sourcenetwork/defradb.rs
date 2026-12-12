@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 pub enum DevelopmentOperation {
     /// The store's keys handed to a caller (Go's `PrintDump`).
     Dump,
-    /// A backup export (Go's `BasicExport`).
+    /// A block backup export, when node access control is off.
     BackupExport,
     /// A backup import (Go's `BasicImport`).
     BackupImport,

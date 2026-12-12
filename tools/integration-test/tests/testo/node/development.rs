@@ -120,18 +120,15 @@ fn a_node_is_not_in_development_mode_by_default() {
 
 #[test]
 #[mantra_macros::req_test("defra.node_options.development.backup")]
+#[mantra_macros::req_test("defra.backup.car.access")]
 fn a_development_node_exports_and_imports_a_backup() {
     let mut actions = node_with_a_document(DEVELOPMENT);
     actions.extend([
         ExportBackup {
             expected_data: json!({
-                "content": m::concat([
-                    json!(r#"{"User":[{"_docID":""#),
-                    m::r("doc0"),
-                    json!(r#"","_docIDNew":""#),
-                    m::r("doc0"),
-                    json!(r#"","name":"Shahzad"}]}"#),
-                ]),
+                "kind": "full",
+                "collections": "all",
+                "holds": [{ "name": "User", "documents": 1 }],
             }),
             ..Default::default()
         }
@@ -147,7 +144,7 @@ fn a_development_node_exports_and_imports_a_backup() {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.node_options.development.backup")]
+#[mantra_macros::req_test("defra.backup.car.access")]
 fn a_node_out_of_development_mode_refuses_a_backup_export() {
     let mut actions = node_with_a_document(NOT_DEVELOPMENT);
     actions.push(
@@ -176,12 +173,13 @@ fn a_node_out_of_development_mode_refuses_a_backup_import() {
     run(integration_test::scenario_id!(), actions);
 }
 
-/// A node out of development mode refuses a backup before it looks at node
-/// access control: a caller a development node would refuse with
-/// `not authorized` gets the development refusal instead.
+/// With node access control on, a backup export is the `backup-export`
+/// permission's to allow, development mode or not
+/// (`defra.backup.car.access`): a node out of development mode refuses a
+/// caller without it as not authorized, and lets its owner export.
 #[test]
-#[mantra_macros::req_test("defra.node_options.development.backup")]
-fn a_node_out_of_development_mode_refuses_a_backup_before_node_access() {
+#[mantra_macros::req_test("defra.backup.car.access")]
+fn a_node_with_node_access_control_exports_by_permission_out_of_development_mode() {
     let mut actions = vec![
         NewNode {
             development: Some(false),
@@ -213,9 +211,11 @@ fn a_node_out_of_development_mode_refuses_a_backup_before_node_access() {
         }
         .into(),
     ];
-    actions.push(
+    actions.extend([
         ExportBackup {
-            expected_error: Some(BACKUP_REFUSED.into()),
+            expected_error: Some(
+                "not authorized to perform operation. Permission: backup-export".into(),
+            ),
             common: Common {
                 identity_seed: Some(2),
                 ..Default::default()
@@ -223,7 +223,20 @@ fn a_node_out_of_development_mode_refuses_a_backup_before_node_access() {
             ..Default::default()
         }
         .into(),
-    );
+        ExportBackup {
+            expected_data: json!({
+                "kind": "full",
+                "collections": "all",
+                "holds": [{ "name": "User", "documents": 1 }],
+            }),
+            common: Common {
+                identity_seed: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ]);
     run(integration_test::scenario_id!(), actions);
 }
 

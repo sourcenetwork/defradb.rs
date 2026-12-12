@@ -477,6 +477,11 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         }
         DbError::AddCollection(source) => collection_status(source.code(), message),
         DbError::NotAuthorized { .. } => HttpError::Unauthorized(message),
+        // An export names its collections in the request: an unknown one is
+        // the request's fault (`defra.backup.car.export.stream`).
+        DbError::Backup(db::backup::BackupError::CollectionNotFound(_)) => {
+            HttpError::BadRequest(message)
+        }
         DbError::View(_)
         | DbError::Backup(_)
         | DbError::Block(_)

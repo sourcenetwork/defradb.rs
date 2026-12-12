@@ -1,9 +1,11 @@
 /-!
 The story: a node is started in development mode or not, with or without a
 purge handler registered, and callers ask it for the operations only a
-development node serves: a dump, a store purge, a backup export or import, a
-lens whose module is read from a file on the node's disk, and a purge of
-node access control (NAC). They come in through the embedded node, the HTTP
+development node serves: a dump, a store purge, a backup import, a lens
+whose module is read from a file on the node's disk, and a purge of node
+access control (NAC); and a backup export on a node with NAC off (with NAC
+on, the export needs the `backup-export` permission instead, and the core
+does not ask for development mode: `BackupExportAccess.tla`). They come in through the embedded node, the HTTP
 API, the CLI (which may carry a `--development` flag of its own) or FFI.
 Each way in forwards the request to the database, which makes one check
 against the node's own option; a purge also needs the handler.
@@ -40,7 +42,7 @@ inductive Operation where
   | dump
   -- `Purge`: the store wiped and the node restarted, `PurgeGate`
   | purge
-  -- `BackupExport`
+  -- `BackupExport`: asked only when NAC is off
   | backupExport
   -- `BackupImport`
   | backupImport

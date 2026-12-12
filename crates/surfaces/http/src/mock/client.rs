@@ -39,6 +39,8 @@ pub struct MockClient {
     allowed: bool,
     added: AtomicUsize,
     imported_on_worker: AtomicBool,
+    /// Whether the node holds any collection an export names.
+    collections: bool,
 }
 
 impl Default for MockClient {
@@ -59,7 +61,15 @@ impl MockClient {
             allowed: true,
             added: AtomicUsize::new(0),
             imported_on_worker: AtomicBool::new(false),
+            collections: true,
         }
+    }
+
+    /// This client on a node holding no collection: an export that names one
+    /// is refused.
+    pub fn without_collections(mut self) -> Self {
+        self.collections = false;
+        self
     }
 
     /// This client on a node without document ACP.
@@ -121,17 +131,6 @@ impl MockClient {
     }
 }
 
-/// The JSON `data` holds, pretty when asked.
-fn exported(data: String, pretty: bool) -> Result<String> {
-    if !pretty {
-        return Ok(data);
-    }
-    let parsed: serde_json::Value = serde_json::from_str(&data)
-        .map_err(|error| BackupError::Export(format!("invalid JSON: {error}")))?;
-    serde_json::to_string_pretty(&parsed)
-        .map_err(|error| BackupError::Export(format!("failed to serialize: {error}")).into())
-}
-
 #[async_trait]
 impl db::Client for MockClient {
     async fn add_collection(
@@ -181,12 +180,20 @@ impl db::Client for MockClient {
     async fn export_backup(
         &self,
         context: &RequestContext,
-        collections: &[String],
-        pretty: bool,
-    ) -> Result<String> {
-        let names: Vec<_> = collections.iter().map(|name| Some(name.as_str())).collect();
+        options: db::backup::ExportOptions,
+    ) -> Result<db::backup::BackupStream> {
+        let names: Vec<_> = options
+            .collections
+            .iter()
+            .map(|name| Some(name.as_str()))
+            .collect();
         self.record("export_backup", context, &names);
-        exported(self.backup.load_clone(), pretty)
+        if let (false, Some(name)) = (self.collections, options.collections.first()) {
+            return Err(BackupError::CollectionNotFound(name.clone()).into());
+        }
+        Ok(db::backup::BackupStream::from_bytes(
+            self.backup.load_clone().into_bytes(),
+        ))
     }
 
     /// Validates `data`, sends one write through `host` and keeps `data` as

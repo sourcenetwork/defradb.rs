@@ -52,13 +52,20 @@ pub struct DefraBackupExportOptions {
     pub identity: usize,
     /// Comma-separated collections to export (null or empty for every one).
     pub collections: *const c_char,
-    /// The format (null or empty for "json", the only one).
+    /// The format: null, empty or "car", the only one.
     pub format: *const c_char,
-    /// Indent the JSON (1=true, 0=false).
+    /// Unused since exports became block backups, which have no layout to
+    /// choose; kept so the fields after it keep their offsets.
     pub pretty: c_int,
     /// Reserved, so the struct has no padding: leave it zero. Short of a C API
     /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved0: u32,
+    /// Write encrypted documents' keys into the backup in plaintext
+    /// (1=true, 0=false); without it an export that reaches an encrypted
+    /// document is refused.
+    pub include_keys: c_int,
+    /// Reserved, so the struct has no padding: leave it zero.
+    pub _reserved1: u32,
 }
 
 /// Options of `defra_backup_import`.
@@ -177,7 +184,8 @@ pub unsafe extern "C" fn defra_lens_set_sized(
     lens::defra_lens_set(target, opts.identity, src, dst, config)
 }
 
-/// Exports the documents the caller can read to the JSON file `filepath`.
+/// Exports a block backup of the collections the options name to the file
+/// `filepath`.
 ///
 /// # Safety
 ///
@@ -195,7 +203,7 @@ pub unsafe extern "C" fn defra_backup_export_sized(
         filepath,
         opts.collections,
         opts.format,
-        opts.pretty,
+        opts.include_keys,
         opts.identity,
     )
 }

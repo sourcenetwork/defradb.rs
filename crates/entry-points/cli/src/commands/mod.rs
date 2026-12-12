@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+mod backup;
 pub mod client;
 mod hub;
 mod identity;
@@ -14,6 +15,7 @@ mod stored_identity;
 mod version;
 pub(crate) mod wizard;
 
+pub use backup::BackupFileArgs;
 pub use client::ClientArgs;
 pub use hub::HubArgs;
 pub use identity::IdentityArgs;

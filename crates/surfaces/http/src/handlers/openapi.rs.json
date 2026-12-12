@@ -190,6 +190,22 @@
         },
         "type": "object"
       },
+      "backup_export_request": {
+        "properties": {
+          "collections": {
+            "description": "The collections to export, each with its chunk collections; every collection when empty or absent.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "includeKeys": {
+            "description": "Write encrypted documents' keys into the backup in plaintext. An export that reaches an encrypted document is refused without it.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "ccip_request": {
         "properties": {
           "data": {
@@ -1430,13 +1446,13 @@
     },
     "/backup/export": {
       "post": {
-        "description": "Export a database backup to file",
+        "description": "Export a block backup: a zstd-compressed CAR of every document of the chosen collections with its whole history, their definitions, policies and relationships, streamed as the response body. Every refusal (a missing `backup-export` permission, development mode, an unknown collection, pruned history, plaintext keys) is an error response before any byte of the backup; a failure after that ends the body without a trailer.",
         "operationId": "export_backup",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/backup_config"
+                "$ref": "#/components/schemas/backup_export_request"
               }
             }
           },
@@ -1444,10 +1460,24 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/success"
+            "content": {
+              "application/vnd.ipld.car+zstd": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The backup file."
           },
           "400": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
+          },
+          "401": {
+            "$ref": "#/components/responses/rust_error"
+          },
+          "403": {
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "tags": [

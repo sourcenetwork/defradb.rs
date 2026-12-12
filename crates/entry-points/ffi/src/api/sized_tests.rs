@@ -284,57 +284,65 @@ fn node_with_owned_users(owner: usize) -> usize {
     node
 }
 
-/// The JSON `node` exports to `file` as `identity`.
-fn export_as(node: usize, file: &std::path::Path, identity: usize) -> serde_json::Value {
+/// `node`'s block backup written to `file`, the options read as a caller of
+/// `size` bytes sends them.
+fn export_sized(node: usize, file: &std::path::Path, opts: &DefraBackupExportOptions, size: u32) {
     let path = cstr(&file.to_string_lossy());
-    let opts = DefraBackupExportOptions {
-        identity,
-        ..zeroed()
-    };
-    ok(unsafe { defra_backup_export_sized(node, path.as_ptr(), &opts, size_of_val(&opts)) });
-    serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    ok(unsafe { defra_backup_export_sized(node, path.as_ptr(), opts, size) });
 }
 
 #[test]
-fn a_backup_export_runs_as_the_caller() {
-    let owner = new_identity();
-    let node = node_with_owned_users(owner);
-    query_as(
+fn a_backup_export_reads_the_options_an_older_caller_sends() {
+    let node = development_node();
+    add_collection(
+        node,
+        "type User { name: String } type Address { city: String }",
+    );
+    query(
         node,
         r#"mutation { add_User(input: {name: "Ada"}) { _docID } }"#,
-        owner,
+    );
+    // An encrypted document: the export needs `include_keys`.
+    query(
+        node,
+        r#"mutation { add_User(input: {name: "Grace"}, encrypt: true) { _docID } }"#,
     );
     let directory = tempfile::tempdir().unwrap();
+    let user = cstr("User");
+    let opts = DefraBackupExportOptions {
+        collections: user.as_ptr(),
+        include_keys: 1,
+        ..zeroed()
+    };
 
-    let as_owner = export_as(node, &directory.path().join("owner.json"), owner);
-    assert_eq!(as_owner["User"][0]["name"], "Ada", "{as_owner}");
-
-    let as_nobody = export_as(node, &directory.path().join("nobody.json"), 0);
-    let exported = as_nobody["User"].as_array().map_or(0, Vec::len);
+    // A caller from before `include_keys` sends the struct up to it: the
+    // field it did not send reads as unset, so the keys are refused.
+    let older = std::mem::offset_of!(DefraBackupExportOptions, include_keys) as u32;
+    let file = directory.path().join("older.car");
+    let path = cstr(&file.to_string_lossy());
     assert_eq!(
-        exported, 0,
-        "a caller with no identity exports no owned document: {as_nobody}"
+        err(unsafe { defra_backup_export_sized(node, path.as_ptr(), &opts, older) }),
+        "the backup would hold plaintext encryption keys: export with --include-keys to allow it"
+    );
+    assert!(!file.exists());
+
+    let file = directory.path().join("current.car");
+    export_sized(node, &file, &opts, size_of_val(&opts));
+    assert_eq!(
+        crate::test_support::backup_collections(&file),
+        [("User".to_string(), 2)]
     );
 
     close(node);
-    defra_identity_free(owner);
 }
 
 #[test]
 fn a_backup_import_runs_as_the_caller() {
     let owner = new_identity();
     let other = new_identity();
-    let source = node_with_owned_users(owner);
-    query_as(
-        source,
-        r#"mutation { add_User(input: {name: "Ada"}) { _docID } }"#,
-        owner,
-    );
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("backup.json");
-    export_as(source, &file, owner);
-    close(source);
-
+    std::fs::write(&file, r#"{"User": [{"name": "Ada"}]}"#).unwrap();
     let target = node_with_owned_users(owner);
     let path = cstr(&file.to_string_lossy());
     let opts = DefraBackupImportOptions { identity: owner };
