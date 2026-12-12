@@ -5,7 +5,7 @@ pub(super) const CRATES: &str = "query, db, http";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Subscription root open",
-        name: "CompleteRequired / EofRequired / ExactFrames / NoFalseFailure",
+        name: "CompleteRequired / EventOrder / EofRequired / ExactFrames / NoFalseFailure",
         axis: Tla,
         anchor: "tools/integration-test/src/actions/query/subscription.rs SubscriptionRequest::open_http; tools/integration-test/src/actions/query/subscription_error_sse.rs read_sse_error, parse_sse_error",
         model_ref: "MC_SubscriptionErrorResponse_*.cfg",

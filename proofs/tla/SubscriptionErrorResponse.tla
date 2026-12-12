@@ -4,7 +4,7 @@
 \* SubscriptionRequest::open_http; tools/integration-test/src/actions/query/
 \* subscription_error_sse.rs read_sse_error and parse_sse_error.
 EXTENDS Naturals, Sequences
-\* Red may omit evidence of completion, clean EOF, or exact frame count.
+\* Red may omit evidence of completion, clean EOF, frame order, or exact count.
 CONSTANT Bypass
 \* Record the wire events, how the read ends, and the helper's verdict.
 VARIABLES frames, end, phase
@@ -20,6 +20,7 @@ Check == /\ phase = "reading"
          /\ phase' = IF (end = "eof" \/ Bypass = "eof")
                         /\ (GoodFrames
                             \/ (Bypass = "complete" /\ frames = <<"next">>)
+                            \/ (Bypass = "order" /\ frames = <<"complete", "next">>)
                             \/ (Bypass = "count" /\ frames = <<"next", "complete", "next">>))
                      THEN "pass" ELSE "fail"
          /\ UNCHANGED <<frames, end>>
@@ -27,6 +28,8 @@ Check == /\ phase = "reading"
 Spec == Init /\ [][Check]_<<frames, end, phase>>
 \* A first next event alone never satisfies the helper.
 CompleteRequired == phase = "pass" => Len(frames) >= 2
+\* A passing refusal starts with next and ends with complete, never reversed.
+EventOrder == phase = "pass" => frames[1] = "next" /\ frames[2] = "complete"
 \* A timeout or read error is not a clean EOF.
 EofRequired == phase = "pass" => end = "eof"
 \* A clean refusal has no events after completion.

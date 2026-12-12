@@ -50,6 +50,10 @@ fn root_fragment_cycle_and_budget_errors_keep_plain_json_transport() {
                 "parse error: Cannot spread fragment \"Loop\" within itself.".into(),
             ),
             (
+                "subscription { Doc { ...A } } fragment A on Doc { ...B } fragment B on Doc { ...A }".into(),
+                "parse error: Cannot spread fragment \"A\" within itself via B.".into(),
+            ),
+            (
                 deep,
                 format!("parse error: query nests fragments more than {limit} deep; raise the node's api.query_max_fragment_nesting (--query-max-fragment-nesting) to allow it"),
             ),
