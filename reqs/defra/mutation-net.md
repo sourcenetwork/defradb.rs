@@ -514,6 +514,15 @@ With a peer subscribed to a branchable collection, a GraphQL mutation whose seco
 
 Two nodes that each list the other as a replicator for a collection continue to converge after one of them, as the other's target, restarts. The restart does not add the replicated collection to the target's P2P collection subscriptions. A document pushed before the restart is present on both. After the restarted target returns and reconnects, an update made on the node that did not restart reaches the restarted node.
 
+# `defra.net.local_only`: Local-only collections never cross P2P replication
+
+- **Parents:** ["defra.collection_version.local_only"]
+- **Scenarios:** ["collection_version::local_directive::explicit_local_sync_is_rejected_on_every_rust_client", "collection_version::local_directive::inbound_push_to_local_collection_stores_nothing", "collection_version::local_directive::local_blocks_do_not_leave_the_source", "collection_version::local_blocks::serving::local_auxiliary_blocks_are_not_served_in_open_mode", "collection_version::local_blocks::serving::shared_auxiliary_blocks_remain_readable_in_controlled_mode", "collection_version::local_blocks::recovery::an_unlinked_local_car_member_does_not_stop_shared_recovery", "sync::coordinator::access_tests::arrival_refusal::an_undecided_gate_answers_both_push_streams"]
+- **Scope:** "Rust-only; Go at the compatibility pin does not parse `@local`"
+
+Gossip, replicator pushes, document sync, branchable sync, push retries, and CAR serving never send blocks from a collection whose definition says `IsLocal: true`. An inbound PushLog head, CAR block or head, or block-sync block for such a collection is rejected before storage or merge, and the refusal is counted in `p2p status`. A receive gate that cannot decide answers the push with a retryable document failure instead of leaving the sender without a reply; in-process testo cannot make the gate's catalog read fail, so that answer is checked by a unit test. Adding a replicator or a P2P collection subscription that explicitly names a local-only collection, or asking document sync or branchable sync for one, fails with `collection is local-only. Name: <name>`; a replicator whose collection list is empty means all replicable collections and therefore skips local-only collections. ACP registration through an external document ACP provider is outside this P2P boundary.
+A local write records the document ownership of detached signature and encryption blocks as well as its composite and field blocks. CAR serving consults that ownership for blocks without their own collection version. An unrelated local-only block included in a shared root's CAR is omitted from storage without refusing or discharging that root; a local-only block reachable from the requested root refuses the root before import.
+
 # `defra.mutation.add.create_alias_key`: A `create_` mutation answers under the name it was asked by
 
 - **Parents:** ["go.mutation.add.basic"]

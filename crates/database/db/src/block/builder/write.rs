@@ -579,6 +579,7 @@ pub(crate) async fn build_document_blocks(
     let mut field_cids: Vec<Cid> = Vec::new();
     let mut initial_field_cids: Vec<Cid> = Vec::new();
     let mut encryption_cids: Vec<Cid> = Vec::new();
+    let mut signature_cids: Vec<Cid> = Vec::new();
 
     let is_create = modified_fields.is_none();
     let snapshot = match heads {
@@ -776,6 +777,7 @@ pub(crate) async fn build_document_blocks(
                 tracing::debug!(field = %field_name, priority = field_priority, "Signing field block");
                 match compute_signature_prepared(&field_block, signer, prepared_inputs) {
                     Ok(Some((sig_cid, sig_cbor))) => {
+                        signature_cids.push(sig_cid);
                         blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
                         tracing::debug!(field = %field_name, sig_cid = %sig_cid, "Field block signed");
                         field_block.signature = Some(sig_cid);
@@ -852,6 +854,7 @@ pub(crate) async fn build_document_blocks(
 
     if let Some(block) = immutable {
         if let Some((sig_cid, sig_cbor)) = block.signature.clone() {
+            signature_cids.push(sig_cid);
             blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
         }
         blockstore_entries.push((cid_bytes(&block.cid), block.bytes.clone()));
@@ -886,6 +889,7 @@ pub(crate) async fn build_document_blocks(
         {
             blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
             composite_block.signature = Some(sig_cid);
+            signature_cids.push(sig_cid);
         }
     }
 
@@ -937,6 +941,7 @@ pub(crate) async fn build_document_blocks(
             doc_id: doc_id_str,
             field_cids,
             encryption_cids,
+            signature_cids,
         },
         batch_signed,
     })
@@ -1058,6 +1063,7 @@ pub(crate) async fn write_delete_block_with_inputs(
         doc_id: doc_id.to_string(),
         field_cids: vec![],
         encryption_cids: vec![],
+        signature_cids: composite_block.signature.into_iter().collect(),
     })
 }
 

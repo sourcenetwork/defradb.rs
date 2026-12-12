@@ -3,16 +3,20 @@
 //! with and then the silent skip; and one on a fetched CAR, before its
 //! blocks are imported. `proofs/tla/ReceiveGate.tla` models them.
 
-use async_trait::async_trait;
-use blockstore::{verify_block_cid, Blockstore};
-use bytes::Bytes;
-use cid::Cid;
-
 use super::SyncCoordinator;
 use crate::error::Error;
 use crate::message::PushLogBroadcast;
 use crate::sync::receive_gate::{ArrivalRefusal, CarBlocks, GateBlocks, SharedReceiveGate};
 use crate::transport::P2PTransport;
+use async_trait::async_trait;
+use blockstore::{verify_block_cid, Blockstore};
+use bytes::Bytes;
+use cid::Cid;
+use defra_core::block::CrdtDelta;
+use defra_core::Block;
+use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
+
+const CAR_CHECK_PAGE: usize = 128;
 
 /// Blocks this node already stores.
 struct StoredBlocks<'a, B>(&'a B);
@@ -33,6 +37,33 @@ where
     B: Blockstore + 'static,
     T: P2PTransport,
 {
+    pub(super) async fn block_is_local_collection(&self, data: &[u8]) -> bool {
+        let Ok(block) = Block::from_dag_cbor(data) else {
+            return false;
+        };
+        if matches!(
+            &block.delta,
+            CrdtDelta::CollectionDefinition(payload) if payload.is_local
+        ) {
+            return true;
+        }
+        if let Some(version_id) = block.delta.collection_version_id() {
+            if self.collection_version_is_local(version_id).await {
+                return true;
+            }
+        }
+        if matches!(&block.delta, CrdtDelta::CollectionDefinition(_)) {
+            if let Some(heads) = &block.heads {
+                for head in heads {
+                    if self.collection_version_is_local(&head.to_string()).await {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Check every pushed document with `gate` before its blocks are fetched
     /// or stored. The merge keeps its own check as the backstop.
     pub fn set_receive_gate(&self, gate: SharedReceiveGate) {
@@ -74,15 +105,29 @@ where
     /// store. `false` when the gate refused it: nothing of it is stored and
     /// nothing fetched. A head whose bytes do not match its CID goes on, so
     /// the ingest refuses it as before.
-    pub(super) async fn gate_arrival(&self, message: &PushLogBroadcast) -> bool {
+    pub(super) async fn gate_arrival(
+        &self,
+        message: &PushLogBroadcast,
+    ) -> crate::error::Result<bool> {
+        if self.collection_is_local(&message.collection_id)
+            || self.block_is_local_collection(&message.block).await
+        {
+            tracing::debug!(
+                doc_id = %message.doc_id,
+                collection_id = %message.collection_id,
+                "Rejected local-only collection push before storage"
+            );
+            self.manager.diagnostics.record_receive_gate_refusal();
+            return Ok(false);
+        }
         let Some(gate) = self.manager.receive_gate.get() else {
-            return true;
+            return Ok(true);
         };
         let Ok(head) = Cid::try_from(message.cid.as_ref()) else {
-            return true;
+            return Ok(true);
         };
         if verify_block_cid(&head, &message.block).is_err() {
-            return true;
+            return Ok(true);
         }
         let stored = StoredBlocks(self.manager.blockstore().as_ref());
         if gate
@@ -92,9 +137,9 @@ where
                 &message.block,
                 &stored,
             )
-            .await
+            .await?
         {
-            return true;
+            return Ok(true);
         }
         tracing::debug!(
             head = %head,
@@ -103,19 +148,55 @@ where
             "Pushed document refused before anything was fetched"
         );
         self.manager.diagnostics.record_receive_gate_refusal();
-        false
+        Ok(false)
     }
 
     /// The check on a CAR fetched for `root`, before its blocks are
     /// imported. `false` when the gate refused the document: the root is
     /// discharged as a terminal skip, as the merge discharges a refusal, so
     /// it is not fetched again.
-    pub(super) async fn gate_fetched(&self, root: &Cid, blocks: &[(Cid, Vec<u8>)]) -> bool {
+    pub(super) async fn gate_fetched(
+        &self,
+        root: &Cid,
+        blocks: &mut Vec<(Cid, Vec<u8>)>,
+    ) -> crate::error::Result<bool> {
+        let mut local = RapidHashSet::new();
+        for (index, (cid, data)) in blocks.iter().enumerate() {
+            if self.block_is_local_collection(data).await {
+                local.insert(*cid);
+            }
+            if (index + 1) % CAR_CHECK_PAGE == 0 {
+                crate::rt::yield_now().await;
+            }
+        }
+        if !local.is_empty() {
+            let stored_root = if blocks.iter().any(|(cid, _)| cid == root) {
+                None
+            } else {
+                self.manager
+                    .blockstore()
+                    .get(root)
+                    .await
+                    .map_err(Error::from_blockstore)?
+            };
+            if car_root_reaches_local(root, blocks, stored_root.as_deref(), &local).await {
+                tracing::debug!(root = %root, "Rejected fetched CAR whose root reaches a local-only collection block");
+                return self.discharge_refused_fetch(root).await;
+            }
+            blocks.retain(|(cid, _)| !local.contains(cid));
+        }
+        let pending = self.manager.pending_dag_snapshot(root);
+        if pending
+            .as_ref()
+            .is_some_and(|pending| self.collection_is_local(&pending.collection_id))
+        {
+            return self.discharge_refused_fetch(root).await;
+        }
         let Some(gate) = self.manager.receive_gate.get() else {
-            return true;
+            return Ok(true);
         };
-        let Some(pending) = self.manager.pending_dag_snapshot(root) else {
-            return true;
+        let Some(pending) = pending else {
+            return Ok(true);
         };
         let stored = StoredBlocks(self.manager.blockstore().as_ref());
         let car = CarBlocks::new(
@@ -125,13 +206,24 @@ where
             Some(&stored),
         );
         let Some(head) = car.block(root).await else {
-            return true;
+            return Ok(true);
         };
-        if gate
+        match gate
             .allows(&pending.collection_id, &pending.doc_id, &head, &car)
             .await
         {
-            return true;
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    root = %root,
+                    doc_id = %pending.doc_id,
+                    collection_id = %pending.collection_id,
+                    %error,
+                    "Receive gate could not decide; the block-sync owner records the failure"
+                );
+                return Err(error);
+            }
         }
         tracing::debug!(
             root = %root,
@@ -139,15 +231,73 @@ where
             collection_id = %pending.collection_id,
             "Fetched document refused before its CAR was imported"
         );
-        match self.manager.mark_as_merged(root).await {
-            // Counted last, so a client that sees the count sees the refusal
-            // settled: nothing of the CAR imported and the root discharged.
-            Ok(()) => self.manager.diagnostics.record_receive_gate_refusal(),
-            // The root stays pending and may be fetched again: not settled.
-            Err(error) => {
-                tracing::warn!(root = %root, %error, "Could not discharge a refused root")
+        self.discharge_refused_fetch(root).await
+    }
+
+    /// Discharge a fetched CAR refused for good, then count it. If the root
+    /// cannot be settled, report the gate unavailable so the fetch stays
+    /// retryable instead of being reported as a successful ingest.
+    async fn discharge_refused_fetch(&self, root: &Cid) -> crate::error::Result<bool> {
+        if let Err(error) = self.manager.mark_as_merged(root).await {
+            tracing::warn!(root = %root, %error, "Could not discharge a refused root");
+            return Err(crate::error::Error::ReceiveGateUnavailable(
+                error.to_string(),
+            ));
+        }
+        self.manager.diagnostics.record_receive_gate_refusal();
+        Ok(false)
+    }
+}
+
+/// An unrelated CAR member cannot decide the requested root's admission.
+async fn car_root_reaches_local(
+    root: &Cid,
+    blocks: &[(Cid, Vec<u8>)],
+    stored_root: Option<&[u8]>,
+    local: &RapidHashSet<Cid>,
+) -> bool {
+    let mut by_cid: RapidHashMap<_, _> = blocks
+        .iter()
+        .map(|(cid, data)| (*cid, data.as_slice()))
+        .collect();
+    if let Some(data) = stored_root {
+        by_cid.entry(*root).or_insert(data);
+    }
+    let mut pending = vec![*root];
+    let mut visited = RapidHashSet::new();
+    visited.insert(*root);
+    let mut checked = 0;
+    while let Some(cid) = pending.pop() {
+        checked += 1;
+        if checked == CAR_CHECK_PAGE {
+            crate::rt::yield_now().await;
+            checked = 0;
+        }
+        if local.contains(&cid) {
+            return true;
+        }
+        let Some(data) = by_cid.get(&cid) else {
+            continue;
+        };
+        let Ok(block) = Block::from_dag_cbor(data) else {
+            continue;
+        };
+        for (index, child) in block
+            .heads
+            .into_iter()
+            .flatten()
+            .chain(block.links.into_iter().flatten().map(|link| link.link))
+            .chain(block.encryption)
+            .chain(block.signature)
+            .enumerate()
+        {
+            if by_cid.contains_key(&child) && visited.insert(child) {
+                pending.push(child);
+            }
+            if (index + 1) % CAR_CHECK_PAGE == 0 {
+                crate::rt::yield_now().await;
             }
         }
-        false
     }
+    false
 }

@@ -122,6 +122,7 @@ where
         )
         .await
     {
+        Ok(BroadcastResult::LocalOnly) => return BroadcastStatus::Success,
         Ok(BroadcastResult::Success) => {
             tracing::debug!(
                 doc_id = %block_result.doc_id,

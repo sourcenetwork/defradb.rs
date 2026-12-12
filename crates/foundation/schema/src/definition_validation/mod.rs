@@ -116,6 +116,7 @@ const UPDATE_VALIDATORS: &[Validator] = &[
     validate_sources_not_redefined,
     validate_source_belongs_to_host,
     validate_branchable_not_mutated,
+    validate_local_not_mutated,
     validate_chunks_not_modified,
 ];
 

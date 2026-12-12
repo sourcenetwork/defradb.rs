@@ -352,6 +352,13 @@ where
                 }
             };
 
+            if collection.schema().is_local {
+                if selected {
+                    return Err(format!("collection is local-only. Name: {col_name}"));
+                }
+                continue;
+            }
+
             let doc_ids = selection::document_ids(
                 &collection,
                 &datastore,
@@ -1131,6 +1138,9 @@ where
     let collection = db
         .find_collection_by_id(collection_id)?
         .ok_or_else(|| crate::Error::CollectionNotFound(collection_id.to_owned()))?;
+    if collection.schema().is_local {
+        return Ok(());
+    }
     let deciding = follow::Deciding::of(db, &collection)
         .map_err(|source| crate::Error::ReplicationRetryFilter(Box::new(source)))?;
     let decision = {
@@ -1417,6 +1427,12 @@ where
     S: Store + 'static,
     T: P2PTransport,
 {
+    if db
+        .find_collection_by_id(collection_id)?
+        .is_some_and(|collection| collection.schema().is_local)
+    {
+        return Ok(());
+    }
     let network = db.network()?;
     let creator = transport.local_peer_id().to_string();
     let txn = db.new_txn(true).await?;

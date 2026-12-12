@@ -9,6 +9,9 @@ mod arrival_refusal;
 #[path = "../../../tests/unit/car_serving.rs"]
 mod car_serving;
 
+#[path = "../../../tests/unit/local_car_admission.rs"]
+mod local_car;
+
 #[path = "../../../tests/unit/cid_check.rs"]
 mod cid_check;
 
@@ -81,6 +84,7 @@ impl BlockClassifier for StaticDataClassifier {
         BlockClass::Data(BlockAcpMeta {
             collection_id: self.collection_id.clone(),
             is_branchable: false,
+            is_local: false,
             policy: None,
             doc_ids: vec!["doc1".to_string()],
         })
@@ -103,6 +107,7 @@ impl BlockClassifier for PayloadOnlyClassifier {
         BlockClass::Data(BlockAcpMeta {
             collection_id: self.collection_id.clone(),
             is_branchable: false,
+            is_local: false,
             policy: None,
             doc_ids: vec!["doc1".to_string()],
         })
@@ -159,6 +164,7 @@ impl BlockClassifier for CollectionHeadClassifier {
         BlockClass::Data(BlockAcpMeta {
             collection_id: self.collection_id.clone(),
             is_branchable: false,
+            is_local: false,
             policy: None,
             // Collection commits are intentionally not mapped to one document.
             doc_ids: Vec::new(),
@@ -408,6 +414,7 @@ where
             shutdown: shutdown.clone(),
             dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::default()),
             filter_matcher: Arc::new(crate::replicator::EqOnlyFilterMatcher),
+            collection_policy: regolith::sync::OnceCell::new(),
         },
         manager,
         access: SyncAccessState {
@@ -4757,8 +4764,8 @@ impl crate::sync::receive_gate::ReceiveGate for RefuseAll {
         _doc_id: &str,
         _head: &[u8],
         _blocks: &dyn crate::sync::receive_gate::GateBlocks,
-    ) -> bool {
-        false
+    ) -> crate::error::Result<bool> {
+        Ok(false)
     }
 }
 
@@ -4791,6 +4798,30 @@ fn gated_document() -> ((Cid, Vec<u8>), (Cid, Vec<u8>)) {
     )
 }
 
+/// A block that arrives before its block-sync query is registered is stored,
+/// so registering the query can finish from the bytes already received.
+#[nuclei::test(threads = 0)]
+async fn a_block_sync_block_before_query_registration_is_stored() {
+    let (coordinator, _events) = create_test_coordinator(
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(PeerStateTracker::new()),
+    );
+    let ((head_cid, head), _) = gated_document();
+
+    coordinator
+        .handle_block_sync_block_received(crate::QueryId(91), head_cid, head)
+        .await
+        .unwrap();
+
+    assert!(coordinator
+        .manager()
+        .blockstore()
+        .has(&head_cid)
+        .await
+        .unwrap());
+}
+
 /// A push the gate refuses on arrival stores nothing and asks for nothing.
 #[nuclei::test(threads = 0)]
 async fn a_push_the_gate_refuses_on_arrival_stores_nothing() {
@@ -4809,7 +4840,7 @@ async fn a_push_the_gate_refuses_on_arrival_stores_nothing() {
         bytes::Bytes::from(head),
     );
 
-    assert!(!coordinator.gate_arrival(&broadcast).await);
+    assert!(!coordinator.gate_arrival(&broadcast).await.unwrap());
     assert!(!coordinator
         .manager()
         .blockstore()

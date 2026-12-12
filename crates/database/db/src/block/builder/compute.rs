@@ -79,6 +79,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
     let mut field_links: Vec<DAGLink> = Vec::with_capacity(field_count);
     let mut field_cids: Vec<Cid> = Vec::with_capacity(field_count);
     let mut encryption_cids: Vec<Cid> = Vec::new();
+    let mut signature_cids: Vec<Cid> = Vec::new();
 
     let priority: u64 = 1; // Always 1 for creates
                            // The first input this pass is missing. The pass goes on past it, so
@@ -220,6 +221,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
         if let Some(signer) = signing_config {
             match compute_signature_prepared(&field_block, signer, prepared_inputs) {
                 Ok(Some((sig_cid, sig_cbor))) => {
+                    signature_cids.push(sig_cid);
                     blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
                     field_block.signature = Some(sig_cid);
                 }
@@ -262,6 +264,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
 
     if let Some(block) = immutable {
         if let Some((sig_cid, sig_cbor)) = block.signature.clone() {
+            signature_cids.push(sig_cid);
             blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
         }
         blockstore_entries.push((cid_bytes(&block.cid), block.bytes.clone()));
@@ -298,6 +301,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
         {
             blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
             composite_block.signature = Some(sig_cid);
+            signature_cids.push(sig_cid);
         } else {
             composite_block.no_owner = false;
         }
@@ -335,6 +339,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
             doc_id: derive_doc_id(&composite_cid),
             field_cids,
             encryption_cids,
+            signature_cids,
         },
     })
 }

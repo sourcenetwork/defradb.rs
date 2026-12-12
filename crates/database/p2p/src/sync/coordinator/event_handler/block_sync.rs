@@ -79,12 +79,39 @@ where
         Ok(())
     }
 
-    pub(super) async fn handle_block_sync_block_received(
+    pub(crate) async fn handle_block_sync_block_received(
         &self,
         query_id: crate::QueryId,
         cid: Cid,
         data: Vec<u8>,
     ) -> Result<()> {
+        if self.block_is_local_collection(&data).await {
+            tracing::debug!(cid = %cid, "Rejecting local-only collection block from block sync");
+            self.manager.diagnostics.record_receive_gate_refusal();
+            return Ok(());
+        }
+        match self.manager.query_root(query_id) {
+            Some(root_cid)
+                if self
+                    .manager
+                    .pending_dag_snapshot(&root_cid)
+                    .is_some_and(|pending| self.collection_is_local(&pending.collection_id)) =>
+            {
+                tracing::debug!(cid = %cid, "Rejecting block sync for local-only collection");
+                self.manager.diagnostics.record_receive_gate_refusal();
+                return Ok(());
+            }
+            Some(_) => {}
+            None => {
+                blockstore::verify_block_cid(&cid, &data)
+                    .map_err(|error| crate::error::blockstore_verify_to_p2p(error, &cid))?;
+                tracing::debug!(
+                    query_id = query_id.0,
+                    cid = %cid,
+                    "Parking verified block-sync block before its query root is registered"
+                );
+            }
+        }
         tracing::info!(
             query_id = query_id.0,
             cid = %cid,
@@ -277,7 +304,10 @@ mod tests {
     use async_trait::async_trait;
     use blockstore::DefraBlockstore;
     use bytes::Bytes;
-    use defra_core::{Block, CompositeDeltaPayload, CrdtDelta, DAGLink, LwwDeltaPayload};
+    use defra_core::{
+        Block, CollectionDefinitionDeltaPayload, CompositeDeltaPayload, CrdtDelta, DAGLink,
+        LwwDeltaPayload,
+    };
     use kovan_queue::seg_queue::SegQueue;
     use std::sync::Arc;
     use std::time::Duration;
@@ -580,6 +610,8 @@ mod tests {
             "registration must not dispatch outside the receiver clock"
         );
 
+        let _ = coordinator.manager().register_query(QueryId(42), root_cid);
+
         coordinator
             .handle_block_sync_block_received(QueryId(42), field_cid, field_block)
             .await
@@ -609,6 +641,38 @@ mod tests {
     }
 
     #[nuclei::test]
+    async fn block_sync_rejects_local_only_collection_definitions_before_storage() {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            TestTransport::new(),
+            blockstore.clone(),
+            crate::network::test_network(),
+            SyncConfig::default(),
+        )
+        .await
+        .expect("coordinator");
+        let block = Block::new(
+            CrdtDelta::CollectionDefinition(Box::new(
+                CollectionDefinitionDeltaPayload::new(1)
+                    .with_name("Secrets")
+                    .with_local(true),
+            )),
+            vec![],
+            vec![],
+        );
+        let bytes = block.to_dag_cbor().unwrap();
+        let cid = block.generate_cid().unwrap();
+
+        coordinator
+            .handle_block_sync_block_received(QueryId(42), cid, bytes)
+            .await
+            .unwrap();
+
+        assert!(!blockstore.has(&cid).await.unwrap());
+    }
+
+    #[nuclei::test]
     async fn block_sync_block_coalesces_without_blocking_the_transport_drain() {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let blockstore = Arc::new(DefraBlockstore::new(store, true));
@@ -622,6 +686,7 @@ mod tests {
         .await
         .expect("coordinator");
         let (cid, block) = create_lww_block("name");
+        let _ = coordinator.manager().register_query(QueryId(42), cid);
         let owner = coordinator
             .manager()
             .process_queue()
@@ -646,6 +711,7 @@ mod tests {
         );
 
         drop(owner);
+        let _ = coordinator.manager().register_query(QueryId(43), cid);
         coordinator
             .handle_block_sync_block_received(QueryId(43), cid, block)
             .await

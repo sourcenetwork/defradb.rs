@@ -8,25 +8,22 @@ use crate::collection::Collection;
 use datastore::NamespaceView;
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn write_branchable_collection_block<S>(
-    _db: &crate::database::DB<S>,
+pub(crate) async fn write_branchable_collection_block(
+    systemstore: &NamespaceView,
     collection_name: &str,
     collection: &Collection,
     blockstore: &NamespaceView,
     headstore: &NamespaceView,
     doc_cid: Cid,
-    _doc_short_id: u64,
+    doc_id: &str,
     context: &RequestContext,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
-) -> query::error::Result<Option<(Cid, Bytes)>>
-where
-    S: storage::corekv::Store + 'static,
-{
+) -> query::error::Result<Option<(Cid, Bytes)>> {
     if !collection.schema().is_branchable {
         return Ok(None);
     }
 
-    let written = write_collection_block_with_inputs(
+    let (cid, bytes) = write_collection_block_with_inputs(
         blockstore,
         headstore,
         collection.resolved_root_id(),
@@ -37,10 +34,15 @@ where
         prepared_inputs,
     )
     .await
-    .map(Some)
     .map_err(|error| error.into_query_error_in(&format!("failed to write collection block for branchable mutation on collection {collection_name}")))?;
-
-    Ok(written)
+    let block = defra_core::Block::from_dag_cbor(&bytes)
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    for owned in std::iter::once(&cid).chain(block.signature.as_ref()) {
+        crate::docid::map::set_block_doc_id_mapping(systemstore, &CidText::new(owned), doc_id)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    }
+    Ok(Some((cid, bytes)))
 }
 
 /// Persist a local UPDATE: write the document's changed parts and maintain
@@ -333,18 +335,18 @@ pub(crate) async fn register_created_doc(
 }
 
 /// Record block ownership (`/d/b/{cid}/{docID}`) for every block produced by
-/// a mutation: the composite, each field block, and each encryption block.
+/// a mutation: the composite, fields, encryption blocks, and detached signatures.
 pub(crate) async fn register_block_doc_id_mappings(
     systemstore: &NamespaceView,
     block_result: &BlockResult,
     doc_id: &str,
 ) -> query::error::Result<()> {
-    let mut cids = Vec::with_capacity(1 + block_result.field_cids.len());
-    cids.push(block_result.cid);
-    cids.extend(block_result.field_cids.iter().copied());
-    cids.extend(block_result.encryption_cids.iter().copied());
-    for cid in cids {
-        crate::docid::map::set_block_doc_id_mapping(systemstore, &CidText::new(&cid), doc_id)
+    for cid in std::iter::once(&block_result.cid)
+        .chain(&block_result.field_cids)
+        .chain(&block_result.encryption_cids)
+        .chain(&block_result.signature_cids)
+    {
+        crate::docid::map::set_block_doc_id_mapping(systemstore, &CidText::new(cid), doc_id)
             .await
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
     }

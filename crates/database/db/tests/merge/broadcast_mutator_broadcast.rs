@@ -32,6 +32,7 @@ fn head() -> BlockResult {
         doc_id: "doc".to_string(),
         field_cids: vec![],
         encryption_cids: vec![],
+        signature_cids: vec![],
     }
 }
 

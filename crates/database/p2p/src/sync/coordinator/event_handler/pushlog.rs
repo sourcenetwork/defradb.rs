@@ -167,19 +167,25 @@ where
         // A push refused for good is answered with the refusal. A document
         // the receive gate skips is a deliberate skip: the push is answered
         // as handled. Either way nothing of it is stored or fetched.
+        // A gate that cannot decide still answers: its error goes back to the
+        // sender as a document failure, so the push stays retryable.
         let process_result = if let Some(refusal) = self.arrival_refusal(&broadcast).await {
             Err(refusal)
-        } else if self.gate_arrival(&broadcast).await {
-            self.manager
-                .process_pushlog_from_dag_provider(
-                    &broadcast,
-                    Some(peer_id.as_str()),
-                    is_explicit_replicator,
-                    None,
-                )
-                .await
         } else {
-            Ok(())
+            match self.gate_arrival(&broadcast).await {
+                Ok(true) => {
+                    self.manager
+                        .process_pushlog_from_dag_provider(
+                            &broadcast,
+                            Some(peer_id.as_str()),
+                            is_explicit_replicator,
+                            None,
+                        )
+                        .await
+                }
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            }
         };
 
         if let Some(e) = process_result
@@ -286,17 +292,21 @@ where
         // A replicator's direct push meets the receive gate too.
         let process_result = if let Some(refusal) = self.arrival_refusal(&broadcast).await {
             Err(refusal)
-        } else if self.gate_arrival(&broadcast).await {
-            self.manager
-                .process_pushlog_from_dag_provider(
-                    &broadcast,
-                    Some(peer_id.as_str()),
-                    is_explicit_replicator,
-                    explicit_replay_authorization,
-                )
-                .await
         } else {
-            Ok(())
+            match self.gate_arrival(&broadcast).await {
+                Ok(true) => {
+                    self.manager
+                        .process_pushlog_from_dag_provider(
+                            &broadcast,
+                            Some(peer_id.as_str()),
+                            is_explicit_replicator,
+                            explicit_replay_authorization,
+                        )
+                        .await
+                }
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            }
         };
 
         let mut reply = build_pushlog_reply(

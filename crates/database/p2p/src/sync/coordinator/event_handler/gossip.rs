@@ -49,8 +49,13 @@ where
         // configured relay must not confer its merge authorization on a
         // different origin principal carried by the envelope.
         // Gossip has no reply: a head refused for good is dropped and counted.
-        if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
+        if self.arrival_refusal(&message).await.is_some() {
             return Ok(());
+        }
+        match self.gate_arrival(&message).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(error) => return Err(error),
         }
         let outcome = if recovery_source.as_str() == propagation_source.as_str() {
             self.manager
@@ -92,16 +97,20 @@ where
         let kept = match self.authorize_gossip_hint(&propagation_source, &message, &topic) {
             // A head the receive gate refuses is not stored, kept or counted.
             Ok(None) => Ok(()),
-            Ok(Some(_))
-                if self.arrival_refusal(&message).await.is_some()
-                    || !self.gate_arrival(&message).await =>
-            {
-                Ok(())
-            }
             Ok(Some(recovery_source)) => {
-                self.manager
-                    .defer_gossip_head(&message, recovery_source.as_str())
-                    .await
+                if self.arrival_refusal(&message).await.is_some() {
+                    Ok(())
+                } else {
+                    match self.gate_arrival(&message).await {
+                        Ok(true) => {
+                            self.manager
+                                .defer_gossip_head(&message, recovery_source.as_str())
+                                .await
+                        }
+                        Ok(false) => Ok(()),
+                        Err(error) => Err(error),
+                    }
+                }
             }
             Err(error) => Err(error),
         };
@@ -130,8 +139,21 @@ where
             return;
         };
         // A head the receive gate refuses was never owed, so it is no drop.
-        if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
+        if self.arrival_refusal(&message).await.is_some() {
             return;
+        }
+        match self.gate_arrival(&message).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                tracing::warn!(
+                    peer_id = %propagation_source,
+                    doc_id = %message.doc_id,
+                    %error,
+                    "Receive gate could not decide about a dropped gossip head"
+                );
+                return;
+            }
         }
         let _ = self
             .manager

@@ -98,13 +98,12 @@ async fn remove_checked(
             collection.name()
         ))
     })?;
-    crate::docid::map::set_block_doc_id_mapping(
+    crate::write::autocommit::helpers::register_block_doc_id_mappings(
         &target.systemstore,
-        &block.cid.to_string(),
+        &block,
         &doc_id.to_string(),
     )
-    .await
-    .map_err(|e| QueryError::execution(e.to_string()))?;
+    .await?;
     Ok(Some(Removed {
         doc_id,
         block,

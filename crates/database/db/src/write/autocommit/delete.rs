@@ -1,4 +1,4 @@
-use super::helpers::write_branchable_collection_block;
+use super::helpers::{register_block_doc_id_mappings, write_branchable_collection_block};
 use super::*;
 use events::{Message, Update};
 use storage::corekv::OnCommit;
@@ -352,21 +352,15 @@ where
             )
             .await
             .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
-            crate::docid::map::set_block_doc_id_mapping(
-                &systemstore,
-                &block_result.cid.to_string(),
-                &doc_id_string,
-            )
-            .await
-            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+            register_block_doc_id_mappings(&systemstore, &block_result, &doc_id_string).await?;
             let col_data = write_branchable_collection_block(
-                &self.db,
+                &systemstore,
                 &attempt.collection_name,
                 &collection,
                 &blockstore,
                 &headstore,
                 block_result.cid,
-                doc_short_id,
+                &block_result.doc_id,
                 &attempt.context,
                 attempt.prepared_inputs.as_ref(),
             )
@@ -603,21 +597,20 @@ where
                 )
                 .await
                 .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
-                crate::docid::map::set_block_doc_id_mapping(
+                register_block_doc_id_mappings(
                     &systemstore,
-                    &block_result.cid.to_string(),
+                    &block_result,
                     &canonical_id.to_string(),
                 )
-                .await
-                .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+                .await?;
                 let col_data = write_branchable_collection_block(
-                    &self.db,
+                    &systemstore,
                     &attempt.collection_name,
                     &collection,
                     &blockstore,
                     &headstore,
                     block_result.cid,
-                    doc_short_id,
+                    &block_result.doc_id,
                     &attempt.context,
                     attempt.prepared_inputs.as_ref(),
                 )
