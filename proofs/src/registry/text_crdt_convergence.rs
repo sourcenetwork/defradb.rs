@@ -18,7 +18,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/building-blocks/crdt/src/fugue.rs Tree::apply, Tree::attach, merge_text; crates/building-blocks/crdt/src/fugue_checkpoint.rs replay, critical_steps; crates/building-blocks/crdt/src/field/text.rs TextField (block_data, CausalCrdt diff, block_op, replay, merge_from, check_version, nil_heads); crates/database/db/src/merge/merge_handler/field_causal.rs merge_field_causal, critical_block, causal_history; crates/database/db/src/write/autocommit/helpers.rs apply_field_ops; crates/database/db/src/definition/migration/helpers.rs changes_block_state; crates/building-blocks/crdt/src/fugue_tests.rs, crates/building-blocks/crdt/src/field/testing.rs check_causal, crates/database/db/tests/merge/text_merge.rs",
         model_ref: "MC_TextCrdt_{Green,Red_ArrivalOrder,Red_NoCausalBuffer,Red_CurrentText,Red_NextNode,Red_CommonAncestor,Red_NullLast}.cfg",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/merge/text_merge.rs concurrent_edits_of_one_text_keep_both_on_every_node; crates/building-blocks/crdt/src/fugue_tests.rs concurrent_inserts_at_one_spot_keep_each_run_whole_in_id_order, an_edit_concurrent_with_a_delete_still_finds_its_spot",
+        bound_by: "crates/database/db/tests/merge/text_merge.rs concurrent_edits_of_one_text_keep_both_on_every_node; crates/building-blocks/crdt/src/fugue_tests.rs concurrent_inserts_at_one_spot_keep_each_run_whole_in_id_order, an_edit_concurrent_with_a_delete_still_finds_its_spot; tools/integration-test/tests/testo/net/simple/replicator/crdt/text.rs peers_editing_one_text_apart_converge_with_both_edits",
     },
     Property {
         // Fugue's rule puts an inserted character right after its left origin
@@ -34,5 +34,25 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "TextCrdt.{Fugue,Span,Compact} (lake build)",
         tiers: &[Contract],
         bound_by: "crates/building-blocks/crdt/src/fugue_tests.rs a_linear_history_is_its_ops_applied_in_turn, concurrent_inserts_at_one_spot_keep_each_run_whole_in_id_order, concurrent_deletes_of_one_character_remove_it_once, a_folded_replay_matches_an_unfolded_one, a_long_churning_history_replays_in_bounded_nodes",
+    },
+    Property {
+        // Direct crate tests distinguish oversized counts and signed spans
+        // from supported lengths. Replay tests separately check fallback.
+        family: "Text CRDT convergence",
+        name: "INV_RecordedLengthChecked / INV_OperationReplayIgnoresCount / INV_SpanWidthChecked / INV_FallbackUsesFullReplay / INV_OrdinaryReplayAvailable: the version check validates its count, operation decoding ignores unused counts, and an unavailable base span uses full history",
+        axis: Tla,
+        anchor: "crates/building-blocks/crdt/src/field/text.rs TextField (CausalCrdt::block_op, check_version, merge_from); crates/building-blocks/crdt/src/fugue.rs merge_text, BaseSpan::checked; crates/database/db/src/merge/merge_handler/field_causal.rs merge_field_causal, causal_block, concurrent_value",
+        model_ref: "MC_TextReplayBounds_{Green,Red_NoRecordedCheck,Red_NoSignedSpanCheck,Red_NoFallback}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/building-blocks/crdt/tests/field_contract.rs text_version_counts_characters_in_its_own_version, an_out_of_range_own_version_count_has_a_specific_error; crates/building-blocks/crdt/src/fugue_tests.rs a_base_span_checks_the_signed_index_width, a_merge_that_does_not_fit_the_stored_text_asks_for_a_full_replay",
+    },
+    Property {
+        family: "Text CRDT convergence",
+        name: "chooseReplay_span_iff / wide_base_uses_full_replay / lawful_replay_preserved: checked shortcut selection and preservation of the full-replay text",
+        axis: Lean,
+        anchor: "crates/building-blocks/crdt/src/field/text.rs TextField (CausalCrdt::merge_from, replay); crates/building-blocks/crdt/src/fugue.rs merge_text; crates/database/db/src/merge/merge_handler/field_causal.rs concurrent_value",
+        model_ref: "TextCrdt.ReplayBounds (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/building-blocks/crdt/src/fugue_tests.rs merging_from_any_critical_block_matches_a_full_replay, a_base_span_checks_the_signed_index_width, a_merge_that_does_not_fit_the_stored_text_asks_for_a_full_replay",
     },
 ];

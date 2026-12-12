@@ -589,6 +589,15 @@ struct Character<'history> {
     deleted: bool,
 }
 
+/// A placeholder length known to fit the signed index used by replay.
+struct BaseSpan(usize);
+
+impl BaseSpan {
+    fn checked(len: usize) -> Option<Self> {
+        isize::try_from(len).ok().map(|_| Self(len))
+    }
+}
+
 /// The text after merging the block `new` into a Text field, replayed from a
 /// critical block: one that every other block of the field comes before or
 /// after. `blocks` are the blocks after it, `new` among them; a parent they
@@ -597,8 +606,9 @@ struct Character<'history> {
 /// text of every block but `new`, which supplies the characters the
 /// placeholders stand for.
 ///
-/// Returns `None` when `current` is not the text the other blocks leave, or a
-/// block already builds on `new`; the caller then replays the whole history.
+/// Returns `None` when `current` is not the text the other blocks leave, a
+/// block already builds on `new`, or `base` is too wide to be one span on this
+/// host; the caller then replays the whole history.
 pub fn merge_text(
     current: &str,
     base: usize,
@@ -611,6 +621,11 @@ pub fn merge_text(
     {
         return Ok(None);
     }
+    // A critical block's base normally comes from a checked text version.
+    // Keep the host index bound at span construction for direct callers too.
+    let Some(base) = BaseSpan::checked(base) else {
+        return Ok(None);
+    };
     let (tree, full) = build(blocks, Some(base))?;
     let Some(new_step) = tree.ids.iter().position(|id| *id == new) else {
         return Err(Error::MergeError(
@@ -686,9 +701,9 @@ fn characters(blocks: &[TextBlock]) -> Result<Vec<Character<'_>>> {
 /// too. With `base`, the tree starts from that many placeholder characters,
 /// and a parent outside `blocks` stands for them; without it, every parent is
 /// in `blocks`.
-fn build(blocks: &[TextBlock], base: Option<usize>) -> Result<(Tree<'_>, Vec<usize>)> {
+fn build(blocks: &[TextBlock], base: Option<BaseSpan>) -> Result<(Tree<'_>, Vec<usize>)> {
     let history = History::of(blocks, base.is_some())?;
-    let mut tree = Tree::with_placeholder(history.ids, base.unwrap_or(0));
+    let mut tree = Tree::with_placeholder(history.ids, base.map_or(0, |span| span.0));
     for (step, &index) in history.order.iter().enumerate() {
         let mut next_offset = 0;
         for op in &blocks[index].ops {
