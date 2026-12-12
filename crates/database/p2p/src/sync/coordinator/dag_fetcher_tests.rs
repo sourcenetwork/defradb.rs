@@ -1996,6 +1996,7 @@ async fn clock_owned_fetch_with_busy_permit(peer_busy: bool) {
             collection_id: "collection".to_string(),
             head_priority: None,
             creator: "creator".to_string(),
+            omitted_links: false,
             missing: RapidHashSet::from_iter([child_cid]),
             source_peer: Some(peer.to_string()),
             alternate_providers: Vec::new(),

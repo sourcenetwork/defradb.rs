@@ -6,6 +6,33 @@ pub(super) const CRATES: &str = "p2p, db-merge, storage, embedded, defra-node";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "PendingFrontier.resident_bounded / absent_eligible / refill_selects_next / promoted_within_bound / promoted_not_duplicated — rebuilding a bounded window from a full walk does not discard a dependency, and live provider evidence can displace old fallbacks without growing their rotation",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/sync/manager/pending.rs PendingDagRegistry::insert, replace_missing; crates/database/p2p/src/sync/manager/process/pending_dag.rs awaits_block; crates/database/p2p/src/sync/coordinator/dag_context.rs with_discovered_provider",
+        model_ref: "PendingFrontier (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/pending_frontier.rs ordinary_document_heads_refill_their_own_pending_windows; crates/database/p2p/src/sync/manager/process/pushlog.rs capacity_admits_an_omitted_leaf_after_the_window_refills; crates/database/p2p/src/sync/replication/tests.rs discovered_provider_is_promoted_within_the_rotation_bound",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_Window / INV_DependencyAskable / INV_PublicationRaceAskable / INV_Uncertain / INV_WaitWithoutReservation / INV_FirstRequestWalksOnce / INV_OffWindowProvider / LIVE_RefillCompletes — bounded windows keep omitted, raced and unresolved dependencies askable, and one opening walk supplies live provider evidence after the handler releases the reservation before its local wait",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/manager/pending.rs PendingDagRegistry::insert, replace_missing_omitting, advance_waiters; crates/database/p2p/src/sync/manager/process/pending_dag.rs retry_pending_dag, awaits_block; crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner; crates/database/p2p/src/sync/coordinator/event_handler/gossip.rs handle_gossip_message; crates/database/p2p/src/sync/replication/handlers.rs handle_dag_needs_fetch; crates/database/p2p/src/sync/coordinator/dag_fetcher.rs poll_fetch_dag; crates/database/p2p/src/sync/coordinator/dag_context.rs providers_for, with_discovered_provider",
+        model_ref: "MC_PendingFrontier_{Green,Red_Unbounded,Red_NoRefill,Red_OnlyResident,Red_ForgetSkipped,Red_ForgetUnknown,Red_NoPublicationCheck,Red_HeldAtHeadWait,Red_TwoWalks,Red_ResidentProviders}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/pending_frontier.rs ordinary_document_heads_refill_their_own_pending_windows; crates/database/p2p/src/sync/manager/process/pushlog.rs capacity_admits_an_omitted_leaf_after_the_window_refills; crates/database/p2p/tests/unit/dag_readiness.rs failed_refill_still_admits_the_off_window_leaf, failed_push_walk_still_admits_nested_dependency, unreadable_root_does_not_mask_another_roots_dependency, advance_with_a_stored_child_admits_its_missing_leaf, a_child_arrival_during_frontier_publication_keeps_its_parent_askable; crates/database/p2p/src/sync/manager/process/pending_dag_tests.rs a_skipped_refill_records_the_omission, an_unreadable_root_is_not_a_missing_dependency; crates/database/p2p/src/sync/coordinator/event_handler/mod.rs gossip_head_is_deferred_when_frontier_lookup_is_inconclusive; crates/database/p2p/src/sync/replication/tests.rs sourceless_dispatch_requests_off_window_link_from_its_provider, dispatch_releases_peer_permit_and_walks_once",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_NewWaiterAdmitted — a negative probe cannot veto a waiter published before admission decides",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/manager/process/pending_dag.rs awaits_block; crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner",
+        model_ref: "MC_PendingFrontierProbe_{Green,Red_NoWaiterRecheck}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/p2p/tests/unit/dag_readiness.rs a_negative_probe_rechecks_a_waiter_published_while_suspended",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
         name: "LocalFetchPermit.released_before_send / release_preserves_queue",
         axis: Lean,
         anchor: "crates/database/p2p/src/sync/coordinator/dag_fetcher.rs poll_fetch_dag",

@@ -21,6 +21,7 @@ use crate::ReplicatorInfo;
 use async_trait::async_trait;
 use blockstore::{Blockstore, DefraBlockstore};
 use cid::Cid;
+use regolith::sync::OnceCell;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -158,6 +159,43 @@ impl NoopTransport {
     }
 }
 
+/// A `sync_blocks` request as issued: (providers, missing).
+type RecordedSyncRequest = (Vec<PeerId>, Vec<Cid>);
+
+/// A gate the test releases to let the handler's awaits finish.
+#[derive(Clone, Default)]
+struct Gate(Arc<regolith::sync::Notify>);
+
+impl Gate {
+    fn release(&self) {
+        self.0.notify_waiters();
+    }
+
+    async fn wait(&self) {
+        self.0.notified().await;
+    }
+}
+
+/// A head provider that holds every document-heads lookup open until its gate
+/// is released, so a test can observe the handler suspended in that await.
+struct GatedHeads {
+    gate: Gate,
+    lookups: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl crate::sync::head_provider::DocumentHeadProvider for GatedHeads {
+    async fn get_document_heads(&self, _doc_id: &str) -> P2PResult<Vec<Cid>> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        self.gate.wait().await;
+        Ok(Vec::new())
+    }
+
+    async fn get_collection_heads(&self, _collection_id: &str) -> P2PResult<Vec<Cid>> {
+        Ok(Vec::new())
+    }
+}
+
 #[derive(Clone)]
 struct PollFetchTransport {
     peer_id: PeerId,
@@ -174,6 +212,10 @@ struct PollFetchTransport {
     car_served_bytes: Arc<AtomicUsize>,
     sync_blocks_calls: Arc<AtomicUsize>,
     sync_requested_cids: Arc<AtomicUsize>,
+    sync_requests: Arc<OnceCell<RecordedSyncRequest>>,
+    /// Holds every `sync_blocks` request open, so a test can read state as of
+    /// the first request.
+    request_gate: Option<Gate>,
     sync_present_blocks: Arc<AtomicUsize>,
     sync_served_blocks: Arc<AtomicUsize>,
     sync_served_bytes: Arc<AtomicUsize>,
@@ -202,6 +244,8 @@ impl PollFetchTransport {
             car_served_bytes: Arc::new(AtomicUsize::new(0)),
             sync_blocks_calls: Arc::new(AtomicUsize::new(0)),
             sync_requested_cids: Arc::new(AtomicUsize::new(0)),
+            sync_requests: Arc::new(OnceCell::new()),
+            request_gate: None,
             sync_present_blocks: Arc::new(AtomicUsize::new(0)),
             sync_served_blocks: Arc::new(AtomicUsize::new(0)),
             sync_served_bytes: Arc::new(AtomicUsize::new(0)),
@@ -229,6 +273,8 @@ impl PollFetchTransport {
             car_served_bytes: Arc::new(AtomicUsize::new(0)),
             sync_blocks_calls: Arc::new(AtomicUsize::new(0)),
             sync_requested_cids: Arc::new(AtomicUsize::new(0)),
+            sync_requests: Arc::new(OnceCell::new()),
+            request_gate: None,
             sync_present_blocks: Arc::new(AtomicUsize::new(0)),
             sync_served_blocks: Arc::new(AtomicUsize::new(0)),
             sync_served_bytes: Arc::new(AtomicUsize::new(0)),
@@ -263,6 +309,17 @@ impl PollFetchTransport {
 
     fn sync_blocks_calls(&self) -> usize {
         self.sync_blocks_calls.load(Ordering::SeqCst)
+    }
+
+    /// A transport that holds its block requests open until released.
+    fn with_gate(mut self, gate: Gate) -> Self {
+        self.request_gate = Some(gate);
+        self
+    }
+
+    /// The `sync_blocks` requests issued, as (providers, missing).
+    fn sync_requests(&self) -> Option<RecordedSyncRequest> {
+        self.sync_requests.get().cloned()
     }
 
     fn sync_requested_cids(&self) -> usize {
@@ -432,9 +489,13 @@ impl P2PTransport for PollFetchTransport {
     async fn sync_blocks(
         &self,
         root: Cid,
-        _providers: Vec<PeerId>,
+        providers: Vec<PeerId>,
         missing: Vec<Cid>,
     ) -> P2PResult<QueryId> {
+        let _ = self.sync_requests.set((providers, missing.clone()));
+        if let Some(gate) = &self.request_gate {
+            gate.wait().await;
+        }
         self.sync_blocks_calls.fetch_add(1, Ordering::SeqCst);
         self.sync_requested_cids
             .fetch_add(missing.len(), Ordering::SeqCst);
@@ -3330,4 +3391,353 @@ async fn heads_already_merged_is_an_applied_skip_without_a_merge() {
         other => panic!("expected an applied terminal skip, got {other:?}"),
     }
     assert_eq!(handler.calls(), 0);
+}
+
+/// A restored record with no source asks for the links its walk named, and
+/// names the peers that advertised them - not unrelated peers that happen to
+/// be connected.
+#[nuclei::test]
+async fn sourceless_dispatch_requests_off_window_link_from_its_provider() {
+    use defra_core::{Block, CompositeDeltaPayload, CrdtDelta, DAGLink, LwwDeltaPayload};
+
+    let store = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let leaf = |name: &str| {
+        let block = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: name.to_string(),
+                priority: 1,
+                collection_version_id: "schema1".to_string(),
+                data: name.as_bytes().to_vec(),
+            }),
+            vec![],
+            vec![],
+        );
+        let cid = block.generate_cid().unwrap();
+        let data = block.to_dag_cbor().unwrap();
+        (cid, data)
+    };
+    let (on_window, on_window_data) = leaf("onwindow");
+    let (off_window, off_window_data) = leaf("offwindow");
+    let root_block = Block::new(
+        CrdtDelta::Composite(CompositeDeltaPayload {
+            collection_version_id: "schema1".to_string(),
+            priority: 1,
+            status: 1,
+        }),
+        vec![],
+        vec![DAGLink::new("a", on_window), DAGLink::new("b", off_window)],
+    );
+    let root_data = root_block.to_dag_cbor().unwrap();
+    let root_cid = root_block.generate_cid().unwrap();
+    store.put(&root_cid, &root_data).await.unwrap();
+    let _ = (&on_window_data, &off_window_data);
+
+    let transport = PollFetchTransport::new(store.clone(), on_window, vec![]);
+    let transport_handle = transport.clone();
+    let (coordinator, mut events) = crate::sync::coordinator::SyncCoordinator::with_access_control(
+        transport,
+        store.clone(),
+        crate::network::test_network(),
+        crate::sync::SyncConfig {
+            max_pending_frontier_per_root: 1,
+            ..crate::sync::SyncConfig::default()
+        },
+        AccessMode::Open,
+        Arc::new(crate::ReplicatorRegistry::new()),
+        Arc::new(crate::sync::collection_store::MemoryCollectionStorage::default()),
+        Arc::new(EqOnlyFilterMatcher),
+    )
+    .await
+    .unwrap();
+    transport_handle.set_sync_completion(coordinator.manager().block_sync_completion_tracker());
+
+    coordinator.peer_state().peer_connected("advertiser");
+    coordinator
+        .peer_state()
+        .peer_has_cid("advertiser", off_window);
+    coordinator.peer_state().peer_connected("unrelated");
+
+    let mut dag = crate::sync::manager::PendingDag {
+        doc_id: "doc".to_string(),
+        collection_id: "schema1".to_string(),
+        head_priority: None,
+        creator: "creator".to_string(),
+        missing: Default::default(),
+        omitted_links: false,
+        source_peer: None,
+        // No fallbacks: an empty provider list must fall back to the
+        // connection, so excluding it proves the advertiser was used.
+        alternate_providers: Vec::new(),
+        is_explicit_replicator: false,
+        explicit_replay_authorization: None,
+        is_recovery_registered: true,
+        inserted_at: web_time::Instant::now(),
+        attempts: 0,
+        fetch_failures: 0,
+        last_fetch_error: None,
+        next_retry_at: crate::rt::time::Instant::now(),
+        key_arrival_pending: false,
+        dispatches: 0,
+        incomplete_attempts: 0,
+        merge_continuation: false,
+        estimates: Default::default(),
+        origin: crate::sync::manager::pending::PendingOrigin::Push,
+        storage_blocker: None,
+    };
+    dag.missing.insert(on_window);
+    assert!(coordinator
+        .manager()
+        .insert_pending_dag_for_test(root_cid, dag));
+
+    assert_eq!(
+        coordinator.dispatch_due_pending_dag_fetches_for_test(crate::rt::time::Instant::now()),
+        1
+    );
+    let event = crate::rt::time::timeout(Duration::from_secs(1), events.recv())
+        .await
+        .expect("DagNeedsFetch")
+        .expect("event");
+    let result = process_event(
+        &coordinator,
+        event,
+        &TestMergeHandler::new(true, false),
+        &ReplicationConfig::default(),
+    )
+    .await;
+    assert!(
+        matches!(result, ReplicationResult::BlockSyncFetchStarted { .. }),
+        "sourceless dispatch starts block sync: {result:?}"
+    );
+
+    let (providers, missing) = transport_handle
+        .sync_requests()
+        .expect("a request was issued");
+    assert!(
+        missing.contains(&off_window),
+        "the omitted link is requested: {missing:?}"
+    );
+    assert!(
+        providers.contains(&PeerId::new("advertiser".to_string())),
+        "its advertiser is named: {providers:?}"
+    );
+    assert!(
+        !providers.contains(&PeerId::new("source-peer".to_string())),
+        "the fallback connection is not named when the advertiser is known: {providers:?}"
+    );
+}
+
+/// Dispatch hands the peer's reservation over before it awaits anything, so a
+/// root waiting behind that peer can proceed while the first fetch is still in
+/// flight.
+#[nuclei::test]
+async fn dispatch_releases_peer_permit_and_walks_once() {
+    use defra_core::{Block, CompositeDeltaPayload, CrdtDelta, DAGLink, LwwDeltaPayload};
+    let store = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let transport = PollFetchTransport::new(store.clone(), make_cid(b"leaf"), vec![]);
+    let transport_handle = transport.clone();
+    let gate = Gate::default();
+    let head_lookups = Arc::new(AtomicUsize::new(0));
+    // Never released: the fetch stays at its first block request, so the walk
+    // count read there is the count before that request.
+    let transport = transport_handle.clone().with_gate(Gate::default());
+    let (coordinator, mut events) = crate::sync::coordinator::SyncCoordinator::with_head_provider(
+        transport,
+        store.clone(),
+        crate::network::test_network(),
+        crate::sync::SyncConfig {
+            max_concurrent_dag_fetches: 1,
+            max_pending_frontier_per_root: 1,
+            ..crate::sync::SyncConfig::default()
+        },
+        AccessMode::Open,
+        Arc::new(crate::ReplicatorRegistry::new()),
+        Arc::new(crate::sync::collection_store::MemoryCollectionStorage::default()),
+        Arc::new(GatedHeads {
+            gate: gate.clone(),
+            lookups: head_lookups.clone(),
+        }),
+        Arc::new(EqOnlyFilterMatcher),
+    )
+    .await
+    .unwrap();
+    transport_handle.set_sync_completion(coordinator.manager().block_sync_completion_tracker());
+
+    // A source-known, incomplete root: its source peer is reserved on dispatch.
+    // The root names one absent child, so its walk has something to request.
+    let child_block = Block::new(
+        CrdtDelta::Lww(LwwDeltaPayload {
+            field_name: "child".to_string(),
+            priority: 1,
+            collection_version_id: "schema1".to_string(),
+            data: b"child".to_vec(),
+        }),
+        vec![],
+        vec![],
+    );
+    let child_cid = child_block.generate_cid().unwrap();
+    let child_data = child_block.to_dag_cbor().unwrap();
+    let root_block = Block::new(
+        CrdtDelta::Composite(CompositeDeltaPayload {
+            collection_version_id: "schema1".to_string(),
+            priority: 1,
+            status: 1,
+        }),
+        vec![],
+        vec![DAGLink::new("child", child_cid)],
+    );
+    let root_data = root_block.to_dag_cbor().unwrap();
+    let root_cid = root_block.generate_cid().unwrap();
+    store.put(&root_cid, &root_data).await.unwrap();
+    let _ = child_data;
+    let mut dag = crate::sync::manager::PendingDag {
+        doc_id: "doc".to_string(),
+        collection_id: "schema1".to_string(),
+        head_priority: None,
+        creator: "creator".to_string(),
+        missing: Default::default(),
+        omitted_links: false,
+        source_peer: Some("source-peer".to_string()),
+        alternate_providers: Vec::new(),
+        is_explicit_replicator: false,
+        explicit_replay_authorization: None,
+        is_recovery_registered: true,
+        inserted_at: web_time::Instant::now(),
+        attempts: 0,
+        fetch_failures: 0,
+        last_fetch_error: None,
+        next_retry_at: crate::rt::time::Instant::now(),
+        key_arrival_pending: false,
+        dispatches: 0,
+        incomplete_attempts: 0,
+        merge_continuation: false,
+        estimates: Default::default(),
+        origin: crate::sync::manager::pending::PendingOrigin::Push,
+        storage_blocker: None,
+    };
+    dag.missing.insert(child_cid);
+
+    assert!(coordinator
+        .manager()
+        .insert_pending_dag_for_test(root_cid, dag));
+
+    assert_eq!(
+        coordinator.dispatch_due_pending_dag_fetches_for_test(crate::rt::time::Instant::now()),
+        1
+    );
+    // The clock took the source peer's only permit.
+    assert!(
+        coordinator
+            .dag_fetch_limiter()
+            .try_reserve_peer("source-peer")
+            .is_none(),
+        "dispatch reserves the source peer"
+    );
+
+    let event = crate::rt::time::timeout(Duration::from_secs(1), events.recv())
+        .await
+        .expect("DagNeedsFetch")
+        .expect("event");
+    let walks_before = coordinator
+        .manager()
+        .diagnostics()
+        .snapshot()
+        .missing_link_walks
+        .completed;
+    let observed = transport_handle.clone();
+    let gate_for_observer = gate.clone();
+    let limiter_probe = async {
+        crate::rt::time::timeout(Duration::from_secs(1), async {
+            while head_lookups.load(Ordering::SeqCst) == 0 {
+                crate::rt::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the handler reaches its document-heads lookup");
+        // The handler is suspended inside its own await: its reservation must
+        // already be free.
+        let probe = coordinator
+            .dag_fetch_limiter()
+            .try_reserve_peer("source-peer");
+        let released = probe.is_some();
+        // The probe must not hold the permit while the fetch runs.
+        drop(probe);
+        gate_for_observer.release();
+        // The first block request is served by the fixture's `sync_blocks`,
+        // which records the request before answering it.
+        crate::rt::time::timeout(Duration::from_secs(1), async {
+            while observed.sync_requests().is_none() {
+                crate::rt::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the fetch issues its first block request");
+        let walks = coordinator
+            .manager()
+            .diagnostics()
+            .snapshot()
+            .missing_link_walks
+            .completed;
+        (released, walks)
+    };
+    let handler = TestMergeHandler::new(true, false);
+    let config = ReplicationConfig::default();
+    let process = process_event(&coordinator, event, &handler, &config);
+    let (_result, (released, walks_at_first_request)) = futures::join!(process, limiter_probe);
+    assert!(
+        released,
+        "the handler released the source peer's permit before its awaits"
+    );
+    // The handler walks nothing itself: the fetch's opening walk is the only
+    // one, and it has completed by the time the request is issued.
+    assert_eq!(
+        walks_at_first_request - walks_before,
+        1,
+        "one opening walk before the first block request"
+    );
+}
+
+/// A discovered peer already known as a fallback is promoted, not appended past
+/// the rotation bound, and live evidence is never displaced by an unanswered
+/// alternate.
+#[nuclei::test]
+async fn discovered_provider_is_promoted_within_the_rotation_bound() {
+    use crate::sync::coordinator::dag_context::DagFetchContext;
+
+    let peer = |name: &str| crate::transport::PeerId::new(name.to_string());
+    let source = peer("source");
+    let context = DagFetchContext::new(
+        "doc".to_string(),
+        "schema1".to_string(),
+        "creator".to_string(),
+        source.clone(),
+    )
+    .with_alternate_providers(vec![peer("offline-a"), peer("offline-b"), peer("live-c")]);
+
+    // `live-c` is already the last fallback; discovering it promotes it.
+    let context = context
+        .with_discovered_provider(peer("live-c"))
+        .with_discovered_provider(peer("live-d"));
+
+    let providers = context.providers();
+    let head: Vec<_> = providers
+        .iter()
+        .take(3)
+        .map(|peer| peer.as_str().to_string())
+        .collect();
+    assert_eq!(
+        head,
+        vec!["source", "live-c", "live-d"],
+        "live evidence comes first: {providers:?}"
+    );
+    assert_eq!(
+        providers.len(),
+        1 + crate::sync::pending_store::MAX_PENDING_DAG_ALTERNATE_PROVIDERS,
+        "the rotation stays bounded: {providers:?}"
+    );
 }

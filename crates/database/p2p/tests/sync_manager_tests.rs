@@ -674,7 +674,7 @@ async fn test_process_pushlog_pending_capacity_returns_typed_error() {
         result
     );
     assert_eq!(manager.pending_dag_count(), 1, "registration was dropped");
-    // Cheap shed happens before verification, storage, and DAG decoding.
+    // The rejected block never reaches storage.
     assert!(!blockstore.has(&comp_b_cid).await.unwrap());
 }
 

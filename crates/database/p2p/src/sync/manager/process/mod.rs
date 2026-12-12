@@ -221,7 +221,9 @@ where
             event_tx,
             dispatch_lane: Arc::clone(&dispatch_lane),
             peer_state,
-            pending_dags: Arc::new(SharedPendingDags::default()),
+            pending_dags: Arc::new(SharedPendingDags::with_frontier_limit(
+                config.max_pending_frontier_per_root.max(1),
+            )),
             pending_dag_ready: regolith::sync::Notify::new(),
             durable_only_ready: Arc::new(regolith::sync::Notify::new()),
             pending_occupancy: crate::sync::arbitration::PendingOccupancy::default(),
