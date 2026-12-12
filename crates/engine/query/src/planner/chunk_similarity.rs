@@ -68,28 +68,24 @@ impl Planner {
     ) -> Vec<IndexDescription> {
         let mut indexes = collection.indexes.clone();
         let candidates = self.chunk_collections(collection);
-        for field in &select.fields {
-            let Requestable::Similarity(similarity) = field else {
-                continue;
-            };
+        for similarity in crate::planner::vector_routing::similarities(select) {
             let Some(chunks) = collection
                 .chunk_embedding(&similarity.target_field, candidates.iter().map(Arc::as_ref))
             else {
                 continue;
             };
-            indexes.extend(
-                chunks
-                    .indexes
-                    .iter()
-                    .filter(|index| {
-                        index.vector().is_some()
-                            && index
-                                .fields
-                                .first()
-                                .is_some_and(|field| field.name == similarity.target_field)
-                    })
-                    .cloned(),
-            );
+            // A GROUP child may name an index already held; twice would read as ambiguous.
+            for index in chunks.indexes.iter().filter(|index| {
+                index.vector().is_some()
+                    && index
+                        .fields
+                        .first()
+                        .is_some_and(|field| field.name == similarity.target_field)
+            }) {
+                if !indexes.iter().any(|held| held.name == index.name) {
+                    indexes.push(index.clone());
+                }
+            }
         }
         indexes
     }

@@ -746,10 +746,7 @@ where
     ) -> Result<Vec<schema::IndexDescription>> {
         let mut indexes = collection.indexes.clone();
         let mut chunk_collections: Option<Vec<Arc<CollectionVersion>>> = None;
-        for field in &select.fields {
-            let crate::mapper::Requestable::Similarity(similarity) = field else {
-                continue;
-            };
+        for similarity in crate::planner::vector_routing::similarities(select) {
             if chunk_collections.is_none() {
                 let mut chunks = Vec::new();
                 for name in collection.chunk_collection_names() {

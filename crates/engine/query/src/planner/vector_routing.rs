@@ -275,21 +275,30 @@ pub fn refuse_unrouted_graph_only(
     Ok(())
 }
 
-/// `select`'s graph-only similarities and those of its `GROUP` children.
-fn graph_only_similarities(select: &Select) -> Vec<&Similarity> {
+/// Every similarity `select` scores, its `GROUP` children's included; every walk
+/// uses it so the index list and the refusal agree.
+pub fn similarities(select: &Select) -> Vec<&Similarity> {
     let mut similarities = Vec::new();
+    collect_similarities(select, &mut similarities);
+    similarities
+}
+
+fn collect_similarities<'a>(select: &'a Select, found: &mut Vec<&'a Similarity>) {
     for field in &select.fields {
         match field {
-            Requestable::Similarity(similarity) if !similarity.include_pending => {
-                similarities.push(similarity);
-            }
-            Requestable::Select(nested) if nested.is_group() => {
-                similarities.extend(graph_only_similarities(nested));
-            }
+            Requestable::Similarity(similarity) => found.push(similarity),
+            Requestable::Select(nested) if nested.is_group() => collect_similarities(nested, found),
             _ => {}
         }
     }
-    similarities
+}
+
+/// `select`'s graph-only similarities and those of its `GROUP` children.
+fn graph_only_similarities(select: &Select) -> Vec<&Similarity> {
+    similarities(select)
+        .into_iter()
+        .filter(|similarity| !similarity.include_pending)
+        .collect()
 }
 
 /// The warning a declined routing raises, or `None` when there is nothing worth

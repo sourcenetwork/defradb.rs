@@ -227,6 +227,22 @@ fn a_graph_only_grouped_chunk_query_is_refused() {
     run(integration_test::scenario_id!(), actions);
 }
 
+/// A GROUP's similarity reads the parent's chunk index, so it is refused the same way.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk")]
+fn a_graph_only_grouped_query_on_a_chunk_embedding_is_refused() {
+    let mut actions = articles(UNTRAINED_DISKANN);
+    actions.push(
+        Request {
+            request: "query { Article(groupBy: [title], limit: 2) { title GROUP(limit: 2, order: {_alias: {score: DESC}}) { score: SIMILARITY(body_v: {vector: [1, 0, 0], includePending: false}) } } }".into(),
+            expected_error: Some(UNROUTED_ERROR.into()),
+            ..Default::default()
+        }
+        .into(),
+    );
+    run(integration_test::scenario_id!(), actions);
+}
+
 /// A `GROUP` is a virtual field, not a relation, so the open check resolves it
 /// through its parent collection.
 #[test]
