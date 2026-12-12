@@ -12,7 +12,7 @@ impl Node {
     /// and store it there first.
     ///
     /// The keyring holds 64 bytes, the 32-byte seed then the 32-byte public
-    /// key; the seed is what the pinc peer id comes from.
+    /// key; the seed is what the hybrid pinc identity is derived from.
     pub(super) fn init_peer_key(config: &Config) -> Result<Zeroizing<[u8; 32]>> {
         use keyring::PEER_KEY;
 

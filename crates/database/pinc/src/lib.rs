@@ -1,7 +1,7 @@
 //! DefraDB's P2P transport: a node over a pinc endpoint.
 //!
 //! Built on pinc's async facade (`sourcenetwork/pinc`), native only. It
-//! carries what DefraDB needs: identity from the shared Ed25519 seed, dial by
+//! carries what DefraDB needs: a hybrid identity derived from the shared Ed25519 seed, dial by
 //! address or by a peer id seen before, every request service with its reply
 //! on the request's own stream, CAR sync, urgency by service class, admission
 //! and revocation, path info, `network_change`, peer exchange (peers of a peer
@@ -27,6 +27,7 @@
 
 mod addr;
 mod admission;
+mod admission_probe;
 mod carrier_stream;
 mod command;
 mod config;
@@ -41,6 +42,7 @@ mod hub;
 mod hub_carrier;
 mod hub_members;
 mod hub_ticket;
+mod identity;
 mod inbound_budget;
 mod local_link;
 mod node_carrier;
@@ -71,6 +73,7 @@ pub use error::{Error, Result};
 pub use hub::{spawn_hub, HubConfig};
 pub use hub_members::{hub_member_count, HubRefusals, MAX_COUNTED_PEERS};
 pub use hub_ticket::{check_hub_count, check_hub_tickets};
+pub use identity::peer_id_from_seed;
 pub use inbound_budget::peer_share_bytes;
 /// An in-memory radio for tests of local links.
 #[cfg(any(test, feature = "testing"))]
@@ -90,6 +93,18 @@ pub use stream_protocols::{
 pub use token::PincResponseToken;
 pub use topics::PublishStats;
 pub use transport::{PincPeerIdentityResolver, PincTransport};
+
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn verify_signed_sender_for_testing<M>(
+    peer_id: &p2p::transport::PeerId,
+    msg: &mut M,
+) -> Result<()>
+where
+    M: p2p::message::Message + serde::Serialize,
+{
+    serve::verify_signed_sender(peer_id, msg).map_err(Error::from)
+}
 
 /// The sync coordinator over the pinc transport.
 pub type PincSyncCoordinator<B> = p2p::SyncCoordinator<B, PincTransport>;

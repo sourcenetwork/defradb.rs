@@ -38,8 +38,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use ed25519_dalek::Verifier as _;
 use pinc::{Event, Hosted, NodeId};
+use pinc_crypto::IdentityAlg;
 use tracing::{debug, warn};
 
 use p2p::error::{Error, Result};
@@ -526,12 +526,18 @@ fn authenticate_origin(broadcast: &mut PushLogBroadcast, publisher: &PeerId) -> 
     let origin = match (
         broadcast.source_peer_id.clone(),
         broadcast.origin_signature.as_deref(),
+        broadcast.source_public_key.as_deref(),
     ) {
-        (Some(claimed), Some(signature)) if claimed != publisher.as_str() => {
-            verify_origin(&claimed, signature, &broadcast.origin_signing_bytes()?)?;
+        (Some(claimed), Some(signature), public_key) if claimed != publisher.as_str() => {
+            verify_origin(
+                &claimed,
+                public_key,
+                signature,
+                &broadcast.origin_signing_bytes()?,
+            )?;
             claimed
         }
-        (None, Some(_)) => return Err(Error::InvalidSignature),
+        (None, Some(_), _) => return Err(Error::InvalidSignature),
         _ => publisher.to_string(),
     };
     broadcast.source_peer_id = Some(origin.clone());
@@ -540,15 +546,24 @@ fn authenticate_origin(broadcast: &mut PushLogBroadcast, publisher: &PeerId) -> 
     Ok(())
 }
 
-fn verify_origin(claimed: &str, signature: &[u8], signed: &[u8]) -> Result<()> {
-    let key: [u8; 32] = hex::decode(claimed)
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| Error::InvalidPeerId(format!("not a pinc peer id: {claimed}")))?;
-    let key = ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(|_| Error::InvalidSignature)?;
-    let signature =
-        ed25519_dalek::Signature::from_slice(signature).map_err(|_| Error::InvalidSignature)?;
-    key.verify(signed, &signature)
+fn verify_origin(
+    claimed: &str,
+    public_key: Option<&[u8]>,
+    signature: &[u8],
+    signed: &[u8],
+) -> Result<()> {
+    let node = pinc::node_from_str(claimed)
+        .map_err(|_| Error::InvalidPeerId(format!("not a pinc peer id: {claimed}")))?;
+    let public_key = match public_key {
+        Some(public_key) => public_key,
+        None if node.alg == IdentityAlg::Ed25519 => &node.bytes,
+        None => {
+            return Err(Error::PublicKeyDecode(format!(
+                "origin {claimed} requires a source public key"
+            )));
+        }
+    };
+    pinc_crypto::identity::verify_node(&node, public_key, signed, signature)
         .map_err(|_| Error::InvalidSignature)
 }
 
@@ -570,5 +585,81 @@ fn record_decode_failure(origin: &PeerId, topic: &str, payload: &[u8], error: &p
         warn!(peer_id = %origin, topic, message_size = payload.len(), total_failures = count, %error, "undecodable pinc head hint");
     } else {
         debug!(peer_id = %origin, topic, total_failures = count, %error, "undecodable pinc head hint");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use ed25519_dalek::Signer as _;
+    use pinc_crypto::{IdentityAlg, Keypair};
+
+    use super::authenticate_origin;
+    use p2p::message::PushLogBroadcast;
+    use p2p::transport::PeerId;
+
+    fn signed_origin() -> (Keypair, PushLogBroadcast) {
+        let seed = crate::identity::hybrid_seed(&[3; 32]);
+        let key = Keypair::from_seed(IdentityAlg::Hybrid, seed.as_slice()).unwrap();
+        let mut public_key = vec![0; IdentityAlg::Hybrid.public_key_len()];
+        let len = key.public_key(&mut public_key).unwrap();
+        public_key.truncate(len);
+        let mut broadcast = PushLogBroadcast::new(
+            "doc".into(),
+            Bytes::from_static(&[1]),
+            "collection".into(),
+            "creator".into(),
+            Bytes::from_static(&[2]),
+        );
+        broadcast.source_peer_id = Some(pinc::node_to_string(&key.node_id()));
+        broadcast.source_public_key = Some(public_key);
+        let bytes = broadcast.origin_signing_bytes().unwrap();
+        let mut signature = vec![0; IdentityAlg::Hybrid.signature_len()];
+        let len = key.sign(&bytes, &mut signature).unwrap();
+        signature.truncate(len);
+        broadcast.origin_signature = Some(signature);
+        (key, broadcast)
+    }
+
+    #[test]
+    fn a_relayed_hybrid_origin_signature_verifies() {
+        let (_origin, mut broadcast) = signed_origin();
+        authenticate_origin(&mut broadcast, &PeerId::new("peer".into())).unwrap();
+    }
+
+    #[test]
+    fn a_relayed_hybrid_origin_signature_with_an_invalid_half_is_refused() {
+        for half in [0, IdentityAlg::Hybrid.signature_len() - 1] {
+            let (_origin, mut broadcast) = signed_origin();
+            broadcast.origin_signature.as_mut().unwrap()[half] ^= 1;
+            assert!(authenticate_origin(&mut broadcast, &PeerId::new("peer".into())).is_err());
+        }
+    }
+
+    #[test]
+    fn a_relayed_hybrid_origin_without_a_public_key_is_refused_as_missing_its_key() {
+        let (_origin, mut broadcast) = signed_origin();
+        broadcast.source_public_key = None;
+        assert!(matches!(
+            authenticate_origin(&mut broadcast, &PeerId::new("peer".into())),
+            Err(p2p::Error::PublicKeyDecode(_))
+        ));
+    }
+
+    #[test]
+    fn a_relayed_legacy_ed25519_origin_without_a_public_key_still_verifies() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+        let mut broadcast = PushLogBroadcast::new(
+            "doc".into(),
+            Bytes::from_static(&[1]),
+            "collection".into(),
+            "creator".into(),
+            Bytes::from_static(&[2]),
+        );
+        broadcast.source_peer_id = Some(hex::encode(key.verifying_key().to_bytes()));
+        let bytes = broadcast.origin_signing_bytes().unwrap();
+        broadcast.origin_signature = Some(key.sign(&bytes).to_bytes().to_vec());
+
+        authenticate_origin(&mut broadcast, &PeerId::new("peer".into())).unwrap();
     }
 }

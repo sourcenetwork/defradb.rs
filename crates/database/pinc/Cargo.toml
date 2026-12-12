@@ -29,7 +29,7 @@ telemetry = { path = "../../building-blocks/telemetry" }
 net = { path = "../../building-blocks/net", default-features = false }
 pinc = { workspace = true }
 # The identity algorithm of a local link's proven peer.
-pinc-crypto = "0.1.0"
+pinc-crypto = { workspace = true }
 nuclei = { workspace = true }
 # Tells a session pinc carries through a relay from a direct one.
 pinc-core = { workspace = true }
@@ -64,6 +64,8 @@ identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
 # What pinc reads a local link's address as.
 pinc-core = "0.1.0"
+# Exercise the upstream signed-record encoder at its actual maximum size.
+pinc-connect = "0.1.0"
 
 [lints]
 workspace = true

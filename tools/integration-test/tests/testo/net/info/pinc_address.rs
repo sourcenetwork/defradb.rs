@@ -34,7 +34,7 @@ fn peer_info_and_active_peers_list_pinc_addresses() {
         }
         .into(),
         PeerInfo {
-            expected_data: json!({ "addresses": [m::pinc_address()] }),
+            expected_data: json!({ "addresses": [m::hybrid_pinc_address()] }),
             common: Common {
                 node: Some("db0".into()),
                 ..Default::default()
@@ -52,7 +52,7 @@ fn peer_info_and_active_peers_list_pinc_addresses() {
         }
         .into(),
         ActivePeers {
-            expected_data: json!({ "addresses": [m::pinc_address()] }),
+            expected_data: json!({ "addresses": [m::hybrid_pinc_address()] }),
             common: Common {
                 node: Some("db1".into()),
                 ..Default::default()
@@ -61,7 +61,7 @@ fn peer_info_and_active_peers_list_pinc_addresses() {
         }
         .into(),
         ActivePeers {
-            expected_data: json!({ "addresses": [m::pinc_address()] }),
+            expected_data: json!({ "addresses": [m::hybrid_pinc_address()] }),
             common: Common {
                 node: Some("db0".into()),
                 ..Default::default()

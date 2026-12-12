@@ -138,3 +138,22 @@ fn loopback_connect_and_pushlog() {
         bench_pinc().await;
     });
 }
+
+#[test]
+#[ignore = "a benchmark: run it alone with --nocapture"]
+fn explicit_dial_admission() {
+    super::run(async {
+        let mut samples = Vec::with_capacity(CONNECTS);
+        for _ in 0..CONNECTS {
+            let a = super::TestNode::spawn().await;
+            let b = super::TestNode::spawn().await;
+            let addrs = b.transport.listen_addresses().await.unwrap();
+            let started = Instant::now();
+            a.transport.dial_explicit(&b.id, addrs).await.unwrap();
+            samples.push(started.elapsed());
+            a.shutdown().await;
+            b.shutdown().await;
+        }
+        report("pinc explicit dial admission", &mut samples);
+    });
+}

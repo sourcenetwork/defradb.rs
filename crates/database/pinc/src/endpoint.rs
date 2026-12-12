@@ -27,6 +27,7 @@ use p2p::transport::{MessageId, PeerAddr, PeerConnectionInfo, PeerId, TransportE
 
 use super::addr::{advertised, node_id, node_to_peer_id, socket_addrs};
 use super::admission::Allowlist;
+use super::admission_probe::{confirm_serving, AdmissionCheck};
 use super::carrier_stream::CarrierStream;
 use super::command::{Command, Reply};
 use super::config::PincEndpointConfig;
@@ -35,6 +36,7 @@ use super::disconnect_gate::{DisconnectGate, PincAdmission};
 use super::fetch_stats::FetchStats;
 use super::hub::limits;
 use super::hub_ticket::hubs;
+use super::identity::pinc_identity;
 use super::inbound_budget::InboundBudget;
 use super::local_link::bridge::LinkBridge;
 use super::local_link::io::RoutedIo;
@@ -107,10 +109,31 @@ pub async fn spawn_endpoint(
     Arc<ReplicatorRegistry>,
     edge::Task<()>,
 )> {
-    let (command_tx, command_rx) = mpsc::channel::<Command>(COMMAND_CAPACITY);
-    let (running, stopped) = oneshot::channel::<()>();
     let (event_tx, event_rx) =
         p2p::sync::dispatch_queue::<TransportEvent<PincResponseToken>>(EVENT_LANE_CAPACITY);
+    spawn_endpoint_with_events(config, edge, event_tx, event_rx).await
+}
+
+#[cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "the returned edge task retains its edge-owned join and cancellation contract"
+    )
+)]
+pub(super) async fn spawn_endpoint_with_events(
+    config: PincEndpointConfig,
+    edge: edge::Edge,
+    event_tx: EventSender,
+    event_rx: EventReceiver,
+) -> PincResult<(
+    PincTransport,
+    EventReceiver,
+    Arc<ReplicatorRegistry>,
+    edge::Task<()>,
+)> {
+    let (command_tx, command_rx) = mpsc::channel::<Command>(COMMAND_CAPACITY);
+    let (running, stopped) = oneshot::channel::<()>();
     let (ready_tx, ready_rx) = oneshot::channel::<PincResult<SocketAddr>>();
     let replicators = Arc::new(ReplicatorRegistry::new());
     let publishes = Arc::new(PublishCounters::default());
@@ -144,7 +167,7 @@ pub async fn spawn_endpoint(
         Arc::clone(&replicators),
         publishes,
         fetch_stats,
-    );
+    )?;
     Ok((transport, event_rx, replicators, task))
 }
 
@@ -228,18 +251,11 @@ async fn run(
                 let (queues, shared) = links.port.take().ok_or_else(|| {
                     Error::InvalidConfig("a local links port serves one endpoint".to_string())
                 })?;
-                let me = pinc::NodeId {
-                    alg: pinc_crypto::IdentityAlg::Ed25519,
-                    bytes: ed25519_dalek::SigningKey::from_bytes(&config.seed)
-                        .verifying_key()
-                        .to_bytes(),
-                };
                 let (bridge, io) = LinkBridge::new(
                     Arc::clone(&links.host),
                     links.max_links,
                     shared,
-                    &config.seed,
-                    me,
+                    super::identity::PincIdentity::from_ed_seed(&config.seed)?,
                     local.is_ipv6(),
                 );
                 Some((bridge, io, queues))
@@ -251,8 +267,7 @@ async fn run(
         let directory = PeerDirectory::default();
         let (rels, wss) = hubs(&config.hubs)?;
         let base = pinc::Pinc::builder()
-            .seed(&config.seed)
-            .map_err(|source| PincError::protocol("pinc identity", source))?
+            .identity(pinc_identity(&config.seed)?)
             .alpn(ALPN_MUX)
             .local_addr(local)
             .limits(limits(config.max_connections))
@@ -672,7 +687,26 @@ where
         peer: &NodeId,
         direct: Vec<SocketAddr>,
     ) -> Result<Connection<H>> {
+        self.connection_checked(peer, direct, AdmissionCheck::Answered)
+            .await
+    }
+
+    async fn connection_checked(
+        self: &Rc<Self>,
+        peer: &NodeId,
+        direct: Vec<SocketAddr>,
+        check: AdmissionCheck,
+    ) -> Result<Connection<H>> {
+        if !self.gate.may_dial(peer) {
+            return Err(Error::Transport(format!(
+                "peer {} was explicitly disconnected",
+                node_to_peer_id(peer)
+            )));
+        }
         if let Some(connection) = self.link(peer) {
+            if matches!(check, AdmissionCheck::Serving) {
+                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await?;
+            }
             return Ok(connection);
         }
         for addr in &direct {
@@ -691,7 +725,18 @@ where
         let connection = p2p::rt::time::timeout(CONNECT_TIMEOUT, dial)
             .await
             .map_err(|_| Error::ConnectionTimeout(node_to_peer_id(peer).to_string()))?
-            .map_err(|error| pinc_error("dial", error))?;
+            .map_err(|error| match check {
+                AdmissionCheck::Serving => super::admission_probe::dial_error(error),
+                AdmissionCheck::Answered => pinc_error("dial", error),
+            })?;
+        if matches!(check, AdmissionCheck::Serving) {
+            if let Err(error) =
+                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await
+            {
+                connection.close(0).await;
+                return Err(error);
+            }
+        }
         self.connected(connection.clone()).await;
         Ok(connection)
     }
@@ -745,10 +790,15 @@ where
                             "peer {peer_id} was explicitly disconnected"
                         )));
                     }
+                    let check = if explicit {
+                        AdmissionCheck::Serving
+                    } else {
+                        AdmissionCheck::Answered
+                    };
                     dialer
-                        .connection(&peer, socket_addrs(&addrs))
-                        .await
-                        .map(drop)
+                        .connection_checked(&peer, socket_addrs(&addrs), check)
+                        .await?;
+                    Ok(())
                 });
             }
             Command::Disconnect { peer_id, reply } => {

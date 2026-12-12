@@ -10,7 +10,16 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
+
+fn execute(case: TestCase) {
+    TestCase {
+        client_types: Some(&[ClientType::InProcess]),
+        ..case
+    }
+    .execute();
+}
 
 fn on(node: &str) -> Common {
     Common {
@@ -89,7 +98,7 @@ fn pair() -> Vec<Actions> {
 #[test]
 #[mantra_macros::req_test("defra.proximity.configuration")]
 fn a_node_with_local_links_and_no_transport_does_not_build() {
-    TestCase {
+    execute(TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![NewNode {
             local_links: Some(Box::default()),
@@ -99,8 +108,7 @@ fn a_node_with_local_links_and_no_transport_does_not_build() {
         }
         .into()],
         ..Default::default()
-    }
-    .execute();
+    });
 }
 
 #[test]
@@ -113,7 +121,7 @@ fn a_node_with_room_for_no_links_does_not_build() {
             "invalid configuration: max_links must be 1 to 16, got 17",
         ),
     ] {
-        TestCase {
+        execute(TestCase {
             id: integration_test::scenario_id!(),
             actions: vec![NewNode {
                 network: true,
@@ -127,8 +135,7 @@ fn a_node_with_room_for_no_links_does_not_build() {
             }
             .into()],
             ..Default::default()
-        }
-        .execute();
+        });
     }
 }
 
@@ -163,7 +170,7 @@ fn nodes_in_range_link_and_connect_over_the_link() {
         .into(),
         path("db0", "db1", Some("link")),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }
 
 #[test]
@@ -189,7 +196,7 @@ fn a_device_that_advertises_one_node_and_proves_another_gets_no_link() {
         in_range("db0", "db2"),
         path("db0", "db2", Some("link")),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }
 
 #[test]
@@ -232,7 +239,7 @@ fn a_link_reported_under_a_handle_already_open_is_refused_and_the_open_link_goes
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }
 
 #[test]
@@ -256,7 +263,7 @@ fn a_link_closed_before_the_node_takes_it_is_asked_for_again() {
         .into(),
         path("db0", "db1", Some("link")),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }
 
 #[test]
@@ -281,7 +288,7 @@ fn a_failed_open_is_asked_for_again() {
         .into(),
         path("db0", "db1", Some("link")),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }
 
 #[test]
@@ -314,11 +321,12 @@ fn a_device_shut_for_a_lie_links_once_lost_and_seen_again_at_once() {
         .into(),
         path("db0", "db1", Some("link")),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }
 
 #[test]
 #[mantra_macros::req_test("defra.proximity.path.replicator")]
+#[mantra_macros::req_test("defra.proximity.identity")]
 fn a_replicator_to_a_peer_reached_only_over_a_link_replicates() {
     let mut actions = pair();
     actions.extend([
@@ -367,7 +375,7 @@ fn a_replicator_to_a_peer_reached_only_over_a_link_replicates() {
         .into(),
         path("db0", "db1", Some("link")),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }
 
 #[test]
@@ -408,5 +416,5 @@ fn a_replicator_cut_off_by_a_lost_link_finishes_once_linked_again() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }

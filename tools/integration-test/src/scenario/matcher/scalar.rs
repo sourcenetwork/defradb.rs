@@ -34,17 +34,35 @@ pub fn valid_doc_id(value: &Value) -> bool {
         .is_some_and(|text| ParsedDocId::from_string(text).is_ok())
 }
 
-/// A pinc address of one socket, `<peer id>@<ip>:<port>`: the peer ID is the
-/// lowercase hex of a 32-byte Ed25519 public key.
+/// A pinc address of one socket, `<peer id>@<ip>:<port>`: an Ed25519 peer ID
+/// is 64 lowercase hex characters and another algorithm prefixes its two-digit
+/// tag and a dot.
 pub fn match_pinc_address(value: &Value) -> bool {
     let Some((id, socket)) = value.as_str().and_then(|text| text.split_once('@')) else {
         return false;
+    };
+    let id = match id.split_once('.') {
+        Some((tag, id)) => {
+            if !matches!(tag, "02" | "03" | "04") {
+                return false;
+            }
+            id
+        }
+        None => id,
     };
     id.len() == 64
         && id
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         && socket.parse::<std::net::SocketAddr>().is_ok()
+}
+
+/// A pinc address whose node ID is tagged for the hybrid Ed25519 + ML-DSA-65 algorithm.
+pub fn match_hybrid_pinc_address(value: &Value) -> bool {
+    value
+        .as_str()
+        .and_then(|text| text.strip_prefix("04."))
+        .is_some_and(|_| match_pinc_address(value))
 }
 
 pub fn match_current_timestamp(value: &Value, now: DateTime<Utc>) -> bool {

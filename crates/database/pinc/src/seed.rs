@@ -1,4 +1,4 @@
-//! The node's peer key file: the 32-byte Ed25519 seed its peer id comes from.
+//! The node's peer key file: the 32-byte Ed25519 seed its hybrid pinc identity is derived from.
 
 use std::path::Path;
 

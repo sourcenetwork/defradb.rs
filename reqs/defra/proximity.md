@@ -4,6 +4,12 @@
 
 An application embedding a node can hand it local links: byte channels to nearby devices that the application's platform layer opens, such as Bluetooth LE L2CAP channels on a phone. The application reports what its radio discovers and moves bytes; the node decides which discovered peers to open links to, and runs pinc over each link as one more path to that peer. Everything above pinc (the handshake, admission, replicators, document sync, signed pushes, ACP) works over a link as it does over UDP. Two nodes with no network between them replicate through explicit replicators. It is an embedder API (the in-process node and the C API) with no HTTP, CLI or Go surface, so its scenarios run under the in-process client, over an in-memory link host that stands in for the radio.
 
+# `defra.proximity.identity`: A local link proves the endpoint's complete peer identity
+
+- **Parents:** ["defra.proximity"]
+
+The identity proved over a local link is the same identity the endpoint advertises over UDP. For a hybrid identity the hello names its algorithm and node ID; the proof carries the full public key and both signatures. The receiver binds that key to the claimed node ID and verifies both signature halves over both nonces and both complete node IDs, including their algorithms, in opener-first order. A wrong key, either invalid signature half, a changed algorithm, or a truncated or oversized proof never makes a link ready. Legacy Ed25519 hello and proof encodings remain unchanged.
+
 # `defra.proximity.configuration`: A node takes a link host only with a transport that can use it
 
 - **Parents:** ["defra.proximity"]
