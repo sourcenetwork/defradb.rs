@@ -86,7 +86,10 @@ where
     }
 
     /// [`answer_remembered`](Self::answer_remembered) for a runner with no
-    /// transactions, which reads through its own fetcher.
+    /// transactions, which reads through its own fetcher: the remembered
+    /// answer is exempt from the walk's backstop, as `acp.md` records, so it
+    /// reads through `self.fetcher` and not through
+    /// [`read_fetcher`](Self::read_fetcher).
     pub(super) async fn answer_remembered_embedded(
         &self,
         request: &QueryRequest,

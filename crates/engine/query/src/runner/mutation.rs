@@ -309,6 +309,10 @@ where
                                 batch_mutator.pin_collection((*version).clone())?;
                             }
                             batch_mutator.set_document_acp(acp.clone());
+                            // This batch's reads, behind the walk's backstop:
+                            // the selection and expected-value reads and the
+                            // return selection stay inside the decided set.
+                            let batch_fetcher = runner.guard(batch_fetcher);
                             let attempt_acp = batch_fetcher.scoped_acp(acp.clone()).await?;
                             let mut batch_runner = runner
                                 .scoped_runner(attempt_acp)
@@ -339,7 +343,7 @@ where
                                     .refused_by_node_access(
                                         batch_fetcher.as_ref(),
                                         &attempt_actor,
-                                        &attempt_checks,
+                                        attempt_checks.checks(),
                                         false,
                                         false,
                                     )
@@ -384,11 +388,12 @@ where
             }
         }
 
+        let base = match fetcher_override.as_ref() {
+            Some(fetcher) => Arc::clone(fetcher),
+            None => self.read_fetcher(),
+        };
         let direct_runner = self
-            .with_attempt_dac_bypass(
-                fetcher_override.as_deref().unwrap_or(self.fetcher.as_ref()),
-                prepared,
-            )
+            .with_attempt_dac_bypass(base.as_ref(), prepared)
             .await?;
         let mut results = Map::new();
 
@@ -778,7 +783,7 @@ where
         strict_attempt: bool,
     ) -> Result<JsonValue> {
         let fetcher: Arc<dyn crate::fetcher::DocFetcher> =
-            fetcher_override.unwrap_or_else(|| self.fetcher.clone());
+            fetcher_override.unwrap_or_else(|| self.read_fetcher());
         let mut selected_mutation = mutation.clone();
         let mut authorization = None;
         if let Some(ids) = prepared.and_then(|prepared| prepared.doc_ids.as_ref()) {
@@ -1423,7 +1428,10 @@ where
                             mutation.collection_name, doc_id, relation_fields
                         );
 
-                        if let Ok(query_result) = self
+                        // The backstop's refusal is the whole request's, as
+                        // the walk's would be: it aborts the batch instead of
+                        // dropping the fields.
+                        let query_result = match self
                             .execute_query_internal(
                                 &query,
                                 fetcher.as_ref(),
@@ -1431,6 +1439,11 @@ where
                             )
                             .await
                         {
+                            Ok(query_result) => Some(query_result),
+                            Err(error @ QueryError::AccessRefused(_)) => return Err(error),
+                            Err(_) => None,
+                        };
+                        if let Some(query_result) = query_result {
                             if let Some(docs) = query_result
                                 .get(&mutation.collection_name)
                                 .and_then(|v| v.as_array())

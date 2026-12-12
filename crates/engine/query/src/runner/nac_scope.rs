@@ -35,6 +35,33 @@ pub(crate) enum CheckScope {
     Node,
 }
 
+/// What one operation's walk decided: the checks to make, and every
+/// collection it decided, by name, for the backstop under it
+/// ([`super::scoped_fetcher::ScopedFetcher`]).
+#[derive(Debug, Default)]
+pub(crate) struct WalkedTargets {
+    /// The checks to make, in request order, deduplicated.
+    pub checks: Vec<ScopedCheck>,
+    /// Every collection the walk decided, by name. A read the walk did not
+    /// decide through a collection outside this set is a refusal.
+    pub decided: Arc<super::scoped_fetcher::DecidedCollections>,
+}
+
+impl WalkedTargets {
+    /// The checks to make. A step the walk could not resolve is decided on
+    /// the node and names no collection.
+    pub(crate) fn checks(&self) -> &[ScopedCheck] {
+        &self.checks
+    }
+
+    /// The walk's decided set, or `None` when it decided no collection, or a
+    /// collection whose own reads reach others it does not decide: a request
+    /// with nothing to enforce gets no backstop.
+    pub(crate) fn backstop(&self) -> Option<Arc<super::scoped_fetcher::DecidedCollections>> {
+        (!self.decided.is_empty() && !self.decided.is_deferred()).then(|| Arc::clone(&self.decided))
+    }
+}
+
 /// One scoped NAC check required by a GraphQL operation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ScopedCheck {
@@ -67,10 +94,10 @@ impl ScopedCheck {
 pub(crate) async fn checks_for_operation(
     parsed: &ParsedOperation,
     provider: &dyn CollectionProvider,
-) -> Result<Vec<ScopedCheck>> {
+) -> Result<WalkedTargets> {
     let mut collector = ScopeCollector::new(provider);
     match parsed {
-        ParsedOperation::Introspection { .. } => return Ok(Vec::new()),
+        ParsedOperation::Introspection { .. } => return Ok(WalkedTargets::default()),
         ParsedOperation::Query { selects, .. } => {
             for select in selects {
                 collector.visit_root_select(select).await?;
@@ -83,10 +110,19 @@ pub(crate) async fn checks_for_operation(
             collector.visit_mutations(mutations).await?;
         }
         ParsedOperation::Export(plan) => {
+            // An export's steps are decided one at a time, each with the
+            // variables and directives the steps before it produced, so this
+            // walk decides only the statically unconditional roots: a
+            // conditional root, or a collection a step reaches through a
+            // relation, a filter or an order, is decided by the step's own
+            // walk. The set here would therefore be the roots alone, and each
+            // step reads through a fetcher under it, so it is left deferred:
+            // the steps enforce their own sets.
+            collector.decided.defer();
             for (name, perm) in plan.root_targets() {
                 match name {
                     Some(name) => match collector.resolve_by_name(&name).await? {
-                        Some(col) => collector.push_collection(&col.collection_id, perm),
+                        Some(col) => collector.push_collection(&col, perm),
                         None => collector.push_node(perm),
                     },
                     None => collector.push_node(perm),
@@ -94,7 +130,7 @@ pub(crate) async fn checks_for_operation(
             }
         }
     }
-    Ok(collector.checks)
+    Ok(collector.finish())
 }
 
 /// Resolve every `(CheckScope, NodePermission)` check a slice of parsed
@@ -103,10 +139,10 @@ pub(crate) async fn checks_for_operation(
 pub(crate) async fn checks_for_mutations(
     mutations: &[Mutation],
     provider: &dyn CollectionProvider,
-) -> Result<Vec<ScopedCheck>> {
+) -> Result<WalkedTargets> {
     let mut collector = ScopeCollector::new(provider);
     collector.visit_mutations(mutations).await?;
-    Ok(collector.checks)
+    Ok(collector.finish())
 }
 
 struct ScopeCollector<'a> {
@@ -116,6 +152,9 @@ struct ScopeCollector<'a> {
     all_collections: Option<Vec<Arc<CollectionVersion>>>,
     seen: RapidHashSet<ScopedCheck>,
     checks: Vec<ScopedCheck>,
+    /// The collections the walk decided, by name: the reads
+    /// [`super::scoped_fetcher::ScopedFetcher`] enforces.
+    decided: super::scoped_fetcher::DecidedCollections,
 }
 
 impl<'a> ScopeCollector<'a> {
@@ -127,6 +166,14 @@ impl<'a> ScopeCollector<'a> {
             all_collections: None,
             seen: RapidHashSet::new(),
             checks: Vec::new(),
+            decided: Default::default(),
+        }
+    }
+
+    fn finish(self) -> WalkedTargets {
+        WalkedTargets {
+            checks: self.checks,
+            decided: Arc::new(self.decided),
         }
     }
 
@@ -136,11 +183,25 @@ impl<'a> ScopeCollector<'a> {
         }
     }
 
-    fn push_collection(&mut self, collection_id: &str, permission: NodePermission) {
-        self.push(ScopedCheck::collection(
-            collection_id.to_owned(),
-            permission,
-        ));
+    /// Decide `permission` on `collection`: one check on its own object, and
+    /// one name in the read set the backstop enforces.
+    fn push_collection(&mut self, collection: &Arc<CollectionVersion>, permission: NodePermission) {
+        // A view reads the collections its source query names, which the walk
+        // does not resolve (their read is unchecked by design, `acp.md`, the
+        // views requirement), and a `@chunk` collection reads its parent
+        // through the chunk gate. Neither read set can be enforced here.
+        if collection.query.is_some() || collection.chunk_of.is_some() {
+            self.decided.defer();
+        }
+        self.decided.insert(&collection.name);
+        // A `@chunk` field's documents live in the collection its parent
+        // generates, which the walk does not decide: which chunks a reader
+        // sees is the parent's chunk gate's, not the backstop's. A
+        // `SIMILARITY` over a chunk embedding reads that collection here, so
+        // it is allowed beside the parent it was decided through.
+        self.decided.insert_all(collection.chunk_collection_names());
+        let check = ScopedCheck::collection(collection.collection_id.to_owned(), permission);
+        self.push(check);
     }
 
     fn push_node(&mut self, permission: NodePermission) {
@@ -286,7 +347,7 @@ impl<'a> ScopeCollector<'a> {
             };
             match self.resolve_by_name(&mutation.collection_name).await? {
                 Some(col) => {
-                    self.push_collection(&col.collection_id, perm);
+                    self.push_collection(&col, perm);
                     if let Some(filter) = &mutation.filter {
                         self.visit_filter(filter, &col).await?;
                     }
@@ -310,7 +371,7 @@ impl<'a> ScopeCollector<'a> {
             match select.arrival_collection.as_deref() {
                 Some(name) => match self.resolve_by_name(name).await? {
                     Some(col) => {
-                        self.push_collection(&col.collection_id, NodePermission::CollectionGet);
+                        self.push_collection(&col, NodePermission::CollectionGet);
                     }
                     None => self.push_node(NodePermission::CollectionGet),
                 },
@@ -329,10 +390,7 @@ impl<'a> ScopeCollector<'a> {
                     for target in &agg.targets {
                         match self.resolve_by_name(&target.host_name).await? {
                             Some(col) => {
-                                self.push_collection(
-                                    &col.collection_id,
-                                    NodePermission::CollectionGet,
-                                );
+                                self.push_collection(&col, NodePermission::CollectionGet);
                                 if let Some(filter) = &target.filter {
                                     self.visit_filter(filter, &col).await?;
                                 }
@@ -354,7 +412,7 @@ impl<'a> ScopeCollector<'a> {
         }
         match self.resolve_by_name(&select.collection_name).await? {
             Some(col) => {
-                self.push_collection(&col.collection_id, NodePermission::CollectionGet);
+                self.push_collection(&col, NodePermission::CollectionGet);
                 if let Some(filter) = &select.filter {
                     self.visit_filter(filter, &col).await?;
                 }
@@ -380,10 +438,7 @@ impl<'a> ScopeCollector<'a> {
                         if sub.general_join.is_some() {
                             match self.resolve_by_name(&sub.collection_name).await? {
                                 Some(joined) => {
-                                    self.push_collection(
-                                        &joined.collection_id,
-                                        NodePermission::CollectionGet,
-                                    );
+                                    self.push_collection(&joined, NodePermission::CollectionGet);
                                     if let Some(filter) = &sub.filter {
                                         self.visit_filter(filter, &joined).await?;
                                     }
@@ -412,10 +467,7 @@ impl<'a> ScopeCollector<'a> {
                                 .await?
                             {
                                 Some(related) => {
-                                    self.push_collection(
-                                        &related.collection_id,
-                                        NodePermission::CollectionGet,
-                                    );
+                                    self.push_collection(&related, NodePermission::CollectionGet);
                                     if let Some(filter) = &sub.filter {
                                         self.visit_filter(filter, &related).await?;
                                     }
@@ -482,7 +534,7 @@ impl<'a> ScopeCollector<'a> {
             };
             // Every collection the path reaches is read: `beta.secret` reads
             // Beta's `secret` even though the last segment is not a relation.
-            self.push_collection(&related.collection_id, NodePermission::CollectionGet);
+            self.push_collection(&related, NodePermission::CollectionGet);
             match segments.next() {
                 Some(next) => {
                     segment = next;
@@ -517,7 +569,7 @@ impl<'a> ScopeCollector<'a> {
                     .await?
                 {
                     Some(related) => {
-                        self.push_collection(&related.collection_id, NodePermission::CollectionGet);
+                        self.push_collection(&related, NodePermission::CollectionGet);
                         if let Some(filter) = &target.filter {
                             self.visit_filter(filter, &related).await?;
                         }
@@ -542,7 +594,7 @@ impl<'a> ScopeCollector<'a> {
             } else if let Some(col) = self.resolve_by_name(&target.host_name).await? {
                 // A host that is no field of the parent is another collection
                 // the caller aggregates over.
-                self.push_collection(&col.collection_id, NodePermission::CollectionGet);
+                self.push_collection(&col, NodePermission::CollectionGet);
                 if let Some(filter) = &target.filter {
                     self.visit_filter(filter, &col).await?;
                 }
@@ -581,7 +633,7 @@ impl<'a> ScopeCollector<'a> {
                     .await?
                 {
                     Some(related) => {
-                        self.push_collection(&related.collection_id, NodePermission::CollectionGet);
+                        self.push_collection(&related, NodePermission::CollectionGet);
                         current = related;
                     }
                     None => {
@@ -646,10 +698,7 @@ impl<'a> ScopeCollector<'a> {
                             .await?
                         {
                             Some(related) => {
-                                self.push_collection(
-                                    &related.collection_id,
-                                    NodePermission::CollectionGet,
-                                );
+                                self.push_collection(&related, NodePermission::CollectionGet);
                                 if let JsonValue::Object(map) = value {
                                     self.visit_filter_object(map, &related).await?;
                                 }
@@ -845,9 +894,44 @@ mod tests {
     }
 
     async fn resolve(query: &str) -> Vec<ScopedCheck> {
+        resolve_walked(query).await.checks
+    }
+
+    async fn resolve_walked(query: &str) -> WalkedTargets {
         let provider = sample_provider();
         let parsed = parse_request_with_limits(query, None, None, QueryLimits::default()).unwrap();
         checks_for_operation(&parsed, &provider).await.unwrap()
+    }
+
+    /// The backstop's set is exactly the collections the checks name: one
+    /// member per collection decided, and none for a step on the node.
+    #[test]
+    fn the_decided_set_names_every_checked_collection_and_only_those() {
+        workers::block_on(async {
+            let walked = resolve_walked(
+                r#"{ Author { name books { title author { name } } } Book(filter: { author: { name: { _eq: "A" } } }) { title } }"#,
+            )
+            .await;
+            let backstop = walked.backstop().expect("two collections were decided");
+            assert!(backstop.allows("Author"));
+            assert!(backstop.allows("Book"));
+            assert!(!backstop.allows("Review"));
+
+            // An export's steps decide their own sets, so the request-level
+            // walk enforces none.
+            assert!(
+                resolve_walked(r#"query { Author { name @export(as: "n") } Review(filter: { body: { _eq: $n } }) { body } }"#)
+                    .await
+                    .backstop()
+                    .is_none()
+            );
+
+            // A step the walk cannot resolve is decided on the node and adds
+            // no name: a request naming no collection has no set to enforce.
+            assert!(resolve_walked("{ Missing { name } }").await.backstop().is_none());
+            assert!(resolve_walked("{ _commits { cid } }").await.backstop().is_none());
+        })
+        .unwrap();
     }
 
     #[test]
@@ -981,7 +1065,10 @@ mod tests {
                 ]
             );
 
-            // @export query resolves unconditional root targets and defers @skip targets.
+            // @export query resolves unconditional root targets and leaves
+            // the request-level set deferred: each step's own walk decides
+            // the collections that step reads, and a root-only set installed
+            // here would refuse a step's relation or a conditional root.
             assert_eq!(
                 resolve(r#"query { Author { name @export(as: "n") } Review(filter: { body: { _eq: $n } }) { body } }"#)
                     .await,
