@@ -222,6 +222,11 @@ pub struct VectorCandidates {
     /// Index entries the search read from storage, which an execute explain
     /// reports as `indexFetches`.
     pub index_reads: u64,
+    /// Whether the search left out writes the index keeps apart from its
+    /// graph, as a graph-only search of a deferred or trained DISKANN index
+    /// does. A query that left none out may still fill its page from the
+    /// collection.
+    pub left_out_pending: bool,
 }
 
 /// Storage abstraction for fetching documents.
@@ -753,8 +758,16 @@ pub trait DocFetcher: MaybeSendSync {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
+        include_pending: bool,
     ) -> Result<VectorCandidates> {
-        let _ = (collection_name, index_id, query_vector, k, effort);
+        let _ = (
+            collection_name,
+            index_id,
+            query_vector,
+            k,
+            effort,
+            include_pending,
+        );
         Err(crate::error::QueryError::execution(
             "Vector search is not supported by this fetcher".to_string(),
         ))

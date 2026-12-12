@@ -233,6 +233,22 @@ where
     F: DocFetcher + 'static,
     R: TransactionRegistry,
 {
+    async fn validate_subscription_request(&self, request: &QueryRequest) -> Result<()> {
+        let variables = convert_variables(&request.variables);
+        let crate::query_parse::ParsedOperation::Subscription { select } =
+            request.operation(variables.as_ref(), self.query_limits)?
+        else {
+            return Ok(());
+        };
+        // A root this node holds no collection for, `_commits` among them, has no
+        // vector index to consult: the open check decides, as it did before.
+        let Ok(collection) = self.get_collection(&select.collection_name).await else {
+            return Ok(());
+        };
+        self.refuse_graph_only_through_relations(&select, &collection)
+            .await
+    }
+
     async fn prepare_request(
         &self,
         request: &QueryRequest,

@@ -309,9 +309,17 @@ where
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
+        include_pending: bool,
     ) -> query::error::Result<query::fetcher::VectorCandidates> {
-        self.vector_search_impl(collection_name, index_id, query_vector, k, effort)
-            .await
+        self.vector_search_impl(
+            collection_name,
+            index_id,
+            query_vector,
+            k,
+            effort,
+            include_pending,
+        )
+        .await
     }
 
     fn supports_vector_search(&self) -> bool {

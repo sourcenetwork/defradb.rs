@@ -502,6 +502,51 @@ Within `_version`, `links` and `heads` can be selected several times under diffe
 
 On a field with `@index(vector: {dimensions: 3, hnsw: {metric: COSINE}})`, `User(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with `sim: SIMILARITY(vector: {...})` returns the k nearest documents after skipping m, reading only those through the index (`@explain(type: execute)` shows a positive index-fetch count and k doc fetches; Go reports 1, defradb.rs the index entries the search read, see `defra.explain.execute.vector_index_fetches`). Updated vectors are re-ranked, deleted documents are excluded, and similarity ignores magnitude (`[10,0,0]` and `[1,0,0]` both score 1).
 
+# `defra.query.simple.similarity.graph_only`: A similarity query can skip pending vector writes
+
+- **Parents:** ["go.query.simple.similarity"]
+
+`includePending` is an optional Boolean on every `SIMILARITY` selector. Set to `false`, it asks the vector index to answer from its graph alone, leaving out the writes the index has not applied to that graph yet. On a field whose vector indexes keep no pending writes there is nothing to leave out, and the option changes nothing.
+
+# `defra.query.simple.similarity.graph_only.include_pending`: `includePending` takes a Boolean
+
+- **Parents:** ["defra.query.simple.similarity.graph_only"]
+- **Scenarios:** ["query::simple::with_similarity_graph_only::include_pending_takes_a_boolean"]
+
+`includePending` is an optional Boolean on every `SIMILARITY` selector and defaults to true; `null`, written or through a variable, is the default too. A non-Boolean literal or object-variable value is refused with `parse error: _similarity 'includePending' must be a boolean`; a non-Boolean value bound directly to a Boolean variable is refused with `parse error: Variable "$flag" must be of type Boolean`. Go has neither the option nor DISKANN, so this is defradb.rs's own; Go's plan for it (sourcenetwork/defradb#5329) has not settled its spelling.
+
+# `defra.query.simple.similarity.graph_only.skips_pending`: A graph-only search leaves out pending vector writes
+
+- **Parents:** ["defra.query.simple.similarity.graph_only"]
+- **Scenarios:** ["query::simple::with_similarity_graph_only::graph_only_similarity_skips_pending_writes", "query::simple::with_similarity_graph_only::a_graph_only_page_the_graph_cannot_fill_stays_short", "query::simple::with_similarity_graph_only::a_graph_only_page_wider_than_the_budget_searches_the_graph", "query::simple::with_similarity_graph_only::a_graph_only_query_on_an_untrained_index_misses_no_document", "query::simple::with_similarity_graph_only::a_graph_only_query_on_an_untrained_deferred_index_stays_short", "query::simple::with_similarity_graph_only::a_graph_only_query_on_an_index_without_pending_writes_is_unchanged"]
+
+Two kinds of vector index keep writes apart from their graph: a trained DISKANN index keeps its pending set, and an index with `maintenance: DEFERRED` keeps its backlog until the drain applies it. On such an index, `SIMILARITY(vector: {vector: [...], includePending: false})` searches only the graph: a document inserted after training whose vector is still pending, or a deferred write the drain has not applied, is omitted, while the same query with `includePending` absent or true includes it. A document updated since the graph last saw it may still be found through its old graph entry, but the returned row is scored from the document's current vector by `SimilarityNode`; a deleted document is still omitted. A graph-only page the graph cannot fill stays short: it neither runs the DISKANN staging scan nor reads the collection, since both would return the pending writes, and a page wider than the 4096-candidate budget searches the graph at that budget. On a synchronous DISKANN index that is not trained yet (fewer than 1024 vectors), the engine has no graph and no pending set, so a graph-only query reads every vector in its staging set, leaves nothing out, and a short page is still topped up from the collection; no document is missed, one without a vector included. A deferred DISKANN index keeps its backlog before the engine is trained: a graph-only query reads the staging set and stays short rather than reading the collection, so a document whose vector is still pending, or has none, can be omitted.
+
+On a field whose vector indexes keep no pending writes (synchronous HNSW, FLAT, IVF and SSG indexes), and on a field with no vector index, the option changes nothing: every shape runs, and a page the index cannot fill still reads the collection.
+
+The deferred backlog's part is checked by the db tests `index::deferred_vector::a_graph_only_search_leaves_out_the_backlog` and `a_graph_only_search_of_an_empty_graph_returns_nothing`. A commit asks for a drain rather than running or waiting for one: it wakes the drain task, which applies the backlog on its own worker, so a client query issued right after a write can still find that write pending and skip it. No client scenario is built on that race, which is why the backlog's part is a db test.
+
+# `defra.query.simple.similarity.graph_only.answered_by_the_index`: Only the shapes the vector index answers run graph-only
+
+- **Parents:** ["defra.query.simple.similarity.graph_only"]
+- **Scenarios:** ["query::simple::with_similarity_graph_only::a_graph_only_query_the_index_does_not_answer_is_refused", "query::simple::with_similarity_graph_only::a_graph_only_doc_id_query_on_a_vector_index_is_refused", "query::simple::with_similarity_graph_only::a_graph_only_cid_query_on_a_vector_index_is_refused", "query::simple::with_similarity_graph_only::a_graph_only_refusal_follows_the_index_of_the_querys_metric"]
+
+A graph-only query on such an index must be answered from the vector index: ordered by that one similarity alone, descending, with a limit, no `showDeleted`, and, at the top level, no filter. An eligible one-to-many child may carry a scalar filter because its vector scan applies the filter and parent scope while it widens. Any shape the index does not answer, these and the others vector routing declines (a collection under a document policy, for one), scores every document exactly, pending writes included, so it is refused with `_similarity on <field> with 'includePending: false' must be answered from its vector index: order by that similarity alone, descending, with a limit, no filter and no showDeleted. A subscription, a docID query and a cid query are never answered by the index, so they are always refused`. A `docID` query is refused whether it routes through the field's own index or not. A CID query is refused before it reads a historical document. The refusal follows the index's kind, not its training, so it applies to an untrained DISKANN index as well. Where a field carries several vector indexes, the indexes that count are those built with the metric the query names, or all of them when it names none: beside a DISKANN index, a query naming the metric of a synchronous index runs in every shape, and one naming a metric no index was built with is scored exactly, as on a field with no vector index.
+
+# `defra.query.simple.similarity.graph_only.subscription`: A graph-only subscription is refused before it opens
+
+- **Parents:** ["defra.query.simple.similarity.graph_only"]
+- **Scenarios:** ["query::simple::with_similarity_graph_only::a_graph_only_subscription_on_a_vector_index_is_refused_before_opening", "query::simple::with_similarity_graph_only::a_graph_only_subscription_under_a_join_is_refused_before_opening", "chunk::rank_graph_only::a_graph_only_grouped_chunk_subscription_is_refused_before_opening"]
+
+A subscription that selects `includePending: false` on such an index is refused before it opens, with the refusal an unrouted shape gets: every event-scoped query carries the event's `docID` and `cid`, which the vector index never answers. The open check runs before the first event is rendered, so no client is handed a stream that would fail on every update. It looks through a `_join` as well as through relations: a join names its target collection outright rather than a relation field of the parent, and a graph-only selection under one is refused the same way. It looks through `GROUP` too: a group is a virtual field that no collection's schema holds, and its members are the grouping collection's own documents, so a chunk subscription grouping by `_sourceID` with a graph-only similarity inside `GROUP` is refused the same way.
+
+# `defra.query.simple.similarity.graph_only.chunk`: A graph-only chunk similarity follows the same rules
+
+- **Parents:** ["defra.query.simple.similarity.graph_only"]
+- **Scenarios:** ["chunk::rank_graph_only::a_graph_only_chunk_page_keeps_the_parents_it_found", "chunk::rank_graph_only::an_untrained_graph_only_chunk_page_reads_the_collection", "chunk::rank_graph_only::a_graph_only_doc_id_query_on_a_chunk_index_is_refused", "chunk::rank_graph_only::a_nested_graph_only_query_on_a_chunk_index_is_refused", "chunk::rank_graph_only::a_graph_only_grouped_chunk_query_is_refused", "chunk::rank_graph_only::a_graph_only_grouped_query_on_a_chunk_embedding_is_refused"]
+
+A `@chunk` parent's similarity follows the same rules through the chunk vector index the query routes to: a graph-only search that runs out and left pending writes out returns the parents it found, scored by the chunks the index returned, and does not read the collection; an untrained synchronous chunk index leaves nothing out and is still topped up as above. A `@chunk` parent's `docID` query is included, and so is a chunk collection grouped by `_sourceID` (`defra.chunk.rank.grouped`), which ranks every chunk. A similarity inside `GROUP` reads the same chunk index its parent's own would, since a group's members are the parent's documents, so a parent grouped by a field of its own with the graph-only similarity inside `GROUP` is refused the same way.
+
 # `defra.query.simple.similarity.hnsw_repeated_vectors`: HNSW keeps routes beyond the search breadth
 
 - **Parents:** ["go.query.simple.similarity"]

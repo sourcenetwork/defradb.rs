@@ -13,16 +13,24 @@ use schema::VectorAlgorithm;
 /// How often the sweep looks for due rebuilds. A due check is one meta read
 /// per HNSW index, so a short interval would be cheap; this stays deliberate
 /// because a rebuild that fires is anything but.
-#[cfg(not(target_arch = "wasm32"))]
-const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+pub const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The shortest sweep: `workers::sleep` returns at once for a wait that rounds
+/// to no micros, and an empty sweep has no other suspension point, so a shorter
+/// interval would spin the worker inside one poll.
+pub const SWEEP_FLOOR: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// The period the sweep repeats on: `every`, raised to [`SWEEP_FLOOR`].
+fn sweep_period(every: std::time::Duration) -> std::time::Duration {
+    every.max(SWEEP_FLOOR)
+}
 
 impl<S> DB<S>
 where
     S: Store + 'static,
 {
-    /// Starts the vector index rebuild job on the database's pool: a sweep
-    /// now, then one every `SWEEP_INTERVAL` on its worker's deadline queue,
-    /// until it is aborted or its worker stops.
+    /// Starts the vector index rebuild job: a sweep now, then one every
+    /// [`crate::database::DbOptions::vector_rebuild_sweep`] until aborted.
     ///
     /// HNSW maintenance is lazy by design: updates keep the graph reachable
     /// but leave waste behind, and a whole-graph rebuild is far too heavy to
@@ -34,14 +42,17 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_vector_rebuild_task(self: Arc<Self>) -> crate::Background {
         let pool = self.pool().cloned();
+        let every = self.options().vector_rebuild_sweep();
         workers::spawn_background(pool.as_ref(), "db::vector_rebuild", move || async move {
             let sweep = || async {
                 if let Err(error) = self.rebuild_due_vector_indexes().await {
                     tracing::warn!(error = %error, "Vector index rebuild sweep failed");
                 }
             };
+            // The open sweep catches up on what a restart left due; `every`
+            // sleeps a whole period, so it must run before the loop.
             sweep().await;
-            let Err(error) = workers::every(SWEEP_INTERVAL, sweep).await;
+            let Err(error) = workers::every(sweep_period(every), sweep).await;
             tracing::error!(%error, "the vector rebuild job stopped: it runs only on a worker");
         })
         .into()
@@ -192,5 +203,32 @@ where
         }
         txn.commit().await?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{sweep_period, SWEEP_FLOOR, SWEEP_INTERVAL};
+
+    /// A zero or sub-microsecond interval would make `workers::sleep` return at
+    /// once every time, and an empty sweep never suspends, so the worker would
+    /// spin inside one poll and never run anything else.
+    #[test]
+    fn an_interval_that_rounds_to_no_wait_runs_at_the_floor() {
+        assert_eq!(sweep_period(Duration::ZERO), SWEEP_FLOOR);
+        assert_eq!(sweep_period(Duration::from_nanos(999)), SWEEP_FLOOR);
+        assert_eq!(sweep_period(SWEEP_FLOOR), SWEEP_FLOOR);
+    }
+
+    /// The default and anything above it is kept as configured.
+    #[test]
+    fn an_interval_above_the_floor_is_kept() {
+        assert_eq!(sweep_period(SWEEP_INTERVAL), SWEEP_INTERVAL);
+        assert_eq!(
+            sweep_period(Duration::from_millis(24 * 60 * 60 * 1_000)),
+            Duration::from_millis(24 * 60 * 60 * 1_000)
+        );
     }
 }

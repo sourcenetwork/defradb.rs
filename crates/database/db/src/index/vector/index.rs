@@ -191,38 +191,47 @@ impl VectorIndex {
 
     /// [`search`](Self::search), also answering how many index entries it
     /// read from the transaction, which an execute explain reports as
-    /// `indexFetches`.
+    /// `indexFetches`, and whether it left out writes the index keeps apart
+    /// from its graph: a graph-only search of a deferred index or a trained
+    /// DISKANN one. An untrained DISKANN engine keeps nothing apart, though a
+    /// deferred index's backlog still counts as pending at this layer.
     pub async fn search_counted<T, E>(
         &self,
         txn: &mut T,
         query: &[E],
         k: usize,
         effort: Option<usize>,
-    ) -> Result<(Vec<Neighbor>, u64)>
+        include_pending: bool,
+    ) -> Result<(Vec<Neighbor>, u64, bool)>
     where
         T: Reader + Writer + MaybeSend,
         E: Element,
     {
-        let pending = self.pending_entries(txn).await?;
+        // A graph-only search reads neither the deferred backlog nor the
+        // engine's own pending candidates: skipping them is what it is for.
+        let pending = if include_pending {
+            self.pending_entries(txn).await?
+        } else {
+            Vec::new()
+        };
         let reads = AtomicU64::new(0);
         let store = self.store(txn).counting_reads(&reads);
         let engine = self.engine_over(store)?;
-        let hits = if pending.is_empty() {
-            engine.search(query, k, effort).await?
+        let admit = &super::engine::ann::AdmitAll;
+        let (hits, engine_left_out) = if pending.is_empty() {
+            engine
+                .search_where_with_pending(query, k, effort, admit, include_pending)
+                .await?
         } else {
-            pending::merge_pending(
-                &engine,
-                &pending,
-                self.metric,
-                query,
-                k,
-                effort,
-                &super::engine::ann::AdmitAll,
+            (
+                pending::merge_pending(&engine, &pending, self.metric, query, k, effort, admit)
+                    .await?,
+                false,
             )
-            .await?
         };
         drop(engine);
-        Ok((hits, reads.into_inner()))
+        let left_out = !include_pending && (self.is_deferred() || engine_left_out);
+        Ok((hits, reads.into_inner(), left_out))
     }
 
     /// [`search`](Self::search) restricted to the documents `admit` accepts.

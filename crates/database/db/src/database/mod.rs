@@ -63,6 +63,9 @@ pub struct DbOptions {
     pub replication_filter: Option<Arc<dyn crate::replication_filter::ReplicationFilter>>,
     /// How often maintenance retries deferred indexes and owed reindexes. `None` is five seconds.
     pub deferred_index_sweep: Option<std::time::Duration>,
+    /// How often the vector rebuild and merge sweep looks for due work. `None`
+    /// is [`SWEEP_INTERVAL`](crate::index::vector::rebuild_task::SWEEP_INTERVAL).
+    pub vector_rebuild_sweep: Option<std::time::Duration>,
     /// The gate every index backfill passes before each batch. `None` lets
     /// every batch run.
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
@@ -107,6 +110,7 @@ impl std::fmt::Debug for DbOptions {
             .field("pool", &self.pool)
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
+            .field("vector_rebuild_sweep", &self.vector_rebuild_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
             .field("action_start_gate", &self.action_start_gate.is_some())
             .field("commit_gate", &self.commit_gate.is_some())
@@ -176,6 +180,18 @@ impl DbOptions {
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
+    }
+
+    /// Sets how often the vector rebuild and merge sweep looks for due work.
+    pub fn with_vector_rebuild_sweep(mut self, every: std::time::Duration) -> Self {
+        self.vector_rebuild_sweep = Some(every);
+        self
+    }
+
+    /// How often the vector rebuild and merge sweep looks for due work.
+    pub fn vector_rebuild_sweep(&self) -> std::time::Duration {
+        self.vector_rebuild_sweep
+            .unwrap_or(crate::index::vector::rebuild_task::SWEEP_INTERVAL)
     }
 
     /// Asks `filter` whether to keep each replicated document.

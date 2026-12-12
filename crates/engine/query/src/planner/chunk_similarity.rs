@@ -42,41 +42,50 @@ impl Planner {
             .any(|chunks| self.app_gates_reads(chunks))
     }
 
-    /// The indexes `select`'s similarities route through: `collection`'s own,
-    /// and its chunks' vector indexes on embeddings it does not hold.
+    /// The indexes `select`'s similarities route through: those of
+    /// [`similarity_indexes`](Self::similarity_indexes), except that a docID
+    /// query routes through `collection`'s own only.
     pub(super) fn similarity_route_indexes(
         &self,
         select: &Select,
         collection: &CollectionVersion,
     ) -> Vec<IndexDescription> {
-        let mut indexes = collection.indexes.clone();
         // A docID query reads a few parents, and a routed search would widen to its budget.
         if select.doc_ids.is_some() {
-            return indexes;
+            return collection.indexes.clone();
         }
+        self.similarity_indexes(select, collection)
+    }
+
+    /// The vector indexes `select`'s similarities score through:
+    /// `collection`'s own, and its chunks' vector indexes on embeddings it
+    /// does not hold. A graph-only similarity the query does not route through
+    /// one of them is refused, a docID query's included.
+    pub(super) fn similarity_indexes(
+        &self,
+        select: &Select,
+        collection: &CollectionVersion,
+    ) -> Vec<IndexDescription> {
+        let mut indexes = collection.indexes.clone();
         let candidates = self.chunk_collections(collection);
-        for field in &select.fields {
-            let Requestable::Similarity(similarity) = field else {
-                continue;
-            };
+        for similarity in crate::planner::vector_routing::similarities(select) {
             let Some(chunks) = collection
                 .chunk_embedding(&similarity.target_field, candidates.iter().map(Arc::as_ref))
             else {
                 continue;
             };
-            indexes.extend(
-                chunks
-                    .indexes
-                    .iter()
-                    .filter(|index| {
-                        index.vector().is_some()
-                            && index
-                                .fields
-                                .first()
-                                .is_some_and(|field| field.name == similarity.target_field)
-                    })
-                    .cloned(),
-            );
+            // A GROUP child may name an index already held; twice would read as ambiguous.
+            for index in chunks.indexes.iter().filter(|index| {
+                index.vector().is_some()
+                    && index
+                        .fields
+                        .first()
+                        .is_some_and(|field| field.name == similarity.target_field)
+            }) {
+                if !indexes.iter().any(|held| held.name == index.name) {
+                    indexes.push(index.clone());
+                }
+            }
         }
         indexes
     }
@@ -92,9 +101,12 @@ impl Planner {
         let Some(similarity) = routed_similarity(select) else {
             return Ok(None);
         };
-        let Some(target) = self.chunk_target(collection, similarity) else {
+        let Some(mut target) = self.chunk_target(collection, similarity) else {
             return Ok(None);
         };
+        // The routed index decides, as it does for a single-vector field: one
+        // that keeps no pending writes answers as the default does.
+        target.include_pending = route.include_pending;
         let fetcher = self
             .fetcher
             .clone()

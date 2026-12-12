@@ -389,16 +389,18 @@ where
         Ok(Some(added))
     }
 
-    /// Walks the graph and scans the pending codes, then re-ranks the best `L`
-    /// admitted candidates of both by their full vectors.
+    /// Walks the graph and, unless the query opted out, scans the pending
+    /// codes, then re-ranks the best `L` admitted candidates by their full
+    /// vectors.
     ///
     /// A pending node is ranked by its latest pending code. One both in the
     /// graph and pending (an update not merged yet) is ranked once, by the
     /// nearer of that and its graph code; re-ranking reads its current vector.
     ///
-    /// Falls back to the exact scan when fewer than `k` survive: a selective
-    /// filter, or a corpus smaller than `k`. That scan is bounded by the
-    /// corpus, which is what the unrouted query would have read anyway.
+    /// Falls back to the exact scan when pending writes are included and fewer
+    /// than `k` survive: a selective filter, or a corpus smaller than `k`. A
+    /// graph-only query stops at the graph instead. That scan is bounded by
+    /// the corpus, which is what the unrouted query would have read anyway.
     pub(super) async fn search_graph<E, A>(
         &self,
         trained: &Trained,
@@ -406,6 +408,7 @@ where
         k: usize,
         effort: Option<usize>,
         admit: &A,
+        include_pending: bool,
     ) -> Result<Vec<Neighbor>>
     where
         E: Element,
@@ -444,8 +447,10 @@ where
         if let Some(activity) = activity {
             activity.finish(reads.refused);
         }
-        self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
-            .await?;
+        if include_pending {
+            self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
+                .await?;
+        }
         candidates.sort_by(by_distance);
 
         let mut seen = RapidHashSet::new();
@@ -468,7 +473,7 @@ where
                 distance: self.metric.distance_stored(&prepared, &node.vector),
             });
         }
-        if ranked.len() < k {
+        if include_pending && ranked.len() < k {
             return self.staging.search_where(query, k, effort, admit).await;
         }
         ranked.sort_by(|a, b| {

@@ -133,3 +133,36 @@ fn the_chunk_collections_own_app_validator_keeps_the_ranking_off_the_chunk_index
     let planner = planner().with_read_validator(Some(Arc::new(Governs("Article__body_chunk"))));
     assert_eq!(unused_reasons(planner), vec!["filter".to_string()]);
 }
+
+/// The same schema, with the chunk index a graph-only query can be refused for.
+const DISKANN_SDL: &str = r#"type Article {
+    title: String
+    body: String @chunk(maxChars: 64)
+    body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m")
+        @index(vector: {dimensions: 3, diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}})
+}"#;
+
+/// The query whose `GROUP` holds a graph-only similarity on the chunk embedding.
+const GROUPED_GRAPH_ONLY: &str = r#"query { Article(groupBy: [title], limit: 2) {
+    title
+    GROUP(limit: 2, order: {_alias: {score: DESC}}) {
+        score: SIMILARITY(body_v: {vector: [1, 0, 0], includePending: false})
+    }
+} }"#;
+
+fn diskann_planner() -> Planner {
+    Planner::new(crate::parse_sdl(DISKANN_SDL).unwrap()).with_fetcher(Arc::new(VectorFetcher))
+}
+
+/// A `GROUP`'s similarity reads the parent's chunk index, so it is refused the same way.
+#[test]
+fn a_graph_only_similarity_inside_a_group_is_refused() {
+    let select = &crate::parse_query(GROUPED_GRAPH_ONLY).unwrap()[0];
+    let Err(error) = diskann_planner().plan_with_index_info(select) else {
+        panic!("a graph-only similarity in a GROUP is refused");
+    };
+    assert!(
+        error.to_string().contains("includePending: false"),
+        "{error}"
+    );
+}

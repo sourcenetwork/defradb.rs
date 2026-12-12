@@ -71,7 +71,7 @@ async fn search(db: &Arc<DB<RegolithStore>>, name: &str, index_id: u32, k: usize
     let txn = db.new_txn(false).await.unwrap();
     let fetcher = DbDocFetcher::new(txn);
     fetcher
-        .vector_search(name, index_id, &vector_at(3), k, None)
+        .vector_search(name, index_id, &vector_at(3), k, None, true)
         .await
         .expect("the search must resolve the collection")
         .short_ids
@@ -129,7 +129,7 @@ fn the_search_counts_the_index_entries_it_reads() {
         let txn = db.new_txn(true).await.unwrap();
         let fetcher = DbDocFetcher::new(txn);
         let candidates = fetcher
-            .vector_search(COLLECTION, index_id, &vector_at(3), 5, None)
+            .vector_search(COLLECTION, index_id, &vector_at(3), 5, None, true)
             .await
             .expect("the search must resolve the collection");
 
@@ -151,7 +151,7 @@ fn an_unknown_index_id_is_an_error() {
         let fetcher = DbDocFetcher::new(txn);
 
         let err = fetcher
-            .vector_search(COLLECTION, index_id + 99, &vector_at(0), 5, None)
+            .vector_search(COLLECTION, index_id + 99, &vector_at(0), 5, None, true)
             .await
             .expect_err("an unknown index id must fail");
         assert!(
@@ -170,7 +170,7 @@ fn an_unknown_collection_is_an_error() {
         let fetcher = DbDocFetcher::new(txn);
 
         assert!(fetcher
-            .vector_search("nope", index_id, &vector_at(0), 5, None)
+            .vector_search("nope", index_id, &vector_at(0), 5, None, true)
             .await
             .is_err());
     })
@@ -183,7 +183,7 @@ fn a_query_vector_width_error_keeps_its_engine_detail() {
         let (db, index_id) = populated().await;
         let fetcher = DbDocFetcher::new(db.new_txn(true).await.unwrap());
         let error = fetcher
-            .vector_search(COLLECTION, index_id, &[1.0, 0.0], 5, None)
+            .vector_search(COLLECTION, index_id, &[1.0, 0.0], 5, None, true)
             .await
             .unwrap_err();
         assert_eq!(
