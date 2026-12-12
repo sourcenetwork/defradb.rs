@@ -388,5 +388,7 @@ fn bench_build_and_edit_then_publish() {
     .unwrap()
 }
 
+#[path = "prolly_nodes_tests/delete_batches.rs"]
+mod delete_batches;
 #[path = "prolly_nodes_tests/marks.rs"]
 mod marks;

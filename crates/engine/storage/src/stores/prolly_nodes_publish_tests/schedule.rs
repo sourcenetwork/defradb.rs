@@ -28,6 +28,10 @@ fn a_failed_page_keeps_the_sweeps_marks() {
             .await
             .unwrap();
         publish(&mut writer, &[tree.root().unwrap()]).await;
+        // The first leaf is left for the page to delete, so it reaches its
+        // transaction.
+        tree.remove(&mut writer, &entry(2).0).await.unwrap();
+        publish(&mut writer, &[tree.root().unwrap()]).await;
         let store = FailFirstWrite {
             inner: Arc::clone(&regolith),
             skip: AtomicUsize::new(0),
@@ -52,7 +56,10 @@ fn a_failed_page_keeps_the_sweeps_marks() {
             .await
             .unwrap();
         assert_eq!(page.caught_up, 1, "the sweep kept its marks: {page:?}");
-        assert_eq!(page.deleted, 0, "the old leaf was marked: {page:?}");
+        assert_eq!(
+            page.deleted, 1,
+            "only the leaf no root named at the mark goes; the second was marked: {page:?}"
+        );
         assert_eq!(page.marked, 2);
         assert_eq!(sweep.as_ref().map(Marks::len), Some(2));
     })
@@ -65,9 +72,11 @@ fn a_dropped_page_keeps_the_sweeps_marks() {
     workers::block_on(async {
         let regolith = Arc::new(RegolithStore::in_memory().unwrap());
         let mut writer = ProllyNodes::new(Arc::clone(&regolith), engine_retry_options(5));
-        let tree = Tree::build(&mut writer, DEFAULT_TARGET, (0..3).map(entry))
+        let mut tree = Tree::build(&mut writer, DEFAULT_TARGET, (0..3).map(entry))
             .await
             .unwrap();
+        publish(&mut writer, &[tree.root().unwrap()]).await;
+        tree.remove(&mut writer, &entry(2).0).await.unwrap();
         publish(&mut writer, &[tree.root().unwrap()]).await;
         let store = FailFirstWrite {
             inner: Arc::clone(&regolith),

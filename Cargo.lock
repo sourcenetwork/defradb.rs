@@ -8194,7 +8194,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "regolith"
 version = "0.2.6"
-source = "git+https://github.com/sourcenetwork/regolith?tag=v0.2.6#6621f2e681e9e49b59c6ba9a5bbbbe9d13611205"
+source = "git+https://github.com/sourcenetwork/regolith?rev=b2fb27cd7cfaee77059fae8d6708f61e77cb56d4#b2fb27cd7cfaee77059fae8d6708f61e77cb56d4"
 dependencies = [
  "aes-gcm-siv",
  "getrandom 0.4.3",
