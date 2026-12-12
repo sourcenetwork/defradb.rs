@@ -17,6 +17,7 @@
 //! This allows schema updates without rewriting all existing documents.
 //! The migrated values and new version are cached in the datastore.
 
+mod candidates;
 mod fetch;
 pub mod migration;
 mod scan;
@@ -638,6 +639,16 @@ where
     ) -> query::error::Result<Option<FetchByIdsResult>> {
         self.get_by_ids_projected_impl(collection_name, doc_ids, fields)
             .await
+    }
+
+    async fn get_candidates_by_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> query::error::Result<Option<Vec<Document>>> {
+        self.get_candidates_by_ids_impl(collection_name, doc_ids)
+            .await
+            .map(Some)
     }
 
     async fn get_by_field_value(

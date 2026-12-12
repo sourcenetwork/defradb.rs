@@ -523,6 +523,22 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// Get complete documents by ID as candidates the caller has not decided
+    /// on, in the order asked for, skipping absent and deleted ones: none of
+    /// their fields is validated, as in a collection scan that validates
+    /// nothing. The caller decides on the candidates it keeps by reading them
+    /// again with [`Self::get_by_ids_projected`] or [`Self::get_by_ids`].
+    ///
+    /// `None` from a fetcher that has no such read; the caller then reads
+    /// every candidate as a decision.
+    async fn get_candidates_by_ids(
+        &self,
+        _collection_name: &str,
+        _doc_ids: &[String],
+    ) -> Result<Option<Vec<Document>>> {
+        Ok(None)
+    }
+
     /// Get documents by a field value (for FK lookups).
     ///
     /// This method is optimized for type joins - it looks up documents where

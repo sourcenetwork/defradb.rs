@@ -165,19 +165,22 @@ where
         } else {
             None
         };
-        let all_docs = match self
+        let (all_docs, undecided) = match self
             .index_filter_candidates(&collection, filter, decided_on.as_ref(), fetcher)
             .await?
         {
-            Some(docs) => docs,
-            None => match &decided_on {
-                Some(fields) => {
-                    fetcher
-                        .get_all_projected(&mutation.collection_name, fields)
-                        .await?
-                }
-                None => fetcher.get_all(&mutation.collection_name).await?,
-            },
+            Some(candidates) => (candidates.docs, candidates.undecided),
+            None => {
+                let docs = match &decided_on {
+                    Some(fields) => {
+                        fetcher
+                            .get_all_projected(&mutation.collection_name, fields)
+                            .await?
+                    }
+                    None => fetcher.get_all(&mutation.collection_name).await?,
+                };
+                (docs, false)
+            }
         };
 
         // Apply filter to find matching documents
@@ -192,6 +195,16 @@ where
                     matching_ids.push(id.to_string());
                 }
             }
+        }
+
+        // ACP may later hide all matches and take the add branch. That does
+        // not turn the raw filter result into a decision that none matched.
+        if undecided
+            && matching_ids.is_empty()
+            && mutation.mutation_type == crate::mapper::MutationType::Upsert
+        {
+            self.decide_no_match(&collection, filter, &all_docs, fetcher)
+                .await?;
         }
 
         Ok(Some(matching_ids))
