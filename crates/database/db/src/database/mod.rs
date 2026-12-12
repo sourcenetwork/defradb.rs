@@ -91,11 +91,16 @@ pub struct DbOptions {
     /// a file on the node's disk, whatever the caller. A store purge is the
     /// node's, and its gate reads the same option where the node is built.
     pub development: bool,
+    /// The node's store backups (`defra.backup.store`). `None` refuses them
+    /// as a node started without a backup directory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub store_backups: Option<Arc<storage::StoreBackups>>,
 }
 
 impl std::fmt::Debug for DbOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DbOptions")
+        let mut debug = f.debug_struct("DbOptions");
+        debug
             .field("max_txn_retries", &self.max_txn_retries)
             .field("chunk_size", &self.chunk_size)
             .field(
@@ -122,8 +127,10 @@ impl std::fmt::Debug for DbOptions {
             .field("backfill_batch_size", &self.backfill_batch_size)
             .field("vector_memory_budget", &self.vector_memory_budget)
             .field("max_merge_depth", &self.max_merge_depth)
-            .field("development", &self.development)
-            .finish()
+            .field("development", &self.development);
+        #[cfg(not(target_arch = "wasm32"))]
+        debug.field("store_backups", &self.store_backups.is_some());
+        debug.finish()
     }
 }
 
@@ -210,6 +217,13 @@ impl DbOptions {
     /// tells it when each export's task ends.
     pub fn with_backup_export_gate(mut self, gate: Arc<dyn crate::backup::ExportGate>) -> Self {
         self.backup_export_gate = Some(gate);
+        self
+    }
+
+    /// Serves store backups through `backups` (`defra.backup.store`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_store_backups(mut self, backups: Arc<storage::StoreBackups>) -> Self {
+        self.store_backups = Some(backups);
         self
     }
 
@@ -1186,6 +1200,12 @@ impl DB {
     /// The pool this database's work runs on, when it was given one.
     pub fn pool(&self) -> Option<&workers::Pool> {
         self.options.pool.as_ref()
+    }
+
+    /// The node's store backups, when it was given them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn store_backups(&self) -> Option<&Arc<storage::StoreBackups>> {
+        self.options.store_backups.as_ref()
     }
 
     /// The pool this database's pool work runs on: its own, else the

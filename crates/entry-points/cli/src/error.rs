@@ -135,6 +135,11 @@ pub enum Error {
     #[error("storage error: {0}")]
     Storage(#[from] storage::Error),
 
+    /// `--tx` named for a store backup, which belongs to the node, not to a
+    /// transaction; the same refusal the node's HTTP API gives.
+    #[error("store backups do not run in a transaction")]
+    StoreBackupInTransaction,
+
     #[error("P2P error: {0}")]
     P2P(#[from] p2p::Error),
 

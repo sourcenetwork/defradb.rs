@@ -51,6 +51,39 @@ impl NodeCore<'_> {
         pending.ready().await.map_err(crate::Error::Backup)
     }
 
+    /// A backup of the node's whole store into its backup directory, as
+    /// `context`'s identity.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn create_store_backup(
+        &self,
+        context: &RequestContext,
+    ) -> Result<db::backup::ListedStoreBackup> {
+        let context = self.node.admitted_caller(context)?;
+        self.node.ops().create_store_backup(context).await
+    }
+
+    /// Every backup in the node's backup directory, as `context`'s identity.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn list_store_backups(
+        &self,
+        context: &RequestContext,
+    ) -> Result<Vec<db::backup::ListedStoreBackup>> {
+        let context = self.node.admitted_caller(context)?;
+        self.node.ops().list_store_backups(context).await
+    }
+
+    /// Deletes every backup in the node's backup directory but the `keep`
+    /// newest, as `context`'s identity.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn purge_store_backups(
+        &self,
+        context: &RequestContext,
+        keep: usize,
+    ) -> Result<()> {
+        let context = self.node.admitted_caller(context)?;
+        self.node.ops().purge_store_backups(context, keep).await
+    }
+
     /// Go's `PrintDump`: every key of the node's store, one line each naming
     /// its namespace, the key and its value's size, as `context`'s identity
     /// and only with the `read-document` node permission.

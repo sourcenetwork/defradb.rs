@@ -33,7 +33,7 @@ server = [
 ]
 # HTTP/2 serving on the HTTP server (pulls `h2` and `tokio-util` via `net`).
 http2 = ["net?/http2"]
-test-utils = ["server", "db/testing"]
+test-utils = ["server", "db/testing", "dep:regolith"]
 
 [lib]
 bench = false
@@ -108,6 +108,8 @@ telemetry = { path = "../../building-blocks/telemetry", optional = true }
 net = { path = "../../building-blocks/net", default-features = false, optional = true }
 nuclei = { workspace = true, optional = true }
 db = { path = "../../database/db", default-features = false, features = ["native"] }
+# The mock client's store backup gate (test-utils).
+regolith = { workspace = true, optional = true }
 
 [dev-dependencies]
 mantra-macros = "0.9"

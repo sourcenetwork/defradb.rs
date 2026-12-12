@@ -92,6 +92,7 @@ pub(crate) unsafe fn read(options: &NodeInitOptions) -> Result<NodeSetup, String
         replication_filter: crate::replication_filter::from_options(options),
         peer_keyring: crate::peer_keyring::from_options(options)?,
         query_timeout: query_timeout(options.query_timeout_secs),
+        backup_dir: non_empty(options.backup_dir).map(Into::into),
         ..Default::default()
     };
 

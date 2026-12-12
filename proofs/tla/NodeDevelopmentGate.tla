@@ -8,10 +8,11 @@
 \* ask the node for the operations only a development node serves: a dump, a
 \* store purge, a lens whose module is read from a file on the node's disk,
 \* and a purge of node access control. They also add lenses whose modules
-\* come as inline bytes, which any node takes. A backup export or import is
-\* not among them: with node access control it needs the `backup-export` or
-\* `backup-import` permission and not development mode, and only without it
-\* does it need development mode; BackupAccess.tla models that gate.
+\* come as inline bytes, which any node takes. A backup export or import, or
+\* a store backup, is not among them: with node access control it needs the
+\* `backup-export`, `backup-import` or `backup-store` permission and not
+\* development mode, and only without it does it need development mode;
+\* BackupAccess.tla models that gate.
 \* A caller comes in by one of four ways: the embedded node, the HTTP API,
 \* the CLI (which calls the HTTP API, and may carry its own `--development`
 \* flag) and FFI.

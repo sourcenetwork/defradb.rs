@@ -247,6 +247,24 @@ impl RegolithStore {
             })
     }
 
+    /// The engine, for a store backup to copy from.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn engine_handle(&self) -> Arc<OptimisticTransactionDb> {
+        Arc::clone(&self.inner.db)
+    }
+
+    /// The environment the store's files live in.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn files_env(&self) -> Arc<dyn regolith::Env> {
+        self.inner.options.files_env()
+    }
+
+    /// The pool the store was placed on, if any.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pool(&self) -> Option<&workers::Pool> {
+        self.inner.options.pool.as_ref()
+    }
+
     /// The engine, for tests that reach under the adapter.
     #[cfg(test)]
     pub(super) fn engine(&self) -> &OptimisticTransactionDb {
@@ -259,7 +277,8 @@ impl RegolithStore {
         &self.inner.db
     }
 
-    fn ensure_open(&self) -> Result<()> {
+    /// Refuses once the store is closing.
+    pub(super) fn ensure_open(&self) -> Result<()> {
         if self.inner.slots.is_closing() {
             return Err(Error::DBClosed);
         }

@@ -60,8 +60,10 @@ pub const ON_EDGE: [&str; 2] = ["/backup/import", "/backup/export"];
 /// Whether the route `path` (as matched) runs on the pool.
 pub fn runs_on_pool(path: &str) -> bool {
     api_route(path, |route| {
-        matches!(route, "/schema" | "/storage/stats")
-            || (ON_POOL.iter().any(|prefix| under(route, prefix)) && !ON_EDGE.contains(&route))
+        matches!(
+            route,
+            "/schema" | "/storage/stats" | "/storage/backups" | "/storage/backups/purge"
+        ) || (ON_POOL.iter().any(|prefix| under(route, prefix)) && !ON_EDGE.contains(&route))
     })
 }
 
@@ -206,6 +208,8 @@ mod tests {
             "/api/v0/storage/stats",
             "/api/v1/storage/stats",
             "/api/storage/stats",
+            "/api/v0/storage/backups",
+            "/api/v1/storage/backups/purge",
             "/api/v1/collections",
             "/api/collections",
         ] {

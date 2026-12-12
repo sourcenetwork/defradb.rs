@@ -304,6 +304,10 @@ pub struct NodeInitOptions {
     /// those slots. A peer past the limit is refused; no open session is
     /// closed for it.
     pub pinc_max_connections: usize,
+    /// The directory store backups go into (`defra.backup.store`). Null or
+    /// empty leaves the node without store backups; a node whose store is in
+    /// memory has none either way.
+    pub backup_dir: *const c_char,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -384,6 +388,7 @@ impl Default for NodeInitOptions {
             max_links: 0,
             _reserved6: 0,
             pinc_max_connections: 0,
+            backup_dir: ptr::null(),
         }
     }
 }

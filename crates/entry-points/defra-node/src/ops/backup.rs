@@ -1,5 +1,5 @@
 //! Backups as the caller `context` names: a block backup export and import,
-//! and Go's `PrintDump` of the store.
+//! store backups, and Go's `PrintDump` of the store.
 
 use defra_core::RequestContext;
 
@@ -32,6 +32,53 @@ impl NodeOps {
         context: &RequestContext,
     ) -> (db::backup::PendingImport, db::backup::ImportRun) {
         db::backup::prepare_import(context, &self.database)
+    }
+
+    /// [`crate::Node::create_store_backup`] as `context` names. Decided on
+    /// the pool; the copy runs on its blocking threads.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn create_store_backup(
+        &self,
+        context: RequestContext,
+    ) -> Result<db::backup::ListedStoreBackup> {
+        let database = self.database.clone();
+        self.on_pool(move || async move {
+            db::backup::create_store_backup_as(&context, &database)
+                .await
+                .map_err(crate::Error::Backup)
+        })
+        .await
+    }
+
+    /// [`crate::Node::list_store_backups`] as `context` names.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn list_store_backups(
+        &self,
+        context: RequestContext,
+    ) -> Result<Vec<db::backup::ListedStoreBackup>> {
+        let database = self.database.clone();
+        self.on_pool(move || async move {
+            db::backup::list_store_backups_as(&context, &database)
+                .await
+                .map_err(crate::Error::Backup)
+        })
+        .await
+    }
+
+    /// [`crate::Node::purge_store_backups`] as `context` names.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn purge_store_backups(
+        &self,
+        context: RequestContext,
+        keep: usize,
+    ) -> Result<()> {
+        let database = self.database.clone();
+        self.on_pool(move || async move {
+            db::backup::purge_store_backups_as(&context, &database, keep)
+                .await
+                .map_err(crate::Error::Backup)
+        })
+        .await
     }
 
     /// [`crate::Node::print_dump`] for `context`'s caller, checked before the
