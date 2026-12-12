@@ -84,10 +84,18 @@ where
 
     /// The re-drive entry for an unmerged block, or `None` when the sweep has
     /// no business with it: a block that is not a composite, one whose
-    /// collection is not governed, one already merged in this process, or
-    /// one a verdict rejected, which no arrival can change.
+    /// collection is not governed, one already merged in this process, one a
+    /// verdict rejected, which no arrival can change, or one an import
+    /// stored and has not merged, which is the import's to merge and never a
+    /// peer's to forward (`defra.backup.car.import.local`).
     async fn sweep_candidate(&self, cid: &Cid) -> Result<Option<MergeBlock>, MergeError> {
         if self.has_merged_composite(cid) || self.rejected_governed.contains_key(cid) {
+            return Ok(None);
+        }
+        if crate::backup::awaits_import(&self.db, cid)
+            .await
+            .map_err(MergeError::Database)?
+        {
             return Ok(None);
         }
         let Some(data) = self

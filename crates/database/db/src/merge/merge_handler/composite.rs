@@ -273,6 +273,10 @@ where
         doc_id: &str,
         mode: CompositeMergeMode,
     ) -> std::result::Result<CompositeMergePreparation, MergeError> {
+        // Every composite write prepares here first, under the document it is
+        // written to, in each mode: standalone, in a transaction, and the
+        // history walk, root and ancestors alike.
+        restore_owns(metadata, doc_id)?;
         if mode.is_standalone() {
             tracing::info!(
                 %cid,
@@ -333,10 +337,15 @@ where
                 )));
             }
 
-            if let Some(reason) = self
-                .db
-                .replicated_downsample_source_skip_reason(collection.schema())?
-            {
+            // A restore is not a replicated write: a downsample source's
+            // documents come back with it (`defra.backup.car.import.faithful`).
+            let downsample_skip = match metadata.is_restore {
+                true => None,
+                false => self
+                    .db
+                    .replicated_downsample_source_skip_reason(collection.schema())?,
+            };
+            if let Some(reason) = downsample_skip {
                 tracing::warn!(
                     collection = %collection.name(),
                     %doc_id,
@@ -491,7 +500,8 @@ where
                         continue;
                     }
 
-                    let Some((block, payload)) = self.frame_block(&cid, source).await else {
+                    let Some((block, payload)) = self.frame_block(&cid, source, metadata).await?
+                    else {
                         continue;
                     };
 
@@ -1107,7 +1117,8 @@ where
                         continue;
                     }
 
-                    let Some((block, payload)) = self.frame_block(&cid, source).await else {
+                    let Some((block, payload)) = self.frame_block(&cid, source, metadata).await?
+                    else {
                         continue;
                     };
                     let doc_id = doc_id.clone();
@@ -1509,4 +1520,26 @@ fn after_replica_genesis() -> MergeOutcome {
     MergeOutcome::retryable_skip(
         "replicated protected document is not yet registered; its genesis registers it first",
     )
+}
+
+/// Refuses, in a restore, a head whose ancestry resolves to another document
+/// than the one its backup record names: whether the head is merged as the
+/// backup says or checked as a peer's change follows from the record's
+/// document, so a record naming a document the import creates must not
+/// carry a head of one the node held before, and a collection record, which
+/// names no document, carries no document's head at all
+/// (`defra.backup.car.import.populated`). Every composite of a restored
+/// head's history is written under the head's document, so each is checked.
+fn restore_owns(
+    metadata: &BlockMetadata<'_>,
+    resolved: &str,
+) -> std::result::Result<(), MergeError> {
+    let claimed = metadata.doc_id.unwrap_or_default();
+    match metadata.is_restore && claimed != resolved {
+        true => Err(MergeError::RestoreForeignHead {
+            claimed: claimed.to_owned(),
+            resolved: resolved.to_owned(),
+        }),
+        false => Ok(()),
+    }
 }

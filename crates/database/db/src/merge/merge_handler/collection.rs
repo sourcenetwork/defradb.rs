@@ -123,7 +123,8 @@ where
                         continue;
                     }
 
-                    let Some((block, payload)) = self.frame_block(&cid, source).await else {
+                    let Some((block, payload)) = self.frame_block(&cid, source, metadata).await?
+                    else {
                         continue;
                     };
 
@@ -268,6 +269,13 @@ where
                 );
 
                 match &linked_block.delta {
+                    // A restore merged every document of the collection in
+                    // its own span, before the collection's blocks: a linked
+                    // composite it has not merged is the history of a
+                    // document purged on the exporting node, stored as plain
+                    // blocks, and merging it would bring the document back
+                    // (`defra.backup.car.import.faithful`).
+                    CrdtDelta::Composite(_) if metadata.is_restore => {}
                     CrdtDelta::Composite(composite_payload) => {
                         tracing::debug!(
                             link_cid = %link_cid,
@@ -476,7 +484,8 @@ where
                         continue;
                     }
 
-                    let Some((block, payload)) = self.frame_block(&cid, source).await else {
+                    let Some((block, payload)) = self.frame_block(&cid, source, metadata).await?
+                    else {
                         continue;
                     };
 
@@ -610,6 +619,11 @@ where
                     Err(_) => continue,
                 };
 
+                // See the non-batch path: a restore merges no linked
+                // composite, so a purged document stays purged.
+                if metadata.is_restore {
+                    continue;
+                }
                 if let CrdtDelta::Composite(composite_payload) = &linked_block.delta {
                     match self
                         .process_composite_delta_in_txn(

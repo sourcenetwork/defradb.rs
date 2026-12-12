@@ -1,57 +1,10 @@
-//! Backups as the caller `context` names: a block backup export, the JSON
-//! import Go's `BasicImport` does, and Go's `PrintDump` of the store.
+//! Backups as the caller `context` names: a block backup export and import,
+//! and Go's `PrintDump` of the store.
 
-use db::backup::{DbJob, ImportHost};
-use defra_core::thread_bounds::MaybeBoxFuture;
 use defra_core::RequestContext;
-use identity::Did;
-use query::{QueryRequest, QueryResponse};
 
 use super::handle::NodeOps;
-use super::request::{acting_identity, request_in};
-use crate::request_path::OwnedRequestPath;
-use crate::{Admit, Node, Result};
-
-#[cfg(test)]
-#[path = "backup_tests.rs"]
-mod tests;
-
-/// This node's request path for an import's writes, each continuing the
-/// import's own admitted request. It owns what it needs, so the import's
-/// task outlives its caller's borrow of the node.
-pub(crate) struct NodeHost {
-    path: OwnedRequestPath,
-    ops: NodeOps,
-    context: RequestContext,
-    identity: Option<Did>,
-}
-
-impl NodeHost {
-    pub(crate) fn new(node: &Node, context: RequestContext) -> Result<Self> {
-        Ok(Self {
-            path: node.owned_request_path(),
-            ops: node.ops(),
-            identity: acting_identity(&context)?,
-            context,
-        })
-    }
-}
-
-impl ImportHost for NodeHost {
-    fn run(&self, request: QueryRequest) -> MaybeBoxFuture<'_, QueryResponse> {
-        let request = request_in(&self.context, self.identity.clone(), request);
-        Box::pin(self.path.path().execute(request, None, Admit::Continuation))
-    }
-
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
-        let ops = self.ops.clone();
-        Box::pin(async move {
-            ops.on_pool(move || async move { Ok(job().await) })
-                .await
-                .map_err(|error| db::Error::Other(error.to_string()))?
-        })
-    }
-}
+use crate::Result;
 
 impl NodeOps {
     /// [`crate::Node::export_backup`] as `context` names, with no default
@@ -70,18 +23,15 @@ impl NodeOps {
             .map_err(crate::Error::Backup)
     }
 
-    /// [`crate::Node::import_backup`] as `context` names, with no default caller,
-    /// every write sent through `host`. The driver runs where it is awaited;
-    /// only `host` places work on the pool.
-    pub(crate) async fn import_backup_with(
+    /// [`crate::Node::import_backup`] as `context` names, with no default
+    /// caller, prepared: the caller runs it where it tracks its requests,
+    /// then waits for the upload.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prepare_import(
         &self,
-        context: RequestContext,
-        host: &dyn ImportHost,
-        data: &str,
-    ) -> Result<db::backup::ImportStats> {
-        db::backup::import_database_as(&context, &self.database, host, data)
-            .await
-            .map_err(crate::Error::Backup)
+        context: &RequestContext,
+    ) -> (db::backup::PendingImport, db::backup::ImportRun) {
+        db::backup::prepare_import(context, &self.database)
     }
 
     /// [`crate::Node::print_dump`] for `context`'s caller, checked before the

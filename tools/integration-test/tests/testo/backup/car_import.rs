@@ -1,0 +1,1965 @@
+//! Importing a block backup (`defra.backup.car.import`): a backup exported
+//! from one node imported into another, into a node that has data, again,
+//! damaged, by whom, and over a capped HTTP server.
+
+use integration_test::actions::shared::{
+    IndexField, IndexSpec, Lens, LensModule, RefuseReplication,
+};
+use integration_test::actions::{
+    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddView,
+    ConfigureMigration, ConnectPeers, DamageBackup, DeleteDACActorRelationship, DeleteDoc,
+    ExportBackup, GetCollections, GetNodeIdentity, ImportBackup, NewIndex, NewNode,
+    PatchCollection, PurgeDocs, Request, SyncDocs, UpdateDoc, WaitForBlocks,
+};
+use integration_test::m;
+use integration_test::scenario::{captures, Common, Text};
+use integration_test::test_case::TestCase;
+use integration_test::ClientType;
+use serde_json::{json, Value};
+
+const RUST: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
+const LIBRARY: &str = "type User { name: String age: Int } type Book { title: String }";
+
+/// Where an action runs: the node `node`, as no identity.
+fn on(node: &str) -> Common {
+    Common {
+        node: Some(node.into()),
+        ..Default::default()
+    }
+}
+
+/// Where an action runs: the node `node`, as identity `seed`.
+fn as_seed(node: &str, seed: u64) -> Common {
+    Common {
+        node: Some(node.into()),
+        identity_seed: Some(seed),
+        ..Default::default()
+    }
+}
+
+fn node(name: &str) -> Actions {
+    NewNode {
+        common: on(name),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn collection(node: &str, sdl: &str) -> Actions {
+    AddCollection {
+        sdl: sdl.into(),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn add(node: &str, collection: &str, doc: Value, capture: &str) -> Actions {
+    let mut common = on(node);
+    common.capture = captures([(capture, "/docID")]);
+    AddDoc {
+        collection: collection.into(),
+        doc_map: Some(doc),
+        common,
+        ..Default::default()
+    }
+    .into()
+}
+
+fn export(node: &str, file: &str) -> Actions {
+    ExportBackup {
+        file: file.into(),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn import(node: &str, file: &str) -> Actions {
+    ImportBackup {
+        file: file.into(),
+        expected_data: json!({}),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn refused(node: &str, file: &str, error: &str) -> Actions {
+    ImportBackup {
+        file: file.into(),
+        expected_error: Some(error.into()),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// An import into `node` of the default backup that fails with exactly
+/// `error`.
+fn refused_whole(node: &str, error: impl Into<Text>) -> Actions {
+    ImportBackup {
+        expected_error: Some(error.into()),
+        whole_error: true,
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn query(node: &str, request: impl Into<Text>, expected_data: Value) -> Actions {
+    Request {
+        request: request.into(),
+        expected_data,
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `db0` with two users, one of them updated, one deleted, and a book,
+/// exported to the default backup; `ada` names Ada's document and
+/// `ada_head` and `ada_genesis` the two commits of its version list.
+fn a_library_on_db0() -> Vec<Actions> {
+    a_library_on(node("db0"))
+}
+
+/// [`a_library_on_db0`] on a `db0` that signs its blocks.
+fn a_signed_library_on_db0() -> Vec<Actions> {
+    a_library_on(
+        NewNode {
+            enable_signing: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    )
+}
+
+fn a_library_on(db0: Actions) -> Vec<Actions> {
+    let mut head = on("db0");
+    head.capture = captures([
+        ("ada_head", "/data/User/0/_version/0/cid"),
+        ("ada_genesis", "/data/User/0/_version/1/cid"),
+    ]);
+    vec![
+        db0,
+        collection("db0", LIBRARY),
+        add("db0", "User", json!({ "name": "Ada", "age": 36 }), "ada"),
+        add("db0", "User", json!({ "name": "Grace" }), "grace"),
+        add("db0", "User", json!({ "name": "Linus" }), "linus"),
+        add("db0", "Book", json!({ "title": "Notes" }), "notes"),
+        UpdateDoc {
+            collection: "User".into(),
+            doc_id: Text::reference("ada"),
+            doc_map: json!({ "age": 37 }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        DeleteDoc {
+            collection: "User".into(),
+            doc_id: Text::reference("linus"),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"query { User(filter: {name: {_eq: "Ada"}}) { _version { cid } } }"#.into(),
+            expected_data: json!({ "User": [{ "_version": [{ "cid": m::cid() }, { "cid": m::cid() }] }] }),
+            common: head,
+            ..Default::default()
+        }
+        .into(),
+        export("db0", ""),
+    ]
+}
+
+/// What `db0`'s library reads as, with each document's ID.
+fn the_library(node: &str) -> [Actions; 3] {
+    let mut users = on(node);
+    users.unordered = vec!["/data/User".into()];
+    [
+        Request {
+            request: "query { User { _docID name age } }".into(),
+            expected_data: json!({ "User": [
+                { "_docID": m::r("ada"), "name": "Ada", "age": 37 },
+                { "_docID": m::r("grace"), "name": "Grace", "age": null },
+            ] }),
+            common: users,
+            ..Default::default()
+        }
+        .into(),
+        query(
+            node,
+            "query { Book { _docID title } }",
+            json!({ "Book": [{ "_docID": m::r("notes"), "title": "Notes" }] }),
+        ),
+        // Ada's version list is the commits it had on db0, and the deleted
+        // user stays deleted.
+        query(
+            node,
+            r#"query { User(filter: {name: {_eq: "Ada"}}) { _version { cid } } }"#,
+            json!({ "User": [{ "_version": [
+                { "cid": m::r("ada_head") },
+                { "cid": m::r("ada_genesis") },
+            ] }] }),
+        ),
+    ]
+}
+
+fn run(actions: Vec<Actions>) {
+    run_on(RUST, actions);
+}
+
+fn run_on(clients: &'static [ClientType], actions: Vec<Actions>) {
+    TestCase {
+        client_types: Some(clients),
+        without_db: true,
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// Imported into an empty node, a backup gives back the collections and
+/// every document under the ID, values and head commit it had.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+fn an_import_into_an_empty_node_gives_back_the_same_documents() {
+    let mut actions = a_library_on_db0();
+    actions.extend([node("db1"), import("db1", "")]);
+    actions.extend(the_library("db1"));
+    run(actions);
+}
+
+/// Imported into a node that has its own documents in the same collection,
+/// a backup adds its documents and leaves the node's; importing it again
+/// changes nothing.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+#[mantra_macros::req_test("defra.backup.car.import.resume")]
+fn an_import_into_a_node_with_data_adds_and_a_second_changes_nothing() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        node("db1"),
+        collection("db1", LIBRARY),
+        add("db1", "User", json!({ "name": "Zed" }), "zed"),
+        import("db1", ""),
+        import("db1", ""),
+    ]);
+    actions.extend(the_library("db1").into_iter().skip(1));
+    let mut users = on("db1");
+    users.unordered = vec!["/data/User".into()];
+    actions.push(
+        Request {
+            request: "query { User { _docID name } }".into(),
+            expected_data: json!({ "User": [
+                { "_docID": m::r("ada"), "name": "Ada" },
+                { "_docID": m::r("grace"), "name": "Grace" },
+                { "_docID": m::r("zed"), "name": "Zed" },
+            ] }),
+            common: users,
+            ..Default::default()
+        }
+        .into(),
+    );
+    run(actions);
+}
+
+/// A collection of the same name with another definition is refused before
+/// any document is written.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn an_import_refuses_a_collection_with_another_id() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        node("db1"),
+        collection("db1", "type User { name: String }"),
+        refused(
+            "db1",
+            "",
+            "collection User exists with a different collection ID",
+        ),
+        query("db1", "query { User { name } }", json!({ "User": [] })),
+    ]);
+    run(actions);
+}
+
+/// A backup cut off after some of its frames fails without its trailer and
+/// keeps the documents its whole frames held; importing the whole file
+/// afterwards resumes it and finishes the import.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.integrity")]
+#[mantra_macros::req_test("defra.backup.car.import.resume")]
+fn a_cut_off_import_fails_and_the_whole_file_finishes_it() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            into: "cut.car".into(),
+            cut_before_trailer: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused("db1", "cut.car", "backup is truncated: no trailer"),
+        // The cut leaves out one document's last block: every user but one
+        // at most is restored already.
+        query(
+            "db1",
+            "query { User { name } }",
+            json!({ "User": m::nonempty() }),
+        ),
+        import("db1", ""),
+    ]);
+    actions.extend(the_library("db1"));
+    run(actions);
+}
+
+/// A backup with a damaged frame fails with the frame named, and writes no
+/// document of that frame.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.integrity")]
+fn an_import_refuses_a_damaged_frame() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            flip_middle: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused("db1", "", "is corrupt"),
+    ]);
+    run(actions);
+}
+
+/// A JSON backup, as an older version or Go writes, is not a block backup.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.not_a_backup")]
+fn an_import_refuses_a_json_backup() {
+    run(vec![
+        node("db1"),
+        collection("db1", LIBRARY),
+        ImportBackup {
+            import_content: r#"{"User":[{"name":"John"}]}"#.into(),
+            expected_error: Some("the file is not a DefraDB backup".into()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        query("db1", "query { User { name } }", json!({ "User": [] })),
+    ]);
+}
+
+/// Pushed a few bytes at a time, so that blocks, records and frames arrive
+/// split across pushes, the import still lands every document in file
+/// order: a block's parents always come before it, whatever the pieces.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+#[mantra_macros::req_test("defra.backup.car.format.order")]
+fn an_import_pushed_in_small_pieces_lands_every_document() {
+    let mut actions = a_library_on_db0();
+    for age in 38..44 {
+        actions.push(
+            UpdateDoc {
+                collection: "User".into(),
+                doc_id: Text::reference("grace"),
+                doc_map: json!({ "age": age }),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
+        export("db0", "deep.car"),
+        node("db1"),
+        ImportBackup {
+            file: "deep.car".into(),
+            piece: Some(7),
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        query(
+            "db1",
+            r#"query { User(filter: {name: {_eq: "Grace"}}) { age } }"#,
+            json!({ "User": [{ "age": 43 }] }),
+        ),
+    ]);
+    actions.extend(the_library("db1").into_iter().skip(1));
+    run_on(&[ClientType::InProcess], actions);
+}
+
+const POLICY: &str = r#"
+description: a test policy
+name: test
+resources:
+- name: users
+  permissions:
+  - name: delete
+  - name: read
+    expr: reader
+  - name: update
+  relations:
+  - manages:
+    - reader
+    name: admin
+    types:
+    - actor
+  - name: reader
+    types:
+    - actor
+"#;
+
+/// `db0`, on local document ACP, with a policy, a private document of
+/// identity 1 and a reader relationship for identity 2, exported to the
+/// default backup.
+fn a_private_document_on_db0() -> Vec<Actions> {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut shahzad = as_seed("db0", 1);
+    shahzad.capture = captures([("shahzad", "/docID")]);
+    vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Shahzad" })),
+            common: shahzad,
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            target_identity_seed: Some(2),
+            collection: "Users".into(),
+            doc_id: Text::reference("shahzad"),
+            relation: "reader".into(),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", ""),
+    ]
+}
+
+/// A document under document ACP comes back with its owner and the
+/// relationship granted on it: the owner and the reader read it on the
+/// importing node, and nobody else does.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_import_restores_owners_and_relationships() {
+    let users = |node: &str, seed: u64, expected: Value| -> Actions {
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": expected }),
+            common: as_seed(node, seed),
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut actions = a_private_document_on_db0();
+    actions.extend([
+        node("db1"),
+        import("db1", ""),
+        users("db1", 1, json!([{ "name": "Shahzad" }])),
+        users("db1", 2, json!([{ "name": "Shahzad" }])),
+        users("db1", 3, json!([])),
+    ]);
+    run(actions);
+}
+
+/// A node on remote document ACP (a shared Vera node) cannot hold the
+/// backup's policy and relationship, so it refuses the backup before it
+/// writes anything, rather than restore the document without them.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_node_on_remote_document_acp_refuses_a_backup_with_policies() {
+    let mut actions = a_private_document_on_db0();
+    actions.extend([
+        NewNode {
+            is_document_acp_test: true,
+            common: on("vera"),
+            ..Default::default()
+        }
+        .into(),
+        NewNode {
+            node_identity_seed: Some(0),
+            with_identity: true,
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        refused(
+            "db1",
+            "",
+            "backup holds document access control policies and relationships, which a node on \
+             remote document ACP cannot restore: import it into a node with local document ACP, \
+             or export it again without the collections that have a policy",
+        ),
+        query(
+            "db1",
+            r#"query { __type(name: "Users") { name } }"#,
+            json!({ "__type": null }),
+        ),
+    ]);
+    run(actions);
+}
+
+/// An encrypted document exported with its key reads back decrypted on the
+/// importing node, with no peer to ask for the key.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.encrypted")]
+#[mantra_macros::req_test("defra.backup.car.import.local")]
+fn an_import_reads_an_encrypted_document_back_with_its_key() {
+    run(vec![
+        node("db0"),
+        collection("db0", "type User { name: String }"),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": "Ada" })),
+            is_doc_encrypted: Some(true),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        ExportBackup {
+            include_keys: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        import("db1", ""),
+        query(
+            "db1",
+            "query { User { name } }",
+            json!({ "User": [{ "name": "Ada" }] }),
+        ),
+    ]);
+}
+
+/// A file written again with each document's key moved past the next
+/// document's record, so the first document's blocks come before its key:
+/// the import stops on that document rather than restore it without its
+/// encrypted field, and no document reads back.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.missing_key")]
+fn an_import_whose_key_comes_after_its_document_is_refused() {
+    let encrypted = |name: &str| -> Actions {
+        let mut common = on("db0");
+        common.capture = captures([(name, "/docID")]);
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": name })),
+            is_doc_encrypted: Some(true),
+            common,
+            ..Default::default()
+        }
+        .into()
+    };
+    run(vec![
+        node("db0"),
+        collection("db0", "type User { name: String }"),
+        encrypted("Ada"),
+        encrypted("Grace"),
+        ExportBackup {
+            include_keys: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        DamageBackup {
+            keys_late: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        // The import's own error, whole: not wrapped as a block that was not
+        // merged.
+        refused_whole(
+            "db1",
+            Text::concat([
+                Text::from("backup is missing the encryption key for document "),
+                // Grace's DocID sorts first: her document comes first.
+                Text::reference("Grace"),
+            ]),
+        ),
+        query("db1", "query { User { name } }", json!({ "User": [] })),
+    ]);
+}
+
+/// A node whose HTTP server caps a backup import at a few bytes refuses a
+/// larger backup before it restores anything; the embedded node has no cap.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.size")]
+fn an_import_larger_than_the_servers_cap_is_refused_and_writes_nothing() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        NewNode {
+            max_backup_size: Some(64),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        refused("db1", "", "backup is larger than max_backup_size: 64 bytes"),
+        query(
+            "db1",
+            "query { __type(name: \"User\") { name } }",
+            json!({ "__type": null }),
+        ),
+    ]);
+    run_on(&[ClientType::RustHttp, ClientType::Cli], actions);
+}
+
+/// A file whose definitions run past what an import holds, before its first
+/// document, is refused before the node holds them all.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn an_import_refuses_a_prelude_larger_than_it_holds() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            prelude_padding: (32 << 20) + 1,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole(
+            "db1",
+            "backup prelude is larger than an import holds: over 33554432 bytes of definitions and policies or 65536 records",
+        ),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// Signatures no block names pile up no further than an import holds.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn an_import_refuses_more_signatures_than_it_holds() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            stray_signatures: 4097,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole(
+            "db1",
+            "backup holds more than 4096 signatures whose blocks have not come",
+        ),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A block whose signature the file does not hold fails with the block
+/// named, and the error is the import's own.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.integrity")]
+fn an_import_refuses_a_block_whose_signature_is_missing() {
+    let mut actions = a_signed_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            unsigned: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole(
+            "db1",
+            Text::concat([
+                Text::from("backup block "),
+                Text::reference("unsigned"),
+                Text::from(" has an invalid signature"),
+            ]),
+        ),
+    ]);
+    run(actions);
+}
+
+/// A block whose bytes are not the ones its CID names fails with the block
+/// named, before anything of its document is merged.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.integrity")]
+fn an_import_refuses_a_block_that_does_not_match_its_cid() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            tamper_block: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole(
+            "db1",
+            Text::concat([
+                Text::from("backup block does not match its CID: "),
+                Text::reference("tampered"),
+            ]),
+        ),
+    ]);
+    run(actions);
+}
+
+/// A file that fails at its first signed block, followed by megabytes the
+/// node never reads: the CLI and the HTTP client report the import's error,
+/// not the connection the node closed on the rest of the upload.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn an_import_that_fails_early_reports_its_error_over_http() {
+    let mut actions = a_signed_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            unsigned: true,
+            end_padding: 64 << 20,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole(
+            "db1",
+            Text::concat([
+                Text::from("backup block "),
+                Text::reference("unsigned"),
+                Text::from(" has an invalid signature"),
+            ]),
+        ),
+    ]);
+    run_on(&[ClientType::RustHttp, ClientType::Cli], actions);
+}
+
+/// An import is not replication: a node whose replication filter refuses
+/// Ada's document from peers restores it from a backup.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.local")]
+fn an_import_restores_documents_the_replication_filter_refuses() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        NewNode {
+            replication_filter: Some(Box::new(RefuseReplication {
+                field: "name".into(),
+                value: "Ada".into(),
+            })),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        import("db1", ""),
+    ]);
+    actions.extend(the_library("db1"));
+    run_on(&[ClientType::InProcess], actions);
+}
+
+const METRIC: &str = "type Metric { label: String  ts: DateTime  value: Int }";
+
+const ROLLUP: &str = r#"
+    type MetricRollup @downsample(interval: "1h", timeField: "ts") {
+        label: String
+        source_doc_id: String
+        source_height: Int
+        window_start: DateTime
+        window_end: DateTime
+        count: Int
+        sum: Int
+        avg: Float
+        min: Int
+        max: Int
+    }
+"#;
+
+/// A collection a downsampled view reads from refuses peers' documents, and
+/// restores a backup's.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+#[mantra_macros::req_test("defra.backup.car.import.local")]
+fn an_import_restores_a_downsample_sources_documents() {
+    run(vec![
+        node("db0"),
+        collection("db0", METRIC),
+        add(
+            "db0",
+            "Metric",
+            json!({ "label": "cpu", "ts": "2020-01-01T00:00:00Z", "value": 7 }),
+            "metric",
+        ),
+        export("db0", ""),
+        node("db1"),
+        collection("db1", METRIC),
+        AddView {
+            query: "Metric { label ts value }".into(),
+            sdl: ROLLUP.into(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        import("db1", ""),
+        query(
+            "db1",
+            "query { Metric { _docID value } }",
+            json!({ "Metric": [{ "_docID": m::r("metric"), "value": 7 }] }),
+        ),
+    ]);
+}
+
+const WRITERS: &str = r#"
+description: a test policy
+name: writers
+resources:
+- name: users
+  permissions:
+  - name: delete
+  - name: read
+    expr: reader + writer
+  - name: update
+    expr: writer
+  relations:
+  - manages:
+    - reader
+    - writer
+    name: admin
+    types:
+    - actor
+  - name: reader
+    types:
+    - actor
+  - name: writer
+    types:
+    - actor
+"#;
+
+/// Identity 1's private document, exported to `first`; then identity 2,
+/// granted `writer`, updates it, and it is exported to `second`.
+fn a_document_a_writer_updated_on_db0() -> Vec<Actions> {
+    a_writer_updated_on_db0(false)
+}
+
+/// [`a_document_a_writer_updated_on_db0`] on a `@branchable` `Users`: the
+/// only collections a collection record may name.
+fn a_branchable_document_a_writer_updated_on_db0() -> Vec<Actions> {
+    a_writer_updated_on_db0(true)
+}
+
+fn a_writer_updated_on_db0(branchable: bool) -> Vec<Actions> {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut doc = as_seed("db0", 1);
+    doc.capture = captures([("doc", "/docID")]);
+    vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: WRITERS.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(match branchable {
+                    true => r#"type Users @branchable @policy(id: ""#,
+                    false => r#"type Users @policy(id: ""#,
+                }),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Shahzad" })),
+            common: doc,
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "first"),
+        AddDACActorRelationship {
+            target_identity_seed: Some(2),
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            relation: "writer".into(),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        UpdateDoc {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            doc_map: json!({ "name": "Shahzad Lone" }),
+            common: as_seed("db0", 2),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "second"),
+    ]
+}
+
+/// A backup restores a writer's update to a document it creates, though
+/// the writer's relationship comes after the update in the file.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_import_restores_a_writers_update_to_a_document_it_creates() {
+    let mut actions = a_document_a_writer_updated_on_db0();
+    actions.extend([
+        node("db1"),
+        import("db1", "second"),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [{ "name": "Shahzad Lone" }] }),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    run(actions);
+}
+
+/// A node that holds the document refuses an update its signer may not make
+/// there, as it refuses a peer's.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn an_import_checks_updates_to_a_document_the_node_holds_as_a_peers() {
+    let mut actions = a_document_a_writer_updated_on_db0();
+    actions.extend([
+        node("db1"),
+        import("db1", "first"),
+        refused(
+            "db1",
+            "second",
+            "lacks update permission on protected document",
+        ),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [{ "name": "Shahzad" }] }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    run(actions);
+}
+
+/// A relationship on a document the backup did not create is refused: a
+/// file cannot grant access to the node's own documents.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_import_refuses_a_relationship_on_a_document_it_did_not_create() {
+    let mut actions = a_private_document_on_db0();
+    let mut other = as_seed("db0", 1);
+    other.capture = captures([("other", "/docID")]);
+    actions.extend([
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Fred" })),
+            common: other,
+            ..Default::default()
+        }
+        .into(),
+        DamageBackup {
+            relationship_object: Some("other".into()),
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole(
+            "db1",
+            Text::concat([
+                Text::from("backup relationship names document "),
+                Text::reference("other"),
+                Text::from(", which this import did not create"),
+            ]),
+        ),
+    ]);
+    run(actions);
+}
+
+/// A backup cannot put a policy on a collection version the node serves
+/// without one.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn an_import_refuses_a_policy_on_a_version_the_node_serves_without_one() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        node("db1"),
+        import("db1", ""),
+        export("db0", "second"),
+        DamageBackup {
+            file: "second".into(),
+            version_policy: Some(("a-policy".into(), "users".into())),
+            ..Default::default()
+        }
+        .into(),
+        refused(
+            "db1",
+            "second",
+            "a policy, but this node serves it without one",
+        ),
+        query(
+            "db1",
+            r#"query { User(filter: {name: {_eq: "Ada"}}) { age } }"#,
+            json!({ "User": [{ "age": 37 }] }),
+        ),
+    ]);
+    run(actions);
+}
+
+/// A policy record after the first document is out of order.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.integrity")]
+fn an_import_refuses_a_policy_record_after_the_definitions() {
+    let mut actions = a_private_document_on_db0();
+    actions.extend([
+        DamageBackup {
+            policy_late: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole(
+            "db1",
+            "backup policy record is out of order: it comes after the definitions ended",
+        ),
+    ]);
+    run(actions);
+}
+
+/// A file with a recorded backup's header and another trailer is not the
+/// backup the node imported: it fails once its trailer is read.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.resume")]
+fn an_import_refuses_a_recorded_header_with_another_trailer() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        node("db1"),
+        import("db1", ""),
+        DamageBackup {
+            late_block: true,
+            ..Default::default()
+        }
+        .into(),
+        refused("db1", "", "backup was imported before with trailer CID "),
+    ]);
+    run(actions);
+}
+
+/// A block after every document's span is stored with the rest.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn an_import_stores_a_block_after_every_document() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            late_block: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        import("db1", ""),
+        WaitForBlocks {
+            cids: vec![Text::reference("lateBlock")],
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    actions.extend(the_library("db1"));
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A document purged from a `@branchable` collection keeps its history in
+/// the collection's blocks, and the backup holds that history as plain
+/// blocks with no document entry: the import stores them and the
+/// collection's blocks, and the purged document does not come back.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+fn an_import_of_a_purged_branchable_document_leaves_it_purged() {
+    run(vec![
+        node("db0"),
+        collection("db0", "type User @branchable { name: String }"),
+        add("db0", "User", json!({ "name": "Ada" }), "ada"),
+        add("db0", "User", json!({ "name": "Grace" }), "gone"),
+        PurgeDocs {
+            collection: "User".into(),
+            doc_ids: vec![Text::reference("gone")],
+            expected_count: Some(1),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", ""),
+        node("db1"),
+        import("db1", ""),
+        query(
+            "db1",
+            "query { User { _docID name } }",
+            json!({ "User": [{ "_docID": m::r("ada"), "name": "Ada" }] }),
+        ),
+        query(
+            "db1",
+            Text::concat([
+                Text::from(r#"query { User(docID: ""#),
+                Text::reference("gone"),
+                Text::from(r#"") { name } }"#),
+            ]),
+            json!({ "User": [] }),
+        ),
+    ]);
+}
+
+/// A record naming a document the import creates, whose head belongs to a
+/// document the node holds, is refused before the head is merged: the
+/// node's document keeps what it had.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn an_import_refuses_a_record_whose_head_belongs_to_another_document() {
+    let mut actions = a_document_a_writer_updated_on_db0();
+    let last = actions.pop().unwrap();
+    let mut fresh = as_seed("db0", 1);
+    fresh.capture = captures([("fresh", "/docID")]);
+    actions.extend([
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Fresh" })),
+            common: fresh,
+            ..Default::default()
+        }
+        .into(),
+        last,
+        // Shahzad's record names Fresh's genesis, so the import would take
+        // Shahzad as a document it creates.
+        DamageBackup {
+            file: "second".into(),
+            forge_genesis: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        import("db1", "first"),
+        ImportBackup {
+            file: "second".into(),
+            expected_error: Some(Text::concat([
+                Text::from("belongs to document "),
+                Text::reference("doc"),
+                Text::from(", not to document "),
+                Text::reference("fresh"),
+                Text::from(" its record names"),
+            ])),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"query { Users(filter: {name: {_ne: "Fresh"}}) { name } }"#.into(),
+            expected_data: json!({ "Users": [{ "name": "Shahzad" }] }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    run(actions);
+}
+
+/// A relationship whose relation its policy does not declare is refused, as
+/// one added on the node is.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_import_refuses_a_relationship_its_policy_does_not_declare() {
+    let mut actions = a_private_document_on_db0();
+    actions.extend([
+        DamageBackup {
+            relationship_relation: Some("admirer".into()),
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole("db1", "relation not found: admirer in resource users"),
+    ]);
+    run(actions);
+}
+
+/// A collection record naming a document's head is refused before the head
+/// is merged: a collection record names no document, so the head would be
+/// merged unchecked, and the node's document keeps what it had. The record
+/// names a `@branchable` collection, the only kind a collection record may
+/// name, so it is the head that is refused.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn an_import_refuses_a_collection_record_naming_a_documents_head() {
+    let mut actions = a_branchable_document_a_writer_updated_on_db0();
+    let mut collection = as_seed("db0", 1);
+    collection.capture = captures([("users", "/collections/0/CollectionID")]);
+    let mut head = as_seed("db0", 1);
+    head.capture = captures([("head", "/data/Users/0/_version/0/cid")]);
+    actions.extend([
+        GetCollections {
+            collection_name: Some("Users".into()),
+            filtered: true,
+            common: collection,
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Users { _version { cid } } }".into(),
+            expected_data: json!({ "Users": [{ "_version": [{ "cid": m::cid() }, { "cid": m::cid() }] }] }),
+            common: head,
+            ..Default::default()
+        }
+        .into(),
+        // Shahzad's record turned into a collection record with its heads.
+        DamageBackup {
+            file: "second".into(),
+            forge_coll: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        import("db1", "first"),
+        ImportBackup {
+            file: "second".into(),
+            expected_error: Some(Text::concat([
+                Text::from("backup collection record for "),
+                Text::reference("users"),
+                Text::from(" names head "),
+                Text::reference("head"),
+                Text::from(", which belongs to document "),
+                Text::reference("doc"),
+            ])),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [{ "name": "Shahzad" }] }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    run(actions);
+}
+
+/// The writer's updates since `first`, made [`UPDATES`] times over, so a
+/// node whose merge depth is lowered takes the history walk; `Fresh`, a
+/// document of its own, when `fresh`; then `second`, damaged as `damage`
+/// says; `users`, `head` and `fresh` captured.
+fn a_long_writer_history_on_db0(fresh: bool, damage: DamageBackup) -> Vec<Actions> {
+    a_long_writer_history_on(a_document_a_writer_updated_on_db0(), fresh, damage)
+}
+
+/// [`a_long_writer_history_on_db0`] on a `@branchable` `Users`.
+fn a_branchable_long_writer_history_on_db0(damage: DamageBackup) -> Vec<Actions> {
+    a_long_writer_history_on(
+        a_branchable_document_a_writer_updated_on_db0(),
+        false,
+        damage,
+    )
+}
+
+fn a_long_writer_history_on(
+    mut actions: Vec<Actions>,
+    fresh: bool,
+    damage: DamageBackup,
+) -> Vec<Actions> {
+    actions.pop();
+    let mut collection = as_seed("db0", 1);
+    collection.capture = captures([("users", "/collections/0/CollectionID")]);
+    actions.push(
+        GetCollections {
+            collection_name: Some("Users".into()),
+            filtered: true,
+            common: collection,
+            ..Default::default()
+        }
+        .into(),
+    );
+    for update in 0..UPDATES {
+        actions.push(
+            UpdateDoc {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc"),
+                doc_map: json!({ "name": format!("Shahzad Lone {update}") }),
+                common: as_seed("db0", 2),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    let mut head = as_seed("db0", 1);
+    head.capture = captures([("head", "/data/Users/0/_version/0/cid")]);
+    let versions: Vec<Value> = (0..UPDATES + 2)
+        .map(|_| json!({ "cid": m::cid() }))
+        .collect();
+    actions.push(
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { Users(filter: {_docID: {_eq: ""#),
+                Text::reference("doc"),
+                Text::from(r#""}}) { _version { cid } } }"#),
+            ]),
+            expected_data: json!({ "Users": [{ "_version": versions }] }),
+            common: head,
+            ..Default::default()
+        }
+        .into(),
+    );
+    if fresh {
+        let mut fresh = as_seed("db0", 1);
+        fresh.capture = captures([("fresh", "/docID")]);
+        actions.push(
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "Fresh" })),
+                common: fresh,
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([export("db0", "second"), damage.into()]);
+    actions
+}
+
+/// Writer updates in [`a_long_writer_history_on_db0`]: more than the lowered
+/// merge depth.
+const UPDATES: usize = 6;
+
+/// Imports `first`, then `second`, refused with `error`, into a node that
+/// merges at most two blocks of a history in one go, so the writer's history
+/// takes the history walk; Shahzad keeps the name he had.
+fn refused_through_history(mut actions: Vec<Actions>, error: Text) {
+    actions.extend([
+        NewNode {
+            network: true,
+            start_args: vec!["--max-merge-depth".into(), "2".into()],
+            development: Some(true),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        import("db1", "first"),
+        ImportBackup {
+            file: "second".into(),
+            expected_error: Some(error),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"query { Users(filter: {name: {_ne: "Fresh"}}) { name } }"#.into(),
+            expected_data: json!({ "Users": [{ "name": "Shahzad" }] }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    run(actions);
+}
+
+/// A collection record naming a document's head is refused when the head's
+/// history is deeper than a merge walks at once, as when it is not; the
+/// record names a `@branchable` collection, so it is the head that is
+/// refused.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn a_collection_record_naming_a_documents_long_history_is_refused() {
+    let actions = a_branchable_long_writer_history_on_db0(DamageBackup {
+        file: "second".into(),
+        forge_coll: true,
+        ..Default::default()
+    });
+    refused_through_history(
+        actions,
+        Text::concat([
+            Text::from("backup collection record for "),
+            Text::reference("users"),
+            Text::from(" names head "),
+            Text::reference("head"),
+            Text::from(", which belongs to document "),
+            Text::reference("doc"),
+        ]),
+    );
+}
+
+/// A record whose head's long history belongs to another document is
+/// refused, as when the history is short.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn a_record_naming_another_documents_long_history_is_refused() {
+    let actions = a_long_writer_history_on_db0(
+        true,
+        DamageBackup {
+            file: "second".into(),
+            forge_genesis: true,
+            ..Default::default()
+        },
+    );
+    refused_through_history(
+        actions,
+        Text::concat([
+            Text::from("backup head "),
+            Text::reference("head"),
+            Text::from(" belongs to document "),
+            Text::reference("doc"),
+            Text::from(", not to document "),
+            Text::reference("fresh"),
+            Text::from(" its record names"),
+        ]),
+    );
+}
+
+/// The error an import of a backup whose head names a parent the file does
+/// not hold fails with, the forged head and its missing parent captured.
+fn left_out_parent() -> Text {
+    Text::concat([
+        Text::from("backup block "),
+        Text::reference("forged"),
+        Text::from(" names "),
+        Text::reference("ghost"),
+        Text::from(", which is not in the backup"),
+    ])
+}
+
+/// A head that merges two parents, one of which the backup left out, is
+/// refused, though its other parent reaches the document's genesis.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.integrity")]
+fn an_import_refuses_a_head_whose_parent_the_backup_left_out() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            forge_parent: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole("db1", left_out_parent()),
+    ]);
+    run(actions);
+}
+
+/// A head whose parent the backup left out is refused when the head's
+/// history is deeper than a merge walks at once, as when it is not.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.integrity")]
+fn an_import_refuses_a_long_history_whose_parent_the_backup_left_out() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            forge_parent: true,
+            ..Default::default()
+        }
+        .into(),
+        NewNode {
+            network: true,
+            start_args: vec!["--max-merge-depth".into(), "2".into()],
+            development: Some(true),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        refused_whole("db1", left_out_parent()),
+    ]);
+    run(actions);
+}
+
+/// A document a backup purged from a `@branchable` collection keeps its
+/// history there as plain blocks; a backup taken before the purge, imported
+/// after that one, restores the document from the history the node holds.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+#[mantra_macros::req_test("defra.backup.car.import.resume")]
+fn an_import_from_before_a_purge_restores_the_document_a_later_backup_purged() {
+    let mut users = on("db1");
+    users.unordered = vec!["/data/User".into()];
+    run(vec![
+        node("db0"),
+        collection("db0", "type User @branchable { name: String }"),
+        add("db0", "User", json!({ "name": "Ada" }), "ada"),
+        add("db0", "User", json!({ "name": "Grace" }), "grace"),
+        export("db0", "before"),
+        PurgeDocs {
+            collection: "User".into(),
+            doc_ids: vec![Text::reference("grace")],
+            expected_count: Some(1),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "after"),
+        node("db1"),
+        import("db1", "after"),
+        import("db1", "before"),
+        Request {
+            request: "query { User { _docID name } }".into(),
+            expected_data: json!({ "User": [
+                { "_docID": m::r("ada"), "name": "Ada" },
+                { "_docID": m::r("grace"), "name": "Grace" },
+            ] }),
+            common: users,
+            ..Default::default()
+        }
+        .into(),
+    ]);
+}
+
+/// A full-text index comes back on an empty node and scores as it did.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+fn an_import_restores_a_full_text_index() {
+    run(vec![
+        node("db0"),
+        collection("db0", "type Article { title: String @fulltext }"),
+        add(
+            "db0",
+            "Article",
+            json!({ "title": "Restoring a backup" }),
+            "a",
+        ),
+        add("db0", "Article", json!({ "title": "Cooking" }), "b"),
+        export("db0", ""),
+        node("db1"),
+        import("db1", ""),
+        query(
+            "db1",
+            r#"query { Article(order: {title: ASC}) { title score: BM25(query: "backup", fields: ["title"]) } }"#,
+            json!({ "Article": [
+                { "title": "Cooking", "score": 0.0 },
+                { "title": "Restoring a backup", "score": m::positive() },
+            ] }),
+        ),
+    ]);
+}
+
+/// A unique index the node cannot build over the documents it holds is
+/// refused, and refused again when the import runs again: the backup's
+/// documents would be restored without the index answering for them.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn an_import_refuses_a_unique_index_the_nodes_documents_break() {
+    let error = "backup index by_name on collection User could not be built: ";
+    run(vec![
+        node("db0"),
+        collection("db0", LIBRARY),
+        add("db0", "User", json!({ "name": "Ada" }), "ada"),
+        NewIndex {
+            collection: "User".into(),
+            index: IndexSpec {
+                name: "by_name".into(),
+                unique: true,
+                fields: vec![IndexField {
+                    name: "name".into(),
+                    descending: false,
+                }],
+                ..Default::default()
+            },
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", ""),
+        node("db1"),
+        collection("db1", LIBRARY),
+        add("db1", "User", json!({ "name": "Zed", "age": 1 }), "zed"),
+        add(
+            "db1",
+            "User",
+            json!({ "name": "Zed", "age": 2 }),
+            "zed_again",
+        ),
+        refused("db1", "", error),
+        refused("db1", "", error),
+        query(
+            "db1",
+            r#"query { User(filter: {name: {_eq: "Ada"}}) { name } }"#,
+            json!({ "User": [] }),
+        ),
+    ]);
+}
+
+/// A relationship on the `@branchable` collection `Users`, by identity
+/// `seed` on `node`, for identity `target`, with what it answers.
+fn share_users(node: &str, seed: u64, target: u64, expected: Result<bool, &str>) -> Actions {
+    let (expected_data, expected_error) = match expected {
+        Ok(existed) => (json!({ "existedAlready": existed }), None),
+        Err(error) => (Value::Null, Some(error.into())),
+    };
+    AddDACActorRelationship {
+        target_identity_seed: Some(target),
+        collection: "Users".into(),
+        doc_id: Text::reference("users"),
+        relation: "reader".into(),
+        expected_data,
+        expected_error,
+        common: as_seed(node, seed),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// A `@branchable` collection with a policy comes back with its owner, the
+/// identity that created it, and a relationship granted on the collection:
+/// on the importing node its owner shares it and nobody else can.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_import_restores_a_branchable_collections_owner() {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut users = on("db0");
+    users.capture = captures([("users", "/collections/0/CollectionID")]);
+    run(vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @branchable @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("Users".into()),
+            filtered: true,
+            common: users,
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Shahzad" })),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        share_users("db0", 1, 2, Ok(false)),
+        export("db0", ""),
+        node("db1"),
+        import("db1", ""),
+        // The grant came back with the owner who made it.
+        share_users("db1", 1, 2, Ok(true)),
+        share_users("db1", 1, 3, Ok(false)),
+        share_users(
+            "db1",
+            4,
+            5,
+            Err("failed to add document actor relationship with acp"),
+        ),
+    ]);
+}
+
+const LOG: &str = "type Log @branchable { n: Int }";
+
+/// The collection's own commits, the ones with no field (a document's
+/// composite commit is `_C`'s), oldest first: its history is one chain on
+/// the node that wrote it.
+const LOG_COMMITS: &str =
+    "query { _commits(filter: {fieldName: {_eq: null}}, order: {height: ASC}) { cid height } }";
+
+/// `node` serves `Log` as `branchable` is, by its collection version.
+fn log_is_branchable(node: &str, branchable: bool) -> Actions {
+    GetCollections {
+        collection_name: Some("Log".into()),
+        filtered: true,
+        expected_data: json!({
+            "collections": [m::object(json!({ "Name": "Log", "IsBranchable": branchable }))],
+        }),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// A `@branchable` collection without a governance root, whose definition
+/// block does not say it is one, comes back `@branchable` with the same
+/// collection commits.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+fn an_import_restores_a_branchable_collection_and_its_commits() {
+    let commits = json!({
+        "_commits": [
+            { "cid": m::same("log1"), "height": 1 },
+            { "cid": m::same("log2"), "height": 2 },
+            { "cid": m::same("log3"), "height": 3 },
+        ],
+    });
+    run(vec![
+        node("db0"),
+        collection("db0", LOG),
+        add("db0", "Log", json!({ "n": 1 }), "one"),
+        add("db0", "Log", json!({ "n": 2 }), "two"),
+        UpdateDoc {
+            collection: "Log".into(),
+            doc_id: Text::reference("one"),
+            doc_map: json!({ "n": 3 }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        query("db0", LOG_COMMITS, commits.clone()),
+        export("db0", ""),
+        node("db1"),
+        import("db1", ""),
+        log_is_branchable("db1", true),
+        query("db1", LOG_COMMITS, commits),
+    ]);
+}
+
+/// A backup that would make a collection the node serves as a plain one
+/// `@branchable` is refused before any document is written: its documents
+/// have no collection history to join.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn an_import_refuses_to_make_a_plain_collection_branchable() {
+    run(vec![
+        node("db0"),
+        collection("db0", LOG),
+        add("db0", "Log", json!({ "n": 1 }), "one"),
+        export("db0", ""),
+        node("db1"),
+        collection("db1", "type Log { n: Int }"),
+        refused(
+            "db1",
+            "",
+            "@branchable, but this node serves it as a plain collection",
+        ),
+        log_is_branchable("db1", false),
+        query("db1", "query { Log { n } }", json!({ "Log": [] })),
+    ]);
+}
+
+/// The update a refused import stored and did not merge is one the node
+/// still takes from a peer that holds it: db1 imports `first`, refuses the
+/// backup `second` of Ada's update, its head forged, and syncs Ada from db0.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.resume")]
+fn a_peer_brings_an_update_a_refused_import_held() {
+    let networked = |name: &str| -> Actions {
+        NewNode {
+            network: true,
+            development: Some(true),
+            common: on(name),
+            ..Default::default()
+        }
+        .into()
+    };
+    run(vec![
+        networked("db0"),
+        collection("db0", "type User { name: String age: Int }"),
+        add("db0", "User", json!({ "name": "Ada" }), "ada"),
+        export("db0", "first"),
+        UpdateDoc {
+            collection: "User".into(),
+            doc_id: Text::reference("ada"),
+            doc_map: json!({ "name": "Ada L" }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "second"),
+        DamageBackup {
+            file: "second".into(),
+            forge_parent: true,
+            ..Default::default()
+        }
+        .into(),
+        networked("db1"),
+        import("db1", "first"),
+        refused("db1", "second", "which is not in the backup"),
+        ConnectPeers {
+            target: "db0".into(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        SyncDocs {
+            collection: "User".into(),
+            doc_ids: vec![Text::reference("ada")],
+            concurrency: 1,
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        query(
+            "db1",
+            "query { User { name } }",
+            json!({ "User": [{ "name": "Ada L" }] }),
+        ),
+    ]);
+}
+
+/// A run applies nothing of a head the node merged: an update an earlier run
+/// merged is not judged again, though its writer lost the right to make it
+/// since.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.resume")]
+fn an_import_run_again_does_not_judge_again_an_update_it_merged() {
+    let foreign = "which this import did not create";
+    let mut actions = a_document_a_writer_updated_on_db0();
+    // Signed commits, so db1 judges the update by its signer: the writer's
+    // key in process, db0's node key over HTTP and the CLI. Both are given
+    // the writer relation on db1, and both lose it.
+    actions[0] = NewNode {
+        enable_signing: true,
+        common: on("db0"),
+        ..Default::default()
+    }
+    .into();
+    let mut signer = on("db0");
+    signer.capture = captures([("signer", "/identity/DID")]);
+    let grant = |seed: Option<u64>, actor: Option<Text>| -> Actions {
+        AddDACActorRelationship {
+            target_identity_seed: seed,
+            target_actor: actor,
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            relation: "writer".into(),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into()
+    };
+    let revoke = |seed: Option<u64>, actor: Option<Text>| -> Actions {
+        DeleteDACActorRelationship {
+            target_identity_seed: seed,
+            target_actor: actor,
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            relation: "writer".into(),
+            expected_data: json!({ "recordFound": true }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into()
+    };
+    actions.extend([
+        GetNodeIdentity {
+            expected_data: json!({ "identity": m::nonempty() }),
+            common: signer,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        import("db1", "first"),
+        grant(Some(2), None),
+        grant(None, Some(Text::reference("signer"))),
+        // The update merges; the relationships after it name a document
+        // `first` created.
+        refused("db1", "second", foreign),
+        revoke(Some(2), None),
+        revoke(None, Some(Text::reference("signer"))),
+        refused("db1", "second", foreign),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [{ "name": "Shahzad Lone" }] }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    run(actions);
+}
+
+/// A lens with 60,000 arguments besides its own, `k0: 0`, `k1: 0` and so on,
+/// near the about 69,000 one state record holds (each argument is charged
+/// about 490 bytes), comes back whole: the restored node runs a document
+/// written before the migration through the same lens as the source. With
+/// every argument, the lens runs out of the fuel a document may use on both
+/// nodes; one restored without its added arguments migrates the document.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+fn an_import_restores_a_lens_with_large_arguments() {
+    let version = |name: &str| -> Actions {
+        GetCollections {
+            collection_name: Some("Users".into()),
+            filtered: true,
+            common: Common {
+                node: Some("db0".into()),
+                capture: captures([(name, "/collections/0/VersionID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut arguments = serde_json::Map::new();
+    arguments.insert("dst".into(), json!("note"));
+    arguments.insert("value".into(), json!("migrated"));
+    for index in 0..60_000 {
+        arguments.insert(format!("k{index}"), json!(0));
+    }
+    run(vec![
+        node("db0"),
+        collection("db0", "type Users { name: String }"),
+        version("v1"),
+        add("db0", "Users", json!({ "name": "Ada" }), "ada"),
+        PatchCollection {
+            patch: r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"note","Kind":11}}]"#
+                .into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        version("v2"),
+        ConfigureMigration {
+            source_version_id: Text::reference("v1"),
+            destination_version_id: Text::reference("v2"),
+            lens: Lens {
+                lenses: Some(vec![LensModule {
+                    arguments: Value::Object(arguments),
+                    path: "bin/lenses/set-default.wasm".into(),
+                }]),
+            },
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", ""),
+        node("db1"),
+        import("db1", ""),
+        migrated_past_its_fuel("db0"),
+        migrated_past_its_fuel("db1"),
+    ]);
+}
+
+/// A query of node `node`'s users, refused as the lens with 60,000 arguments
+/// runs out of fuel migrating one.
+fn migrated_past_its_fuel(node: &str) -> Actions {
+    Request {
+        request: "query { Users { name note } }".into(),
+        expected_error: Some("lens transform ran out of fuel for one document".into()),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}

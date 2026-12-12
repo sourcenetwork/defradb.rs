@@ -2,7 +2,7 @@
 
 - **Parents:** ["defra.document"]
 
-A document's ID is `bae-` and a UUIDv5 of the CID of its genesis composite block. That block carries the creator's signature when the create is signed, and its links are the CIDs of the field blocks, each signed in turn. So whoever builds or verifies a signed create knows its ID before it commits, and no path gives the committed document a different one. There are two exceptions. Backup import is one, below. The other is the store upgrade that runs on open: it maps a legacy document whose stored ID is not its genesis's ID to the genesis's ID, and keeps the old ID as an alias. A document created under the current derivation already has its genesis's ID, so the upgrade leaves it alone.
+A document's ID is `bae-` and a UUIDv5 of the CID of its genesis composite block. That block carries the creator's signature when the create is signed, and its links are the CIDs of the field blocks, each signed in turn. So whoever builds or verifies a signed create knows its ID before it commits, and no path gives the committed document a different one. A backup import keeps it too: it merges the backup's blocks under their CIDs, so each document keeps the ID it had (`defra.backup.car.import.faithful`). There is one exception: the store upgrade that runs on open maps a legacy document whose stored ID is not its genesis's ID to the genesis's ID, and keeps the old ID as an alias. A document created under the current derivation already has its genesis's ID, so the upgrade leaves it alone.
 
 An offline Regolith checkpoint (`defra.backup.checkpoint`) preserves the original stored IDs and genesis blocks when moving a current-format Rust datastore.
 
@@ -54,10 +54,3 @@ A signed create whose genesis block gives an ID that is already stored is refuse
 - **Scenarios:** ["mutation::add::signed_duplicate::a_node_signed_duplicate_create_is_refused_with_its_code", "mutation::add::signed_duplicate::a_request_duplicate_create_is_refused_with_its_code", "mutation::add::signed_duplicate::a_deleted_document_created_again_is_refused_as_deleted", "mutation::add::signed_duplicate::an_upsert_on_a_deleted_document_is_refused_as_deleted"]
 
 The two refusals of `defra.document.id.collision` carry a code beside Go's text: `DOCUMENT_ALREADY_EXISTS` for `a document with the given ID already exists. DocID: <id>`, and `DOCUMENT_DELETED` for `a document with the given ID has been deleted. DocID: <id>`. In-process, the GraphQL error's `extensions.code` and the documents API's error code carry it; over rust-http, the GraphQL error's `extensions.code` and the REST error body's `code` field (`{"error": "<text>", "code": "<code>"}`). The REST status is 409 for an existing document and 400 for a deleted one. The text is the same through all four clients; cli prints the text alone, as Go's CLI does, and a Go node sends no code.
-
-# `defra.document.id.import_alias`: Backup import re-creates documents under new IDs
-
-- **Parents:** ["defra.document.id"]
-- **Scenarios:** ["backup::simple::import_alias::an_imported_document_gets_a_new_id_and_its_file_id_resolves_to_it"]
-
-An exception to `defra.document.id`, and a stopgap until an ID-preserving migration replaces it. Importing a backup creates each document again, as a new create on the importing node, so it gets the ID of its new genesis block. That ID is new unless the importing node rebuilds the same genesis: the same signing key with a signer that ignores its nonce (or no signing at all), the same collection version and the same field values give the file's `_docID` back. A different key, a nonce-dependent signer, another collection version or other values give a new ID. The `_docID` the file names, when it differs, is kept as an alias: a query filtered on it returns the imported document, which reports its new `_docID`.

@@ -328,6 +328,12 @@ With one block fetched an hour before the cutoff, one fetched an hour after it, 
 
 A block nominated by the sweep whose merge commits before the sweep deletes it is kept, and is not counted as reclaimed.
 
+# `defra.orphan_gc.import`: A running import keeps what it stored
+
+- **Parents:** ["defra.orphan_gc"]
+
+A block backup import stores a document's blocks unmerged until the head that applies them merges, and a large file takes longer than the sweep's TTL. While an import runs on the node, the sweep leaves every block an import stored and has not merged, however old its mark, so the import finishes with every document whole; a block of the backup the node held unmerged before, a peer's fetch, is the import's once the import stores its batch, and a peer's merge that leaves a block unmerged does not take it from a running import. A sweep that began before an import and decides after the import began decides again. Once no import runs, a block a refused, failed or interrupted import stored and never merged is reclaimed like any other orphan block, and the import's own mark on it goes with it; a node that restarts counts no import running. An import's mark is the to-merge mark with the import's tag after its time; a mark a node wrote before imports tagged theirs (eight bytes of time) reads as a fetch's with its time, and the single `0xff` byte older builds wrote still holds none.
+
 # `defra.orphan_gc.resume`: The sweep resumes, and stops when cancelled
 
 - **Parents:** ["defra.orphan_gc"]

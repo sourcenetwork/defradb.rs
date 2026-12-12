@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::{
     extract::DefaultBodyLimit,
     routing::{delete, get, patch, post, MethodRouter},
-    Router,
+    Extension, Router,
 };
 
 use edge::Edge;
@@ -47,17 +47,24 @@ pub fn create_router_with_state(state: AppState) -> Router {
 /// the whole router. Callers are responsible for clamping these against that
 /// global limit -- a route-level cap overrides the global one rather than
 /// intersecting with it, so a looser value here would raise the effective cap.
+///
+/// A backup import streams its body, so no body limit applies to it: its
+/// cap counts the bytes it reads instead, the global limit does not bound
+/// it, and the request timeout bounds the wait for each piece of it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BodyLimits {
     pub schema: Option<usize>,
-    pub backup_import: Option<usize>,
+    pub backup_import: handlers::backup::ImportLimits,
 }
 
 impl BodyLimits {
     pub(crate) fn unlimited() -> Self {
         Self {
             schema: None,
-            backup_import: None,
+            backup_import: handlers::backup::ImportLimits {
+                size: None,
+                idle: None,
+            },
         }
     }
 }
@@ -214,7 +221,7 @@ pub(crate) fn create_router_with_state_and_body_limits(
         .route("/export", post(handlers::backup::export))
         .route(
             "/import",
-            capped(post(handlers::backup::import), limits.backup_import),
+            post(handlers::backup::import).layer(Extension(limits.backup_import)),
         );
 
     // Block routes

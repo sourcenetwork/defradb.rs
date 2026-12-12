@@ -11,7 +11,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node development gate",
         name: "INV_RefusedOutOfDevelopment / INV_ServedInDevelopment / INV_SameAnswerEverywhere / INV_InlineBytesServed / INV_NoPurgeWithoutHandler: the database's one development check answers every way in alike, a purge also needs a registered handler, and a lens of inline bytes is never refused",
         axis: Tla,
-        anchor: "crates/database/db/src/database/development.rs require_development; crates/database/db/src/backup/dump.rs print_dump; crates/entry-points/defra-node/src/purge.rs PurgeGate; crates/entry-points/defra-node/src/node_builder.rs with_purge_handler; crates/database/db/src/backup/import.rs import_database_as; crates/database/db/src/definition/migration/committed_lenses.rs prepare_lens; crates/database/db/src/nac/mod.rs purge; crates/entry-points/defra-node/src/node_acp.rs create_nac_manager",
+        anchor: "crates/database/db/src/database/development.rs require_development; crates/database/db/src/backup/dump.rs print_dump; crates/entry-points/defra-node/src/purge.rs PurgeGate; crates/entry-points/defra-node/src/node_builder.rs with_purge_handler; crates/database/db/src/backup/access.rs authorize; crates/database/db/src/definition/migration/committed_lenses.rs prepare_lens; crates/database/db/src/nac/mod.rs purge; crates/entry-points/defra-node/src/node_acp.rs create_nac_manager",
         model_ref: "MC_NodeDevelopmentGate_{Green,Red_SurfaceSkipsGate,Red_SurfaceOwnFlag,Red_GateInlineBytes,Red_PurgeWithoutHandler}.cfg",
         tiers: &[Boundary],
         bound_by: "",

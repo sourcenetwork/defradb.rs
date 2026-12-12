@@ -5,24 +5,27 @@
 //!   and checks its documents before the first byte, so every refusal is an
 //!   ordinary error response with no body; a failure after that ends the
 //!   body without a trailer.
-//! - Import: a JSON backup, which the core serves only in development mode
-//!   and with the `DocumentUpdate` node permission. The handler keeps its
-//!   body checks in front, so a malformed import is a 400 rather than the
-//!   core's 403.
+//! - Import: a block backup (`defra.backup.car.import`), the request body
+//!   streamed into the core's import as it arrives. The core authorizes
+//!   the import before the body's first byte is read; the body is bound by
+//!   `max_backup_size` alone, counted as it is read, and by no request body
+//!   limit or request timeout. The request timeout instead bounds the wait
+//!   for each piece of the body: an upload that sends nothing for that long
+//!   is refused, which ends the import.
 
 use axum::{
     body::{Body, Bytes},
     extract::State,
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::Response,
-    Json,
+    Extension, Json,
 };
 use futures::StreamExt;
 use serde::Deserialize;
+use std::time::Duration;
 
 use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
-use crate::request_path::Server;
 use crate::router::AppState;
 use crate::validation::validate_collection_name;
 
@@ -74,14 +77,6 @@ impl ExportRequest {
     }
 }
 
-/// Request body for Go-compatible import.
-/// Go DefraDB expects: `{"filepath": "/path/to/backup.json"}`
-#[derive(Debug, Clone, Deserialize)]
-pub struct GoImportRequest {
-    /// File path to import from (Go format).
-    pub filepath: Option<String>,
-}
-
 /// Export a block backup.
 ///
 /// POST /api/v0/backup/export
@@ -131,89 +126,98 @@ pub async fn export(
         .map_err(|e| HttpError::Internal(e.to_string()))
 }
 
-/// Import the database.
+/// What bounds a backup import's upload (`defra.backup.car.import.size`,
+/// `defra.backup.car.import`): the most bytes it may send, `None` for no
+/// cap, and the longest it may go without sending the next piece, `None`
+/// for no limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportLimits {
+    pub size: Option<u64>,
+    pub idle: Option<Duration>,
+}
+
+impl ImportLimits {
+    /// Refuses an upload over the cap, or one the cap cannot bound before it
+    /// starts because it does not declare its length.
+    fn admit(self, headers: &HeaderMap) -> crate::Result<()> {
+        let Some(_) = self.size else {
+            return Ok(());
+        };
+        let declared = headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        match declared {
+            None => Err(HttpError::LengthRequired(
+                "backup import needs a Content-Length when max_backup_size is set".to_owned(),
+            )),
+            Some(length) => self.check(length),
+        }
+    }
+
+    /// Refuses `read` bytes once they pass the cap.
+    fn check(self, read: u64) -> crate::Result<()> {
+        match self.size {
+            Some(cap) if read > cap => Err(HttpError::PayloadTooLarge(format!(
+                "backup is larger than max_backup_size: {cap} bytes"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// The next piece of `frames`, refused once the idle limit passes
+    /// without one.
+    async fn next<S>(self, frames: &mut S) -> crate::Result<Option<S::Item>>
+    where
+        S: futures::Stream + Unpin,
+    {
+        let Some(idle) = self.idle else {
+            return Ok(frames.next().await);
+        };
+        nuclei::time::timeout(idle, frames.next())
+            .await
+            .map_err(|_| {
+                HttpError::RequestTimeout(format!(
+                    "backup upload sent nothing for {} s",
+                    idle.as_secs()
+                ))
+            })
+    }
+}
+
+/// Import a block backup.
 ///
 /// POST /api/v0/backup/import
 ///
-/// This endpoint supports two formats:
+/// The request body is the backup file, streamed into the import as it
+/// arrives. With node access control the caller needs `backup-import`;
+/// without it only a node in development mode imports. Every refusal comes
+/// before the body is read; a damaged file fails with the error the import
+/// gives, and what was merged before it stays merged. An upload that sends
+/// nothing for the request timeout is refused with 408, which ends the
+/// import as a refused one.
 ///
-/// 1. **Go DefraDB format**: JSON body with "filepath" field
-///    `{"filepath": "/path/to/backup.json"}`
-///    Note: File-based import is NOT supported in this HTTP implementation.
-///    Use the direct data format instead.
-///
-/// 2. **Direct data format**: Raw backup JSON in request body
-///    `{"CollectionName": [{"_docID": "...", ...}]}`
-///
-/// Requires `DocumentUpdate` permission when NAC is enabled, checked by the
-/// core after its development check.
-///
-/// Returns HTTP 200 with empty body to match Go DefraDB behavior.
+/// Returns HTTP 200 with an empty body once the import is recorded.
 pub async fn import(
     State(state): State<AppState>,
+    Extension(limits): Extension<ImportLimits>,
     identity: ExtractIdentity,
-    body: Bytes,
+    headers: HeaderMap,
+    body: Body,
 ) -> crate::Result<StatusCode> {
     let client = state.require_backup()?;
-    let context = identity.context();
-
-    // Convert bytes to UTF-8 string
-    let body_str = String::from_utf8(body.to_vec())
-        .map_err(|_| HttpError::BadRequest("import data must be valid UTF-8".into()))?;
-
-    if body_str.trim().is_empty() {
-        return Err(HttpError::BadRequest("import data cannot be empty".into()));
+    limits.admit(&headers)?;
+    let mut upload = client.import_backup(&identity.context()).await?;
+    let mut frames = body.into_data_stream();
+    let mut read = 0u64;
+    while let Some(frame) = limits.next(&mut frames).await? {
+        let bytes = frame
+            .map_err(|error| HttpError::BadRequest(format!("backup upload failed: {error}")))?;
+        read += bytes.len() as u64;
+        limits.check(read)?;
+        upload.push(bytes).await?;
     }
-
-    // Try to parse as Go format first (filepath-based)
-    if let Ok(go_request) = serde_json::from_str::<GoImportRequest>(&body_str) {
-        if let Some(filepath) = go_request.filepath {
-            // Go DefraDB expects file-based import, which we don't support
-            return Err(HttpError::BadRequest(format!(
-                "file-based import is not supported in HTTP mode. \
-                 Go DefraDB requested filepath '{}'. \
-                 Please send the backup data directly in the request body instead.",
-                filepath
-            )));
-        }
-    }
-
-    // Validate that the body is valid JSON with expected structure
-    let parsed: serde_json::Value = serde_json::from_str(&body_str)
-        .map_err(|e| HttpError::BadRequest(format!("invalid JSON: {}", e)))?;
-
-    // Backup data should be an object or array, not a primitive
-    if !parsed.is_object() && !parsed.is_array() {
-        return Err(HttpError::BadRequest(
-            "backup data must be a JSON object or array".into(),
-        ));
-    }
-
-    // Reject empty objects or arrays (but allow Go filepath format detection first)
-    let is_empty = match &parsed {
-        serde_json::Value::Object(obj) => {
-            // Check if this looks like Go filepath format (has only filepath key)
-            if obj.len() == 1 && obj.contains_key("filepath") {
-                // Already handled above
-                false
-            } else {
-                obj.is_empty()
-            }
-        }
-        serde_json::Value::Array(arr) => arr.is_empty(),
-        _ => false,
-    };
-    if is_empty {
-        return Err(HttpError::BadRequest(
-            "backup data is empty - nothing to import".into(),
-        ));
-    }
-
-    // Each write goes through this server's request path, as the caller.
-    let host = Server::autocommit(state.clone(), identity);
-    client.import_backup(&context, &host, &body_str).await?;
-
-    // Return empty body to match Go DefraDB behavior
+    upload.finish().await?;
     Ok(StatusCode::OK)
 }
 
@@ -235,8 +239,32 @@ mod tests {
         assert!(request.collections.is_empty());
         assert!(!request.include_keys);
     }
-}
 
-#[cfg(test)]
-#[path = "backup_import_tests.rs"]
-mod import_tests;
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.size")]
+    fn an_import_under_a_cap_declares_a_length_within_it() {
+        let cap = ImportLimits {
+            size: Some(10),
+            idle: None,
+        };
+        let mut headers = HeaderMap::new();
+        assert!(matches!(
+            cap.admit(&headers),
+            Err(HttpError::LengthRequired(_))
+        ));
+        headers.insert(header::CONTENT_LENGTH, "11".parse().unwrap());
+        match cap.admit(&headers) {
+            Err(HttpError::PayloadTooLarge(message)) => {
+                assert_eq!(message, "backup is larger than max_backup_size: 10 bytes")
+            }
+            other => panic!("expected a 413, got {other:?}"),
+        }
+        headers.insert(header::CONTENT_LENGTH, "10".parse().unwrap());
+        assert!(cap.admit(&headers).is_ok());
+        let uncapped = ImportLimits {
+            size: None,
+            idle: None,
+        };
+        assert!(uncapped.admit(&HeaderMap::new()).is_ok());
+    }
+}

@@ -321,8 +321,10 @@ where
             // Conflict retry lives inside `handle_block` (Go's MaxTxnRetries
             // parity), so every caller — including the parallel replication
             // workers — gets it, not just this batch fallback.
+            // The caller hands what stays unmerged over from an import once
+            // for the batch (`release_from_import`), so not here.
             results.push(
-                self.handle_block(&block.cid, &block.block_data, metadata)
+                self.merge_and_redrive(&block.cid, &block.block_data, metadata)
                     .await,
             );
         }
@@ -620,7 +622,7 @@ where
                 }
             }
             return Ok(MergeOutcome::terminal_skip(
-                "field block has no unambiguous owner; merged via its composite",
+                super::FIELD_BLOCK_MERGED_VIA_COMPOSITE,
             ));
         }
 
@@ -701,7 +703,7 @@ where
                     self.resolve_field_block_identity(systemstore, cid).await?
                 else {
                     return Ok(MergeOutcome::terminal_skip(
-                        "field block has no unambiguous owner; merged via its composite",
+                        super::FIELD_BLOCK_MERGED_VIA_COMPOSITE,
                     ));
                 };
                 let mut ds = datastore.clone();

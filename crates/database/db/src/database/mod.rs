@@ -82,6 +82,10 @@ pub struct DbOptions {
     /// searches, across every index on the node. `None` is
     /// [`DEFAULT_VECTOR_MEMORY_BUDGET`](crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET).
     pub vector_memory_budget: Option<u64>,
+    /// The most blocks of one document history a merge takes in one go, the
+    /// node's `max_merge_depth`; a longer one merges in turns. `None` is
+    /// [`DEFAULT_MAX_MERGE_DEPTH`](crate::merge::DEFAULT_MAX_MERGE_DEPTH).
+    pub max_merge_depth: Option<usize>,
     /// Development mode, the node's `development` option: only then does the
     /// database serve a dump, a backup export or import, or a lens read from
     /// a file on the node's disk, whatever the caller. A store purge is the
@@ -117,6 +121,7 @@ impl std::fmt::Debug for DbOptions {
             .field("commit_gate", &self.commit_gate.is_some())
             .field("backfill_batch_size", &self.backfill_batch_size)
             .field("vector_memory_budget", &self.vector_memory_budget)
+            .field("max_merge_depth", &self.max_merge_depth)
             .field("development", &self.development)
             .finish()
     }
@@ -237,6 +242,18 @@ impl DbOptions {
         storage::corekv::engine_retry_options(self.max_txn_retries())
     }
 
+    /// Sets the most blocks of one document history a merge takes in one go.
+    pub fn with_max_merge_depth(mut self, depth: usize) -> Self {
+        self.max_merge_depth = Some(depth);
+        self
+    }
+
+    /// The most blocks of one document history a merge takes in one go.
+    pub fn max_merge_depth(&self) -> usize {
+        self.max_merge_depth
+            .unwrap_or(crate::merge::DEFAULT_MAX_MERGE_DEPTH)
+    }
+
     /// Sets the chunk size for large values.
     pub fn with_chunk_size(mut self, size: usize) -> Self {
         self.chunk_size = Some(size);
@@ -312,6 +329,8 @@ pub struct DB {
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
     /// Work commits owe, and how it stands (`crate::owed`).
     pub(crate) owed: crate::owed::Owed,
+    /// The block backup imports running (`defra.orphan_gc.import`).
+    pub(crate) import_turns: crate::backup::ImportTurns,
     pub(crate) reindex_settlements: crate::definition::migration::Settlements,
     document_projector: regolith::sync::OnceCell<Arc<crate::document_projection::BoundProjection>>,
     /// The actor and document ACP the installed projector was bound to.
@@ -494,6 +513,7 @@ impl DB {
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
             owed: Default::default(),
+            import_turns: Default::default(),
             reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),

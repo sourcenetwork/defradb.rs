@@ -165,6 +165,36 @@ impl crate::database::DB {
         version_id: &str,
         inputs: Option<&PreparedInputMemo>,
     ) -> Result<CollectionVersion> {
+        self.stage_collection_version(txn, context, version_id, inputs, false)
+            .await
+    }
+
+    /// An import's activation of a stored version (`defra.backup.car.import`):
+    /// as an activation, except that a generated chunk collection is restored
+    /// with its parent, as the collection that made it serves it. A user
+    /// activates no chunk collection of its own, and is refused as
+    /// `ensure_admin_changeable` refuses, but an import restores the node the
+    /// backup was taken from, chunk collections and all.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn stage_restored_collection_version(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        version_id: &str,
+        inputs: Option<&PreparedInputMemo>,
+    ) -> Result<CollectionVersion> {
+        self.stage_collection_version(txn, context, version_id, inputs, true)
+            .await
+    }
+
+    async fn stage_collection_version(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        version_id: &str,
+        inputs: Option<&PreparedInputMemo>,
+        restoring: bool,
+    ) -> Result<CollectionVersion> {
         if version_id.is_empty() {
             self.check_node_access_in_txn(
                 context,
@@ -317,7 +347,9 @@ impl crate::database::DB {
             let systemstore = txn.systemstore()?;
             crate::collection::populate_collection_root_id(&systemstore, &mut target_schema)
                 .await?;
-            crate::chunk::ensure_admin_changeable(&target_schema)?;
+            if !restoring {
+                crate::chunk::ensure_admin_changeable(&target_schema)?;
+            }
             // A synced version binds its policy by CID. Rebuilt without the
             // reference, the record commits to less than its identity does,
             // and activating it would serve the collection unpoliced,
@@ -470,7 +502,7 @@ impl crate::database::DB {
                                 )?;
                             }
                             match other {
-                                Ok(other_schema) if other_schema.is_generated() => {
+                                Ok(other_schema) if !restoring && other_schema.is_generated() => {
                                     crate::chunk::ensure_admin_changeable(&other_schema)?;
                                 }
                                 Ok(mut other_schema) if other_schema.is_active => {
