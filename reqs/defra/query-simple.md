@@ -245,6 +245,15 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 
 `SUM(Users: {field: Age})` returns the total of the field over all documents (0 on an empty collection), restricted to filter matches when `filter` is given.
 
+# `defra.query.sum.exact_integer`: `SUM` preserves exact Int totals
+
+- **Parents:** ["go.query.simple.aggregate.sum", "go.query.simple.group.aggregate.of-same"]
+- **Scenarios:** ["query::exact_sum::nested_integer_sums_preserve_exact_totals", "query::exact_sum::mixed_sources_sum_in_floating_point_from_the_first_value"]
+
+`SUM` over signed 64-bit Int values returns the exact total when it fits in a signed 64-bit integer, including odd totals above `2^53` and cancellation between large positive and negative values. For nested `SUM(GROUP: {field: SUM})`, this applies when the inner totals and the final total all fit: the `Cancel` group in the tagged scenario has inner totals of `9007199254740993` and `-9007199254740992`, and returns `1`. A `SUM` over a floating-point source still uses floating-point arithmetic, even if a subtotal is rendered as a whole JSON number and read by an outer `SUM` under an alias. Exactness applies to the selected operands; it does not specify filter comparisons, ordering, or what an executor returns for a total outside `i64`.
+
+When one `SUM` names both Int and floating-point sources, it adds in floating point from the first value, in the requested order. A declared floating-point source selects that arithmetic even if it is empty or comes last. For example, with `testScores: [9007199254740992, 1, 1]` and `pageRatings: [0.5]`, both `SUM(testScores: {}, pageRatings: {})` and `SUM(pageRatings: {}, testScores: {})` return `9007199254740992`. An inline Float32 array still adds its own values in Float32 before contributing its subtotal; a Float32 field of a related document is widened before it is added.
+
 # `go.query.simple.aggregate.average`: `AVG`
 
 - **Parents:** ["go.query.simple.aggregate"]

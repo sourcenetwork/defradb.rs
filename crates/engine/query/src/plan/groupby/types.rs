@@ -13,6 +13,9 @@ pub struct InnerAggregateDef {
     pub output_key: String,
     /// Index of the target field in the parent mapping (e.g., Age field index)
     pub field_index: usize,
+    /// Whether the target field stores floats: a whole `Float64` renders as a
+    /// JSON integer, so its sum needs the schema to stay in float arithmetic.
+    pub float: bool,
 }
 
 /// Definition of a _group alias with its specific rendering arguments.

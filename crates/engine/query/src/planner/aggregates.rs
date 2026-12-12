@@ -6,6 +6,7 @@
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::{AggregateType, Requestable, Select};
+use crate::plan::aggregate::target_stores_floats_in;
 use crate::plan::{
     AverageNode, AvgSourceMeta, BM25Node, CountNode, CountSourceMeta, MaxNode, MaxSourceMeta,
     MinNode, MinSourceMeta, SimilarityNode, SumNode, SumSourceMeta,
@@ -222,6 +223,12 @@ impl Planner {
                     }
                     AggregateType::Sum => {
                         let mut node = SumNode::new(plan, mapping.clone(), field_index, agg_index);
+                        if let Some(collection) = self.get_collection(&select.collection_name) {
+                            let float = agg.targets.first().is_some_and(|target| {
+                                target_stores_floats_in(select, &collection, target)
+                            });
+                            node = node.with_float(float);
+                        }
                         if is_array_aggregate {
                             node = node.with_child_aggregate_source(
                                 array_field_index,

@@ -17,7 +17,10 @@ pub use extremum::{compare_numbers, Extreme, Extremum};
 pub use max::{MaxOp, MaxSourceMeta};
 pub use min::{MinOp, MinSourceMeta};
 pub use node::{AggregateNode, AggregateOp, NumericSourceMeta};
-pub use sum::{SumOp, SumSourceMeta};
+pub use sum::{
+    field_index_stores_floats, stores_floats, target_stores_floats, target_stores_floats_in, SumOp,
+    SumSourceMeta, SumTotal,
+};
 
 use crate::document::DocumentMapping;
 use crate::planner::PlanNode;
