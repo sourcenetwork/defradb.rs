@@ -44,7 +44,7 @@ where
         }
         if let (CrdtDelta::Composite(_), Some(links)) = (&block.delta, &block.links) {
             for link in links {
-                let Ok(Some(data)) = self.blockstore.get(&link.link).await else {
+                let Ok(Some(data)) = self.cached_block_bytes(&link.link).await else {
                     continue;
                 };
                 if let Some(cid) = Block::from_dag_cbor(&data)

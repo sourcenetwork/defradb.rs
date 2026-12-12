@@ -2,7 +2,9 @@ use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta, Signature};
 use defra_core::signing::{SigningConfig, SigningKeyType};
 use schema::{CType, CollectionVersion, FieldKind};
 
-use super::{client_waves::ClientWaves, compute_signature, ClientUpdateSnapshot};
+use super::{
+    client_waves::ClientWaves, compute_signature, next_block_priority, ClientUpdateSnapshot,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientDeleteError {
@@ -69,9 +71,7 @@ impl ClientDeleteSignatures {
             .get("C")
             .cloned()
             .ok_or(ClientDeleteError::UnsupportedSnapshot)?;
-        let priority = snapshot
-            .max_priority
-            .checked_add(1)
+        let priority = next_block_priority(snapshot.max_priority)
             .ok_or(ClientDeleteError::UnsupportedSnapshot)?;
         let block = Block::new(
             CrdtDelta::Composite(CompositeDeltaPayload {

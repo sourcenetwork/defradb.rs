@@ -439,6 +439,13 @@ Adding a new replicator records the current time as `LastStatusChange`; updating
 
 When a replicator is added for a collection that already has documents and a new write to one of those documents overlaps the initial history replay, the write is delivered through either the replay or its live push before the default retry interval. Once the live push has acknowledged the current heads, the replay finishing with the older heads leaves no retry marker behind and keeps the replicator active. If the current heads were not delivered, the replay still leaves a durable retry marker under the configured schedule.
 
+# `defra.net.merge.dependency_commit`: Deferred peer changes are retried after their dependency commits
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["db::merge::merge_handler::collection::history_control_tests::a_batch_commit_releases_an_immutable_field_waiter", "db::merge::merge_handler::collection::history_control_tests::a_batch_commit_releases_a_waiter_registered_after_its_grant", "db::merge::merge_handler::collection::history_control_tests::a_discarded_batch_keeps_an_immutable_field_waiter_deferred", "db::merge::chunk_embedding_switch::late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives_after_batch_commit"]
+
+An incoming merge batch that commits makes waiting changes eligible for retry when it satisfies their dependencies, including an immutable field value or a linked source block. This includes a waiter recorded later in the same batch than its dependency. A batch that is discarded leaves a dependent waiting for a dependency it did not commit. Testo's public document sync cannot select one shared merge attempt or exclude resending chunks with the parent, so visibility after sync does not isolate this handoff. The focused DB regressions use a single shared attempt and distinguish a commit-triggered retry from a sweep or a second read of the dependency.
+
 # `defra.net.sync.fetch_slots`: A node's P2P status reports what holds its fetch slots
 
 - **Parents:** ["defra"]

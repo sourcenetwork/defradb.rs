@@ -439,8 +439,10 @@ where
         let commits = fetcher
             .get_commits(&CommitsQueryOptions {
                 doc_id: Some(source_doc_id.clone()),
-                height_start: Some(processed_height + 1),
-                height_end: Some(latest_source_priority + 1),
+                height_start: Some(processed_height.saturating_add(1)),
+                // Exclusive; `None` means unbounded, so a tip at the reserved
+                // height still reads its own block instead of overflowing.
+                height_end: latest_source_priority.checked_add(1),
                 ..Default::default()
             })
             .await

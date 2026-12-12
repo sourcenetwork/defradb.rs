@@ -195,7 +195,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/merge/merge_handler/chunk_signer.rs check_chunk_signer, prepare_chunk_merge, parent_held, parent_state, linked_parent; crates/database/db/src/collection/crud.rs Collection::read_hint; crates/database/db/src/merge/governance/judge.rs release_merged_composite; crates/database/db/src/merge/merge_handler/protected_update.rs check_signed_update; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document; crates/database/db/src/chunk/sync/mod.rs plan_chunks; crates/database/db/src/chunk/sync/write.rs ChunkWrites::create; crates/database/db/src/chunk/rebuild.rs reconcile",
         model_ref: "MC_ChunkSigner_Green.cfg / MC_ChunkSigner_Green_Remote.cfg / MC_ChunkSigner_Red_NoParentCheck.cfg / MC_ChunkSigner_Red_Unsigned.cfg / MC_ChunkSigner_Red_NoParentWait.cfg / MC_ChunkSigner_Red_OutsideTxn.cfg / MC_ChunkSigner_Red_Rebuild.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/chunk/replicate_protected.rs a_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent, a_chunk_that_arrives_before_its_parent_merges_when_the_parent_arrives, an_encrypted_protected_chunk_merges_after_its_parent",
+        bound_by: "tools/integration-test/tests/testo/chunk/replicate_protected.rs a_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent, a_chunk_waits_for_its_parent_to_commit, an_encrypted_protected_chunk_merges_after_its_parent",
     },
     Property {
         family: "Text chunking",

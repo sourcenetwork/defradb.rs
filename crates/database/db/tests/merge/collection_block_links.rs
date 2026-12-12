@@ -2,11 +2,9 @@
 //! verifiable history. Merging one walks its links, then writes the new
 //! collection head.
 //!
-//! The walk tolerates failure: a link the node does not hold is skipped, and a
-//! linked composite whose merge returns an error is logged at debug and
-//! skipped. Either way the head is written and the outcome is a *terminal*
-//! skip, which replication discharges as merged. The document the block named
-//! is then never merged and never retried.
+//! A root with an unprocessed link does not record a head or discharge the
+//! block. An incomplete ancestor can still merge the documents it holds
+//! without recording its own head, so a later delivery can finish it.
 
 use std::sync::Arc;
 
@@ -19,6 +17,7 @@ use defra_core::block::{
 };
 use defra_core::merge::{BlockMetadata, MergeBlock, MergeHandler, MergeOutcome};
 use document::NormalValue;
+use query::mutator::DocMutator;
 use storage::RegolithStore;
 
 fn collection_id() -> String {
@@ -123,6 +122,15 @@ async fn collection_heads(db: &Arc<DB<RegolithStore>>) -> Vec<String> {
     .live;
     let _ = txn.discard();
     heads.iter().map(ToString::to_string).collect()
+}
+
+async fn document_is_stored(db: &Arc<DB<RegolithStore>>, genesis: &Cid) -> bool {
+    let doc_id = document::DocID::from_string(&db::block::builder::derive_doc_id(genesis)).unwrap();
+    db::AutoCommitMutator::new(db.clone())
+        .get_for_update("Ledger", &doc_id)
+        .await
+        .unwrap()
+        .is_some()
 }
 
 #[test]
@@ -262,7 +270,11 @@ fn an_incomplete_ancestor_merges_once_its_missing_link_arrives() {
         let (db, handler, blockstore) = node().await;
 
         let (absent, absent_blocks) = document("historical");
-        let (ancestor_cid, ancestor_bytes) = collection_block(&[absent]);
+        let (held, held_blocks) = document("other historical document");
+        for (cid, bytes) in &held_blocks {
+            blockstore.put(cid, bytes).await.unwrap();
+        }
+        let (ancestor_cid, ancestor_bytes) = collection_block(&[absent, held]);
         blockstore
             .put(&ancestor_cid, &ancestor_bytes)
             .await
@@ -279,6 +291,8 @@ fn an_incomplete_ancestor_merges_once_its_missing_link_arrives() {
             merge(&handler, &root_cid, &root_bytes).await,
             MergeOutcome::Merged
         );
+        assert!(document_is_stored(&db, &held).await);
+        assert!(!document_is_stored(&db, &absent).await);
         assert!(
             !collection_heads(&db)
                 .await
@@ -297,6 +311,7 @@ fn an_incomplete_ancestor_merges_once_its_missing_link_arrives() {
             MergeOutcome::Merged,
             "the ancestor was not discharged, so it merges when it arrives again"
         );
+        assert!(document_is_stored(&db, &absent).await);
         assert_ancestor_superseded_by_root(&db, &root_cid, &ancestor_cid).await;
     })
     .unwrap()
@@ -328,7 +343,7 @@ async fn assert_ancestor_superseded_by_root(
 
 async fn merge_batch(handler: &Handler, cid: &Cid, bytes: &[u8]) -> MergeOutcome {
     let results = handler
-        .handle_block_batch(&[MergeBlock {
+        .try_batch_merge(&[MergeBlock {
             cid: *cid,
             block_data: bytes.to_vec().into(),
             doc_id: String::new(),
@@ -339,23 +354,30 @@ async fn merge_batch(handler: &Handler, cid: &Cid, bytes: &[u8]) -> MergeOutcome
             explicit_replay_authorization: None,
             verified_creator: None,
         }])
-        .await;
+        .await
+        .unwrap();
     match results.into_iter().next() {
         Some(Ok(outcome)) => outcome,
         other => panic!("{other:?}"),
     }
 }
 
-/// The batch walk carries its own already-merged set, committed into the
-/// process-wide one when the batch commits, so it needs the same rule: an
-/// ancestor whose link went unprocessed records nothing and stays mergeable.
+/// The batch walk keeps the available documents, but does not record the
+/// ancestor as merged while one of its composites lacks a field block.
 #[test]
+#[mantra_macros::req_test("defra.document.block_priority_reserved")]
 fn the_batch_walk_leaves_an_incomplete_ancestor_mergeable() {
     workers::block_on(async {
         let (db, handler, blockstore) = node().await;
 
-        let (absent, absent_blocks) = document("historical");
-        let (ancestor_cid, ancestor_bytes) = collection_block(&[absent]);
+        let (incomplete, incomplete_blocks) = document("historical");
+        let (_, composite_bytes) = &incomplete_blocks[1];
+        blockstore.put(&incomplete, composite_bytes).await.unwrap();
+        let (held, held_blocks) = document("other historical document");
+        for (cid, bytes) in &held_blocks {
+            blockstore.put(cid, bytes).await.unwrap();
+        }
+        let (ancestor_cid, ancestor_bytes) = collection_block(&[incomplete, held]);
         blockstore
             .put(&ancestor_cid, &ancestor_bytes)
             .await
@@ -368,25 +390,25 @@ fn the_batch_walk_leaves_an_incomplete_ancestor_mergeable() {
         let (root_cid, root_bytes) = collection_block_over(&[present], &[ancestor_cid]);
         blockstore.put(&root_cid, &root_bytes).await.unwrap();
 
-        merge_batch(&handler, &root_cid, &root_bytes).await;
-
-        assert!(
-            !collection_heads(&db)
-                .await
-                .iter()
-                .any(|key| key.contains(&ancestor_cid.to_string())),
-            "the batch walk must install no head for an incomplete ancestor"
+        assert_eq!(
+            merge_batch(&handler, &root_cid, &root_bytes).await,
+            MergeOutcome::Merged
         );
+        assert!(document_is_stored(&db, &held).await);
+        assert!(!document_is_stored(&db, &incomplete).await);
+        assert!(document_is_stored(&db, &present).await);
 
-        for (cid, bytes) in &absent_blocks {
-            blockstore.put(cid, bytes).await.unwrap();
-        }
+        assert_eq!(collection_heads(&db).await, vec![root_cid.to_string()]);
+
+        let (field_cid, field_bytes) = &incomplete_blocks[0];
+        blockstore.put(field_cid, field_bytes).await.unwrap();
 
         assert_eq!(
             merge_batch(&handler, &ancestor_cid, &ancestor_bytes).await,
             MergeOutcome::Merged,
             "the batch walk left the ancestor mergeable"
         );
+        assert!(document_is_stored(&db, &incomplete).await);
         assert_ancestor_superseded_by_root(&db, &root_cid, &ancestor_cid).await;
     })
     .unwrap()

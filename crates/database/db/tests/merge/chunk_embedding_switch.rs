@@ -2754,7 +2754,8 @@ fn synced_switch_with_unheld_target_policy_is_refused_before_activation() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.switch.replicate")]
-fn late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives() {
+#[mantra_macros::req_test("defra.net.merge.dependency_commit")]
+fn late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives_after_batch_commit() {
     workers::block_on(async {
         use query::mutator::DocMutator as _;
 
@@ -2860,17 +2861,11 @@ fn late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives() {
         };
         let late_v0_chunk_cid = composite_head_cid(&author, &late_v0_chunk_id).await;
 
-        let handler = Arc::new(DbMergeHandler::new(
-            peer.db.clone(),
-            peer.blockstore.clone(),
-        ));
-        handler.install_local_commit_release();
+        let handler = DbMergeHandler::new(peer.db.clone(), peer.blockstore.clone());
 
-        // Helper to copy a composite and its links into peer's blockstore and feed `handler`.
-        let feed = |cid: Cid, collection_id: String| {
+        let copy_composite = |cid: Cid| {
             let author_bs = author.blockstore.clone();
             let peer_bs = peer.blockstore.clone();
-            let handler = Arc::clone(&handler);
             async move {
                 let bytes = author_bs.get(&cid).await.unwrap().expect("composite");
                 let block = Block::from_dag_cbor(&bytes).unwrap();
@@ -2879,20 +2874,21 @@ fn late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives() {
                     peer_bs.put(&link.link, &field).await.unwrap();
                 }
                 peer_bs.put(&cid, &bytes).await.unwrap();
-                handler
-                    .handle_block(
-                        &cid,
-                        &bytes,
-                        BlockMetadata::normal("", &collection_id, "peer-did", Some("peer"), false),
-                    )
-                    .await
-                    .unwrap()
+                bytes
             }
         };
 
         // Deliver ONLY the late V0 chunk BEFORE the parent update composite:
         // it must defer on `WaitKey::Block(sourceCID_2)` rather than getting stranded.
-        let late_outcome = feed(late_v0_chunk_cid, v0.collection_id.clone()).await;
+        let late_bytes = copy_composite(late_v0_chunk_cid).await;
+        let late_outcome = handler
+            .handle_block(
+                &late_v0_chunk_cid,
+                &late_bytes,
+                BlockMetadata::normal("", &v0.collection_id, "peer-did", Some("peer"), false),
+            )
+            .await
+            .unwrap();
         assert!(
             matches!(
                 late_outcome,
@@ -2909,20 +2905,27 @@ fn late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives() {
             "late chunk must be indexed on WaitKey::Block(sourceCID)"
         );
 
-        // Now deliver the parent update composite: merging it must release WaitKey::Block(sourceCID)
-        // and automatically re-drive and replace the deferred late chunk under V1!
-        let parent_outcome = feed(parent_update_cid, article_col.collection_id.clone()).await;
+        // The parent update commits through the batch path, which must wake
+        // the chunk waiting on the linked source field, not the composite CID.
+        let parent_outcomes = handler
+            .try_batch_merge(&[defra_core::merge::MergeBlock {
+                cid: parent_update_cid,
+                block_data: copy_composite(parent_update_cid).await,
+                doc_id: parent_id,
+                collection_id: article_col.collection_id,
+                creator: "peer-did".into(),
+                sender_peer: Some("peer".into()),
+                is_explicit_replicator: false,
+                explicit_replay_authorization: None,
+                verified_creator: None,
+            }])
+            .await
+            .expect("parent must commit in the batch transaction");
         assert!(
-            parent_outcome.is_merged(),
-            "expected parent update merge, got {parent_outcome:?}"
+            matches!(parent_outcomes.as_slice(), [Ok(outcome)] if outcome.is_merged()),
+            "expected parent update merge, got {parent_outcomes:?}"
         );
-        for _ in 0..100 {
-            if handler.deferred_composites() == 0 {
-                break;
-            }
-            workers::yield_now().await;
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        handler.redrive_deferred().await;
         assert_eq!(
             handler.deferred_composites(),
             0,

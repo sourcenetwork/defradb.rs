@@ -61,3 +61,14 @@ The two refusals of `defra.document.id.collision` carry a code beside Go's text:
 - **Scenarios:** ["backup::simple::import_alias::an_imported_document_gets_a_new_id_and_its_file_id_resolves_to_it"]
 
 An exception to `defra.document.id`, and a stopgap until an ID-preserving migration replaces it. Importing a backup creates each document again, as a new create on the importing node, so it gets the ID of its new genesis block. That ID is new unless the importing node rebuilds the same genesis: the same signing key with a signer that ignores its nonce (or no signing at all), the same collection version and the same field values give the file's `_docID` back. A different key, a nonce-dependent signer, another collection version or other values give a new ID. The `_docID` the file names, when it differs, is kept as an alias: a query filtered on it returns the imported document, which reports its new `_docID`.
+
+# `defra.document.block_priority_reserved`: A reserved block priority is refused
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["db::merge::merge_handler::collection::history_control_tests::a_reserved_link_priority_is_judged_before_any_sibling_merges", "db::merge::merge_handler::collection::history_control_tests::an_unreadable_link_does_not_mask_a_reserved_sibling", "db::merge::merge_handler::collection::history_control_tests::a_reserved_field_priority_is_judged_before_any_sibling_merges", "db::merge::merge_handler::collection::history_control_tests::a_paged_reserved_ancestor_precedes_its_missing_parent", "db::merge::collection_block_links::the_batch_walk_leaves_an_incomplete_ancestor_mergeable", "db::block::builder_write_priority_tests::legacy_exhausted_head_refuses_an_update_and_keeps_its_heads"]
+
+The receiving node refuses the reserved priority when it judges a collection, composite, or field delta. Before merging sibling documents from a collection block, it checks direct links and their linked field blocks that can be read and decoded. A reserved priority found in those blocks refuses that collection block. Missing or unreadable blocks leave the frame incomplete; a decode failure is not a missing read. A historical frame can merge its complete documents without installing its own head, and can finish on a later delivery once the missing blocks are held.
+
+Local updates use checked successor arithmetic and never emit the reserved priority. When a head has no usable successor, the update is refused and the existing heads are unchanged. Refusing the reserved encoding does not guarantee that every admitted priority has a successor.
+
+The scoped DB tests distinguish collection-link and linked-field refusal, refusal in paged composite history, and the local writer's refusal to advance an exhausted head. Ordinary Testo document writes do not expose a block-priority input. The internal merge refusal is typed; this does not specify a client error message or code.

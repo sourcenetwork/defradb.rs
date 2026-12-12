@@ -180,13 +180,8 @@ where
     }
 
     pub(super) async fn stored_block(&self, cid: &Cid) -> std::result::Result<Block, MergeError> {
-        let bytes = self
-            .blockstore
-            .get(cid)
-            .await
-            .map_err(|e| MergeError::Storage(e.to_string()))?
-            .ok_or_else(|| MergeError::Storage(format!("block {cid} not found in blockstore")))?;
-        Block::from_dag_cbor(&bytes).map_err(|e| MergeError::BlockDecode(e.to_string()))
+        // A collection walk that judged this block hands its bytes on.
+        self.cached_block(cid).await
     }
 
     /// The value after merging the block `cid`, carrying `data`, into

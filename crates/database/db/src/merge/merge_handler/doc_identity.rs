@@ -138,7 +138,9 @@ where
                         return Ok(head_owners.into_iter().next().expect("len checked"));
                     }
 
-                    let head_data = match self.blockstore.get(&head_cid).await {
+                    // A collection walk that judged this parent hands its
+                    // bytes on.
+                    let head_data = match self.cached_block_bytes(&head_cid).await {
                         Ok(Some(data)) => data,
                         // A genuinely absent head can't help resolve
                         // identity; a blockstore failure is infrastructure

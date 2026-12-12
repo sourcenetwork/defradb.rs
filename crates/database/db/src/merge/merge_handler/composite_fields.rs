@@ -99,18 +99,26 @@ where
             let link_name = &dag_link.name;
             let link_cid = &dag_link.link;
 
-            let linked_block_data = match self.blockstore.get(link_cid).await {
-                Ok(Some(data)) => data,
-                Ok(None) => {
-                    return Err(MergeError::Storage(format!(
-                        "Linked block {} not found in blockstore",
-                        link_cid
-                    )));
-                }
-                Err(e) => return Err(MergeError::Storage(e.to_string())),
+            // A collection block that judged this link hands its bytes on, so
+            // the merge reads exactly what was judged.
+            let linked_block_data = match self.judged_field_blocks.get(link_cid).cloned() {
+                Some(data) => data,
+                None => match self.blockstore.get(link_cid).await {
+                    Ok(Some(data)) => data,
+                    Ok(None) => {
+                        return Err(MergeError::Storage(format!(
+                            "Linked block {} not found in blockstore",
+                            link_cid
+                        )));
+                    }
+                    Err(e) => return Err(MergeError::Storage(e.to_string())),
+                },
             };
             let linked_block = Block::from_dag_cbor(&linked_block_data)
                 .map_err(|e| MergeError::BlockDecode(e.to_string()))?;
+            if linked_block.delta.priority() == u64::MAX {
+                return Err(MergeError::UnadvanceablePriority);
+            }
             crate::replication_filter::add_field_values(&mut filtered_fields, &linked_block);
             state.owned_field_cids.push(*link_cid);
             state.linked_signature_cids.extend(linked_block.signature);

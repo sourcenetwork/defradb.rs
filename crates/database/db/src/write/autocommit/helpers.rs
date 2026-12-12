@@ -547,7 +547,9 @@ async fn prepare_tagged_writes(
             .iter()
             .map(Cid::to_bytes)
             .collect();
-        let priority = heads.field_max_priority(&field.name) + 1;
+        let priority =
+            crate::block::builder::next_block_priority(heads.field_max_priority(&field.name))
+                .ok_or_else(|| execution(&"field priority overflow"))?;
         let nonce = crate::block::builder::fresh_nonce(
             Some(prepared_inputs),
             (

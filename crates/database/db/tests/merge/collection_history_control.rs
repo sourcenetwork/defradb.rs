@@ -1,7 +1,7 @@
 use super::super::hook::CompositeMergeHook;
 use super::*;
 use blockstore::{Blockstore as _, DefraBlockstore};
-use defra_core::block::{CollectionDeltaPayload, CompositeDeltaPayload, DAGLink};
+use defra_core::block::{CollectionDeltaPayload, CompositeDeltaPayload, DAGLink, LwwDeltaPayload};
 use schema::CollectionVersion;
 use storage::RegolithStore;
 
@@ -65,6 +65,1337 @@ impl DriverFailure {
             },
         })
     }
+}
+
+/// A collection block layering `heads` over its links, at `priority`.
+fn collection_block(
+    documents: &[Cid],
+    heads: &[Cid],
+    priority: u64,
+) -> (Cid, CollectionDeltaPayload, Block) {
+    let payload = CollectionDeltaPayload {
+        collection_version_id: users_version_id().to_string(),
+        priority,
+    };
+    let block = Block::new(
+        defra_core::block::CrdtDelta::Collection(payload.clone()),
+        heads.to_vec(),
+        documents
+            .iter()
+            .map(|cid| DAGLink::new("_head", *cid))
+            .collect(),
+    );
+    let cid = block.generate_cid().unwrap();
+    (cid, payload, block)
+}
+
+/// A reserved priority on a link is judged before any sibling link merges, so
+/// a block naming one document that is fine and one that can never advance
+/// leaves the first unmerged and installs no head.
+#[test]
+#[mantra_macros::req_test("defra.document.block_priority_reserved")]
+fn a_reserved_link_priority_is_judged_before_any_sibling_merges() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store, true));
+        let handler = DbMergeHandler::new(db.clone(), blocks.clone());
+
+        let mut links = Vec::new();
+        for priority in [1u64, u64::MAX] {
+            let composite = Block::new(
+                CrdtDelta::Composite(CompositeDeltaPayload {
+                    collection_version_id: users_version_id().to_string(),
+                    priority,
+                    status: 1,
+                }),
+                vec![],
+                vec![],
+            );
+            let cid = composite.generate_cid().unwrap();
+            blocks
+                .put(&cid, &composite.to_dag_cbor().unwrap())
+                .await
+                .unwrap();
+            links.push(cid);
+        }
+
+        let (cid, payload, block) = collection_block(&links, &[], 1);
+        let doc = crate::block::builder::derive_doc_id(&links[0]);
+        let metadata =
+            BlockMetadata::normal(&doc, users_collection_id(), "peer", Some("peer"), false);
+        let crate::Error::Merge(error) = handler
+            .process_collection_delta(&cid, &block, &payload, &metadata, 0)
+            .await
+            .unwrap_err()
+        else {
+            panic!("a reserved link priority fails the collection block");
+        };
+        assert!(
+            matches!(*error, MergeError::UnadvanceablePriority),
+            "{error:?}"
+        );
+        assert!(
+            !handler.has_merged_composite(&links[0]),
+            "the valid sibling must not merge before the refusal is judged"
+        );
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        let txn = db.new_txn(true).await.unwrap();
+        let heads = crate::block::heads::live_collection_heads(
+            &txn.headstore().unwrap(),
+            collection.resolved_root_id(),
+        )
+        .await
+        .unwrap()
+        .live;
+        let _ = txn.discard();
+        assert!(heads.is_empty(), "no head may install: {heads:?}");
+    })
+    .unwrap();
+}
+
+/// Fails only the document it names, so a root and its ancestor can differ.
+struct FailOneDoc {
+    doc: String,
+    root: Cid,
+}
+
+#[async_trait::async_trait]
+impl CompositeMergeHook for FailOneDoc {
+    async fn on_protected_composite(
+        &self,
+        doc_id: &str,
+        _: &CollectionVersion,
+        _: &BlockMetadata<'_>,
+        _: bool,
+    ) -> crate::Result<Option<MergeOutcome>> {
+        if doc_id != self.doc {
+            return Ok(None);
+        }
+        Err(crate::Error::from(MergeError::HistoryAborted(Box::new(
+            HistoryRejection {
+                root: self.root,
+                context: [3; 32],
+                generation: [4; 16],
+                reason: "bad ancestor".into(),
+            },
+        ))))
+    }
+}
+
+/// A parent collection block whose own history is aborted stops the walk even
+/// when the root is a later block: the root would otherwise install a head
+/// over history this node refused.
+#[test]
+fn a_parent_history_abort_stops_the_root_from_installing_a_head() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store, true));
+        let handler = DbMergeHandler::new(db.clone(), blocks.clone());
+
+        let ancestor_document = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+        );
+        let ancestor_document_cid = ancestor_document.generate_cid().unwrap();
+        blocks
+            .put(
+                &ancestor_document_cid,
+                &ancestor_document.to_dag_cbor().unwrap(),
+            )
+            .await
+            .unwrap();
+        handler.set_composite_merge_hook(Arc::new(FailOneDoc {
+            doc: crate::block::builder::derive_doc_id(&ancestor_document_cid),
+            root: ancestor_document_cid,
+        }));
+
+        let (ancestor_cid, _ancestor_payload, ancestor) =
+            collection_block(&[ancestor_document_cid], &[], 1);
+        blocks
+            .put(&ancestor_cid, &ancestor.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+
+        let root_document = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: 2,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+        );
+        let root_document_cid = root_document.generate_cid().unwrap();
+        blocks
+            .put(&root_document_cid, &root_document.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let (root_cid, root_payload, root) =
+            collection_block(&[root_document_cid], &[ancestor_cid], 2);
+
+        let doc = crate::block::builder::derive_doc_id(&root_document_cid);
+        let metadata =
+            BlockMetadata::normal(&doc, users_collection_id(), "peer", Some("peer"), false);
+        let crate::Error::Merge(error) = handler
+            .process_collection_delta(&root_cid, &root, &root_payload, &metadata, 0)
+            .await
+            .unwrap_err()
+        else {
+            panic!("the parent's abort fails the root");
+        };
+        assert!(matches!(*error, MergeError::HistoryAborted(_)), "{error:?}");
+
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        let txn = db.new_txn(true).await.unwrap();
+        let heads = crate::block::heads::live_collection_heads(
+            &txn.headstore().unwrap(),
+            collection.resolved_root_id(),
+        )
+        .await
+        .unwrap()
+        .live;
+        let _ = txn.discard();
+        assert!(heads.is_empty(), "no head may install: {heads:?}");
+    })
+    .unwrap();
+}
+
+/// A blockstore whose read of one CID fails, as a transient storage error
+/// would, while every other CID reads normally.
+struct FailingRead<B> {
+    inner: B,
+    failing: Cid,
+}
+
+#[async_trait::async_trait]
+impl<B> blockstore::Blockstore for FailingRead<B>
+where
+    B: blockstore::Blockstore,
+{
+    async fn get(&self, cid: &Cid) -> blockstore::Result<Option<bytes::Bytes>> {
+        if *cid == self.failing {
+            return Err(blockstore::Error::Storage(storage::Error::Other(
+                "link read failed".to_string(),
+            )));
+        }
+        self.inner.get(cid).await
+    }
+
+    async fn put(&self, cid: &Cid, data: &[u8]) -> blockstore::Result<()> {
+        self.inner.put(cid, data).await
+    }
+
+    async fn put_many(&self, blocks: &[(&Cid, &[u8])]) -> blockstore::Result<()> {
+        self.inner.put_many(blocks).await
+    }
+
+    async fn has(&self, cid: &Cid) -> blockstore::Result<bool> {
+        self.inner.has(cid).await
+    }
+
+    async fn delete(&self, cid: &Cid) -> blockstore::Result<()> {
+        self.inner.delete(cid).await
+    }
+
+    async fn get_size(&self, cid: &Cid) -> blockstore::Result<Option<usize>> {
+        self.inner.get_size(cid).await
+    }
+
+    async fn all_cids(&self) -> blockstore::Result<Vec<Cid>> {
+        self.inner.all_cids().await
+    }
+
+    fn hash_on_read(&self, enabled: bool) {
+        self.inner.hash_on_read(enabled);
+    }
+
+    async fn is_merged(&self, cid: &Cid) -> blockstore::Result<bool> {
+        self.inner.is_merged(cid).await
+    }
+
+    async fn mark_as_merged(&self, cid: &Cid) -> blockstore::Result<()> {
+        self.inner.mark_as_merged(cid).await
+    }
+
+    async fn get_unmerged(&self) -> blockstore::Result<Vec<Cid>> {
+        self.inner.get_unmerged().await
+    }
+}
+
+/// A link that could not be judged is not a link that passed: the walk stops
+/// before merging any sibling, so no document is committed under a head the
+/// block cannot install.
+#[test]
+fn an_unreadable_link_does_not_allow_a_sibling_commit() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store.clone(), true));
+        let unreadable = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: 2,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+        );
+        let unreadable_cid = unreadable.generate_cid().unwrap();
+        blocks
+            .put(&unreadable_cid, &unreadable.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let failing = Arc::new(FailingRead {
+            inner: DefraBlockstore::new(store, true),
+            failing: unreadable_cid,
+        });
+        let handler = DbMergeHandler::new(db.clone(), failing);
+
+        let readable = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+        );
+        let readable_cid = readable.generate_cid().unwrap();
+        blocks
+            .put(&readable_cid, &readable.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+
+        let (cid, payload, block) = collection_block(&[readable_cid, unreadable_cid], &[], 1);
+        let doc = crate::block::builder::derive_doc_id(&readable_cid);
+        let metadata =
+            BlockMetadata::normal(&doc, users_collection_id(), "peer", Some("peer"), false);
+        let outcome = handler
+            .process_collection_delta(&cid, &block, &payload, &metadata, 0)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&outcome, MergeOutcome::Skipped { terminal: false, reason }
+                if reason.contains("could not be read")),
+            "{outcome:?}"
+        );
+        assert!(
+            !handler.has_merged_composite(&readable_cid),
+            "a sibling must not merge while a link is unjudged"
+        );
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        let txn = db.new_txn(true).await.unwrap();
+        let heads = crate::block::heads::live_collection_heads(
+            &txn.headstore().unwrap(),
+            collection.resolved_root_id(),
+        )
+        .await
+        .unwrap()
+        .live;
+        let _ = txn.discard();
+        assert!(heads.is_empty(), "no head may install: {heads:?}");
+    })
+    .unwrap();
+}
+
+/// An unreadable link must not mask a readable sibling that can never advance:
+/// the sibling is judged, and the block is refused for its own content rather
+/// than skipped as merely incomplete.
+#[test]
+#[mantra_macros::req_test("defra.document.block_priority_reserved")]
+fn an_unreadable_link_does_not_mask_a_reserved_sibling() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store.clone(), true));
+
+        let unreadable = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+        );
+        let unreadable_cid = unreadable.generate_cid().unwrap();
+        blocks
+            .put(&unreadable_cid, &unreadable.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let reserved = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: u64::MAX,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+        );
+        let reserved_cid = reserved.generate_cid().unwrap();
+        blocks
+            .put(&reserved_cid, &reserved.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+
+        let failing = Arc::new(FailingRead {
+            inner: DefraBlockstore::new(store, true),
+            failing: unreadable_cid,
+        });
+        let handler = DbMergeHandler::new(db, failing);
+        let (cid, payload, block) = collection_block(&[unreadable_cid, reserved_cid], &[], 1);
+        let metadata =
+            BlockMetadata::normal("", users_collection_id(), "peer", Some("peer"), false);
+        let crate::Error::Merge(error) = handler
+            .process_collection_delta(&cid, &block, &payload, &metadata, 0)
+            .await
+            .unwrap_err()
+        else {
+            panic!("a reserved sibling fails the block");
+        };
+        assert!(
+            matches!(*error, MergeError::UnadvanceablePriority),
+            "{error:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// A reserved priority in a field block under a valid composite is judged
+/// before that composite's sibling merges.
+#[test]
+#[mantra_macros::req_test("defra.document.block_priority_reserved")]
+fn a_reserved_field_priority_is_judged_before_any_sibling_merges() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store.clone(), true));
+        let handler = DbMergeHandler::new(db, blocks.clone());
+
+        let field = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: "name".to_string(),
+                priority: u64::MAX,
+                collection_version_id: users_version_id().to_string(),
+                data: crate::block::builder::encode_value_as_cbor(&NormalValue::String(
+                    "ada".to_string(),
+                ))
+                .unwrap(),
+            }),
+            vec![],
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        blocks
+            .put(&field_cid, &field.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let composite = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![DAGLink::new("name", field_cid)],
+        );
+        let composite_cid = composite.generate_cid().unwrap();
+        blocks
+            .put(&composite_cid, &composite.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let readable = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+        );
+        let readable_cid = readable.generate_cid().unwrap();
+        blocks
+            .put(&readable_cid, &readable.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+
+        let (cid, payload, block) = collection_block(&[readable_cid, composite_cid], &[], 1);
+        let doc = crate::block::builder::derive_doc_id(&readable_cid);
+        let metadata =
+            BlockMetadata::normal(&doc, users_collection_id(), "peer", Some("peer"), false);
+        let crate::Error::Merge(error) = handler
+            .process_collection_delta(&cid, &block, &payload, &metadata, 0)
+            .await
+            .unwrap_err()
+        else {
+            panic!("a reserved field fails the block");
+        };
+        assert!(
+            matches!(*error, MergeError::UnadvanceablePriority),
+            "{error:?}"
+        );
+        assert!(!handler.has_merged_composite(&readable_cid));
+    })
+    .unwrap();
+}
+
+/// A reserved priority is judged where the frame is read: the walk reaches a
+/// frame's parents first, so a missing grandparent must not turn an
+/// unadvanceable ancestor into an incomplete-history retry. The pager reports
+/// a terminal rejection as `HistoryAborted` carrying its reason.
+#[test]
+#[mantra_macros::req_test("defra.document.block_priority_reserved")]
+fn a_paged_reserved_ancestor_precedes_its_missing_parent() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store, true));
+        let mut handler =
+            DbMergeHandler::new(db.clone(), blocks.clone()).with_single_history_turn();
+        handler.history_mode = true;
+
+        let missing = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+        );
+        let missing_cid = missing.generate_cid().unwrap();
+        let ancestor = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: u64::MAX,
+                status: 1,
+            }),
+            vec![missing_cid],
+            vec![],
+        );
+        let ancestor_cid = ancestor.generate_cid().unwrap();
+        blocks
+            .put(&ancestor_cid, &ancestor.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let root = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: 2,
+                status: 1,
+            }),
+            vec![ancestor_cid],
+            vec![],
+        );
+        let root_cid = root.generate_cid().unwrap();
+        blocks
+            .put(&root_cid, &root.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+
+        let doc = crate::block::builder::derive_doc_id(&root_cid);
+        let txn = db.new_txn(false).await.unwrap();
+        {
+            let systemstore = txn.systemstore().unwrap();
+            let collection = db.get_collection("Users").unwrap().unwrap();
+            db.resolve_or_allocate_doc_short_id(
+                &systemstore,
+                crate::collection::require_persisted_collection_short_id(
+                    &systemstore,
+                    collection.collection_id(),
+                )
+                .await
+                .unwrap(),
+                &doc,
+            )
+            .await
+            .unwrap();
+            crate::docid::map::set_block_doc_id_mapping(&systemstore, &root_cid.to_string(), &doc)
+                .await
+                .unwrap();
+        }
+        txn.force_commit().await.unwrap();
+
+        let payload = match &root.delta {
+            CrdtDelta::Composite(payload) => payload,
+            _ => unreachable!(),
+        };
+        let metadata =
+            BlockMetadata::normal(&doc, users_collection_id(), "peer", Some("peer"), false);
+        let error = handler
+            .process_composite_delta_merge(&root_cid, &root, payload, &metadata, false, 0)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, MergeError::UnadvanceablePriority),
+            "{error:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// A blockstore that answers the first read of `once` and fails every later
+/// one, as a transient storage failure between judging a link and merging it
+/// would.
+struct FailsAfterFirstRead<B> {
+    inner: B,
+    once: Cid,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl<B> blockstore::Blockstore for FailsAfterFirstRead<B>
+where
+    B: blockstore::Blockstore,
+{
+    async fn get(&self, cid: &Cid) -> blockstore::Result<Option<bytes::Bytes>> {
+        if *cid == self.once && self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Err(blockstore::Error::Storage(storage::Error::Other(
+                "second read failed".to_string(),
+            )));
+        }
+        self.inner.get(cid).await
+    }
+
+    async fn put(&self, cid: &Cid, data: &[u8]) -> blockstore::Result<()> {
+        self.inner.put(cid, data).await
+    }
+
+    async fn put_many(&self, blocks: &[(&Cid, &[u8])]) -> blockstore::Result<()> {
+        self.inner.put_many(blocks).await
+    }
+
+    async fn has(&self, cid: &Cid) -> blockstore::Result<bool> {
+        self.inner.has(cid).await
+    }
+
+    async fn delete(&self, cid: &Cid) -> blockstore::Result<()> {
+        self.inner.delete(cid).await
+    }
+
+    async fn get_size(&self, cid: &Cid) -> blockstore::Result<Option<usize>> {
+        self.inner.get_size(cid).await
+    }
+
+    async fn all_cids(&self) -> blockstore::Result<Vec<Cid>> {
+        self.inner.all_cids().await
+    }
+
+    fn hash_on_read(&self, enabled: bool) {
+        self.inner.hash_on_read(enabled);
+    }
+
+    async fn is_merged(&self, cid: &Cid) -> blockstore::Result<bool> {
+        self.inner.is_merged(cid).await
+    }
+
+    async fn mark_as_merged(&self, cid: &Cid) -> blockstore::Result<()> {
+        self.inner.mark_as_merged(cid).await
+    }
+
+    async fn get_unmerged(&self) -> blockstore::Result<Vec<Cid>> {
+        self.inner.get_unmerged().await
+    }
+}
+
+/// The merge uses the field block the walk judged: a second read that fails
+/// after a sibling committed cannot leave the document half-applied.
+#[test]
+fn a_collection_merges_the_field_it_judged() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store.clone(), true));
+
+        let field = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: "name".to_string(),
+                priority: 1,
+                collection_version_id: users_version_id().to_string(),
+                data: crate::block::builder::encode_value_as_cbor(&NormalValue::String(
+                    "ada".to_string(),
+                ))
+                .unwrap(),
+            }),
+            vec![],
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        blocks
+            .put(&field_cid, &field.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let composite = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![DAGLink::new("name", field_cid)],
+        );
+        let composite_cid = composite.generate_cid().unwrap();
+        blocks
+            .put(&composite_cid, &composite.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+
+        let failing = Arc::new(FailsAfterFirstRead {
+            inner: DefraBlockstore::new(store, true),
+            once: field_cid,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let handler = DbMergeHandler::new(db.clone(), failing);
+
+        let (cid, payload, block) = collection_block(&[composite_cid], &[], 1);
+        let doc = crate::block::builder::derive_doc_id(&composite_cid);
+        let metadata =
+            BlockMetadata::normal(&doc, users_collection_id(), "peer", Some("peer"), false);
+        let outcome = handler
+            .process_collection_delta(&cid, &block, &payload, &metadata, 0)
+            .await
+            .unwrap();
+        assert_eq!(outcome, MergeOutcome::Merged, "{outcome:?}");
+        assert!(handler.has_merged_composite(&composite_cid));
+    })
+    .unwrap();
+}
+
+/// Two headless composites that link the same field block: the block is read
+/// once, both composites are judged, and neither is left unjudged. A re-read
+/// of a block already judged could fail and strand a sibling that merged.
+#[test]
+fn a_field_block_shared_by_two_documents_is_judged_once() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store.clone(), true));
+        let field = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: "name".to_string(),
+                priority: 1,
+                collection_version_id: users_version_id().to_string(),
+                data: crate::block::builder::encode_value_as_cbor(&NormalValue::String(
+                    "ada".to_string(),
+                ))
+                .unwrap(),
+            }),
+            vec![],
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        blocks
+            .put(&field_cid, &field.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let mut document_links = Vec::new();
+        for priority in [1, 2] {
+            let composite = Block::new(
+                CrdtDelta::Composite(CompositeDeltaPayload {
+                    collection_version_id: users_version_id().to_string(),
+                    priority,
+                    status: 1,
+                }),
+                vec![],
+                vec![DAGLink::new("name", field_cid)],
+            );
+            let cid = composite.generate_cid().unwrap();
+            blocks
+                .put(&cid, &composite.to_dag_cbor().unwrap())
+                .await
+                .unwrap();
+            document_links.push(cid);
+        }
+
+        let reader = Arc::new(FailsAfterFirstRead {
+            inner: DefraBlockstore::new(store, true),
+            once: field_cid,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let handler = DbMergeHandler::new(db, reader.clone());
+        let (_, _, block) = collection_block(&document_links, &[], 1);
+        let judged = handler.judge_linked_priorities(&block).await.unwrap();
+        assert!(judged.unjudged.is_none(), "{:?}", judged.unjudged);
+        assert_eq!(judged.blocks.len(), 2);
+        assert_eq!(reader.reads.load(std::sync::atomic::Ordering::Relaxed), 1);
+    })
+    .unwrap();
+}
+
+const IMMUTABLE_GRANTS_SDL: &str = "type Grants { writer: String @immutable }";
+const RESTRICTED_SDL: &str = "type Restricted { name: String }";
+
+/// Refuses writes to `Restricted`; other governed composites defer until a
+/// `Grants` document carries the required writer.
+struct AwaitImmutableWriter;
+
+#[async_trait::async_trait]
+impl crate::merge::governance::MergeValidator for AwaitImmutableWriter {
+    async fn validate(
+        &self,
+        candidate: &crate::merge::governance::MergeCandidate<'_>,
+        view: &dyn crate::merge::governance::MergeView,
+    ) -> crate::Result<crate::merge::governance::MergeVerdict> {
+        if candidate.collection.name == "Restricted" {
+            return Err(
+                crate::merge::MergeError::MergeFailed("restricted by application".into()).into(),
+            );
+        }
+        let writer = NormalValue::String("ada".to_string());
+        if !view
+            .find_documents("Grants", "writer", &writer)
+            .await?
+            .is_empty()
+        {
+            return Ok(crate::merge::governance::MergeVerdict::Accept);
+        }
+        Ok(crate::merge::governance::MergeVerdict::defer(
+            "grant not merged",
+            [crate::merge::governance::Awaited::immutable_field(
+                "Grants", "writer", writer,
+            )],
+        ))
+    }
+}
+
+fn lww(field: &str, version: &str, value: &str) -> Block {
+    Block::new(
+        CrdtDelta::Lww(LwwDeltaPayload {
+            field_name: field.to_string(),
+            priority: 1,
+            collection_version_id: version.to_string(),
+            data: crate::block::builder::encode_value_as_cbor(&NormalValue::String(
+                value.to_string(),
+            ))
+            .unwrap(),
+        }),
+        vec![],
+        vec![],
+    )
+}
+
+fn composite(version: &str, links: Vec<DAGLink>) -> Block {
+    Block::new(
+        CrdtDelta::Composite(CompositeDeltaPayload {
+            collection_version_id: version.to_string(),
+            priority: 1,
+            status: 1,
+        }),
+        vec![],
+        links,
+    )
+}
+
+/// A collection block that merges a composite setting an `@immutable` field
+/// owes a wake-up to whatever deferred on that field. The keys are taken from
+/// the bytes the merge judged, so a second read failing after the commit cannot
+/// drop it.
+#[test]
+fn collection_commit_releases_an_immutable_field_waiter() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), IMMUTABLE_GRANTS_SDL)
+            .await
+            .unwrap();
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        db.set_merge_governance(
+            crate::merge::governance::MergeGovernance::new(["Users"])
+                .with_validator(Arc::new(AwaitImmutableWriter)),
+        );
+        let grants = query::parse_sdl(IMMUTABLE_GRANTS_SDL).unwrap().remove(0);
+        let blocks = std::sync::Arc::new(DefraBlockstore::new(store.clone(), true));
+        let put = |block: Block| {
+            let blocks = blocks.clone();
+            async move {
+                let cid = block.generate_cid().unwrap();
+                blocks
+                    .put(&cid, &block.to_dag_cbor().unwrap())
+                    .await
+                    .unwrap();
+                cid
+            }
+        };
+
+        // A governed document that waits for a writer none has set yet.
+        let name = lww("name", users_version_id(), "ada");
+        let name_cid = put(name).await;
+        let note = composite(users_version_id(), vec![DAGLink::new("name", name_cid)]);
+        let note_data = note.to_dag_cbor().unwrap();
+        let note_cid = put(note).await;
+
+        // The grant that settles it, arriving in a collection block.
+        let writer = lww("writer", &grants.version_id, "ada");
+        let writer_cid = put(writer).await;
+        let grant = composite(&grants.version_id, vec![DAGLink::new("writer", writer_cid)]);
+        let grant_cid = put(grant).await;
+        let collection = Block::new(
+            CrdtDelta::Collection(CollectionDeltaPayload {
+                collection_version_id: grants.version_id.clone(),
+                priority: 1,
+            }),
+            vec![],
+            vec![DAGLink::new("_head", grant_cid)],
+        );
+        let collection_data = collection.to_dag_cbor().unwrap();
+        let collection_cid = put(collection).await;
+
+        // The judging read of the `writer` block is the last successful one.
+        let handler = DbMergeHandler::new(
+            db.clone(),
+            std::sync::Arc::new(FailsAfterFirstRead {
+                inner: DefraBlockstore::new(store, true),
+                once: writer_cid,
+                reads: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        );
+        let metadata =
+            BlockMetadata::normal("", users_collection_id(), "peer", Some("peer"), false);
+        let deferred = handler
+            .handle_block(&note_cid, &note_data, metadata)
+            .await
+            .unwrap();
+        assert!(
+            matches!(deferred, MergeOutcome::Skipped { .. }),
+            "{deferred:?}"
+        );
+        assert_eq!(handler.deferred_composites(), 1);
+        assert!(!handler.has_merged_composite(&grant_cid));
+
+        let metadata =
+            BlockMetadata::normal("", &grants.collection_id, "peer", Some("peer"), false);
+        let merged = handler
+            .handle_block(&collection_cid, &collection_data, metadata)
+            .await
+            .unwrap();
+        assert!(merged.is_merged(), "{merged:?}");
+        assert_eq!(
+            handler.deferred_composites(),
+            0,
+            "the deferred document must be re-driven"
+        );
+        assert!(handler.has_merged_composite(&note_cid));
+    })
+    .unwrap();
+}
+
+/// The batch entry owes the same wake-up: its callback runs after the commit
+/// on a handler without the judged bytes, so the keys must be taken at merge
+/// time there too.
+#[test]
+#[mantra_macros::req_test("defra.net.merge.dependency_commit")]
+fn a_batch_commit_releases_an_immutable_field_waiter() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), IMMUTABLE_GRANTS_SDL)
+            .await
+            .unwrap();
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        db.set_merge_governance(
+            crate::merge::governance::MergeGovernance::new(["Users"])
+                .with_validator(Arc::new(AwaitImmutableWriter)),
+        );
+        let grants = query::parse_sdl(IMMUTABLE_GRANTS_SDL).unwrap().remove(0);
+        let blocks = std::sync::Arc::new(DefraBlockstore::new(store.clone(), true));
+        let put = |block: Block| {
+            let blocks = blocks.clone();
+            async move {
+                let cid = block.generate_cid().unwrap();
+                blocks
+                    .put(&cid, &block.to_dag_cbor().unwrap())
+                    .await
+                    .unwrap();
+                cid
+            }
+        };
+        // A governed document that waits for a writer none has set yet.
+        let name = lww("name", users_version_id(), "ada");
+        let name_cid = put(name).await;
+        let note = composite(users_version_id(), vec![DAGLink::new("name", name_cid)]);
+        let note_data = note.to_dag_cbor().unwrap();
+        let note_cid = put(note).await;
+
+        let writer = lww("writer", &grants.version_id, "ada");
+        let writer_cid = put(writer).await;
+        let grant = composite(&grants.version_id, vec![DAGLink::new("writer", writer_cid)]);
+        let grant_cid = put(grant).await;
+        let collection = Block::new(
+            CrdtDelta::Collection(CollectionDeltaPayload {
+                collection_version_id: grants.version_id.clone(),
+                priority: 1,
+            }),
+            vec![],
+            vec![DAGLink::new("_head", grant_cid)],
+        );
+        let collection_data = collection.to_dag_cbor().unwrap();
+        let collection_cid = put(collection).await;
+
+        let handler = DbMergeHandler::new(
+            db.clone(),
+            std::sync::Arc::new(FailsAfterFirstRead {
+                inner: DefraBlockstore::new(store, true),
+                once: writer_cid,
+                reads: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        );
+        let metadata =
+            BlockMetadata::normal("", users_collection_id(), "peer", Some("peer"), false);
+        let deferred = handler
+            .handle_block(&note_cid, &note_data, metadata)
+            .await
+            .unwrap();
+        assert!(
+            matches!(deferred, MergeOutcome::Skipped { .. }),
+            "{deferred:?}"
+        );
+        assert_eq!(handler.deferred_composites(), 1);
+        let results = handler
+            .handle_block_batch(&[defra_core::merge::MergeBlock {
+                cid: collection_cid,
+                block_data: bytes::Bytes::from(collection_data),
+                doc_id: String::new(),
+                collection_id: grants.collection_id.clone(),
+                creator: "peer".to_string(),
+                sender_peer: Some("peer".to_string()),
+                is_explicit_replicator: false,
+                explicit_replay_authorization: None,
+                verified_creator: None,
+            }])
+            .await;
+        assert!(results[0].is_ok(), "{results:?}");
+        assert_eq!(
+            handler.deferred_composites(),
+            0,
+            "the batch callback drops the wake-up"
+        );
+    })
+    .unwrap();
+}
+
+/// Discarding a grant after the application refuses a later write must not
+/// wake the grant's waiter. Committing the grant afterward must still wake it.
+#[test]
+#[mantra_macros::req_test("defra.net.merge.dependency_commit")]
+fn a_discarded_batch_keeps_an_immutable_field_waiter_deferred() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), IMMUTABLE_GRANTS_SDL)
+            .await
+            .unwrap();
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        db.add_collection(&defra_core::RequestContext::ambient(), RESTRICTED_SDL)
+            .await
+            .unwrap();
+        db.set_merge_governance(
+            crate::merge::governance::MergeGovernance::new(["Users", "Restricted"])
+                .with_validator(Arc::new(AwaitImmutableWriter)),
+        );
+        let grants = query::parse_sdl(IMMUTABLE_GRANTS_SDL).unwrap().remove(0);
+        let blocks = std::sync::Arc::new(DefraBlockstore::new(store, true));
+        let put = |block: Block| {
+            let blocks = blocks.clone();
+            async move {
+                let cid = block.generate_cid().unwrap();
+                blocks
+                    .put(&cid, &block.to_dag_cbor().unwrap())
+                    .await
+                    .unwrap();
+                cid
+            }
+        };
+        let writer = lww("writer", &grants.version_id, "ada");
+        let writer_cid = put(writer).await;
+        let grant = composite(&grants.version_id, vec![DAGLink::new("writer", writer_cid)]);
+        let grant_cid = put(grant).await;
+        let collection = Block::new(
+            CrdtDelta::Collection(CollectionDeltaPayload {
+                collection_version_id: grants.version_id.clone(),
+                priority: 1,
+            }),
+            vec![],
+            vec![DAGLink::new("_head", grant_cid)],
+        );
+        let collection_data = collection.to_dag_cbor().unwrap();
+        let collection_cid = put(collection).await;
+
+        let name = put(lww("name", users_version_id(), "ada")).await;
+        let note = composite(users_version_id(), vec![DAGLink::new("name", name)]);
+        let note_data = note.to_dag_cbor().unwrap();
+        let note_cid = put(note).await;
+
+        let restricted = query::parse_sdl(RESTRICTED_SDL).unwrap().remove(0);
+        let name = put(lww("name", &restricted.version_id, "ada")).await;
+        let refused = composite(&restricted.version_id, vec![DAGLink::new("name", name)]);
+        let refused_data = refused.to_dag_cbor().unwrap();
+        let refused_cid = put(refused).await;
+
+        let handler = DbMergeHandler::new(db, blocks);
+        let deferred = handler
+            .handle_block(
+                &note_cid,
+                &note_data,
+                BlockMetadata::normal("", users_collection_id(), "peer", Some("peer"), false),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                deferred,
+                MergeOutcome::Skipped {
+                    terminal: false,
+                    ..
+                }
+            ),
+            "{deferred:?}"
+        );
+        assert_eq!(handler.deferred_composites(), 1);
+
+        let delivery = |cid, data: Vec<u8>, collection_id| defra_core::merge::MergeBlock {
+            cid,
+            block_data: bytes::Bytes::from(data),
+            doc_id: String::new(),
+            collection_id,
+            creator: "peer".into(),
+            sender_peer: Some("peer".into()),
+            is_explicit_replicator: false,
+            explicit_replay_authorization: None,
+            verified_creator: None,
+        };
+        let batch = [
+            delivery(collection_cid, collection_data, grants.collection_id),
+            delivery(refused_cid, refused_data, restricted.collection_id),
+        ];
+        let error = handler.try_batch_merge(&batch).await.unwrap_err();
+        assert!(
+            matches!(&error, crate::Error::Merge(source)
+                if matches!(source.as_ref(), crate::merge::MergeError::MergeFailed(reason)
+                    if reason.contains("restricted by application"))),
+            "{error:?}"
+        );
+        assert!(!handler.has_merged_composite(&grant_cid));
+        assert!(!handler.has_merged_composite(&note_cid));
+        assert_eq!(
+            handler.deferred_composites(),
+            1,
+            "the waiter must not be released by the discarded grant"
+        );
+
+        let results = handler.handle_block_batch(&batch[..1]).await;
+        assert!(
+            matches!(results.as_slice(), [Ok(outcome)] if outcome.is_merged()),
+            "{results:?}"
+        );
+        assert!(handler.has_merged_composite(&note_cid));
+        assert_eq!(handler.deferred_composites(), 0);
+    })
+    .unwrap();
+}
+
+/// The note sees only committed grants, so it defers even though the earlier
+/// member of this batch applied its grant. The post-commit callback must use
+/// the recorded immutable key: the grant's field cannot be read again.
+#[test]
+#[mantra_macros::req_test("defra.net.merge.dependency_commit")]
+fn a_batch_commit_releases_a_waiter_registered_after_its_grant() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), IMMUTABLE_GRANTS_SDL)
+            .await
+            .unwrap();
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        db.set_merge_governance(
+            crate::merge::governance::MergeGovernance::new(["Users"])
+                .with_validator(Arc::new(AwaitImmutableWriter)),
+        );
+        let grants = query::parse_sdl(IMMUTABLE_GRANTS_SDL).unwrap().remove(0);
+        let blocks = Arc::new(DefraBlockstore::new(Arc::clone(&store), true));
+        let put = |block: Block| {
+            let blocks = blocks.clone();
+            async move {
+                let cid = block.generate_cid().unwrap();
+                blocks
+                    .put(&cid, &block.to_dag_cbor().unwrap())
+                    .await
+                    .unwrap();
+                cid
+            }
+        };
+
+        let writer = lww("writer", &grants.version_id, "ada");
+        let writer_cid = put(writer).await;
+        let grant = composite(&grants.version_id, vec![DAGLink::new("writer", writer_cid)]);
+        let grant_cid = put(grant).await;
+        let grant_collection = Block::new(
+            CrdtDelta::Collection(CollectionDeltaPayload {
+                collection_version_id: grants.version_id.clone(),
+                priority: 1,
+            }),
+            vec![],
+            vec![DAGLink::new("_head", grant_cid)],
+        );
+        let grant_collection_data = grant_collection.to_dag_cbor().unwrap();
+        let grant_collection_cid = put(grant_collection).await;
+
+        let name = lww("name", users_version_id(), "ada");
+        let name_cid = put(name).await;
+        let note = composite(users_version_id(), vec![DAGLink::new("name", name_cid)]);
+        let note_data = note.to_dag_cbor().unwrap();
+        let note_cid = put(note).await;
+
+        let handler = DbMergeHandler::new(
+            db,
+            Arc::new(FailsAfterFirstRead {
+                inner: DefraBlockstore::new(store, true),
+                once: writer_cid,
+                reads: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        );
+        let results = handler
+            .try_batch_merge(&[
+                defra_core::merge::MergeBlock {
+                    cid: grant_collection_cid,
+                    block_data: bytes::Bytes::from(grant_collection_data),
+                    doc_id: String::new(),
+                    collection_id: grants.collection_id.clone(),
+                    creator: "peer".to_string(),
+                    sender_peer: Some("peer".to_string()),
+                    is_explicit_replicator: false,
+                    explicit_replay_authorization: None,
+                    verified_creator: None,
+                },
+                defra_core::merge::MergeBlock {
+                    cid: note_cid,
+                    block_data: bytes::Bytes::from(note_data),
+                    doc_id: String::new(),
+                    collection_id: users_collection_id().to_string(),
+                    creator: "peer".to_string(),
+                    sender_peer: Some("peer".to_string()),
+                    is_explicit_replicator: false,
+                    explicit_replay_authorization: None,
+                    verified_creator: None,
+                },
+            ])
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                results.as_slice(),
+                [
+                    Ok(MergeOutcome::Merged),
+                    Ok(MergeOutcome::Skipped { reason, terminal: false }),
+                ] if reason == "grant not merged"
+            ),
+            "{results:?}"
+        );
+        assert!(handler.has_merged_composite(&grant_cid));
+        assert!(!handler.has_merged_composite(&note_cid));
+
+        // Drain only ready entries; do not give the governance sweep a
+        // chance to rediscover the note from storage.
+        handler.redrive_deferred().await;
+        assert!(
+            handler.has_merged_composite(&note_cid),
+            "the commit must release the waiter filed after its own grant"
+        );
+        assert_eq!(handler.deferred_composites(), 0);
+    })
+    .unwrap();
+}
+
+/// Two attempts against the same node stage the same grant: one aborts, one
+/// commits. The aborted attempt's wake keys are its own, so discarding them
+/// cannot strip the committing attempt's release.
+#[test]
+fn attempts_do_not_share_wake_keys() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store, true));
+        let handler = DbMergeHandler::new(db, blocks);
+        let grant = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: users_version_id().to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+        );
+        let grant_cid = grant.generate_cid().unwrap();
+
+        let committing = handler.with_fresh_wakes();
+        let aborting = handler.with_fresh_wakes();
+        committing.record_wakes(
+            grant_cid,
+            vec![crate::merge::governance::WaitKey::immutable_field(
+                "Users",
+                "name",
+                &NormalValue::String("ada".to_string()),
+            )
+            .unwrap()],
+        );
+        assert_eq!(committing.recorded_wake_count(), 1);
+
+        // The other attempt's transaction is discarded.
+        aborting.clear_wakes();
+
+        assert_eq!(
+            committing.recorded_wake_count(),
+            1,
+            "an aborted attempt stripped the committing attempt's wake keys"
+        );
+        assert_eq!(
+            aborting.recorded_wake_count(),
+            0,
+            "the aborting attempt kept a key"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
