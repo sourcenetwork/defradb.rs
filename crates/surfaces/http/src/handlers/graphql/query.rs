@@ -26,8 +26,8 @@ where
 use db::stream::delivery::{self, DeliveryQuery, SubscriptionRequest};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::subscription::{
-    is_subscription_operation_with_limits, subscription_collection_filter,
-    subscription_collection_name_with_limits, validate_subscription_with_limits,
+    selected_operation_is_subscription_with_limits, subscription_collection_filter,
+    subscription_collection_name_with_limits,
 };
 use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
 
@@ -90,12 +90,10 @@ pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> crate::Re
 
 /// Fast check for whether a query could be a subscription.
 ///
-/// Returns `false` if the query definitely starts with `mutation` or `query` or `{`,
-/// which means it cannot be a subscription. Returns `true` if the query might be a
-/// subscription (starts with `subscription` or is ambiguous), requiring a full parse.
+/// Without an operation name, leading mutation/query/anonymous forms take the
+/// plain request path. Named requests must inspect the whole document instead.
 fn might_be_subscription(query: &str) -> bool {
     let trimmed = query.trim_start();
-    // mutation/query/anonymous queries are definitely not subscriptions
     !(trimmed.starts_with("mutation") || trimmed.starts_with("query") || trimmed.starts_with('{'))
 }
 
@@ -328,25 +326,19 @@ pub async fn graphql_transactional(
     headers: HeaderMap,
     Json(request): Json<TransactionalQueryRequest>,
 ) -> crate::Result<Response> {
-    // Validate encrypted field queries require P2P
-    check_encrypted_fields(&state, &request.query)?;
-
     let is_write = graphql_is_write(
         &request.query,
         request.operation_name.as_deref(),
         state.query_limits,
     );
 
-    // Check if this is a subscription query.
-    // Fast path: skip the full GraphQL parse for mutations/queries (the common case).
-    // Only do the full parse when the query might be a subscription.
+    // Named selection can choose a subscription after a query in the document.
     // A subscription sent without SSE runs as a plain request, as Go's does,
     // so an invalid one reports its GraphQL errors; a valid one is refused
     // after it, below.
-    let subscription = might_be_subscription(&request.query)
-        && is_subscription_operation_with_limits(
+    let subscription = (request.operation_name.is_some() || might_be_subscription(&request.query))
+        && selected_operation_is_subscription_with_limits(
             &request.query,
-            request.variables.as_ref(),
             request.operation_name.as_deref(),
             state.query_limits,
         );
@@ -356,19 +348,13 @@ pub async fn graphql_transactional(
             .check_node_access_as(&identity.context(), NodePermission::CollectionGet)
             .await
             .map_err(|error| http_error_from_backend_message(error.to_string()))?;
-        // Validate before opening the stream. The per-event path enforces the
-        // same rules, but by then the only place left to report a failure is
-        // the log -- the caller would hold a healthy stream that never fires.
-        validate_subscription_with_limits(
-            &request.query,
-            request.operation_name.as_deref(),
-            state.query_limits,
-        )
-        .map_err(|error| HttpError::BadRequest(error.to_string()))?;
         return graphql_sse(state, identity, request)
             .await
             .map(|sse| sse.into_response());
     }
+
+    // SSE validates against Subscription, not the query-only encrypted fields.
+    check_encrypted_fields(&state, &request.query)?;
 
     let query_request = QueryRequest {
         query: request.query,
