@@ -603,3 +603,15 @@ its own: once a window closes, the view's rows appear without `RefreshViews`.
 The job idles when no cached collection declares a downsample interval, and a
 collection that starts declaring one — added after a period with none — is
 picked up by the running job, not only by a node that started with it.
+
+# `defra.downsample.sum.integer_window`: Integer downsample sums use the completed window total
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::integer_window_sum_is_exact_after_an_out_of_range_prefix", "downsample_windows::wide_integer_window_sum_is_stored_only_by_a_float_target"]
+
+A downsample window of `Int` samples stores the exact sum in an `Int` target
+when the completed total fits, even if an intermediate total did not fit.
+When the completed total is outside the signed 64-bit range, a `Float`
+target stores that total rounded to its floating-point precision. Creating
+an `Int` target over an existing such window fails with
+`downsample field '<view>.sum' can not store floating-point values`.
