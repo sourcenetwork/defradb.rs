@@ -12,6 +12,7 @@ description = "Identity types for DefraDB"
 bench = false
 
 [dependencies]
+keyring = { path = "../../foundation/keyring", default-features = false, optional = true }
 defra-core = { path = "../../foundation/defra-core" }
 crypto = { path = "../../foundation/crypto" }
 thiserror.workspace = true
@@ -28,6 +29,7 @@ web-time.workspace = true
 blst = { workspace = true, optional = true }
 
 [features]
+keyring-signing = ["dep:keyring"]
 testing = ["dep:blst"]
 
 [dev-dependencies]

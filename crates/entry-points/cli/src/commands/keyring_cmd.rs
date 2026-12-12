@@ -3,6 +3,7 @@
 use std::io::{self, BufRead, Write};
 
 use clap::{Args, Subcommand};
+use zeroize::Zeroizing;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -21,7 +22,7 @@ pub enum KeyringCommand {
     /// Create new private keys
     New(NewArgs),
 
-    /// Get a private key
+    /// Get key bytes (public key for YubiKey slots)
     Get(GetArgs),
 
     /// Add a private key
@@ -68,6 +69,12 @@ pub struct NewArgs {
 impl NewArgs {
     pub fn execute(self, config: Config) -> Result<()> {
         use crypto::Key;
+
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return Err(Error::Keyring(
+                "use identity new --name 9a or --name 9c to provision a YubiKey".into(),
+            ));
+        }
 
         let keyring = super::open_keyring(&config)?;
 
@@ -175,8 +182,7 @@ impl GetArgs {
 
         let keyring = super::open_keyring(&config)?;
 
-        let key = keyring
-            .get(&self.name)
+        let key = get_key(keyring.as_ref(), config.keyring.backend, &self.name)
             .map_err(|e| Error::Keyring(e.to_string()))?;
 
         if self.raw {
@@ -186,6 +192,18 @@ impl GetArgs {
         }
 
         Ok(())
+    }
+}
+
+fn get_key(
+    keyring: &dyn keyring::Keyring,
+    backend: crate::config::KeyringBackend,
+    name: &str,
+) -> keyring::Result<Zeroizing<Vec<u8>>> {
+    if backend == crate::config::KeyringBackend::YubiKey {
+        keyring.public_key(name)
+    } else {
+        keyring.get(name)
     }
 }
 
@@ -206,6 +224,11 @@ pub struct AddArgs {
 impl AddArgs {
     pub fn execute(self, config: Config) -> Result<()> {
         require_development(&config)?;
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return Err(Error::Keyring(
+                keyring::Error::YubiKeyPrivateOperation.to_string(),
+            ));
+        }
 
         let keyring = super::open_keyring(&config)?;
 
@@ -275,6 +298,30 @@ fn hex_decode(s: &str) -> std::result::Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    struct HardwareKeyring;
+
+    impl keyring::Keyring for HardwareKeyring {
+        fn set(&self, _name: &str, _key: &[u8]) -> keyring::Result<()> {
+            unreachable!()
+        }
+
+        fn get(&self, _name: &str) -> keyring::Result<Zeroizing<Vec<u8>>> {
+            Err(keyring::Error::YubiKeyPrivateOperation)
+        }
+
+        fn public_key(&self, _name: &str) -> keyring::Result<Zeroizing<Vec<u8>>> {
+            Ok(Zeroizing::new(vec![42; 65]))
+        }
+
+        fn delete(&self, _name: &str) -> keyring::Result<()> {
+            unreachable!()
+        }
+
+        fn list(&self) -> keyring::Result<Vec<String>> {
+            unreachable!()
+        }
+    }
+
     #[test]
     fn add_requires_development_mode() {
         let args = AddArgs {
@@ -296,5 +343,17 @@ mod tests {
 
         let err = args.execute(Config::default()).unwrap_err();
         assert!(matches!(err, Error::OperationRequiresDeveloperMode));
+    }
+
+    #[test]
+    fn yubikey_get_reads_the_public_key() {
+        let key = get_key(
+            &HardwareKeyring,
+            crate::config::KeyringBackend::YubiKey,
+            "9c",
+        )
+        .unwrap();
+
+        assert_eq!(key.as_slice(), &[42; 65]);
     }
 }

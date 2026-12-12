@@ -43,11 +43,12 @@ impl StorageArgs {
                 "storage stats requires an on-disk database".into(),
             ));
         }
+        let config = crate::commands::node_keyring_config(config);
         let txn = storage::backends::RegolithTxn::open_read_only(
             config.data_path(),
             crate::commands::start::Node::encryption_options(
-                config,
-                crate::commands::start::regolith_options(config)?,
+                &config,
+                crate::commands::start::regolith_options(&config)?,
                 false,
             )?,
         )?;
@@ -68,6 +69,7 @@ impl StorageArgs {
                 "storage checkpoint requires an on-disk database".into(),
             ));
         }
+        let config = crate::commands::node_keyring_config(config);
         let source = config.data_path();
         match std::fs::metadata(source.join("MANIFEST")) {
             Ok(_) => {}
@@ -80,8 +82,8 @@ impl StorageArgs {
             Err(error) => return Err(error.into()),
         }
         let options = crate::commands::start::Node::encryption_options(
-            config,
-            crate::commands::start::regolith_options(config)?,
+            &config,
+            crate::commands::start::regolith_options(&config)?,
             false,
         )?;
         let store = storage::RegolithStore::open_with_options(source, options)?;

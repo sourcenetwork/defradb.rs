@@ -2,6 +2,7 @@ use crypto::Key as _;
 use futures::executor::block_on;
 use identity::IdentityKeyType;
 
+use crate::commands::wizard::backend_for;
 use crate::commands::wizard::flow::{answer, check, settle, Answers, Effects, Stop};
 use crate::commands::wizard::graph::step;
 use crate::commands::wizard::step::{
@@ -575,6 +576,35 @@ fn a_backend_set_in_the_environment_is_the_only_keyring_offered() {
 
     assert_eq!(fake.tasks[1], Task::UseKeyring(Storage::System));
     assert_eq!(run.answers.storage, Some(Storage::System));
+}
+
+#[test]
+fn yubikey_backend_stores_operational_keys_in_the_file_keyring() {
+    let backend_override = backend_for("yubikey");
+    assert_eq!(backend_override.storage, Some(Storage::File));
+    let labels = Labels {
+        backend_override: Some(backend_override),
+        ..labels()
+    };
+    let Step::Choice { choices, .. } = step(StepId::KeyringStorage, &labels, &Answers::default())
+    else {
+        panic!("the storage screen is a choice");
+    };
+    assert_eq!(
+        choices,
+        vec![
+            format!("Use the filesystem keyring ({})", labels.keyring_path),
+            "Quit".to_owned(),
+        ]
+    );
+
+    let mut fake = Fake::holding(&[], true);
+    let mut keys = through_config();
+    keys.push(ENTER);
+    let run = drive_with(&mut fake, &keys, &labels);
+
+    assert_eq!(fake.tasks[1], Task::UseKeyring(Storage::File));
+    assert_eq!(run.answers.storage, Some(Storage::File));
 }
 
 #[test]
