@@ -194,7 +194,7 @@ impl DefraQueryHandler {
                     &aggregates,
                     &non_agg_columns,
                     filter.as_deref(),
-                    having_filter.as_deref(),
+                    having_filter.as_ref(),
                     txn_id.as_deref(),
                     caller.as_ref(),
                 )
