@@ -135,7 +135,10 @@ pub use mobile::{
     defra_mobile_notify_network_change, defra_mobile_peer_details, defra_mobile_shareable_address,
     defra_mobile_sync_status,
 };
-pub use peer::{defra_p2p_connect, defra_p2p_disconnect, defra_p2p_info, defra_p2p_peer_list};
+pub use peer::{
+    defra_p2p_allow_peer, defra_p2p_connect, defra_p2p_deny_peer, defra_p2p_disconnect,
+    defra_p2p_info, defra_p2p_peer_list,
+};
 pub use replicator::{
     defra_p2p_replicator_add, defra_p2p_replicator_add_with_filter, defra_p2p_replicator_delete,
     defra_p2p_replicator_list, defra_p2p_replicator_retry,

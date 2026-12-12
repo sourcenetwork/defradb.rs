@@ -66,3 +66,41 @@ pub fn defra_p2p_peer_list(node_ptr: usize, identity_ptr: usize) -> DefraResult 
         }))
     }
 }
+
+/// Authorizes the pinc peer `peer_id` to open an inbound connection to the
+/// node while it is running, without a restart.
+///
+/// # Safety
+///
+/// `peer_id` must be null or a valid null-terminated string.
+pub unsafe fn defra_p2p_allow_peer(
+    node_ptr: usize,
+    peer_id: *const c_char,
+    identity_ptr: usize,
+) -> DefraResult {
+    ffi_entry! {
+        let peer_id = go_string(peer_id);
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
+            peer::allow_peer(&*ops, &peer_id).await
+        }))
+    }
+}
+
+/// Bars the pinc peer `peer_id` from the node in both directions while it is
+/// running, without a restart.
+///
+/// # Safety
+///
+/// `peer_id` must be null or a valid null-terminated string.
+pub unsafe fn defra_p2p_deny_peer(
+    node_ptr: usize,
+    peer_id: *const c_char,
+    identity_ptr: usize,
+) -> DefraResult {
+    ffi_entry! {
+        let peer_id = go_string(peer_id);
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
+            peer::deny_peer(&*ops, &peer_id).await
+        }))
+    }
+}

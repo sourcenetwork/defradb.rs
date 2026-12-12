@@ -145,7 +145,8 @@ pub struct NodeInitOptions {
     /// through a hub.
     pub pinc_hubs: *const c_char,
     /// Comma-separated peer ids allowed to open an inbound connection. Empty
-    /// admits every peer.
+    /// admits every peer. `defra_p2p_allow_peer` and `defra_p2p_deny_peer`
+    /// change the set while the node runs.
     pub pinc_allowed_peers: *const c_char,
     /// Maximum concurrent DAG fetch tasks. 0 means use default.
     pub max_concurrent_dag_fetches: usize,

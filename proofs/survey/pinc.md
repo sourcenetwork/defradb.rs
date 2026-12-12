@@ -27,8 +27,15 @@ adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapter`.
   both ways until an explicit connect lifts it; the gate is a bounded FIFO. (modeled)
 - **Fetch stats** (`fetch_stats.rs`): per-peer rolling CAR-fetch speed and reliability
   that DAG fetches rank providers by. (modeled, Lean)
-- **Admission gate** (`admission.rs`): allowlist as pinc's access hook, revocation
-  (`Endpoint::revoke`) checked first in both directions. NOT modeled.
+- **Admission gate** (`admission.rs`, `endpoint.rs`): allowlist as pinc's access hook, revocation
+  (`Endpoint::revoke`) checked first in both directions. Its only entry points are
+  `Endpoint::allow` and `Endpoint::deny`, reached by `Node::allow_p2p_peer` /
+  `Node::deny_p2p_peer` and by `p2p-adapter`'s `peer::allow_peer` / `peer::deny_peer`, which
+  the C exports `defra_p2p_allow_peer` / `defra_p2p_deny_peer` call, so an edge adds a
+  caller and no state. No HTTP route and no CLI command reaches them: those connect and
+  disconnect (`P2POperations::disconnect_peer`), they do not admit or revoke.
+  NOT modeled; `PincStickyDisconnect.tla` and `DisconnectGate` model the separate
+  `DisconnectGate` bar that `Node::hang_up` keeps, not this revoked set.
 - **Direct push** (`direct_push.rs`): an update too large for a topic message goes to
   every connected peer as a signed PushLog request. Routing only.
 - **Framing, addresses, seed** (`wire.rs`, `addr.rs`, `seed.rs`, `services.rs`):
@@ -46,7 +53,7 @@ adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapter`.
 | sticky disconnect | TLA+ + Lean | no link between a blocked pair until an explicit connect | yes — `PincStickyDisconnect.tla`, `DisconnectGate` | n/a |
 | fetch stats | Lean | ratios stay ratios, counters never overflow | yes — `FetchStats` | n/a |
 | request timeout | TLA+ | an unanswered request is retired | yes — `P2PDelivery.tla` (`RetireTimedOut`) | n/a |
-| admission gate | TLA+ | a revoked peer is refused in both directions whatever the allowlist says, until a lift | no | low |
+| admission gate | TLA+ | a revoked peer is refused in both directions whatever the allowlist says, until a lift | no — `PincStickyDisconnect.tla` covers `DisconnectGate`, not `Endpoint::revoke` | low (in #3630) |
 
 Open follow-ups on these models are tracked in #3630.
 

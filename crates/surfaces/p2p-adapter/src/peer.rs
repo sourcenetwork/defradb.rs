@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ExplicitReplayCapabilityInput, P2PError, P2POperations, P2pDocumentRequest, ReplicationFilters,
+    TransportPeerId,
 };
 
 /// Why a peer operation was refused. Each variant's text is Go's, or the
@@ -146,6 +147,49 @@ where
         p2p.disconnect_peer(address).await.map_err(refused)?;
     }
     Ok(())
+}
+
+/// A canonical raw transport peer id for an admission call, refused with the
+/// message the node's own allowlist entry would fail a start with: a runtime
+/// admission and `net.pinc_allowed_peers` then refuse the same ids alike.
+fn admission_peer(peer_id: &str) -> crate::Result<TransportPeerId> {
+    #[cfg(feature = "pinc")]
+    {
+        defra_pinc::check_allowed_peer(peer_id)
+            .map_err(|error| refused(P2PError::InvalidInput(error.to_string())))?;
+    }
+    TransportPeerId::new(peer_id).map_err(refused)
+}
+
+/// Authorize the peer `peer_id` to open an inbound connection while the node
+/// runs, without a restart. Rust-only: Go's client has no such call.
+///
+/// Widens who may connect in; it does not dial, connect to, or disconnect
+/// from the peer. On a transport that already accepts every inbound peer the
+/// allowlist is unchanged, but a revocation of the peer is lifted, so lifting
+/// one still needs the authority that could impose it, which the adapter
+/// resolves from the caller's node access control, not from this call.
+pub async fn allow_peer<P>(p2p: &P, peer_id: &str) -> crate::Result<()>
+where
+    P: P2POperations + ?Sized,
+{
+    let peer_id = admission_peer(peer_id)?;
+    p2p.allow_peer(&peer_id).await.map_err(refused)
+}
+
+/// Bar the peer `peer_id` in both directions while the node runs, without a
+/// restart, as [`P2POperations::deny_peer`] specifies. Rust-only: Go's client
+/// has no such call.
+///
+/// Destructive: [`allow_peer`] lifts the bar but does not restore the peer's
+/// replicator registration, which a denial drops, because otherwise this node
+/// would keep dialling a peer it has barred.
+pub async fn deny_peer<P>(p2p: &P, peer_id: &str) -> crate::Result<()>
+where
+    P: P2POperations + ?Sized,
+{
+    let peer_id = admission_peer(peer_id)?;
+    p2p.deny_peer(&peer_id).await.map_err(refused)
 }
 
 /// Go's `AddReplicator`: the peer is the one `addresses` name.
@@ -337,6 +381,22 @@ mod tests {
                 .to_owned()
         ])
         .is_ok());
+    }
+
+    /// A peer id an admission call refuses reads as the node's own allowlist
+    /// would refuse it at start, so a host reports one message for both.
+    #[cfg(feature = "pinc")]
+    #[test]
+    #[mantra_macros::req_test("defra.node.p2p_peer_admission")]
+    fn a_malformed_peer_id_is_refused_as_the_allowlist_refuses_it() {
+        let malformed = "not-a-peer";
+        let startup = defra_pinc::check_allowed_peer(malformed)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(admission_peer(malformed).unwrap_err().to_string(), startup);
+
+        let peer = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        assert_eq!(admission_peer(peer).unwrap().as_str(), peer);
     }
 
     #[test]
