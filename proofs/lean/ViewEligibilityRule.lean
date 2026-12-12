@@ -1,0 +1,484 @@
+import ViewBytes
+
+/-
+# ViewEligibilityRule: which views a node syncs, decided from its own definitions
+
+The story, in plain words. Stage 2 syncs only views over public sources. A view is eligible
+for sync on a node when, by that node's own definitions, no source collection its query
+reaches (through relations and migrations included) has a policy. A collection's policy is
+local to each node, never synced, so two nodes can disagree about one view; each decides for
+itself, and a version moves only when both the sender and the receiver hold the view
+eligible. When a view is not eligible, the node names the source with a policy that comes
+first by name, so the same definitions always give the same refusal text, whatever order the
+planner reached the sources in.
+
+Two things the rule does not look at:
+- encryption: every view skips any source document whose composite block, or a block of a
+  field the view reads, is encrypted (`ViewEncryptedSkip.lean`), so an encrypted field never
+  reaches an output and does not decide eligibility. The rule that refused such views is kept
+  below as a RED witness (`red_old_rule_refuses_encrypted_reads`);
+- the view's own policy: a materialized view cannot have one (stage 1's
+  `validate_materialized_has_no_policy`), and an `OnDemand` view is never synced, so a view
+  with a policy of its own never reaches this check.
+
+Who acts: a node checking a view before it sends, takes, subscribes, pulls, or adds it to its
+P2P or replicator collections. What can happen: definitions gain policies (a new active
+version), sources are reached through new relations or migrations, nodes disagree. What must
+never happen:
+- a view counted eligible while a source it reaches has a policy;
+- adding a policy or a reached source turning an ineligible view eligible;
+- the decision reading anything but the node's own definitions;
+- two checks of the same definitions naming different sources;
+- a version admitted by a node on which the view is not eligible, because only the sender
+  checked.
+
+The proofs:
+- `eligible_iff`: the rule, as the issue states it;
+- `eligible_mono`: more policies or more reached sources never make a view eligible;
+  `activation_with_policy_ineligible`: a source's activated version with a policy makes the
+  view ineligible at that commit;
+- `refusal_local`: two nodes whose definitions agree on what the view reaches decide alike;
+  `nodes_may_disagree`: two nodes whose policies differ can decide differently;
+- `refusal_sound`, `refusal_first_by_name`, `refusal_order_free`: the named source is
+  reached, has a policy, comes first by name among those that do, and does not depend on the
+  order the sources were reached in;
+- `delivered_eligible_both`: a version moves only when the view is eligible on both nodes;
+  RED witness `red_send_only_check_admits_ineligible`: with the check on the sender only, a
+  receiver whose source has a policy admits a version of a view not eligible on it;
+- `receive_take_needs_both`, `receive_ineligible_never_taken`: the receive gate's verdict, with
+  its refusals in the order the user chose: a view not held here is not served, a held view
+  not eligible here is not syncable, then the pushed definition must be served or building.
+
+Rust this stands for:
+- `crates/foundation/schema/src/definition_validation/global_validators.rs`
+  `validate_materialized_has_no_policy`: why a view's own policy never reaches this check;
+- `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the refusal a direct push
+  gets, which gains `ViewNotSyncable` and `ViewDefinitionNotServed`;
+- planned: the eligibility check `view_sync_eligibility` (planned), module `db::view`, called
+  by every send and admission path, by `AddP2PCollections` and by the replicator's collection
+  check.
+-/
+namespace ViewEligibilityRule
+
+open ViewBytes
+
+-- What a node holds, as the rule reads it. `C` names collections (views included).
+structure Defs (C : Type) where
+  -- Whether a collection has a policy on this node.
+  policy : C → Bool
+  -- A collection's name, as its UTF-8 bytes.
+  name : C → Bytes
+  -- The source collections a view's query reaches, through relations and migrations, in the
+  -- order the planner reaches them.
+  reach : C → List C
+
+-- Why a view is not eligible: a source it reaches has a policy, named `{collection}`.
+inductive Reason (C : Type) where
+  -- The source with a policy that is named.
+  | sourcePolicy (c : C)
+  deriving DecidableEq
+
+-- Any collection names.
+variable {C : Type}
+
+/-! ## The source that comes first by name -/
+
+-- A name comes no later than itself.
+theorem lexLe_refl : ∀ a : Bytes, lexLe a a = true
+  -- The empty name.
+  | [] => rfl
+  -- Equal first bytes, then the rest.
+  | _ :: a => by simp [lexLe, lexLe_refl a]
+
+-- The collection whose name comes first, or none for no collections.
+def pickLeast (name : C → Bytes) : List C → Option C
+  -- No collections.
+  | [] => none
+  -- A first collection, then the least of the rest.
+  | c :: cs =>
+    match pickLeast name cs with
+    -- The rest is empty: this one.
+    | none => some c
+    -- Keep whichever name comes no later, this one on a tie.
+    | some m => if lexLe (name c) (name m) then some c else some m
+
+-- A nonempty list always picks something.
+theorem pickLeast_cons_ne_none (name : C → Bytes) (c : C) (cs : List C) : pickLeast name (c :: cs) ≠ none := by
+  -- One step of the pick.
+  simp only [pickLeast]
+  -- Whatever the rest gave.
+  cases pickLeast name cs with
+  -- Nothing: the first is picked.
+  | none => simp
+  -- Something: the first or it is picked.
+  | some m => dsimp only; split <;> simp
+
+-- Nothing is picked only from nothing.
+theorem pickLeast_none (name : C → Bytes) (l : List C) : pickLeast name l = none ↔ l = [] := by
+  -- Empty or not.
+  cases l with
+  -- Empty: nothing picked.
+  | nil => simp [pickLeast]
+  -- Not empty: something picked.
+  | cons c cs => simp only [reduceCtorEq, iff_false]; exact pickLeast_cons_ne_none name c cs
+
+-- The pick is one of the collections.
+theorem pickLeast_mem (name : C → Bytes) : ∀ (l : List C) (m : C), pickLeast name l = some m → m ∈ l
+  -- Nothing is picked from nothing.
+  | [], _, h => by simp [pickLeast] at h
+  -- A first collection, then the rest.
+  | c :: cs, m, h => by
+    -- What the rest gave.
+    unfold pickLeast at h
+    -- Look at it.
+    cases hr : pickLeast name cs with
+    -- Nothing: the pick is the first.
+    | none => rw [hr] at h; cases h; simp
+    -- The rest's least, `m'`.
+    | some m' =>
+      -- Either the first or `m'`.
+      rw [hr] at h; dsimp only at h
+      -- Which one was kept.
+      by_cases hle : lexLe (name c) (name m') = true
+      -- The first.
+      · rw [if_pos hle] at h; have he := Option.some.inj h; subst he; simp
+      -- `m'`, which is in the rest.
+      · rw [if_neg hle] at h; have he := Option.some.inj h; subst he
+        -- In the rest.
+        exact List.mem_cons_of_mem _ (pickLeast_mem name cs _ hr)
+
+-- The pick's name comes no later than any collection's name.
+theorem pickLeast_least (name : C → Bytes) :
+    ∀ (l : List C) (m : C), pickLeast name l = some m → ∀ c ∈ l, lexLe (name m) (name c) = true
+  -- Nothing is picked from nothing.
+  | [], _, h => by simp [pickLeast] at h
+  -- A first collection, then the rest.
+  | c :: cs, m, h => by
+    -- Take any collection of the list.
+    intro x hx
+    -- What the rest gave.
+    unfold pickLeast at h
+    -- Look at it.
+    cases hr : pickLeast name cs with
+    -- Nothing: the rest is empty, so `x` is the first, which was picked.
+    | none =>
+      -- The rest is empty.
+      have hcs : cs = [] := (pickLeast_none name cs).1 hr
+      -- So the pick is the first.
+      rw [hr] at h; have he := Option.some.inj h; subst he
+      -- And `x` is the first.
+      subst hcs; simp at hx; subst hx
+      -- A name comes no later than itself.
+      exact lexLe_refl _
+    -- The rest's least, `m'`.
+    | some m' =>
+      -- `m'` comes no later than everything in the rest.
+      have hrest := pickLeast_least name cs m' hr
+      -- Either the first or `m'` was kept.
+      rw [hr] at h; dsimp only at h
+      -- Which one.
+      by_cases hle : lexLe (name c) (name m') = true
+      -- The first was kept: it comes no later than `m'`, which comes no later than the rest.
+      · rw [if_pos hle] at h; have he := Option.some.inj h; subst he
+        -- `x` is the first, or in the rest.
+        rcases List.mem_cons.1 hx with rfl | hx
+        -- The first itself.
+        · exact lexLe_refl _
+        -- Through `m'`.
+        · exact lexLe_trans _ _ _ hle (hrest x hx)
+      -- `m'` was kept: it comes before the first, and no later than the rest.
+      · rw [if_neg hle] at h; have he := Option.some.inj h; subst he
+        -- `x` is the first, or in the rest.
+        rcases List.mem_cons.1 hx with rfl | hx
+        -- Names are totally ordered, and the first does not come first.
+        · have ht := lexLe_total (name x) (name m')
+          -- So `m'` comes first.
+          simp_all
+        -- From the rest.
+        · exact hrest x hx
+
+-- A pick from a nonempty list always exists.
+theorem pickLeast_some (name : C → Bytes) (l : List C) (h : l ≠ []) : ∃ m, pickLeast name l = some m := by
+  -- Whatever was picked.
+  cases hp : pickLeast name l with
+  -- Nothing would mean an empty list.
+  | none => exact absurd ((pickLeast_none name l).1 hp) h
+  -- Something.
+  | some m => exact ⟨m, rfl⟩
+
+-- Two lists with the same collections, whose names are all different, pick the same one.
+theorem pickLeast_same_members (name : C → Bytes) (l l' : List C) (hm : ∀ c, c ∈ l ↔ c ∈ l')
+    (hinj : ∀ a ∈ l, ∀ b ∈ l, name a = name b → a = b) : pickLeast name l = pickLeast name l' := by
+  -- Does the first list pick anything?
+  cases h : pickLeast name l with
+  -- No: it is empty, and so is the second.
+  | none =>
+    -- The first list is empty.
+    have h0 := (pickLeast_none name l).1 h
+    -- So the second has no members either.
+    have h0' : l' = [] := by
+      -- Any member of the second is a member of the first.
+      cases l' with
+      -- Empty.
+      | nil => rfl
+      -- A member would be in the empty first list.
+      | cons d ds => have := (hm d).2 (by simp); simp [h0] at this
+    -- Nothing is picked from it.
+    rw [h0']; rfl
+  -- Yes, `m`.
+  | some m =>
+    -- `m` is in the second list too, so it picks something, `m'`.
+    have hml : m ∈ l := pickLeast_mem name l m h
+    -- The second list is not empty.
+    obtain ⟨m', hm'⟩ := pickLeast_some name l' (by intro e; have := (hm m).1 hml; simp [e] at this)
+    -- `m'` is in the first list.
+    have hm'l : m' ∈ l := (hm m').2 (pickLeast_mem name l' m' hm')
+    -- Each comes no later than the other.
+    have h1 := pickLeast_least name l m h m' hm'l
+    -- The same the other way round.
+    have h2 := pickLeast_least name l' m' hm' m ((hm m).1 hml)
+    -- So their names are equal, and so are they.
+    rw [hm', hinj m hml m' hm'l (lexLe_antisymm _ _ h1 h2)]
+
+/-! ## The rule -/
+
+-- The refusal reason for view `v` on a node, or none when the view is eligible: the source
+-- with a policy that comes first by name.
+def refusal (d : Defs C) (v : C) : Option (Reason C) :=
+  -- Among the reached sources with a policy, the first by name.
+  (pickLeast d.name ((d.reach v).filter d.policy)).map .sourcePolicy
+
+-- A view is eligible when no reason refuses it.
+def eligible (d : Defs C) (v : C) : Bool := (refusal d v).isNone
+
+-- The rule: eligible exactly when no reached source has a policy.
+theorem eligible_iff (d : Defs C) (v : C) :
+    eligible d v = true ↔ ∀ c ∈ d.reach v, d.policy c = false := by
+  -- Eligible means nothing is picked from the sources with a policy.
+  unfold eligible refusal
+  -- What was picked from the reached sources with a policy.
+  cases hp : pickLeast d.name ((d.reach v).filter d.policy) with
+  -- Nothing: no reached source has a policy.
+  | none =>
+    -- The filtered list is empty.
+    have h0 := List.filter_eq_nil_iff.1 ((pickLeast_none _ _).1 hp)
+    -- So every reached source fails the policy test.
+    simp only [Option.map_none', Option.isNone_none, true_iff]
+    -- One source at a time.
+    intro c hc
+    -- It has no policy.
+    simpa using h0 c hc
+  -- A source `m`: it is reached and has a policy, so the rule fails.
+  | some m =>
+    -- `m` is reached and has a policy.
+    have hm := List.mem_filter.1 (pickLeast_mem _ _ _ hp)
+    -- Refused, and the right side fails at `m`.
+    simp only [Option.map_some', Option.isNone_some, Bool.false_eq_true, false_iff]
+    -- `m` would have no policy.
+    intro hall
+    -- But it has one.
+    have := hall m hm.1; simp_all
+
+-- One node's definitions hold at least what another's do: every policy of the first is in
+-- the second, and the second reaches at least as much.
+def Grows (d d' : Defs C) (v : C) : Prop :=
+  -- Policies only added.
+  (∀ c, d.policy c = true → d'.policy c = true) ∧
+  -- Reached sources only added.
+  (∀ c ∈ d.reach v, c ∈ d'.reach v)
+
+-- Adding a policy or a reached source never makes a view eligible: if it is eligible after,
+-- it was eligible before.
+theorem eligible_mono (d d' : Defs C) (v : C) (hg : Grows d d' v) (h : eligible d' v = true) :
+    eligible d v = true := by
+  -- No reached source has a policy after.
+  have h' := (eligible_iff d' v).1 h
+  -- Show it for before.
+  refine (eligible_iff d v).2 (fun c hc => ?_)
+  -- Whether it had a policy.
+  cases hp : d.policy c
+  -- It had none.
+  · rfl
+  -- It had one, still reached and still with a policy after.
+  · have := h' c (hg.2 c hc); have := hg.1 c hp; simp_all
+
+-- The commit that activates a source's new version with a policy makes the view ineligible.
+theorem activation_with_policy_ineligible (d : Defs C) (v c : C) (hc : c ∈ d.reach v)
+    (hp : d.policy c = true) : eligible d v = false := by
+  -- Suppose it were eligible.
+  cases h : eligible d v
+  -- It is not: done.
+  · rfl
+  -- Then no reached source has a policy, but `c` does.
+  · have := (eligible_iff d v).1 h c hc
+    -- A policy and no policy.
+    simp_all
+
+-- The decision reads only the node's own definitions of what the view reaches: two nodes
+-- that agree there decide alike, and name the same source.
+theorem refusal_local (d d' : Defs C) (v : C) (hr : d.reach v = d'.reach v)
+    (hp : ∀ c ∈ d.reach v, d.policy c = d'.policy c) (hn : ∀ c ∈ d.reach v, d.name c = d'.name c) :
+    refusal d v = refusal d' v := by
+  -- The sources with a policy are the same list on both.
+  have hf : (d.reach v).filter d.policy = (d'.reach v).filter d'.policy := by
+    -- Same list, and the test agrees on its members.
+    rw [← hr]; exact List.filter_congr (fun c hc => hp c hc)
+  -- The pick reads only the names of those sources, which agree.
+  have hpick : ∀ l : List C, (∀ c ∈ l, d.name c = d'.name c) → pickLeast d.name l = pickLeast d'.name l := by
+    -- One collection at a time.
+    intro l
+    -- By the list.
+    induction l with
+    -- Nothing picked from nothing.
+    | nil => intro _; rfl
+    -- A first collection, then the rest.
+    | cons c cs ih =>
+      -- Names agree on the first and on the rest.
+      intro hl
+      -- One step of the pick on each side.
+      simp only [pickLeast]
+      -- The rest picks alike.
+      rw [ih (fun x hx => hl x (by simp [hx]))]
+      -- And the comparisons read the same names.
+      split
+      -- Nothing from the rest.
+      · rfl
+      -- The same comparison.
+      · rename_i m hm
+        -- The names of the first and of the rest's pick agree.
+        rw [hl c (by simp), hl m (by simp [pickLeast_mem d'.name cs m hm])]
+  -- Put it together.
+  unfold refusal
+  -- Same filtered list, same pick.
+  rw [hf, hpick _ (fun c hc => hn c (by rw [hr]; exact (List.mem_filter.1 hc).1))]
+
+-- Two nodes can disagree about one view, when one holds a policy the other does not.
+theorem nodes_may_disagree :
+    ∃ (d d' : Defs Nat), eligible d 0 = true ∧ eligible d' 0 = false := by
+  -- View 0 reaches source 1; one node has no policies, the other a policy on source 1.
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1]⟩, ⟨fun c => c == 1, fun _ => [], fun _ => [1]⟩, ?_, ?_⟩
+  -- The first node finds no reason.
+  · rfl
+  -- The second finds source 1's policy.
+  · rfl
+
+/-! ## Which source is named -/
+
+-- The named source is reached and has a policy.
+theorem refusal_sound (d : Defs C) (v c : C) (h : refusal d v = some (.sourcePolicy c)) :
+    c ∈ d.reach v ∧ d.policy c = true := by
+  -- What the pick found.
+  unfold refusal at h
+  -- It found `c`.
+  obtain ⟨m, hm, he⟩ := Option.map_eq_some'.1 h
+  -- The reason names `m`, so `m` is `c`.
+  cases he
+  -- `m` is among the reached sources with a policy.
+  exact List.mem_filter.1 (pickLeast_mem _ _ _ hm) |>.imp_right (by simp)
+
+-- The named source comes first by name among the reached sources with a policy.
+theorem refusal_first_by_name (d : Defs C) (v c : C) (h : refusal d v = some (.sourcePolicy c)) :
+    ∀ s ∈ d.reach v, d.policy s = true → lexLe (d.name c) (d.name s) = true := by
+  -- What the pick found.
+  unfold refusal at h
+  -- It found `c`.
+  obtain ⟨m, hm, he⟩ := Option.map_eq_some'.1 h
+  -- The reason names `m`, so `m` is `c`.
+  cases he
+  -- Every reached source with a policy is in the filtered list, and the pick comes first.
+  exact fun s hs hp => pickLeast_least _ _ _ hm s (List.mem_filter.2 ⟨hs, hp⟩)
+
+-- With collection names all different, the named source does not depend on the order the
+-- planner reached the sources in.
+theorem refusal_order_free (d d' : Defs C) (v : C) (hpol : d.policy = d'.policy) (hname : d.name = d'.name)
+    (hperm : (d.reach v).Perm (d'.reach v)) (hinj : ∀ a ∈ d.reach v, ∀ b ∈ d.reach v, d.name a = d.name b → a = b) :
+    refusal d v = refusal d' v := by
+  -- Pick from the same collections, by the same names.
+  unfold refusal
+  -- Rewrite the second node's policy and names as the first's.
+  rw [← hpol, ← hname]
+  -- The filtered lists hold the same collections, and names on them are all different.
+  rw [pickLeast_same_members d.name _ _ (fun c => (hperm.filter d.policy).mem_iff)
+    (fun a ha b hb => hinj a (List.mem_filter.1 ha).1 b (List.mem_filter.1 hb).1)]
+
+/-! ## RED: the old rule that refused encrypted reads -/
+
+-- The old rule: also refuse a view that reads an encrypted field. `encReads` says whether the
+-- view reads a field that is encrypted on this node.
+def oldEligible (d : Defs C) (encReads : C → Bool) (v : C) : Bool := eligible d v && !encReads v
+
+-- RED: the old rule refuses a view over public sources only because it reads an encrypted
+-- field, which the encrypted skip (`ViewEncryptedSkip.lean`) already keeps out of every output.
+theorem red_old_rule_refuses_encrypted_reads :
+    ∃ (d : Defs Nat) (encReads : Nat → Bool), eligible d 0 = true ∧ oldEligible d encReads 0 = false := by
+  -- No policies anywhere; view 0 reads an encrypted field.
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1]⟩, fun _ => true, ?_, ?_⟩
+  -- Eligible under the rule.
+  · rfl
+  -- Refused under the old rule.
+  · rfl
+
+/-! ## Both directions -/
+
+-- A version moves from `s` to `r` when the sender sends it and the receiver admits it, each
+-- checking the view against its own definitions.
+def delivered (s r : Defs C) (v : C) : Bool := eligible s v && eligible r v
+
+-- A delivered version's view is eligible on both nodes.
+theorem delivered_eligible_both (s r : Defs C) (v : C) (h : delivered s r v = true) :
+    eligible s v = true ∧ eligible r v = true := by
+  -- Both halves of the conjunction.
+  simpa [delivered] using h
+
+-- RED: checking only when sending.
+def deliveredSendOnly (s _r : Defs C) (v : C) : Bool := eligible s v
+
+-- RED: with the check on the sender only, a receiver whose source has a policy admits a
+-- version of a view that is not eligible on it.
+theorem red_send_only_check_admits_ineligible :
+    ∃ (s r : Defs Nat), deliveredSendOnly s r 0 = true ∧ eligible r 0 = false := by
+  -- The sender holds source 1 public; the receiver holds it under a policy.
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1]⟩, ⟨fun c => c == 1, fun _ => [], fun _ => [1]⟩, ?_, ?_⟩
+  -- The sender sends.
+  · rfl
+  -- The view is not eligible on the receiver.
+  · rfl
+
+/-! ## The receive gate's verdict on a direct push -/
+
+-- What the receive gate answers a direct view push.
+inductive Verdict where
+  -- Take it: store, and admit once its items are local.
+  | take
+  -- Refuse: the view is not eligible for sync here (`ViewNotSyncable`).
+  | notSyncable
+  -- Refuse: the pushed definition is neither served nor building here (`ViewDefinitionNotServed`).
+  | notServed
+  deriving DecidableEq
+
+-- The verdict, in the order the user chose: a view this node does not hold is not served; a
+-- held view not eligible here is not syncable; otherwise the pushed definition must be served
+-- or building.
+def receive (held eligibleHere servedOrBuilding : Bool) : Verdict :=
+  -- No definition of the view here: nothing to decide eligibility from.
+  if !held then .notServed
+  -- Not eligible here, whatever definition was pushed.
+  else if !eligibleHere then .notSyncable
+  -- Eligible, but the pushed definition is not the one served or being built.
+  else if !servedOrBuilding then .notServed
+  -- Eligible and served: take it.
+  else .take
+
+-- A push is taken only when the view is held and eligible here and its definition is served
+-- or building.
+theorem receive_take_needs_both (held e s : Bool) (h : receive held e s = .take) :
+    held = true ∧ e = true ∧ s = true := by
+  -- Every combination, checked.
+  cases held <;> cases e <;> cases s <;> simp_all [receive]
+
+-- A view not eligible here is never taken, whatever definition the push names.
+theorem receive_ineligible_never_taken (held s : Bool) : receive held false s ≠ .take := by
+  -- Every combination, checked.
+  cases held <;> cases s <;> simp [receive]
+
+end ViewEligibilityRule

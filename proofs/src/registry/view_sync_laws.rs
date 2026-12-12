@@ -1,0 +1,60 @@
+use super::{Axis::*, Property, Tier::*};
+
+pub(super) const CRATES: &str = "prolly, storage, p2p, p2p-adapter, schema, db (#3647)";
+
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "View sync laws (#3647 stage 2)",
+        name: "unread_edit_same_leaf / skip_iff / distinct_heads_distinct_leaf / same_leaf_same_values / red_value_leaf_hides_writes / memberRoot_same_set / memberRoot_perm / root_same_heads",
+        axis: Lean,
+        anchor: "crates/foundation/prolly/src/tree.rs Tree; crates/foundation/prolly/src/build.rs Builder",
+        model_ref: "ViewMemberLeaf (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View sync laws (#3647 stage 2)",
+        name: "treeKey_inj / item_ne_empty / treeKey_order / empty_sorts_last / entries_keys_nodup / entry_count / same_positions_same_root",
+        axis: Lean,
+        anchor: "crates/foundation/prolly/src/tree.rs Tree; crates/foundation/prolly/src/node.rs Node::encode; crates/foundation/prolly/src/diff.rs diff",
+        model_ref: "ViewTreeEntry (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View sync laws (#3647 stage 2)",
+        name: "keys_canonical / decode_encode_push / encode_inj_reply / mkPush_inline_all / page_split / page_bound / fetch_all",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/message/pushlog.rs PushLogRequest; crates/database/p2p/src/message/docsync.rs DocSyncRequest, DocSyncReply",
+        model_ref: "ViewSyncMessages (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View sync laws (#3647 stage 2)",
+        name: "readMarker_markerKey / marker_no_prefix / peer_scan_exact / view_scan_exact / view_family_apart",
+        axis: Lean,
+        anchor: "crates/engine/storage/src/keys/peerstore.rs ReplicatorRetryDocIDKey, ReplicatorRetryDocIDKey::peer_prefix; crates/engine/storage/src/stores/peerstore/scope_batch.rs ScopeRecord; crates/surfaces/p2p-adapter/src/retry.rs spawn_retry_loop",
+        model_ref: "ViewRetryMarker (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View sync laws (#3647 stage 2)",
+        name: "eligible_iff / eligible_mono / refusal_local / refusal_first_by_name / refusal_order_free / delivered_eligible_both / receive_take_needs_both",
+        axis: Lean,
+        anchor: "crates/foundation/schema/src/definition_validation/global_validators.rs validate_materialized_has_no_policy; crates/database/p2p/src/sync/receive_gate.rs ArrivalRefusal",
+        model_ref: "ViewEligibilityRule (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View sync laws (#3647 stage 2)",
+        name: "members_same_docs / member_reads_plain / output_key_free",
+        axis: Lean,
+        anchor: "crates/foundation/defra-core/src/block.rs Block::is_encrypted",
+        model_ref: "ViewEncryptedSkip (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+];
