@@ -8,7 +8,10 @@
 \* either decision is being made. A persistent storage outage is not an
 \* outcome: the model covers a transient failed observation, not availability.
 \* Rust: database/action/view_outcome.rs DB::reconcile_view_actions;
-\* txn/registry/views.rs add_view_collections; view/ops.rs refresh_views.
+\* crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections;
+\* crates/database/db/src/view/ops.rs DB::refresh_views_as. A failed initial
+\* checkpoint or registration-plan cancellation also enters Observe: the
+\* materialization has not landed, but the action record already exists.
 EXTENDS Naturals
 \* Naturals is available for the ordinary finite-state checker.
 CONSTANTS ReadFails, Policy, CheckRecord, Validate, PublishCompleted

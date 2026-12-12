@@ -3,8 +3,7 @@ An owner lookup can match the actor of more than one request. Only evidence
 attributable to our request and authority for its exact cleanup command allow
 submission. An uncertain provider reply does not release the claim.
 
-The planned boundary is `OwedAcpRegistration` and
-`DB::claim_view_acp_cleanup`, using the provider's typed authority and journal.
+Rust: crates/database/db/src/txn/mod.rs OwedAcpRegistration; crates/database/db/src/txn/registry/views.rs DB::claim_view_acp_cleanup, using the provider's typed authority and journal.
 -/
 
 namespace ViewAcpRecoveryEvidence

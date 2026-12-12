@@ -2,6 +2,7 @@
 \* A worker can reopen the same private files, start a fresh directory using
 \* the same signer, or restore an earlier copy. The nonce names the journal
 \* lineage, not the signing key and not how recent the files are.
+\* Rust: crates/engine/vera/src/vera_rs/worker/journal_identity.rs open; crates/engine/vera/src/vera_rs/worker.rs NativeWorker::{open, journal_id, require_journal}.
 CONSTANT Fault
 \* These stand for two freshly sampled, distinct 128-bit values.
 CONSTANT OriginalNonce, NewNonce

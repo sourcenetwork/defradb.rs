@@ -3,9 +3,12 @@
 \* groups it actually sends. A replacement journal or an old backup can
 \* miss a released ID, so the parked scanner keeps that ID for later.
 \* The view's terminal action can release its keys while evidence stays owed.
+\* A failed plan cancellation settles the action without replacing the
+\* durable released phase with the caller's older in-memory plan.
 \* Rust: crates/database/db/src/database/action/view_recovery.rs
 \* DB::edit_registration_checkpoint, DB::recover_view_action_batch,
 \* DB::recover_bound_view_registrations;
+\* crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections;
 \* crates/engine/vera/src/vera_rs/provider/bound_registration.rs
 \* VeraRsProvider::confirm_bound_registration.
 CONSTANT Guard
@@ -46,7 +49,9 @@ Execute ==
 \* Losing the caller settles the action but cannot lose its lookup key.
 Stop ==
   /\ action = "live" /\ action' = "terminal"
-  /\ UNCHANGED <<phase, worker, queued, prepared, effect, answer, known, owed>>
+  /\ phase' = IF Guard = "stale-plan" THEN "planned" ELSE phase
+     \* RED overwrites a durable release after cancellation loses its answer.
+  /\ UNCHANGED <<worker, queued, prepared, effect, answer, known, owed>>
 \* The mount can be another journal or an older copy of the original.
 Mount ==
   /\ worker' \in {"original", "other", "old-copy"}

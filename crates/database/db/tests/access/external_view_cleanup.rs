@@ -1,7 +1,7 @@
 //! What an AddView that gives up undoes at an external provider: the objects
 //! it registered and no other, and nothing while its commit may have landed.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use acp::DocumentACP;
@@ -154,6 +154,9 @@ pub(super) struct LostCommitAnswer {
     inner: RegolithStore,
     armed: AtomicBool,
     lands: bool,
+    checkpoint_failure: Arc<AtomicUsize>,
+    checkpoint_failures: Arc<AtomicUsize>,
+    transaction_failure: AtomicBool,
 }
 
 impl LostCommitAnswer {
@@ -166,6 +169,9 @@ impl LostCommitAnswer {
             inner,
             armed: AtomicBool::new(false),
             lands,
+            checkpoint_failure: Arc::default(),
+            checkpoint_failures: Arc::default(),
+            transaction_failure: AtomicBool::new(false),
         }
     }
 
@@ -175,6 +181,19 @@ impl LostCommitAnswer {
 
     pub(super) fn is_armed(&self) -> bool {
         self.armed.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn fail_checkpoint_after(&self, writes: usize) {
+        assert!(writes > 0);
+        self.checkpoint_failure.store(writes, Ordering::SeqCst);
+    }
+
+    pub(super) fn checkpoint_failures(&self) -> usize {
+        self.checkpoint_failures.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn fail_next_transaction(&self) {
+        self.transaction_failure.store(true, Ordering::SeqCst);
     }
 
     pub(super) fn is_checkpoint_write(key: &[u8], value: Option<&[u8]>) -> bool {
@@ -207,6 +226,27 @@ impl Store for LostCommitAnswer {
         options: RetryOptions,
         attempt: RetryAttempt,
     ) -> std::result::Result<RetryAttemptValue, RetryAttemptError> {
+        if self.transaction_failure.swap(false, Ordering::SeqCst) {
+            return Err(RetryAttemptError::Storage(storage::Error::Other(
+                "view registration cancellation failed".into(),
+            )));
+        }
+        let remaining = self.checkpoint_failure.clone();
+        let failures = self.checkpoint_failures.clone();
+        let attempt = intercept_retry_writes(
+            attempt,
+            Arc::new(move |key: &[u8], value: Option<&[u8]>| {
+                if Self::is_checkpoint_write(key, value)
+                    && remaining.try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                        count.checked_sub(1)
+                    }) == Ok(1)
+                {
+                    failures.fetch_add(1, Ordering::SeqCst);
+                    return Err(storage::Error::Other("view checkpoint write failed".into()));
+                }
+                Ok(())
+            }),
+        );
         if self.armed.swap(false, Ordering::SeqCst) {
             let journal = Arc::new(AtomicBool::new(false));
             let saw_journal = journal.clone();
@@ -365,11 +405,7 @@ impl RetryAttemptFn for LostAfterRun {
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
 fn an_add_view_whose_commit_is_unknown_keeps_its_registration() {
     workers::block_on(async {
-        let store = Arc::new(LostCommitAnswer {
-            inner: RegolithStore::in_memory().unwrap(),
-            armed: AtomicBool::new(false),
-            lands: true,
-        });
+        let store = Arc::new(LostCommitAnswer::new(true));
         let remote = RemoteAcp::new();
         let acp: Arc<dyn DocumentACP> =
             Arc::new(acp::ExternalDocumentAcp::new(remote.clone(), store.clone()));
@@ -417,11 +453,7 @@ fn an_add_view_whose_commit_is_unknown_keeps_its_registration() {
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
 fn an_add_view_whose_commit_did_not_land_ends_its_refresh_action() {
     workers::block_on(async {
-        let store = Arc::new(LostCommitAnswer {
-            inner: RegolithStore::in_memory().unwrap(),
-            armed: AtomicBool::new(false),
-            lands: false,
-        });
+        let store = Arc::new(LostCommitAnswer::new(false));
         let remote = RemoteAcp::new();
         let acp: Arc<dyn DocumentACP> =
             Arc::new(acp::ExternalDocumentAcp::new(remote.clone(), store.clone()));
@@ -502,11 +534,7 @@ fn a_refused_view_registration_does_not_undo_a_same_actor_registration_from_a_tw
 #[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.twin")]
 fn a_twin_add_view_started_during_cleanup_keeps_its_object() {
     workers::block_on(async {
-        let store = Arc::new(LostCommitAnswer {
-            inner: RegolithStore::in_memory().unwrap(),
-            armed: AtomicBool::new(false),
-            lands: false,
-        });
+        let store = Arc::new(LostCommitAnswer::new(false));
         let remote = RemoteAcp::new();
         let acp: Arc<dyn DocumentACP> =
             Arc::new(acp::ExternalDocumentAcp::new(remote.clone(), store.clone()));
@@ -637,11 +665,7 @@ fn a_stale_cleanup_claim_does_not_hang_the_next_add_view() {
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
 fn a_refresh_whose_commit_landed_leaves_no_failed_action() {
     workers::block_on(async {
-        let store = Arc::new(LostCommitAnswer {
-            inner: RegolithStore::in_memory().unwrap(),
-            armed: AtomicBool::new(false),
-            lands: true,
-        });
+        let store = Arc::new(LostCommitAnswer::new(true));
         let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
         db.add_collection(&RequestContext::ambient(), r#"type Users { name: String }"#)
             .await

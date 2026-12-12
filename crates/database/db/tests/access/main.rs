@@ -28,4 +28,5 @@ mod external_view_snapshot;
 mod foreign_create;
 mod nac_toggle_race;
 mod registration_batch;
+mod view_checkpoint_failure;
 mod view_outcome_delivery;

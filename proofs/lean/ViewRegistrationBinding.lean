@@ -1,6 +1,7 @@
 /-!
 The application names an attempt and the worker names a signed submission.
 A receipt that matches only one is not sufficient, nor is a voided receipt.
+Rust: crates/engine/vera/src/vera_rs/provider/bound_registration.rs VeraRsProvider::{lookup_bound_registration, resolve_bound_registration}; crates/engine/vera/src/vera_rs/worker.rs NativeWorker::bound_preparation; crates/engine/vera/src/vera_rs/follow/chain.rs ProviderChain::admitted.
 -/
 
 namespace ViewRegistrationBinding

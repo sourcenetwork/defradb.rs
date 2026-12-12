@@ -122,8 +122,9 @@ where
         S: 'static,
     {
         let actions = self.register_refresh_actions(&options).await?;
-        self.checkpoint_view_action_attempt(&actions, true, ViewCleanupCheckpoint::None)
-            .await?;
+        let checkpoint = self
+            .checkpoint_view_action_attempt(&actions, true, ViewCleanupCheckpoint::None)
+            .await;
         let actions = Arc::new(actions);
         let claimed = Arc::new(
             actions
@@ -135,8 +136,9 @@ where
         let attempt_claimed = claimed.clone();
         let db = self.clone();
         let context = context.cloned();
-        let result = self
-            .transact_db_with_txn(move |txn| {
+        let result = async move {
+            checkpoint?;
+            self.transact_db_with_txn(move |txn| {
                 let db = db.clone();
                 let context = context.clone();
                 let options = options.clone();
@@ -167,7 +169,9 @@ where
                     Ok(())
                 })
             })
-            .await;
+            .await
+        }
+        .await;
         let actions = Arc::into_inner(actions).expect("view refresh attempt released its actions");
         if actions.is_empty() {
             return result;

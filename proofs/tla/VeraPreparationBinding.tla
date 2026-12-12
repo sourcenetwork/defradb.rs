@@ -2,6 +2,7 @@
 \* The application names a durable attempt before the worker signs. A crash
 \* may leave a reservation, a pending wire, or an advanced worker. The
 \* app still finds its own submission even if the replay journal prunes it.
+\* Rust: crates/engine/vera/src/vera_rs/worker.rs NativeWorker::{prepare_bound, bound_preparation, acknowledge, acknowledge_app_handoff, check_write}; crates/engine/vera/src/vera_rs/worker/preparation_binding.rs Bindings::{reserve, confirm, handoff, retire_advanced, forget}.
 EXTENDS Naturals
 
 \* Select one broken rule, or leave all the rules in place.

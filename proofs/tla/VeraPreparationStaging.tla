@@ -2,6 +2,7 @@
 \* A worker may crash or fail while the credential-bearing reservation is
 \* still in its temporary file. The next worker cannot serve until that
 \* specific file is removed. A failed write returns its primary error.
+\* Rust: crates/engine/vera/src/vera_rs/worker/preparation_binding.rs Bindings::{open, write}; crates/engine/vera/src/vera_rs/outcome_note.rs {persist_before_rename, remove_staging}.
 
 \* Select the rule to break, or leave both cleanup rules enabled.
 CONSTANT Fault

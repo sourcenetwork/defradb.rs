@@ -259,11 +259,35 @@ where
                     }) {
                         // A release can commit even when its caller loses the answer.
                         // Do not replace the durable phases with the in-memory plan.
-                        registered.attempts = self
+                        registered.attempts = match self
                             .db
                             .cancel_view_registration_plan(dispatch.key)
                             .await
-                            .map_err(|error| Error::ViewBuild(Box::new(error)))?;
+                        {
+                            Ok(attempts) => attempts,
+                            Err(error) => {
+                                if let Some(actions) = leases {
+                                    match self
+                                        .db
+                                        .reconcile_view_actions(actions, &error.to_string())
+                                        .await
+                                    {
+                                        Ok(outcome) => {
+                                            self.db
+                                                .finish_view_action_batch(
+                                                    actions,
+                                                    matches!(outcome, ViewActionOutcome::Failed),
+                                                )
+                                                .await
+                                        }
+                                        Err(action_error) => {
+                                            tracing::warn!(%action_error, "view registration cancellation outcome is still owed")
+                                        }
+                                    }
+                                }
+                                return Err(Error::ViewBuild(Box::new(error)));
+                            }
+                        };
                     }
                     let provider_error = match provider_result {
                         Ok(evidence) => {

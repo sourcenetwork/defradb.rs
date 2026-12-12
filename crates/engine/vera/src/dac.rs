@@ -768,6 +768,16 @@ impl DocumentACP for VeraDocumentACP {
         identity: &Did,
         objects: &[acp::AcpObject<'_>],
     ) -> acp::ViewRegistrationAnswer {
+        for object in objects {
+            if let Err(error) = self.owned_here(object.policy_id, "a registration") {
+                return acp::ViewRegistrationAnswer {
+                    result: Err(error),
+                    created: Vec::new(),
+                    unattributed: Vec::new(),
+                    receipts: Vec::new(),
+                };
+            }
+        }
         self.register_view_listed(identity, objects).await
     }
 
@@ -792,6 +802,19 @@ impl DocumentACP for VeraDocumentACP {
         acp::ViewRegistrationAnswer,
         Vec<acp::ViewRegistrationHandoff>,
     ) {
+        for object in objects {
+            if let Err(error) = self.owned_here(object.policy_id, "a registration") {
+                return (
+                    acp::ViewRegistrationAnswer {
+                        result: Err(error),
+                        created: Vec::new(),
+                        unattributed: Vec::new(),
+                        receipts: Vec::new(),
+                    },
+                    Vec::new(),
+                );
+            }
+        }
         self.register_view_attempts(identity, objects, attempts, Some(dispatch))
             .await
     }
