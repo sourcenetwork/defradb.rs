@@ -110,6 +110,24 @@ pub struct NacCollectionRelationshipRequest {
     pub target: NacTarget,
 }
 
+/// The collection a collection relationship names, as its in-transaction
+/// lookup found it.
+#[derive(Debug)]
+pub enum NacCollectionLookup {
+    /// The collection's access-control object ID (its collection ID).
+    Found(String),
+    /// No collection has the name, or no name was given.
+    Missing,
+    /// The collection's stored definition could not be read. `object_id` is
+    /// its collection ID as the name and version indexes give it without the
+    /// definition, so its owner can still be recognised from the relation
+    /// store and told why; `Ok(None)` when the indexes name no collection ID.
+    Unreadable {
+        error: crate::Error,
+        object_id: crate::Result<Option<String>>,
+    },
+}
+
 /// The winning try's value with the status and owner it committed.
 #[cfg(not(target_arch = "wasm32"))]
 type Committed<T> = (T, NacStatus, Option<Did>);
@@ -284,7 +302,11 @@ where
     /// alike), a non-empty collection name, and an existing collection
     /// (`collection_lookup` resolved in the same transaction). Putting the
     /// collection checks (and any lookup error) last ensures an unauthorized
-    /// caller learns nothing about whether the collection exists.
+    /// caller learns nothing about whether the collection exists. A
+    /// collection whose definition cannot be read is still owned: its owner,
+    /// recognised on the collection ID its indexes give, is authorized and
+    /// hears the read error at the last step, as a node admin does, while
+    /// every other caller is refused exactly as for a missing collection.
     ///
     /// Returns `(existed_or_found, object_id)` so the caller can emit the
     /// audit log only once the enclosing transaction commits.
@@ -292,7 +314,7 @@ where
         &self,
         caller: &NacCaller,
         request: &NacCollectionRelationshipRequest,
-        collection_lookup: crate::Result<Option<String>>,
+        collection_lookup: NacCollectionLookup,
     ) -> crate::Result<(bool, String)> {
         let status = self.nac.status().await;
         if status == NacStatus::NotConfigured {
@@ -315,26 +337,40 @@ where
                     true
                 } else if let Some(did) = caller.identity.as_ref() {
                     match &collection_lookup {
-                        Ok(Some(object_id)) => self
+                        NacCollectionLookup::Found(object_id) => self
                             .nac
                             .is_collection_owner(object_id, did)
                             .await
                             .map_err(acp_error)?,
-                        Ok(None) => false,
-                        // The lookup that would name this collection's object
-                        // failed, so ownership cannot be decided. Refuse: a
-                        // caller without verified authority must not learn
-                        // whether the collection exists, so the failure is not
-                        // surfaced here. It is traced, and a caller whose admin
-                        // authority was checked above still sees it at step 9.
-                        Err(error) => {
-                            tracing::warn!(
-                                target: "nac::audit",
-                                collection = %request.collection,
-                                %error,
-                                "collection lookup failed; refusing a caller whose ownership cannot be verified"
-                            );
-                            false
+                        NacCollectionLookup::Missing => false,
+                        // The definition is unreadable, but the collection ID
+                        // its indexes give still names the owner relation, so
+                        // the owner is recognised without the definition. Any
+                        // other caller, and the owner too when the indexes name
+                        // no single collection or cannot be read, is refused in
+                        // the words a missing collection gets, so it learns
+                        // nothing about whether the collection exists; the
+                        // failure is traced, and the owner or an admin hears
+                        // it at the last step.
+                        NacCollectionLookup::Unreadable { error, object_id } => {
+                            let owner = match object_id {
+                                Ok(Some(object_id)) => self
+                                    .nac
+                                    .is_collection_owner(object_id, did)
+                                    .await
+                                    .map_err(acp_error)?,
+                                Ok(None) | Err(_) => false,
+                            };
+                            if !owner {
+                                tracing::warn!(
+                                    target: "nac::audit",
+                                    collection = %request.collection,
+                                    %error,
+                                    object_id_error = ?object_id.as_ref().err(),
+                                    "collection definition unreadable; refusing a caller not verified as its owner"
+                                );
+                            }
+                            owner
                         }
                     }
                 } else {
@@ -360,8 +396,13 @@ where
         if request.collection.is_empty() {
             return Err(Error::CollectionNameEmpty.into());
         }
-        let object_id = collection_lookup?
-            .ok_or_else(|| Error::CollectionNotFound(request.collection.clone()))?;
+        let object_id = match collection_lookup {
+            NacCollectionLookup::Found(object_id) => object_id,
+            NacCollectionLookup::Missing => {
+                return Err(Error::CollectionNotFound(request.collection.clone()).into())
+            }
+            NacCollectionLookup::Unreadable { error, .. } => return Err(error),
+        };
         let existed_or_found = match change {
             NacChange::Add => self
                 .nac

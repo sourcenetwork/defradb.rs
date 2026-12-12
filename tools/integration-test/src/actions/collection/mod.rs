@@ -1,5 +1,6 @@
 mod add;
 mod await_patch;
+mod corrupt_definition;
 mod delete;
 mod get;
 mod patch;
@@ -11,6 +12,7 @@ mod truncate;
 
 pub use add::AddCollection;
 pub use await_patch::Await;
+pub use corrupt_definition::CorruptCollectionDefinition;
 pub use delete::DeleteCollection;
 pub use get::GetCollections;
 pub use patch::PatchCollection;

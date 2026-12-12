@@ -8,8 +8,8 @@ use identity::Did;
 use crate::nac::error::Result;
 
 use super::{
-    NacCaller, NacCollectionRelationshipRequest, NacInfo, NacManager, NacManagerApi,
-    NacRelationshipRequest,
+    NacCaller, NacCollectionLookup, NacCollectionRelationshipRequest, NacInfo, NacManager,
+    NacManagerApi, NacRelationshipRequest,
 };
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -346,7 +346,7 @@ where
         view: datastore::NamespaceView,
         caller: &NacCaller,
         request: &NacCollectionRelationshipRequest,
-        collection_lookup: crate::Result<Option<String>>,
+        collection_lookup: NacCollectionLookup,
     ) -> crate::Result<Option<(bool, String)>> {
         if !self.transaction_store_bound || !self.nac.supports_transactions() {
             return Ok(None);
