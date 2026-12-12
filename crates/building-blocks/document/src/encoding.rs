@@ -412,6 +412,62 @@ pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalVal
     }
 }
 
+/// Re-type a value read back from document storage against its declared field
+/// kind: [`retype_float32`] for every kind, plus the DateTime arrays.
+///
+/// The storage encoder writes times as untagged text, so a `[DateTime]` field's
+/// `TimeArray` or `NillableTimeElementArray` round-trips through storage as
+/// RFC3339 text and decodes back as `StringArray`,
+/// `NillableStringElementArray`, or (null first,
+/// all null, or empty) `JsonArray`. Restoring the declared variants keeps a
+/// read document in the schema's vocabulary, so a whole-document validation
+/// accepts it and its index entries are time keys, as a live write's are.
+///
+/// Conversion is all-or-nothing: a single element that is not RFC3339 leaves
+/// the value exactly as stored, so a malformed array stays visible to the
+/// validator instead of becoming valid.
+pub(crate) fn retype_stored_value(value: NormalValue, kind: &schema::FieldKind) -> NormalValue {
+    use schema::{FieldKind, ScalarArrayKind};
+    use serde_json::Value;
+
+    let nullable_elements = match kind {
+        FieldKind::ScalarArray(ScalarArrayKind::DateTimeArray) => false,
+        FieldKind::ScalarArray(ScalarArrayKind::NillableDateTimeArray) => true,
+        _ => return retype_float32(value, kind),
+    };
+
+    let parse = |s: &str| DateTime::parse_from_rfc3339(s).ok();
+    let retyped = match &value {
+        NormalValue::StringArray(items) => items
+            .iter()
+            .map(|s| parse(s))
+            .collect::<Option<Vec<_>>>()
+            .map(NormalValue::TimeArray),
+        NormalValue::NillableStringElementArray(items) if nullable_elements => items
+            .iter()
+            .map(|item| match item {
+                Some(s) => parse(s).map(Some),
+                None => Some(None),
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(NormalValue::NillableTimeElementArray),
+        NormalValue::JsonArray(items) if items.is_empty() => {
+            Some(NormalValue::TimeArray(Vec::new()))
+        }
+        NormalValue::JsonArray(items) if nullable_elements => items
+            .iter()
+            .map(|item| match item {
+                Value::String(s) => parse(s).map(Some),
+                Value::Null => Some(None),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(NormalValue::NillableTimeElementArray),
+        _ => None,
+    };
+    retyped.unwrap_or(value)
+}
+
 /// Convert a NormalValue to a JSON value.
 ///
 /// Returns an error if the value contains non-finite floats (NaN, Infinity),
@@ -473,6 +529,21 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<serde_json::Value> {
             .collect::<Result<Vec<_>>>()
             .map(serde_json::Value::Array),
         NormalValue::JsonArray(arr) => Ok(serde_json::Value::Array(arr.clone())),
+        NormalValue::TimeArray(items) => Ok(serde_json::Value::Array(
+            items
+                .iter()
+                .map(|t| format_time_rfc3339_nano(t).into())
+                .collect(),
+        )),
+        NormalValue::NillableTimeElementArray(items) => Ok(serde_json::Value::Array(
+            items
+                .iter()
+                .map(|t| match t {
+                    Some(t) => format_time_rfc3339_nano(t).into(),
+                    None => serde_json::Value::Null,
+                })
+                .collect(),
+        )),
         // Nillable variants
         NormalValue::NillableBool(opt) => Ok(opt
             .map(serde_json::Value::Bool)
