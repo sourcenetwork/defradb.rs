@@ -58,8 +58,11 @@ rapidhash.workspace = true
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
 crypto = { path = "../../foundation/crypto" }
+db = { path = "../db", default-features = false }
+defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
+storage = { path = "../../engine/storage" }
 
 [lints]
 workspace = true
