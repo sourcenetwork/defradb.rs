@@ -1,15 +1,15 @@
 //! A mock of the core's client API for testing the HTTP handlers: it records
 //! every call it is made with and answers each with a fixed result.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use db::backup::{BackupError, ImportHost, ImportStats};
+use db::backup::{BackupError, BackupUpload};
 use db::{DocRelationship, RelationshipChange, Result};
 use defra_core::RequestContext;
 use identity::Did;
 use kovan::Atom;
-use query::QueryRequest;
 use schema::{CollectionSelector, CollectionVersion};
 
 use super::update_vec;
@@ -34,11 +34,11 @@ pub struct MockCall {
 pub struct MockClient {
     calls: Atom<Vec<MockCall>>,
     refreshes: Atom<Vec<CollectionSelector>>,
-    backup: Atom<String>,
+    /// The file an export answers with, the last import's once one ran.
+    backup: Arc<Atom<Vec<u8>>>,
     document_acp: bool,
     allowed: bool,
     added: AtomicUsize,
-    imported_on_worker: AtomicBool,
     /// Whether the node holds any collection an export names.
     collections: bool,
 }
@@ -56,11 +56,10 @@ impl MockClient {
         Self {
             calls: Atom::new(Vec::new()),
             refreshes: Atom::new(Vec::new()),
-            backup: Atom::new(r#"{"Users": [{"_docID": "bae-123", "name": "Alice"}]}"#.into()),
+            backup: Arc::new(Atom::new(b"backup".to_vec())),
             document_acp: true,
             allowed: true,
             added: AtomicUsize::new(0),
-            imported_on_worker: AtomicBool::new(false),
             collections: true,
         }
     }
@@ -105,11 +104,6 @@ impl MockClient {
     /// How many relationship additions were asked for.
     pub fn add_count(&self) -> usize {
         self.added.load(Ordering::Relaxed)
-    }
-
-    /// Whether the last import ran on a database worker.
-    pub fn imported_on_worker(&self) -> bool {
-        self.imported_on_worker.load(Ordering::SeqCst)
     }
 
     fn record(
@@ -192,31 +186,18 @@ impl db::Client for MockClient {
             return Err(BackupError::CollectionNotFound(name.clone()).into());
         }
         Ok(db::backup::BackupStream::from_bytes(
-            self.backup.load_clone().into_bytes(),
+            self.backup.load_clone(),
         ))
     }
 
-    /// Validates `data`, sends one write through `host` and keeps `data` as
-    /// the backup.
-    async fn import_backup(
-        &self,
-        context: &RequestContext,
-        host: &dyn ImportHost,
-        data: &str,
-    ) -> Result<ImportStats> {
+    /// Keeps the file the caller sends as the backup an export answers with.
+    async fn import_backup(&self, context: &RequestContext) -> Result<BackupUpload> {
         self.record("import_backup", context, &[]);
-        self.imported_on_worker
-            .store(workers::on_worker(), Ordering::SeqCst);
-        let parsed: serde_json::Value = serde_json::from_str(data)
-            .map_err(|error| BackupError::Import(format!("invalid JSON: {error}")))?;
-        host.run(QueryRequest::new("{ users { name } }")).await;
-        let mut stats = ImportStats::default();
-        for (collection, documents) in parsed.as_object().into_iter().flatten() {
-            stats.collections_affected.push(collection.clone());
-            stats.documents_imported += documents.as_array().map_or(0, Vec::len) as u64;
-        }
-        self.backup.store(data.to_owned());
-        Ok(stats)
+        let backup = Arc::clone(&self.backup);
+        Ok(BackupUpload::gathering(move |file| {
+            backup.store(file);
+            Ok(())
+        }))
     }
 
     async fn print_dump(&self, context: &RequestContext) -> Result<Vec<String>> {

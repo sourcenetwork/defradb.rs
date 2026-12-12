@@ -32,13 +32,6 @@ use crate::router::{
     NodeAcpOperations, P2POperations, PurgeOperations,
 };
 
-/// Default cap on an inline backup import body (100 MiB).
-///
-/// Replaces a hardcoded check that used to live in the import handler, where
-/// it silently overrode the flag: `0` did not mean unlimited, and a larger
-/// flag value could not raise the bound.
-pub const DEFAULT_MAX_BACKUP_SIZE: u64 = 100 * 1024 * 1024;
-
 /// Default server-side bound on waiting for a transaction commit: disabled.
 pub const DEFAULT_COMMIT_TIMEOUT_MS: u64 = 0;
 
@@ -54,12 +47,12 @@ pub struct ServerConfig {
     pub max_body_size: u64,
     /// Max schema request body size in bytes (0 = unlimited).
     pub max_schema_size: u64,
-    /// Max backup import body size in bytes (0 = unlimited).
+    /// Max bytes a backup import may upload (0 = unlimited, the default).
     ///
-    /// Defaults to 100 MiB rather than 0. Unlike Go, whose import reads from a
-    /// server-side filepath and has no request body to bound
-    /// (`http/handler_store.go:38-51`), ours uploads the backup inline, so this
-    /// is the only thing standing between an import and unbounded buffering.
+    /// The import streams its file, so no request body limit applies to it;
+    /// this counts its bytes instead (`defra.backup.car.import.size`). An
+    /// upload that declares a larger length is refused before a byte is
+    /// read; one that does not is stopped once it passes the cap.
     pub max_backup_size: u64,
     /// Disable signing of commits, even when a node identity is configured.
     /// Mirrors Go's `datastore.nosigning` (`cli/start.go:194`).
@@ -84,7 +77,7 @@ impl Default for ServerConfig {
             allowed_origins: Vec::new(),
             max_body_size: 0,
             max_schema_size: 0,
-            max_backup_size: DEFAULT_MAX_BACKUP_SIZE,
+            max_backup_size: 0,
             no_signing: false,
             request_timeout: 300,
             commit_timeout_ms: DEFAULT_COMMIT_TIMEOUT_MS,
@@ -115,12 +108,17 @@ fn is_commit_request(request: &axum::extract::Request) -> bool {
     })
 }
 
-/// Whether `path` is the backup export route, under any API prefix, with or
-/// without a trailing slash.
+/// Whether `path` is a backup route, export or import, under any API prefix,
+/// with or without a trailing slash: each streams a whole file, as its
+/// response or as its request.
 fn streams_a_backup(path: &str) -> bool {
     crate::go_paths::API_PREFIXES.iter().any(|prefix| {
-        path.strip_prefix(prefix)
-            .is_some_and(|rest| rest.trim_end_matches('/') == "/backup/export")
+        path.strip_prefix(prefix).is_some_and(|rest| {
+            matches!(
+                rest.trim_end_matches('/'),
+                "/backup/export" | "/backup/import"
+            )
+        })
     })
 }
 
@@ -500,7 +498,9 @@ impl Server {
         let state_for_middleware = state.clone();
         let limits = BodyLimits {
             schema: self.route_body_limit(self.config.max_schema_size),
-            backup_import: self.route_body_limit(self.config.max_backup_size),
+            backup_import: crate::handlers::backup::ImportCap(
+                (self.config.max_backup_size > 0).then_some(self.config.max_backup_size),
+            ),
         };
         let mut router = create_router_with_state_and_body_limits(state, limits);
 
@@ -637,8 +637,9 @@ impl Server {
 
         // Apply request timeout (0 = no timeout). A backup export answers
         // once its documents are checked, which grows with the node, and then
-        // streams for as long as the file takes: no whole-request limit fits
-        // it, so its route is left out.
+        // streams for as long as the file takes; a backup import reads its
+        // file for as long as the upload takes. No whole-request limit fits
+        // either, so their routes are left out.
         if self.config.request_timeout > 0 {
             let limit = Duration::from_secs(self.config.request_timeout);
             router = router.layer(axum::middleware::from_fn(

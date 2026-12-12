@@ -356,7 +356,8 @@ fn stored_node_policy_refusal(policy: &Policy) -> Result<(), String> {
 /// The node permissions added after the `collection` resource, oldest first:
 /// a build that had the resource wrote [`create_node_policy`] less a newest
 /// run of them. Add each new node permission here.
-const ADDED_SINCE_COLLECTION_RESOURCE: &[NodePermission] = &[NodePermission::BackupExport];
+const ADDED_SINCE_COLLECTION_RESOURCE: &[NodePermission] =
+    &[NodePermission::BackupExport, NodePermission::BackupImport];
 
 /// [`create_node_policy`] without the node permissions in `dropped`.
 fn node_policy_without(dropped: &[NodePermission]) -> Policy {
@@ -1223,16 +1224,30 @@ mod tests {
 
     /// Only builds since the `collection` resource write it, so a body that
     /// has one must be this build's, less a newest run of the permissions
-    /// added since: the body from before `backup-export` passes, while an
+    /// added since: the bodies from before `backup-import` and from before
+    /// `backup-export` pass, while one lacking `backup-export` alone, an
     /// older `node` resource beside it, a node permission in the older
     /// expression form, or a `create` rule on the collection resource is
     /// refused, not replaced.
     #[test]
     fn a_stored_body_with_the_collection_resource_is_refused_unless_a_build_with_it_wrote_it() {
         assert!(
-            validate_stored_node_policy(&node_policy_without(&[NodePermission::BackupExport]))
+            validate_stored_node_policy(&node_policy_without(&[NodePermission::BackupImport]))
                 .is_ok(),
+            "the body from before backup-import is upgradeable"
+        );
+        assert!(
+            validate_stored_node_policy(&node_policy_without(&[
+                NodePermission::BackupExport,
+                NodePermission::BackupImport
+            ]))
+            .is_ok(),
             "the body from before backup-export is upgradeable"
+        );
+        assert!(
+            validate_stored_node_policy(&node_policy_without(&[NodePermission::BackupExport]))
+                .is_err(),
+            "no build wrote backup-import without backup-export"
         );
         let mut no_node_patch = create_node_policy();
         for resource in &mut no_node_patch.resources {

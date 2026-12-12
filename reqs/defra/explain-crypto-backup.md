@@ -399,9 +399,9 @@ A node that holds a node identity but was started without signing (`--no-signing
 # `defra.signature.embedded_caller_key`: An in-process write signs with the acting identity's own key
 
 - **Parents:** ["defra.signature"]
-- **Scenarios:** ["signature::caller_key::signature_in_process_write_signs_with_the_callers_key", "signature::caller_key::signature_in_process_write_without_identity_signs_with_the_node_key", "signature::caller_key::signature_in_process_field_and_delete_blocks_sign_with_the_callers_key", "signature::caller_key::signature_in_process_graphql_update_signs_with_the_callers_key", "signature::caller_key::signature_in_process_branchable_collection_block_signs_with_the_callers_key", "signature::caller_key::signature_in_process_backup_import_signs_with_the_callers_key"]
+- **Scenarios:** ["signature::caller_key::signature_in_process_write_signs_with_the_callers_key", "signature::caller_key::signature_in_process_write_without_identity_signs_with_the_node_key", "signature::caller_key::signature_in_process_field_and_delete_blocks_sign_with_the_callers_key", "signature::caller_key::signature_in_process_graphql_update_signs_with_the_callers_key", "signature::caller_key::signature_in_process_branchable_collection_block_signs_with_the_callers_key"]
 
-An in-process (embedded) write whose request carries the acting client identity's own local secp256k1 key signs its blocks with that key whenever the write signs: the priority-1 field blocks, the `_C` block, and a `@branchable` collection's collection-level block, as Go's in-process client does with a `FullIdentity`. Verifying such a block against that identity's public key succeeds, and against the node's key fails with `signature was created by a different key`. The same holds for the `_C` block of a later update by that identity (through the document API and a GraphQL mutation), the `_C` block of a delete by that identity, and the priority-1 field blocks and `_C` block of a backup import by that identity, as Go's import of a document with a `FullIdentity` signs them. A write whose request carries no identity and no key signs with the node key: verifying its blocks against the node's key succeeds.
+An in-process (embedded) write whose request carries the acting client identity's own local secp256k1 key signs its blocks with that key whenever the write signs: the priority-1 field blocks, the `_C` block, and a `@branchable` collection's collection-level block, as Go's in-process client does with a `FullIdentity`. Verifying such a block against that identity's public key succeeds, and against the node's key fails with `signature was created by a different key`. The same holds for the `_C` block of a later update by that identity (through the document API and a GraphQL mutation) and the `_C` block of a delete by that identity. A backup import writes no block of its own: it keeps the signatures the backup's blocks carry (`defra.backup.car.import.faithful`). A write whose request carries no identity and no key signs with the node key: verifying its blocks against the node's key succeeds.
 
 # `defra.signature.client_session`: The HTTP client-signing session signs each block once
 
@@ -493,34 +493,6 @@ After a subscribed peer receives an encrypted document's blocks but not yet its 
 - **Scenarios:** ["encryption::peer_kms_batch::a_peer_gets_the_keys_of_more_encrypted_documents_than_one_topic_message_holds", "tests::topics::an_oversized_raw_publish_fails_its_caller_and_is_counted", "tests::topics::a_raw_publish_of_one_whole_topic_message_is_delivered", "kms::request_keys::tests::a_request_and_its_reply_fit_one_pinc_topic_message"]
 
 A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (459) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
-
-# `defra.backup.import.signed_and_replicated`: An imported document is signed and replicated as a created one is
-
-- **Parents:** ["go.backup.import"]
-- **Scenarios:** ["backup::signed_import::an_import_on_a_signing_node_signs_every_block", "backup::signed_import::an_import_reaches_a_replicator_set_before_it"]
-
-An import writes each document exactly as a create of that document on the same node and client would: on a node that signs, every field block and the `_C` block of an imported document carry the signature a create would carry (`_commits { signature { type identity } }` names the node's key), and a replicator configured before the import receives the imported document, so the target node reads it once it has synced.
-
-# `defra.backup.import.creator`: An import creates its documents as a create on the same edge does
-
-- **Parents:** ["go.backup.import"]
-- **Scenarios:** ["backup::import_creator::an_anonymous_import_is_owned_as_an_anonymous_create"]
-
-An import that names no identity creates its documents as a create that names no identity does through the same client: under document ACP, another identity sees an anonymously imported document exactly when it sees an anonymously created one. On a node that signs with its identity an anonymous create acts as the node, so the node owns both. An import that names an identity creates its documents as that identity.
-
-# `defra.backup.import.duplicate_alias`: Two documents of one file that share an ID
-
-- **Parents:** ["go.backup.import"]
-- **Scenarios:** ["backup::duplicate_alias::a_repeated_doc_id_fails_and_keeps_the_first_document"]
-
-A backup file in which two documents carry the same `_docID` (or `_docIDNew`) fails with `a document with the given ID already exists` when it reaches the second one; the first is imported and the second is not created.
-
-# `defra.backup.import.keeps_earlier_documents`: A failed import keeps the documents before the failure
-
-- **Parents:** ["go.backup.import"]
-- **Scenarios:** ["backup::failed_import::a_failed_import_keeps_every_document_before_the_one_refused", "backup::failed_import::an_import_refusing_a_value_keeps_every_document_before_it"]
-
-An import that cannot create one of its documents fails with that document's error and stops there. Every document of the file before it is imported, and none after it is: a file of `{"name":"Alice"}`, `{"name":"John"}`, `{"name":"John"}`, `{"name":"Zed"}`, whose second John has the first one's content and so its ID, fails with `a document with the given ID already exists` and leaves Alice and the first John. A value the schema refuses stops it the same way: a file of `{"name":"Alice","points":1}`, `{"name":"Bob","points":"many"}` into a `pcounter` field `points` fails with `failed to create document in 'User': …` and leaves Alice.
 
 # `defra.backup.checkpoint`: An offline Regolith checkpoint preserves signed document history
 

@@ -50,7 +50,7 @@ impl DefraClient {
         self.exec(&args)
     }
 
-    /// Import backup.
+    /// Import the block backup in `file`.
     pub fn backup_import(&self, file: &str) -> Result<String> {
         self.exec(&["client", "backup", "import", file])
     }

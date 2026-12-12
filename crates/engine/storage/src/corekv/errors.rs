@@ -189,11 +189,13 @@ pub enum Error {
     Backend(String),
 
     /// The store folder holds a Badger datastore, which Go DefraDB writes
-    /// and regolith cannot read. Go's export holds documents but not the
-    /// schema, and the import looks each collection up by name, so the
-    /// schema has to be added here before the documents are moved.
+    /// and regolith cannot read. Go's JSON backup cannot be imported here
+    /// (this node's backups are block backups), so the documents move by
+    /// replication: a Go replicator pushes every document of its collections
+    /// with the same blocks and CIDs. The receiving node needs the
+    /// collections before the documents arrive.
     #[error(
-        "the data directory '{0}' holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; start this node on an empty data directory (another --rootdir or datastore.path), add the same schema to it first, then move the documents with Go's `defradb client backup export` (run against Go DefraDB on the old rootdir) and this node's `defradb client backup import`"
+        "the data directory '{0}' holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; start this node on an empty data directory (another --rootdir or datastore.path) with P2P on, add the same schema to it first, then replicate the documents to it from Go DefraDB on the old rootdir with Go's `defradb client p2p replicator add -c <collection> <this node's P2P address>`"
     )]
     GoBadgerStore(String),
 

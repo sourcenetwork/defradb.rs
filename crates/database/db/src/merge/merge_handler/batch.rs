@@ -633,7 +633,7 @@ where
                 }
             }
             return Ok(MergeOutcome::terminal_skip(
-                "field block has no unambiguous owner; merged via its composite",
+                super::FIELD_BLOCK_MERGED_VIA_COMPOSITE,
             ));
         }
 
@@ -714,7 +714,7 @@ where
                     self.resolve_field_block_identity(systemstore, cid).await?
                 else {
                     return Ok(MergeOutcome::terminal_skip(
-                        "field block has no unambiguous owner; merged via its composite",
+                        super::FIELD_BLOCK_MERGED_VIA_COMPOSITE,
                     ));
                 };
                 let mut ds = datastore.clone();

@@ -224,7 +224,8 @@ pub struct StartArgs {
     #[arg(long)]
     pub max_schema_size: Option<u64>,
 
-    /// Max backup import body size in bytes (0 = unlimited, default: 100 MiB)
+    /// Max bytes a backup import may upload over HTTP, counted as it streams;
+    /// a larger upload is refused before it is read (0 = unlimited, default)
     #[arg(long)]
     pub max_backup_size: Option<u64>,
 

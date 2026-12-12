@@ -233,6 +233,12 @@ where
     if let Some(identity) = node_p2p_identity.as_ref() {
         db_options = db_options.with_node_identity_arc(identity.clone());
     }
+    // The database's own merges, a backup restore's among them, walk as far
+    // as the transport's.
+    #[cfg(feature = "p2p")]
+    if let TransportConfig::Pinc(pinc) = &transport {
+        db_options = db_options.with_max_merge_depth(pinc.max_merge_depth);
+    }
     let embedding_config = db_options.embedding_config();
     #[cfg(not(target_arch = "wasm32"))]
     let transaction_stats = storage::Store::transaction_stats_handle(store.as_ref());

@@ -71,7 +71,7 @@
 //!
 //! ## Backup (requires the node's `db::Client`)
 //! - `POST /api/v1/backup/export` - Export a block backup, streamed
-//! - `POST /api/v1/backup/import` - Import database
+//! - `POST /api/v1/backup/import` - Import a block backup, streamed
 //!
 //! ## Views (requires the node's `db::Client`)
 //! - `POST /api/v1/view` - Add a view
@@ -154,9 +154,7 @@ pub use router::{
     PurgeOperations, PurgeRefusal,
 };
 #[cfg(feature = "server")]
-pub use server::{
-    RouterTransform, Server, ServerConfig, DEFAULT_COMMIT_TIMEOUT_MS, DEFAULT_MAX_BACKUP_SIZE,
-};
+pub use server::{RouterTransform, Server, ServerConfig, DEFAULT_COMMIT_TIMEOUT_MS};
 #[cfg(feature = "server")]
 pub use tls::TlsConfig;
 

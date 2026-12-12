@@ -57,7 +57,7 @@ async fn run(root: &Path, args: &[&str]) -> (std::process::ExitStatus, String) {
 }
 
 /// What the refusal says: the directory, what it holds, and the schema-first
-/// move Go's documents take.
+/// move Go's documents take, by replication from the Go node.
 fn assert_refused(stderr: &str, data: &Path) {
     assert!(
         stderr.contains(&format!(
@@ -71,9 +71,8 @@ fn assert_refused(stderr: &str, data: &Path) {
         "the refusal names the schema step in:\n{stderr}"
     );
     assert!(
-        stderr.contains("`defradb client backup export`")
-            && stderr.contains("`defradb client backup import`"),
-        "the refusal names the backup commands in:\n{stderr}"
+        stderr.contains("`defradb client p2p replicator add -c <collection>"),
+        "the refusal names the replicator command in:\n{stderr}"
     );
 }
 

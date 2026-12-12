@@ -85,10 +85,10 @@ count and a digest.
 `ArchiveWriter` in `crates/building-blocks/car/src/writer.rs` and
 `ArchiveReader` in `crates/building-blocks/car/src/reader.rs` are the two ends
 those frames join. The export (#4113) writes its file through that writer,
-in `export` in `crates/database/db/src/backup/car_export/run.rs`. The JSON
-import, which the planned restore replaces, is
-`crates/database/db/src/backup/import.rs`. The resume rule, that a frame whose blocks are all merged is skipped,
-is the restore side of the same design.
+in `export` in `crates/database/db/src/backup/car_export/run.rs`, and the
+import (#4114) reads it in `crates/database/db/src/backup/car_import/restore.rs`.
+The import's resume rule skips each block already merged, a finer grain than a
+frame whose blocks are all merged.
 -/
 
 namespace BackupFrames

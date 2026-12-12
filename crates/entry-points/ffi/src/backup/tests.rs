@@ -1,4 +1,4 @@
-//! Exporting some collections, who may export, and what an import refuses.
+//! Exporting some collections, importing a backup, and who may do either.
 
 use std::ptr;
 
@@ -51,36 +51,58 @@ fn an_export_of_named_collections_holds_only_those() {
     close(node);
 }
 
+/// A backup exported from one node imports into another, and its documents
+/// read back there.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn an_export_imports_into_another_node() {
+    let source = development_node();
+    add_collection(source, "type User { name: String }");
+    query(
+        source,
+        r#"mutation { add_User(input: {name: "Alice"}) { _docID } }"#,
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("backup.car");
+    let path = cstr(&file.to_string_lossy());
+    ok(unsafe { defra_backup_export(source, path.as_ptr(), ptr::null(), ptr::null(), 0, 0) });
+    let exported = query(source, "{ User { _docID name } }")["data"]["User"].clone();
+    close(source);
+
+    let target = development_node();
+    ok(unsafe { defra_backup_import(target, path.as_ptr(), 0) });
+    assert_eq!(
+        query(target, "{ User { _docID name } }")["data"]["User"],
+        exported
+    );
+    close(target);
+}
+
 #[test]
 fn an_import_refuses_a_missing_file() {
     let node = development_node();
-    let path = cstr("/nonexistent/path/file.json");
+    let path = cstr("/nonexistent/path/file.car");
     let error = err(unsafe { defra_backup_import(node, path.as_ptr(), 0) });
     assert!(error.contains("failed to open file"), "{error}");
     close(node);
 }
 
+/// A JSON backup is not a block backup: it is refused, and nothing of it is
+/// written.
 #[test]
-fn an_import_refuses_a_file_that_is_not_an_object_of_collections() {
+#[mantra_macros::req_test("defra.backup.car.import.not_a_backup")]
+fn an_import_refuses_a_json_backup() {
     let node = development_node();
     add_collection(node, "type User { name: String }");
-    for content in ["[]", "not json", r#"{"User": {"name": "x"}}"#] {
-        let (_directory, path) = file_with(content);
-        err(unsafe { defra_backup_import(node, path.as_ptr(), 0) });
-    }
+    let (_directory, path) = file_with(r#"{"User": [{"_docID": "bae-1", "name": "x"}]}"#);
+    assert_eq!(
+        err(unsafe { defra_backup_import(node, path.as_ptr(), 0) }),
+        "the file is not a DefraDB backup"
+    );
     assert_eq!(
         query(node, "{ User { name } }")["data"]["User"],
         serde_json::json!([])
     );
-    close(node);
-}
-
-#[test]
-fn an_import_refuses_a_collection_the_node_does_not_have() {
-    let node = development_node();
-    add_collection(node, "type User { name: String }");
-    let (_directory, path) = file_with(r#"{"Missing": [{"name": "x"}]}"#);
-    err(unsafe { defra_backup_import(node, path.as_ptr(), 0) });
     close(node);
 }
 
@@ -97,7 +119,8 @@ fn backup_refuses_a_transaction_handle() {
 }
 
 #[test]
-fn node_access_control_refuses_an_export_to_a_stranger() {
+#[mantra_macros::req_test("defra.backup.car.access")]
+fn node_access_control_refuses_an_export_or_import_to_a_stranger() {
     let identity = || {
         let result = unsafe { defra_identity_new(ptr::null()) };
         assert_eq!(result.status, 0);
@@ -131,6 +154,13 @@ fn node_access_control_refuses_an_export_to_a_stranger() {
 
     ok(export_as(owner));
     assert_eq!(backup_collections(&file), [("User".to_string(), 1)]);
+
+    let import_as = |caller| unsafe { defra_backup_import(node, path.as_ptr(), caller) };
+    assert_eq!(
+        err(import_as(stranger)),
+        "not authorized to perform operation. Permission: backup-import"
+    );
+    ok(import_as(owner));
 
     close(node);
     defra_identity_free(owner);

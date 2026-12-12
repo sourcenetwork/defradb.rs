@@ -31,21 +31,25 @@
 \* This node has no KMS, so a composite that decrypts a linked field block
 \* reads the key the legacy way: decrypt_block_data_from looks the encryption
 \* block up in the encryption store, then in the blockstore, and a miss is
-\* MergeError::Storage. handle_encryption keeps NeedsDecryptionKey and KMS
-\* errors, but a Storage error (outside the history merge) falls into its
-\* catch-all and becomes SkipField: the linked-field loop in
+\* MergeError::EncryptionBlockNotFound, a storage error. handle_encryption
+\* keeps NeedsDecryptionKey and KMS errors, but that miss (outside the
+\* history merge) falls into its catch-all and becomes SkipField: the linked-field loop in
 \* process_linked_field_blocks continues without that field's delta, the
 \* composite persists, publishes its head and is marked merged. So a composite
 \* that meets its key too late does not stall: it merges and silently drops the
 \* linked field's delta. (With a KMS the same block would answer
 \* NeedsDecryptionKey, which is retryable, but this node has none.) That is
-\* today's code, and it is the bug Red_DataBeforeKey plants. The restore of
-\* #4114 fixes it in the driver, not in the merge handler: a missing key during
-\* a restore is an error that stops the import (the model's stuck take, which
-\* fails INV_NoStall), never a silent skip whose data is lost. The constant
-\* RestoreRejectsMissingKey picks which of the two a run is: FALSE is today,
-\* TRUE is the restore's guard. Either way, a key-first order applies every
-\* field: that is what INV_AllApplied checks.
+\* what a peer's merge still does, and it is the bug Red_DataBeforeKey plants.
+\* The restore of #4114 fixes it for restores only, in the merge handler under
+\* `BlockMetadata::is_restore`: composite_fields.rs handle_encryption answers
+\* that miss, and only that miss, with MergeError::RestoreKeyMissing instead
+\* of SkipField (any other decryption failure keeps its own error), and the restore stops
+\* with `backup is missing the encryption key for document <docID>` (the
+\* model's stuck take, which fails INV_NoStall), never a silent skip whose
+\* data is lost. The constant RestoreRejectsMissingKey picks which of the two
+\* a run is: FALSE is a merge without the guard, TRUE is the code's restore.
+\* Either way, a key-first order applies every field: that is what
+\* INV_AllApplied checks.
 \*
 \* A standalone encrypted field block is NOT one of these. On a node with no
 \* KMS and no owner registered for it, the merge handler answers a terminal
@@ -100,7 +104,7 @@
 \*     definition that links it)
 \*   Red_DataBeforeKey  the key after the encrypted field block and after the
 \*     composite that links and decrypts it, with the restore's missing-key
-\*     refusal off (today's code): the composite merges, skips the field and
+\*     refusal off (a merge without is_restore): the composite merges, skips the field and
 \*     loses its delta (guard: keys come before the blocks that decrypt with
 \*     them, and a restore refuses a missing key instead of skipping)
 \*   Red_DataBeforeKeyGuarded  the same late key with the refusal on: the
@@ -191,15 +195,32 @@
 \*     in crates/database/db/tests/block/document_heads.rs);
 \*   crates/engine/blockstore/src/traits.rs put (store a block, mark it
 \*     unmerged) and mark_as_merged (the completion mark).
-\* The restore driver that replays this stream, installs the keys, refuses a
-\* missing key and publishes the heads is not written yet: it is the restore of
-\* #4114. The export that must write this order is #4113's.
+\* The restore driver that replays this stream is
+\* crates/database/db/src/backup/car_import/restore.rs Restore: Restore::block
+\* holds each block for its stage, Restore::span writes a document's
+\* encryption blocks (the keys) and then its blocks, and then merges the
+\* document's heads through the merge handler in file order, and
+\* Restore::merge stops the import on any outcome but a merge or a skip of a
+\* block the node already holds. It installs the keys before any head that
+\* needs them, so the export's key-first order holds, and a file whose key
+\* comes after the document that needs it stops the import: the merge
+\* handler's retry loop (dispatch.rs merge_with_retries) hands
+\* MergeError::RestoreKeyMissing back as itself rather than as a rejection,
+\* and Restore::merge reports it as the backup's own error, `backup is
+\* missing the encryption key for document <docID>`. The code is
+\* RestoreRejectsMissingKey = TRUE. A head the file holds only after its
+\* document's span ended (a chunk's delete, written after every document)
+\* is merged as it arrives, and Restore::merge_awaited first ends the span
+\* still open, merging that last document's heads: so when a chunk's delete
+\* is taken its parent's commit has merged, as this model's take of a block
+\* only after the one before it is done assumes. The export that writes this
+\* order is #4113's.
 EXTENDS Naturals, Sequences, FiniteSets
 
 \* The writer's ordering rule: which of the runs below this cfg checks.
 CONSTANTS
   Stream,                  \* which of the runs below this cfg replays
-  RestoreRejectsMissingKey,\* TRUE: the #4114 restore refuses a block whose key is missing
+  RestoreRejectsMissingKey,\* TRUE: the restore refuses a block whose key is missing, as the code's does
   AheadHold                \* TRUE: a merged child holds an unseen parent ahead
 
 \* The blocks of one backup, in the contract's stream order: the field
@@ -249,8 +270,9 @@ FieldDefAfterCollectionOrder ==
 \* block and behind the composite C1 that links and decrypts it, everything
 \* else in place. The field block itself is unharmed: a standalone encrypted
 \* field block with no registered owner is a terminal skip. C1 is the block
-\* that decrypts, so C1 is where the missing key bites: today it merges without
-\* the field's delta, and with the #4114 guard the import stops on it.
+\* that decrypts, so C1 is where the missing key bites: without the guard it
+\* merges without the field's delta, and with the restore's guard the import
+\* stops on it.
 DataBeforeKeyOrder ==
   <<"FieldDef", "CollectionDef", "CollectionDef2", "ChunkCreate",
     "F1", "Sig1", "C1", "Keys",
@@ -457,8 +479,8 @@ StructurallyReady(b) ==
 
 \* The merge happens now. With the #4114 restore guard, a composite whose key
 \* is not installed is refused: the import stops instead of skipping the field.
-\* Without it (today's code) the composite merges anyway, and the missing key
-\* costs the field's delta instead.
+\* Without it (a merge that is no restore) the composite merges anyway, and
+\* the missing key costs the field's delta instead.
 Ready(b) ==
   /\ StructurallyReady(b)
   /\ (RestoreRejectsMissingKey => (b \notin KeyedComposites \/ KeyInstalled))

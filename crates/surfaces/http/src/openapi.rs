@@ -2,9 +2,9 @@
 //!
 //! Go's pinned document (`handlers::openapi::OPENAPI_GO`) is the base:
 //! every operation it describes is carried verbatim, except `POST
-//! /backup/export`, which this server answers with a block backup instead, so
-//! a client generated from this document still gets Go's request and
-//! response schemas. On top of
+//! /backup/export` and `POST /backup/import`, which this server answers with
+//! a block backup instead, so a client generated from this document still
+//! gets Go's request and response schemas. On top of
 //! that, every route in [`ROUTES`] that Go does not document gets an
 //! operation, which is what makes the served document true of this server
 //! instead of only of Go (#3263).
@@ -79,6 +79,7 @@ pub fn document() -> Value {
     doc["openapi"] = json!(OPENAPI_VERSION);
     add_rust_error_response(&mut doc);
     describe_backup_export(&mut doc);
+    describe_backup_import(&mut doc);
     describe_bearer_scheme(&mut doc);
     add_missing_tags(&mut doc);
     doc
@@ -88,7 +89,8 @@ pub fn document() -> Value {
 /// path as the document spells them: replaced, not carried verbatim. The tests
 /// that hold Go's operations to coming out identical skip these.
 #[cfg(test)]
-pub(crate) const DIVERGED: &[(&str, &str)] = &[("post", "/backup/export")];
+pub(crate) const DIVERGED: &[(&str, &str)] =
+    &[("post", "/backup/export"), ("post", "/backup/import")];
 
 /// `POST /backup/export` writes a block backup (`defra.backup.car.export`):
 /// Go's operation takes a file path and writes a JSON file on the node's host;
@@ -132,6 +134,33 @@ fn describe_backup_export(doc: &mut Value) {
             "400": { "$ref": "#/components/responses/rust_error" },
             "401": { "$ref": "#/components/responses/rust_error" },
             "403": { "$ref": "#/components/responses/rust_error" }
+        },
+        "tags": ["backup"]
+    });
+}
+
+/// `POST /backup/import` restores a block backup (`defra.backup.car.import`):
+/// Go's operation takes a file path on the node's host and reads a JSON file;
+/// this one takes the backup itself as the request body, streamed.
+fn describe_backup_import(doc: &mut Value) {
+    doc["paths"]["/backup/import"]["post"] = json!({
+        "description": "Import a block backup: the request body is the file a backup export wrote, read as it streams and restored through the merge handler. Every refusal (a missing `backup-import` permission, development mode, an upload larger than the node's `max_backup_size` or one with no length when that is set) is an error response before the body is read. A damaged file fails with the error the import gives; what was merged before it stays merged, and importing the file again finishes it.",
+        "operationId": "import_backup",
+        "requestBody": {
+            "content": {
+                "application/vnd.ipld.car+zstd": {
+                    "schema": { "type": "string", "format": "binary" }
+                }
+            },
+            "required": true
+        },
+        "responses": {
+            "200": { "$ref": "#/components/responses/success" },
+            "400": { "$ref": "#/components/responses/rust_error" },
+            "401": { "$ref": "#/components/responses/rust_error" },
+            "403": { "$ref": "#/components/responses/rust_error" },
+            "411": { "$ref": "#/components/responses/rust_error" },
+            "413": { "$ref": "#/components/responses/rust_error" }
         },
         "tags": ["backup"]
     });

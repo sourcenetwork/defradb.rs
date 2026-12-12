@@ -28,6 +28,7 @@ where
     authorization: Option<ExplicitReplayAuthorization>,
     is_recovery: bool,
     is_schema_block: bool,
+    is_restore: bool,
     history_rejection: Option<Box<super::HistoryRejection>>,
 }
 
@@ -83,6 +84,7 @@ where
             verified_creator: None,
             is_recovery: self.is_recovery,
             is_schema_block: self.is_schema_block,
+            is_restore: self.is_restore,
         };
         let result = if let Some(rejection) = &self.history_rejection {
             self.handler
@@ -271,6 +273,7 @@ where
         let mut history_mode = false;
         let mut prepare_history_keys = false;
         let mut history_rejection = None;
+        let mut restore_refusal = None;
         let prefetch_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let retry_metadata = BlockMetadata {
             doc_id: doc_id.as_deref(),
@@ -282,6 +285,7 @@ where
             verified_creator: None,
             is_recovery: metadata.is_recovery,
             is_schema_block: metadata.is_schema_block,
+            is_restore: metadata.is_restore,
         };
         let kms_context = Self::kms_request_context(Some(&retry_metadata));
         if let Ok(block) = Block::from_dag_cbor(block_data) {
@@ -317,6 +321,7 @@ where
                 authorization: metadata.explicit_replay_authorization.clone(),
                 is_recovery: metadata.is_recovery,
                 is_schema_block: metadata.is_schema_block,
+                is_restore: metadata.is_restore,
                 history_rejection: history_rejection.take(),
             };
             let result = self
@@ -347,7 +352,12 @@ where
                         history_mode = true;
                         prepare_history_keys = true;
                     }
-                    Ok(MergeError::HistoryAborted(rejection)) => {
+                    Ok(MergeError::HistoryAborted(mut rejection)) => {
+                        // A later turn of the same cleanup reads the rejection
+                        // back from the store, without the refusal.
+                        if let Some(refusal) = rejection.refusal.take() {
+                            restore_refusal = Some(refusal);
+                        }
                         history_rejection = Some(rejection);
                     }
                     Ok(MergeError::NeedsDecryptionKey(enc_cid)) => {
@@ -406,9 +416,18 @@ where
                 }
             }
         }
+        // A history the restore refused is cleaned up and rejected; the
+        // import stops with the refusal itself.
+        if let (Some(refusal), Ok(MergeOutcome::Rejected { .. })) = (restore_refusal, &result) {
+            return Err(*refusal);
+        }
         match result {
             Err(MergeError::RetryRejected(reason)) => Ok(MergeOutcome::rejected(reason)),
             Err(MergeError::DroppedChunk(reason)) => Ok(MergeOutcome::terminal_skip(reason)),
+            // A restore reports a key its backup did not deliver, and a head
+            // of another document, as themselves: the import stops with the
+            // backup's own error.
+            Err(error) if error.is_restore_refusal() => Err(error),
             Err(error) if error.disposition() == MergeErrorDisposition::Terminal => {
                 Ok(MergeOutcome::rejected(error.to_string()))
             }

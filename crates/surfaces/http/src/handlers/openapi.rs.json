@@ -1487,13 +1487,14 @@
     },
     "/backup/import": {
       "post": {
-        "description": "Import a database backup from file",
+        "description": "Import a block backup: the request body is the file a backup export wrote, read as it streams and restored through the merge handler. Every refusal (a missing `backup-import` permission, development mode, an upload larger than the node's `max_backup_size` or one with no length when that is set) is an error response before the body is read. A damaged file fails with the error the import gives; what was merged before it stays merged, and importing the file again finishes it.",
         "operationId": "import_backup",
         "requestBody": {
           "content": {
-            "application/json": {
+            "application/vnd.ipld.car+zstd": {
               "schema": {
-                "$ref": "#/components/schemas/backup_config"
+                "format": "binary",
+                "type": "string"
               }
             }
           },
@@ -1504,7 +1505,19 @@
             "$ref": "#/components/responses/success"
           },
           "400": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
+          },
+          "401": {
+            "$ref": "#/components/responses/rust_error"
+          },
+          "403": {
+            "$ref": "#/components/responses/rust_error"
+          },
+          "411": {
+            "$ref": "#/components/responses/rust_error"
+          },
+          "413": {
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "tags": [

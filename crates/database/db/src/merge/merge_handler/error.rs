@@ -11,6 +11,9 @@ pub struct HistoryRejection {
     pub(super) context: [u8; 32],
     pub(super) generation: [u8; 16],
     pub(super) reason: String,
+    /// A restore's own refusal (`MergeError::is_restore_refusal`), handed
+    /// back once the history is cleaned up so the import stops with it.
+    pub(super) refusal: Option<Box<MergeError>>,
 }
 
 /// Error type for database merge operations.
@@ -76,6 +79,12 @@ pub enum MergeError {
     #[error("storage error: {0}")]
     Storage(String),
 
+    /// The node holds no encryption block for the key a field block names:
+    /// a storage error whose cause is known, so a restore can tell a key the
+    /// backup did not deliver from a failure to read or decrypt.
+    #[error("storage error: Encryption block {0} not found")]
+    EncryptionBlockNotFound(Cid),
+
     /// KMS lookup or authorization error.
     #[error("KMS error: {0}")]
     Kms(#[from] kms::Error),
@@ -128,9 +137,42 @@ pub enum MergeError {
         /// Depth at which the limit was hit.
         depth: usize,
     },
+
+    /// A restore merged a composite whose encrypted field the node cannot
+    /// decrypt: the backup did not deliver the field's key before the block
+    /// that needs it. A restore stops on it instead of skipping the field
+    /// (`defra.backup.car.import.missing_key`); a peer's merge never meets it.
+    #[error("backup is missing the encryption key for document {doc_id}")]
+    RestoreKeyMissing {
+        /// The document whose field could not be decrypted.
+        doc_id: String,
+    },
+
+    /// A restore merged a head whose ancestry resolves to another document
+    /// than the one its backup record names, or a document's head a
+    /// collection record names: the record would have the head judged as
+    /// the wrong document's (`defra.backup.car.import.populated`).
+    #[error("backup record for document {claimed:?} names a head of document {resolved}")]
+    RestoreForeignHead {
+        /// The document the backup record names; empty for a collection
+        /// record.
+        claimed: String,
+        /// The document the head's ancestry resolves to.
+        resolved: String,
+    },
 }
 
 impl MergeError {
+    /// A refusal a restore reports as itself, the backup's own error, not as
+    /// a rejected block (`defra.backup.car.import.missing_key`,
+    /// `defra.backup.car.import.populated`).
+    pub(crate) fn is_restore_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::RestoreKeyMissing { .. } | Self::RestoreForeignHead { .. }
+        )
+    }
+
     pub(crate) fn from_storage_boundary(error: crate::Error) -> Self {
         match error {
             crate::Error::Storage(source) | crate::Error::SeArtifactStorage(source) => {
@@ -152,7 +194,9 @@ impl MergeError {
     /// leaves the block parked ([`MergeError::needs_key`]).
     pub fn fails_block(&self) -> bool {
         match self {
-            MergeError::Storage(_) | MergeError::AdmissionTimedOut => false,
+            MergeError::Storage(_)
+            | MergeError::EncryptionBlockNotFound(_)
+            | MergeError::AdmissionTimedOut => false,
             MergeError::Database(error) => !matches!(
                 error,
                 crate::error::Error::Storage(_)
@@ -185,13 +229,16 @@ impl MergeError {
             | Self::ChunkRejected(_)
             | Self::RetryRejected(_)
             | Self::SignatureVerificationFailed { .. }
-            | Self::DepthExceeded { .. } => MergeErrorDisposition::Terminal,
+            | Self::DepthExceeded { .. }
+            | Self::RestoreKeyMissing { .. }
+            | Self::RestoreForeignHead { .. } => MergeErrorDisposition::Terminal,
             Self::MissingMetadata(_)
             | Self::DroppedChunk(_)
             | Self::MergeFailed(_)
             | Self::SignedGenesisRegistration(_)
             | Self::Database(_)
             | Self::Storage(_)
+            | Self::EncryptionBlockNotFound(_)
             | Self::Kms(_)
             | Self::NeedsDecryptionKey(_)
             | Self::NeedsBatchDecryptionKey { .. }

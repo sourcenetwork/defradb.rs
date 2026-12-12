@@ -116,6 +116,7 @@ where
                     context,
                     generation,
                     reason,
+                    refusal: None,
                 })));
             }
             let more = cleanup(store, root, budget, &mut progress).await?;

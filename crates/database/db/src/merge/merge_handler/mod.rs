@@ -5,6 +5,12 @@
 
 mod authorization;
 mod batch;
+
+/// The skip of a field block merged on its own whose owning document it
+/// cannot tell: the block is applied when its composite merges, which names
+/// it. A restore merges that composite after it, in file order.
+pub(crate) const FIELD_BLOCK_MERGED_VIA_COMPOSITE: &str =
+    "field block has no unambiguous owner; merged via its composite";
 mod block_reads;
 mod chunk_identity;
 mod chunk_signer;

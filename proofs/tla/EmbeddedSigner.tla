@@ -20,8 +20,8 @@
 \*   - `Node::admit` and `Node::admitted_caller` in
 \*     crates/entry-points/defra-node/src/ops/request.rs are the boundary every
 \*     context-taking entry of the node's core calls; `RequestPath::execute` in
-\*     crates/entry-points/defra-node/src/request_path.rs (every request, and
-\*     each write of a backup import), `NodeCore::execute_as` in
+\*     crates/entry-points/defra-node/src/request_path.rs (every request),
+\*     `NodeCore::execute_as` in
 \*     crates/entry-points/defra-node/src/node_core/execute.rs and
 \*     `NodeCore::import_backup` in
 \*     crates/entry-points/defra-node/src/node_core/backup.rs are members of

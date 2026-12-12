@@ -173,10 +173,7 @@ where
         {
             enc_data
         } else {
-            return Err(MergeError::Storage(format!(
-                "Encryption block {} not found",
-                enc_cid
-            )));
+            return Err(MergeError::EncryptionBlockNotFound(*enc_cid));
         };
 
         let enc_block = Encryption::from_dag_cbor(&enc_data).map_err(|e| {

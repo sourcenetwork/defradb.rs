@@ -722,16 +722,9 @@ While the model answers every request with 500, adding an article fails with `em
 # `defra.chunk.embed.backup`: A backup keeps the chunk vectors
 
 - **Parents:** ["defra.chunk.embed"]
-- **Scenarios:** ["chunk::embed_backup::a_backup_of_an_article_holds_its_chunks"]
+- **Scenarios:** ["chunk::embed_backup::a_backup_of_an_article_holds_its_chunks", "chunk::embed_backup::importing_an_articles_backup_brings_its_chunk_vectors_without_the_model"]
 
-A block backup of `Article` also holds `Article__body_chunk`: every chunk document of the article with its whole history, `body_v` included, so the vectors come back with the blocks and an import needs no model (#4114).
-
-# `defra.chunk.embed.backup_reembeds`: A backup without chunk vectors embeds the chunks again
-
-- **Parents:** ["defra.chunk.embed"]
-- **Scenarios:** ["chunk::embed_backup::importing_a_backup_without_vectors_embeds_the_chunks_again", "chunk::embed_backup::importing_a_backup_without_vectors_while_the_model_fails_reports_it"]
-
-Importing a backup whose `Article` has a body and which holds no `Article__body_chunk` asks the node's model for each chunk once, and every chunk holds its vector. While the model answers with 500, the import fails with `embedding error: embedding provider returned 500 Internal Server Error`, and the node has no `Article` and no chunks.
+A block backup of `Article` also holds `Article__body_chunk`: every chunk document of the article with its whole history, `body_v` included, so the vectors come back with the blocks and an import needs no model: imported while the node's model fails, the article and every chunk's vector are there.
 
 # `defra.chunk.embed.encrypted`: An encrypted article's chunks get their vectors
 

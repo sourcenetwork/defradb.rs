@@ -104,7 +104,7 @@ impl NodeCore<'_> {
         txn: Option<TxnId>,
     ) -> QueryResponse {
         self.node
-            .execute_admitted_request(request, txn.map(handle), crate::Admit::Request)
+            .execute_prepared_request(request, txn.map(handle))
             .await
     }
 
