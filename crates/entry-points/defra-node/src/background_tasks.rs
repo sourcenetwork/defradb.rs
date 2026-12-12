@@ -42,6 +42,7 @@ pub(crate) enum Background {
     Database(db::Background),
     Worker(workers::Background),
     Edge(edge::Service),
+    CompiledQueries(db::compiled_queries::JobTask),
 }
 
 impl Background {
@@ -50,6 +51,7 @@ impl Background {
             Self::Database(task) => task.abort(),
             Self::Worker(task) => task.abort(),
             Self::Edge(task) => task.stop(),
+            Self::CompiledQueries(task) => task.abort(),
         }
     }
 
@@ -62,6 +64,9 @@ impl Background {
                 let _ = task.await;
             }
             Self::Edge(task) => task.stopped().await,
+            Self::CompiledQueries(task) => {
+                let _ = task.ended().await;
+            }
         }
     }
 }
@@ -75,6 +80,12 @@ impl From<db::Background> for Background {
 impl From<workers::Background> for Background {
     fn from(task: workers::Background) -> Self {
         Self::Worker(task)
+    }
+}
+
+impl From<db::compiled_queries::JobTask> for Background {
+    fn from(task: db::compiled_queries::JobTask) -> Self {
+        Self::CompiledQueries(task)
     }
 }
 
