@@ -32,6 +32,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // fetch's reach, which the code's limiter does not;
         // Finding_AdvisoryPermits is that gap. Eventual connectivity and the
         // bounded instance are assumed.
+        // DAG completeness is logical coverage: walk_uncovered_links may
+        // omit collection links covered by installed verified checkpoints.
+        // Certificate installation and retry safety are CertifiedCompaction;
+        // this family does not prove checkpoint availability or verification.
         family: "P2P delivery liveness",
         name: "LIVE_HeadDelivered — a deliverable head reaches every node its replicator edges lead to, through any hub, under task-level fairness only",
         axis: Tla,

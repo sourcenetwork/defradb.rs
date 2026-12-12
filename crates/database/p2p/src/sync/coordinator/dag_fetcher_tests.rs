@@ -51,6 +51,9 @@ use storage::RegolithStore;
 
 type StreamedBlocks = Arc<AtomOption<Vec<(Cid, Vec<u8>)>>>;
 type CompletionSlot = Arc<AtomOption<crate::sync::manager::BlockSyncCompletionTracker>>;
+
+#[path = "checkpoint_probe_tests.rs"]
+mod checkpoint_probe_tests;
 type FailureAnswer = Arc<
     AtomOption<(
         crate::sync::manager::BlockSyncCompletionTracker,

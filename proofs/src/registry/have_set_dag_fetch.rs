@@ -32,6 +32,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // Rooted request bounds cover ordinary available history, including
+        // verifier-enabled receivers. Compacted gaps use CheckpointProbe;
+        // exact certified-head recovery is not a rooted document fetch.
         family: "Have-set DAG fetch",
         name: "INV_HeldNotResent / INV_OneRequest / INV_BranchCut / INV_Converges for the rooted request",
         axis: Tla,

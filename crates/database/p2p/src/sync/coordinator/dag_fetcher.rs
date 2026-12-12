@@ -1409,14 +1409,12 @@ where
         return ProviderWindowOutcome::Complete;
     }
 
-    // A checkpoint notice must answer an exact wanted CID. Keep the rooted
-    // fast path for the initial root fetch and name gaps once the root lands.
-    let wants_checkpoint = context.checkpoint_receiver().is_some() && !missing.contains(root_cid);
-    let (wants, depth) = if wants_checkpoint || depth == ClosureDepth::EXACT {
+    let (wants, depth) = if depth == ClosureDepth::EXACT {
         (missing.clone(), depth)
     } else {
         rooted_request(blockstore.as_ref(), root_cid, &missing, context, depth).await
     };
+    let names_gap = wants == missing;
     let query_id = match transport
         .sync_blocks_within(
             *root_cid,
@@ -1525,7 +1523,28 @@ where
             "Failed to cancel block-sync query after poll window"
         );
     }
-    window_outcome(outcome, ended_early, deferred, size_limit)
+    let outcome = window_outcome(outcome, ended_early, deferred, size_limit);
+    // Notices certify explicitly wanted CIDs. Probe a remaining gap only
+    // after a completed rooted reply, not on every verifier-enabled fetch.
+    if outcome == ProviderWindowOutcome::Stalled
+        && landing_deadline.is_some()
+        && !names_gap
+        && depth != ClosureDepth::EXACT
+        && context.checkpoint_receiver().is_some()
+        && context.is_current()
+    {
+        return Box::pin(poll_fetch_blocks(
+            root_cid,
+            &missing,
+            transport,
+            blockstore,
+            source_peer,
+            context,
+            ClosureDepth::EXACT,
+        ))
+        .await;
+    }
+    outcome
 }
 
 /// A failure after `FAST_REFUSAL` (a response or connect timeout) stays
