@@ -26,11 +26,22 @@ use storage::keys::systemstore::CollectionKey;
 use crate::backup::BackupError;
 use crate::DB;
 
-/// The context the import's own definition, index and lens changes run in:
-/// the node's identity, which holds every node permission. The import's
-/// caller was authorized for `backup-import`, which covers them.
-pub(super) fn node_context(database: &DB) -> RequestContext {
-    RequestContext::default().with_identity(database.node_did().map(|did| did.to_string()))
+/// The context a collection version's activation and its lenses run in: the
+/// node's identity, which holds every node permission, or, on a store whose
+/// keyring holds no node identity, the import's caller, which owns node
+/// access control a store does not yet enforce
+/// (`defra.backup.car.import.local_file`). Those are the writes checked
+/// against the identity acting here; the policies and relationships an
+/// import restores authorize its caller's `backup-import` and write through
+/// the import's own transaction instead. A store with no identity at all
+/// runs these as no one, and `defradb backup import --local` refuses such an
+/// import before it writes when node access control decides.
+pub(super) fn node_context(database: &DB, caller: &RequestContext) -> RequestContext {
+    let identity = database
+        .node_did()
+        .map(|did| did.to_string())
+        .or_else(|| caller.identity().map(str::to_owned));
+    RequestContext::default().with_identity(identity)
 }
 
 /// Whether document access control keeps its policies and relationships in
@@ -758,7 +769,7 @@ mod tests {
                 &database,
                 &blockstore,
                 &stranger,
-                &super::node_context(&database),
+                &super::node_context(&database, &stranger),
                 lenses,
             )
             .await
@@ -803,7 +814,7 @@ mod tests {
                 &database,
                 &blockstore,
                 &RequestContext::ambient(),
-                &super::node_context(&database),
+                &super::node_context(&database, &RequestContext::ambient()),
                 lenses,
             )
             .await

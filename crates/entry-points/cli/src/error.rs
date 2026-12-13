@@ -276,6 +276,28 @@ pub enum Error {
     #[error("operation not permitted whilst development mode is disabled")]
     OperationRequiresDeveloperMode,
 
+    /// `defra.backup.car.import.local_file`: a backup imported into the store
+    /// on this machine, with no node running, refuses what only a node can
+    /// decide or allow.
+    #[error("a local import needs a store on disk, and this node keeps its store in memory")]
+    LocalImportNeedsDisk,
+
+    #[error(
+        "a local import needs the node's document ACP to be local or none: this node's document ACP is {0}"
+    )]
+    LocalImportRemoteAcp(crate::config::AcpDocumentType),
+
+    #[error("the store at {0} is in use: stop the node on it before importing a backup into it")]
+    LocalImportStoreInUse(PathBuf),
+
+    #[error(
+        "a local import into a store whose node access control is enabled needs an identity to write as: name one with --identity, or let `defradb start` give the store a node identity"
+    )]
+    LocalImportNeedsIdentity,
+
+    #[error("{0}")]
+    LocalImport(#[source] db::Error),
+
     #[error("failed to initialize HTTP client: {0}")]
     HttpClientInit(String),
 

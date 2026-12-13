@@ -140,7 +140,9 @@ pub(super) struct Restore {
     /// The caller, whose `backup-import` permission each write transaction
     /// checks again.
     caller: RequestContext,
-    /// The node's identity, for the import's definition and lens changes.
+    /// The identity a collection version's activation and its lenses run as:
+    /// the node's, or the caller's on a store that holds no node identity
+    /// (`state::node_context`).
     context: RequestContext,
     reader: ArchiveReader,
     stage: Stage,
@@ -239,7 +241,7 @@ impl Restore {
             .with_import_caller(Arc::clone(&caller)),
             judged,
             caller: (*caller).clone(),
-            context: state::node_context(database),
+            context: state::node_context(database, &caller),
             local_acp: state::local_acp(database),
             database: Arc::clone(database),
             blockstore,

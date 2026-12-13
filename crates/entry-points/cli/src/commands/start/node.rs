@@ -444,6 +444,34 @@ pub(crate) fn regolith_options(config: &Config) -> Result<storage::RegolithStore
 /// Stores `generated` under `name` unless a key is already there, and returns
 /// the key the keyring then holds: `generated`, or the one another process
 /// (the wizard, another start) stored first, which is never replaced.
+/// The embedding credential, from the environment variable the config
+/// names: a warning when the variable is named, requested by a URL or a
+/// model, and missing or not UTF-8, since requests then carry no credential.
+pub(crate) fn embedding_api_key(config: &Config) -> String {
+    if config.embedding.api_key_env.is_empty() {
+        return String::new();
+    }
+    match std::env::var(&config.embedding.api_key_env) {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => {
+            if !config.embedding.url.is_empty() || !config.embedding.model.is_empty() {
+                warn!(
+                    env_var = %config.embedding.api_key_env,
+                    "embedding API key env var is not set; requests will be sent without Authorization header"
+                );
+            }
+            String::new()
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            warn!(
+                env_var = %config.embedding.api_key_env,
+                "embedding API key env var is not valid Unicode; requests will be sent without Authorization header"
+            );
+            String::new()
+        }
+    }
+}
+
 fn create_or_load(
     keyring: &dyn keyring::Keyring,
     name: &str,

@@ -20,7 +20,7 @@ pub struct BackupFiles(Arc<OnceCell<TempDir>>);
 impl BackupFiles {
     /// Where the backup `name` is kept (`backup.car` for an empty name),
     /// under a directory that does not exist when `missing` is set.
-    pub(crate) fn path(&self, name: &str, missing: bool) -> crate::Result<PathBuf> {
+    pub fn path(&self, name: &str, missing: bool) -> crate::Result<PathBuf> {
         let dir = match self.0.get() {
             Some(dir) => dir,
             None => {
