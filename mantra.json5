@@ -22,6 +22,10 @@
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
+            // The worker pool's blocking-thread regressions: the pool's stop
+            // is awaited under a deadline and a latch, which no testo client
+            // configures (a node's shutdown is one caller of it).
+            { path: "crates/foundation/workers/", source: "content", pattern: "*.rs" },
             // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
             // The embedded node's tests are already covered by crates/engine/vera-embedded/.
             { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },
