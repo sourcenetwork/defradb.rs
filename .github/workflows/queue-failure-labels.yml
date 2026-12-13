@@ -44,6 +44,7 @@ jobs:
               [/^Testo \(go-http\)$/, 'ci:testo-go-http'],
               [/^Testo \(cli\)$/, 'ci:testo-cli'],
               [/^Legacy integration binaries$/, 'ci:testo-legacy'],
+              [/^Go converter$/, 'ci:go-convert'],
             ];
             const failed = jobs.filter((j) => j.conclusion === 'failure' || j.conclusion === 'timed_out');
             const labels = [...new Set(failed.flatMap((j) => rules.filter(([re]) => re.test(j.name)).map(([, l]) => l)))];

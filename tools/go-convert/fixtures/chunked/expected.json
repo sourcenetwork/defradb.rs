@@ -1,0 +1,70 @@
+[
+  {
+    "CollectionID": "bafyreignnfga3vinwqt2awokqzfmovoggde2bug3q4xcq4ys6yxhwbzn3m",
+    "IsActive": true,
+    "IsBranchable": true,
+    "IsMaterialized": true,
+    "Name": "Book",
+    "VersionID": "bafyreignnfga3vinwqt2awokqzfmovoggde2bug3q4xcq4ys6yxhwbzn3m"
+  },
+  {
+    "CollectionID": "bafyreihjt7pivicg4m57z35ihnztb3i3ir6kcmydc6rvsdelmoarqlzcqi",
+    "Indexes": [
+      {
+        "Fields": [
+          {
+            "Descending": false,
+            "Name": "sku"
+          }
+        ],
+        "Kind": 0,
+        "KindDescription": {
+          "Unique": true
+        },
+        "Name": "Item_sku_ASC",
+        "Unique": true
+      },
+      {
+        "Fields": [
+          {
+            "Descending": false,
+            "Name": "qty"
+          }
+        ],
+        "Kind": 0,
+        "KindDescription": {
+          "Unique": false
+        },
+        "Name": "Item_qty_ASC",
+        "Unique": false
+      }
+    ],
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "Item",
+    "VersionID": "bafyreihjt7pivicg4m57z35ihnztb3i3ir6kcmydc6rvsdelmoarqlzcqi"
+  },
+  {
+    "CollectionID": "bafyreid4v7iqsskouanvptum3crpquidc4neudrgpontbtiuhevpknadke",
+    "EncryptedIndexes": [
+      {
+        "FieldName": "value",
+        "Type": "equality"
+      }
+    ],
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "Secret",
+    "VersionID": "bafyreid4v7iqsskouanvptum3crpquidc4neudrgpontbtiuhevpknadke"
+  },
+  {
+    "CollectionID": "bafyreiek4irx5zh2it7sokxwbqud2uanuhkqppnmt2dgan7r4gyafly6wi",
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "User",
+    "VersionID": "bafyreiek4irx5zh2it7sokxwbqud2uanuhkqppnmt2dgan7r4gyafly6wi"
+  }
+]

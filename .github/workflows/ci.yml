@@ -210,6 +210,7 @@ jobs:
               lean: want('lean'),
               conformance: want('conformance'),
               integration: want('integration'),
+              go_convert: want('go-convert'),
             }));
 
             // A pull request runs testo through the in-process client, plain and
@@ -570,6 +571,63 @@ jobs:
         with:
           name: go-action-gate
           path: target/go/defradb-action-gate
+          retention-days: 1
+
+  # The Go converter's fixtures come from a real Go node at the pin, and the Go
+  # tests convert each archived store again and require the committed backup.
+  # Run here, before testo, so the Rust oracle tests read fixtures this run
+  # generated rather than the ones committed.
+  go-convert:
+    name: Go converter
+    needs: [ci-scope, go-defradb]
+    # `ci:go-convert` re-runs a queue failure of this job on its pull request
+    # (queue-failure-labels.yml adds it). It also runs whenever testo does,
+    # which needs its fixtures, so `full` gates it too.
+    if: ${{ !cancelled() && !failure() && (fromJson(needs.ci-scope.outputs.run || '{}').go_convert == true || needs.ci-scope.outputs.full == 'true') }}
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
+    timeout-minutes: 20
+    steps:
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          # tools/go-convert declares the pin's own `go 1.26.10`.
+          go-version: '1.26.10'
+      - name: Install zstd and jq
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd jq
+      # The migrated fixture's lens module is Rust built for wasm, so the
+      # fixtures the oracle reads are the ones this run generates.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-defradb
+          path: target/go
+      # An artifact does not keep the executable bit.
+      - run: chmod +x target/go/defradb
+      - name: Build the converter and check it against its fixtures
+        working-directory: tools/go-convert
+        env:
+          DEFRA_GO_BINARY: ${{ github.workspace }}/target/go/defradb
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Generate the fixtures from the pinned node
+        working-directory: tools/go-convert
+        env:
+          DEFRA_GO_BINARY: ${{ github.workspace }}/target/go/defradb
+        run: ./fixtures.sh "$RUNNER_TEMP/fixtures"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: go-convert-fixtures
+          path: ${{ runner.temp }}/fixtures
           retention-days: 1
 
   build-binaries:
@@ -1086,7 +1144,7 @@ jobs:
 
   testo:
     name: ${{ matrix.client == 'legacy' && 'Legacy integration binaries' || format('Testo ({0})', matrix.client) }}
-    needs: [ci-scope, build-binaries, go-defradb, testo-archive]
+    needs: [ci-scope, build-binaries, go-defradb, go-convert, testo-archive]
     if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     timeout-minutes: 90
@@ -1136,6 +1194,11 @@ jobs:
         with:
           name: go-defradb
           path: target/go
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-convert-fixtures
+          path: ${{ runner.temp }}/convert-fixtures
+      - run: echo "DEFRA_CONVERT_FIXTURES=$RUNNER_TEMP/convert-fixtures" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v8
         if: matrix.client == 'go-http'
         with:
@@ -1302,6 +1365,7 @@ jobs:
       - lint
       - unit-tests
       - go-defradb
+      - go-convert
       - build-binaries
       - wizard
       - build
@@ -1414,6 +1478,7 @@ jobs:
           LINT: ${{ needs.lint.result }}
           UNIT_TESTS: ${{ needs.unit-tests.result }}
           GO_DEFRADB: ${{ needs.go-defradb.result }}
+          GO_CONVERT: ${{ needs.go-convert.result }}
           BUILD_BINARIES: ${{ needs.build-binaries.result }}
           WIZARD: ${{ needs.wizard.result }}
           BUILD: ${{ needs.build.result }}
@@ -1450,6 +1515,7 @@ jobs:
           check "Lint" "$LINT" "$FAST"
           check "Unit tests" "$UNIT_TESTS" "$FULL"
           check "Go DefraDB binary" "$GO_DEFRADB" "$FULL"
+          check "Go converter" "$GO_CONVERT" "$FULL"
           check "Build integration binaries" "$BUILD_BINARIES" "$FULL"
           check "Wizard" "$WIZARD" "$FULL"
           check "Build & Test" "$BUILD" "$FULL"

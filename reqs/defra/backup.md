@@ -330,3 +330,72 @@ A restore cut short (killed, or a crash) leaves the store directory marked, so n
 - **Parents:** ["defra.backup.store.restore"]
 
 A backup of a store encrypted at rest is restored with the at-rest key provider the config names (`datastore.at_rest_encryption` and the keyring's `encryption-key`, with its previous keys), and the restored store is sealed under its current key. Restored without a key, it refuses with `store backup <n> is encrypted at rest: restore it with the node's at-rest encryption key`, and the store directory holds at most its lock file.
+
+# `defra.backup.convert`: Moving a Go node's collections here
+
+- **Parents:** ["defra.backup.car"]
+
+A Go node's collections move to defradb.rs by converting its stopped store into a block backup, not by replication and not by Go's JSON backup. `tools/go-convert`'s `defradb-convert <go-root> -o <file.car>` opens the node's store read-only, with its at-rest encryption key from `keys/encryption-key` read through Go's own keyring and the keyring password in `DEFRA_KEYRING_SECRET` as the Go node reads it, and writes a backup `defradb backup verify` accepts and `defradb client backup import` restores.
+
+The conversion writes every collection's definition, every version of it, and each version's state record: the active version, its indexes, its encrypted indexes and whether the collection is branchable. Each migration a version was given is written as a lens state record with the modules it runs and their wasm blocks, so a read through the migration still migrates after the restore. Documents are not carried; moving them is the phase that follows.
+
+A store holding no collection is refused with `the store holds no collection: is it a DefraDB node's data directory?`, and a store whose value log still needs replaying, because the Go node was not stopped cleanly, with a message saying to start it once with `defradb start` and stop it cleanly before converting. A store holding a migration placeholder is refused by name, since Go mints a version it holds no definition of; so is a store holding a collection in a relation set, naming the set and the collections, because the Rust backup format does not carry one yet (#4214).
+
+Three more shapes of collection are refused the same way, by name, because the backup would restore less than the Go node served. A view whose query carries a lens transform, naming the view: the Rust node registers a view's transform only from a lens state record, which the conversion writes for a version migration and not for a view's query, so the restored view would answer every query with a transform it does not hold. A materialized view, naming the view: the definition block a view is does not carry whether it is materialized, so the import would restore a live view that shows a source write without a refresh. A collection that generates embedding vectors automatically, naming the collection and the fields: Go keeps that configuration out of the definition block and the backup format has no record for it, so the restored collection would generate none from the text it is configured to embed.
+
+The same store converts to the same bytes: the backup is stamped with the `--created` time the converter is given, so a conversion of one store twice, on any machine, is one file. Without it the stamp is the time of the conversion, and the file differs between runs.
+
+What is not carried, and what the operator does on the Rust node instead:
+
+- searchable-encryption indexes: the Rust node re-creates them, since the tags they keep are the Go node's own;
+- node access control (NAC): the operator re-grants it;
+- document access-control policy *bodies* and relationships: they live in the node's separate ACP store, which phase 1 does not open. A converted store that has a policied collection is refused until phase 3 (#4198) carries them, because a policy *reference* with no body would let the Rust node synthesize a default body under the Go policy's ID: the collections would wear the Go node's policy ID with different rules;
+- the node's keys and identity.
+
+# `defra.backup.convert.go.definitions`: A converted backup holds each collection's definitions
+
+- **Parents:** ["defra.backup.convert"]
+
+The backup a Go store converts to holds each collection's definition blocks, every version of them, in the order an import needs: each block after the blocks it links. Each version's state record follows, saying whether the version is active, its indexes with their names, uniqueness, fields, kinds and configurations, its encrypted-index fields and whether the collection is branchable. Every block's CID is the Go node's own, so an imported version's ID is the Go node's version ID.
+
+# `defra.backup.convert.go.indexes`: A converted backup's indexes are the Go node's
+
+- **Parents:** ["defra.backup.convert"]
+
+An ordered index arrives with its name, uniqueness and fields, and its kind's configuration (`{"Unique": <bool>}`), never the Go node's local index number; a vector index arrives with the Go node's kind configuration. An import builds every one on the restored node, so a converted collection refuses a duplicate value through a unique index and answers a filtered query through an index as the Go node did.
+
+# `defra.backup.convert.go.branchable`: A branchable collection stays branchable
+
+- **Parents:** ["defra.backup.convert"]
+
+A collection the Go node declared `@branchable` is restored as one: its version record says so, and the restored collection's history is a DAG of its own, as the Go node's was.
+
+# `defra.backup.convert.go.policy`: A policied collection's policy comes in phase 3
+
+- **Parents:** ["defra.backup.convert"]
+
+Phase 1 refuses a store that has a collection under a document access-control policy, naming it and the policy. The policy's body and its relationships live in the node's separate ACP store, and a version record holding the reference alone would let a restore synthesize a default body under the Go node's policy ID, which is a policy nobody chose. Carrying the body and the relationships, and binding them to the reference the Go node wrote, is phase 3 (#4198), before release.
+
+# `defra.backup.convert.go.lens`: A migration is restored, and still migrates
+
+- **Parents:** ["defra.backup.convert"]
+
+A collection version the Go node gave a lens migration keeps it: the backup holds a lens state record naming the version it runs from and the one it runs to, and the modules it applies with their arguments and the blocks of their wasm. The wasm is written whole in one block, whatever Go's own store chunked it into. After an import, a document written at the source version and read at the destination version comes back through the migration, as it did on the Go node.
+
+# `defra.backup.convert.go.encrypted_indexes`: Encrypted indexes are named, not carried
+
+- **Parents:** ["defra.backup.convert"]
+
+A collection with an `@encryptedIndex` field is restored with that field still marked as carrying one, so the Rust node re-creates the index. The index's contents are not carried: the tags are the Go node's own.
+
+# `defra.backup.convert.go.chunked`: A value-size-limited store converts as any other
+
+- **Parents:** ["defra.backup.convert"]
+
+A Go store that split blocks into chunks (a store whose values are size-limited, each chunk under `CID ++ 0x00` and the next under the key after it) converts to the same backup as one that held each block whole: every block is read back by its CID and checked against it. A chunk sequence with a gap, or whose bytes do not hash to its CID, is refused rather than converted into a block no node could read.
+
+# `defra.backup.convert.go.offline`: A converted backup is checked with no node
+
+- **Parents:** ["defra.backup.convert"]
+
+`defradb backup verify <file>` accepts a converted backup: every frame's checksum, every block against its CID, every link in the file, and the trailer's counts and digest. `defradb backup inspect` names each collection the Go node held with `0 documents, 0 blocks`, and `defradb client backup import` restores it into a running node, which then lists each collection at the Go node's version ID with its indexes, encrypted indexes and branchable flag.
