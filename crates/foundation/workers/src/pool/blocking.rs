@@ -2,13 +2,16 @@
 //! code that has to block (a synchronous library, a C callback), so it never
 //! stalls a worker. Bounded twice: the threads, and the jobs queued for them,
 //! a full queue making `spawn_blocking` wait. The pool counts every job, so
-//! its use is visible and can shrink over time.
+//! its use is visible and can shrink over time. Once closed, its threads run
+//! the jobs already queued and stop, and [`Blocking::stopped`] says when the
+//! last of them has: every job queued before the threads stopped has run, or
+//! failed unrun, and been dropped by then.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use regolith::sync::{ArrayQueue, Semaphore};
+use regolith::sync::{ArrayQueue, Latch, LatchWait, Semaphore};
 
 use super::placer::Placer;
 use crate::completion::{self, Completion, Fail};
@@ -28,6 +31,8 @@ pub(crate) struct Blocking {
     queue: usize,
     /// Threads still serving; the last to stop fails what is left queued.
     live: AtomicUsize,
+    /// Counts each thread out once it stopped, after its last job.
+    stopped: Latch,
     handles: ArrayQueue<std::thread::JoinHandle<()>>,
 }
 
@@ -48,6 +53,7 @@ impl Blocking {
             threads,
             queue,
             live: AtomicUsize::new(threads),
+            stopped: Latch::new(threads),
             handles: ArrayQueue::new(threads),
         });
         for index in 0..threads {
@@ -60,6 +66,7 @@ impl Blocking {
                     pool.serve();
                     pool.live.fetch_sub(1, Ordering::SeqCst);
                     pool.drain_orphans();
+                    pool.stopped.count_down();
                 })
                 .map_err(|e| Error::Spawn(e.to_string()));
             match handle {
@@ -68,6 +75,7 @@ impl Blocking {
                 }
                 Err(e) => {
                     blocking.live.fetch_sub(threads - index, Ordering::SeqCst);
+                    (index..threads).for_each(|_| blocking.stopped.count_down());
                     blocking.close();
                     return Err(e);
                 }
@@ -152,6 +160,12 @@ impl Blocking {
         if !self.closing.swap(true, Ordering::AcqRel) {
             self.ready.add_permits(self.threads);
         }
+    }
+
+    /// Completes once every thread has stopped, after [`close`](Self::close):
+    /// each job admitted before it has run, or failed unrun, and been dropped.
+    pub(crate) fn stopped(&self) -> LatchWait<'_> {
+        self.stopped.wait()
     }
 
     /// Joins the threads that have stopped; the rest are left running.

@@ -158,3 +158,49 @@ fn a_node_on_disk_releases_its_directory_on_shutdown() {
     })
     .unwrap();
 }
+
+/// Query shapes that leave compiled-query jobs queued when they return, so the node's job
+/// round may still be running on a blocking thread when it shuts down.
+const SHAPES: [&str; 4] = [
+    "{ Note(filter: {n: {_gt: 3}}) { title n } }",
+    "{ Note(filter: {n: {_lt: 40}, title: {_ne: \"x\"}}) { n } }",
+    "{ Note(order: {n: DESC}, limit: 5) { title } }",
+    "{ Note(filter: {_or: [{n: {_eq: 7}}, {n: {_ge: 50}}]}) { title n } }",
+];
+
+/// Every shutdown lets go of the compiled-query cache, so opening the node again at once never
+/// finds its directory locked, even when a job round is still in flight at shutdown (#4109).
+/// Whether a round is in flight depends on timing, so without the fix this fails under load only.
+#[test]
+fn a_node_closed_and_reopened_two_hundred_times_never_finds_its_cache_locked() {
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        for turn in 0..200 {
+            let node = Node::builder()
+                .data_path(dir.path())
+                .build()
+                .await
+                .unwrap_or_else(|error| panic!("open {turn}: {error}"));
+            if turn == 0 {
+                node.add_collection("type Note { title: String n: Int }")
+                    .await
+                    .unwrap();
+                for n in 0..64 {
+                    let response = node
+                        .execute(&format!(
+                            r#"mutation {{ add_Note(input: {{title: "t{n}", n: {n}}}) {{ _docID }} }}"#
+                        ))
+                        .await;
+                    assert!(!response.has_errors(), "{:?}", response.errors);
+                }
+            }
+            for shape in SHAPES {
+                let response = node.execute(shape).await;
+                assert!(!response.has_errors(), "{shape}: {:?}", response.errors);
+            }
+            node.shutdown().await.unwrap();
+            drop(node);
+        }
+    })
+    .unwrap();
+}

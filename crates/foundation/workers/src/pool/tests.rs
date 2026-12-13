@@ -428,6 +428,45 @@ fn async_stop_past_its_deadline_abandons_what_is_left() {
 }
 
 #[test]
+fn stop_waits_for_a_running_blocking_job_to_drop_what_it_holds() {
+    let pool = Pool::start(Config {
+        shutdown_deadline: Duration::from_millis(20),
+        ..small(1)
+    })
+    .unwrap();
+    let held = Arc::new(());
+    let running = Arc::new(Event::new());
+    let release = Arc::new(Event::new());
+    let job = (
+        Arc::clone(&held),
+        Arc::clone(&running),
+        Arc::clone(&release),
+    );
+    let done = block_on(pool.spawn_blocking(move || {
+        let (held, running, release) = job;
+        running.set();
+        block_on(release.wait()).unwrap();
+        drop(held);
+    }))
+    .unwrap()
+    .unwrap();
+    block_on(running.wait()).unwrap();
+    assert_eq!(
+        block_on(pool.stop()).unwrap(),
+        Err(Error::TimedOut),
+        "the stop returned while a blocking job still held what it captured"
+    );
+    release.set();
+    block_on(pool.stopped()).unwrap();
+    assert_eq!(
+        Arc::strong_count(&held),
+        1,
+        "once stopped, no blocking job holds what it captured"
+    );
+    assert_eq!(done.wait(), Ok(()));
+}
+
+#[test]
 fn a_one_worker_pool_serves_every_target_and_measures_its_own_polls() {
     let pool = Pool::start(Config {
         stuck_after: Duration::from_millis(1),
