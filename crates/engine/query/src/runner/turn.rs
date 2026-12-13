@@ -403,6 +403,28 @@ where
         None
     }
 
+    /// Whether the actor `fetcher` decides for holds `get-collection`
+    /// node-wide, which allows every collection: a backstop could then refuse
+    /// nothing the node arm permits, so none is installed. Decided in the
+    /// fetcher's own transaction.
+    pub(super) async fn holds_node_wide_get_collection(
+        &self,
+        fetcher: &dyn DocFetcher,
+        actor: &Option<Did>,
+        require_bound_nac: bool,
+    ) -> bool {
+        matches!(
+            turn_node_permission(
+                fetcher,
+                &actor.clone().unwrap_or_else(Did::wildcard),
+                &[acp::nac::NodePermission::CollectionGet],
+                require_bound_nac,
+            )
+            .await,
+            Ok(Some(acp::nac::NodeDecision::Granted))
+        )
+    }
+
     /// The part of a run that holds the transaction: every handle it makes
     /// is dropped when it returns.
     #[allow(clippy::too_many_arguments)]
@@ -458,9 +480,10 @@ where
             None => (request_actor(&request), None),
         };
         let fetcher = txn_ctx.doc_fetcher();
+        let mut backstop = None;
         if require_authority || require_bound_nac || fetcher.nac_enabled() {
-            let checks = match checks_for_operation(&parsed, txn_provider.as_ref()).await {
-                Ok(checks) => checks,
+            let walked = match checks_for_operation(&parsed, txn_provider.as_ref()).await {
+                Ok(walked) => walked,
                 // A collection the provider could not be asked about fails the
                 // request with the provider's error, never as a refusal.
                 Err(error) => {
@@ -473,13 +496,31 @@ where
                 .refused_by_node_access(
                     fetcher.as_ref(),
                     &nac_actor,
-                    &checks,
+                    walked.checks(),
                     require_authority,
                     require_bound_nac,
                 )
                 .await
             {
                 return Ok(Turned::Done(refusal));
+            }
+            // The walk's decided set, unless this turn requires a verified
+            // authority (decided on the node alone) or the caller holds a
+            // node-wide `get-collection`, which allows every collection. The
+            // probe runs only when the walk left a set to enforce.
+            if !require_authority {
+                backstop = self.installable_backstop(&walked);
+                if backstop.is_some()
+                    && self
+                        .holds_node_wide_get_collection(
+                            fetcher.as_ref(),
+                            &nac_actor,
+                            require_bound_nac,
+                        )
+                        .await
+                {
+                    backstop = None;
+                }
             }
         }
 
@@ -565,6 +606,19 @@ where
             },
         };
         let this = bypassed.as_ref().unwrap_or(self);
+        // The walk's decided set, installed on this turn's runner and on the
+        // fetcher its reads go through: a document, index, full-text or
+        // estimate read of a collection the walk did not decide is refused
+        // instead of reaching storage; view cache reads are exempt.
+        let guarded;
+        let this = match backstop {
+            Some(decided) => {
+                guarded = this.clone().with_backstop(decided);
+                &guarded
+            }
+            None => this,
+        };
+        let read_fetcher = this.guard(fetcher.clone());
 
         let identity = request.identity.clone();
         let mut warnings: Vec<GqlWarning> = Vec::new();
@@ -613,7 +667,7 @@ where
                         .execute_export_mutations(
                             &plan,
                             super::export::ExportWrite {
-                                fetcher: txn_ctx.doc_fetcher(),
+                                fetcher: read_fetcher.clone(),
                                 mutator,
                                 inputs: inputs.clone(),
                                 identity,
@@ -630,7 +684,7 @@ where
                         .execute_export_query(
                             plan,
                             &request,
-                            txn_ctx.doc_fetcher().as_ref(),
+                            read_fetcher.clone(),
                             identity,
                             &mut warnings,
                         )
@@ -646,7 +700,6 @@ where
                             select.exhaustive = true;
                         }
                     }
-                    let fetcher = txn_ctx.doc_fetcher();
                     if let Some(explain_type) = explain {
                         scoped_runner
                             .explain_query_with_fetcher(
@@ -655,14 +708,14 @@ where
                                 explain_type,
                                 variables.as_ref(),
                                 &mut warnings,
-                                fetcher.as_ref(),
+                                read_fetcher.as_ref(),
                             )
                             .await
                     } else {
                         let result = scoped_runner
                             .execute_selects_internal(
                                 &selects,
-                                fetcher.as_ref(),
+                                read_fetcher.as_ref(),
                                 identity,
                                 &mut warnings,
                             )
@@ -678,7 +731,7 @@ where
                                     &selects,
                                     exhaustive,
                                     txn_provider.as_ref(),
-                                    fetcher.as_ref(),
+                                    read_fetcher.as_ref(),
                                 )
                                 .await;
                         }
@@ -708,7 +761,7 @@ where
                                     identity,
                                     explain_type,
                                     Some(mutator),
-                                    Some(txn_ctx.doc_fetcher()),
+                                    Some(read_fetcher.clone()),
                                 )
                                 .await
                         } else {
@@ -740,7 +793,7 @@ where
                                 mutations,
                                 attempt,
                                 identity,
-                                Some(txn_ctx.doc_fetcher()),
+                                Some(read_fetcher.clone()),
                             )
                             .await
                     }

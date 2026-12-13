@@ -14,6 +14,11 @@
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },
+            // The query runner's install-point tests: each drives one path of
+            // the NAC walk directly (preparation, a batch, a turn, an export
+            // step, the direct mutation API), which only a testo client's
+            // GraphQL request reaches end to end.
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "scoped_fetcher_install_tests.rs" },
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
