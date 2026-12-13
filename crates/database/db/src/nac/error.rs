@@ -44,6 +44,14 @@ pub enum Error {
     #[error("actor must be a valid did")]
     InvalidActor,
 
+    /// No collection name was given for a collection relationship change.
+    #[error("collection name can't be empty")]
+    CollectionNameEmpty,
+
+    /// The named collection does not exist.
+    #[error("collection '{0}' not found")]
+    CollectionNotFound(String),
+
     /// Every try of a NAC write lost its commit to another write.
     #[error("transaction conflict: {0}")]
     Conflict(String),

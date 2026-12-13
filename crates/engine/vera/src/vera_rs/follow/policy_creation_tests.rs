@@ -19,7 +19,7 @@ fn creation_wire() -> Vec<u8> {
         nonce: nonce.into(),
     };
     let calldata = call.abi_encode();
-    BlsSigner::new(7u64.into(), 9001)
+    BlsSigner::from_le_bytes_mod_order([7u8; 32], 9001)
         .unwrap()
         .sign_native_tx_with_sequence(ACP_ADDRESS, calldata.into(), 4)
         .unwrap()

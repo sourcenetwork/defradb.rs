@@ -178,7 +178,7 @@ graphql-parser = "0.4"
 # The router only: it is served by `net::server` on nuclei sockets, so the
 # tokio-bound `serve` and WebSocket features stay off.
 axum = { version = "0.8.9", default-features = false, features = ["form", "json", "matched-path", "original-uri", "query", "tower-log", "tracing"] }
-tower = { version = "0.5", features = ["limit"] }
+tower = { version = "0.5", default-features = false }
 tower-http = { version = "0.7", features = ["cors", "normalize-path", "trace"] }
 hyper = "1.9.0"
 
@@ -320,11 +320,11 @@ opt-level = "z"
 # Vera crates by path. This builds them on the crates.io releases instead, so
 # the lockfile holds one copy of each published crate the node crates use.
 [patch."https://github.com/sourcenetwork/vera.rs"]
-vera-crypto = "=0.2.0"
-vera-domain = "=0.2.0"
-vera-identity = "=0.2.0"
-vera-modules = "=0.2.0"
-vera-permission = "=0.2.0"
+vera-crypto = "=0.2.1"
+vera-domain = "=0.2.1"
+vera-identity = "=0.2.1"
+vera-modules = "=0.2.1"
+vera-permission = "=0.2.1"
 
 [patch.crates-io]
 # regolith v0.2.6 carries the typed WAL-latch refusal; use crates.io once published.

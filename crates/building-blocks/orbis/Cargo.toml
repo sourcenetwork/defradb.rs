@@ -26,7 +26,7 @@ prost = { workspace = true }
 # Signing runs on the network runtime the client is given.
 edge = { path = "../../foundation/edge" }
 # The gRPC channel, on nuclei sockets.
-net = { path = "../../building-blocks/net" }
+net = { path = "../../building-blocks/net", default-features = false, features = ["grpc"] }
 
 # Encoding
 base64.workspace = true
@@ -43,6 +43,7 @@ sha2 = { workspace = true, features = ["asm"] }
 
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
+net = { path = "../../building-blocks/net", default-features = false, features = ["server", "http2"] }
 nuclei.workspace = true
 regolith.workspace = true
 rapidhash.workspace = true

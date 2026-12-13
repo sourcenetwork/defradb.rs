@@ -65,6 +65,16 @@ pub trait CollectionProvider: MaybeSendSync {
         None
     }
 
+    /// Resolve an active collection schema by its stable `collection_id`
+    /// without scanning unrelated collections.
+    async fn get_collection_by_collection_id(
+        &self,
+        collection_id: &str,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
+        let _ = collection_id;
+        Ok(None)
+    }
+
     /// Resolve a collection by its (schema) version id, **including inactive
     /// versions**. This is required by ACP-gated paths (e.g. `_commits`) that
     /// must resolve the collection a historical block was authored under — after
@@ -115,6 +125,17 @@ impl StaticCollectionProvider {
 impl CollectionProvider for StaticCollectionProvider {
     async fn get_collection(&self, name: &str) -> Result<Option<Arc<CollectionVersion>>> {
         Ok(self.collections.get(name).cloned())
+    }
+
+    async fn get_collection_by_collection_id(
+        &self,
+        collection_id: &str,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
+        Ok(self
+            .collections
+            .values()
+            .find(|c| c.collection_id == collection_id)
+            .cloned())
     }
 
     async fn list_collections(&self) -> Result<Vec<String>> {

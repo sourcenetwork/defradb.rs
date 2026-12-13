@@ -216,8 +216,9 @@ pub(crate) async fn resolve_doc_id_pairs(
     systemstore: &NamespaceView,
     doc_short_ids: &[u64],
     bound: Option<usize>,
+    budget: &mut workers::Budget,
 ) -> Result<Vec<(String, u64)>> {
-    crate::read::index_order::resolve_in_order(doc_short_ids, bound, |short_id| {
+    crate::read::index_order::resolve_in_order(doc_short_ids, bound, budget, |short_id| {
         get_doc_id(systemstore, short_id)
     })
     .await

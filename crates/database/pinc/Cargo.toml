@@ -26,7 +26,7 @@ edge = { path = "../../foundation/edge" }
 workers = { path = "../../foundation/workers" }
 telemetry = { path = "../../building-blocks/telemetry" }
 # The hub's WebSocket carriers: the TLS acceptor and the socket types.
-net = { path = "../../building-blocks/net" }
+net = { path = "../../building-blocks/net", default-features = false }
 pinc = { workspace = true }
 # The identity algorithm of a local link's proven peer.
 pinc-crypto = "0.1.0"

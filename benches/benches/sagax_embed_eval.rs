@@ -566,7 +566,7 @@ fn bench_suite_5() {
     let fetcher = db::AutoCommitFetcher::new(db);
     let raw_docs = workers::block_on(async {
         let mut stream = fetcher
-            .open_raw_collection_stream("User", false, false, None)
+            .open_raw_collection_stream("User", &version.version_id, false, false, None)
             .await
             .unwrap()
             .unwrap();

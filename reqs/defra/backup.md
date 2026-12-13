@@ -1,0 +1,184 @@
+# `defra.backup.car`: Block backups
+
+- **Parents:** ["defra"]
+
+A backup is a file holding the blocks a node's documents are made of, not their values. Importing it into another node gives back the same documents: the same document IDs, the same commits and signatures, the same CRDT state, and the same answers to every query. It replaces the JSON backup, which recreated each document under a new ID and lost its history. This is a Rust-only format; Go's JSON backup is not read or written.
+
+These requirements describe the CAR backup that #3293 builds. Until #4114 switches `backup export` and `backup import` over, those commands still run the JSON backup that `defra.backup.import.*`, `defra.backup.export.node_access`, `defra.chunk.backup*` and `defra.node_options.development` describe; #4113 and #4114 retire or rewrite those requirements as they change the behaviour. Where the two disagree (who may run them, whether imported documents replicate, document IDs), the CAR backup's rule here is the one being built.
+
+# `defra.backup.car.access`: Who may export and import
+
+- **Parents:** ["defra.backup.car"]
+
+With node ACP enabled, exporting a backup needs the node permission `backup-export` and importing one needs `backup-import`, on every client: the embedded node, HTTP, the CLI and FFI. The node owner and the node's admins hold both, as they hold every other node permission; another identity holds one only once it is granted it. An identity without the permission, or no identity, is refused before anything is read or written, with `not authorized to perform operation. Permission: backup-export` for an export and `not authorized to perform operation. Permission: backup-import` for an import. A backup holds every document whatever its document ACP, so neither permission comes with `read-document` or `update-document`. With node ACP disabled, only a node in development mode exports or imports; any other node refuses with `operation not permitted whilst development mode is disabled` (HTTP status 403).
+
+# `defra.backup.car.export`: Exporting
+
+- **Parents:** ["defra.backup.car"]
+
+`defradb client backup export <file> [-c <collection>]... [--include-keys]`, `POST /api/v0/backup/export` and `defra_backup_export` write a backup.
+
+# `defra.backup.car.export.contents`: An export holds whole documents with their history
+
+- **Parents:** ["defra.backup.car.export"]
+
+An export with no collection named holds every collection. For each document it holds every block of its history: the composite and field blocks, the `@immutable` block, delete blocks, and the signature and encryption blocks they name. It also holds each collection's definition with every version, the active version, its indexes, encrypted indexes and policy, the lens migrations between versions, the local document ACP policies and relationships, and the blocks of every `@branchable` collection's own history. Short IDs, indexes, journals and P2P settings are not in it: an import rebuilds or keeps its own.
+
+# `defra.backup.car.export.collections`: Exporting chosen collections
+
+- **Parents:** ["defra.backup.car.export"]
+
+`-c Book -c Author` (HTTP `"collections": ["Book", "Author"]`) exports those collections only, with their definitions and the policies they use. A collection with `@chunk` fields brings its chunk collection along. An unknown name fails with `failed to get collection: collection not found. Name: Invalid` before anything is written.
+
+# `defra.backup.car.export.snapshot`: An export sees one moment
+
+- **Parents:** ["defra.backup.car.export"]
+
+Writes go on during an export. The export reads the node at one moment: a document created, updated or deleted while it runs appears either as it was before that write or as it was after it, never half applied, and every block a document's latest commit names is in the file, or, for an incremental backup, in the file or its parent chain.
+
+# `defra.backup.car.export.pruned`: Pruned history is refused
+
+- **Parents:** ["defra.backup.car.export"]
+
+A document whose older commits were removed, by downsample retention or by a collection's `@retention(maxDepth: N)` history pruning, can't be restored from its blocks. An export that reaches one fails with `cannot back up documents whose history was pruned: <docID>, <docID>`, naming every such document of the export in document ID order, and leaves no file.
+
+# `defra.backup.car.export.keys`: Encryption keys only on request
+
+- **Parents:** ["defra.backup.car.export"]
+
+An encrypted document's key is a block of its history; the export reads it from wherever the node keeps it (the encryption store, or the KMS key store) and writes it unencrypted. An export that would include one fails with `the backup would hold plaintext encryption keys: export with --include-keys to allow it`, and leaves no file. With `--include-keys` (HTTP `"includeKeys": true`, FFI option `include_keys`) the keys are written and the encrypted documents export like any other.
+
+# `defra.backup.car.export.stream`: An export streams
+
+- **Parents:** ["defra.backup.car.export"]
+
+The node never holds the whole backup in memory. Before it sends any byte, the export checks its snapshot: every document's history is whole and no plaintext key would be written without `--include-keys`, walking block links without holding block bytes. So the refusals of `defra.backup.car.export.pruned` and `defra.backup.car.export.keys`, like an unknown collection or a missing permission, come back as an ordinary error response (HTTP status 400 or 403) with no backup body. Over HTTP the response body is then the backup, sent as it is produced. A failure after the first byte (a read error, the client going away) ends the body without a trailer, which every reader refuses as `backup is truncated: no trailer`. The CLI and FFI write it to `<file>.temp` and rename it to `<file>` once the export has finished, so a failed export leaves no file at `<file>`. The node itself writes no file.
+
+# `defra.backup.car.format`: The file format
+
+- **Parents:** ["defra.backup.car"]
+
+What any tool can read in a backup file.
+
+# `defra.backup.car.format.car`: A zstd-compressed CAR
+
+- **Parents:** ["defra.backup.car.format"]
+
+A backup file is a CARv1 stream compressed with zstd. `zstd -d` decompresses it, and go-car's `car ls` lists its blocks. The CAR header is `{version: 1, roots: [<CID>]}`, its single root being the CID of the backup header record, a block of the file. Every block's CID is a CIDv1 over its bytes with the DAG-CBOR codec (0x71) and SHA2-256, lens configuration, WASM and chunk blocks included, exactly as the node that wrote them computed it.
+
+# `defra.backup.car.format.frames`: Independent frames with a seek table
+
+- **Parents:** ["defra.backup.car.format"]
+
+The CAR stream is cut between blocks into zstd frames of about 4 MiB uncompressed, each compressed on its own with its checksum. After the last frame, a zstd skippable frame holds the seek table: each frame's compressed and uncompressed size. A reader can start at any frame.
+
+# `defra.backup.car.format.records`: Header, document entries and trailer
+
+- **Parents:** ["defra.backup.car.format"]
+
+Besides document blocks, the file holds records: DAG-CBOR maps whose `$dbk` key names their kind. The header (`"header"`) gives the format version (`major`, `minor`), the kind (`"full"` or `"incremental"`), when it was made, the collections chosen, and for an incremental backup the trailer CIDs of its parent chain, full backup first. The header also names the node that made the backup, by its peer ID. A document entry (`"doc"`) gives a document's genesis CID, its collection ID and its heads. A collection entry (`"coll"`) gives a `@branchable` collection's heads. State records (`"state"`, `defra.backup.car.format.state`) carry collection versions, policies, relationships and lens configurations. The trailer (`"trailer"`), last, gives the number of blocks before it, their total bytes and the SHA-256 of their CIDs in file order; the trailer's own CID is not part of that digest, and it names the backup. Records hold CIDs as byte strings, not as links: the rule that a block comes after the blocks it names covers block links only. A reader refuses a major version it does not know with `unsupported backup format version: <major>`.
+
+# `defra.backup.car.format.state`: State records carry definitions, not node-local bytes
+
+- **Parents:** ["defra.backup.car.format"]
+
+A state record holds what another node needs to rebuild a collection's state, by content, never as the exporting node's storage bytes: no short IDs, no key prefixes, no sequence numbers, no journal positions. Its `kind` is one of:
+
+- `"version"`: `collectionId` (CID bytes), `versionId` (CID bytes, the collection definition block), `active` (bool), `indexes` (list of maps: `name` text, `unique` bool, `fields` list of maps with `name` text and `descending` bool, `kind` one of `"ordered"`, `"vector"` or `"fulltext"`, and `config`, the kind's whole configuration as the index description holds it: a vector index's dimensions, metric, algorithm and its parameters, a full-text index's analyzer settings; never the node's local index ID), `encryptedIndexes` (list of field names), `policy` (map with `id` text and `resource` text, or absent). An index added after its collection version was created changes no version ID, so this record, not the definition block, is where an import finds it.
+- `"policy"`: `id` (text) and `body` (text, the policy as it was added).
+- `"relationship"`: `policy` (text), `resource` (text), `object` (text, the document ID), `relation` (text) and `subject` (text, an identity's DID or `*`). A backup holds every relationship on the documents it covers as of its snapshot, full or incremental: the relationship records are a complete set, not a change list. Importing a backup adds every relationship it holds and removes each one its parent chain held that it does not, so a grant revoked between a full backup and its incremental is revoked when the chain is imported. A relationship no backup in the chain held, such as one granted on the importing node, is never removed by an import.
+- `"lens"`: `source` and `destination` (CID bytes, collection version IDs), and `lenses` (list of maps: `wasm` CID bytes of the module's lens block, `inverse` bool, `arguments` DAG-CBOR map).
+
+An import maps each to the node's own storage: it allocates its own short IDs and rebuilds its indexes from the documents.
+
+# `defra.backup.car.format.order`: Blocks in the order an import needs them
+
+- **Parents:** ["defra.backup.car.format"]
+
+The header comes first, then the collection definitions with their versions oldest first, then collection versions, policies and lens configurations, then lens blocks. Chunk documents come next, without their deletes. Then, for each document, its entry, its encryption key blocks, and its blocks with each block after every block it links to: its parent commits, its field blocks, its signature block and its key. Then the chunk deletes, then each `@branchable` collection's entry and its blocks from the oldest up, then the relationships, and the trailer last. Every block a block names comes before it, or, in an incremental backup, is held by its parent chain, so a reader streaming the file (after the chain) meets each block with everything it needs already read.
+
+# `defra.backup.car.import`: Importing
+
+- **Parents:** ["defra.backup.car"]
+
+`defradb client backup import <file>`, `POST /api/v0/backup/import` with the file as the body, and `defra_backup_import` import a backup.
+
+# `defra.backup.car.import.faithful`: An import gives back the same documents
+
+- **Parents:** ["defra.backup.car.import"]
+
+Imported into an empty node, a backup gives every document the `_docID` it had. `_commits` returns the same commits with the same CIDs, heads and signatures, and each signature still verifies against its signer. Counters hold the same totals, LWW fields the same winners, and deleted documents stay deleted. Collection versions keep their IDs, the same version is active, lens migrations between them apply, indexes, unique indexes, full-text and vector indexes answer the same queries, and `@chunk` fields have the same chunk documents. Every query returns what it returned on the exporting node.
+
+A collection that is a downsample source restores its documents too, although the node refuses that collection's documents from peers.
+
+# `defra.backup.car.import.populated`: Importing into a node that has data
+
+- **Parents:** ["defra.backup.car.import"]
+
+Imported into a node that already has documents, a backup merges like blocks received from a peer: a document both hold ends with both histories merged, and documents only the node has are untouched. A collection of the same name with a different collection ID fails the import with `collection <name> exists with a different collection ID`, and a local policy ID holding a different policy fails it with `policy <id> exists with a different body`, both before any document is written. A unique index the merged documents violate fails as a peer's merge would.
+
+# `defra.backup.car.import.local`: An import stays on this node
+
+- **Parents:** ["defra.backup.car.import"]
+
+An import is not replication. Imported documents are not pushed to replicators, the node's replication filter does not drop any, and no peer is asked for a block or a key: everything comes from the file. Subscribers see each imported document's update as they would a peer's merge.
+
+# `defra.backup.car.import.integrity`: A damaged file is refused
+
+- **Parents:** ["defra.backup.car.import"]
+
+Each block's bytes are checked against its CID before anything of its document is written: a mismatch fails with `backup block does not match its CID: <cid>`. A block whose signature does not verify fails with `backup block <cid> has an invalid signature`. A file that ends before its trailer fails with `backup is truncated: no trailer`, and a frame whose checksum fails with `backup frame <n> is corrupt`. When the trailer is read, the import checks its block count, byte count and digest against the blocks it read; a mismatch fails with `backup trailer does not match its contents`, and the import is not recorded as completed. Documents imported before a failure stay imported.
+
+# `defra.backup.car.import.resume`: An import can be run again
+
+- **Parents:** ["defra.backup.car.import"]
+
+An import interrupted part way (the node stopped, the connection dropped) finishes when it is run again from the start, skipping the frames whose blocks are all already merged and whose records are all applied. A completed import records its backup's trailer CID on the node, and importing a backup the node has recorded changes nothing: no counter is applied twice, no commit is added, and no relationship is added or removed, even one granted or revoked on the node since the first import.
+
+# `defra.backup.car.import.access_control`: Owners and relationships come back
+
+- **Parents:** ["defra.backup.car.import"]
+
+With local document ACP, an imported document has the owner it had, and every relationship granted on it since is restored: an identity that could read or update it on the exporting node can on the importing node, and no other can. With remote ACP (Vera), the backup carries no relationships; the importing node reads them from the chain.
+
+# `defra.backup.car.import.encrypted`: Encrypted documents read back
+
+- **Parents:** ["defra.backup.car.import"]
+
+An encrypted document exported with `--include-keys` reads back decrypted on the importing node, for the identities allowed to read it, without asking any peer for its key.
+
+# `defra.backup.car.import.not_a_backup`: A JSON or foreign file is refused
+
+- **Parents:** ["defra.backup.car.import"]
+
+A file that is not a backup, including a JSON backup from an older version or from Go, fails with `the file is not a DefraDB backup`, and nothing is written.
+
+# `defra.backup.car.verify`: Verifying a backup without a node
+
+- **Parents:** ["defra.backup.car"]
+
+`defradb backup verify <file>...` checks backup files with no node running. It checks every frame's checksum, every block against its CID, the trailer's counts and digest, and that every block a block names is in the file (or, for an incremental backup, in the files before it on the command line). With `--signatures` it also checks every signature. It prints `ok <trailer CID>` for each good file and exits 0. A damaged file prints the same error an import would give (`backup is truncated: no trailer`, `backup block does not match its CID: <cid>`, `backup frame <n> is corrupt`, `backup block <cid> has an invalid signature`) or `backup block <cid> names <cid>, which is not in the backup`, and exits 1.
+
+# `defra.backup.car.inspect`: Inspecting a backup
+
+- **Parents:** ["defra.backup.car"]
+
+`defradb backup inspect <file>` prints, without a node, the header (format version, kind, creation time, collections, parent), each collection with its document and block counts, the number of frames, the uncompressed and compressed sizes, and the trailer CID.
+
+# `defra.backup.car.incremental`: Incremental backups
+
+- **Parents:** ["defra.backup.car"]
+
+`backup export <file> --parent <full backup> [--parent <incremental backup>]...` writes only what changed since the parent chain: the full backup and every incremental backup taken after it, in order. An incremental backup covers the same collections as its parent chain: `-c` must name the collections the full backup's header names (none for a full backup of every collection), or the export fails with `an incremental backup must cover the same collections as its parent` before anything is written. So the relationships an import removes, those the chain held that the incremental does not, are always on documents the incremental covers.
+
+# `defra.backup.car.incremental.contents`: An incremental backup holds every new block
+
+- **Parents:** ["defra.backup.car.incremental"]
+
+An incremental backup holds the blocks the node has now that no backup in its parent chain held, and none that one of them held; a block it holds may link to blocks only the chain holds. Whether a block is new is decided by the CIDs the parent files list, not by priority, so a block a peer delivered late, whatever priority it carries, is in it. That rule covers document and collection blocks only: its state records (collection versions, policies, relationships, lens configurations) are complete as of its snapshot, not a change list, and are written whether or not a parent file holds a record with the same CID. Importing a full backup and then each incremental backup in order gives the same node as importing a full backup taken at the time of the last.
+
+# `defra.backup.car.incremental.parent`: An incremental backup needs its parent
+
+- **Parents:** ["defra.backup.car.incremental"]
+
+Importing an incremental backup into a node that has no record of importing its parent (the record a completed import leaves) fails with `incremental backup needs its parent <trailer CID> imported first`, before anything is written. An incremental export whose parent's header names another node fails with `the parent backup was made by another node`.

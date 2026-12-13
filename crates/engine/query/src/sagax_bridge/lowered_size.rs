@@ -115,6 +115,7 @@ impl LoweredQuery {
     /// The bytes this query holds beyond its own size.
     pub(crate) fn heap_bytes(&self) -> usize {
         self.collection_name.len()
+            + self.version_id.len()
             + self.plan_bytes.len()
             + self.params.iter().map(param_bytes).sum::<usize>()
             + output_bytes(&self.output)
