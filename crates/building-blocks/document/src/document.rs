@@ -9,7 +9,7 @@ use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::encoding::{
     canonical_cbor_key_order, cbor_to_normal_value, json_to_normal_value, normal_value_to_cbor,
-    normal_value_to_json, retype_float32,
+    normal_value_to_json, retype_float32, retype_stored_value,
 };
 use crate::error::{Error, Result};
 use crate::field::special::DOC_ID;
@@ -286,7 +286,7 @@ impl Document {
         let definition = self.collection.field_by_name(&field);
         let crdt_type = definition.map_or(CType::None, |f| f.crdt_type);
         let value = match definition {
-            Some(definition) => retype_float32(value, &definition.kind),
+            Some(definition) => retype_stored_value(value, &definition.kind),
             None => value,
         };
         self.values

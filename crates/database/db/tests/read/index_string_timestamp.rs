@@ -125,9 +125,29 @@ fn a_range_of_rfc3339_text_uses_the_datetime_index() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.document.datetime_array_roundtrip")]
 fn an_element_of_rfc3339_text_uses_the_datetime_array_index() {
     workers::block_on(async {
         let db = seeded_db().await;
+        assert_eq!(
+            stamps_matching(&db, r#"{seen_at: {_any: {_eq: "2026-09-29T04:20:21Z"}}}"#).await,
+            vec![STAMPS[1]]
+        );
+    })
+    .unwrap()
+}
+
+/// A rebuild reads the array back from storage; the loaded document carries
+/// the declared time elements, so the rebuilt key is a time key like the live
+/// one and the lookup still finds the row.
+#[test]
+#[mantra_macros::req_test("defra.document.datetime_array_roundtrip")]
+fn a_rebuilt_datetime_array_index_matches_the_live_one() {
+    workers::block_on(async {
+        let db = seeded_db().await;
+        db.reindex_collection_with_migrations("Stamps")
+            .await
+            .unwrap();
         assert_eq!(
             stamps_matching(&db, r#"{seen_at: {_any: {_eq: "2026-09-29T04:20:21Z"}}}"#).await,
             vec![STAMPS[1]]
