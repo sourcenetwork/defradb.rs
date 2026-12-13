@@ -180,11 +180,69 @@ fn users() -> Vec<Value> {
         .collect()
 }
 
+#[test]
+#[mantra_macros::req_test("defra.bm25.owed_reindex")]
+fn bm25_waits_for_the_rebuild_of_a_fulltext_only_collection() {
+    let search = r#"query { Users(filter: {name: {_eq: "Ada"}}) {
+        score: BM25(query: "Ada", fields: ["name"])
+    } }"#;
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: [
+            stopped_rebuild_with(
+                Some(SWEEP_OUTSIDE_SCENARIO_MS),
+                "type Users { name: String @fulltext title: String age: Int }",
+                vec![json!({ "name": "Ada", "title": "Ada", "age": 20 })],
+            ),
+            vec![
+                Request {
+                    request: search.into(),
+                    expected_error: Some(
+                        "fulltext index for field 'name' is not ready on collection 'Users'".into(),
+                    ),
+                    ..Default::default()
+                }
+                .into(),
+                Request {
+                    request: r#"query { Users { score: BM25(query: "Ada", fields: ["title"]) } }"#
+                        .into(),
+                    expected_data: json!({ "Users": [{ "score": 0.0 }] }),
+                    ..Default::default()
+                }
+                .into(),
+                Restart::default().into(),
+                Request {
+                    request: search.into(),
+                    expected_data: json!({ "Users": [{ "score": m::positive() }] }),
+                    ..Default::default()
+                }
+                .into(),
+            ],
+        ]
+        .concat(),
+        ..Default::default()
+    }
+    .execute();
+}
+
 /// A collection indexed on `age`, its users, the last one without an `age`,
 /// and a migration whose lens adds 5 to `age`, which the rebuild fails on at
 /// that last user, who is then purged.
 fn stopped_rebuild(
     sweep_ms: Option<u64>,
+) -> Vec<ActionInstance<integration_test::actions::Actions>> {
+    stopped_rebuild_with(
+        sweep_ms,
+        "type Users { name: String age: Int @index }",
+        users(),
+    )
+}
+
+fn stopped_rebuild_with(
+    sweep_ms: Option<u64>,
+    sdl: &str,
+    docs: Vec<Value>,
 ) -> Vec<ActionInstance<integration_test::actions::Actions>> {
     vec![
         NewNode {
@@ -194,13 +252,13 @@ fn stopped_rebuild(
         }
         .into(),
         AddCollection {
-            sdl: "type Users { name: String age: Int @index }".into(),
+            sdl: sdl.into(),
             ..Default::default()
         }
         .into(),
         AddDoc {
             collection: "Users".into(),
-            docs: Some(users()),
+            docs: Some(docs),
             ..Default::default()
         }
         .into(),

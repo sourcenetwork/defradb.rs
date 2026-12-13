@@ -350,7 +350,7 @@ pub enum QueryError {
     #[error("collection '{0}' owes a reindex since this query planned its index")]
     IndexOwed(String),
 
-    /// A dynamic full-text index is unavailable while its entries are incomplete.
+    /// A full-text index is unavailable while its build or rebuild is incomplete.
     #[error("fulltext index for field '{field}' is not ready on collection '{collection}'")]
     FullTextIndexNotReady { field: String, collection: String },
 

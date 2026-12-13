@@ -339,8 +339,38 @@ async fn load_collection_from_systemstore_impl(
         None => return Ok(None),
     };
 
-    // Step 2: Get full schema from /collection/id/{version_id}
-    let collection_key = CollectionKey::new(&version_id);
+    load_collection_by_version_id(systemstore, name, &version_id, expected).await
+}
+
+/// A pin carries the planner's schema, which omits dynamic full-text indexes.
+/// A transaction's other cached handles may also lack index statuses. Read
+/// the full definition and statuses at the snapshot that holds the postings.
+pub(crate) async fn load_collection_for_fulltext<S>(
+    txn: &DbTxn<S>,
+    systemstore: &NamespaceView,
+    name: &str,
+) -> query::error::Result<Collection>
+where
+    S: Store + 'static,
+{
+    let collection = if let Some(pin) = txn.pinned_collection(name) {
+        let expected = txn.shared_collection_by_version_id(pin.version_id());
+        load_collection_by_version_id(systemstore, name, pin.version_id(), expected.as_ref())
+            .await?
+    } else {
+        let expected = txn.shared_collection(name);
+        load_collection_from_systemstore_impl(systemstore, name, expected.as_ref()).await?
+    };
+    collection.ok_or_else(|| query::error::QueryError::collection_not_found(name))
+}
+
+async fn load_collection_by_version_id(
+    systemstore: &NamespaceView,
+    name: &str,
+    version_id: &str,
+    expected: Option<&Collection>,
+) -> query::error::Result<Option<Collection>> {
+    let collection_key = CollectionKey::new(version_id);
 
     match systemstore
         .get(&collection_key.bytes())
@@ -356,7 +386,7 @@ async fn load_collection_from_systemstore_impl(
         })? {
         Some(data) => {
             if let Some(expected) = expected {
-                if wire_matches_expected(expected, &version_id, &data) {
+                if wire_matches_expected(expected, version_id, &data) {
                     let root_id = crate::collection::load_persisted_collection_short_id(
                         systemstore,
                         &expected.schema().collection_id,
@@ -420,11 +450,10 @@ async fn load_collection_from_systemstore_impl(
             )))
         }
         None => {
-            // version_id found but schema missing - inconsistent state
             warn!(
                 collection_name = %name,
                 version_id = %version_id,
-                "Collection name mapping exists but schema definition not found"
+                "Collection schema definition not found"
             );
             Ok(None)
         }

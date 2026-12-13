@@ -506,32 +506,8 @@ where
         field_name: &str,
         query: &str,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
-        let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
-
-        let idx_name = collection.fulltext_index_for_query(field_name)?;
-        let ft_index = index_manager
-            .get_index(&idx_name)
-            .and_then(|idx| idx.as_fulltext())
-            .ok_or_else(|| {
-                query::error::QueryError::execution(format!(
-                    "fulltext index for field '{}' not found on collection '{}'",
-                    field_name, collection_name
-                ))
-            })?;
-
-        let scores = ft_index
-            .search_scored(&datastore, query)
+        crate::read::fulltext::search(&*self.shared_txn()?, collection_name, field_name, query)
             .await
-            .map_err(|e| {
-                query::error::QueryError::execution(format!("fulltext search error: {}", e))
-            })?;
-
-        crate::docid::map::resolve_doc_id_scores(&systemstore, scores)
-            .await
-            .map_err(|e| {
-                query::error::QueryError::execution(format!("doc ID resolution error: {}", e))
-            })
     }
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
