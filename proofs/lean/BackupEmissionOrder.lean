@@ -74,8 +74,10 @@ Rust anchors: `crates/database/db/src/block/builder/write.rs` computes
 `field_priority` (the field's own maximum plus one), which are the two priority
 facts above; `crates/foundation/defra-core/src/block.rs` is the `Block` whose
 `delta`, `heads`, `links`, `encryption` and `signature` are the edges modelled
-here. `crates/database/db/src/backup/car_export/document.rs` sorts a
-document's blocks by this key in `History::order`, and
+here. `crates/database/db/src/backup/car_export/document.rs` writes a
+document's blocks by this key: `walk` meets them in its reverse, largest key
+first, and `segment` walks a long history again a segment at a time
+(`proofs/tla/BackupHistorySegments.tla`); and
 `crates/database/db/src/backup/car_export/run.rs` writes the encryption leaves
 first in `write_documents`.
 -/

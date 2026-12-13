@@ -15,6 +15,7 @@ mod run;
 mod scope;
 mod state;
 mod stream;
+mod unordered;
 
 use std::sync::Arc;
 

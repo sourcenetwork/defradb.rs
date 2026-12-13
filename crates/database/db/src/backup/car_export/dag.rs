@@ -205,7 +205,7 @@ impl Frontier {
 /// About how many blocks a segment of a history whose heads reach priority
 /// `top` holds: the square root of its height, so the segments and the
 /// checkpoints both stay near it.
-fn segment_blocks(top: u64) -> usize {
+pub(super) fn segment_blocks(top: u64) -> usize {
     (top.isqrt() as usize).max(256)
 }
 
@@ -315,7 +315,9 @@ pub(super) async fn segment(
     let mut frontier = Frontier::default();
     for cid in &checkpoints[index].frontier {
         // The first walk read every block below the checkpoint in order.
-        let _ = frontier.hold(blocks, *cid).await?;
+        if frontier.hold(blocks, *cid).await?.is_err() {
+            return Err(BackupError::BrokenOrder(*cid).into());
+        }
     }
     let mut segment = Vec::new();
     let mut read = 0usize;
@@ -323,7 +325,11 @@ pub(super) async fn segment(
         if floor.is_some_and(|floor| priority <= floor) {
             break;
         }
-        let _ = frontier.expand(blocks, priority, &held).await?;
+        // The first walk read every block of the segment in order, on this
+        // snapshot: a block it cannot read now means the two reads disagree.
+        if frontier.expand(blocks, priority, &held).await?.is_err() {
+            return Err(BackupError::BrokenOrder(cid).into());
+        }
         segment.push(CollectionBlock {
             cid,
             bytes: held.bytes,

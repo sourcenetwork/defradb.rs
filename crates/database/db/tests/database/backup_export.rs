@@ -605,6 +605,79 @@ fn an_export_writes_a_long_branchable_history_links_first() {
     .unwrap();
 }
 
+/// A journal updated `updates` times, signed when `context` signs.
+async fn journal(database: &Arc<DB>, context: &RequestContext, updates: usize) {
+    use query::mutator::DocMutator;
+
+    let version = database
+        .get_collection("Journal")
+        .unwrap()
+        .unwrap()
+        .schema_arc();
+    let mutator = db::write::autocommit::AutoCommitMutator::new(database.clone());
+    let entry = |doc: &mut document::Document, day: usize| {
+        doc.set("entry", document::NormalValue::String(format!("day {day}")))
+            .unwrap();
+    };
+    let mut doc = document::Document::new(version.clone());
+    entry(&mut doc, 0);
+    let id = mutator
+        .create_as(context, "Journal", doc)
+        .await
+        .unwrap()
+        .doc_id;
+    let modified: RapidHashSet<String> = ["entry".to_owned()].into_iter().collect();
+    for day in 1..=updates {
+        let mut doc = document::Document::with_id(id.clone(), version.clone());
+        entry(&mut doc, day);
+        mutator
+            .update_as(context, "Journal", doc, modified.clone())
+            .await
+            .unwrap();
+    }
+}
+
+/// A document updated more often than an export writes from memory: its
+/// history is written in segments, every block once, each after the blocks
+/// it names, signed or not.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.export.long_history")]
+#[mantra_macros::req_test("defra.backup.car.format.order")]
+fn an_export_writes_a_long_document_history_in_segments_links_first() {
+    workers::block_on(async {
+        use crypto::{Key as _, PrivateKey as _};
+
+        let key = crypto::generate_ed25519().unwrap();
+        let public_key = key.public_key();
+        let signing =
+            RequestContext::ambient().with_signing(Some(defra_core::signing::SigningConfig {
+                key_type: defra_core::signing::SigningKeyType::Ed25519,
+                private_key_bytes: key.raw_owned(),
+                public_key_bytes: public_key.raw_owned(),
+                public_key_hex: hex::encode(public_key.raw()),
+                remote_signer: None,
+                signing_authorization: None,
+            }));
+        for (context, signed) in [(RequestContext::ambient(), false), (signing, true)] {
+            let (database, _) = node("type Journal { entry: String }").await;
+            journal(&database, &context, 600).await;
+            let file = export(&database, false).await.unwrap();
+            let read = read(&file);
+            assert_eq!(read.twice, Vec::<Cid>::new(), "each block once");
+            assert_eq!(read.docs.len(), 1);
+            let blocks = inspect(&file).collections[0].blocks;
+            // A composite and a field block per commit, and when signed a
+            // signature for every composite at least.
+            let least = if signed { 1202 + 601 } else { 1202 };
+            assert!(
+                blocks >= least && (signed || blocks == least),
+                "{blocks} blocks"
+            );
+        }
+    })
+    .unwrap();
+}
+
 /// A document purged from a `@branchable` collection keeps its history
 /// there: a block of it the node no longer holds is refused before the
 /// file's first byte, as a document's is.
