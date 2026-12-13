@@ -14,9 +14,14 @@ use super::{
 use crate::stored::{Part, StoredField, ValueKind};
 
 /// Last-write-wins element set: each element keeps the add or remove operation
-/// with the highest priority, then operation ID. A remove is a tombstone, not
-/// absence, so a later add can restore the element and an older add cannot.
+/// with the highest priority, then an add over a remove, then operation ID. A
+/// remove is a tombstone, not absence, so a later add can restore the element
+/// and an older add cannot.
 pub struct SetField;
+
+/// The domain tag of a set operation's ID, so a digest naming one of the
+/// field's operations cannot name another tagged type's.
+const SET_BLOCK_DOMAIN: &[u8] = b"defra-set-block\0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum SetKind {
@@ -145,9 +150,9 @@ struct SetState {
 }
 
 /// A [`SetState`] as stored: each operation ID once, in the order the
-/// winners first name it, and every winner by its ID's position. An ID
-/// carries its operation's data, so a write of many elements would otherwise
-/// store its data once per element.
+/// winners first name it, and every winner by its ID's position. An ID is a
+/// 32-byte digest of its operation, so many winners share one table entry
+/// rather than each storing the operation's payload.
 #[derive(Serialize, Deserialize)]
 struct StoredState {
     kind: Option<SetKind>,
@@ -307,9 +312,14 @@ fn by_value(left: &SetElement, right: &SetElement) -> std::cmp::Ordering {
     }
 }
 
+/// Whether `incoming` takes an element from `current`: the higher priority
+/// first, then an add over a remove, then the operation ID. The kind ranks
+/// above the ID on purpose: an ID is a digest, so its order over two payloads
+/// is arbitrary, and a race between an add and a remove of one element at one
+/// priority must settle on the add rather than on a coin flip.
 fn wins(incoming: &SetWinner, current: &SetWinner) -> bool {
-    incoming.priority > current.priority
-        || (incoming.priority == current.priority && incoming.id > current.id)
+    (incoming.priority, incoming.present, &incoming.id[..])
+        > (current.priority, current.present, &current.id[..])
 }
 
 fn set_kind(field: &FieldDescription) -> Result<SetKind, FieldCrdtError> {
@@ -922,21 +932,14 @@ impl FieldCrdt for SetField {
 }
 
 impl TaggedCrdt for SetField {
-    /// The block's priority, its parents in byte order and its data. A
-    /// writer lists the parents in the order its head store holds them and a
-    /// receiver in the block's, so they are sorted here: both take one ID.
+    /// The block's priority, its parents in byte order and its data, digested.
+    /// A writer lists the parents in the order its head store holds them and a
+    /// receiver in the block's, so they are sorted here: both take one ID. The
+    /// digest keeps the ID a fixed 32 bytes, so the state that records one per
+    /// operation does not keep the payload of every write whose tombstone is
+    /// still a winner.
     fn op_id(&self, priority: u64, parents: &[Vec<u8>], data: &[u8]) -> Vec<u8> {
-        let mut parents: Vec<&Vec<u8>> = parents.iter().collect();
-        parents.sort_unstable();
-        let mut id = Vec::with_capacity(8 + parents.len() * 8 + data.len() + 16);
-        id.extend_from_slice(&priority.to_be_bytes());
-        for parent in parents {
-            id.extend_from_slice(&(parent.len() as u64).to_be_bytes());
-            id.extend_from_slice(parent);
-        }
-        id.extend_from_slice(&(data.len() as u64).to_be_bytes());
-        id.extend_from_slice(data);
-        id
+        defra_core::json_crdt::tagged_block_id(SET_BLOCK_DOMAIN, priority, parents, data)
     }
 
     /// One tag per operation, however many elements it still wins. The empty

@@ -348,6 +348,69 @@ fn a_set_operand_never_reads_the_causal_past() {
     );
 }
 
+/// An operation's ID is a fixed-size digest, so a tombstone does not store the
+/// payload of the write that removed an element: the state stays proportional
+/// to the distinct elements and operations, never to their payloads.
+#[test]
+fn a_set_tombstone_stores_a_fixed_size_id_whatever_the_payload() {
+    let tagged = crdt(CType::Set).tagged().unwrap();
+    let small = tagged.op_id(2, &[], b"op");
+    let large = tagged.op_id(2, &[], &[0u8; 64 * 1024]);
+    assert_eq!(small.len(), 32, "a digest is 32 bytes");
+    assert_eq!(large.len(), small.len(), "the payload does not size the ID");
+    assert_ne!(small, large);
+    assert_ne!(
+        tagged.op_id(2, &[], b"op"),
+        crdt(CType::Json).tagged().unwrap().op_id(2, &[], b"op"),
+        "another tagged type's ID of the same block differs"
+    );
+}
+
+/// An add beats a concurrent remove of the same element at the same priority
+/// whatever their digests order. The IDs here are picked so the remove's
+/// digest is the higher one, which is the case the kind rank exists for: the
+/// digest of a block over two payloads is arbitrary, so ordering on it alone
+/// would let a coin flip decide a same-element race.
+#[test]
+fn an_add_beats_a_concurrent_remove_at_equal_priority_whatever_the_id_order() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let tagged = set.tagged().unwrap();
+    let value = NormalValue::StringArray(vec!["a".into()]);
+    let add_data = tagged
+        .write_data(&field, None, &FieldOp::Add(value.clone()), 0)
+        .unwrap();
+    let add = tagged.op_id(1, &[], &add_data);
+    let (remove, remove_data) = (0..)
+        .map(|nonce| {
+            let data = tagged
+                .write_data(&field, None, &FieldOp::Remove(value.clone()), nonce)
+                .unwrap();
+            let remove = tagged.op_id(1, &[], &data);
+            (remove, data)
+        })
+        .find(|(remove, _)| *remove > add)
+        .expect("some remove nonce digests above the add");
+    let add_state = tagged
+        .effect(&field, None, &add_data, &add, 1, &|_| true)
+        .unwrap();
+    let remove_state = tagged
+        .effect(&field, None, &remove_data, &remove, 1, &|_| true)
+        .unwrap();
+
+    let mut add_then_remove = add_state.clone();
+    set.merge(&mut add_then_remove, remove_state.clone())
+        .unwrap();
+    let mut remove_then_add = remove_state.clone();
+    set.merge(&mut remove_then_add, add_state.clone()).unwrap();
+
+    assert_eq!(
+        set.materialize(add_then_remove.part()),
+        Some(value.clone()),
+        "the add wins, though its digest is the lower one"
+    );
+    assert_eq!(remove_then_add, add_then_remove, "the merge is commutative");
+}
 /// A create with null writes no set block, so the field is absent rather than
 /// an empty set of an inferred element kind.
 #[test]

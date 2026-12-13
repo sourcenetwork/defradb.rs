@@ -201,7 +201,9 @@ fn concurrent_adds_of_different_elements_both_remain() {
 }
 
 /// A remove and an add of the same element race; both nodes settle on the
-/// same winner, the one priority and then the operation ID pick.
+/// same winner. Both blocks sit at the same priority with no shared parent, so
+/// the add wins on its kind: an add beats a remove of one element at one
+/// priority, whatever the operation IDs, which are digests.
 #[test]
 #[mantra_macros::req_test("defra.set_crdt.merge")]
 fn a_concurrent_add_and_remove_of_one_element_converge() {

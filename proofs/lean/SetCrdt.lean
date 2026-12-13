@@ -4,8 +4,11 @@ import Std
 # SetCrdt: the LWW-element set's per-element winner laws
 
 The story, in plain words. A set field keeps one winning operation for each
-element. A winning operation has a priority and an ID. Joining two states keeps,
-for each element, the operation with the higher priority, then the higher ID.
+element. A winning operation has a priority, a kind (an add or a remove) and an
+ID. Joining two states keeps, for each element, the operation with the higher
+priority, then the add over the remove, then the higher ID. The kind ranks
+above the ID because the ID is a digest: its order over two payloads is
+arbitrary, so a same-element add/remove race would otherwise be a coin flip.
 Applying an operation changes one element to the join of the old winner and the
 operation's winner.
 
@@ -24,32 +27,39 @@ Rust anchors: `crates/building-blocks/crdt/src/field/set.rs`
 
 namespace SetCrdt
 
--- What a state keeps for one element: the winning operation's priority and ID.
+-- What a state keeps for one element: the winning operation's priority, kind
+-- and ID.
 structure Key where
   -- The block's height in the document DAG.
   priority : Nat
+  -- The operation's kind: 1 for an add, 0 for a remove. A higher number wins,
+  -- so an add beats a remove at equal priority.
+  kind : Nat
   -- The operation ID, a digest of priority, parents and operation data.
   id : Nat
   deriving DecidableEq, Repr
 
--- Key a is at least key b: a higher priority, or the same priority and an ID
--- at least as high.
+-- Key a is at least key b: a higher priority, then an add over a remove, then
+-- an ID at least as high.
 def ge (a b : Key) : Prop :=
-  -- Priority first; ID breaks a tie.
-  a.priority > b.priority ∨ (a.priority = b.priority ∧ a.id ≥ b.id)
+  -- Priority first, then the kind, then the ID.
+  a.priority > b.priority ∨ (a.priority = b.priority ∧
+    (a.kind > b.kind ∨ (a.kind = b.kind ∧ a.id ≥ b.id)))
 
 -- The comparison can always be decided.
 instance (a b : Key) : Decidable (ge a b) :=
   -- It is an "or" of decidable natural-number comparisons.
-  inferInstanceAs (Decidable (a.priority > b.priority ∨ (a.priority = b.priority ∧ a.id ≥ b.id)))
+  inferInstanceAs (Decidable (a.priority > b.priority ∨ (a.priority = b.priority ∧
+    (a.kind > b.kind ∨ (a.kind = b.kind ∧ a.id ≥ b.id)))))
 
 -- The winner of two operations: the one whose key is at least the other's.
 def pick (a b : Key) : Key :=
   -- Keep a when it wins or ties, otherwise b.
   if ge a b then a else b
 
--- Two keys with the same priority and ID are the same key.
-theorem key_ext {a b : Key} (hp : a.priority = b.priority) (hi : a.id = b.id) : a = b := by
+-- Two keys with the same priority, kind and ID are the same key.
+theorem key_ext {a b : Key} (hp : a.priority = b.priority) (hk : a.kind = b.kind)
+    (hi : a.id = b.id) : a = b := by
   -- Take both records apart and compare the fields.
   cases a; cases b; simp_all
 
@@ -59,7 +69,7 @@ theorem pick_comm (a b : Key) : pick a b = pick b a := by
   unfold pick ge
   split <;> split
   -- Both sides say "I win", so their order fields are equal.
-  · exact key_ext (by omega) (by omega)
+  · exact key_ext (by omega) (by omega) (by omega)
   -- The same operation wins either way.
   · rfl
   · rfl
@@ -77,7 +87,7 @@ theorem pick_assoc (a b c : Key) : pick (pick a b) c = pick a (pick b c) := by
     first
       | rfl
       | (exfalso; omega)
-      | exact key_ext (by omega) (by omega)
+      | exact key_ext (by omega) (by omega) (by omega)
 
 /-- Picking an operation against itself leaves it unchanged. -/
 theorem pick_idem (a : Key) : pick a a = a := by

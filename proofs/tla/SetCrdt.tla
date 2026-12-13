@@ -4,14 +4,18 @@
 \* A set field holds elements of one scalar type. Peers add or remove
 \* elements without coordinating. Each operation gets a priority (its block's
 \* height) and an operation ID (a digest of the block). Every element keeps the
-\* operation that currently wins for it: the higher priority, or on a tie the
-\* higher ID. A removal is a winning value that says "not present", so a later
-\* add can put the element back and a stale add cannot make it reappear.
+\* operation that currently wins for it: the higher priority, then on a tie an
+\* add over a remove, then the higher ID. The kind ranks above the ID because
+\* the ID is a digest, so its order over two payloads is arbitrary; without the
+\* kind rank a same-element add/remove race settles on a coin flip. A removal is
+\* a winning value that says "not present", so a later add can put the element
+\* back and a stale add cannot make it reappear.
 \*
 \* What must never happen:
 \*   * two peers with the same operations read different sets;
 \*   * an operation on one element changes another element;
 \*   * the losing operation of a same-element race decides the value;
+\*   * a remove beats an add of the same element at the same priority;
 \*   * deleting the removal record lets an older add reappear.
 \*   * a replacement loses an element it names to an older remove.
 \*
@@ -31,13 +35,14 @@
 \*   Deliver      merge_field_tagged: a received block lands its operand once
 \*   Priority     FieldDelta::priority, the block's height
 \*   Id           SetField::op_id, the derived operation ID
-\*   PresentFlags SetWinner::present; false is a removal tombstone
+\*   PresentFlags SetWinner::present; false is a removal tombstone, and it is
+\*                the operation kind the winner order ranks above the ID
 \*   Replace      SetField::operation for FieldOp::Set: a full replacement
 \*                is one operation that adds every element it names, present
 \*                ones too, and removes the visible elements it omits, against
 \*                the writer's own state
 \*   Apply        SetField::effect: only named elements change, and the
-\*                per-element winner is max by (priority, id)
+\*                per-element winner is max by (priority, present, id)
 \*   Visible      SetField::materialize: the present elements
 \*
 \* Each knob is a guard of the design. A RED configuration removes one guard
@@ -50,7 +55,9 @@ CONSTANTS
   Elements,       \* the small universe of set elements
   MaxOps,         \* how many operations may be written in all
   ComparePriority,\* TRUE: a higher priority wins an element
-  CompareId,      \* TRUE: an equal-priority race is won by the higher ID
+  CompareKind,     \* TRUE: at equal priority an add beats a remove
+  CompareId,      \* TRUE: an equal-priority, same-kind race is won by the
+                  \* higher ID
   KeepTombstone,  \* TRUE: a winning removal remains as a not-present winner
   PerElement,     \* TRUE: an operation changes only the elements it names
   ReplaceRemoves, \* TRUE: a replacement removes the visible elements it omits
@@ -61,6 +68,7 @@ ASSUME Peers # {}
 ASSUME Elements # {}
 ASSUME MaxOps > 0
 ASSUME ComparePriority \in BOOLEAN
+ASSUME CompareKind \in BOOLEAN
 ASSUME CompareId \in BOOLEAN
 ASSUME KeepTombstone \in BOOLEAN
 ASSUME PerElement \in BOOLEAN
@@ -83,7 +91,8 @@ NoReplace == {"none"}
 \* A stamp for an element that has never had an operation.
 Absent == [priority |-> 0, id |-> 0, present |-> FALSE]
 
-\* Whether stamp a wins against stamp b.
+\* Whether stamp a wins against stamp b: the higher priority, then an add over
+\* a remove, then the higher ID.
 Wins(a, b) ==
   IF ~ComparePriority
     THEN TRUE
@@ -91,6 +100,9 @@ Wins(a, b) ==
       THEN TRUE
       ELSE IF a.priority < b.priority
         THEN FALSE
+        \* An add (present) beats a remove when the kinds differ.
+        ELSE IF CompareKind /\ a.present # b.present
+          THEN a.present
         ELSE IF ~CompareId THEN TRUE ELSE a.id > b.id
 
 \* Pick the winning stamp for one element.
@@ -193,9 +205,13 @@ Spec == Init /\ [][Next]_vars
 StampsFor(peer, e) ==
   {StampOf(ops[i], e) : i \in {k \in known[peer] : e \in Named(ops[k])}}
 
-\* Whether stamp a is later than stamp b: higher priority, then higher ID.
+\* Whether stamp a is later than stamp b: higher priority, then an add over a
+\* remove, then higher ID, the order the design keeps a winner by.
 Later(a, b) ==
-  a.priority > b.priority \/ (a.priority = b.priority /\ a.id > b.id)
+  a.priority > b.priority \/
+  (a.priority = b.priority /\
+     ((a.present /\ ~b.present) \/
+      (a.present = b.present /\ a.id > b.id)))
 
 \* The stamp the design says should win for e at peer.
 Best(peer, e) ==
@@ -242,10 +258,23 @@ INV_ReplaceNamedWins ==
       \A e \in r.target :
         state[peer][e].present \/ Later(state[peer][e], r)
 
+\* Whether the operation carries an add of e.
+Adds(operation, e) ==
+  (CHOOSE c \in operation.changes : c[1] = e)[2]
+
 \* A removal wins only when its stamp is the element's highest.
 INV_RemovalWins ==
   \A peer \in Peers, e \in Elements :
     state[peer][e].present = FALSE =>
       Best(peer, e).present = FALSE
+
+\* An add beats a remove of the same element at the same priority: a removal
+\* wins an element only when no add of it shares the removal's priority.
+INV_AddWins ==
+  \A peer \in Peers, e \in Elements :
+    state[peer][e].present = FALSE =>
+      \A i \in known[peer] :
+        e \in Named(ops[i]) /\ Adds(ops[i], e) = TRUE =>
+          ops[i].priority # state[peer][e].priority
 
 =============================================================================
