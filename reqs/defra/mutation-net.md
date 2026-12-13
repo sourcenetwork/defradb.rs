@@ -295,6 +295,15 @@ Adding the replicator fails, and nothing is pushed, when the filter names a fiel
 
 Two peers holding `"hello world"` in a `@crdt(type: text)` field edit it apart, one to `"hello brave world"` and one to `"hello world!"`. Once they replicate to each other, both read `"hello brave world!"`.
 
+# `defra.crdt.text_replay_bounds`: Text replay uses only representable character counts
+
+- **Parents:** ["defra"]
+- **Scope:** "The Testo convergence scenario covers ordinary edits, not these bounds. Ordinary clients generate counts from real text, and production critical bases come from checked versions. Focused crate tests check these representation guards directly, without replaying over-limit history through the network."
+
+A Text block records the number of characters, not bytes, in the version its edits leave; a null write counts as zero. When a merge produces the incoming block's own version, the recorded count must match. At that check, refuse a count above the signed 64-bit maximum (`i64::MAX`) with the version error `a block of field value contradicts its own version: <count> characters cannot fit in a text value`.
+
+Decoding edits for either concurrent merge or historical replay does not validate their unused recorded counts. A previously merged block does not become unreadable just because its recorded count is outside the range. If a critical block's count does not fit the host's unsigned size (`usize`) or signed span width (`isize`), replay the full field history instead of using that count as a span. A successful shortcut yields the same text as full replay.
+
 # `defra.crdt.text_upsert`: An upsert edits an existing text
 
 - **Parents:** ["defra"]

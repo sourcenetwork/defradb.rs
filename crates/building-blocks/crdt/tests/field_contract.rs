@@ -404,6 +404,42 @@ fn a_text_history_whose_heads_write_null_replays_to_null() {
     );
 }
 
+#[test]
+fn text_version_counts_characters_in_its_own_version() {
+    let field = field(FieldKind::string(), CType::Text);
+    let crdt = crdt(CType::Text);
+    let causal = crdt.causal().unwrap();
+    let version = NormalValue::String("é🦀".into());
+    let data = crdt.encode(&version).unwrap();
+
+    causal.check_version(&field, &data, &version).unwrap();
+    let other_version = NormalValue::String("é🦀!".into());
+    let error = causal
+        .check_version(&field, &data, &other_version)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a block of field value contradicts its own version: it records 2 characters for its version, which has 3"
+    );
+}
+
+#[test]
+fn an_out_of_range_own_version_count_has_a_specific_error() {
+    let field = field(FieldKind::string(), CType::Text);
+    let crdt = crdt(CType::Text);
+    let len = i64::MAX as u64 + 1;
+    let data = defra_core::TextEdits { ops: vec![], len }.encode().unwrap();
+    let error = crdt
+        .causal()
+        .unwrap()
+        .check_version(&field, &data, &NormalValue::String("ab".into()))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("a block of field value contradicts its own version: {len} characters cannot fit in a text value")
+    );
+}
+
 /// The type a native node reads a field block as.
 fn delta_crdt(delta: &CrdtDelta, declared: CType) -> Result<CType, FieldCrdtError> {
     Crdts::default()
