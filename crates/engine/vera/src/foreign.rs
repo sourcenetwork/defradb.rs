@@ -5,8 +5,9 @@
 //! another deployment owns, such as the one an account shares a space under,
 //! is decided against that deployment instead: its owner's home. The
 //! registry maps such a policy to a document ACP over a light client of the
-//! home ([`ForeignProvider`]), verified under the home's consensus key and
-//! genesis identity, and every other policy to nothing, so the node's own
+//! home ([`ForeignProvider`]), verified under the home's ML-DSA-65
+//! committee schedule, anchored at its genesis and its committee of epoch 0
+//! ([`crate::vera_rs::ForeignHomeTrust`]), and every other policy to nothing, so the node's own
 //! deployment decides it as before. Policies are added and removed while
 //! the node runs; policies of one home share its light client, one per
 //! home and address, built once however many adds ask for it at a time.
@@ -43,30 +44,34 @@ use crate::provider::ProviderError;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::tuning::AcpTuning;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::vera_rs::{AcpTransport, ForeignProvider, HomeStateListener};
+use crate::vera_rs::{AcpTransport, ForeignHomeTrust, ForeignProvider, HomeStateListener};
 
 /// The deployment that owns a policy: what a node is given to decide it
 /// there. None of it is taken from the home itself.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForeignHome {
-    /// Hex consensus key every proof and header of the home is verified
-    /// against.
-    pub consensus_key: String,
-    /// The home deployment's genesis identity, which a switch of its active
-    /// device is checked against.
-    pub genesis_id: [u8; 32],
+    /// The home's committee schedule anchor: its genesis identity, which a
+    /// switch of its active device is checked against, and its committee of
+    /// epoch 0, under which every proof and header of the home is verified
+    /// and from which each later committee is admitted only when the one
+    /// before it certified it.
+    pub trust: ForeignHomeTrust,
     /// The home's JSON-RPC address; finalized headers are read from the
     /// WebSocket at the same address. A later add of the same home with
     /// another address moves every policy of that home to it.
     pub rpc_address: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ForeignHome {
-    /// The deployment's name: one per consensus key and genesis.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// The deployment's name: one per genesis and committee of epoch 0.
     pub(crate) fn deployment(&self) -> String {
-        let key = self.consensus_key.trim_start_matches("0x").to_lowercase();
-        format!("{key}/{}", hex::encode(self.genesis_id))
+        format!(
+            "{}/{}",
+            hex::encode(self.trust.genesis),
+            hex::encode(self.trust.activation_commitment)
+        )
     }
 }
 
@@ -254,7 +259,8 @@ impl ForeignPolicies {
     }
 
     /// [`Self::add`], reaching the home through `transport`, which is not
-    /// trusted: everything it carries is verified under `home`'s key.
+    /// trusted: everything it carries is verified under `home`'s committee
+    /// schedule.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn add_with_transport(
         self: &Arc<Self>,
@@ -269,11 +275,13 @@ impl ForeignPolicies {
             registry: Arc::downgrade(self),
             deployment: deployment.clone(),
         });
-        let (key, genesis_id) = (home.consensus_key.clone(), home.genesis_id);
+        let schedule = home.trust.schedule()?;
         let (edge, timeout) = (edge.clone(), tuning.request_timeout);
         self.route_to(policy_id, &deployment, &home.rpc_address, async move {
-            let provider =
-                ForeignProvider::connect(transport, &key, genesis_id, listener, &edge).await?;
+            let provider = Box::pin(ForeignProvider::connect(
+                transport, schedule, listener, &edge,
+            ))
+            .await?;
             Ok(Arc::new(
                 VeraDocumentACP::new(Arc::new(provider)).on_network(&edge, timeout),
             ))

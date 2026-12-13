@@ -19,10 +19,10 @@
 use std::iter;
 use std::sync::Arc;
 
-use acp_light_client::{AcpTransport, ProofClient, SyncState};
+use acp_light_client::{AcpTransport, FollowError, ProofClient, SyncState};
 use alloy_primitives::B256;
 use regolith::sync::Mutex;
-use vera_domain::{AncestryProof, BlockId, ConsensusPublicKey};
+use vera_domain::{AncestryProof, BlockId, LightBlockError};
 
 use crate::provider::ProviderError;
 
@@ -72,7 +72,6 @@ impl<F> HeldHeight for F where F: Fn() -> Option<u64> {}
 /// The revisions of one home proven to descend from its configured genesis.
 pub(super) struct Lineage {
     transport: Arc<dyn AcpTransport>,
-    trusted: ConsensusPublicKey,
     genesis: BlockId,
     anchors: Mutex<Vec<Anchor>>,
     #[cfg(test)]
@@ -80,14 +79,9 @@ pub(super) struct Lineage {
 }
 
 impl Lineage {
-    pub(super) fn new(
-        transport: Arc<dyn AcpTransport>,
-        trusted: ConsensusPublicKey,
-        genesis: [u8; 32],
-    ) -> Self {
+    pub(super) fn new(transport: Arc<dyn AcpTransport>, genesis: [u8; 32]) -> Self {
         Self {
             transport,
-            trusted,
             genesis: BlockId(B256::from(genesis)),
             anchors: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -122,7 +116,8 @@ impl Lineage {
 
     /// Whether `revision` descends from the genesis: what its block says of
     /// it when it does, `None` when the genesis is shown not to be its
-    /// ancestor. The block is checked under the trusted key and the proof
+    /// ancestor. The block is checked under the home's committee schedule,
+    /// which the proof client follows into its epoch, and the proof
     /// against the ancestry that block commits to, so neither answer is
     /// taken from the home. An error is a home that has not proven it yet.
     #[cfg(test)]
@@ -162,8 +157,17 @@ impl Lineage {
             .get_light_block(revision.height)
             .await
             .map_err(|error| ProviderError::Query(format!("ancestry block: {error}")))?;
-        let block = vera_domain::verify_finalized_block(&light, &self.trusted)
-            .map_err(|error| ProviderError::Query(format!("ancestry block: {error}")))?;
+        // The schedule follow's state is large; it lives on the heap so a
+        // caller's stack does not carry it.
+        let block = Box::pin(proofs.verify_finalized_block(&light))
+            .await
+            .map_err(|error| {
+                unproven(
+                    error.downcast_ref::<LightBlockError>(),
+                    error.downcast_ref::<FollowError>(),
+                    &error,
+                )
+            })?;
         if block.height != revision.height || block.module_state_root != revision.root {
             return Err(ProviderError::Query(
                 "ancestry block differs from the verified revision".into(),
@@ -284,6 +288,29 @@ impl Lineage {
         }
         *anchors = retained;
     }
+}
+
+/// A block the home's committee schedule does not verify. One in an epoch
+/// whose committee the home has not proven yet, or whose evidence could not
+/// be read or did not verify, is retryably unavailable: the home's next
+/// evidence may prove it. Any other failure is the block's own.
+fn unproven(
+    block: Option<&LightBlockError>,
+    follow: Option<&FollowError>,
+    error: &dyn std::fmt::Display,
+) -> ProviderError {
+    if let Some(LightBlockError::UntrustedFinalityEpoch(epoch)) = block {
+        return ProviderError::Unavailable(format!(
+            "the foreign home has not proven its committee of epoch {epoch}: the revision \
+             is read again once the home serves that committee's evidence"
+        ));
+    }
+    if let Some(follow) = follow {
+        return ProviderError::Unavailable(format!(
+            "the foreign home's committees are not proven: {follow}"
+        ));
+    }
+    ProviderError::Query(format!("ancestry block: {error}"))
 }
 
 #[cfg(test)]

@@ -93,6 +93,7 @@ mod dac {
     mod query {
         mod with_cid_shared_field;
     }
+    mod foreign_home_trust;
     mod owed_drain_retry;
     mod query_fast_path;
     mod register_and_delete;

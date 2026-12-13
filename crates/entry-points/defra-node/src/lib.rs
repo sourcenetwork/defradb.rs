@@ -193,7 +193,10 @@ pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
 #[cfg(feature = "vera")]
+pub use vera::vera_rs::ForeignHomeTrust;
+#[cfg(feature = "vera")]
 pub use vera::vera_rs::Mldsa65FinalityConfig;
+#[cfg(feature = "vera")]
 pub use vera::ForeignHome;
 #[cfg(feature = "vera")]
 pub use vera_config::{VeraActor, VeraConfig};

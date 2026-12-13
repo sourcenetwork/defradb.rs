@@ -63,6 +63,12 @@ pub use worker::NativeWorker;
 pub use vera_client::HybridRpcEndpoint;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod foreign_home_trust;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod test_home;
+#[cfg(not(target_arch = "wasm32"))]
+pub use foreign_home_trust::ForeignHomeTrust;
+#[cfg(not(target_arch = "wasm32"))]
 mod home_trust;
 #[cfg(not(target_arch = "wasm32"))]
 pub use home_trust::HomeTrust;

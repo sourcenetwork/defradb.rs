@@ -6,15 +6,15 @@ use futures::future::BoxFuture;
 use futures::FutureExt as _;
 use regolith::sync::{Atom, SegQueue};
 use serde_json::Value;
-use vera_domain::testing::TestDeployment;
 use vera_domain::Block;
 
 use super::*;
+use crate::vera_rs::test_home::TestHome;
 
 /// A home serving one of its histories by height, with the ancestry proofs
 /// that history gives, and nothing below its pruned floor.
 struct Home {
-    deployment: TestDeployment,
+    deployment: TestHome,
     histories: Vec<Vec<Block>>,
     serving: AtomicUsize,
     proof_history: AtomicUsize,
@@ -27,7 +27,7 @@ struct Home {
 }
 
 impl Home {
-    fn new(deployment: TestDeployment, histories: Vec<Vec<Block>>) -> Arc<Self> {
+    fn new(deployment: TestHome, histories: Vec<Vec<Block>>) -> Arc<Self> {
         Arc::new(Self {
             deployment,
             histories,
@@ -40,11 +40,7 @@ impl Home {
         })
     }
 
-    fn with_span(
-        deployment: TestDeployment,
-        histories: Vec<Vec<Block>>,
-        max_span: u64,
-    ) -> Arc<Self> {
+    fn with_span(deployment: TestHome, histories: Vec<Vec<Block>>, max_span: u64) -> Arc<Self> {
         Arc::new(Self {
             deployment,
             histories,
@@ -124,6 +120,8 @@ impl AcpTransport for Home {
                     .light_block(&self.history()[height(0) as usize]),
             )
             .map_err(TransportError::other),
+            // The home proves no committee after epoch 0.
+            "vera_getMldsa65CommitteeEvidence" => Ok(Value::Null),
             _ => Err(TransportError::other(method)),
         };
         async move { answer }.boxed()
@@ -135,10 +133,13 @@ impl AcpTransport for Home {
 }
 
 fn lineage(home: &Arc<Home>, genesis: &Block) -> (Lineage, ProofClient) {
-    let key = home.deployment.key();
     let transport: Arc<dyn AcpTransport> = home.clone();
-    let proofs = ProofClient::with_transport(Arc::clone(&transport), key);
-    (Lineage::new(transport, key, genesis.id().0 .0), proofs)
+    let schedule = Arc::new(acp_light_client::FollowedSchedule::new(
+        home.deployment.schedule(genesis),
+        Arc::clone(&transport),
+    ));
+    let proofs = ProofClient::with_followed_schedule(Arc::clone(&transport), schedule);
+    (Lineage::new(transport, genesis.id().0 .0), proofs)
 }
 
 /// The first revision is proven from the genesis, a later one from the
@@ -146,7 +147,7 @@ fn lineage(home: &Arc<Home>, genesis: &Block) -> (Lineage, ProofClient) {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_revision_is_proven_from_the_newest_anchor_below_it() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let history = deployment.chain(5, 0x11);
     let genesis = history[0].clone();
     let home = Home::new(deployment, vec![history]);
@@ -179,7 +180,7 @@ async fn a_revision_is_proven_from_the_newest_anchor_below_it() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_pruned_home_proves_from_an_anchor_it_retains() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let history = deployment.chain(6, 0x11);
     let genesis = history[0].clone();
     let home = Home::new(deployment, vec![history]);
@@ -209,7 +210,7 @@ async fn a_pruned_home_proves_from_an_anchor_it_retains() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_revision_beyond_the_genesis_span_is_proven_from_an_anchor() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let history = deployment.chain(7, 0x11);
     let genesis = history[0].clone();
     let home = Home::with_span(deployment, vec![history], 4);
@@ -239,7 +240,7 @@ async fn a_revision_beyond_the_genesis_span_is_proven_from_an_anchor() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn another_history_under_the_same_key_is_refused() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let configured = deployment.chain(3, 0x11);
     let mut other = vec![deployment.block(0, B256::ZERO, 0, B256::repeat_byte(0x22))];
     for _ in 0..4 {
@@ -267,7 +268,7 @@ async fn another_history_under_the_same_key_is_refused() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_proof_that_verifies_neither_genesis_is_retryable() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let configured = deployment.chain(4, 0x11);
     let mut other = vec![deployment.block(0, B256::ZERO, 0, B256::repeat_byte(0x22))];
     for _ in 0..4 {
@@ -290,7 +291,7 @@ async fn a_proof_that_verifies_neither_genesis_is_retryable() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn an_anchor_a_later_term_voided_refuses_nothing() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let before = deployment.chain(3, 0x11);
     let mut after = before[..=2].to_vec();
     for _ in 0..2 {
@@ -326,7 +327,7 @@ async fn an_anchor_a_later_term_voided_refuses_nothing() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_read_that_started_earlier_does_not_drop_a_kept_anchor() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let history = deployment.chain(6, 0x11);
     let genesis = history[0].clone();
     let home = Home::new(deployment, vec![history]);
@@ -364,5 +365,31 @@ async fn a_read_that_started_earlier_does_not_drop_a_kept_anchor() {
             .unwrap()
             .is_some(),
         "the anchor at the height the light client holds is still kept"
+    );
+}
+
+/// A revision in an epoch whose committee the home has not proven is
+/// retryably unavailable, naming the epoch, and never decided.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_home_trust")]
+async fn a_revision_in_an_epoch_the_home_has_not_proven_is_unavailable() {
+    let deployment = TestHome::with_epoch_length(7, 4);
+    let history = deployment.chain(5, 0x11);
+    let genesis = history[0].clone();
+    let home = Home::new(deployment, vec![history]);
+    let (lineage, proofs) = lineage(&home, &genesis);
+    // Following the schedule waits on the network runtime's clock, as a
+    // read does inside `edge::compat`.
+    let error = edge::compat(lineage.proves(&proofs, home.revision(5)))
+        .await
+        .expect_err("the committee of epoch 1 is not proven");
+    assert!(
+        matches!(
+            &error,
+            ProviderError::Unavailable(message)
+                if message == "the foreign home's committees are not proven: \
+                    the node has no ML-DSA-65 committee evidence for epoch 1"
+        ),
+        "{error}"
     );
 }
