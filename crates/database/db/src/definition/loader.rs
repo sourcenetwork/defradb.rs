@@ -133,10 +133,13 @@ where
 
 /// Get all version IDs for a collection.
 ///
-/// This returns the collection ID itself (as the initial version) plus all
-/// additional version IDs found in the `/collection/version/{collectionID}/*` index.
+/// This returns the version IDs found in the
+/// `/collection/version/{collectionID}/*` index. The collection ID itself is
+/// included as the initial version when its definition exists, even on stores
+/// written before the version index was complete.
 ///
-/// Matches Go's `description.GetCollectionVersionIDs`.
+/// Unlike Go's `description.GetCollectionVersionIDs`, a missing initial
+/// definition is not synthesized into the result.
 ///
 /// # Arguments
 ///
@@ -145,13 +148,12 @@ where
 ///
 /// # Returns
 ///
-/// A list of version IDs, starting with the collection ID itself.
+/// Indexed version IDs, with the collection ID first when indexed or stored.
 pub async fn get_collection_version_ids(
     systemstore: &NamespaceView,
     collection_id: &str,
 ) -> Result<Vec<String>> {
-    // The collection ID is always the first version
-    let mut version_ids = vec![collection_id.to_string()];
+    let mut version_ids = Vec::new();
 
     // Iterate over the version index to find additional versions
     let prefix = CollectionVersionKey::collection_prefix(collection_id);
@@ -165,7 +167,9 @@ pub async fn get_collection_version_ids(
                 // Key format: /collection/version/{collectionID}/{versionID}
                 let key_str = String::from_utf8_lossy(&kv.key);
                 if let Some(version_id) = key_str.rsplit('/').next() {
-                    if !version_id.is_empty() && version_id != collection_id {
+                    if !version_id.is_empty()
+                        && !version_ids.iter().any(|known| known == version_id)
+                    {
                         version_ids.push(version_id.to_string());
                     }
                 }
@@ -179,6 +183,22 @@ pub async fn get_collection_version_ids(
     }
 
     iter.close().await.map_err(Error::Storage)?;
+
+    if let Some(position) = version_ids
+        .iter()
+        .position(|version_id| version_id == collection_id)
+    {
+        if position != 0 {
+            let collection_id = version_ids.remove(position);
+            version_ids.insert(0, collection_id);
+        }
+    } else if systemstore
+        .has(&CollectionKey::new(collection_id).bytes())
+        .await
+        .map_err(Error::from)?
+    {
+        version_ids.insert(0, collection_id.to_string());
+    }
 
     tracing::debug!(
         collection_id = %collection_id,
@@ -230,6 +250,7 @@ pub(crate) async fn get_collections_by_collection_id_known(
     );
 
     let mut collections = Vec::with_capacity(version_ids.len());
+    let mut missing_versions = Vec::new();
 
     // Load each version
     for version_id in &version_ids {
@@ -290,17 +311,21 @@ pub(crate) async fn get_collections_by_collection_id_known(
                 collections.push(collection);
             }
             Ok(None) => {
-                // Version in index but definition missing - log warning but continue
-                tracing::warn!(
-                    version_id = %version_id,
-                    collection_id = %collection_id,
-                    "Collection version in index but definition not found"
-                );
+                missing_versions.push(version_id.clone());
             }
             Err(e) => {
                 return Err(Error::from(e));
             }
         }
+    }
+
+    if !missing_versions.is_empty() {
+        tracing::warn!(
+            collection_id = %collection_id,
+            count = missing_versions.len(),
+            version_ids = ?missing_versions,
+            "Collection version index entries have no matching definitions"
+        );
     }
 
     tracing::debug!(

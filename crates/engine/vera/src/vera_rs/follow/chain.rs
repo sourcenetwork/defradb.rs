@@ -68,9 +68,13 @@ impl ProviderChain {
             .map_err(unavailable)
     }
 
-    async fn require_replay_signing_key(&self, request: &NativeRequest) -> crate::Result<()> {
+    /// Checks that the active term certifies the key a hybrid replay was
+    /// signed with. `Ok(false)` when the term holds no binding for the signer:
+    /// a take-over at a cut before its enrollment removed it, so this device
+    /// cannot send the request, and the check is deferred like a backup's.
+    async fn require_replay_signing_key(&self, request: &NativeRequest) -> crate::Result<bool> {
         let NativeRequest::Hybrid(request) = request else {
-            return Ok(());
+            return Ok(true);
         };
         let headers = self.light_client.header_chain();
         let term = headers
@@ -88,9 +92,9 @@ impl ProviderChain {
                 "the certified term changed while checking the hybrid replay key",
             ));
         }
-        let record = response.record.value.ok_or_else(|| {
-            unavailable("the active term has no binding for the hybrid replay signer")
-        })?;
+        let Some(record) = response.record.value else {
+            return Ok(false);
+        };
         let binding = CommandKeyRecord::decode(&record).map_err(unavailable)?;
         if request.generation() != binding.generation {
             return Err(unavailable(format!(
@@ -105,7 +109,7 @@ impl ProviderChain {
                     "the active term certifies a different key for the hybrid replay signer",
                 )
             })?;
-        Ok(())
+        Ok(true)
     }
 
     /// Sends `wire` until it is confirmed at a revision the newest certified
@@ -128,7 +132,12 @@ impl ProviderChain {
                 }
             },
             || async {
-                self.require_replay_signing_key(&request).await?;
+                if !self.require_replay_signing_key(&request).await? {
+                    standby.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return Err(unavailable(
+                        "the active term has no binding for the hybrid replay signer",
+                    ));
+                }
                 match self.client.send(wire).await {
                     Ok(_) => Ok(true),
                     Err(error) if error.client_error().is_some_and(ClientError::standby) => {

@@ -404,6 +404,7 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_hybrid_worker_signing")]
 async fn a_competing_hybrid_rotation_blocks_replay_before_submission() {
     rotated_takeover(true).await;
 }

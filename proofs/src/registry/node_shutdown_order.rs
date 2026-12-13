@@ -52,6 +52,25 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/engine/storage/src/backends/regolith/post_commit.rs an_abort_waits_for_a_durable_retry_commits_post_commit_work",
     },
     Property {
+        // The pool's stop, which the database's close runs before regolith
+        // closes, waits for each blocking thread to run the jobs handed to it
+        // and stop, up to the pool's deadline. A compiled-query round on a
+        // blocking thread holds the runtime, and through it the cache
+        // directory's lock, so no round holds that lock once the node's
+        // shutdown returns: dropping the node then frees it, and the node
+        // opened again on the same directory finds it free. The wait is the
+        // caller's own when the waiting thread cannot start, under the same
+        // deadline, and the latch is counted out by each thread even when a
+        // job's value or an orphan it drains unwinds while being dropped.
+        family: "Node shutdown order",
+        name: "INV_CacheFreeOnReturn: when shutdown returns, no compiled-query round on a blocking thread still holds the cache lock, unless the pool's stop deadline gave up on it",
+        axis: Tla,
+        anchor: "crates/foundation/workers/src/pool/mod.rs PoolShared::all_stopped, Pool::stop, Pool::stopped; crates/foundation/workers/src/pool/blocking.rs Blocking::stopped; crates/database/db/src/compiled_queries/mod.rs run_round",
+        model_ref: "MC_NodeShutdown_{Green,Red_BlockingJobOutlivesStop}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/foundation/workers/src/pool/tests.rs stop_waits_for_a_running_blocking_job_to_drop_what_it_holds, a_blocking_jobs_panicking_destructor_does_not_hold_the_stop; crates/entry-points/defra-node/tests/compiled_queries.rs a_node_closed_and_reopened_two_hundred_times_never_finds_its_cache_locked",
+    },
+    Property {
         // A node dropped without shutdown aborts every task its shutdown set
         // holds, including the transaction sweep and Prolly reclaim. Drop
         // returns immediately, even while the node's pool is retained.
@@ -107,7 +126,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/vera-embedded/src/host/held.rs Held::replace, Held::watch, Asking; crates/engine/vera-embedded/src/host/switch.rs HostedNode::switch, Settling::settle, Settling::drop, settle, committed; crates/engine/vera-embedded/src/host/restart.rs HostedNode::start_again, HostedNode::stop_foreign; crates/engine/vera-embedded/src/host.rs HostedNode::stop, Reaper::drop, HostedNode::unless_stopped; crates/engine/vera-embedded/src/host/release.rs released; crates/engine/vera-embedded/src/link.rs Link::open; crates/entry-points/defra-node/src/lib.rs Node::shutdown",
         model_ref: "MC_EmbeddedVeraSwitch_{Green,Green_ReportFails,Red_WatchHolds,Red_AskStays,Red_NoReaper,Red_NoAbort,Red_NoSwitchDeadline,Red_KeepsHalted,Red_NoRestart,Red_LinkReopens,Red_NoReleaseWait,Red_KeepsDevice,Red_ReportForgetsCommit,Red_DropKeepsHalted,Red_ReportKeepsLink,Red_EmptyRewritesDevice,Red_RecognizesByTerm}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/switching.rs two_devices_switch_the_active_role_and_settle_what_the_backup_owed; crates/entry-points/defra-node/tests/embedded_vera/switch_recovery.rs a_stop_during_a_switch_starts_no_node, a_stop_during_a_switch_waits_for_the_node, a_failed_follow_report_leaves_the_started_backup_running, a_dropped_switch_leaves_a_recoverable_slot; crates/engine/vera-embedded/src/host/tests.rs a_stop_dropped_while_a_call_reads_the_node_still_stops_it; crates/engine/vera-embedded/src/host/switch/tests.rs a_refused_certificate_of_an_earlier_term_is_no_commit",
+        bound_by: "crates/entry-points/defra-node/tests/embedded_vera/switching.rs two_devices_switch_the_active_role_and_settle_what_the_backup_owed; crates/entry-points/defra-node/tests/embedded_vera/switch_recovery.rs a_stopped_takeover_restarts_with_the_devices_own_voter, a_stop_during_a_switch_starts_no_node, a_stop_during_a_switch_waits_for_the_node, a_failed_follow_report_leaves_the_started_backup_running, a_dropped_switch_leaves_a_recoverable_slot; crates/engine/vera-embedded/src/host/tests.rs a_stop_dropped_while_a_call_reads_the_node_still_stops_it; crates/engine/vera-embedded/src/host/switch/tests.rs a_refused_certificate_of_an_earlier_term_is_no_commit",
     },
     Property {
         // The host changes the hosted Vera node's devices beside switches,

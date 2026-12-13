@@ -463,6 +463,7 @@ async fn sealed_bulletin_opt_in_survives_a_hosted_restart() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_hybrid_worker_signing")]
 async fn staged_hybrid_worker_activates_only_after_certified_enrollment() {
     let directory = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();

@@ -73,6 +73,7 @@ fn configured_hybrid_signing_keeps_the_pending_command_and_sequence() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.acp.vera_hybrid_worker_signing")]
 fn pending_rotation_keeps_the_signature_of_the_key_it_replaces() {
     let root = tempfile::tempdir().unwrap();
     let keyring = Arc::new(FileKeyring::open(root.path().join("keys"), b"password").unwrap());
@@ -111,4 +112,43 @@ fn pending_rotation_keeps_the_signature_of_the_key_it_replaces() {
         .unwrap();
     assert_eq!(worker.recover_wire(&original).unwrap(), original);
     assert_eq!(worker.pending(), Some(original.as_slice()));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_hybrid_worker_signing")]
+fn a_worker_reopened_without_a_retained_keyring_activates_a_certified_rotation() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = Arc::new(FileKeyring::open(root.path().join("keys"), b"password").unwrap());
+    let directory = root.path().join("worker");
+    let genesis = [4; 32];
+    let replacement = {
+        let mut worker =
+            NativeWorker::open_with_keyring(&directory, keyring.clone(), 9001).unwrap();
+        let first = SigningKey::from_seed(&[3; 32]);
+        worker
+            .configure_hybrid_signing(
+                genesis,
+                CommandKeyRecord {
+                    public_key: first.public_key(),
+                    generation: 1,
+                    changed_at: 5,
+                },
+                first,
+            )
+            .unwrap();
+        worker.stage_hybrid_signing(genesis, 1).unwrap()
+    };
+
+    let mut reopened = NativeWorker::open(&directory, keyring.as_ref(), 9001).unwrap();
+    assert_eq!(reopened.verify_staged_rotation(&replacement).unwrap(), 2);
+    reopened
+        .activate_staged_key(
+            genesis,
+            CommandKeyRecord {
+                public_key: replacement.public_key,
+                generation: 2,
+                changed_at: 6,
+            },
+        )
+        .unwrap();
 }

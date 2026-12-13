@@ -31,8 +31,8 @@ crypto = { path = "../../foundation/crypto" }
 defra-core = { path = "../../foundation/defra-core" }
 
 # vera.rs's token claims, its typed policy commands and their relationship types.
-vera-crypto = "0.3.0"
-vera-modules = "0.3.0"
+vera-crypto = { version = "0.3.0", default-features = false }
+vera-modules = { version = "0.3.0", default-features = false, features = ["abi"] }
 vera-identity = "0.3.0"
 
 # The actor keys a delegation is signed with.

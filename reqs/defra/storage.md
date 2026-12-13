@@ -625,6 +625,15 @@ What a document is, how it is named (`defra.document.id`, in `document-id.md`), 
 
 A `[String]` field given a string list (`["bafyA", "bafyB", "bafyC"]`) and a `[DateTime]` field given a time list (`2026-07-07T12:00:00Z`, `2026-07-08T12:00:00Z`) are stored with every element present, in order.
 
+# `defra.document.datetime_array_roundtrip`: An unrelated update preserves stored DateTime arrays
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["mutation::add::field_kinds::typed_nillable_arrays::an_unrelated_update_preserves_stored_datetime_arrays", "db::read::index_string_timestamp::an_element_of_rfc3339_text_uses_the_datetime_array_index", "db::read::index_string_timestamp::a_rebuilt_datetime_array_index_matches_the_live_one"]
+
+Updating an unrelated field on a document with stored `[DateTime]` and `[DateTime!]` fields succeeds without resending either array. Both arrays read back in their original order, with null elements in their original positions and every non-null element keeping the same numeric timestamp, including fractional seconds.
+
+After building an index from stored `[DateTime!]` values, an element equality lookup matches the exact timestamp, not a neighboring timestamp with a different fraction. A later rebuild preserves the results of that lookup on the live index.
+
 # `defra.collection.deterministic_id`: Collection IDs are deterministic
 
 - **Parents:** ["defra.collection"]

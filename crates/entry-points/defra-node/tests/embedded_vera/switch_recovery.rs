@@ -135,6 +135,22 @@ fn a_stopped_takeover_restarts_with_the_devices_own_voter() {
             matches!(&error, Error::Host(error) if !error.node_runs()),
             "{error}"
         );
+
+        // A follow of the laptop after the failed take-over finds no node to
+        // switch, and leaves the slot for the restart below.
+        let switching = stranded.paired.switching().expect("switching");
+        let laptop: [u8; 32] = switching.devices[0]
+            .key
+            .as_ref()
+            .try_into()
+            .expect("a transport key");
+        let mut to_laptop = stranded.certificate.change;
+        to_laptop.holder = laptop.into();
+        assert!(matches!(
+            hosted.follow(certify(to_laptop)).await,
+            Err(Error::Host(HostError::NotRunning))
+        ));
+
         hosted
             .restart(active(&stranded))
             .await

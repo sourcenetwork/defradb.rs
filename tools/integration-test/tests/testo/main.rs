@@ -26,4 +26,5 @@ mod searchable_encryption;
 mod signature;
 mod subscription;
 mod txn;
+mod vector_drop_pending;
 mod view;

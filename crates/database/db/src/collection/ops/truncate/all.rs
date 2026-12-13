@@ -12,20 +12,28 @@ where
     /// index entries, keeping the collection; the number of documents.
     ///
     /// Deletes run in chunks, so no one transaction holds the whole write set.
-    pub(super) async fn truncate_all(self: &Arc<Self>, collection: &Collection) -> Result<usize>
+    pub(super) async fn truncate_all(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        collection: &Collection,
+    ) -> Result<usize>
     where
         S: 'static,
     {
         // `@chunk` collections go first. If a parent is written meanwhile, the worst
-        // case is stray chunks no parent shows.
+        // case is stray chunks no parent shows. Each chunk write still authorizes
+        // against the parent collection's ID inside its write transaction.
+        let auth_collection_id = collection.collection_id();
         for chunked in &collection.schema().chunked_fields {
             let name = chunked.collection(collection.name());
             let chunks_col = self
                 .get_collection(&name)?
                 .ok_or(Error::CollectionNotFound(name))?;
-            self.truncate_documents(&chunks_col).await?;
+            self.truncate_documents(context, auth_collection_id, &chunks_col)
+                .await?;
         }
-        self.truncate_documents(collection).await
+        self.truncate_documents(context, auth_collection_id, collection)
+            .await
     }
 
     /// Every document is marked deleted before any chunk is purged. A purge
@@ -34,19 +42,32 @@ where
     /// local writer of these documents can commit, and each purge attempt
     /// meets only creates, deletes and merges from peers
     /// (proofs/tla/TruncateUnderWriters.tla).
-    async fn truncate_documents(self: &Arc<Self>, collection: &Collection) -> Result<usize>
+    async fn truncate_documents(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        auth_collection_id: &str,
+        collection: &Collection,
+    ) -> Result<usize>
     where
         S: 'static,
     {
         let doc_ids = self.collect_doc_short_ids(collection).await?;
         for chunk in doc_ids.chunks(CHUNK_SIZE) {
-            self.mark_chunk_deleted(collection, chunk).await?;
+            self.mark_chunk_deleted(context, auth_collection_id, collection, chunk)
+                .await?;
         }
         for chunk in doc_ids.chunks(CHUNK_SIZE) {
             self.truncate_chunk(collection, chunk).await?;
         }
         self.truncate_deferred_indexes(collection).await?;
-        self.truncate_collection_metadata(collection).await?;
+        // When there were no documents to mark (e.g. a materialized view cache
+        // or SE-only replicator entries), authorize the metadata write inside
+        // its committing transaction. When deletion markers already committed
+        // above, finish purging the already-authorized delete without stranding
+        // marked documents' blocks.
+        let metadata_auth = doc_ids.is_empty().then_some((context, auth_collection_id));
+        self.truncate_collection_metadata(metadata_auth, collection)
+            .await?;
         // The rows name blocks this truncate deleted; a reader holding a
         // cursor before them is told to resync instead.
         crate::event::update_retention::drop_rows(self, collection.resolved_root_id()).await?;
@@ -83,18 +104,33 @@ where
     /// writes, so an update never makes it run again.
     async fn mark_chunk_deleted(
         self: &Arc<Self>,
+        context: &RequestContext,
+        auth_collection_id: &str,
         collection: &Collection,
         doc_short_ids: &[u64],
     ) -> Result<()>
     where
         S: 'static,
     {
+        let db = Arc::clone(self);
+        let context = context.clone();
+        let auth_collection_id = auth_collection_id.to_owned();
         let collection = collection.clone();
         let doc_short_ids = doc_short_ids.to_vec();
         self.transact_db(move |txn| {
+            let db = Arc::clone(&db);
+            let context = context.clone();
+            let auth_collection_id = auth_collection_id.clone();
             let collection = collection.clone();
             let doc_short_ids = doc_short_ids.clone();
             Box::pin(async move {
+                db.check_collection_access_in_txn(
+                    &context,
+                    txn.acpstore()?,
+                    &auth_collection_id,
+                    acp::nac::NodePermission::CollectionTruncate,
+                )
+                .await?;
                 let datastore = txn.datastore()?;
                 for &doc_short_id in &doc_short_ids {
                     collection
@@ -186,14 +222,33 @@ where
 
     /// Delete collection-level metadata (index entries, collection heads and
     /// the collection DAG) in one engine-retried write transaction.
-    async fn truncate_collection_metadata(self: &Arc<Self>, collection: &Collection) -> Result<()>
+    async fn truncate_collection_metadata(
+        self: &Arc<Self>,
+        auth: Option<(&RequestContext, &str)>,
+        collection: &Collection,
+    ) -> Result<()>
     where
         S: 'static,
     {
+        let db = Arc::clone(self);
+        let auth = auth.map(|(ctx, cid)| (ctx.clone(), cid.to_owned()));
         let collection = collection.clone();
         self.transact_db(move |txn| {
+            let db = Arc::clone(&db);
+            let auth = auth.clone();
             let collection = collection.clone();
-            Box::pin(async move { Self::truncate_metadata_in(txn, &collection).await })
+            Box::pin(async move {
+                if let Some((context, auth_collection_id)) = auth {
+                    db.check_collection_access_in_txn(
+                        &context,
+                        txn.acpstore()?,
+                        &auth_collection_id,
+                        acp::nac::NodePermission::CollectionTruncate,
+                    )
+                    .await?;
+                }
+                Self::truncate_metadata_in(txn, &collection).await
+            })
         })
         .await
     }

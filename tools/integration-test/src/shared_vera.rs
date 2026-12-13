@@ -4,8 +4,8 @@
 //!
 //! The node runs in the test process (`vera_embedded::HostedNode`) and serves
 //! its JSON-RPC methods on a loopback port; each DefraDB node reaches it there
-//! through vera.rs document ACP and verifies every read against its consensus
-//! key, so a policy, document or relationship one node writes is what every
+//! through vera.rs document ACP and verifies every read against the home's
+//! committee schedule, which the fixture supplies as the node's home trust, so a policy, document or relationship one node writes is what every
 //! other node decides on.
 
 use std::net::{Ipv4Addr, SocketAddr};

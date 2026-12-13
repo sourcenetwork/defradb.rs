@@ -27,6 +27,10 @@ pub struct NativeWorker {
     confirmed: Journal,
     hybrid: Option<HybridSigning>,
     staged_key: Option<SigningKey>,
+    /// The rotation key seeds of generations 2 and later the keyring held at
+    /// open, in generation order, so a reopened worker activates a certified
+    /// rotation without a retained keyring.
+    rotation_seeds: Vec<Zeroizing<Vec<u8>>>,
     keyring: Option<Arc<dyn keyring::Keyring>>,
 }
 
@@ -57,12 +61,20 @@ impl NativeWorker {
         let confirmed =
             Journal::open(&directory.join(CONFIRMED), journal.next_sequence()).map_err(failure)?;
         let staged_key = load_signing_key(keyring, &signing_key_name(&journal, 1))?;
+        let mut rotation_seeds = Vec::new();
+        while let Some(seed) = load_seed(
+            keyring,
+            &signing_key_name(&journal, rotation_seeds.len() as u64 + 2),
+        )? {
+            rotation_seeds.push(seed);
+        }
         Ok(Self {
             journal,
             note,
             confirmed,
             hybrid: None,
             staged_key,
+            rotation_seeds,
             keyring: None,
         })
     }
@@ -190,6 +202,13 @@ impl NativeWorker {
     }
 
     fn stored_rotation_key(&self, generation: u64) -> crate::Result<SigningKey> {
+        let loaded = generation
+            .checked_sub(2)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| self.rotation_seeds.get(index));
+        if let Some(seed) = loaded {
+            return signing_key(seed);
+        }
         let keyring = self
             .keyring
             .as_deref()
@@ -333,17 +352,27 @@ fn load_signing_key(
     keyring: &dyn keyring::Keyring,
     name: &str,
 ) -> crate::Result<Option<SigningKey>> {
+    load_seed(keyring, name)?
+        .map(|seed| signing_key(&seed))
+        .transpose()
+}
+
+fn load_seed(
+    keyring: &dyn keyring::Keyring,
+    name: &str,
+) -> crate::Result<Option<Zeroizing<Vec<u8>>>> {
     match keyring.get(name) {
-        Ok(seed) => {
-            let seed = seed
-                .as_slice()
-                .try_into()
-                .map_err(|_| failure("invalid device-local hybrid command seed length"))?;
-            Ok(Some(SigningKey::from_seed(seed)))
-        }
+        Ok(seed) => Ok(Some(seed)),
         Err(keyring::Error::NotFound(_)) => Ok(None),
         Err(error) => Err(failure(error)),
     }
+}
+
+fn signing_key(seed: &[u8]) -> crate::Result<SigningKey> {
+    let seed = seed
+        .try_into()
+        .map_err(|_| failure("invalid device-local hybrid command seed length"))?;
+    Ok(SigningKey::from_seed(seed))
 }
 
 #[cfg(test)]

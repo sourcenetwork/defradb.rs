@@ -147,9 +147,38 @@ where
         context: &defra_core::RequestContext,
         name: &str,
     ) -> Result<()> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await?;
         let mut txn = self.new_txn(false).await?;
+        // Authorize the whole removal set before deleting anything: a delete
+        // takes the named collection's `@chunk` collections with it, so a
+        // caller that may patch the parent but not a chunk collection is
+        // refused here (`defra.acp.nac_collection_scope.batches`).
+        let mut targets: Vec<Option<String>> = Vec::new();
+        let named = txn.get_collection(name).await?;
+        targets.push(named.as_ref().map(|col| col.collection_id().to_owned()));
+        if let Some(collection) = &named {
+            for chunked in &collection.schema().chunked_fields {
+                let chunks = chunked.collection(collection.name());
+                targets.push(
+                    txn.get_collection(&chunks)
+                        .await?
+                        .map(|col| col.collection_id().to_owned()),
+                );
+            }
+        }
+        for target in &targets {
+            if let Err(error) = self
+                .check_collection_or_node_access_in_txn(
+                    context,
+                    txn.acpstore()?,
+                    target.as_deref(),
+                    acp::nac::NodePermission::CollectionPatch,
+                )
+                .await
+            {
+                let _ = txn.discard();
+                return Err(error);
+            }
+        }
 
         match self.delete_collection_with_txn(&mut txn, name).await {
             Ok(deleted) => {
@@ -207,14 +236,16 @@ where
         names: Vec<String>,
         active_only: bool,
     ) -> Result<()> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await?;
         if names.is_empty() {
+            self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
+                .await?;
             return Err(Error::InvalidPatch(
                 "collection name required: pass at least one name to delete".into(),
             ));
         }
         if names.iter().any(String::is_empty) {
+            self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
+                .await?;
             return Err(Error::InvalidPatch("collection name can't be empty".into()));
         }
 
@@ -223,37 +254,97 @@ where
             .into_iter()
             .filter(|n| seen_names.insert(n.clone()))
             .collect();
-        let mut version_ids: Vec<String> = Vec::new();
-        let mut seen_versions = rapidhash::RapidHashSet::new();
 
-        if active_only {
+        let mut txn = self.new_txn(false).await?;
+        let outcome: Result<Vec<super::DeletedVersion>> = async {
+            let all_versions = self.get_all_collection_versions_with_txn(&txn).await?;
+            let mut version_ids: Vec<String> = Vec::new();
+            let mut seen_versions = rapidhash::RapidHashSet::new();
+            let mut checked_collections = rapidhash::RapidHashSet::new();
+            let mut missing_name: Option<String> = None;
+
+            // Check every collection named in the batch before mutating any of
+            // them (`defra.acp.nac_collection_scope.batches`). Resolve each
+            // target by its registered lookup name (`CollectionNameKey`) inside
+            // this transaction so renamed collections keep their registered
+            // lookup name just as `DB::get_collection` does.
             for name in &unique_names {
-                let col = self
-                    .get_collection(name)?
-                    .ok_or_else(|| Error::CollectionNotFound(name.clone()))?;
-                let vid = col.version_id().to_string();
-                if seen_versions.insert(vid.clone()) {
-                    version_ids.push(vid);
+                let mapped = {
+                    let systemstore = txn.systemstore()?;
+                    systemstore
+                        .get(&CollectionNameKey::new(name).bytes())
+                        .await
+                        .map_err(Error::from)?
+                };
+                // A name key holds either a version ID (the current format) or,
+                // for a collection written before that format, the serialized
+                // schema itself; `DbTxn::get_collection` decodes both, so this
+                // does too (`crates/database/db/src/txn/mod.rs`).
+                let active_version_id = mapped
+                    .as_deref()
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .filter(|text| !text.starts_with('{'))
+                    .map(str::to_owned);
+                let legacy_version_id = mapped.as_deref().and_then(|bytes| {
+                    serde_json::from_slice::<schema::CollectionVersion>(bytes)
+                        .ok()
+                        .map(|stored| stored.version_id)
+                });
+                let active = active_version_id
+                    .as_deref()
+                    .or(legacy_version_id.as_deref())
+                    .and_then(|vid| {
+                        all_versions
+                            .iter()
+                            .find(|v| v.version_id == vid && !v.is_placeholder)
+                    });
+                let target_id = active.map(|v| v.collection_id.clone());
+                if checked_collections.insert(target_id.clone()) {
+                    self.check_collection_or_node_access_in_txn(
+                        context,
+                        txn.acpstore()?,
+                        target_id.as_deref(),
+                        acp::nac::NodePermission::CollectionPatch,
+                    )
+                    .await?;
                 }
-            }
-        } else {
-            let all_versions = self.get_all_collection_versions().await?;
-            for name in &unique_names {
-                let col = self
-                    .get_collection(name)?
-                    .ok_or_else(|| Error::CollectionNotFound(name.clone()))?;
-                let collection_id = col.collection_id().to_string();
-                for v in &all_versions {
-                    if v.collection_id == collection_id
-                        && seen_versions.insert(v.version_id.clone())
-                    {
-                        version_ids.push(v.version_id.clone());
+                let Some(active) = active else {
+                    missing_name.get_or_insert_with(|| name.clone());
+                    continue;
+                };
+                if active_only {
+                    if seen_versions.insert(active.version_id.clone()) {
+                        version_ids.push(active.version_id.clone());
+                    }
+                } else {
+                    for v in &all_versions {
+                        if v.collection_id == active.collection_id
+                            && seen_versions.insert(v.version_id.clone())
+                        {
+                            version_ids.push(v.version_id.clone());
+                        }
                     }
                 }
             }
+            if let Some(missing) = missing_name {
+                return Err(Error::CollectionNotFound(missing));
+            }
+            self.delete_collection_versions_batch_with_txn(&mut txn, context, version_ids)
+                .await
         }
-
-        self.delete_collection_versions_batch_as(context, version_ids)
-            .await
+        .await;
+        match outcome {
+            Ok(deleted) => {
+                txn.commit().await?;
+                deleted
+                    .iter()
+                    .for_each(|deleted| self.after_version_deleted(deleted));
+                Ok(())
+            }
+            Err(error) => {
+                let _ = txn.discard();
+                Err(error)
+            }
+        }
     }
 }

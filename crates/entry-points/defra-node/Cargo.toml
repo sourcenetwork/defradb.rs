@@ -12,7 +12,9 @@ test = false
 
 [features]
 default = ["native", "vera", "wasmtime-runtime", "machine-code"]
-http = ["dep:defra-http", "dep:axum"]
+http = ["dep:defra-http", "defra-http/server", "dep:axum"]
+# HTTP/2 on the HTTP client and optional HTTP server (pulls `h2` and `tokio-util`).
+http2 = ["defra-http?/http2", "net/http2"]
 # The managed P2P system (transport kind, push options, KMS) without a transport:
 # what FFI needs on a node with no network. Every transport feature implies it.
 managed-p2p = ["dep:defra-p2p-adapter", "dep:kms", "dep:blockstore"]
@@ -92,7 +94,7 @@ axum = { workspace = true, optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # Optional — HTTP server
-defra-http = { path = "../../surfaces/http", optional = true }
+defra-http = { path = "../../surfaces/http", default-features = false, optional = true }
 
 # Optional — P2P replication over pinc
 p2p = { path = "../../database/p2p", optional = true }
@@ -106,7 +108,7 @@ telemetry = { path = "../../building-blocks/telemetry", default-features = false
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # HTTP on nuclei sockets.
-net = { path = "../../building-blocks/net" }
+net = { path = "../../building-blocks/net", default-features = false, features = ["client"] }
 # The process allocator of the `coding-session-bench` binary; the library sets
 # none.
 mimalloc.workspace = true
@@ -129,7 +131,7 @@ defra-p2p-adapter = { path = "../../surfaces/p2p-adapter", default-features = fa
 futures.workspace = true
 mantra-macros = "0.9"
 # The term certificates the device switching test approves as the deployment's operator.
-vera-client = "0.3.0"
+vera-client = { version = "0.3.0", default-features = false }
 # The genesis record of a home that lists several devices' voter keys, each
 # generated in its own device's directory.
 vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }

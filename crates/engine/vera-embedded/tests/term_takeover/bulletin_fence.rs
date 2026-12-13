@@ -8,6 +8,7 @@ use vera::VeraProvider as _;
 use vera_node::{DeviceKey, EmbeddedNode, SoloGenesis};
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_sealed_bulletin")]
 async fn bulletin_fences_follow_the_branch_that_survived_takeover() {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let roots = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];

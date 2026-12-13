@@ -178,7 +178,7 @@ graphql-parser = "0.4"
 # The router only: it is served by `net::server` on nuclei sockets, so the
 # tokio-bound `serve` and WebSocket features stay off.
 axum = { version = "0.8.9", default-features = false, features = ["form", "json", "matched-path", "original-uri", "query", "tower-log", "tracing"] }
-tower = { version = "0.5", features = ["limit"] }
+tower = { version = "0.5", default-features = false }
 tower-http = { version = "0.7", features = ["cors", "normalize-path", "trace"] }
 hyper = "1.9.0"
 
@@ -322,6 +322,7 @@ vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9
 vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
 vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
 vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
 vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
 vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
 

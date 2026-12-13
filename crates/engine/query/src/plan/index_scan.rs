@@ -49,6 +49,7 @@ pub struct IndexScanNode {
     stream: Option<Box<dyn DocStream>>,
     /// Current position in docs
     position: usize,
+    scan_budget: workers::Budget,
     /// Whether the node has been initialized
     initialized: bool,
     /// Optional fetcher for loading documents on-demand
@@ -79,6 +80,7 @@ impl IndexScanNode {
             docs: Vec::new(),
             stream: None,
             position: 0,
+            scan_budget: workers::Budget::new(super::scan::ROWS_PER_SLICE),
             initialized: false,
             fetcher: None,
             docs_provided: false,
@@ -224,7 +226,7 @@ impl PlanNode for IndexScanNode {
 
         if let Some(stream) = self.stream.as_mut() {
             loop {
-                let next = stream.next().await?;
+                let next = stream.next_with_budget(&mut self.scan_budget).await?;
                 self.index_fetches = self.index_fetches.max(stream.index_fetches());
                 let Some((document, deleted)) = next else {
                     break;
@@ -252,6 +254,7 @@ impl PlanNode for IndexScanNode {
                 return Ok(false);
             }
 
+            self.scan_budget.spend(1).await;
             let doc = &self.docs[self.position];
             self.position += 1;
 
@@ -499,6 +502,36 @@ mod tests {
             expected_index_name: "idx_test".to_string(),
             fetch_limit: None,
         }
+    }
+
+    #[test]
+    fn index_scan_yields_across_successive_pulls() {
+        workers::block_on(async {
+            let rows = super::super::scan::ROWS_PER_SLICE as usize;
+            let docs = (0..rows)
+                .map(|row| {
+                    let mut doc = Doc::new(1);
+                    doc.set_doc_id(row.to_string());
+                    doc
+                })
+                .collect();
+            let mut scan =
+                make_index_scan_node(IndexScanType::ExactMatch { values: vec![] }).with_docs(docs);
+            scan.init().await.unwrap();
+
+            for row in 0..rows {
+                {
+                    let mut next = std::pin::pin!(scan.next());
+                    if row + 1 == rows {
+                        assert!(futures::poll!(next.as_mut()).is_pending());
+                    }
+                    assert!(next.await.unwrap());
+                }
+                assert_eq!(scan.value().doc_id(), Some(row.to_string().as_str()));
+            }
+            assert!(!scan.next().await.unwrap());
+        })
+        .unwrap()
     }
 
     #[test]

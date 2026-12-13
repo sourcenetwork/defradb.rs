@@ -193,7 +193,60 @@ impl RpcTransport for EmbeddedTransport {
                     .query()
                     .await
                     .map_err(|error| unavailable(error.to_string()))?;
-                loop {
+                // Subscribe before reading the status, so no header that
+                // reaches the head finalizes unseen between the two.
+                const SUBSCRIBE_HEADERS: &str = "vera_subscribeHeaders";
+                let mut headers = bounded(
+                    &self.edge,
+                    SUBSCRIBE_HEADERS,
+                    crate::deadline::SUBSCRIPTION,
+                    target.rpc.subscribe(SUBSCRIBE_HEADERS, Vec::new(), 8),
+                )
+                .await
+                .map_err(client_error)?
+                .map_err(|error| client_error(Failure::from_node(SUBSCRIBE_HEADERS, error)))?;
+                let status = call_on(
+                    self,
+                    &target.rpc,
+                    "vera_nodeStatus",
+                    serde_json::json!([]),
+                    64 << 10,
+                    self.request_timeout,
+                )
+                .await
+                .map_err(client_error)?;
+                let status: vera_client::NodeStatus =
+                    serde_json::from_value(status).map_err(ClientError::from)?;
+                if status.chain_id != deployment {
+                    return Err(
+                        ClientError::InvalidResponse("holder status names another chain").into(),
+                    );
+                }
+                let mut reached = status
+                    .finalized_height
+                    .is_some_and(|height| height >= head.height);
+                while !reached {
+                    let next = bounded(
+                        &self.edge,
+                        SUBSCRIBE_HEADERS,
+                        self.request_timeout,
+                        headers.next::<vera_domain::GossipHeader>(),
+                    )
+                    .await
+                    .map_err(client_error)?;
+                    let header = match next {
+                        Some(Ok(header)) => header,
+                        Some(Err(error)) => {
+                            return Err(
+                                client_error(Failure::from_node(SUBSCRIBE_HEADERS, error)).into()
+                            );
+                        }
+                        None => {
+                            return Err(unavailable(
+                                "Vera holder header subscription ended".into(),
+                            ));
+                        }
+                    };
                     if !self
                         .rpc
                         .target()
@@ -203,31 +256,13 @@ impl RpcTransport for EmbeddedTransport {
                             "Vera holder changed while reading its finalized head".into(),
                         ));
                     }
-                    let status = call_on(
-                        self,
-                        &target.rpc,
-                        "vera_nodeStatus",
-                        serde_json::json!([]),
-                        64 << 10,
-                        self.request_timeout,
-                    )
-                    .await
-                    .map_err(client_error)?;
-                    let status: vera_client::NodeStatus =
-                        serde_json::from_value(status).map_err(ClientError::from)?;
-                    if status.chain_id != deployment {
+                    if header.chain_id != deployment {
                         return Err(ClientError::InvalidResponse(
-                            "holder status names another chain",
+                            "holder header names another chain",
                         )
                         .into());
                     }
-                    if status
-                        .finalized_height
-                        .is_some_and(|height| height >= head.height)
-                    {
-                        break;
-                    }
-                    self.edge.sleep(std::time::Duration::from_millis(50)).await;
+                    reached = header.height >= head.height;
                 }
                 let proof = call_on(
                     self,

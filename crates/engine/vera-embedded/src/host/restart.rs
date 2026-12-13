@@ -95,7 +95,13 @@ impl HostedNode {
         }
         if let Some(endpoint) = self.hybrid_rpc() {
             if let Err(error) = node.restore_hybrid_rpc(endpoint.clone()).await {
-                let _ = self.stop_foreign(node).await;
+                if let Err(stop) = self.stop_foreign(node).await {
+                    tracing::warn!(
+                        directory = %config.data_dir.display(),
+                        error = %stop,
+                        "embedded Vera node did not stop after a failed hybrid RPC restore"
+                    );
+                }
                 return Err(HostError::Start(error));
             }
         }

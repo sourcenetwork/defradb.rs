@@ -64,6 +64,8 @@ mod embedded_vera_devices;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_switch;
 mod error;
+#[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
+mod foreign_policies;
 #[cfg(feature = "managed-p2p")]
 mod managed_p2p;
 mod network;
@@ -192,6 +194,7 @@ pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
 #[cfg(feature = "vera")]
 pub use vera::vera_rs::Mldsa65FinalityConfig;
+pub use vera::ForeignHome;
 #[cfg(feature = "vera")]
 pub use vera_config::{VeraActor, VeraConfig};
 /// The embedded Vera host's deployment, device, term certificate, and

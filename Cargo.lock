@@ -3056,7 +3056,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 1.0.109",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -5288,8 +5288,10 @@ dependencies = [
  "vera-delegation",
  "vera-domain",
  "vera-embedded",
+ "vera-genesis",
  "vera-harness",
  "vera-modules",
+ "vera-node",
  "workers",
 ]
 
@@ -7767,6 +7769,7 @@ dependencies = [
 name = "prolly"
 version = "0.5.0"
 dependencies = [
+ "mantra-macros",
  "proptest",
  "rapidhash",
  "sha2 0.10.9",
@@ -8044,7 +8047,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8761,7 +8764,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs 1.0.11",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10829,6 +10832,7 @@ dependencies = [
  "vera-light-client",
  "vera-modules",
  "vera-permission",
+ "workers",
  "zanzibar",
  "zeroize",
 ]
@@ -11024,6 +11028,7 @@ dependencies = [
  "commonware-storage",
  "commonware-utils",
  "hex",
+ "rand 0.10.3",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -12283,6 +12288,7 @@ name = "workers"
 version = "0.5.0"
 dependencies = [
  "libc",
+ "mantra-macros",
  "rapidhash",
  "regolith",
  "thiserror 2.0.21",

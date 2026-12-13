@@ -102,12 +102,16 @@ impl DocumentCall {
         }
     }
 
-    /// The core's check of the caller for `permission`, for a call whose
-    /// requests do not check it themselves: a document get reads through a
-    /// query, which checks only `get-collection`.
-    pub(crate) async fn check_node_access(&self, permission: NodePermission) -> Result<(), String> {
+    /// The core's check of the caller for `permission` on `collection_id`, for
+    /// a call whose requests do not check it themselves: a document get reads
+    /// through a query, which checks only `get-collection`.
+    pub(crate) async fn check_collection_access(
+        &self,
+        collection_id: &str,
+        permission: NodePermission,
+    ) -> Result<(), String> {
         self.runner
-            .check_node_access_as(&self.context, permission)
+            .check_collection_access_as(&self.context, collection_id, permission)
             .await
             .map_err(|error| error.to_string())
     }

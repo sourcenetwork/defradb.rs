@@ -11,7 +11,7 @@ description = "Vera ACP client for DefraDB"
 [features]
 # Hybrid native requests and sealed bulletin posts. Enabled here rather than on the
 # dependency: the native consumer qualification requires plain SDK version declarations.
-default = ["vera-client/post-quantum", "vera-client/sealed-bulletin"]
+default = ["vera-client/post-quantum", "vera-client/sealed-bulletin", "acp-light-client/post-quantum"]
 
 [lib]
 bench = false
@@ -45,7 +45,7 @@ vera-delegation = { path = "../../engine/vera-delegation" }
 events = { path = "../../foundation/events" }
 vera-modules = "0.3.0"
 # vera.rs's own token verifier: for a caller's delegation, and for the tokens built here in tests.
-vera-crypto = "0.3.0"
+vera-crypto = { version = "0.3.0", default-features = false }
 
 # Lock-free shared state
 kovan.workspace = true
@@ -74,14 +74,14 @@ alloy-primitives.workspace = true
 # Verified RPC requires Vera's native consensus SDK.
 net = { path = "../../building-blocks/net" }
 # The verified ACP provider and durable worker use native Vera clients.
-acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6", features = ["post-quantum"] }
+acp-light-client = { package = "vera-light-client", version = "0.3.0" }
 borsh = "1"
 # The device key a sealed bulletin reader proves its key with.
 ed25519-dalek.workspace = true
 commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
 keyring = { path = "../../foundation/keyring", default-features = false }
 tempfile = "3"
-vera-client = "0.3.0"
+vera-client = { version = "0.3.0", default-features = false }
 vera-domain = "0.3.0"
 vera-permission = "0.3.0"
 nuclei.workspace = true
@@ -92,6 +92,10 @@ zeroize = "1"
 edge = { path = "../../foundation/edge", features = ["testing"] }
 # The recording signer the provider's signer tests sign through.
 vera-delegation = { path = "../../engine/vera-delegation", features = ["testing"] }
+# The worker pool that exercises a caller cancelled after the network hand-off.
+workers = { path = "../../foundation/workers" }
+# A dealt consensus key that finalizes the light blocks the ancestry test verifies.
+vera-domain = { version = "0.3.0", features = ["testing"] }
 # Tests run with ordered JSON maps: bytes built from a map in any order but the sorted one then differ from the
 # pinned ones, so a signed or hashed encoding that depends on this feature fails here and not only in a wider build.
 serde_json = { workspace = true, features = ["preserve_order"] }

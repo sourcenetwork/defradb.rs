@@ -91,6 +91,7 @@ async fn reader_proof(
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_sealed_bulletin")]
 async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     let directory = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();

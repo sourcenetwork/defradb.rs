@@ -78,7 +78,12 @@ pub(crate) async fn start(
                 "embedded Vera startup discovered a successor"
             );
             let superseded = node.prepare_superseded_restart(certificate).await;
-            node.stop().await?;
+            if let Err(stop) = node.stop().await {
+                tracing::warn!(
+                    error = %stop,
+                    "embedded Vera node did not stop after startup found a successor"
+                );
+            }
             return Err(Error::EmbeddedVera(superseded.into()));
         }
         Ok(provider) => Arc::new(provider.map_err(Error::VeraProvider)?),
