@@ -45,6 +45,7 @@ mod bm25 {
     mod simple;
 }
 mod cyclic_fragments;
+mod exact_sum;
 mod export_directive;
 mod float_json_boundary;
 mod general_join;
