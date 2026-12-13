@@ -33,11 +33,13 @@ use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::{Block, CrdtDelta, DocumentStatus};
 use defra_core::RequestContext;
-use rapidhash::RapidHashSet;
+use rapidhash::{RapidHashMap, RapidHashSet};
 
 use super::blocks::Blocks;
+use super::chain::{self, Chain, ChainView};
 use super::dag::{CollectionHistory, PurgedHistory};
-use super::docs::{chunks, every, heads, others, Docs};
+use super::diff;
+use super::docs::{chunks, heads, others, Docs, Wants};
 use super::document::{deletes, segment, walk, Keep, Shape, Walk};
 use super::pages::Pages;
 use super::scope::{resolve, Scope};
@@ -52,6 +54,19 @@ use crate::{DevelopmentOperation, DB};
 
 /// How many relationships are written between yields.
 const RELATIONSHIP_SLICE: usize = 64;
+
+/// Whether a test asked the export to write every history links-first, the
+/// shape a history whose links break the key order gets
+/// (`defra.backup.car.incremental.contents`).
+#[cfg(any(test, feature = "testing"))]
+fn forced_unordered(options: &ExportOptions) -> bool {
+    options.force_unordered
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+fn forced_unordered(_options: &ExportOptions) -> bool {
+    false
+}
 
 /// Runs the export `options` asks for, as the identity acting in `context`,
 /// writing the file to `output`.
@@ -136,8 +151,14 @@ struct Prepared {
 /// A `@branchable` collection's heads and its history's first walk.
 struct CollectionPlan {
     id: Cid,
+    /// Its name, for a refusal that names what it could not write
+    /// (`defra.backup.car.export.pruned`).
+    name: String,
     heads: Vec<Cid>,
     history: CollectionHistory,
+    /// The chain's heads for it, when this is an incremental: `None` writes
+    /// the collection's whole history.
+    parent_heads: Option<Vec<Cid>>,
 }
 
 async fn write(
@@ -148,7 +169,20 @@ async fn write(
     scope: &Scope,
 ) -> Result<(), Stop> {
     let gate = database.options().backup_export_gate.as_deref();
-    let prepared = prepare(snapshot, scope, options, output, gate).await?;
+    // An incremental's chain, checked from its headers before the file's first
+    // byte (`defra.backup.car.incremental`). `None` writes a full backup.
+    let mut chain = match &options.parent {
+        Some(parent) => Some(chain::check(
+            parent,
+            &options.collections,
+            database.peer_id(),
+        )?),
+        None => None,
+    };
+    if let Some(chain) = chain.as_mut() {
+        chain.read_collections().await?;
+    }
+    let prepared = prepare(snapshot, scope, options, chain.as_ref(), output, gate).await?;
     let states: Vec<StateRecord> = prepared
         .versions
         .into_iter()
@@ -164,16 +198,20 @@ async fn write(
     for state in &states {
         car::check_state(state)?;
     }
-    check_documents(snapshot, scope, options.include_keys, output, gate).await?;
+    check_documents(snapshot, scope, options, chain.as_ref(), output, gate).await?;
     output.ready();
 
     let mut writer = ArchiveWriter::new(WriterOptions::default())?;
+    let (kind, parents) = match &chain {
+        Some(chain) => (BackupKind::Incremental, chain.trailers.clone()),
+        None => (BackupKind::Full, Vec::new()),
+    };
     let header = HeaderRecord::new(
-        BackupKind::Full,
+        kind,
         now_ms(),
         options.collections.clone(),
         database.peer_id().to_owned(),
-        Vec::new(),
+        parents,
     );
     output.push(writer.header(&header)?).await?;
     for cid in &prepared.definitions {
@@ -185,9 +223,27 @@ async fn write(
     for cid in &prepared.lens_blocks {
         write_block(&snapshot.blocks, &mut writer, output, cid).await?;
     }
-    write_documents(snapshot, scope, &mut writer, output, Part::Chunks).await?;
-    write_documents(snapshot, scope, &mut writer, output, Part::Others).await?;
-    write_chunk_deletes(snapshot, scope, &mut writer, output).await?;
+    write_documents(
+        snapshot,
+        scope,
+        &mut writer,
+        output,
+        Part::Chunks,
+        chain.as_ref(),
+        options,
+    )
+    .await?;
+    write_documents(
+        snapshot,
+        scope,
+        &mut writer,
+        output,
+        Part::Others,
+        chain.as_ref(),
+        options,
+    )
+    .await?;
+    write_chunk_deletes(snapshot, scope, &mut writer, output, chain.as_ref()).await?;
     write_collections(snapshot, scope, prepared.collections, &mut writer, output).await?;
     write_relationships(snapshot, scope, &mut writer, output).await?;
     let finish = writer.finish()?;
@@ -203,6 +259,7 @@ async fn prepare(
     snapshot: &Snapshot,
     scope: &Scope,
     options: &ExportOptions,
+    chain: Option<&Chain>,
     output: &Output,
     gate: Option<&dyn ExportGate>,
 ) -> Result<Prepared, Stop> {
@@ -222,18 +279,58 @@ async fn prepare(
         lens_blocks.extend(dag::links_first(&snapshot.blocks, &[lens.config], &mut written).await?);
     }
     let mut collections = Vec::new();
-    let mut purged = PurgedHistory::new(&snapshot.blocks, &snapshot.systemstore, scope);
+    let mut purged = PurgedHistory::new(&snapshot.blocks, &snapshot.systemstore, scope, None);
+    // The chain's collection entries, read once before the documents and held
+    // one entry a collection.
+    let parent_colls = match chain {
+        Some(chain) => chain.collections().clone(),
+        None => RapidHashMap::default(),
+    };
     for collection in scope.collections.iter().filter(|c| c.branchable) {
         let heads =
             crate::block::heads::live_collection_heads(&snapshot.headstore, collection.short_id)
                 .await?
                 .live;
-        let history =
-            dag::plan_collection(&snapshot.blocks, &heads, &mut purged, output, gate).await?;
+        let parent_heads = parent_colls.get(&collection.id).cloned();
+        let history = match &parent_heads {
+            Some(parent_heads) if chain::same_heads(parent_heads, &heads) => {
+                // Unchanged: its entry is written, none of its blocks.
+                CollectionHistory::Segmented(Vec::new())
+            }
+            _ => {
+                let carried = match &parent_heads {
+                    Some(parent) => {
+                        match diff::carried(&snapshot.blocks, &heads, parent).await? {
+                            Some(carried) => Some(carried),
+                            // The chain's blocks went with the collection's
+                            // older commits: its history was pruned.
+                            None => {
+                                return Err(BackupError::PrunedHistory(vec![collection
+                                    .name
+                                    .clone()])
+                                .into())
+                            }
+                        }
+                    }
+                    None => None,
+                };
+                dag::plan_collection(
+                    &snapshot.blocks,
+                    &heads,
+                    carried.as_ref(),
+                    &mut purged,
+                    output,
+                    gate,
+                )
+                .await?
+            }
+        };
         collections.push(CollectionPlan {
             id: collection.id,
+            name: collection.name.clone(),
             heads,
             history,
+            parent_heads,
         });
     }
     if purged.keys && !options.include_keys {
@@ -254,41 +351,114 @@ async fn prepare(
 /// keys are missing, named the same way (`defra.backup.car.export.missing_keys`),
 /// then encryption keys the export was not asked to include
 /// (`defra.backup.car.export.keys`).
+///
+/// Only the documents the file writes are walked, and only the blocks it
+/// writes for them: a full backup writes every document, but an incremental
+/// writes a document the chain holds as the node has it neither entry nor
+/// block (`defra.backup.car.incremental.contents`), so its history and keys are
+/// the chain's and neither is read. Telling the two apart reads every covered
+/// document's heads once, so the check scans the documents the store holds;
+/// after that scan the links walked cost the change, not the store
+/// (`defra.backup.car.export.stream`), and a pruned history is refused only
+/// when the file reaches one
+/// (`defra.backup.car.export.pruned`).
 async fn check_documents(
     snapshot: &Snapshot,
     scope: &Scope,
-    include_keys: bool,
+    options: &ExportOptions,
+    chain: Option<&Chain>,
     output: &Output,
     gate: Option<&dyn ExportGate>,
 ) -> Result<(), Stop> {
     let mut pruned = Vec::new();
     let mut missing_keys = Vec::new();
     let mut keys = false;
-    let mut docs = Docs::new(snapshot.systemstore.clone(), scope, every);
-    while let Some(doc) = docs.next().await? {
-        if let Some(gate) = gate {
-            gate.enter(ExportStep::Document, Box::pin(output.gone_wait()))
-                .await;
+    // Each part is a separate scan, a view of its own, as the writes do
+    // (`defra.backup.car.format.order`).
+    for wants in [chunks as Wants, others as Wants] {
+        let ids: RapidHashSet<Cid> = scope
+            .collections
+            .iter()
+            .filter(|collection| wants(collection))
+            .map(|collection| collection.id)
+            .collect();
+        let mut view = chain.map(|chain| ChainView::new(chain, ids));
+        let mut docs = Docs::new(snapshot.systemstore.clone(), scope, wants);
+        while let Some(doc) = docs.next().await? {
+            if let Some(gate) = gate {
+                gate.enter(ExportStep::Document, Box::pin(output.gone_wait()))
+                    .await;
+            }
+            output.gone()?;
+            let heads = heads(&snapshot.headstore, doc.short_id).await?;
+            if heads.is_empty() {
+                continue;
+            }
+            let parent = match view.as_mut() {
+                Some(view) => view.doc(&doc.doc_id).await?,
+                None => None,
+            };
+            if let Some(view) = view.as_mut() {
+                view.advance_doc(&doc.doc_id);
+            }
+            // Unchanged: no entry and no block of its own, so nothing to check.
+            if parent
+                .as_ref()
+                .is_some_and(|parent| chain::same_heads(&parent.heads, &heads))
+            {
+                workers::yield_now().await;
+                continue;
+            }
+            // The diff runs before the walk, but a block it cannot read is a
+            // pruned history, not a miss (`defra.backup.car.export.pruned`):
+            // what the chain holds was removed from this node with the rest of
+            // the document's older commits.
+            let carried = match &parent {
+                Some(parent) => match diff::carried(&snapshot.blocks, &heads, &parent.heads).await?
+                {
+                    Some(carried) => Some(carried),
+                    None => {
+                        pruned.push(doc.doc_id);
+                        workers::yield_now().await;
+                        continue;
+                    }
+                },
+                None => None,
+            };
+            match walk(
+                &snapshot.blocks,
+                &heads,
+                Keep::Keys,
+                carried.as_ref(),
+                forced_unordered(options),
+            )
+            .await?
+            {
+                Walk::Pruned => pruned.push(doc.doc_id),
+                Walk::MissingKeys => missing_keys.push(doc.doc_id),
+                // Only a key the write would carry needs `--include-keys`: a
+                // key the chain already holds is filtered out as it is
+                // written (`defra.backup.car.incremental.contents`).
+                Walk::Whole(walked) => {
+                    keys |= walked.encryptions.iter().any(|cid| {
+                        !carried
+                            .as_ref()
+                            .is_some_and(|carried| !carried.contains(cid))
+                    });
+                }
+            }
+            workers::yield_now().await;
         }
-        output.gone()?;
-        let heads = heads(&snapshot.headstore, doc.short_id).await?;
-        if heads.is_empty() {
-            continue;
-        }
-        match walk(&snapshot.blocks, &heads, Keep::Keys).await? {
-            Walk::Pruned => pruned.push(doc.doc_id),
-            Walk::MissingKeys => missing_keys.push(doc.doc_id),
-            Walk::Whole(walked) => keys |= !walked.encryptions.is_empty(),
-        }
-        workers::yield_now().await;
     }
     if !pruned.is_empty() {
+        pruned.sort();
         return Err(BackupError::PrunedHistory(pruned).into());
     }
     if !missing_keys.is_empty() {
+        missing_keys.sort();
         return Err(BackupError::MissingKeys(missing_keys).into());
     }
-    if keys && !include_keys {
+    if keys && !options.include_keys {
         return Err(BackupError::PlaintextKeys.into());
     }
     Ok(())
@@ -312,11 +482,25 @@ async fn write_documents(
     writer: &mut ArchiveWriter,
     output: &Output,
     part: Part,
+    chain: Option<&Chain>,
+    options: &ExportOptions,
 ) -> Result<(), Stop> {
-    let wants = match part {
+    let wants: Wants = match part {
         Part::Chunks => chunks,
         Part::Others => others,
     };
+    // Each pass merge-joins its own DocID-order scan against the chain's
+    // entries for its part, from the start
+    // (`defra.backup.car.incremental.contents`). A file writes the chunk
+    // documents before the others, so the two parts are read apart
+    // (`defra.backup.car.format.order`).
+    let ids: RapidHashSet<Cid> = scope
+        .collections
+        .iter()
+        .filter(|collection| wants(collection))
+        .map(|collection| collection.id)
+        .collect();
+    let mut view = chain.map(|chain| ChainView::new(chain, ids));
     let mut docs = Docs::new(snapshot.systemstore.clone(), scope, wants);
     while let Some(doc) = docs.next().await? {
         output.gone()?;
@@ -324,17 +508,76 @@ async fn write_documents(
         if heads.is_empty() {
             continue;
         }
-        let walked = match walk(&snapshot.blocks, &heads, Keep::Bytes).await? {
+        // An incremental writes no entry for a document the chain leaves as the
+        // node has it, and none of its blocks: the document is inherited from
+        // the chain (`defra.backup.car.incremental.contents`), so its size
+        // follows the change, not the store.
+        let parent = match view.as_mut() {
+            Some(view) => view.doc(&doc.doc_id).await?,
+            None => None,
+        };
+        if let Some(view) = view.as_mut() {
+            view.advance_doc(&doc.doc_id);
+        }
+        if parent
+            .as_ref()
+            .is_some_and(|parent| chain::same_heads(&parent.heads, &heads))
+        {
+            workers::yield_now().await;
+            continue;
+        }
+        let carried = match &parent {
+            Some(parent) => match diff::carried(&snapshot.blocks, &heads, &parent.heads).await? {
+                Some(carried) => Some(carried),
+                // The chain's blocks went with the document's older commits:
+                // its history was pruned (`defra.backup.car.export.pruned`).
+                None => return Err(BackupError::PrunedHistory(vec![doc.doc_id]).into()),
+            },
+            None => None,
+        };
+        let walked = match walk(
+            &snapshot.blocks,
+            &heads,
+            Keep::Bytes,
+            carried.as_ref(),
+            forced_unordered(options),
+        )
+        .await?
+        {
             Walk::Whole(walked) => walked,
             Walk::Pruned => return Err(BackupError::PrunedHistory(vec![doc.doc_id]).into()),
             Walk::MissingKeys => return Err(BackupError::MissingKeys(vec![doc.doc_id]).into()),
         };
-        let Some(genesis) = walked.genesis else {
+        // A changed document's genesis is often a block the chain holds, which
+        // the walk does not carry: the chain's last entry names it then.
+        let genesis = walked
+            .genesis
+            .or_else(|| parent.as_ref().map(|parent| parent.genesis));
+        let Some(genesis) = genesis else {
             return Err(BackupError::PrunedHistory(vec![doc.doc_id]).into());
         };
-        let record = Record::Doc(DocRecord::new(genesis, doc.collection.id, heads.clone()));
+        // A chunk document's `_docID` is its chunk's, not its genesis's, and a
+        // reader names a chain's documents by what the entry gives
+        // (`defra.backup.car.format`): the entry names it when the genesis does
+        // not.
+        let named = crate::block::builder::derive_doc_id(&genesis) != doc.doc_id;
+        let record = Record::Doc(DocRecord::new(
+            genesis,
+            doc.collection.id,
+            heads.clone(),
+            named.then(|| doc.doc_id.clone()),
+        ));
         output.push(writer.record(&record)?).await?;
+        // A chunk's delete is a composite the parent may hold too; the chunk
+        // pass writes none of its blocks, so only its encryptions are
+        // filtered here.
         for cid in &walked.encryptions {
+            if carried
+                .as_ref()
+                .is_some_and(|carried| !carried.contains(cid))
+            {
+                continue;
+            }
             let Some(bytes) = snapshot.blocks.encryption(cid).await? else {
                 return Err(BackupError::MissingBlock(*cid).into());
             };
@@ -354,7 +597,9 @@ async fn write_documents(
             }
             Shape::Segmented(checkpoints) => {
                 for index in (0..checkpoints.len()).rev() {
-                    for (cid, bytes) in segment(&snapshot.blocks, &checkpoints, index).await? {
+                    for (cid, bytes) in
+                        segment(&snapshot.blocks, &checkpoints, index, carried.as_ref()).await?
+                    {
                         if !held_back.contains(&cid) {
                             output.push(writer.block(&cid, &bytes)?).await?;
                         }
@@ -362,14 +607,54 @@ async fn write_documents(
                 }
             }
             Shape::Unordered(order) => {
+                // Written links-first, the blocks the chain holds among them
+                // left out as in every other shape: the walk reads one it is
+                // not carried only to see its links are the chain's too
+                // (`defra.backup.car.incremental.contents`).
                 for cid in order {
-                    if !held_back.contains(&cid) {
-                        write_block(&snapshot.blocks, writer, output, &cid).await?;
+                    if held_back.contains(&cid)
+                        || carried
+                            .as_ref()
+                            .is_some_and(|carried| !carried.contains(&cid))
+                    {
+                        continue;
                     }
+                    write_block(&snapshot.blocks, writer, output, &cid).await?;
                 }
             }
         }
+        // A document the chain holds and this node no longer does was purged:
+        // its entry names no heads, superseding the chain's, so a restore of
+        // the chain leaves it out as the node has it
+        // (`defra.backup.car.incremental.contents`).
+        if let Some(view) = view.as_mut() {
+            let purged = view.take_purged();
+            for (doc_id, record) in purged {
+                let named = crate::block::builder::derive_doc_id(&record.genesis) != doc_id;
+                let record = Record::Doc(DocRecord::new(
+                    record.genesis,
+                    record.collection_id,
+                    Vec::new(),
+                    named.then_some(doc_id),
+                ));
+                output.push(writer.record(&record)?).await?;
+            }
+        }
         workers::yield_now().await;
+    }
+    // The documents the scan ended before: the chain holds them after the last
+    // document the node still has, and this node was purged of every one.
+    if let Some(view) = view.as_mut() {
+        for (doc_id, record) in view.drain_purged().await? {
+            let named = crate::block::builder::derive_doc_id(&record.genesis) != doc_id;
+            let record = Record::Doc(DocRecord::new(
+                record.genesis,
+                record.collection_id,
+                Vec::new(),
+                named.then_some(doc_id),
+            ));
+            output.push(writer.record(&record)?).await?;
+        }
     }
     Ok(())
 }
@@ -384,11 +669,43 @@ async fn write_chunk_deletes(
     scope: &Scope,
     writer: &mut ArchiveWriter,
     output: &Output,
+    chain: Option<&Chain>,
 ) -> Result<(), Stop> {
+    let ids: RapidHashSet<Cid> = scope
+        .collections
+        .iter()
+        .filter(|collection| collection.chunk)
+        .map(|collection| collection.id)
+        .collect();
+    let mut view = chain.map(|chain| ChainView::new(chain, ids));
     let mut docs = Docs::new(snapshot.systemstore.clone(), scope, chunks);
     while let Some(doc) = docs.next().await? {
         output.gone()?;
-        for head in heads(&snapshot.headstore, doc.short_id).await? {
+        let heads_now = heads(&snapshot.headstore, doc.short_id).await?;
+        let parent = match view.as_mut() {
+            Some(view) => view.doc(&doc.doc_id).await?,
+            None => None,
+        };
+        if let Some(view) = view.as_mut() {
+            view.advance_doc(&doc.doc_id);
+        }
+        if parent
+            .as_ref()
+            .is_some_and(|parent| chain::same_heads(&parent.heads, &heads_now))
+        {
+            // Unchanged: the chain holds its delete, as it holds its blocks.
+            workers::yield_now().await;
+            continue;
+        }
+        let carried = match &parent {
+            Some(parent) => match diff::carried(&snapshot.blocks, &heads_now, &parent.heads).await?
+            {
+                Some(carried) => Some(carried),
+                None => return Err(BackupError::PrunedHistory(vec![doc.doc_id]).into()),
+            },
+            None => None,
+        };
+        for head in heads_now {
             let Some(bytes) = snapshot.blocks.block(&head).await? else {
                 return Err(BackupError::MissingBlock(head).into());
             };
@@ -399,6 +716,12 @@ async fn write_chunk_deletes(
                 CrdtDelta::Composite(delta) if delta.status == DocumentStatus::Deleted as u8
             );
             if !deletes {
+                continue;
+            }
+            if carried
+                .as_ref()
+                .is_some_and(|carried| !carried.contains(&head))
+            {
                 continue;
             }
             if let Some(signature) = &block.signature {
@@ -422,15 +745,41 @@ async fn write_collections(
     writer: &mut ArchiveWriter,
     output: &Output,
 ) -> Result<(), Stop> {
-    let mut purged = PurgedHistory::new(&snapshot.blocks, &snapshot.systemstore, scope);
     for plan in plans {
         output.gone()?;
+        // An incremental whose parent names the same heads writes the entry and
+        // none of its blocks: its history is inherited from the chain, and an
+        // import finds the collection named for its relationships
+        // (`defra.backup.car.incremental.contents`).
         let record = Record::Coll(CollRecord::new(plan.id, plan.heads.clone()));
         output.push(writer.record(&record)?).await?;
         match plan.history {
             CollectionHistory::Segmented(checkpoints) => {
+                let carried = match &plan.parent_heads {
+                    Some(parent) => match diff::carried(&snapshot.blocks, &plan.heads, parent)
+                        .await?
+                    {
+                        Some(carried) => Some(carried),
+                        None => {
+                            return Err(BackupError::PrunedHistory(vec![plan.name.clone()]).into())
+                        }
+                    },
+                    None => None,
+                };
+                // A block the chain holds is not written again, and the walk
+                // stops at one: an incremental holds none its parent does
+                // (`defra.backup.car.incremental.contents`).
+                let mut purged = PurgedHistory::new(
+                    &snapshot.blocks,
+                    &snapshot.systemstore,
+                    scope,
+                    carried.as_ref(),
+                );
                 for index in (0..checkpoints.len()).rev() {
-                    for block in dag::segment(&snapshot.blocks, &checkpoints, index).await? {
+                    let blocks =
+                        dag::segment(&snapshot.blocks, &checkpoints, index, carried.as_ref())
+                            .await?;
+                    for block in blocks {
                         for (cid, bytes) in purged.before(&block.recorded).await? {
                             output.push(writer.block(&cid, &bytes)?).await?;
                         }
@@ -442,9 +791,31 @@ async fn write_collections(
                 }
             }
             CollectionHistory::Unordered => {
-                let order =
-                    dag::collection_links_first(&snapshot.blocks, &plan.heads, output, None)
-                        .await?;
+                let carried = match &plan.parent_heads {
+                    Some(parent) => match diff::carried(&snapshot.blocks, &plan.heads, parent)
+                        .await?
+                    {
+                        Some(carried) => Some(carried),
+                        None => {
+                            return Err(BackupError::PrunedHistory(vec![plan.name.clone()]).into())
+                        }
+                    },
+                    None => None,
+                };
+                let mut purged = PurgedHistory::new(
+                    &snapshot.blocks,
+                    &snapshot.systemstore,
+                    scope,
+                    carried.as_ref(),
+                );
+                let order = dag::collection_links_first(
+                    &snapshot.blocks,
+                    &plan.heads,
+                    carried.as_ref(),
+                    output,
+                    None,
+                )
+                .await?;
                 for cid in order {
                     let recorded = dag::recorded(&snapshot.blocks, &cid).await?;
                     for (cid, bytes) in purged.before(&recorded).await? {

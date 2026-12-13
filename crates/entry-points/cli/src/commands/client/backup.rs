@@ -48,6 +48,11 @@ pub struct BackupExportArgs {
     /// export that reaches an encrypted document is refused without it.
     #[arg(long)]
     pub include_keys: bool,
+
+    /// A parent backup, a full backup first and each incremental after its
+    /// parent: writes what changed since the chain as an incremental backup
+    #[arg(long, value_name = "FILE")]
+    pub parent: Vec<PathBuf>,
 }
 
 /// Arguments for backup import command
@@ -61,9 +66,10 @@ pub struct BackupExportArgs {
 /// `max_backup_size` refuses a larger file before it restores anything.
 #[derive(Args, Debug)]
 pub struct BackupImportArgs {
-    /// Input file path for the backup to restore
-    #[arg(value_name = "FILE")]
-    pub file: PathBuf,
+    /// Input file paths, a full backup first and each incremental after its
+    /// parent: a chain is imported in order
+    #[arg(value_name = "FILE", required = true)]
+    pub files: Vec<PathBuf>,
 }
 
 impl BackupArgs {
@@ -89,7 +95,12 @@ impl BackupExportArgs {
             .with_verbose(ctx.verbose);
 
         client
-            .backup_export(&self.file, &self.collections, self.include_keys)
+            .backup_export(
+                &self.file,
+                &self.collections,
+                self.include_keys,
+                &self.parent,
+            )
             .await?;
 
         println!("Backup exported to: {}", self.file.display());
@@ -104,9 +115,10 @@ impl BackupImportArgs {
             .with_auth_token(ctx.auth_token.clone())
             .with_verbose(ctx.verbose);
 
-        client.backup_import(&self.file).await?;
-
-        println!("Backup imported from: {}", self.file.display());
+        for file in &self.files {
+            client.backup_import(file).await?;
+            println!("Backup imported from: {}", file.display());
+        }
         Ok(())
     }
 }

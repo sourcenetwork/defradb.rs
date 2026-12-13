@@ -80,15 +80,26 @@ pub enum BackupError {
     /// node has no record of importing.
     #[error("incremental backup needs its parent {0} imported first")]
     MissingParent(Cid),
-    /// An incremental backup whose parent chain the node holds: restoring one
-    /// is #4116's.
-    #[error("an incremental backup cannot be imported yet")]
-    IncrementalImport,
+    /// An incremental export whose base names the node another node
+    /// (`defra.backup.car.incremental.parent`).
+    #[error("the parent backup was made by another node")]
+    ParentNode,
+    /// A chain whose files do not form one (`defra.backup.car.verify.chain`).
+    #[error("{0}")]
+    Chain(ChainError),
+    /// An incremental export whose collections differ from its parent's.
+    #[error("an incremental backup must cover the same collections as its parent")]
+    CollectionsMismatch,
     /// A backup holding document ACP policies (and the relationships granted
     /// under them), imported into a node whose document ACP is remote: the
     /// chain, not the node, holds those, so the import cannot restore them.
     #[error("backup holds document access control policies and relationships, which a node on remote document ACP cannot restore: import it into a node with local document ACP, or export it again without the collections that have a policy")]
     RemoteAcp,
+    /// A full backup naming the files of a chain: an import reads one file,
+    /// and a full backup is the first of a chain, naming none
+    /// (`defra.backup.car.verify.chain`).
+    #[error("backup is a full backup naming parents {}, but a full backup is the first in a chain and names none", join_cids(.0))]
+    FullWithParents(Vec<Cid>),
     /// A document or collection head the backup names is not in it.
     #[error("backup head {0} is not in the backup")]
     MissingHead(Cid),
@@ -149,6 +160,131 @@ pub enum BackupError {
     /// The block store failed under the import.
     #[error(transparent)]
     Blockstore(#[from] blockstore::Error),
+}
+
+/// A chain whose files do not form one: what a verifier finds, each file
+/// named by its place in the chain until its caller, which holds the paths,
+/// names it (`defra.backup.car.verify.chain`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChainError {
+    /// The first file is an incremental, or names parents.
+    FirstIncremental,
+    /// A later file is a full backup, at `position` in the chain.
+    LaterFull(usize),
+    /// A file whose parents are not the files before it.
+    Order(ChainOrder),
+    /// A later file whose collections differ from the base's.
+    Collections(ChainCollections),
+    /// A later file from another node than the base's.
+    Node(usize),
+}
+
+impl ChainError {
+    /// The message a `backup verify --chain` prints for the file at `path`, the
+    /// base being at `base` (`defra.backup.car.verify.chain`).
+    pub fn message(&self, path: &std::path::Path, base: &std::path::Path) -> String {
+        match self {
+            ChainError::FirstIncremental => format!(
+                "backup {} is an incremental with no parent before it",
+                path.display()
+            ),
+            ChainError::LaterFull(_) => format!(
+                "backup {} is a full backup, but the chain before it is not empty",
+                path.display()
+            ),
+            ChainError::Order(order) => format!(
+                "backup {} names parents {}, not the files before it",
+                path.display(),
+                order
+                    .names
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            ChainError::Collections(collections) => format!(
+                "backup {} covers {}, not those of {}",
+                path.display(),
+                named(&collections.covered),
+                base.display()
+            ),
+            ChainError::Node(_) => format!(
+                "backup {} was made by another node than {}",
+                path.display(),
+                base.display()
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for ChainError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ChainError::FirstIncremental => {
+                f.write_str("an incremental backup with no parent before it")
+            }
+            ChainError::LaterFull(_) => {
+                f.write_str("a full backup, but the chain before it is not empty")
+            }
+            ChainError::Order(order) => write!(
+                f,
+                "names parents {}, not the files before it",
+                order
+                    .names
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            ChainError::Collections(collections) => write!(
+                f,
+                "covers {}, not those of the base: {}",
+                named(&collections.covered),
+                named(&collections.base)
+            ),
+            ChainError::Node(_) => f.write_str("was made by another node than the base"),
+        }
+    }
+}
+
+/// The CIDs `cids` as one comma-separated list, as a message names parents.
+fn join_cids(cids: &[Cid]) -> String {
+    cids.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The collection names `names`, or "no collections" when a file covers none:
+/// a full export of no collections is a full backup still, and "covers ,
+/// not" names nothing (`defra.backup.car.verify.chain`).
+fn named(names: &[String]) -> String {
+    match names.is_empty() {
+        true => "no collections".to_owned(),
+        false => names.join(", "),
+    }
+}
+
+/// A chain file whose collections differ from its base's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainCollections {
+    /// The file's position in the chain, from 0.
+    pub position: usize,
+    /// The collections it covers.
+    pub covered: Vec<String>,
+    /// The base's collections.
+    pub base: Vec<String>,
+}
+
+/// A chain file whose parents are not the files before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainOrder {
+    /// The file's position in the chain, from 0.
+    pub position: usize,
+    /// The parent trailer CIDs it names.
+    pub names: Vec<Cid>,
+    /// The trailer CIDs the files before it give.
+    pub expected: Vec<Cid>,
 }
 
 impl BackupError {

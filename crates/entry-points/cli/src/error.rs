@@ -257,6 +257,11 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    /// A backup file that does not check out, as `defra.backup.car.verify`
+    /// and `defra.backup.car.verify.chain` name it.
+    #[error("{0}")]
+    CheckFailed(String),
+
     #[error("collection not found: {0}")]
     CollectionNotFound(String),
 

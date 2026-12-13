@@ -6,15 +6,13 @@
 \* it supersedes and the field blocks it carries, a field block links the
 \* field block it grew from. Each block also carries a priority, but a peer
 \* sends whatever priority it likes and a merge stores the one it was sent -
-\* so a block can arrive with a priority no higher than its parent's. Priority
-\* therefore says nothing about which blocks an earlier backup holds.
+\* so a block can arrive with a priority no higher than its parent's.
 \*
-\* Backups come in a chain. The first was a full backup: it carried every
-\* block the heads at that moment reached and wrote a block index beside its
-\* archive, the list of CIDs it holds. Every later backup is an incremental:
-\* it carries the blocks the chain does not hold and writes its own index,
-\* which lists the CIDs it carried. An incremental backup is handed every file
-\* of the chain with --parent and reads their CID lists.
+\* Backups come in a chain: a full backup, then incrementals that name their
+\* parents by trailer CID. An incremental is handed the chain's files with
+\* --parent. It reads their headers and their document entries, one entry a
+\* document, and never their blocks: all it learns of a document is the heads
+\* its newest chain file names for it.
 \*
 \* The history in this model, fixed in advance (the sample DAG):
 \*   - G, the genesis composite, carries the field block fG;
@@ -32,22 +30,38 @@
 \* The backup this model is about then runs. It must carry the blocks the
 \* document's heads reach now that the chain does not hold, and nothing else.
 \*
-\* How it decides: by membership in the chain. The chain is one set of CIDs -
-\* every CID listed by every parent file, the full backup and the incrementals
-\* after it. The walk keeps one queue, starting at the heads now. One step
-\* takes a block off the queue and asks the set:
-\*   - the set holds it: it is old. The chain already carries it, so it is
-\*     not carried again and the walk does not go on to its parents: every
-\*     backup in the chain is closed under links, so everything below it is in
-\*     the chain too (OldStopsDescent);
-\*   - the set does not hold it: it is new. This backup carries it and its
-\*     parents join the queue.
-\* The walk ends when the queue is empty: every block the heads reach has been
-\* judged. No priority order is needed and no second frontier: what makes a
-\* block old is that the chain's files list it (OldIsMembership).
+\* How it decides: two frontiers, one from the heads now and one from the
+\* heads the chain names, each block taken from the highest priority first,
+\* the way `git rev-list new ^old` uses generation numbers.
+\*   - The old frontier is seeded with the chain's heads. A block it takes is
+\*     old - the chain holds it - and its links join the old frontier.
+\*   - The new frontier is seeded with the heads now. A block it takes is
+\*     carried unless the old frontier has already reached it; its links join
+\*     the new frontier.
+\*   - An old frontier block is taken whenever its priority is at least the
+\*     new frontier's highest; a new block only when its priority is strictly
+\*     higher. That keeps the old frontier at or above the new one, so a
+\*     block the chain reaches is reached before the new side would carry it.
+\*   - The walk ends when the new frontier is empty.
 \*
-\* Who acts: the late peer block arrives, the merge lands, and the incremental
-\* walk judges one queued block at a time.
+\* Why it cannot miss: the old frontier reaches only blocks the chain's heads
+\* reach by their links, and every chain file is closed under links, so every
+\* block the old frontier reaches is in the chain. A block is called old only
+\* when the old frontier reached it. So a block the document's heads reach
+\* now that the chain does not hold is never called old: it is carried,
+\* whatever priority it carries. That is what catches CD and fD, late, below
+\* the chain's heads and at their parent's priority.
+\*
+\* Why it can resend: the rule that lets the old frontier fall behind is
+\* that every link goes to a lower priority than its block. This node writes
+\* so, but a peer's block keeps its own priority, so a link can point at a
+\* block of the same or a higher priority. The old frontier can then be
+\* behind a chain block the new side reaches first, and the file holds that
+\* chain block again. The model's GREEN instance has such an inverted pair
+\* (CD, fD at their parents' priority) and the chain blocks below them are
+\* still not resent, because CD and fD are not in the chain; the resend is
+\* possible in general, harmless (an import applies a block it holds and
+\* changes nothing) and never a miss.
 \*
 \* What must never happen:
 \*   1. a block the document's heads reach now being in neither the chain nor
@@ -62,46 +76,51 @@
 \*      walk is done it carries exactly the blocks the chain lacks.
 \*
 \* The guards, each with a RED configuration that breaks one:
-\*   - OldStopsDescent: a block the chain holds stops the walk down that
-\*     branch, and only there; it does not end the walk. A RED configuration
-\*     ends the whole walk as soon as it takes one chain block off the queue
-\*     (Red_StopAtOldHeads). The merge queues CB and CC, the chain's heads,
+\*   - OldIsReached (soundness): a block is old because the old frontier
+\*     reached it by descending the chain's heads, never because its priority
+\*     is low. A RED configuration decides by priority alone
+\*     (Red_PriorityCutoff): a block at or below the highest priority among
+\*     the chain's heads is taken for old. CD's priority is 2 - no higher
+\*     than its parent's - so it is skipped, and fD is reachable only
+\*     through it: both are lost (INV_ChainComplete). M and fM are above the
+\*     cutoff and are carried, so the archive still looks plausible.
+\*   - OldDoesNotEndTheWalk: a chain block stops descent down its branch,
+\*     and only there; another branch's new blocks are judged. A RED
+\*     configuration ends the whole walk at the first chain block it meets
+\*     (Red_StopAtOldHeads). The walk queues CB and CC, the chain's heads,
 \*     beside the late block CD, so a walk that takes CB first ends without
 \*     ever judging CD or fD: they are in neither the chain nor this backup
 \*     (INV_ChainComplete).
-\*   - OldIsMembership: the chain's files listing a block is what makes it
-\*     old. A RED configuration decides by priority alone
-\*     (Red_PriorityCutoff): a block at or below the highest priority among
-\*     the chain incremental's heads is taken for old. CD's priority is 2 - no
-\*     higher than its parent's - so it is skipped, and fD is reachable only
-\*     through it: both are lost (INV_ChainComplete). M and fM are above the
-\*     cutoff and are carried, so the archive still looks plausible.
+\*   - TheOldSideExists: without it, nothing can be called old, and the walk
+\*     resends the chain (Red_NoOldSide, INV_NoOldResent). It loses nothing;
+\*     it is the "always full backup" the increment exists to avoid.
 \*
 \* What is abstracted: one document whose whole DAG is fixed; nothing is
-\* pruned, so every block that arrived is still there; the chain's CID set is
-\* the closure of the heads each parent file names, which BackupSnapshot.tla
-\* proves a full export produces and the walk below reproduces for an
-\* incremental. Left out: the archive trailer and index format that name each
-\* backup (a record format, not a walk), records, pages and compression.
+\* pruned, so every block that arrived is still there; each chain file is
+\* closed under links, which BackupSnapshot.tla proves a full export produces
+\* and the walk below reproduces for an incremental. Left out: the archive
+\* trailer and record format that name each backup (a record format, not a
+\* walk), collection histories, records, pages and compression.
 \*
 \* Code it models:
-\*   crates/database/db/src/block/heads/document.rs load and
-\*     document::live_cids (the heads a DocEntry names) and document::commit
-\*     (the merge moves the heads forward over every branch it links)
+\*   crates/database/db/src/backup/car_export/run.rs run, check_documents;
+\*     crates/database/db/src/backup/car_export/document.rs walk, ordered
+\*     (the two-side frontier, which this model's GREEN configuration
+\*     restates for one document);
+\*   crates/database/db/src/backup/car_export/docs.rs heads (the heads a
+\*     DocEntry names) and crates/database/db/src/block/heads/document.rs
+\*     load, live_cids;
 \*   crates/database/db/src/merge/merge_handler/composite_heads.rs
-\*     update_heads (a peer merge publishes each head at the priority the peer
-\*     sent, not one this node computed, so a priority can go backwards)
-\*   the incremental CAR backup this issue specifies (#4116), written later:
-\*     for every document whose heads changed, the walk from the heads now,
-\*     carrying each block the parent files passed with --parent do not list
-\*     and descending only through the blocks it carries.
+\*     update_heads (a peer merge publishes each head at the priority the
+\*     peer sent, not one this node computed, so a priority can go backwards);
+\*   the incremental CAR backup this issue specifies (#4116).
 
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-  \* "none": the contract's walk | "stopAtOldHeads": one chain block ends the
-  \* whole walk | "priorityCutoff": priority alone decides old. Which planted
-  \* bug this run checks.
+  \* "none": the contract's two frontiers | "priorityCutoff": priority alone
+  \* decides old | "stopAtOldHeads": one chain block ends the whole walk |
+  \* "noOldSide": nothing is ever old. Which planted bug this run checks.
   WalkBug
 
 \* Every composite block of the one document. The full backup captured CA;
@@ -160,26 +179,30 @@ Reach(S) == S \cup UNION { Reach(Edges(b)) : b \in S }
 \* field heads.
 FullHeads == {"CA", "fA"}
 
-\* The heads the chain's incremental captured.
-IncHeads == {"CB", "fB", "CC", "fC"}
-
 \* Every block the full backup carried: the closure of the heads it captured.
 FullCarried == Reach(FullHeads)
 
-\* Every block the chain's incremental carried: what it reached that the full
-\* backup did not already hold. It carried exactly this because it descends
-\* only through blocks it carries, and it stops at the full backup's blocks.
-IncCarried == Reach(IncHeads) \ FullCarried
+\* The heads the chain's newest file names for the document: the increment's.
+ChainHeads == {"CB", "fB", "CC", "fC"}
 
-\* The CIDs the chain holds: what both parent files list together. This is the
-\* whole of "old" - not just the immediate parent's list, so a block the full
-\* backup carried but the incremental did not carry again is still old.
-ChainFiles == FullCarried \cup IncCarried
+\* Every block the chain holds for this document: the closure of those heads.
+\* This is what the walk descends from the old side, never a CID list.
+ChainFiles == Reach(ChainHeads)
 
 \* Each backup in the chain is closed under links: every block it holds links
-\* only blocks the chain holds. That is what lets the walk stop at an old
-\* block: everything below it is old too.
+\* only blocks the chain holds. That is what makes a block the old frontier
+\* reaches the chain's.
 ASSUME \A b \in ChainFiles : Edges(b) \subseteq ChainFiles
+
+\* No block of the chain links one of a higher priority than itself. Equal is
+\* allowed: a chain block enqueued at its parent's priority is still taken
+\* before any new block at that priority. This is what keeps the old frontier
+\* from lagging behind a chain block, so INV_NoOldResent can be checked; a
+\* chain with a rising link may resend a chain block, which is harmless, and
+\* never miss one. This node's own writes hold it; a peer's block usually
+\* does, while the late peer block here is allowed to sit at its parent's
+\* priority (equal).
+ASSUME \A b \in ChainFiles : \A link \in Edges(b) : Prio(link) <= Prio(b)
 
 \* The heads the document has now, after the merge landed on every branch.
 HeadsNow == {"M", "fM"}
@@ -189,22 +212,23 @@ HeadsNow == {"M", "fM"}
 \* chain.
 ASSUME Blocks \ ChainFiles \subseteq Reach(HeadsNow)
 
-\* The largest number in a set of priorities.
-MaxOf(S) == CHOOSE m \in S : \A x \in S : x <= m
+\* The largest priority among a set of blocks; 0 for none, below every block's.
+MaxPrio(S) == IF S = {} THEN 0
+              ELSE CHOOSE m \in {Prio(b) : b \in S} : \A x \in {Prio(b) : b \in S} : x <= m
 
-\* The highest priority among the chain incremental's heads. The
-\* priority-cutoff bug uses it as a stand-in for "the chain holds this block".
-MaxOldPrio == MaxOf({Prio(h) : h \in IncHeads})
+\* The highest priority among the chain's heads. The priority-cutoff bug uses
+\* it as a stand-in for "the chain holds this block".
+MaxOldPrio == MaxPrio(ChainHeads)
 
 \* The priority-inversion input this model exists for: the peer block CD and
 \* its field block sit at their parents' level, not above it, because a peer
 \* merge stores the priority the peer sent. A walk that ordered blocks by
-\* priority would misjudge exactly these.
+\* priority alone, without the old frontier, misjudges exactly these.
 ASSUME /\ Prio("CD") <= Prio("CA")
        /\ Prio("fD") <= Prio("fA")
 
 \* The walk bugs the model can plant.
-ASSUME WalkBug \in {"none", "stopAtOldHeads", "priorityCutoff"}
+ASSUME WalkBug \in {"none", "priorityCutoff", "stopAtOldHeads", "noOldSide"}
 
 VARIABLES
   present, \* the blocks the store holds now
@@ -212,7 +236,9 @@ VARIABLES
   merged,  \* the merge has landed and the heads moved to it
   heads,   \* the heads the document's DocEntry records for this backup
   phase,   \* "before" this backup runs, "walking" its walk runs, "done" it finished
-  queue,   \* the walk's one frontier: blocks it has still to judge
+  newq,    \* the new frontier: blocks still to judge from the heads now
+  oldq,    \* the old frontier: blocks still to judge from the chain's heads
+  oldseen, \* every block the old frontier has reached: the chain's, by descent
   inc      \* the blocks this backup has carried so far
 
 \* Every variable holds a value of the shape it should.
@@ -222,12 +248,14 @@ TypeOK ==
   /\ merged \in BOOLEAN
   /\ heads \in {{}, HeadsNow}
   /\ phase \in {"before", "walking", "done"}
-  /\ queue \subseteq Blocks
+  /\ newq \subseteq Blocks
+  /\ oldq \subseteq Blocks
+  /\ oldseen \subseteq Blocks
   /\ inc \subseteq Blocks
 
 \* The whole state in one tuple, so a step that touches one part can leave the
 \* rest alone.
-vars == <<present, arrived, merged, heads, phase, queue, inc>>
+vars == <<present, arrived, merged, heads, phase, newq, oldq, oldseen, inc>>
 
 \* Before this backup runs: the store holds what the chain holds, the late
 \* peer block has not arrived, the merge has not landed.
@@ -237,7 +265,9 @@ Init ==
   /\ merged = FALSE          \* the merge has not landed
   /\ heads = {}              \* this backup has recorded no heads
   /\ phase = "before"        \* it has not started
-  /\ queue = {}              \* its frontier is empty
+  /\ newq = {}               \* its frontiers are empty
+  /\ oldq = {}
+  /\ oldseen = {}
   /\ inc = {}                \* it has carried nothing
 
 \* The late peer block arrives: it grows on CA, below the chain incremental's
@@ -247,7 +277,7 @@ LateArrival ==
   /\ ~arrived                              \* it has not arrived yet
   /\ present' = present \cup {"CD", "fD"}  \* the block and its field block are stored
   /\ arrived' = TRUE
-  /\ UNCHANGED <<merged, heads, phase, queue, inc>>
+  /\ UNCHANGED <<merged, heads, phase, newq, oldq, oldseen, inc>>
 
 \* The merge lands on top of every branch, the chain's two and the late one,
 \* so the document's heads move to it. It waits for the blocks it links, as a
@@ -258,50 +288,83 @@ Merge ==
   /\ {"CD", "fD"} \subseteq present       \* and its parents are stored
   /\ present' = present \cup {"M", "fM"}  \* the merge block and its field block are stored
   /\ merged' = TRUE
-  /\ UNCHANGED <<arrived, heads, phase, queue, inc>>
+  /\ UNCHANGED <<arrived, heads, phase, newq, oldq, oldseen, inc>>
 
 \* This backup starts: it records the heads the document has now, queues them
-\* as the first blocks to judge, and carries nothing yet. The chain's CIDs
-\* are not a variable: they are read from the parent files, which are fixed.
+\* on the new frontier, and, in the contract's walk, queues the chain's heads
+\* on the old one. The chain's heads are read from the parent files, which are
+\* fixed; no CID list of the chain is ever held.
 Start ==
   /\ merged                               \* the heads have moved
   /\ phase = "before"                     \* this backup has not started
   /\ heads' = HeadsNow                    \* the heads its DocEntry records
-  /\ queue' = HeadsNow                    \* its frontier starts at them
+  /\ newq' = HeadsNow                     \* its new frontier starts at them
+  /\ oldq' = IF WalkBug = "none" THEN ChainHeads ELSE {}  \* its old frontier, in the contract
+  /\ oldseen' = oldq'                     \* the old frontier has reached what it starts from
   /\ inc' = {}                            \* and it has carried nothing
   /\ phase' = "walking"                   \* its walk runs
   /\ UNCHANGED <<present, arrived, merged>>
 
-\* The walk judges one queued block, one that the store holds. A block the
-\* chain's files list is old: it is not carried and the walk does not go on to
-\* its parents, which the chain holds too. Any other block is new: it is
-\* carried and its parents join the queue. Two planted bugs change this: the
-\* cutoff decides old by priority alone, and the stop rule ends the whole walk
-\* at the first old block. With WalkBug = "none" this is the contract's walk.
-Step(b) ==
+\* The old side takes the highest-priority block of its frontier, whenever
+\* that is at least the new side's highest. It is old: it is not carried, and
+\* its links join the old frontier.
+OldStep(b) ==
+  /\ WalkBug = "none"                     \* the contract has an old side
   /\ phase = "walking"                    \* the walk runs
-  /\ b \in queue                          \* this block is on the frontier
-  /\ b \in present                        \* and the store holds it: a walk reads blocks, it cannot invent them
-  /\ LET cutoff == WalkBug = "priorityCutoff"               \* the cutoff bug plants itself here
-         old == IF cutoff                                   \* the bug decides old by priority alone
-                THEN Prio(b) <= MaxOldPrio                   \* at or below the chain's highest head
-                ELSE b \in ChainFiles                       \* the contract: the chain's files list it
-         stop == WalkBug = "stopAtOldHeads" /\ old          \* the stop bug: one old block ends the walk
-         carry == ~old                                      \* a new block is carried
-     IN  /\ inc' = IF carry THEN inc \cup {b} ELSE inc      \* carry it, or not
-         /\ queue' = IF stop                                \* the bug: the whole walk ends here
-                     THEN {}
-                     ELSE (queue \ {b})                     \* this block is judged
-                          \cup (IF carry THEN Edges(b) \ inc ELSE {}) \* its parents are next
-  /\ UNCHANGED <<present, arrived, merged, heads, phase>>
+  /\ b \in oldq                          \* this block is on the old frontier
+  /\ b \in present                        \* and the store holds it
+  /\ \A other \in oldq : Prio(b) >= Prio(other)          \* the highest it holds
+  /\ (newq = {} \/ Prio(b) >= MaxPrio(newq))             \* and not behind the new side
+  /\ oldq' = (oldq \ {b}) \cup (Edges(b) \ oldseen)      \* judge it, queue its links
+  /\ oldseen' = oldseen \cup {b}                         \* it is reached now
+  /\ UNCHANGED <<present, arrived, merged, heads, phase, newq, inc>>
 
-\* The walk has nothing left on the frontier, so this backup is complete: every
-\* block the heads reach has been judged and the old ones were not carried.
+\* The new side takes the highest-priority block of its frontier, strictly
+\* above the old side's highest so the old side never falls behind. A block
+\* the old side reached is the chain's: not carried, and its links are the old
+\* side's business. Any other block is new: carried, and its links join the new
+\* frontier.
+NewStep(b) ==
+  /\ WalkBug = "none"                     \* the contract has two sides
+  /\ phase = "walking"                    \* the walk runs
+  /\ b \in newq                          \* this block is on the new frontier
+  /\ b \in present                        \* and the store holds it
+  /\ \A other \in newq : Prio(b) >= Prio(other)          \* the highest it holds
+  /\ (oldq = {} \/ Prio(b) > MaxPrio(oldq))              \* strictly above the old side
+  /\ LET carry == b \notin oldseen
+     IN  /\ inc' = IF carry THEN inc \cup {b} ELSE inc   \* carry it, or drop it as old
+         /\ newq' = (newq \ {b}) \cup (IF carry THEN Edges(b) \ (oldseen \cup inc) ELSE {})
+  /\ UNCHANGED <<present, arrived, merged, heads, phase, oldq, oldseen>>
+
+\* The new side judges one block of the buggy walks, which have no old side
+\* and decide old themselves: by priority at or below the chain's highest
+\* (priorityCutoff), by membership in the chain for the whole walk's end
+\* (stopAtOldHeads), or never (noOldSide).
+BugStep(b) ==
+  /\ WalkBug /= "none"
+  /\ phase = "walking"
+  /\ b \in newq
+  /\ b \in present
+  /\ \A other \in newq : Prio(b) >= Prio(other)          \* the highest it holds
+  /\ LET cutoff == WalkBug = "priorityCutoff"
+         old == CASE WalkBug = "priorityCutoff" -> Prio(b) <= MaxOldPrio
+                  [] WalkBug = "stopAtOldHeads" -> b \in ChainFiles
+                  [] OTHER -> FALSE
+         stop == WalkBug = "stopAtOldHeads" /\ old     \* the stop bug: one old block ends the walk
+         carry == ~old
+     IN  /\ inc' = IF carry THEN inc \cup {b} ELSE inc
+         /\ newq' = IF stop THEN {}
+                    ELSE (newq \ {b}) \cup (IF carry THEN Edges(b) \ inc ELSE {})
+  /\ UNCHANGED <<present, arrived, merged, heads, phase, oldq, oldseen>>
+
+\* The walk has nothing left on the new frontier, so this backup is complete:
+\* every block the heads reach has been judged and the old ones were not
+\* carried.
 Finish ==
   /\ phase = "walking"                    \* the walk runs
-  /\ queue = {}                           \* and it has nothing left to judge
+  /\ newq = {}                            \* and it has nothing left to judge
   /\ phase' = "done"                      \* this backup is complete
-  /\ UNCHANGED <<present, arrived, merged, heads, queue, inc>>
+  /\ UNCHANGED <<present, arrived, merged, heads, newq, oldq, oldseen, inc>>
 
 \* A finished backup does nothing more.
 Done == phase = "done" /\ UNCHANGED vars
@@ -311,7 +374,9 @@ Next ==
   \/ LateArrival                          \* the late peer block arrives
   \/ Merge                                \* the merge lands on every branch
   \/ Start                                \* this backup records its heads
-  \/ \E b \in Blocks : Step(b)            \* its walk judges one block
+  \/ \E b \in Blocks : OldStep(b)         \* its old side judges one block
+  \/ \E b \in Blocks : NewStep(b)         \* its new side judges one block
+  \/ \E b \in Blocks : BugStep(b)         \* a planted bug judges one block
   \/ Finish                               \* it completes
   \/ Done                                 \* a finished backup does nothing more
 
@@ -319,7 +384,8 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 \* Once this backup is complete, the chain and it together hold every block the
-\* document's heads reach now: nothing the document still needs is lost.
+\* document's heads reach now: nothing the document still needs is lost. This
+\* holds whatever the priorities are, since only descent calls a block old.
 INV_ChainComplete ==
   phase = "done" => Reach(heads) \subseteq ChainFiles \cup inc
 

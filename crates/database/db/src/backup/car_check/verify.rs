@@ -7,13 +7,13 @@
 //! asked, every signature. A file writes a signature before the block it
 //! signs, so a signature is held only until its block arrives.
 
-use car::{ArchiveReader, Event, ReaderOptions};
+use car::{ArchiveReader, BackupKind, Event, HeaderRecord, ReaderOptions};
 use cid::Cid;
 use defra_core::block::{Block, Signature};
 use rapidhash::{RapidHashMap, RapidHashSet};
 
 use crate::backup::links::links_of;
-use crate::backup::BackupError;
+use crate::backup::{BackupError, ChainCollections, ChainError, ChainOrder};
 
 /// A check of backup files, in the order a restore reads them.
 #[derive(Debug, Default)]
@@ -24,6 +24,12 @@ pub struct Verifier {
     signatures: bool,
     /// Signatures whose block has not arrived.
     pending: RapidHashMap<Cid, Signature>,
+    /// Whether the files must form one chain (`--chain`).
+    chain: bool,
+    /// Where the file being read stands in the chain.
+    position: usize,
+    /// The files' headers and trailers so far, in order.
+    files: Vec<(HeaderRecord, Cid)>,
 }
 
 /// One file of a [`Verifier`], read as its bytes arrive.
@@ -31,6 +37,7 @@ pub struct VerifyFile<'verifier> {
     verifier: &'verifier mut Verifier,
     reader: ArchiveReader,
     trailer: Option<Cid>,
+    header: Option<HeaderRecord>,
 }
 
 impl Verifier {
@@ -42,12 +49,24 @@ impl Verifier {
         }
     }
 
+    /// A check that also holds the files to one chain, in order
+    /// (`defra.backup.car.verify.chain`): each file's kind and parents as the
+    /// files before it give them.
+    pub fn chain(signatures: bool) -> Self {
+        Self {
+            signatures,
+            chain: true,
+            ..Self::default()
+        }
+    }
+
     /// Starts the next file.
     pub fn file(&mut self) -> crate::Result<VerifyFile<'_>> {
         Ok(VerifyFile {
             verifier: self,
             reader: ArchiveReader::new(ReaderOptions::default()).map_err(BackupError::from)?,
             trailer: None,
+            header: None,
         })
     }
 
@@ -104,9 +123,15 @@ impl VerifyFile<'_> {
     pub fn finish(mut self) -> crate::Result<Cid> {
         self.reader.end();
         self.drain()?;
-        Ok(self
+        let trailer = self
             .trailer
-            .ok_or(BackupError::Archive(car::Error::Truncated))?)
+            .ok_or(BackupError::Archive(car::Error::Truncated))?;
+        if let Some(header) = self.header.take() {
+            // The file joins the chain, the next one checked against it.
+            self.verifier.files.push((header, trailer));
+            self.verifier.position += 1;
+        }
+        Ok(trailer)
     }
 
     fn drain(&mut self) -> Result<(), BackupError> {
@@ -116,9 +141,63 @@ impl VerifyFile<'_> {
                 Event::Unknown { cid } => {
                     self.verifier.seen.insert(cid);
                 }
+                Event::Header(header) => {
+                    if !self.verifier.chain {
+                        continue;
+                    }
+                    // The chain is checked at the header, before any block: a
+                    // file whose parents are not the files before it is
+                    // refused for that, not for the links it means them to
+                    // hold (`defra.backup.car.verify.chain`).
+                    let header = std::sync::Arc::unwrap_or_clone(header);
+                    self.verifier.check_chain(&header)?;
+                    self.header = Some(header);
+                }
                 Event::Trailer { cid, .. } => self.trailer = Some(cid),
-                Event::Header(_) | Event::Record(_) | Event::End => {}
+                Event::Record(_) | Event::End => {}
             }
+        }
+        Ok(())
+    }
+}
+
+impl Verifier {
+    /// Checks the file `header` names at its place in the chain, before its
+    /// blocks are read (`defra.backup.car.verify.chain`).
+    fn check_chain(&mut self, header: &HeaderRecord) -> Result<(), BackupError> {
+        let position = self.position;
+        if position == 0 {
+            if header.kind != BackupKind::Full || !header.parents.is_empty() {
+                return Err(BackupError::Chain(ChainError::FirstIncremental));
+            }
+            return Ok(());
+        }
+        if header.kind != BackupKind::Incremental {
+            return Err(BackupError::Chain(ChainError::LaterFull(position)));
+        }
+        let expected: Vec<Cid> = self.files.iter().map(|(_, trailer)| *trailer).collect();
+        if header.parents != expected {
+            return Err(BackupError::Chain(ChainError::Order(ChainOrder {
+                position,
+                names: header.parents.clone(),
+                expected,
+            })));
+        }
+        if crate::backup::car_export::normalized(header.collections.iter().map(String::as_str))
+            != crate::backup::car_export::normalized(
+                self.files[0].0.collections.iter().map(String::as_str),
+            )
+        {
+            return Err(BackupError::Chain(ChainError::Collections(
+                ChainCollections {
+                    position,
+                    covered: header.collections.clone(),
+                    base: self.files[0].0.collections.clone(),
+                },
+            )));
+        }
+        if header.node != self.files[0].0.node {
+            return Err(BackupError::Chain(ChainError::Node(position)));
         }
         Ok(())
     }

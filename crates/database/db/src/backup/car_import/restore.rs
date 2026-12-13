@@ -50,7 +50,9 @@ use std::sync::Arc;
 use identity::Identity as _;
 
 use blockstore::{Blockstore, DefraBlockstore};
-use car::record::{LensState, PolicyState, RelationshipState, StateRecord, VersionState};
+use car::record::{
+    DocRecord, LensState, PolicyState, RelationshipState, StateRecord, VersionState,
+};
 use car::{ArchiveReader, BackupKind, Event, HeaderRecord, ReaderOptions, Record};
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta, Encryption, Signature};
@@ -62,7 +64,7 @@ use storage::keys::blockstore::{BlockstoreKey, ToMergeIndexKey};
 use storage::stores::blockstore::{import_marker_value, marker_imported, marker_time, now_unix};
 
 use super::{record, run, state};
-use crate::backup::BackupError;
+use crate::backup::{BackupError, ChainError};
 use crate::merge::acp_merge_handler::AcpCompositeMergeHook;
 use crate::merge::{DbMergeHandler, MergeError};
 use crate::DB;
@@ -123,6 +125,30 @@ struct Owner {
     created: bool,
 }
 
+/// A relationship's five fields, for membership: two records are one
+/// relationship when each field is equal, and a file's set is looked up, not
+/// scanned (`defra.backup.car.format.state`).
+#[derive(PartialEq, Eq, Hash)]
+struct RelationshipKey<'a> {
+    policy: &'a str,
+    resource: &'a str,
+    object: &'a str,
+    relation: &'a str,
+    subject: &'a str,
+}
+
+impl<'a> RelationshipKey<'a> {
+    fn of(relationship: &'a RelationshipState) -> Self {
+        Self {
+            policy: &relationship.policy,
+            resource: &relationship.resource,
+            object: &relationship.object,
+            relation: &relationship.relation,
+            subject: &relationship.subject,
+        }
+    }
+}
+
 /// One import's progress through its file.
 pub(super) struct Restore {
     database: Arc<DB>,
@@ -160,6 +186,17 @@ pub(super) struct Restore {
     /// name. A set, so a file naming one again and again holds one place;
     /// bounded by the prelude's record bound.
     branchable: RapidHashSet<Cid>,
+    /// The relationships the chain's files held, as the imports recorded them.
+    chain_relationships: Vec<RelationshipState>,
+    /// The headers of the chain's files before this one: the documents they
+    /// created are this chain's too (`defra.backup.car.import.access_control`).
+    chain_headers: Vec<Cid>,
+    /// This file's relationships, every one it holds: what its import records,
+    /// and what its child revokes the rest of.
+    held_relationships: Vec<RelationshipState>,
+    /// The relationships this file's import removes, moved with the completion
+    /// that records it (`defra.backup.car.format.state`).
+    revocations: Vec<(String, zanzibar::types::Relationship)>,
     policies: Vec<PolicyState>,
     lenses: Vec<LensState>,
     /// Bytes and records of the prelude held.
@@ -279,6 +316,10 @@ impl Restore {
             #[cfg(test)]
             peak_merges: 0,
             relationships: Vec::new(),
+            chain_relationships: Vec::new(),
+            chain_headers: Vec::new(),
+            held_relationships: Vec::new(),
+            revocations: Vec::new(),
         })
     }
 
@@ -319,7 +360,16 @@ impl Restore {
         if let Some(head) = self.awaited.keys().next() {
             return Err(BackupError::MissingHead(*head).into());
         }
-        record::record(&self.caller, &self.database, header, trailer).await
+        let revocations = std::mem::take(&mut self.revocations);
+        record::record(
+            &self.caller,
+            &self.database,
+            header,
+            trailer,
+            &self.held_relationships,
+            &revocations,
+        )
+        .await
     }
 
     /// `error`, which stops the import, once the documents whose records
@@ -352,6 +402,7 @@ impl Restore {
                             self.body().await?;
                             self.merge_pending().await?;
                             self.flush_relationships().await?;
+                            self.revoked().await?;
                         }
                     }
                 }
@@ -377,13 +428,41 @@ impl Restore {
             self.recorded = Some(recorded);
             return Ok(());
         }
+        // A file is one end of a chain: an incremental names its parents, and a
+        // full backup names none
+        // (`defra.backup.car.verify.chain`, `proofs/tla/BackupChain.tla`
+        // INV_AcceptedIsChain). A file that breaks it would restore as neither,
+        // the parents it should have named being unknown.
+        // An import reads one file into a store that may hold the parents it
+        // names: a full backup naming parents is refused as a file whose own
+        // header breaks the chain, the place it holds in it being this
+        // store's, not a file's (`defra.backup.car.verify.chain`).
+        match (header.kind, header.parents.is_empty()) {
+            (BackupKind::Incremental, true) => {
+                return Err(BackupError::Chain(ChainError::FirstIncremental).into());
+            }
+            (BackupKind::Full, false) => {
+                return Err(BackupError::FullWithParents(header.parents.clone()).into());
+            }
+            _ => {}
+        }
         if header.kind == BackupKind::Incremental {
             for parent in &header.parents {
                 if !record::imported_trailer(&self.database, parent).await? {
                     return Err(BackupError::MissingParent(*parent).into());
                 }
             }
-            return Err(BackupError::IncrementalImport.into());
+            // The chain's relationships, held by its files before this one: an
+            // incremental holds the complete set, and those it lacks are
+            // revoked (`defra.backup.car.format.state`).
+            for parent in &header.parents {
+                let Some(recorded) = record::imported_header(&self.database, parent).await? else {
+                    return Err(BackupError::MissingParent(*parent).into());
+                };
+                self.chain_relationships
+                    .extend(record::relationships(&self.database, &recorded).await?);
+                self.chain_headers.push(recorded);
+            }
         }
         self.creator = header.node.clone();
         Ok(())
@@ -426,6 +505,15 @@ impl Restore {
             }
             Record::Doc(doc) => {
                 self.body().await?;
+                // An entry naming no heads supersedes the chain's for a document
+                // this node was purged of: the chain held it, the node did not
+                // (`defra.backup.car.incremental.contents`). The document is
+                // purged here too, so the chain's history for it goes as it did
+                // on the node the file was taken from.
+                if doc.heads.is_empty() {
+                    self.purge(&doc).await?;
+                    return Ok(());
+                }
                 let created = self.created(&doc.genesis).await?;
                 self.span = Some(Span {
                     collection_id: doc.collection_id.to_string(),
@@ -448,6 +536,35 @@ impl Restore {
             }
             Record::Header(_) | Record::Trailer(_) => {}
         }
+        Ok(())
+    }
+
+    /// Purges the document the entry `doc` supersedes with no heads: the file's
+    /// chain held it, and the node the file was taken from was purged of it, so
+    /// a restore of the chain leaves it out as that node does
+    /// (`defra.backup.car.incremental.contents`). A document the node does not
+    /// hold, one no earlier file of the chain restored, is passed over.
+    async fn purge(&mut self, doc: &DocRecord) -> crate::Result<()> {
+        let doc_id = doc
+            .doc_id
+            .clone()
+            .unwrap_or_else(|| crate::block::builder::derive_doc_id(&doc.genesis));
+        let collection_id = doc.collection_id.to_string();
+        let Some(collection) = self
+            .database
+            .find_collection_by_id(&collection_id)?
+            .map(|collection| collection.name().to_owned())
+        else {
+            return Ok(());
+        };
+        let doc_id = crate::DocID::from_string(&doc_id).map_err(|error| {
+            BackupError::Corrupt(format!("backup document {doc_id} does not parse: {error}"))
+        })?;
+        // A DocID the node does not hold is skipped, as a purge skips one: the
+        // chain may name a document an earlier import never restored.
+        self.database
+            .purge_by_doc_ids_as(&self.caller, &collection, &[doc_id])
+            .await?;
         Ok(())
     }
 
@@ -487,7 +604,18 @@ impl Restore {
             self.marks.push(record::genesis_mark(&header, genesis));
             return Ok(true);
         }
-        record::has_genesis_mark(&self.database, &header, genesis).await
+        if record::has_genesis_mark(&self.database, &header, genesis).await? {
+            return Ok(true);
+        }
+        // A document the chain's earlier files created is still one this chain
+        // creates: an incremental writes its entry and none of its blocks.
+        for parent in &self.chain_headers {
+            if record::has_genesis_mark(&self.database, parent, genesis).await? {
+                self.marks.push(record::genesis_mark(&header, genesis));
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// A block, checked against its signature and held for its stage.
@@ -830,6 +958,36 @@ impl Restore {
         Ok(())
     }
 
+    /// The relationships the chain held that this file lacks, once its own
+    /// are stored: the file's set is the complete one
+    /// (`defra.backup.car.format.state`). Nothing for a full backup, which
+    /// holds every relationship the node's files before it could. Held for
+    /// the completion's transaction, which removes them as it records the
+    /// file.
+    async fn revoked(&mut self) -> crate::Result<()> {
+        if self.chain_relationships.is_empty() {
+            return Ok(());
+        }
+        // A relationship is its five fields: one carried is the chain's, so a
+        // file writing the complete set again revokes nothing, and an indexed
+        // key, not a scan of the held set, finds it
+        // (`defra.backup.car.format.state`).
+        let held: RapidHashSet<RelationshipKey<'_>> = self
+            .held_relationships
+            .iter()
+            .map(RelationshipKey::of)
+            .collect();
+        let revoked: Vec<_> = std::mem::take(&mut self.chain_relationships)
+            .into_iter()
+            .filter(|relationship| !held.contains(&RelationshipKey::of(relationship)))
+            .collect();
+        if revoked.is_empty() {
+            return Ok(());
+        }
+        self.revocations = state::revocations(revoked)?;
+        Ok(())
+    }
+
     async fn flush_relationships(&mut self) -> crate::Result<()> {
         if self.relationships.is_empty() {
             return Ok(());
@@ -839,10 +997,18 @@ impl Restore {
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
         let relationships = std::mem::take(&mut self.relationships);
+        self.held_relationships
+            .extend(relationships.iter().cloned());
+        // A relationship's document is one this file created or a file of the
+        // chain before it: an incremental writes the complete relationship set
+        // again and no entry for an unchanged document, so the chain's earlier
+        // files are what mark those documents created
+        // (`defra.backup.car.import.access_control`).
         state::store_relationships(
             &self.caller,
             &self.database,
             header,
+            &self.chain_headers,
             &self.branchable,
             relationships,
         )

@@ -628,19 +628,70 @@ where
     Ok(serde_ipld_dagcbor::from_slice(&bytes).map_err(|_| BackupError::UndecodableBlock(*cid))?)
 }
 
+/// Revokes `relationships`, which the chain held and this file lacks, in one
+/// transaction that first checks the caller may still import
+/// (`defra.backup.car.format.state`). A relationship the node no longer holds
+/// is passed over.
+/// The revocations the relationships name, ready to delete in the
+/// transaction that records the import: a file's removals commit with its
+/// completion, never before (`defra.backup.car.format.state`).
+pub(super) fn revocations(
+    relationships: Vec<RelationshipState>,
+) -> crate::Result<Vec<(String, zanzibar::types::Relationship)>> {
+    let mut tuples = Vec::with_capacity(relationships.len());
+    for relationship in relationships {
+        let subject = acp::parse_target_subject(&relationship.subject).map_err(|error| {
+            BackupError::Corrupt(format!(
+                "backup relationship subject {} does not parse: {error}",
+                relationship.subject
+            ))
+        })?;
+        tuples.push((
+            relationship.policy,
+            zanzibar::types::Relationship {
+                resource: relationship.resource,
+                object_id: relationship.object,
+                relation: relationship.relation,
+                subject,
+            },
+        ));
+    }
+    Ok(tuples)
+}
+
+/// Whether the document `doc_id` was created by `headers`, the backup's file
+/// and the chain's before it.
+async fn created(
+    systemstore: &datastore::NamespaceView,
+    headers: &[Cid],
+    doc_id: &str,
+) -> crate::Result<bool> {
+    for header in headers {
+        if systemstore
+            .get(&super::record::doc_mark(header, doc_id))
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Adds `relationships` to the node's document access control, in one
 /// transaction that first checks the caller may still import. Each must be
-/// on a document the backup `header` created, or on a collection of
-/// `branchable`, the `@branchable` collections the backup holds, that the
-/// node serves as `@branchable` under the relationship's policy and
-/// resource: the registration that makes its creator its owner
-/// (`defra.backup.car.import.access_control`). Each must suit its policy, as
-/// a relationship added on the node must. A relationship the node holds is
-/// written again unchanged.
+/// on a document the backup `header` created, or on one an earlier file of
+/// `chain` did, or on a collection of `branchable`, the `@branchable`
+/// collections the backup holds, that the node serves as `@branchable` under
+/// the relationship's policy and resource: the registration that makes its
+/// creator its owner (`defra.backup.car.import.access_control`). Each must suit
+/// its policy, as a relationship added on the node must. A relationship the
+/// node holds is written again unchanged.
 pub(super) async fn store_relationships(
     caller: &RequestContext,
     database: &Arc<DB>,
     header: Cid,
+    chain: &[Cid],
     branchable: &RapidHashSet<Cid>,
     relationships: Vec<RelationshipState>,
 ) -> crate::Result<()> {
@@ -687,6 +738,11 @@ pub(super) async fn store_relationships(
         ));
     }
     let tuples = Arc::new(tuples);
+    // The mark keys a document may be under: this file's, or a chain file's.
+    let mut headers = Vec::with_capacity(chain.len() + 1);
+    headers.push(header);
+    headers.extend(chain.iter().copied());
+    let headers = Arc::new(headers);
     let (caller, checking) = (caller.clone(), Arc::clone(database));
     let corrupt = |error: zanzibar::error::Error| {
         crate::Error::Backup(BackupError::Corrupt(error.to_string()))
@@ -694,14 +750,16 @@ pub(super) async fn store_relationships(
     database
         .transact_db(move |txn| {
             let tuples = Arc::clone(&tuples);
+            let headers = Arc::clone(&headers);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
                 super::run::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 let store = acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
                 for (policy_id, collection, relationship) in tuples.iter() {
-                    let mark = super::record::doc_mark(&header, &relationship.object_id);
-                    if !collection && systemstore.get(&mark).await?.is_none() {
+                    if !collection
+                        && !created(&systemstore, &headers, &relationship.object_id).await?
+                    {
                         return Err(BackupError::ForeignRelationship(
                             relationship.object_id.clone(),
                         )

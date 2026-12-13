@@ -14,14 +14,22 @@ mod error;
 mod export_gate;
 #[cfg(not(target_arch = "wasm32"))]
 mod links;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use links::links_of;
 mod pending;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use access::may;
+#[cfg(not(target_arch = "wasm32"))]
 pub use car_check::{InspectedCollection, Inspection, Inspector, Verifier, VerifyFile};
 #[cfg(not(target_arch = "wasm32"))]
-pub use car_export::{export_backup, export_backup_as, BackupStream, ExportOptions};
+pub use car_export::{
+    compact, export_backup, export_backup_as, file_sources, read_headers, write_end, write_file,
+    write_request, BackupStream, ChainDocs, ChainEntry, ChainHeader, ChainInput, ChainRequest,
+    ChainSource, ChainSpool, Emit, ExportOptions, ParentHeader, SpoolSource,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use car_import::allowed_in;
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "testing")))]
@@ -31,7 +39,7 @@ pub use car_import::{
     import_backup, import_backup_as, prepare_import, BackupUpload, ImportRun, PendingImport,
     UPLOAD_FRAMES,
 };
-pub use error::BackupError;
+pub use error::{BackupError, ChainCollections, ChainError, ChainOrder};
 pub use export_gate::{ExportGate, ExportStep};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pending::ImportTurn;

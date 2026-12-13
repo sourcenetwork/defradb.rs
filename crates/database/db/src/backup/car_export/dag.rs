@@ -142,10 +142,16 @@ struct Frontier {
 struct Broken;
 
 impl Frontier {
-    /// Reads `cid` and holds it, unless it is held already. A block the node
-    /// does not hold is refused.
-    async fn hold(&mut self, blocks: &Blocks, cid: Cid) -> crate::Result<Result<u64, Broken>> {
-        if !self.members.insert(cid) {
+    /// Reads `cid` and holds it, unless it is held already or `carried` says
+    /// the parent holds it (an incremental's old block). A block the node does
+    /// not hold is refused.
+    async fn hold(
+        &mut self,
+        blocks: &Blocks,
+        cid: Cid,
+        carried: Option<&RapidHashSet<Cid>>,
+    ) -> crate::Result<Result<u64, Broken>> {
+        if !self.members.insert(cid) || carried.is_some_and(|carried| !carried.contains(&cid)) {
             return Ok(Ok(0));
         }
         let Some(bytes) = blocks.block(&cid).await? else {
@@ -188,12 +194,14 @@ impl Frontier {
         blocks: &Blocks,
         priority: u64,
         held: &Held,
+        carried: Option<&RapidHashSet<Cid>>,
     ) -> crate::Result<Result<(), Broken>> {
         for head in &held.heads {
-            if self.members.contains(head) {
+            if self.members.contains(head) || carried.is_some_and(|carried| !carried.contains(head))
+            {
                 continue;
             }
-            match self.hold(blocks, *head).await? {
+            match self.hold(blocks, *head, carried).await? {
                 Ok(below) if below < priority => {}
                 _ => return Ok(Err(Broken)),
             }
@@ -217,14 +225,15 @@ pub(super) fn segment_blocks(top: u64) -> usize {
 pub(super) async fn plan_collection(
     blocks: &Blocks,
     heads: &[Cid],
+    carried: Option<&RapidHashSet<Cid>>,
     purged: &mut PurgedHistory<'_>,
     output: &Output,
     gate: Option<&dyn ExportGate>,
 ) -> Result<CollectionHistory, Stop> {
     let mut frontier = Frontier::default();
     for head in heads {
-        if frontier.hold(blocks, *head).await?.is_err() {
-            return check_unordered(blocks, heads, purged, output, gate).await;
+        if frontier.hold(blocks, *head, carried).await?.is_err() {
+            return check_unordered(blocks, heads, carried, purged, output, gate).await;
         }
     }
     let Some(top) = frontier.top() else {
@@ -249,17 +258,30 @@ pub(super) async fn plan_collection(
             });
             since = 0;
         }
-        let Some((priority, _, held)) = frontier.pop() else {
+        let Some((priority, cid, held)) = frontier.pop() else {
             break;
         };
+        // A block the parent holds is old: not written, and its heads, which
+        // the parent holds too, are not read.
+        if carried.is_some_and(|carried| !carried.contains(&cid)) {
+            last = priority;
+            since += 1;
+            read += 1;
+            continue;
+        }
         if let Some(signature) = &held.signature {
-            if blocks.block(signature).await?.is_none() {
+            let carried_here = carried.is_none_or(|carried| carried.contains(signature));
+            if carried_here && blocks.block(signature).await?.is_none() {
                 return Err(BackupError::MissingBlock(*signature).into());
             }
         }
         purged.before(&held.recorded).await?;
-        if frontier.expand(blocks, priority, &held).await?.is_err() {
-            return check_unordered(blocks, heads, purged, output, gate).await;
+        if frontier
+            .expand(blocks, priority, &held, carried)
+            .await?
+            .is_err()
+        {
+            return check_unordered(blocks, heads, carried, purged, output, gate).await;
         }
         last = priority;
         since += 1;
@@ -274,11 +296,12 @@ pub(super) async fn plan_collection(
 async fn check_unordered(
     blocks: &Blocks,
     heads: &[Cid],
+    carried: Option<&RapidHashSet<Cid>>,
     purged: &mut PurgedHistory<'_>,
     output: &Output,
     gate: Option<&dyn ExportGate>,
 ) -> Result<CollectionHistory, Stop> {
-    for (read, cid) in collection_links_first(blocks, heads, output, gate)
+    for (read, cid) in collection_links_first(blocks, heads, carried, output, gate)
         .await?
         .into_iter()
         .enumerate()
@@ -310,12 +333,13 @@ pub(super) async fn segment(
     blocks: &Blocks,
     checkpoints: &[Checkpoint],
     index: usize,
+    carried: Option<&RapidHashSet<Cid>>,
 ) -> crate::Result<Vec<CollectionBlock>> {
     let floor = checkpoints.get(index + 1).map(|below| below.top);
     let mut frontier = Frontier::default();
     for cid in &checkpoints[index].frontier {
         // The first walk read every block below the checkpoint in order.
-        if frontier.hold(blocks, *cid).await?.is_err() {
+        if frontier.hold(blocks, *cid, carried).await?.is_err() {
             return Err(BackupError::BrokenOrder(*cid).into());
         }
     }
@@ -325,9 +349,16 @@ pub(super) async fn segment(
         if floor.is_some_and(|floor| priority <= floor) {
             break;
         }
+        if carried.is_some_and(|carried| !carried.contains(&cid)) {
+            continue;
+        }
         // The first walk read every block of the segment in order, on this
         // snapshot: a block it cannot read now means the two reads disagree.
-        if frontier.expand(blocks, priority, &held).await?.is_err() {
+        if frontier
+            .expand(blocks, priority, &held, carried)
+            .await?
+            .is_err()
+        {
             return Err(BackupError::BrokenOrder(cid).into());
         }
         segment.push(CollectionBlock {
@@ -355,6 +386,7 @@ pub(super) async fn segment(
 pub(super) async fn collection_links_first(
     blocks: &Blocks,
     heads: &[Cid],
+    carried: Option<&RapidHashSet<Cid>>,
     output: &Output,
     gate: Option<&dyn ExportGate>,
 ) -> Result<Vec<Cid>, Stop> {
@@ -365,7 +397,7 @@ pub(super) async fn collection_links_first(
     let mut stack: Vec<(Cid, Vec<Cid>, usize)> = Vec::new();
     let mut read = 0usize;
     for root in roots {
-        if written.contains(&root) {
+        if written.contains(&root) || carried.is_some_and(|carried| !carried.contains(&root)) {
             continue;
         }
         if read.is_multiple_of(WALK_SLICE) {
@@ -378,14 +410,17 @@ pub(super) async fn collection_links_first(
                 Some(link) => {
                     *next += 1;
                     let link = *link;
-                    if !written.contains(&link) {
-                        if read.is_multiple_of(WALK_SLICE) {
-                            page(output, gate).await?;
-                        }
-                        read += 1;
-                        let links = earlier(blocks, &link).await?;
-                        stack.push((link, links, 0));
+                    if written.contains(&link)
+                        || carried.is_some_and(|carried| !carried.contains(&link))
+                    {
+                        continue;
                     }
+                    if read.is_multiple_of(WALK_SLICE) {
+                        page(output, gate).await?;
+                    }
+                    read += 1;
+                    let links = earlier(blocks, &link).await?;
+                    stack.push((link, links, 0));
                 }
                 None => {
                     let cid = *cid;
@@ -428,6 +463,10 @@ pub(super) struct PurgedHistory<'export> {
     systemstore: &'export NamespaceView,
     scope: &'export Scope,
     written: RapidHashSet<Cid>,
+    /// The blocks the file carries, when it is an incremental's: a block the
+    /// chain holds is not written again, and the walk stops at it
+    /// (`defra.backup.car.incremental.contents`). `None` for a full backup.
+    carried: Option<&'export RapidHashSet<Cid>>,
     /// Whether it names an encryption block.
     pub keys: bool,
 }
@@ -441,12 +480,14 @@ impl<'export> PurgedHistory<'export> {
         blocks: &'export Blocks,
         systemstore: &'export NamespaceView,
         scope: &'export Scope,
+        carried: Option<&'export RapidHashSet<Cid>>,
     ) -> Self {
         Self {
             blocks,
             systemstore,
             scope,
             written: RapidHashSet::default(),
+            carried,
             keys: false,
         }
     }
@@ -492,6 +533,9 @@ impl<'export> PurgedHistory<'export> {
     /// written, not open on the walk, and owned by no covered document.
     async fn wanted(&self, cid: &Cid, stack: &[Open]) -> crate::Result<bool> {
         if self.written.contains(cid) || stack.iter().any(|(open, ..)| open == cid) {
+            return Ok(false);
+        }
+        if self.carried.is_some_and(|carried| !carried.contains(cid)) {
             return Ok(false);
         }
         for doc_id in

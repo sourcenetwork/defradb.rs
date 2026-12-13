@@ -647,3 +647,100 @@ fn a_chunked_backup_imports_with_its_chunk_collection() {
     })
     .unwrap();
 }
+
+/// An index a backup restores on a collection the node already serves is
+/// checked as the import's own write, `new-index` alone, not as a user's index
+/// creation, which Go orders as `get-collection` first
+/// (`defra.acp.nac.collection_scope`): a store that holds no node identity but
+/// whose caller holds exactly what `defradb backup import --local` requires
+/// before it reads a file — `backup-import`, `patch-collection`, `new-index`,
+/// `new-encrypted-index` and `set-migration`
+/// (`defra.backup.car.import.local_file`) — restores the index the version
+/// record lists. A path that asked for `get-collection` too would refuse it
+/// with `not authorized to perform operation. Permission: get-collection`,
+/// after its definitions were merged.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn an_index_restores_for_a_caller_that_may_only_import() {
+    use acp::nac::NodePermission;
+    use acp::PersistentZanzibarStore;
+    use db::nac::{NacConfig, NacManager};
+    use defra_core::RequestContext;
+    use identity::Did;
+    use schema::{IndexedFieldDescription, OrderedIndexDescription};
+
+    workers::block_on(async {
+        let sdl = "type User { name: String age: Int }";
+        // The backup: a node holding an ordered index on `name`.
+        let (_, source, runner) = node_in(sdl, db::DbOptions::new().with_development(true)).await;
+        add_user(&runner, "Ada").await;
+        let fields = vec![IndexedFieldDescription {
+            name: "name".into(),
+            descending: false,
+        }];
+        source
+            .create_index(
+                "User",
+                Some("by_name"),
+                fields.clone(),
+                schema::IndexKind::Ordered(OrderedIndexDescription { unique: false }),
+            )
+            .await
+            .unwrap();
+        let file = export(&source, false).await.unwrap();
+
+        // The target: a store whose node access control is enabled and which
+        // holds no node identity, so the import's own writes run as its
+        // caller, as `defradb backup import --local --identity` runs them.
+        let (store, target, _) = node_in("type Other { x: Int }", db::DbOptions::new()).await;
+        let nac = Arc::new(NacManager::new_bound(
+            Arc::new(PersistentZanzibarStore::from_store(Arc::clone(&store))),
+            NacConfig::new().with_enabled(),
+        ));
+        let owner = Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
+        let importer =
+            Did::new("did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH").unwrap();
+        nac.initialize(Some(&owner)).await.unwrap();
+        // The caller may import and make the writes an import's records need,
+        // as the command checks before it reads a file, and holds neither
+        // `get-collection` nor `new-index` on any collection or on the node
+        // as the wildcard.
+        for permission in [
+            NodePermission::BackupImport,
+            NodePermission::CollectionPatch,
+            NodePermission::IndexCreate,
+            NodePermission::EncryptedIndexAdd,
+            NodePermission::MigrationSet,
+        ] {
+            nac.add_permission_grant(&owner, &importer, permission)
+                .await
+                .unwrap();
+        }
+        target.set_nac_manager(nac);
+        assert!(
+            target.node_did().is_none(),
+            "the store holds no node identity, so the import's writes run as its caller"
+        );
+
+        let caller = RequestContext::default().with_identity(Some(importer.to_string()));
+        let mut upload = db::backup::import_backup_as(&caller, &target)
+            .await
+            .unwrap();
+        upload.push(file).await.unwrap();
+        upload.finish().await.unwrap();
+
+        let restored = target
+            .get_collection("User")
+            .unwrap()
+            .expect("the collection came back");
+        assert!(
+            restored
+                .get_indexes()
+                .iter()
+                .any(|index| index.name == "by_name"),
+            "the index the version record lists is restored ({:?})",
+            restored.get_indexes()
+        );
+    })
+    .unwrap();
+}
