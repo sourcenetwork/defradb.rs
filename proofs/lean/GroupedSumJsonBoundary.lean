@@ -3,7 +3,7 @@ Grouped SUM rendering starts after accumulation. The modeled Float totals are
 finite binary64 whole values; zero means +0.0. It does not cover fractional or
 negative zero totals, exact integer sums, projections, or top-level output.
 Volcano carries the field kind from `crates/engine/query/src/planner/aggregates.rs`
-(`Planner::stored_field_is_float`) through `crates/engine/query/src/plan/aggregate/node.rs`
+(`Planner::add_aggregate_nodes`) through `crates/engine/query/src/plan/aggregate/node.rs`
 (`AggregateOp::init_accumulator_as`). In `crates/engine/query/src/plan/aggregate/sum.rs`,
 `SumOp::accumulate` records observed float inputs and `SumOp::finalize` passes that
 flag to `SumOp::sum_to_json`. Sagax grouped output from
@@ -14,7 +14,7 @@ A true Float at 2^63 remains a float. A lone physical Int64 MAX still renders
 signed: Volcano bypasses the Float guard, and Sagax emits its Int64 result directly
 (`crates/engine/query/src/sagax_bridge/exec.rs`, `render_chunk_cell`).
 `crates/database/db/tests/sagax_parity.rs` (`sagax_grouped_sum_at_signed_boundary_matches_volcano`)
-checks the floating interval and rounded Int64 MAX, including nested groups,
+checks the floating interval and exact Int64 MAX, including nested groups,
 and verifies that Sagax answers the compiled grouped query. The native cases in
 `tools/integration-test/tests/testo/query/float_json_boundary.rs` exercise both
 settings: a boundary input may cancel back inside the range, and a fractional
