@@ -78,7 +78,20 @@ A parent's writes only create chunk documents, so they add no row to its `@chunk
 
 - **Parents:** ["defra.events"]
 
-`_documentArrivals(collection, after, limit, docID)` pages the documents that arrived in one collection, created locally or merged: `head` is the number of rows, `next` the cursor to read after, and each entry names a `cursor` and a `docID`. Rust-only: Go has no `_documentArrivals`, so none of these requirements has a Go test.
+`_documentArrivals(collection, after, limit, docID)` pages the documents that arrived in one collection, created locally or merged: `head` is the last cursor assigned (initially "0"), `next` the cursor to read after, and each entry names a `cursor` and a `docID`. Rust-only: Go has no `_documentArrivals`, so none of these requirements has a Go test.
+
+# `defra.events.arrivals.retention`: A full truncate removes arrivals without reusing cursors
+
+- **Parents:** ["defra.events.arrivals"]
+- **Scenarios:** ["subscription::delivery::arrivals::a_full_truncate_retires_arrivals_but_not_their_cursors", "subscription::delivery::arrivals::a_filtered_truncate_keeps_arrivals", "subscription::delivery::arrivals::a_delete_and_a_purge_keep_the_public_arrival", "chunk::journal_visibility::truncating_the_parent_retires_chunk_arrivals", "db::collection::truncate_under_writers::a_failed_marker_preserves_the_survivors_arrival", "db::event::arrivals::tests::a_returning_doc_during_marking_keeps_its_ticket_across_the_cut", "db::event::arrivals::tests::legacy_arrivals_survive_reopen_until_retired", "db::event::arrivals::tests::retirement_and_append_validate_each_other", "db::event::arrivals::tests::reading_a_retired_doc_by_id_does_not_conflict_with_its_return", "db::event::arrivals::tests::cleanup_stops_at_the_retired_head"]
+
+A truncate without a filter removes the collection's arrivals up to the head it reads, including those of its `@chunk` collections. Later arrivals keep counting from that head. A read with or without a `docID` filter skips removed cursors before applying `limit`. After Ann and Bob arrived at "1" and "2", a full truncate leaves `after: "0"` returning no entries with `next` and `head` "2". Creating Ann again with the same DocID announces her once at "3", whether the reader starts at "0" or resumes after "2". A filtered truncate keeps the arrivals, including the one for the removed document in a public collection.
+
+In a public collection Ann's arrival remains visible at "1" after a delete and after a purge. A full truncate of the now empty collection removes the entry without resetting the head.
+
+If Ann returns at "3" while a truncate through "2" is marking documents, her ticket remains visible at "3" with or without a DocID filter. A duplicate does not allocate another ticket.
+
+If a deletion marker fails, a surviving document keeps its arrival at the original cursor. Arrivals announce documents, not removals: passing retired rows does not signal a resync. A consumer maintaining a projection must reconcile it with the collection after a full truncate.
 
 # `defra.events.arrivals.visibility`: An arrival the reader may not see is passed, not shown
 
