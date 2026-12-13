@@ -211,6 +211,10 @@ where
         complete_through: DateTime<FixedOffset>,
     ) -> Result<Vec<WindowAggregate>> {
         let complete_through_nanos = timestamp_nanos(&complete_through)?;
+        let sum_requested = plan
+            .aggregate_fields
+            .iter()
+            .any(|field| matches!(field, AggregateField::Sum | AggregateField::Avg));
         let mut pending: BTreeMap<i64, PendingWindowAggregate> = BTreeMap::new();
 
         for sample in samples {
@@ -250,8 +254,20 @@ where
                 );
             }
 
-            if let Some(value) = sample.sum {
-                entry.sum = Some(entry.sum.map_or(value, |sum| sum.add(value)));
+            // Do not accumulate a sum if the plan never reads it.
+            if let Some(value) = sample.sum.filter(|_| sum_requested) {
+                entry.sum = Some(match entry.sum {
+                    Some(sum) => sum.add(value).ok_or_else(|| {
+                        Error::Other(format!(
+                            "downsample window sum overflowed i128 at {}",
+                            plan.target.name
+                        ))
+                    })?,
+                    None => match value {
+                        NumericValue::Int(value) => WindowSum::Int(i128::from(value)),
+                        NumericValue::Float(value) => WindowSum::Float(value),
+                    },
+                });
             }
             if let Some(value) = sample.min {
                 entry.min = Some(entry.min.map_or(value, |min| min.min(value)));
@@ -273,14 +289,19 @@ where
                 continue;
             }
 
-            let avg = match (aggregate.sum, aggregate.count) {
-                (Some(sum), count) if count > 0 => Some(sum.as_f64() / count as f64),
-                _ => None,
+            // Convert only the completed total; the destination decides
+            // whether it accepts the resulting numeric value.
+            let (sum, avg) = match aggregate.sum {
+                Some(sum) => {
+                    let avg = (aggregate.count > 0).then(|| sum.as_f64() / aggregate.count as f64);
+                    (Some(sum.to_value()), avg)
+                }
+                None => (None, None),
             };
 
             windows.push(WindowAggregate {
                 count: aggregate.count,
-                sum: aggregate.sum,
+                sum,
                 avg,
                 min: aggregate.min,
                 max: aggregate.max,
@@ -295,3 +316,7 @@ where
         Ok(windows)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/downsample/window_sum.rs"]
+mod tests;
