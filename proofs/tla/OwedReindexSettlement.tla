@@ -1,5 +1,7 @@
 -------------------- MODULE OwedReindexSettlement --------------------
-\* Merges commit debt. One settler owns the collection until its work ends.
+\* An off-version merge across a lens owes a rebuild for an ordered, vector
+\* or full-text index, but not for encrypted indexes alone. One settler owns
+\* the collection until its work ends.
 \* A newer merge keeps its token owed; failures and crashes keep debt durable.
 \* Rust: crates/database/db/src/merge/merge_handler/stale_version.rs,
 \* owe_reindex_off_active_version queues work only after a durable commit.
@@ -11,7 +13,9 @@
 \* DB::take_reindex_turns and DB::settle_requested_reindex take requests and back off failures.
 \* A sweep below represents an eligible retry deadline, not each timer tick.
 EXTENDS Naturals, TLC \* We use numbers, booleans, and TLC's finite-state checker.
-CONSTANTS Exclusive, KeepNewer, RespectBackoff, Rearm \* Each red run removes one safety guard.
+\* Each red run disables a guard below or overrides Managed to change which
+\* index lists the merge treats as requiring a rebuild.
+CONSTANTS Exclusive, KeepNewer, RespectBackoff, Rearm
 VARIABLES token, owed, running, captured, completed, ready, hotRetry, pending, checking \* Debt, ownership, backoff and wakes.
 \* The entire state is durable debt plus the volatile rebuild owner.
 vars == <<token, owed, running, captured, completed, ready, hotRetry, pending, checking>>
@@ -19,9 +23,17 @@ vars == <<token, owed, running, captured, completed, ready, hotRetry, pending, c
 Init == /\ token = 0 /\ owed = 0 /\ running = 0 /\ captured = 0 /\ completed = 0
         /\ ready = TRUE /\ hotRetry = FALSE \* The first attempt need not wait for a sweep.
         /\ pending = FALSE /\ checking = FALSE \* No wake or release check is outstanding.
-\* A committed merge replaces debt with a fresh token.
-Merge == /\ token < 3 /\ token' = token + 1 /\ owed' = token + 1
-         /\ pending' = TRUE \* The commit queues a wake for this collection.
+\* The active definition lists ordered and vector indexes together and full-text ones separately.
+Managed == {"Indexes", "FullTextIndexes"} \* The two lists checked by owe_reindex_off_active_version.
+\* A live off-version merge across a lens sees one validated active definition.
+Merge == /\ token < 3 \* Bound the number of merges needing a fresh rebuild.
+         /\ \E lists \in SUBSET {"Indexes", "FullTextIndexes", "EncryptedIndexes"} :
+              /\ token' = IF "Indexes" \in lists \/ "FullTextIndexes" \in lists
+                          THEN token + 1 ELSE token \* Count merges needing work independently of the guard.
+              /\ IF lists \cap Managed # {} \* Did the merge recognize a nonempty managed list?
+                 THEN /\ owed' = token + 1 \* Commit a fresh record with the document.
+                      /\ pending' = TRUE \* Queue a wake for this collection after commit.
+                 ELSE UNCHANGED <<owed, pending>> \* No managed indexes: leave any earlier work alone.
          /\ UNCHANGED <<running, captured, completed, ready, hotRetry, checking>> \* A merge does not start a rebuild.
 \* Only an idle collection may start; the red switch removes that guard.
 Start == /\ pending /\ owed # 0 /\ (IF Exclusive THEN running = 0 ELSE running < 2)
@@ -57,6 +69,8 @@ Next == Merge \/ Start \/ TakeBusy \/ Finish \/ Check \/ Fail \/ Sweep
 OneRebuild == running <= 1
 \* A token not yet rebuilt remains durable and therefore re-armed.
 NewerRetained == token <= completed \/ owed = token
+\* A merge with no managed indexes cannot issue a fresh rebuild token.
+NoSpuriousDebt == owed <= token
 \* Healthy debt always has an owner, a pending wake, or a release check to re-arm it.
 NoLostWake == (ready /\ owed # 0) => (running > 0 \/ pending \/ checking)
 \* Requests from a merge storm cannot retry a failed rebuild before a sweep.

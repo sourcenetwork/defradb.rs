@@ -510,9 +510,11 @@ The browser client's `getCollections()` returns data-only `client.CollectionVers
 
 # `defra.collection_version.merge_reindex_settlement`: Off-version merges settle their indexes after commit
 
-- **Scenarios:** ["index::owed_reindex::off_version_merge_settles_indexes", "index::owed_reindex::maintenance_retries_a_failed_rebuild_without_another_schema_change"]
+- **Scenarios:** ["index::owed_reindex::off_version_merge_settles_indexes", "index::owed_reindex::off_version_merge_rebuilds_a_fulltext_only_index", "index::owed_reindex::maintenance_retries_a_failed_rebuild_without_another_schema_change"]
 
 An off-version merge across a lens commits before rebuilding the active collection's indexes. At most one settlement rebuild runs per collection, and each turn attempts one token. A newer owed token re-arms maintenance rather than starting a parallel rebuild; completion clears only its own token. Failure does not fail the committed merge: debt survives, and periodic maintenance and reopening retry it. A unique-index clash records the failure and resets page progress, and automatic retries of that clash are spaced by at least one minute. Once settlement succeeds, indexed filters use the rebuilt index without another schema change or restart.
+
+Even when the active version has only a full-text index, the merge owes a rebuild. After settlement, BM25 finds terms introduced by the lens and no longer finds terms it replaced. An encrypted index alone does not require this rebuild.
 
 # `defra.collection_version.define.if_missing`: Adding collections only when they are missing
 
