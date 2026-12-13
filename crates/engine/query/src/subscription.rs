@@ -307,12 +307,12 @@ pub fn validate_subscription_with_limits(
     else {
         return Err(QueryError::parse("subscription operation not found"));
     };
-    single_root_field(
+    let root = single_root_field(
         &subscription.selection_set,
         &fragment_map,
         limits.max_fragment_nesting,
-    )
-    .map(|_| ())
+    )?;
+    root_shape(&root).map(|_| ())
 }
 
 /// Index of the one subscription operation a request selects.
@@ -391,7 +391,7 @@ fn scope_root_selection(
     max_nesting: usize,
 ) -> Result<()> {
     let mut field = single_root_field(selection_set, fragments, max_nesting)?;
-    scope_root_field(&mut field, event_doc_id, event_cid);
+    scope_root_field(&mut field, event_doc_id, event_cid)?;
     // The root becomes the resolved field. A fragment that fed only the root
     // is left unreferenced in the emitted document, which the executor's
     // parser does not mind.
@@ -482,17 +482,46 @@ fn collect_root_fields(
     Ok(())
 }
 
-fn scope_root_field(field: &mut Field<'static, String>, event_doc_id: &str, event_cid: &str) {
+/// The root fields a subscription can answer for one document update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubscriptionRootShape {
+    Collection,
+    Commits,
+}
+
+/// Classify a subscription root before either opening it or scoping it for an
+/// update. Both paths use this so a subscription cannot open for a shape that
+/// would fail every time an update runs it.
+fn root_shape(field: &Field<'static, String>) -> Result<SubscriptionRootShape> {
     if field.name == "_commits" {
-        replace_argument(field, "cid", cid_argument(event_cid));
-    } else {
-        remove_argument(field, "docID");
-        remove_argument(field, "docIDs");
-        replace_argument(field, "cid", cid_argument(event_cid));
-        field
-            .arguments
-            .push(("docID".to_string(), Value::String(event_doc_id.to_string())));
+        return Ok(SubscriptionRootShape::Commits);
     }
+    if field.name.starts_with('_') || AggregateType::parse(&field.name).is_some() {
+        return Err(QueryError::parse(format!(
+            "Cannot query field \"{}\" on type \"Subscription\".",
+            field.name
+        )));
+    }
+    Ok(SubscriptionRootShape::Collection)
+}
+
+fn scope_root_field(
+    field: &mut Field<'static, String>,
+    event_doc_id: &str,
+    event_cid: &str,
+) -> Result<()> {
+    match root_shape(field)? {
+        SubscriptionRootShape::Commits => replace_argument(field, "cid", cid_argument(event_cid)),
+        SubscriptionRootShape::Collection => {
+            remove_argument(field, "docID");
+            remove_argument(field, "docIDs");
+            replace_argument(field, "cid", cid_argument(event_cid));
+            field
+                .arguments
+                .push(("docID".to_string(), Value::String(event_doc_id.to_string())));
+        }
+    }
+    Ok(())
 }
 
 fn replace_argument(field: &mut Field<'static, String>, name: &str, value: Value<'static, String>) {
@@ -835,12 +864,81 @@ mod tests {
             "subscription { ...F } fragment F on Subscription { User { name } }",
             "subscription { ... on Subscription { User { name } } }",
             "subscription { _commits { cid } }",
+            "subscription { COUNT(User: {}) }",
+            r#"subscription { _documentUpdates(collection: "User") { head } }"#,
+            "subscription { _cursor { User(order: {name: ASC}) { name } } }",
         ] {
             assert_eq!(
                 validate_subscription(query, None).is_ok(),
                 subscription_to_scoped_query(query, "bae-1", "cid-1", None).is_ok(),
                 "disagreement for: {query}"
             );
+        }
+    }
+
+    #[test]
+    fn top_level_aggregate_subscriptions_are_refused_at_open_time() {
+        for (name, query) in [
+            ("COUNT", "subscription { COUNT(User: {}) }"),
+            ("SUM", "subscription { SUM(User: {field: age}) }"),
+            ("AVG", "subscription { AVG(User: {field: age}) }"),
+            ("MIN", "subscription { MIN(User: {field: age}) }"),
+            ("MAX", "subscription { MAX(User: {field: age}) }"),
+        ] {
+            let error = validate_subscription(query, None).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                format!("parse error: Cannot query field \"{name}\" on type \"Subscription\"."),
+                "for: {query}"
+            );
+            assert!(subscription_to_scoped_query(query, "bae-1", "cid-1", None).is_err());
+        }
+    }
+
+    #[test]
+    fn scoping_a_top_level_aggregate_fails_before_an_update_runs() {
+        let query = "subscription { ...F } fragment F on Subscription { COUNT(User: {}) }";
+        let error = validate_subscription(query, None).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "parse error: Cannot query field \"COUNT\" on type \"Subscription\"."
+        );
+        let error = subscription_to_scoped_query(query, "bae-1", "cid-1", None)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "parse error: Cannot query field \"COUNT\" on type \"Subscription\"."
+        );
+    }
+
+    #[test]
+    fn system_roots_without_subscription_scoping_are_refused_at_open_time() {
+        for (name, query) in [
+            (
+                "_documentUpdates",
+                r#"subscription { _documentUpdates(collection: "User") { head } }"#,
+            ),
+            (
+                "_documentArrivals",
+                r#"subscription { _documentArrivals(collection: "User") { head } }"#,
+            ),
+            (
+                "_jsonConflicts",
+                r#"subscription { _jsonConflicts(collection: "User") { field } }"#,
+            ),
+            (
+                "_cursor",
+                "subscription { _cursor { User(order: {name: ASC}) { name } } }",
+            ),
+        ] {
+            let error = validate_subscription(query, None).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                format!("parse error: Cannot query field \"{name}\" on type \"Subscription\"."),
+                "for: {query}"
+            );
+            assert!(subscription_to_scoped_query(query, "bae-1", "cid-1", None).is_err());
         }
     }
 
