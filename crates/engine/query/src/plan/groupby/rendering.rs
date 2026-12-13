@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::document::{DocumentMapping, RenderKey};
 use crate::mapper::{AggregateType, Filter, Limit, OrderBy, OrderDirection};
-use crate::plan::aggregate::{Extreme, Extremum};
+use crate::plan::aggregate::{AggregateOp, Extreme, Extremum, SumOp};
 use crate::planner::Doc;
 
 use super::node::GroupByNode;
@@ -493,25 +493,11 @@ impl GroupByNode {
         match agg_def.aggregate_type {
             AggregateType::Count => JsonValue::Number((visible_docs.len() as i64).into()),
             AggregateType::Sum => {
-                let mut sum = 0.0;
-                let mut has_float = false;
-                for doc in &visible_docs {
-                    if let Some(JsonValue::Number(n)) = doc.get(agg_def.field_index) {
-                        if let Some(i) = n.as_i64() {
-                            sum += i as f64;
-                        } else if let Some(f) = n.as_f64() {
-                            sum += f;
-                            has_float = true;
-                        }
-                    }
+                let mut sum = SumOp::init_accumulator_as(agg_def.float);
+                for doc in visible_docs {
+                    SumOp::accumulate(&mut sum, doc.get(agg_def.field_index));
                 }
-                if has_float {
-                    serde_json::Number::from_f64(sum)
-                        .map(JsonValue::Number)
-                        .unwrap_or(JsonValue::Null)
-                } else {
-                    JsonValue::Number((sum as i64).into())
-                }
+                SumOp::finalize(&sum)
             }
             AggregateType::Average => {
                 let mut sum = 0.0;

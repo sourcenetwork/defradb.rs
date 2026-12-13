@@ -7,7 +7,7 @@ use document::encoding::{
     coerce_stored_value_for_kind, json_to_normal_value_for_array_kind,
     json_to_normal_value_for_kind,
 };
-use document::NormalValue;
+use document::{Document, NormalValue};
 use schema::{ScalarArrayKind, ScalarKind};
 use serde_json::json;
 
@@ -414,4 +414,48 @@ fn nullable_float_elements_preserve_null_and_reject_nonfinite_values() {
             "accepted {value:?}"
         );
     }
+}
+
+// === Whole-number float boundaries (issue: 2^63 printed as i64::MAX) ===
+
+#[test]
+fn to_map_preserves_whole_float_boundaries_and_signed_zero() {
+    let mut doc = common::doc(&["value", "zero"]);
+    doc.set("value", (1_u64 << 63) as f64).unwrap();
+    doc.set("zero", -0.0_f64).unwrap();
+
+    let map = doc.to_map().unwrap();
+    assert_eq!(map.get("value").unwrap().to_string(), "9223372036854775808");
+    assert_eq!(map.get("zero").unwrap().to_string(), "-0.0");
+}
+
+#[test]
+fn to_map_keeps_the_float_just_below_two_pow_63_an_integer() {
+    let mut doc = common::doc(&["value"]);
+    doc.set("value", ((1_u64 << 63) as f64).next_down())
+        .unwrap();
+
+    let map = doc.to_map().unwrap();
+    assert_eq!(map.get("value").unwrap().to_string(), "9223372036854774784");
+}
+
+#[test]
+fn cbor_json_object_preserves_float_boundary_and_signed_zero() {
+    let mut doc = common::doc(&["payload"]);
+    doc.set(
+        "payload",
+        NormalValue::Json(serde_json::json!({"n": 1_u64 << 63, "z": -0.0})),
+    )
+    .unwrap();
+
+    let encoded = doc.to_cbor().unwrap();
+    let decoded = Document::from_cbor(&encoded, doc.collection().clone()).unwrap();
+    let map = decoded.to_map().unwrap();
+    let payload = map.get("payload").unwrap();
+
+    assert_eq!(payload.get("n").and_then(|v| v.as_u64()), Some(1_u64 << 63));
+    assert!(payload
+        .get("z")
+        .and_then(|v| v.as_f64())
+        .is_some_and(|z| z == 0.0 && z.is_sign_negative()));
 }
