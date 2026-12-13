@@ -455,6 +455,7 @@ impl Page for DropPage {
                 index_id,
                 after.filter(|_| past),
                 size,
+                None,
             )
             .await?;
         }

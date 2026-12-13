@@ -59,7 +59,6 @@ where
         for chunk in doc_ids.chunks(CHUNK_SIZE) {
             self.truncate_chunk(collection, chunk).await?;
         }
-        self.truncate_deferred_indexes(collection).await?;
         // When there were no documents to mark (e.g. a materialized view cache
         // or SE-only replicator entries), authorize the metadata write inside
         // its committing transaction. When deletion markers already committed
@@ -68,6 +67,10 @@ where
         let metadata_auth = doc_ids.is_empty().then_some((context, auth_collection_id));
         self.truncate_collection_metadata(metadata_auth, collection)
             .await?;
+        // Deferred state last, and only for documents that no longer exist:
+        // each page asks that in its own transaction, so a create that
+        // committed while the chunks went keeps the work it owes.
+        self.truncate_deferred_indexes(collection).await?;
         // The rows name blocks this truncate deleted; a reader holding a
         // cursor before them is told to resync instead.
         crate::event::update_retention::drop_rows(self, collection.resolved_root_id()).await?;
@@ -254,6 +257,7 @@ where
     }
 
     async fn truncate_metadata_in(txn: &DbTxn<S>, collection: &Collection) -> Result<()> {
+        use storage::index::FullTextIndex;
         use storage::keys::datastore::ViewCacheKey;
         use storage::keys::{
             DatastoreSE, HeadstoreColPublishedKey, HeadstoreColSetKey, IndexDataStoreKey,
@@ -277,25 +281,73 @@ where
             collection_id,
         )
         .await?;
-        let mut index_ids: Vec<u32> = versions
+        let mut ordered_ids: Vec<u32> = versions
             .iter()
             .flat_map(|version| version.indexes.iter())
-            .filter(|index| !index.is_vector())
+            .filter(|index| index.is_ordered())
             .map(|index| index.id)
             .collect();
-        index_ids.sort_unstable();
-        index_ids.dedup();
+        ordered_ids.sort_unstable();
+        ordered_ids.dedup();
+        // A full-text index reaches the definition two ways: an SDL directive
+        // keeps it in `fulltext_indexes` under a field-derived ID, an index
+        // created through the API records it in `indexes` under an allocated
+        // one. Both key their entries the same way, so both are swept.
+        let mut fulltext_ids: Vec<u32> = versions
+            .iter()
+            .flat_map(|version| {
+                version
+                    .fulltext_indexes
+                    .iter()
+                    .map(|fulltext| crate::index::fulltext_index_id(&fulltext.field_name))
+                    .chain(
+                        version
+                            .indexes
+                            .iter()
+                            .filter(|index| index.fulltext().is_some())
+                            .map(|index| index.id),
+                    )
+            })
+            .collect();
+        fulltext_ids.sort_unstable();
+        fulltext_ids.dedup();
+        let mut vector_indexes: Vec<&schema::IndexDescription> = Vec::new();
+        for index in versions
+            .iter()
+            .flat_map(|version| version.indexes.iter())
+            .filter(|index| index.is_vector())
+        {
+            if !vector_indexes.iter().any(|seen| seen.id == index.id) {
+                vector_indexes.push(index);
+            }
+        }
 
         // Index entries go one declared index at a time, failed builds
         // included: a short ID below 240 is one raw byte, so the collection's
         // own prefix can be the start of another family (`/d/` for short ID
         // 100) and cover every collection's keys (proofs/lean/IndexPrefix.lean).
-        for index_id in index_ids {
+        for index_id in ordered_ids {
             delete_prefix(
                 &datastore,
                 IndexDataStoreKey::index_prefix(short_id, index_id),
             )
             .await?;
+        }
+        // A full-text prefix covers its postings, its legacy `_stats` key and
+        // every statistics shard, so one sweep resets the corpus a later BM25
+        // score is computed over.
+        for index_id in fulltext_ids {
+            delete_prefix(&datastore, FullTextIndex::prefix_for(short_id, index_id)).await?;
+        }
+        // A vector index keeps its graph, its meta singleton, its trained
+        // state and its pending log positions; clearing the epoch clears them
+        // and truncates the log through what it kept. This is the storage
+        // operation, not a constructed engine: deleting stored keys needs an
+        // ID, not parameters a legacy definition may hold as invalid.
+        for index in vector_indexes {
+            let mut datastore = datastore.clone();
+            crate::index::vector::index::clear_index_epoch(&mut datastore, short_id, index.id)
+                .await?;
         }
         // Searchable-encryption artifacts, including those a replicator
         // received for documents it may not hold (Go collection_truncate.go).

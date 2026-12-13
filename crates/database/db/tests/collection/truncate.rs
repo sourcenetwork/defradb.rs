@@ -1,3 +1,4 @@
+use crate::common::competing_store::namespaced;
 use crate::common::schema::parsed;
 use std::future::Future;
 use std::pin::Pin;
@@ -15,6 +16,7 @@ use query::{DocFetcher, DocMutator, QueryExecutor, QueryRequest};
 use schema::CollectionVersion;
 use storage::corekv::{IterOptions, Key, RetryAttemptFuture};
 use storage::keys::{DatastoreSE, IndexDataStoreKey};
+use storage::namespace::Namespace;
 use storage::RegolithStore;
 
 const USERS_SDL: &str =
@@ -28,7 +30,10 @@ fn age_filter(age: i64) -> Filter {
     serde_json::json!({"age": {"_eq": age}}).into()
 }
 
-async fn create_user(mutator: &AutoCommitMutator<RegolithStore>, name: &str, age: i64) -> DocID {
+async fn create_user<S>(mutator: &AutoCommitMutator<S>, name: &str, age: i64) -> DocID
+where
+    S: storage::corekv::Store + 'static,
+{
     let mut doc = Document::new(users_schema());
     doc.set("name", NormalValue::String(name.to_owned()))
         .unwrap();
@@ -586,7 +591,10 @@ async fn create_named(db: &Arc<DB<RegolithStore>>, collection: &str) {
         .unwrap();
 }
 
-async fn datastore_keys(db: &Arc<DB<RegolithStore>>, prefix: &[u8]) -> usize {
+async fn datastore_keys<S>(db: &Arc<DB<S>>, prefix: &[u8]) -> usize
+where
+    S: storage::corekv::Store + 'static,
+{
     let txn = db.new_txn(true).await.unwrap();
     let datastore = txn.datastore().unwrap();
     let mut iter = datastore
@@ -602,7 +610,10 @@ async fn datastore_keys(db: &Arc<DB<RegolithStore>>, prefix: &[u8]) -> usize {
 }
 
 /// The entries of `collection`'s one index.
-async fn index_keys(db: &Arc<DB<RegolithStore>>, collection: &str) -> usize {
+async fn index_keys<S>(db: &Arc<DB<S>>, collection: &str) -> usize
+where
+    S: storage::corekv::Store + 'static,
+{
     let collection = db.get_collection(collection).unwrap().unwrap();
     let index = &collection.get_indexes()[0];
     datastore_keys(
@@ -737,6 +748,452 @@ fn truncate_removes_doc_id_mappings_and_block_ownership() {
             .await
             .unwrap();
         assert_eq!(lookups().await, (Vec::<String>::new(), false));
+    })
+    .unwrap()
+}
+
+const SEARCHABLE_SDL: &str = r#"type Notes {
+    body: String @fulltext
+    embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 4, hnsw: {metric: COSINE}})
+}"#;
+
+fn searchable_schema() -> CollectionVersion {
+    parsed(SEARCHABLE_SDL)
+}
+
+async fn create_note(
+    mutator: &AutoCommitMutator<RegolithStore>,
+    body: &str,
+    embedding: [f32; 4],
+) -> DocID {
+    let mut doc = Document::new(searchable_schema());
+    doc.set("body", NormalValue::String(body.to_owned()))
+        .unwrap();
+    doc.set("embedding", NormalValue::Float32Array(embedding.to_vec()))
+        .unwrap();
+    mutator.create("Notes", doc).await.unwrap().doc_id
+}
+
+async fn note_body_scores(
+    db: &Arc<DB<RegolithStore>>,
+    term: &str,
+) -> rapidhash::RapidHashMap<String, f64> {
+    let txn = db.new_txn(true).await.unwrap();
+    db::DbDocFetcher::new(txn)
+        .search_fulltext_scored("Notes", "body", term)
+        .await
+        .unwrap()
+}
+
+async fn note_vector_hits(db: &Arc<DB<RegolithStore>>, index_id: u32) -> Vec<u64> {
+    let txn = db.new_txn(false).await.unwrap();
+    db::DbDocFetcher::new(txn)
+        .vector_search("Notes", index_id, &[1.0, 0.0, 0.0, 0.0], 1, None)
+        .await
+        .unwrap()
+        .short_ids
+}
+
+/// An unfiltered truncate clears every index family, not only the ordered
+/// entries: the full-text postings and BM25 statistics and the vector graph.
+/// A document re-added afterwards is scored from a corpus holding only itself.
+#[test]
+fn truncate_clears_fulltext_and_vector_index_families() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(&RequestContext::ambient(), SEARCHABLE_SDL)
+            .await
+            .unwrap();
+        let collection = db.get_collection("Notes").unwrap().unwrap();
+        let short_id = collection.resolved_root_id();
+        let vector_index = collection
+            .get_indexes()
+            .iter()
+            .find(|index| index.is_vector())
+            .unwrap()
+            .id;
+        let mutator = AutoCommitMutator::new(db.clone());
+        let first = create_note(&mutator, "athlete", [1.0, 0.0, 0.0, 0.0]).await;
+
+        let fresh = (4.0f64 / 3.0).ln();
+        let before = note_body_scores(&db, "athlete").await;
+        assert_eq!(before.len(), 1);
+        assert!(
+            (before[&first.to_string()] - fresh).abs() < 1e-9,
+            "one matching posting over one document scores ln(4/3): {before:?}"
+        );
+        assert_eq!(note_vector_hits(&db, vector_index).await.len(), 1);
+
+        db.truncate_collection_as(&RequestContext::ambient(), "Notes", None)
+            .await
+            .unwrap();
+
+        let fulltext_prefix = storage::index::FullTextIndex::prefix_for(
+            short_id,
+            db::index::fulltext_index_id("body"),
+        );
+        assert_eq!(
+            datastore_keys(&db, &fulltext_prefix).await,
+            0,
+            "no posting or BM25 statistic outlives the truncate"
+        );
+        assert_eq!(
+            datastore_keys(
+                &db,
+                &storage::keys::datastore::vector_epoch_prefix(short_id, vector_index, 0)
+            )
+            .await,
+            0,
+            "no vector node or trained state outlives the truncate"
+        );
+        assert!(
+            note_body_scores(&db, "athlete").await.is_empty(),
+            "a purged document is not scored"
+        );
+        assert!(
+            note_vector_hits(&db, vector_index).await.is_empty(),
+            "a purged document is not a vector candidate"
+        );
+
+        let readded = create_note(&mutator, "athlete", [1.0, 0.0, 0.0, 0.0]).await;
+        let after = note_body_scores(&db, "athlete").await;
+        assert_eq!(after.len(), 1);
+        assert!(
+            (after[&readded.to_string()] - fresh).abs() < 1e-9,
+            "a re-added document is scored from the truncated corpus alone: {after:?}"
+        );
+    })
+    .unwrap()
+}
+
+/// The deferred state a retained version's index keeps is cleared too: the
+/// truncated collection's cached definition names only the indexes it takes
+/// writes for, and an index it no longer declares keeps its records.
+#[test]
+fn truncate_clears_a_deferred_index_declared_by_another_version() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &RequestContext::ambient(),
+            r#"type Tallies { count: Int @crdt(type: "pcounter") }"#,
+        )
+        .await
+        .unwrap();
+        let active = db.get_collection("Tallies").unwrap().unwrap();
+        let short_id = active.resolved_root_id();
+        let retained_id = 7;
+        let mut retained = active.schema().clone();
+        retained.version_id = "bafyreitruncatedeferredstateversion".to_string();
+        retained.is_active = false;
+        retained.indexes.push(schema::IndexDescription {
+            name: "by_count".to_string(),
+            id: retained_id,
+            fields: vec![schema::IndexedFieldDescription {
+                name: "count".to_string(),
+                descending: false,
+            }],
+            unique: false,
+            kind: None,
+            auto_generated: false,
+        });
+        let log = storage::keys::index_pending_log(short_id, retained_id);
+
+        let txn = db.new_txn(false).await.unwrap();
+        {
+            let systemstore = txn.systemstore().unwrap();
+            systemstore
+                .set(
+                    &storage::keys::systemstore::CollectionKey::new(&retained.version_id).bytes(),
+                    &serde_json::to_vec(&retained).unwrap(),
+                )
+                .await
+                .unwrap();
+            systemstore
+                .set(
+                    &storage::keys::systemstore::CollectionVersionKey::new(
+                        &retained.collection_id,
+                        &retained.version_id,
+                    )
+                    .bytes(),
+                    b"1",
+                )
+                .await
+                .unwrap();
+        }
+        {
+            let datastore = txn.datastore().unwrap();
+            datastore
+                .set(
+                    &storage::keys::index_position_key(short_id, retained_id, 1),
+                    b"",
+                )
+                .await
+                .unwrap();
+            datastore.append(&log, b"entry", None).await.unwrap();
+        }
+        txn.commit().await.unwrap();
+        let head_before = {
+            let txn = db.new_txn(true).await.unwrap();
+            txn.datastore().unwrap().get(log.head_key()).await.unwrap()
+        };
+        assert_eq!(
+            datastore_keys(
+                &db,
+                &storage::keys::index_position_prefix(short_id, retained_id)
+            )
+            .await,
+            1
+        );
+        assert_eq!(datastore_keys(&db, log.entry_prefix()).await, 1);
+
+        db.truncate_collection_as(&RequestContext::ambient(), "Tallies", None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            datastore_keys(
+                &db,
+                &storage::keys::index_position_prefix(short_id, retained_id)
+            )
+            .await,
+            0,
+            "a retained version's position records are cleared"
+        );
+        assert_eq!(
+            datastore_keys(&db, log.entry_prefix()).await,
+            0,
+            "a retained version's pending rows are cleared"
+        );
+        let txn = db.new_txn(true).await.unwrap();
+        assert_eq!(
+            txn.datastore().unwrap().get(log.head_key()).await.unwrap(),
+            head_before,
+            "the log head is not rewound"
+        );
+    })
+    .unwrap()
+}
+
+/// The sweep deletes a bounded page at a time and resumes after its last key,
+/// so an index holding more keys than one page is still cleared whole.
+#[test]
+fn truncate_clears_index_entries_across_several_pages() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(&RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let mutator = AutoCommitMutator::new(db.clone());
+        for n in 0..400 {
+            create_user(&mutator, &format!("u{n}"), n).await;
+        }
+        assert!(index_keys(&db, "Users").await > 256, "more than one page");
+        db.truncate_collection_as(&RequestContext::ambient(), "Users", None)
+            .await
+            .unwrap();
+        assert_eq!(index_keys(&db, "Users").await, 0);
+    })
+    .unwrap()
+}
+
+/// A store whose retried attempts see a competitor commit one index entry,
+/// once the attempt that sweeps the index prefix has already staged its
+/// deletes and before it commits. That is the window the page loop could miss
+/// an entry in; what closes it is the sweep's validated range, so the attempt
+/// conflicts and the rerun deletes the entry.
+struct LateIndexWriteStore {
+    inner: Arc<RegolithStore>,
+    /// The raw (namespaced) prefix the sweep deletes under.
+    watched: Vec<u8>,
+    /// The raw key and value the competitor commits into it.
+    late: (Vec<u8>, Vec<u8>),
+    fired: Arc<AtomicBool>,
+    attempts: Arc<AtomicUsize>,
+}
+
+impl storage::corekv::private::Sealed for LateIndexWriteStore {}
+
+#[async_trait::async_trait]
+impl storage::corekv::Store for LateIndexWriteStore {
+    fn crdts(&self) -> &storage::Crdts {
+        self.inner.crdts()
+    }
+
+    async fn allocate(&self, key: &[u8], count: u64) -> storage::Result<std::ops::Range<u64>> {
+        self.inner.allocate(key, count).await
+    }
+
+    async fn new_txn(
+        &self,
+        readonly: bool,
+    ) -> storage::corekv::Result<Box<dyn storage::corekv::Txn>> {
+        self.inner.new_txn(readonly).await
+    }
+
+    async fn close(&self) -> storage::corekv::Result<()> {
+        self.inner.close().await
+    }
+
+    async fn transact_retry(
+        &self,
+        options: storage::corekv::RetryOptions,
+        attempt: storage::corekv::RetryAttempt,
+    ) -> std::result::Result<storage::corekv::RetryAttemptValue, storage::corekv::RetryAttemptError>
+    {
+        // The attempt's own writes are seen before they are staged, so the
+        // competitor can wait until the sweep that owns this prefix has run.
+        let swept = Arc::new(AtomicBool::new(false));
+        let watched = Arc::clone(&swept);
+        let prefix = self.watched.clone();
+        let attempt = storage::corekv::intercept_retry_writes(
+            attempt,
+            Arc::new(move |key: &[u8], _value: Option<&[u8]>| {
+                if key.starts_with(&prefix) {
+                    watched.store(true, Ordering::SeqCst);
+                }
+                Ok(())
+            }),
+        );
+        let wrapped = LateIndexWriteAttempt {
+            inner: attempt,
+            store: Arc::clone(&self.inner),
+            late: self.late.clone(),
+            swept,
+            fired: Arc::clone(&self.fired),
+            attempts: Arc::clone(&self.attempts),
+        };
+        self.inner.transact_retry(options, Box::new(wrapped)).await
+    }
+}
+
+struct LateIndexWriteAttempt {
+    inner: storage::corekv::RetryAttempt,
+    store: Arc<RegolithStore>,
+    late: (Vec<u8>, Vec<u8>),
+    swept: Arc<AtomicBool>,
+    fired: Arc<AtomicBool>,
+    attempts: Arc<AtomicUsize>,
+}
+
+impl storage::corekv::RetryAttemptFn for LateIndexWriteAttempt {
+    fn run<'a>(
+        &'a mut self,
+        retry: &'a mut dyn storage::corekv::RetryTxn,
+    ) -> storage::corekv::RetryAttemptFuture<'a> {
+        Box::pin(async move {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            let value = self.inner.run(retry).await?;
+            // The sweep has staged its deletes: commit an entry after what it
+            // read, as a concurrent writer would, before it commits itself.
+            if self.swept.load(Ordering::SeqCst) && !self.fired.swap(true, Ordering::SeqCst) {
+                let mut competitor =
+                    storage::corekv::Store::new_txn(self.store.as_ref(), false).await?;
+                storage::corekv::Writer::set(&mut competitor, &self.late.0, &self.late.1).await?;
+                storage::corekv::Txn::commit(competitor).await?;
+            }
+            Ok(value)
+        })
+    }
+}
+
+/// Truncate deletes every index entry, including one a concurrent writer
+/// commits after the sweep has read past it and before the sweep commits: the
+/// sweep's range is validated, so its commit conflicts and reruns, and the
+/// rerun reads and deletes the entry. A page loop that resumed after its last
+/// key on a fresh unvalidated scan would leave it behind.
+#[test]
+fn an_index_entry_written_during_the_sweep_is_deleted_too() {
+    workers::block_on(async {
+        let inner = Arc::new(RegolithStore::in_memory().unwrap());
+        let seeder = Arc::new(DB::open((*inner).clone()).await.unwrap());
+        seeder
+            .add_collection(&RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let mutator = AutoCommitMutator::new(Arc::clone(&seeder));
+        for n in 0..400 {
+            create_user(&mutator, &format!("u{n}"), n).await;
+        }
+        let collection = seeder.get_collection("Users").unwrap().unwrap();
+        drop(mutator);
+        drop(seeder);
+        let mut late_key = IndexDataStoreKey::index_prefix(
+            collection.resolved_root_id(),
+            collection.get_indexes()[0].id,
+        );
+        late_key.extend_from_slice(b"zzzz written after the sweep read past");
+        let fired = Arc::new(AtomicBool::new(false));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let store = LateIndexWriteStore {
+            inner: Arc::clone(&inner),
+            watched: namespaced(
+                Namespace::Datastore,
+                &IndexDataStoreKey::index_prefix(
+                    collection.resolved_root_id(),
+                    collection.get_indexes()[0].id,
+                ),
+            ),
+            late: (
+                namespaced(Namespace::Datastore, &late_key),
+                b"late".to_vec(),
+            ),
+            fired: Arc::clone(&fired),
+            attempts: Arc::clone(&attempts),
+        };
+        let db = Arc::new(DB::open(store).await.unwrap());
+
+        db.truncate_collection_as(&RequestContext::ambient(), "Users", None)
+            .await
+            .unwrap();
+
+        assert!(
+            fired.load(Ordering::SeqCst),
+            "the sweep must have run and the competitor fired"
+        );
+        assert!(
+            attempts.load(Ordering::SeqCst) >= 2,
+            "the sweep must notice the entry that landed in its range and run again, got {} attempt(s)",
+            attempts.load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            index_keys(&db, "Users").await,
+            0,
+            "an entry written into the swept prefix must not survive the sweep"
+        );
+    })
+    .unwrap()
+}
+
+/// A definition holding HNSW parameters a search engine rejects still names
+/// keys truncate must delete: the collection truncates, the vector epoch is
+/// empty, and a document can be added again.
+#[test]
+fn truncate_of_an_empty_collection_does_not_build_its_vector_index() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &RequestContext::ambient(),
+            r#"type Notes {
+                embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 4, hnsw: {M: 513}})
+            }"#,
+        )
+        .await
+        .unwrap();
+        let collection = db.get_collection("Notes").unwrap().unwrap();
+        let short_id = collection.resolved_root_id();
+        let index_id = collection.get_indexes()[0].id;
+
+        db.truncate_collection_as(&RequestContext::ambient(), "Notes", None)
+            .await
+            .expect("an invalid parameter must not block deleting its keys");
+        assert_eq!(
+            datastore_keys(
+                &db,
+                &storage::keys::datastore::vector_epoch_prefix(short_id, index_id, 0)
+            )
+            .await,
+            0
+        );
     })
     .unwrap()
 }
