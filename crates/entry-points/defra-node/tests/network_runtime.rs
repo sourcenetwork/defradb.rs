@@ -7,11 +7,8 @@
 
 #![cfg(feature = "p2p")]
 
-#[path = "support/outcome.rs"]
-mod outcome;
-
+use crate::outcome::Result;
 use defra_node::{NodeBuilder, NodeConfig, TransportConfig};
-use outcome::Result;
 
 async fn build_and_stop(config: NodeConfig) -> Result<()> {
     // The build fails when the transport does not start.

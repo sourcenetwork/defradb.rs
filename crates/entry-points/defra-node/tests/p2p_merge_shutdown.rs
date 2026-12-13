@@ -5,21 +5,17 @@
 //! merge caught waiting on a merge validator does not hold the close for the
 //! pool's stop deadline, and its block is merged again on the next start.
 
-#[path = "support/clock.rs"]
-mod clock;
-#[path = "support/outcome.rs"]
-mod outcome;
 mod pinc_peers;
 
 use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use crate::outcome::Result;
 use async_trait::async_trait;
 use db::merge::governance::{MergeCandidate, MergeValidator, MergeVerdict, MergeView};
 use defra_node::{AccessHooks, NodeBuilder};
 use events::{EventName, MessageData};
-use outcome::Result;
 use pinc_peers::{connect, create, doc_ids, pinc_config, replicate, Node};
 use regolith::sync::{Event, OnceCell};
 

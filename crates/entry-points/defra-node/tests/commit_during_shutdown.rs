@@ -3,19 +3,15 @@
 //! returns Ok after P2P stopped recording markers.
 #![cfg(feature = "p2p")]
 
-#[path = "support/clock.rs"]
-mod clock;
-#[path = "support/outcome.rs"]
-mod outcome;
 #[path = "pinc_peers/mod.rs"]
 mod pinc_peers;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clock::sleep;
+use crate::clock::sleep;
+use crate::outcome::Result;
 use defra_node::{NodeBuilder, NodeConfig, QueryRequest, TransportConfig};
-use outcome::Result;
 use pinc_peers::{create, listen_addr, pinc_config};
 use serde_json::Value as JsonValue;
 

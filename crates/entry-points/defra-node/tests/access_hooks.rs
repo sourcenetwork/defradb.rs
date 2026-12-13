@@ -7,20 +7,15 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
-#[path = "support/clock.rs"]
-mod clock;
-#[path = "support/outcome.rs"]
-mod outcome;
-
+use crate::clock::sleep;
+use crate::outcome::Result;
 use async_trait::async_trait;
 use cid::Cid;
-use clock::sleep;
 use db::merge::governance::{
     FieldValue, MergeCandidate, MergeValidator, MergeVerdict, MergeView, SignatureStatus,
 };
 use defra_node::{AccessHooks, Node, NodeBuilder, PincConfig};
 use document::NormalValue;
-use outcome::Result;
 use query::access_hooks::{ReadRequest, ReadValidator, WriteRequest, WriteValidator};
 use serde_json::Value as JsonValue;
 use std::time::{Duration, Instant};

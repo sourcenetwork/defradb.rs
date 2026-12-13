@@ -7,15 +7,12 @@
 //! 4. After `shutdown()`, the database reports `is_closed() == true`
 //! 5. Concurrent `shutdown()` callers block until teardown completes
 
-#[path = "support/outcome.rs"]
-mod outcome;
-
+use crate::outcome::Result;
 use defra_node::NodeBuilder;
 #[cfg(feature = "p2p")]
 use defra_node::PincConfig;
 #[cfg(feature = "p2p")]
 use defra_node::{NodeConfig, TransportConfig};
-use outcome::Result;
 use std::sync::Arc;
 use std::time::Duration;
 

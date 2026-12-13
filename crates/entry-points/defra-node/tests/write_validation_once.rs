@@ -8,12 +8,9 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-#[path = "support/outcome.rs"]
-mod outcome;
-
+use crate::outcome::Result;
 use async_trait::async_trait;
 use defra_node::{AccessHooks, Node, NodeBuilder, PincConfig};
-use outcome::Result;
 use query::access_hooks::{WriteRequest, WriteValidator};
 use serde_json::{json, Value as JsonValue};
 

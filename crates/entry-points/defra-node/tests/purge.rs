@@ -6,14 +6,11 @@
 //! the node running. Modeled by proofs/tla/StorePurge.tla's
 //! LastHandleChecked, ShutdownOnce and TargetCheckedFirst guards.
 
-#[path = "support/outcome.rs"]
-mod outcome;
-
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::outcome::Result;
 use defra_node::{Error, Node, NodeBuilder};
-use outcome::Result;
 use serde_json::{json, Value as JsonValue};
 
 /// A node over `path` holding one `Users` document.

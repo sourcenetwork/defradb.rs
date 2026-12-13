@@ -10,14 +10,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[path = "support/outcome.rs"]
-mod outcome;
-
+use crate::outcome::Result;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use crdt::stored::StoredDocument;
 use defra_node::{Node, NodeBuilder};
-use outcome::Result;
 use serde_json::Value;
 use storage::corekv::{IterOptions, Reader, Store};
 use storage::{RegolithStore, RegolithStoreOptions};

@@ -14,14 +14,9 @@
 //! docIDs from the artifacts A pushed). Both hold the same 32-byte SE key.
 #![cfg(feature = "p2p")]
 
-#[path = "support/clock.rs"]
-mod clock;
-#[path = "support/outcome.rs"]
-mod outcome;
-
-use clock::sleep;
+use crate::clock::sleep;
+use crate::outcome::Result;
 use defra_node::{Node, NodeBuilder, ReplicatorPushOptions};
-use outcome::Result;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 

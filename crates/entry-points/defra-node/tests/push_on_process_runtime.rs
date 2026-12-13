@@ -6,19 +6,15 @@
 //! runtime the node's database was given: the process's own, which the
 //! node's transport already runs on.
 
-#[path = "support/clock.rs"]
-mod clock;
-#[path = "support/outcome.rs"]
-mod outcome;
 mod pinc_peers;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use clock::sleep;
+use crate::clock::sleep;
+use crate::outcome::Result;
 use defra_node::NodeBuilder;
 use defra_p2p_adapter::P2pDocumentRequest;
-use outcome::Result;
 use pinc_peers::{connect, create, listen_addr, pinc_config, Node};
 
 const SDL: &str = "type Note { body: String }";

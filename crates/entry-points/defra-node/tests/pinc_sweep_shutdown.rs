@@ -4,21 +4,17 @@
 //! its store starts to close, so a sweep caught in the middle of a merge does
 //! not reach the close.
 
-#[path = "support/clock.rs"]
-mod clock;
-#[path = "support/outcome.rs"]
-mod outcome;
 mod pinc_peers;
 
 use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use crate::outcome::Result;
 use async_trait::async_trait;
 use cid::Cid;
 use db::merge::governance::{MergeCandidate, MergeValidator, MergeVerdict, MergeView};
 use defra_node::{AccessHooks, NodeBuilder};
-use outcome::Result;
 use pinc_peers::{connect, create, pinc_config, replicate, Node};
 use regolith::sync::{Event, OnceCell};
 

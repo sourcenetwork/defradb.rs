@@ -4,21 +4,17 @@
 //! it awaited arrived, reaches this node's own replicators like any composite
 //! that merged on its first attempt.
 
-#[path = "support/clock.rs"]
-mod clock;
-#[path = "support/outcome.rs"]
-mod outcome;
 mod pinc_peers;
 
 use std::sync::Arc;
 
+use crate::clock::sleep;
+use crate::outcome::Result;
 use async_trait::async_trait;
 use cid::Cid;
-use clock::sleep;
 use db::merge::governance::{FieldValue, MergeCandidate, MergeValidator, MergeVerdict, MergeView};
 use defra_node::{AccessHooks, NodeBuilder};
 use document::NormalValue;
-use outcome::Result;
 use pinc_peers::{connect, create, doc_ids, pinc_config, replicate, wait_for_docs, Node};
 use std::time::Duration;
 

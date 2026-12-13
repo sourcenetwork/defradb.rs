@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Reusable embedded DefraDB node builder"
+autotests = false
 
 [[bin]]
 name = "coding-session-bench"
@@ -52,6 +53,10 @@ otel = ["telemetry/otlp"]
 
 [lib]
 bench = false
+
+[[test]]
+name = "node"
+path = "tests/node/main.rs"
 
 [[test]]
 name = "embedded_vera"

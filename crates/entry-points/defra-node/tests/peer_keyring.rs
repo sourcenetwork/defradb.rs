@@ -2,12 +2,9 @@
 
 use std::sync::Arc;
 
-#[path = "support/outcome.rs"]
-mod outcome;
-
+use crate::outcome::Result;
 use defra_node::NodeBuilder;
 use keyring::Keyring;
-use outcome::Result;
 
 #[test]
 #[cfg(feature = "p2p")]
