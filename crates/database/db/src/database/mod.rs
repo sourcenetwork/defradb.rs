@@ -602,14 +602,17 @@ where
         S: 'static,
     {
         self.check_stored_crdts().await?;
-        self.load_collections().await?;
         // Before any migration can rewrite an incompatible store, decide
         // whether this build can read its index keys at all.
         self.check_index_format().await?;
-        self.initialize_migrations().await?;
-        self.migrate_document_parts().await?;
+        // Repair orphaned version indexes before loading the cache, so a
+        // healthy store's orphan is removed once instead of warning on every
+        // cache load.
         crate::definition::version_index_repair::repair_orphaned_collection_version_indexes(self)
             .await?;
+        self.load_collections().await?;
+        self.initialize_migrations().await?;
+        self.migrate_document_parts().await?;
         // Counters need the part IDs migrate_document_parts assigns to older collections.
         self.maybe_migrate_counter_accumulators().await?;
         // Before the backfills resume, so one a crash stopped under the other way of
