@@ -406,6 +406,27 @@ fn one_instant_written_with_two_offsets_is_one_element() {
     run(integration_test::scenario_id!(), actions);
 }
 
+/// A Set read before year 1 returns a UTC value with a signed year. Passing
+/// that value back to remove must address the element it read.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.field")]
+fn a_signed_year_set_value_can_be_removed_using_its_utc_read() {
+    let mut actions = add_item(
+        "type Item { name: String times: [DateTime!] @crdt(type: set) }",
+        json!({ "name": "early", "times": ["0000-01-01T00:00:00+01:00"] }),
+    );
+    actions.extend([
+        read("times", json!({ "times": ["-0001-12-31T23:00:00Z"] })),
+        Request {
+            request: r#"mutation { update_Item(filter: {name: {_eq: "early"}}, input: {remove: {times: ["-0001-12-31T23:00:00Z"]}}) { _docID } }"#.into(),
+            ..Default::default()
+        }
+        .into(),
+        read("times", json!({ "times": [] })),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
 /// A set field the create leaves out reads `null`, as one created as null
 /// does, while one created with `[]` reads `[]`.
 #[test]

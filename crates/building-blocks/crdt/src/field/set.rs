@@ -252,9 +252,9 @@ impl SetState {
         };
         let stored: StoredState =
             ciborium::from_reader(bytes).map_err(|error| malformed(error.to_string()))?;
-        let ops: Vec<Arc<[u8]>> = stored.ops.into_iter().map(Arc::from).collect();
-        let winners = stored
-            .winners
+        let StoredState { kind, ops, winners } = stored;
+        let ops: Vec<Arc<[u8]>> = ops.into_iter().map(Arc::from).collect();
+        let winners: Vec<SetWinner> = winners
             .into_iter()
             .map(|winner| {
                 let id = ops.get(winner.op as usize).ok_or_else(|| {
@@ -268,10 +268,17 @@ impl SetState {
                 })
             })
             .collect::<Result<_, FieldCrdtError>>()?;
-        Ok(Self {
-            kind: stored.kind,
-            winners,
-        })
+        if kind.is_none() && !winners.is_empty() {
+            return Err(malformed(
+                "a set state with winners does not name their element kind".into(),
+            ));
+        }
+        if kind.is_some_and(|kind| winners.iter().any(|winner| winner.element.kind() != kind)) {
+            return Err(malformed(
+                "a set winner has the wrong element kind for its state".into(),
+            ));
+        }
+        Ok(Self { kind, winners })
     }
 
     fn elements(&self) -> Result<Vec<SetElement>, FieldCrdtError> {
@@ -770,18 +777,21 @@ impl FieldCrdt for SetField {
             message: error.to_string(),
         })?;
         let value = document::encoding::retype_float32(value, &field.kind);
+        if matches!(&value, NormalValue::JsonArray(values) if values.is_empty()) {
+            return normal_from_elements(set_kind(field)?, &[]);
+        }
         Ok(match (field.kind.as_scalar_array(), value) {
             (Some(ScalarArrayKind::DateTimeArray), NormalValue::StringArray(values)) => {
                 NormalValue::TimeArray(
                     values
                         .into_iter()
                         .map(|value| {
-                            document::rfc3339::parse_rfc3339(&value).ok_or_else(|| {
-                                FieldCrdtError::Decode {
+                            document::rfc3339::parse_rfc3339_or_signed_year_utc(&value).ok_or_else(
+                                || FieldCrdtError::Decode {
                                     field: field.name.clone(),
                                     message: format!("invalid DateTime set element {value}"),
-                                }
-                            })
+                                },
+                            )
                         })
                         .collect::<Result<Vec<_>, _>>()?,
                 )
@@ -866,6 +876,7 @@ impl FieldCrdt for SetField {
             SetFieldState::decode(&field, &state.value).ok()?
         };
         let incoming_priority = incoming.priority;
+        let incoming_starting = incoming.value.is_empty();
         let incoming = if incoming.value.is_empty() {
             SetState::new(None)
         } else {
@@ -873,7 +884,7 @@ impl FieldCrdt for SetField {
         };
         // Both starting states stay the starting state: neither names an
         // operation, so there is nothing to encode.
-        if state.value.is_empty() && incoming.winners.is_empty() {
+        if state.value.is_empty() && incoming_starting {
             return match incoming_priority.cmp(&state.priority) {
                 std::cmp::Ordering::Greater => {
                     state.priority = incoming_priority;
@@ -1028,4 +1039,40 @@ fn value_kind_for_set(value: &NormalValue) -> Result<schema::FieldKind, FieldCrd
         }
     };
     Ok(schema::FieldKind::ScalarArray(kind))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn string_set() -> (FieldDescription, StoredField) {
+        let field =
+            FieldDescription::new("1", "value", schema::FieldKind::string_array(), CType::Set);
+        let state = SetField
+            .state(&field, 1, &NormalValue::StringArray(vec!["a".into()]))
+            .unwrap();
+        (field, state)
+    }
+
+    #[test]
+    fn a_stored_winner_must_match_its_state_kind() {
+        let (field, state) = string_set();
+        let mut stored: StoredState = ciborium::from_reader(state.value.as_slice()).unwrap();
+        stored.winners[0].element = SetElement::Int(1);
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&stored, &mut bytes).unwrap();
+        assert!(SetState::decode(&field, &bytes).is_err());
+    }
+
+    #[test]
+    fn a_typed_state_with_no_winners_decodes() {
+        let field =
+            FieldDescription::new("1", "value", schema::FieldKind::string_array(), CType::Set);
+        let state = SetField
+            .state(&field, 1, &NormalValue::StringArray(Vec::new()))
+            .unwrap();
+        let decoded = SetState::decode(&field, &state.value).unwrap();
+        assert_eq!(decoded.kind, Some(SetKind::String));
+        assert!(decoded.winners.is_empty());
+    }
 }

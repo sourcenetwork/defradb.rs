@@ -2598,6 +2598,7 @@ dependencies = [
  "ciborium",
  "defra-core",
  "document",
+ "mantra-macros",
  "proptest",
  "rapidhash",
  "schema",

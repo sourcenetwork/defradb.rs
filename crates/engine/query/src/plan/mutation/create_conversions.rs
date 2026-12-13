@@ -275,7 +275,7 @@ fn array_date_time(
     if value == UTC_NOW {
         return Ok(utc_now(request_time));
     }
-    DateTime::parse_from_rfc3339(value).map_err(|_| {
+    document::rfc3339::parse_rfc3339_or_signed_year_utc(value).ok_or_else(|| {
         QueryError::execution(format!(
             "Invalid DateTime format '{}': expected RFC 3339 (e.g., '2024-01-15T10:30:00Z')",
             value
@@ -663,5 +663,17 @@ pub fn normal_value_to_json(value: &document::NormalValue) -> JsonValue {
             tracing::warn!("Unexpected NormalValue variant encountered, converting to null: {:?}", other);
             JsonValue::Null
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_time_array_accepts_the_signed_year_utc_spelling() {
+        let early = document::rfc3339::parse_rfc3339("0000-01-01T00:00:00+01:00").unwrap();
+        let text = document::encoding::format_time_rfc3339_nano(&early.to_utc().fixed_offset());
+        assert_eq!(array_date_time(&text, None).unwrap(), early);
     }
 }

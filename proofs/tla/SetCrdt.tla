@@ -81,7 +81,7 @@ VARIABLES
   known,   \* peer -> the operation IDs it has applied
   state,   \* peer -> element -> the winning stamp
   replaced,\* peer -> the set its last step replaced the field with, or {"none"}
-  replacements \* every replacement written: its target, priority and id
+  replacements \* every replacement written: its target, priority, id and add stamp
 
 vars == <<ops, nops, known, state, replaced, replacements>>
 
@@ -174,7 +174,10 @@ Replace(peer, target) ==
   /\ Commit(peer, Changes(state[peer], target))
   /\ replaced' = [replaced EXCEPT ![peer] = target]
   /\ replacements' = replacements \cup
-       {[target |-> target, priority |-> NextPriority(peer), id |-> nops + 1]}
+       {[target   |-> target,
+         priority |-> NextPriority(peer),
+         id       |-> nops + 1,
+         present  |-> TRUE]}
 
 \* A peer receives an operation once.
 Deliver(peer, id) ==

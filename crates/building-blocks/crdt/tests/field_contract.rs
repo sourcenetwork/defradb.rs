@@ -131,6 +131,36 @@ fn set_state_covers_every_non_null_scalar_array_kind() {
 }
 
 #[test]
+fn an_empty_set_keeps_its_declared_kind_after_decoding() {
+    let cases = [
+        (FieldKind::bool_array(), NormalValue::BoolArray(Vec::new())),
+        (FieldKind::int_array(), NormalValue::IntArray(Vec::new())),
+        (
+            FieldKind::float64_array(),
+            NormalValue::Float64Array(Vec::new()),
+        ),
+        (
+            FieldKind::float32_array(),
+            NormalValue::Float32Array(Vec::new()),
+        ),
+        (
+            FieldKind::string_array(),
+            NormalValue::StringArray(Vec::new()),
+        ),
+        (
+            FieldKind::datetime_array(),
+            NormalValue::TimeArray(Vec::new()),
+        ),
+    ];
+    let set = crdt(CType::Set);
+    for (kind, expected) in cases {
+        let field = field(kind, CType::Set);
+        let data = set.encode(&NormalValue::JsonArray(Vec::new())).unwrap();
+        assert_eq!(set.decode(&field, &data).unwrap(), expected);
+    }
+}
+
+#[test]
 fn a_set_refuses_an_element_array_of_another_kind() {
     let field = field(FieldKind::string_array(), CType::Set);
     let error = crdt(CType::Set)
@@ -317,6 +347,7 @@ fn a_set_write_of_many_elements_stores_a_state_linear_in_them() {
 /// the merge caller's ancestry walk, and its operand lands the same whichever
 /// past it is handed.
 #[test]
+#[mantra_macros::req_test("defra.set_crdt.merge")]
 fn a_set_operand_never_reads_the_causal_past() {
     let field = field(FieldKind::string_array(), CType::Set);
     let set = crdt(CType::Set);
@@ -918,4 +949,32 @@ fn merging_two_starting_states_keeps_the_starting_state() {
     set.merge(&mut state, starting).unwrap();
     assert!(state.value.is_empty(), "the starting state has no bytes");
     assert_eq!(set.materialize(state.part()), Some(NormalValue::Null));
+}
+
+/// A typed empty set is not the starting state: it has a kind and reads as an
+/// empty array, in either merge order.
+#[test]
+fn a_typed_empty_set_keeps_its_type_beside_the_starting_state() {
+    let field = field(FieldKind::string_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let starting = crdt::stored::StoredField {
+        name: "value".into(),
+        kind: crdt::stored::ValueKind::Set,
+        priority: 1,
+        value: Vec::new(),
+    };
+    let typed = set
+        .state(&field, 1, &NormalValue::StringArray(Vec::new()))
+        .unwrap();
+
+    let mut starting_then_typed = starting.clone();
+    set.merge(&mut starting_then_typed, typed.clone()).unwrap();
+    let mut typed_then_starting = typed;
+    set.merge(&mut typed_then_starting, starting).unwrap();
+
+    assert_eq!(starting_then_typed, typed_then_starting);
+    assert_eq!(
+        set.materialize(starting_then_typed.part()),
+        Some(NormalValue::StringArray(Vec::new()))
+    );
 }

@@ -24,6 +24,21 @@ pub fn parse_rfc3339(value: &str) -> Option<DateTime<FixedOffset>> {
         .filter(|parsed| !is_leap_second(parsed))
 }
 
+/// Parse either RFC3339 or the signed-year UTC spelling produced for instants
+/// before year 1. Set values keep numeric instants, but a read value can be
+/// passed back as input, so that canonical spelling names the same element.
+pub fn parse_rfc3339_or_signed_year_utc(value: &str) -> Option<DateTime<FixedOffset>> {
+    parse_rfc3339(value).or_else(|| {
+        if !value.starts_with('-') {
+            return None;
+        }
+        let value = value.strip_suffix('Z')?;
+        let naive = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f").ok()?;
+        let parsed = naive.and_utc().fixed_offset();
+        (!is_leap_second(&parsed)).then_some(parsed)
+    })
+}
+
 /// Whether this string is a timestamp Go would accept.
 pub fn is_valid_rfc3339(value: &str) -> bool {
     parse_rfc3339(value).is_some()
