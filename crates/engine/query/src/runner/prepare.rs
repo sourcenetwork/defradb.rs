@@ -66,8 +66,11 @@ where
             let decided = match again {
                 Some((_, bypassed)) => self.with_dac_bypass_as_decided(bypassed),
                 None => {
-                    self.with_decided_dac_bypass(self.fetcher.as_ref(), request.identity.as_ref())
-                        .await?
+                    self.with_decided_dac_bypass(
+                        self.read_fetcher().as_ref(),
+                        request.identity.as_ref(),
+                    )
+                    .await?
                 }
             };
             let bypassed = decided.as_ref().unwrap_or(self).context().dac_bypass();
@@ -146,12 +149,22 @@ where
             request.checks_filter_shapes(),
         )
         .await?;
-        if super::executor::check_nac(self, &request.identity, &parsed)
-            .await
-            .is_some()
-        {
+        let decision = super::executor::check_nac(self, &request.identity, &parsed).await;
+        if decision.refusal.is_some() {
             return Ok(None);
         }
+        // The documents a write targets are chosen through this request's
+        // reads, so they go through the walk's backstop as execution's do: an
+        // update or delete filter that reaches a collection the walk missed is
+        // refused here, and execution reuses the IDs chosen under it.
+        let guarded;
+        let base = match decision.backstop {
+            Some(decided) => {
+                guarded = self.clone().with_backstop(decided);
+                guarded.read_fetcher()
+            }
+            None => self.read_fetcher(),
+        };
         let identity = request.identity.clone();
         let request_time = match again {
             Some((stale, _)) => stale.request_time,
@@ -253,7 +266,7 @@ where
         let bypassed = match again {
             Some((_, bypassed)) => self.with_dac_bypass_as_decided(bypassed),
             None => {
-                self.with_decided_dac_bypass(self.fetcher.as_ref(), request.identity.as_ref())
+                self.with_decided_dac_bypass(base.as_ref(), request.identity.as_ref())
                     .await?
             }
         };
@@ -290,7 +303,7 @@ where
                 continue;
             }
             let fetcher = super::prepare_fetcher::PreparationFetcher {
-                base: self.fetcher.as_ref(),
+                base: base.as_ref(),
                 documents: &documents,
             };
             let authorized = this
