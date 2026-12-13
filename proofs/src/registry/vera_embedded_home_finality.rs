@@ -15,8 +15,8 @@ pub(super) const PROPERTIES: &[Property] = &[Property {
     family: "Embedded Vera home finality",
     name: "INV_Contiguous / INV_NoLostEpoch / INV_NoLostTerm / INV_NoSpuriousRefusal: racing admitters and term refreshers lose no trusted committee or term change, the trusted epochs stay 0, 1, 2 in order, and no caller is refused for a committee already trusted",
     axis: Tla,
-    anchor: "crates/engine/vera-embedded/src/host/finality.rs HomeFinality::admit, HomeFinality::refresh_terms, HostedNode::refresh_finality_through",
+    anchor: "crates/engine/vera-embedded/src/host/finality.rs HomeFinality::admit, HomeFinality::refresh_terms, HostedNode::refresh_finality_through; crates/engine/vera-embedded/src/host/device_list.rs HostedNode::verify_device_transport, HostedNode::checked_device_transport",
     model_ref: "MC_HomeFinality_{Green,Red_BlindSwap,Red_NoEpochGuard}.cfg",
     tiers: &[Boundary],
-    bound_by: "",
+    bound_by: "crates/engine/vera-embedded/tests/hosted_node/device_transport.rs an_enrolled_device_transport_key_verifies_and_a_mismatched_context_is_refused",
 }];

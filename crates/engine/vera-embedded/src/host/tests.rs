@@ -232,3 +232,125 @@ fn startup_trust_failure_reports_a_stopped_node() {
     assert!(receipt_error.node_runs());
     assert!(!HostError::StartTrust(Box::new(receipt_error)).node_runs());
 }
+
+/// A hybrid term authorization without a signed route, which a follow
+/// through the shared endpoint refuses before it reaches the term.
+async fn unrouted_hybrid_follow(host: &HostedNode) -> vera_node::HybridTermAuthorization {
+    let rpc = host.rpc().await.expect("node rpc");
+    // Evidence is served only at the newest finalized block, so each
+    // finalized header is tried as the cut until one is still the newest.
+    let mut headers = rpc
+        .subscribe("vera_subscribeHeaders", Vec::new(), 8)
+        .await
+        .expect("finalized header subscription");
+    let (change, evidence) = loop {
+        let header = headers
+            .next::<vera_domain::GossipHeader>()
+            .await
+            .expect("finalized header stream ended")
+            .expect("finalized header");
+        if header.height == 0 {
+            continue;
+        }
+        let change = vera_domain::TermChange {
+            genesis_id: host.genesis_id().into(),
+            term: header.term + 1,
+            holder: [7; 32].into(),
+            cut: vera_domain::TermCut {
+                height: header.height,
+                block: header.block_hash,
+            },
+        };
+        let asked: Result<vera_client::HybridTermEvidence, _> = host
+            .ask(
+                &rpc,
+                "vera_getHybridTermEvidence",
+                vec![
+                    serde_json::json!(change.cut),
+                    serde_json::json!([change.holder]),
+                ],
+            )
+            .await;
+        match asked {
+            Ok(evidence) => break (change, evidence),
+            Err(error)
+                if error
+                    .to_string()
+                    .contains("not the current finalized revision") => {}
+            Err(error) => panic!("cut evidence: {error}"),
+        }
+    };
+    vera_node::HybridTermAuthorization {
+        certificate: vera_domain::HybridTermCertificate {
+            change,
+            devices: Vec::new(),
+        },
+        evidence,
+        rpc: None,
+    }
+}
+
+const UNROUTED: &str = "hybrid follower requires a signed RPC endpoint";
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_hybrid_route")]
+async fn a_hybrid_follow_goes_through_the_shared_endpoint_only_once_one_is_set() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node");
+    assert!(host.hybrid_rpc().is_none());
+    let authorization = unrouted_hybrid_follow(&host).await;
+
+    let Err(Error::Host(direct)) = host.follow(authorization.clone()).await else {
+        panic!("a follow without a device approval is refused");
+    };
+    assert!(direct.node_runs(), "{direct}");
+    assert!(!direct.to_string().contains(UNROUTED), "{direct}");
+
+    let endpoint =
+        vera_client::HybridRpcEndpoint::new("http://127.0.0.1:1/", host.genesis_id().into())
+            .expect("endpoint");
+    let host = host.with_hybrid_rpc(endpoint);
+    assert_eq!(
+        host.hybrid_rpc().expect("shared endpoint").url().as_str(),
+        "http://127.0.0.1:1/"
+    );
+    let Err(Error::Host(routed)) = host.follow(authorization).await else {
+        panic!("a routed follow without a signed route is refused");
+    };
+    assert!(routed.node_runs(), "{routed}");
+    assert!(routed.to_string().contains(UNROUTED), "{routed}");
+    host.stop().await.expect("stop");
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_hybrid_route")]
+async fn a_restart_restores_the_shared_endpoint_on_the_new_node() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let endpoint = vera_client::HybridRpcEndpoint::new("http://127.0.0.1:1/", [0; 32].into())
+        .expect("endpoint");
+    let host = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node")
+        .with_hybrid_rpc(endpoint);
+    let node = host.held.replace().await.node.take().expect("active slot");
+    node.stop().await.expect("stop");
+
+    host.restart(HostDevice::Alone)
+        .await
+        .expect("restart with the shared endpoint restored");
+    assert!(host.held.read().await.node.is_some());
+    assert_eq!(
+        host.hybrid_rpc().expect("shared endpoint").url().as_str(),
+        "http://127.0.0.1:1/"
+    );
+    let authorization = unrouted_hybrid_follow(&host).await;
+    let Err(Error::Host(routed)) = host.follow(authorization).await else {
+        panic!("a routed follow without a signed route is refused");
+    };
+    assert!(routed.to_string().contains(UNROUTED), "{routed}");
+    host.stop().await.expect("stop");
+}

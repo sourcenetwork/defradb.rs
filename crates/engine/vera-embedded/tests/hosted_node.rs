@@ -15,6 +15,8 @@ use vera_embedded::{
 mod backup_owed;
 #[path = "hosted_node/backup_owed_rpc.rs"]
 mod backup_owed_rpc;
+#[path = "hosted_node/device_transport.rs"]
+mod device_transport;
 #[path = "hosted_node/sealed_bulletin.rs"]
 mod sealed_bulletin;
 #[path = "support/home.rs"]
