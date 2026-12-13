@@ -152,10 +152,19 @@ pub fn decode_path(mut key: &[u8]) -> Option<Path> {
 /// and its plain ops. Every peer computes it from the block, and the writer
 /// from the same three before the block exists.
 pub fn block_id(priority: u64, parents: &[Vec<u8>], data: &[u8]) -> Vec<u8> {
+    tagged_block_id(b"defra-json-block\0", priority, parents, data)
+}
+
+/// The ID a tagged block's operation takes under `domain`: a fixed-size digest
+/// of its priority, its parents and its data, so a state that records the ID
+/// per operation stores a constant number of bytes per operation however large
+/// the payload was. Two CRDT types use different domains, so an ID of one
+/// cannot name an operation of the other.
+pub fn tagged_block_id(domain: &[u8], priority: u64, parents: &[Vec<u8>], data: &[u8]) -> Vec<u8> {
     let mut parents: Vec<&Vec<u8>> = parents.iter().collect();
     parents.sort_unstable();
     let mut hasher = Sha256::new();
-    hasher.update(b"defra-json-block\0");
+    hasher.update(domain);
     hasher.update(priority.to_be_bytes());
     hasher.update((parents.len() as u64).to_be_bytes());
     for parent in parents {
