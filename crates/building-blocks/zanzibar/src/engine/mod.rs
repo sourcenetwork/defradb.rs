@@ -289,6 +289,41 @@ where
         outcomes
     }
 
+    /// Whether `subject` holds any one of `relations` on one object, with one
+    /// result cache and a fresh work budget per relation, stopping at the
+    /// first relation it holds. A relation whose check fails fails the whole
+    /// call, so a store error is never read as a grant.
+    pub async fn check_any<'relation, Relations>(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+        relations: Relations,
+        subject: &Did,
+    ) -> Result<bool>
+    where
+        Relations: IntoIterator<Item = &'relation str>,
+    {
+        let cache = Arc::new(CheckCache::new());
+        for relation in relations {
+            cache.budget.reset_steps();
+            if self
+                .check_with_cache(
+                    policy_id,
+                    resource,
+                    object_id,
+                    relation,
+                    subject,
+                    cache.clone(),
+                )
+                .await?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     async fn check_with_cache(
         &self,
         policy_id: &str,
@@ -500,6 +535,17 @@ mod check_blocking_tests {
         ) -> crate::error::Result<()> {
             self.0
                 .delete_object_relationships(policy_id, resource, object_id)
+                .await
+        }
+        async fn objects_with_relation_subject(
+            &self,
+            policy_id: &str,
+            resource: &str,
+            relation: &str,
+            subject: &crate::types::Subject,
+        ) -> crate::error::Result<Vec<String>> {
+            self.0
+                .objects_with_relation_subject(policy_id, resource, relation, subject)
                 .await
         }
     }

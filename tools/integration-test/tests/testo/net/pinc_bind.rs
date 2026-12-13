@@ -263,11 +263,14 @@ fn a_cli_node_reports_its_pinc_settings_in_its_options() {
 /// they are checked: db0's file names two entries that are no peer id, and
 /// its `--pinc-allowed-peers` the one it admits, with P2P on so the check
 /// and the pinc endpoint run; db1's file names the same,
-/// and `--no-p2p` turns P2P off. Both start.
+/// and `--no-p2p` turns P2P off. Both start. The file also keeps the
+/// pre-#3415 `iroh_allowed_peers`, which makes the loader read the malformed
+/// current list, so a start that fails there proves the check was not left
+/// for the flags (`defra.cli.config.legacy_rust_net`).
 #[test]
 #[mantra_macros::req_test("defra.cli.pinc.config_check")]
 fn a_flag_replaces_an_allowlist_its_file_would_refuse() {
-    let file = "net:\n  pinc_allowed_peers:\n    - not-a-peer\n    - also-not-a-peer\n";
+    let file = "net:\n  iroh_allowed_peers: []\n  pinc_allowed_peers:\n    - not-a-peer\n    - also-not-a-peer\n";
     let node = |name: &str, args: &[&str]| NewNode {
         go_config: Some(file.into()),
         start_args: args.iter().map(|arg| Text::from(*arg)).collect(),

@@ -119,30 +119,39 @@ where
     }
 
     /// Go's `GetCollectionByName` for the caller `context` names: the
-    /// `get-collection` node permission, then the definition of the
-    /// collection named `name`, if there is one.
+    /// `get-collection` permission on the collection (or on the node when no
+    /// collection carries `name`), then its definition.
     pub async fn get_collection_by_name_as(
         &self,
         context: &defra_core::RequestContext,
         name: &str,
     ) -> Result<Option<schema::CollectionVersion>> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionGet)
-            .await?;
-        Ok(self
-            .get_collection(name)?
-            .map(|found| found.schema().clone()))
+        let found = self.get_collection(name)?;
+        self.check_collection_or_node_access_as(
+            context,
+            found.as_ref().map(|col| col.collection_id()),
+            acp::nac::NodePermission::CollectionGet,
+        )
+        .await?;
+        Ok(found.map(|found| found.schema().clone()))
     }
 
     /// Whether a collection named `name` exists, for the caller `context`
-    /// names, which needs the `get-collection` node permission to ask.
+    /// names, which needs `get-collection` on the collection (or on the node
+    /// when none carries `name`).
     pub async fn has_collection_as(
         &self,
         context: &defra_core::RequestContext,
         name: &str,
     ) -> Result<bool> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionGet)
-            .await?;
-        self.has_collection(name)
+        let found = self.get_collection(name)?;
+        self.check_collection_or_node_access_as(
+            context,
+            found.as_ref().map(|col| col.collection_id()),
+            acp::nac::NodePermission::CollectionGet,
+        )
+        .await?;
+        Ok(found.is_some())
     }
 
     /// Find the active collection `name` names, reading the store when the

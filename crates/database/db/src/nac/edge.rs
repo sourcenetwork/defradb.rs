@@ -111,6 +111,24 @@ impl EdgeSnapshot {
         outcomes
     }
 
+    /// Whether `identity` holds any one of `permissions`, from the decision
+    /// made ahead of time or, with none, the engine over the copy.
+    pub(super) async fn check_any(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<bool> {
+        let Some(held) = self.held(identity) else {
+            return Ok(self
+                .grants
+                .nac
+                .check_any(identity, permissions)
+                .await
+                .map_err(|error| Error::Acp(error.to_string()))?);
+        };
+        Ok(held.is_none_or(|held| permissions.iter().any(|p| held.contains(p))))
+    }
+
     /// The decision made ahead of time, if there is one for `identity`.
     fn lookup(&self, identity: &Did, permission: NodePermission) -> Option<bool> {
         self.held(identity)
@@ -296,6 +314,21 @@ where
     /// The published edge snapshot, if there is one.
     pub(super) fn edge_snapshot(&self) -> Option<Snapshot> {
         self.edge.current()
+    }
+
+    /// The generation of the last publish or withdraw of the edge snapshot.
+    /// A write that touches no node-object tuple (a collection tuple, for
+    /// one) leaves it unchanged, so this tells a test that the snapshot every
+    /// edge check reads was not withdrawn.
+    pub fn edge_generation(&self) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.edge.published.load().generation
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0
+        }
     }
 
     /// Read the committed NAC state into a new snapshot and publish it. When

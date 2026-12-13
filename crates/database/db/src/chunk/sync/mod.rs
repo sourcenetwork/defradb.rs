@@ -7,7 +7,7 @@ mod write;
 
 pub(crate) use lookup::Stored;
 pub(crate) use prefetch::embedding_requests;
-pub(crate) use remove::remove;
+pub(crate) use remove::{remove, remove_superseded};
 pub(crate) use write::chunk_document;
 
 use std::sync::Arc;
@@ -145,7 +145,7 @@ pub(crate) struct ChunkWrites<'a, S>
 where
     S: Store + 'static,
 {
-    pub(crate) db: &'a Arc<DB<S>>,
+    pub(crate) db: &'a DB<S>,
     pub(crate) txn: &'a DbTxn<S>,
     pub(crate) context: &'a RequestContext,
     pub(crate) prepared_inputs: Option<&'a PreparedInputMemo>,
@@ -246,7 +246,7 @@ where
                 crate::chunk::source::set_source(&mut doc, &named)
                     .map_err(|e| owner.name_in(QueryError::execution(e.to_string())))?;
                 if let Some(miss) = self
-                    .embed(&target, &mut doc)
+                    .embed(&target.collection, &mut doc)
                     .map_err(|error| owner.name_in(error))?
                 {
                     first_miss.get_or_insert(miss);

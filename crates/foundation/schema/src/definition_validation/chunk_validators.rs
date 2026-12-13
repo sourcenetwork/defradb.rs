@@ -48,8 +48,10 @@ pub(super) fn validate_chunks_not_modified(
                 "a generated chunk collection's fields cannot be mutated. Collection: {}",
                 new_col.name
             ));
-        } else if old_col.is_generated() && new_col.vector_embeddings != old_col.vector_embeddings {
-            // TODO(https://github.com/sourcenetwork/defradb.rs/issues/3382): a way off a retired model.
+        } else if old_col.is_generated()
+            && new_col.vector_embeddings != old_col.vector_embeddings
+            && !chunk_embedding_switch(old_col, new_col)
+        {
             errs.push(format!(
                 "a generated chunk collection's embeddings cannot be mutated. Collection: {}",
                 new_col.name
@@ -107,4 +109,97 @@ pub(super) fn validate_chunk_settings(
         .flat_map(chunk_settings_errors)
         .map(|error| error.to_string())
         .collect()
+}
+
+/// Structural check shared by single-step and multi-hop chunk embedding switches:
+/// both versions are generated, keep identical fields, keep the same embedding
+/// target fields/templates, and only change dimensions of existing vector indexes
+/// on those embedding fields.
+fn chunk_embedding_switch_compatible(old: &CollectionVersion, new: &CollectionVersion) -> bool {
+    if !old.is_generated()
+        || !new.is_generated()
+        || old.fields != new.fields
+        || old.vector_embeddings.is_empty()
+        || old.vector_embeddings.len() != new.vector_embeddings.len()
+        || old.indexes.len() != new.indexes.len()
+    {
+        return false;
+    }
+    old.vector_embeddings
+        .iter()
+        .zip(&new.vector_embeddings)
+        .all(|(before, after)| {
+            before.field_name == after.field_name
+                && before.fields == after.fields
+                && before.template == after.template
+        })
+        && old.indexes.iter().zip(&new.indexes).all(|(before, after)| {
+            if before == after {
+                return true;
+            }
+            let (Some(before_vector), Some(mut after_vector)) =
+                (before.vector(), after.vector().copied())
+            else {
+                return false;
+            };
+            if after_vector.dimensions == 0 {
+                return false;
+            }
+            if !new.vector_embeddings.iter().any(|embedding| {
+                before
+                    .fields
+                    .first()
+                    .is_some_and(|field| field.name == embedding.field_name)
+            }) {
+                return false;
+            }
+            after_vector.dimensions = before_vector.dimensions;
+            let mut normalized = after.clone().as_vector(after_vector);
+            // Local activation allocates a fresh index ID per switch, so synced
+            // descendants (e.g. V2 synced while V0 was active) carry an older ID
+            // until activated. Normalize the ID when comparing compatibility.
+            normalized.id = before.id;
+            before == &normalized
+        })
+}
+
+/// Whether `old` and `new` carry identical embedding configurations and index
+/// descriptions (ignoring runtime index IDs allocated per local activation).
+pub fn chunk_embedding_settings_unchanged(
+    old: &CollectionVersion,
+    new: &CollectionVersion,
+) -> bool {
+    old.vector_embeddings == new.vector_embeddings
+        && old.indexes.len() == new.indexes.len()
+        && old.indexes.iter().zip(&new.indexes).all(|(before, after)| {
+            if before == after {
+                return true;
+            }
+            let mut normalized = after.clone();
+            normalized.id = before.id;
+            before == &normalized
+        })
+}
+
+/// Whether `new` differs from `old` only in replacement embedding settings and
+/// dimensions of existing vector indexes on those embedding fields, ignoring
+/// whether either version is active (used both by local patches and synced
+/// definition validation).
+pub fn chunk_embedding_switch_settings(old: &CollectionVersion, new: &CollectionVersion) -> bool {
+    chunk_embedding_switch_compatible(old, new) && !chunk_embedding_settings_unchanged(old, new)
+}
+
+/// Whether a forward multi-hop activation (`V0 -> V1 -> V2`) may switch from
+/// `old` to `new`: permits returning to `old`'s embedding/index settings when
+/// `new` carries a distinct forward `embedding_generation`.
+pub fn chunk_embedding_switch_forward(old: &CollectionVersion, new: &CollectionVersion) -> bool {
+    chunk_embedding_switch_compatible(old, new)
+        && (old.embedding_generation != new.embedding_generation
+            || !chunk_embedding_settings_unchanged(old, new))
+}
+
+/// Whether the difference in an active patch is confined to replacement
+/// embedding settings and dimensions of their existing vector indexes.
+pub fn chunk_embedding_switch(old: &CollectionVersion, new: &CollectionVersion) -> bool {
+    old.is_active && new.is_active && chunk_embedding_switch_settings(old, new)
 }

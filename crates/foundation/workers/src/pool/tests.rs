@@ -414,6 +414,107 @@ fn shutdown_past_its_deadline_abandons_what_is_left() {
 }
 
 #[test]
+fn async_stop_past_its_deadline_abandons_what_is_left() {
+    let pool = Pool::start(Config {
+        shutdown_deadline: Duration::from_millis(20),
+        ..small(1)
+    })
+    .unwrap();
+    let never = block_on(pool.submit(Target::Worker(0), std::future::pending::<()>))
+        .unwrap()
+        .unwrap();
+    assert_eq!(block_on(pool.stop()).unwrap(), Err(Error::TimedOut));
+    assert_eq!(never.wait(), Err(Error::ShutDown));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+fn stop_waits_for_a_running_blocking_job_to_drop_what_it_holds() {
+    let pool = Pool::start(Config {
+        shutdown_deadline: Duration::from_millis(20),
+        ..small(1)
+    })
+    .unwrap();
+    let held = Arc::new(());
+    let running = Arc::new(Event::new());
+    let release = Arc::new(Event::new());
+    let job = (
+        Arc::clone(&held),
+        Arc::clone(&running),
+        Arc::clone(&release),
+    );
+    let done = block_on(pool.spawn_blocking(move || {
+        let (held, running, release) = job;
+        running.set();
+        block_on(release.wait()).unwrap();
+        drop(held);
+    }))
+    .unwrap()
+    .unwrap();
+    block_on(running.wait()).unwrap();
+    assert_eq!(
+        block_on(pool.stop()).unwrap(),
+        Err(Error::TimedOut),
+        "the stop returned while a blocking job still held what it captured"
+    );
+    release.set();
+    block_on(pool.stopped()).unwrap();
+    assert_eq!(
+        Arc::strong_count(&held),
+        1,
+        "once stopped, no blocking job holds what it captured"
+    );
+    assert_eq!(done.wait(), Ok(()));
+}
+
+/// A value whose destructor panics. Storing a finished job's value can drop
+/// it on the blocking thread itself, when the caller already let its
+/// completion go.
+struct PanickingDrop;
+
+impl Drop for PanickingDrop {
+    fn drop(&mut self) {
+        panic!("a destructor that panics");
+    }
+}
+
+/// A detached blocking job's value is destroyed on the blocking thread. A
+/// panic in its destructor stays in the job: the thread still counts itself
+/// out, so the pool's stop completes instead of waiting out its deadline.
+#[test]
+#[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+fn a_blocking_jobs_panicking_destructor_does_not_hold_the_stop() {
+    // Five seconds, not the default 30: the job waits for one event the test
+    // sets at once, so a stop that has to wait it out is the failure this test
+    // is for, and no plausible load makes five seconds look like one.
+    let pool = Pool::start(Config {
+        shutdown_deadline: Duration::from_secs(5),
+        ..small(1)
+    })
+    .unwrap();
+    // The job returns only once the completion is gone, so its `send` holds
+    // the last reference and the value is destroyed on the blocking thread on
+    // every schedule.
+    let release = Arc::new(Event::new());
+    let waiting = {
+        let release = Arc::clone(&release);
+        block_on(pool.spawn_blocking(move || {
+            block_on(release.wait()).unwrap();
+            PanickingDrop
+        }))
+        .unwrap()
+        .unwrap()
+    };
+    drop(waiting);
+    release.set();
+    assert_eq!(
+        block_on(pool.stop()).unwrap(),
+        Ok(()),
+        "the blocking thread's exit was lost to a panicking destructor"
+    );
+}
+
+#[test]
 fn a_one_worker_pool_serves_every_target_and_measures_its_own_polls() {
     let pool = Pool::start(Config {
         stuck_after: Duration::from_millis(1),

@@ -142,7 +142,7 @@ fn registering_in_one_call_or_one_at_a_time_gives_the_same_ids() {
         .collect();
     let versions: Vec<Arc<CollectionVersion>> = workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
-        let db = DB::open_from_arc(store).await.unwrap();
+        let db = Arc::new(DB::open_from_arc(store).await.unwrap());
         db.add_collection(&RequestContext::ambient(), &sdl)
             .await
             .unwrap()

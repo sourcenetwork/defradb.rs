@@ -374,6 +374,11 @@ where
     /// awaiting what the write created are released.
     local_commit_release:
         regolith::sync::OnceCell<Arc<dyn crate::merge::governance::LocalCommitRelease>>,
+    /// Weak reference to the replication stack's transaction broadcaster so
+    /// schema-triggered derived writes (e.g. chunk embedding switches and
+    /// merge-path late chunk replacements) broadcast their commits to peers.
+    txn_broadcaster:
+        regolith::sync::OnceCell<std::sync::Weak<dyn crate::event::emission::TxnBroadcaster>>,
     /// Process-local document short-ID range allocator.
     doc_short_id_allocator: crate::docid::map::DocShortIdAllocator<S>,
     /// Process-local claims for collection-wide actions.
@@ -450,6 +455,7 @@ where
             merge_governance: regolith::sync::OnceCell::new(),
             replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
+            txn_broadcaster: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             replication_runtime: Arc::default(),
         })
@@ -530,6 +536,7 @@ where
             merge_governance: regolith::sync::OnceCell::new(),
             replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
+            txn_broadcaster: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             replication_runtime: Arc::default(),
         })
@@ -601,8 +608,9 @@ where
         self.check_index_format().await?;
         self.initialize_migrations().await?;
         self.migrate_document_parts().await?;
-        // Counters move into their document part, so they need the part IDs the step above gives
-        // collections written before part IDs existed.
+        crate::definition::version_index_repair::repair_orphaned_collection_version_indexes(self)
+            .await?;
+        // Counters need the part IDs migrate_document_parts assigns to older collections.
         self.maybe_migrate_counter_accumulators().await?;
         // Before the backfills resume, so one a crash stopped under the other way of
         // keeping its index is rebuilt whole (`proofs/tla/DeferredIndexMode.tla`).
@@ -840,6 +848,24 @@ where
         &self,
     ) -> Option<&Arc<dyn crate::merge::governance::LocalCommitRelease>> {
         self.local_commit_release.get()
+    }
+
+    /// Install the replication broadcaster weakly so schema-driven derived
+    /// writes can broadcast to peers without creating an `Arc` cycle.
+    pub fn set_txn_broadcaster(
+        &self,
+        broadcaster: &Arc<dyn crate::event::emission::TxnBroadcaster>,
+    ) {
+        let _ = self.txn_broadcaster.set(Arc::downgrade(broadcaster));
+    }
+
+    /// Upgrade the installed transaction broadcaster, if replication is active.
+    pub(crate) fn txn_broadcaster(
+        &self,
+    ) -> Option<Arc<dyn crate::event::emission::TxnBroadcaster>> {
+        self.txn_broadcaster
+            .get()
+            .and_then(std::sync::Weak::upgrade)
     }
 
     /// Get the NAC manager, if one has been installed.
@@ -1350,7 +1376,7 @@ mod vector_cache_tests {
     #[test]
     fn deleting_a_collection_evicts_its_vector_caches() {
         workers::block_on(async {
-            let db = DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+            let db = Arc::new(DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
             db.add_collection(
                 &defra_core::RequestContext::ambient(),
                 "type EvictProbe { value: String }",

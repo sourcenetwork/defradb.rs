@@ -341,7 +341,7 @@ A transaction can query its patched schema immediately. Outside it, the original
 - **Parents:** ["go.txn.definitions"]
 - **Scenarios:** ["txn::definition_nac_scope::txn_add_collection_after_permission_revocation_conflicts", "txn::definition_nac_scope::txn_set_active_collection_version_after_permission_revocation_conflicts", "txn::definition_nac_scope::txn_set_migration_after_permission_revocation_conflicts", "txn::definition_nac_scope::txn_delete_collection_after_permission_revocation_conflicts"]
 
-`AddCollection`, `SetActiveCollectionVersion` and `SetMigration` with a transaction read the caller's node permission (`patch-collection`, or `set-migration` for a migration) in that transaction, as `PatchCollection` does, through every client: over HTTP the edge leaves the check to the operation when the request names a transaction. `DeleteCollections` does the same in-process; the HTTP API deletes outside the transaction a request names. An identity granted the permission when the transaction began, and revoked from it by a commit after that, still makes the change in the transaction; the transaction's commit then fails with `transaction conflict. Please retry` and the change is not applied.
+`AddCollection`, `SetActiveCollectionVersion` and `SetMigration` with a transaction read the caller's node permission (`create-collection` or `patch-collection` for an add, `patch-collection` for setting the active version, `set-migration` for a migration) in that transaction, as `PatchCollection` does, through every client: over HTTP the edge leaves the check to the operation when the request names a transaction. `DeleteCollections` does the same in-process; the HTTP API deletes outside the transaction a request names. An identity granted the permission when the transaction began, and revoked from it by a commit after that, still makes the change in the transaction; the transaction's commit then fails with `transaction conflict. Please retry` and the change is not applied.
 
 # `defra.txn.verify-signature.view`: Verification inside a transaction decides at its view
 
@@ -399,7 +399,14 @@ With node access control enabled and owned by identity 1, an identity-only node 
 - **Parents:** ["go.node"]
 - **Scenarios:** ["node::vector_memory_budget::a_node_with_no_vector_memory_returns_the_nearest_documents"]
 
-`defradb start --vector-memory-budget <bytes>`, the `datastore.vector_memory_budget` key of `config.yaml`, and `NodeBuilder::with_vector_memory_budget` set how many bytes the node's vector indexes may keep in memory between searches, all indexes on the node together: DiskANN's resident codes, the codes a search reads on a miss, and the copies of pending lists. Unset, the budget is `268435456` (256 MiB). This is a steady-state bound: a reload can briefly overlap its old and new generation while in-flight searches finish. What does not fit is read from storage when a search needs it, so a smaller budget makes searches slower, mostly at the tail, and never changes what they return: under any budget, `0` included, a similarity query returns the same documents in the same order with the same scores. Room is first-come: a partial load is retried when its generation is refreshed or the index is evicted, not because another index later frees room. The node logs the first refusal, and exports `defradb.vector.memory.used`, `.limit` and `.refusals` through telemetry. Go has no such setting at the pinned v1.2.0 (sourcenetwork/defradb#5074 is still open), so the key and its default are the Rust node's own, and there is no per-index override.
+`defradb start --vector-memory-budget <bytes>`, the `datastore.vector_memory_budget` key of `config.yaml`, and `NodeBuilder::with_vector_memory_budget` set how many bytes the node's vector indexes may keep in memory between searches, all indexes on the node together: DiskANN's resident codes, the codes a search reads on a miss, and the copies of pending lists. Unset, the budget is `268435456` (256 MiB). This is a steady-state bound: a reload can briefly overlap its old and new generation while in-flight searches finish. What does not fit is read from storage when a search needs it, so a smaller budget makes searches slower, mostly at the tail, and never changes what they return: under any budget, `0` included, a similarity query returns the same documents in the same order with the same scores. Room is first-come, except that an index whose searches keep being refused room takes the codes of an idle one (`defra.node.vector_cache_reclamation`): a partial load is retried when its generation is refreshed or the index is evicted, not because another index later frees room. The node logs the first refusal, and exports `defradb.vector.memory.used`, `.limit` and `.refusals` through telemetry. Go has no such setting at the pinned v1.2.0 (sourcenetwork/defradb#5074 is still open), so the key and its default are the Rust node's own, and there is no per-index override.
+
+# `defra.node.vector_cache_reclamation`: A searched DiskANN index takes the codes of an idle one
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::vector_cache_reclamation::a_hot_index_reclaims_room_from_an_older_cold_index", "node::vector_cache_reclamation::dropping_an_index_leaves_its_room_to_the_searched_one"]
+
+When the node's vector memory budget is full, a resident-code DiskANN index whose searches keep being refused room for the codes they read takes the codes of an idle index. An index is idle to another once that other has been searched eight times since the index's own last search, so indexes searched about as often as each other keep their codes, however many indexes the node serves; of the idle indexes the one searched longest ago goes first. The searched index then keeps its recurring working set in memory, and its execute explain reports fewer index fetches after warm-up. The reclaimed index's bytes go back to the budget, and it takes room again like any other index when it is searched or reloaded. Dropping an index removes its codes from memory and from reclamation, and leaves their room to the indexes that remain. Searches on every index return the same documents and scores before and after either. An idle index is not reclaimed in the background, only when another index's searches are refused room. This is the Rust node's own behaviour: Go has no vector memory budget at the pinned v1.2.0.
 
 # `defra.txn.outcome-query`: HTTP transaction outcome after a lost commit answer
 
@@ -448,6 +455,13 @@ On a deferred vector index a created, updated or deleted document is reflected b
 - No residue: nothing is reserved outside the pending set. A statement that rolls back, a discarded or aborted transaction and a crash leave the count exactly as the stored set they leave.
 
 The listed index's `Execution.Pending` reports how many pending writes a deferred index holds: the stored entries, or inside a transaction the entries that transaction sees. Outside a transaction, a listing reads every collection's build states and pending counts from one snapshot.
+
+# `defra.index.vector.drop_pending_entries`: Dropping a vector index reclaims its pending entries
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["vector_drop_pending::dropping_a_vector_index_reclaims_its_pending_entries"]
+
+Dropping a vector index removes it from the collection's index list. When the drop's storage cleanup finishes, none of that index's stored build entries, deferred writes, or DiskANN pending-log entries remain. The pending log's append position is left unchanged, and other indexes keep their definitions and stored entries.
 
 # `defra.index.owed_reindex.resume`: A migration's reindex that stops part way resumes
 

@@ -27,7 +27,8 @@ where
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::IndexCreate).await?;
+                check_access_in(&db, &acting, txn, &collection, NodePermission::IndexCreate)
+                    .await?;
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
                 let created = db
@@ -55,7 +56,8 @@ where
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::IndexDelete).await?;
+                check_access_in(&db, &acting, txn, &collection, NodePermission::IndexDelete)
+                    .await?;
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
                 let dropped = db.drop_index_in(txn, &collection, &name).await;
@@ -82,7 +84,7 @@ where
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::IndexList).await?;
+                check_access_in(&db, &acting, txn, &collection, NodePermission::IndexList).await?;
                 let found = txn
                     .get_collection(&collection)
                     .await?
@@ -128,7 +130,14 @@ where
         self.in_txn_for(owner, context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::EncryptedIndexAdd).await?;
+                check_access_in(
+                    &db,
+                    &acting,
+                    txn,
+                    &collection,
+                    NodePermission::EncryptedIndexAdd,
+                )
+                .await?;
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
                 let added = db.add_encrypted_index_in(txn, &collection, &field).await;
@@ -166,7 +175,14 @@ where
         self.in_txn_for(owner, context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::EncryptedIndexDelete).await?;
+                check_access_in(
+                    &db,
+                    &acting,
+                    txn,
+                    &collection,
+                    NodePermission::EncryptedIndexDelete,
+                )
+                .await?;
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
                 let deleted = db.delete_encrypted_index_in(txn, &collection, &field).await;
@@ -203,7 +219,14 @@ where
         self.in_txn_for(owner, context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::EncryptedIndexList).await?;
+                check_access_in(
+                    &db,
+                    &acting,
+                    txn,
+                    &collection,
+                    NodePermission::EncryptedIndexList,
+                )
+                .await?;
                 db.encrypted_indexes_in(txn, &collection).await
             })
         })
@@ -257,14 +280,17 @@ pub(super) async fn check_access_in<S>(
     db: &DB<S>,
     context: &RequestContext,
     txn: &crate::txn::DbTxn<S>,
+    collection: &str,
     permission: NodePermission,
 ) -> Result<()>
 where
     S: Store,
 {
-    db.check_node_permissions_in_txn(
+    let target = txn.get_collection(collection).await?;
+    db.check_collection_or_node_permissions_in_txn(
         context,
         txn.acpstore()?,
+        target.as_ref().map(|col| col.collection_id()),
         &[NodePermission::CollectionGet, permission],
     )
     .await

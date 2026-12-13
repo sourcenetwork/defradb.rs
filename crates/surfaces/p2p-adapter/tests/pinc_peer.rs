@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use defra_p2p_adapter::{PincPeer, PincPeerConfig};
+use defra_p2p_adapter::{P2PError, PincPeer, PincPeerConfig};
 use defra_pinc::PincEndpointConfig;
 use storage::RegolithStore;
 
@@ -60,6 +60,39 @@ async fn document_acp_is_bound_before_start_returns() {
         (true, true, true),
         "(merge ACP, strict, coordinator ACP) must be set when start returns"
     );
+}
+
+/// A zero governance sweep interval is refused before the peer binds, so a
+/// node can neither be started with a sweep that never pauses nor be left
+/// with a half-started peer.
+#[nuclei::test]
+async fn a_zero_governance_sweep_interval_is_refused_before_the_peer_starts() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let database = Arc::new(
+        db::DB::open_from_arc(Arc::clone(&store))
+            .await
+            .expect("open database"),
+    );
+    let document_acp: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(
+        Arc::new(acp::MemoryZanzibarStore::new()),
+    ));
+    let endpoint = PincEndpointConfig::new(
+        defra_pinc::generate_seed().expect("peer key"),
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    );
+    let mut config = PincPeerConfig::new(endpoint, document_acp, edge::testing::edge());
+    config.governance_sweep_interval = Duration::ZERO;
+
+    let refused =
+        PincPeer::start(store, database, Arc::new(events::ChannelBus::new()), config).await;
+    let Err(error) = refused else {
+        panic!("a zero sweep interval must be refused");
+    };
+    assert!(
+        matches!(error, P2PError::ZeroGovernanceSweepInterval),
+        "{error:?}"
+    );
+    assert!(!error.to_string().is_empty());
 }
 
 /// A task that outlives shutdown keeps the store open, so the same path

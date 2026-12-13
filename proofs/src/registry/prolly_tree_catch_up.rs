@@ -23,6 +23,41 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // Lean models the walk's queue of peer pieces merged with the local
+        // cursor, one constructor per branch of `RemoteWalk::advance`. It
+        // trusts that a subtree marked held is a nonempty run of local
+        // entries (`Local::first_key_of` reaches it from the live root) and
+        // that a peer hash names one subtree. Pages and the frontier change
+        // when the walk stops, not a step, so they are not modelled; that the
+        // walk ends is left to the Rust tests.
+        family: "Prolly tree catch-up",
+        name: "walk_eq_diff / run_eq / held_front / seek_past / sortedFlatten: a remote walk run to its end reports exactly diff's differences, local entries in the gap before a skipped subtree included, and the node checks make a peer level sorted",
+        axis: Lean,
+        anchor: "crates/foundation/prolly/src/remote_walk.rs RemoteWalk::new, RemoteWalk::advance, RemoteWalk::open_arrived, RemoteWalk::open_at, RemoteWalk::children, RemoteWalk::accept, held_children; crates/foundation/prolly/src/remote_walk/local.rs Local::seek_after, Local::first_key_of; crates/foundation/prolly/src/remote_walk/check.rs check",
+        model_ref: "ProllyRemoteWalk (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/foundation/prolly/tests/remote_walk.rs the_walk_reports_what_diff_reports, a_local_entry_before_a_held_subtree_is_reported, a_dropped_advance_loses_nothing, a_peer_node_out_of_place_is_refused",
+    },
+    Property {
+        // The request, arrival, opening, cancellation and paging protocol
+        // around the walk's merge. The frontier counts every peer node held
+        // but the open path to the next piece, so a walk of frontier one
+        // still descends; one place stays free for the next piece's own node,
+        // so a sibling never takes it; an arrived batch's opens are charged
+        // against the same slice as the merge, so a batch bigger than a call
+        // resumes; and a dropped call keeps what it already reported while
+        // the queue is past it. Which entries differ, and the checks a peer
+        // node must pass, are the Lean proofs above; a page ends a call with
+        // nothing lost, as the slice does, so only the slice is modeled.
+        family: "Prolly tree catch-up",
+        name: "HeldBounded / Progress / Budget / NoLoss: the walk holds at most its frontier of peer nodes beyond the open path to the next piece, always leaves the next piece's own node askable, charges opening an arrived batch against the slice, and a dropped call loses no difference",
+        axis: Tla,
+        anchor: "crates/foundation/prolly/src/remote_walk.rs RemoteWalk::new, RemoteWalk::wants, RemoteWalk::accept, RemoteWalk::open_arrived, RemoteWalk::open_at, RemoteWalk::advance, RemoteWalk::occupancy; crates/foundation/prolly/src/remote_walk/local.rs Local::seek_after, Local::first_key_of",
+        model_ref: "MC_ProllyRemoteWalk_{Green,Green_SliceThree}.cfg (GREEN) / MC_ProllyRemoteWalk_Red_{PathCounted,NoReserve,Unbudgeted,DroppedReport}.cfg (RED)",
+        tiers: &[Boundary],
+        bound_by: "crates/foundation/prolly/tests/remote_walk.rs the_frontier_caps_what_is_asked_for_and_held, an_open_sibling_never_takes_the_place_the_descent_needs, a_batch_of_arrived_nodes_opens_within_one_call, a_dropped_advance_loses_nothing",
+    },
+    Property {
         // The pull is not wired into p2p yet (#2977); the model is its contract.
         // Each pull is one atomic step and read access never changes, so
         // "caught up" means caught up with the responder as it was at that

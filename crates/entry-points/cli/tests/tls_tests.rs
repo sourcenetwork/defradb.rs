@@ -123,6 +123,7 @@ fn client(certificate: Option<Certificate>) -> Client {
     builder.build().unwrap()
 }
 
+#[mantra_macros::req_test("defra.http.http2")]
 #[nuclei::test]
 async fn certificate_flags_serve_https_and_reject_plaintext() {
     let root = tempfile::tempdir().unwrap();

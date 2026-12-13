@@ -94,7 +94,13 @@ where
             replay_rate_limit_rate,
             load_persisted_collections,
             replicator_push_options,
+            governance_sweep_interval,
         } = config;
+        // A zero interval is a loop with no pause: the sweep would run
+        // back to back for as long as the node runs.
+        if governance_sweep_interval.is_zero() {
+            return Err(crate::Error::ZeroGovernanceSweepInterval);
+        }
 
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
@@ -294,7 +300,7 @@ where
         // and awaits it.
         let governance_sweep = db::merge::governance::start_governance_sweep(
             Arc::clone(&replication.merge_handler_inner),
-            db::merge::governance::SWEEP_INTERVAL,
+            governance_sweep_interval,
             coordinator.shutdown_handle(),
         );
 

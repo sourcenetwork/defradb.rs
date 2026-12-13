@@ -70,13 +70,14 @@ where
         variables: Option<&RapidHashMap<String, JsonValue>>,
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<JsonValue> {
+        let fetcher = self.read_fetcher();
         self.explain_query_with_fetcher(
             query,
             caller_identity,
             explain_type,
             variables,
             warnings,
-            self.fetcher.as_ref(),
+            fetcher.as_ref(),
         )
         .await
     }

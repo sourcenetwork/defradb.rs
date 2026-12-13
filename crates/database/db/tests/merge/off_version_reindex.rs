@@ -33,7 +33,7 @@ fn users() -> CollectionVersion {
     parsed(USERS_SDL)
 }
 
-async fn add_field(db: &DB<RegolithStore>, field: &str) -> String {
+async fn add_field(db: &Arc<DB<RegolithStore>>, field: &str) -> String {
     db.patch_collection(
         &defra_core::RequestContext::default(),
         &format!(

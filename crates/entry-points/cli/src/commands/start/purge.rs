@@ -84,7 +84,7 @@ pub(super) fn wipe_target(config: &Config) -> Result<storage::WipeTarget> {
         DatastoreType::Memory => None,
         DatastoreType::Regolith => Some((
             config.data_path(),
-            Node::encryption_options(config, super::node::regolith_options(config), false)?,
+            Node::encryption_options(config, super::node::regolith_options(config)?, false)?,
         )),
     };
     let mut owned_dirs = match config.acp.document_type {

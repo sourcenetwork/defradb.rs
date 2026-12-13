@@ -22,6 +22,8 @@ use acp::nac::NodePermission::*;
 ///   `patch/mod.rs`); `add_collection_in_txn` also gates on the registry.
 ///   `create_view_collections_as` is not: AddView needs only `add-view`, as
 ///   in Go, and its callers check that.
+/// - `CollectionCreate`: the same add sites as `CollectionPatch`, through
+///   `check_any_node_access_as`/`check_any_node_permission_in_txn`.
 /// - `CollectionTruncate`: `truncate_collection_as` (`collection_ops/truncate/`).
 /// - `DacPolicyAdd`: `add_dac_policy_as` (`access/dac/`).
 /// - `NacStatus`, `NacRelationAdd`, `NacRelationDelete`: the NAC operations in
@@ -43,6 +45,10 @@ use acp::nac::NodePermission::*;
 ///   any block is read.
 const DB_METHOD_GATED: &[NodePermission] = &[
     CollectionPatch,
+    // Adding a collection checks `create-collection` or `patch-collection` in
+    // one evaluation (`defra.acp.nac_collection_scope.create`); every site
+    // that gates `CollectionPatch` on an add gates it too.
+    CollectionCreate,
     CollectionTruncate,
     DacPolicyAdd,
     NacStatus,
@@ -115,13 +121,7 @@ const NOT_AN_OPERATION: &[NodePermission] = &[DacBypass, DacEnable, DacDisable, 
 /// peer-driven sync ops are not `checkNodeAccess`-gated in Go (`Merge()` even
 /// clears identity). Only document-level DAC applies during merge.
 ///
-/// `CollectionCreate` is here too: no site checks it in this phase. Adding a
-/// collection keeps checking `CollectionPatch` (the compatibility rule of
-/// `defra.acp.nac_collection_scope.create` is #3882), and the collection arm
-/// that reads a collection's own object is #3883. The relation exists so
-/// `create-collection` can be granted and explained from this phase on.
 const UNGATED_BY_DESIGN: &[NodePermission] = &[
-    CollectionCreate,
     P2pSyncDocuments,
     P2pSyncCollectionVersions,
     P2pSyncBranchableCollection,

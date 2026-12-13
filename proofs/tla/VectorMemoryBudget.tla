@@ -17,6 +17,11 @@
 \*     a miss, if the budget has room. A reload can also stop half way (an
 \*     error, or the search was cancelled).
 \*
+\* This model follows one live index. VectorCacheVictim.tla follows which
+\* idle index a refused search may take codes from, and
+\* VectorCacheReclamation.tla how that index's table, or a dropped index's,
+\* is taken away.
+\*
 \* What must never happen:
 \*   1. the caches hold more than the budget - INV_BudgetHolds;
 \*   2. the counter disagrees with what the caches hold, so room leaks away or
