@@ -94,9 +94,17 @@ where
 
     /// Rebuild a collection's indexes for the reindex owed to it under `token`.
     pub(super) async fn rebuild_settling(&self, collection_name: &str, token: u64) -> Result<()> {
-        self.reindex_in_pages(collection_name, Some(token), false, None, false, false)
-            .await
-            .map(|_| ())
+        self.reindex_in_pages(
+            collection_name,
+            Some(token),
+            false,
+            None,
+            false,
+            false,
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Rebuild secondary indexes for a collection using lens-migrated documents.
@@ -108,14 +116,14 @@ where
         if self.get_collection(collection_name)?.is_none() {
             return Ok(());
         }
-        self.reindex_in_pages(collection_name, None, false, None, true, false)
+        self.reindex_in_pages(collection_name, None, false, None, true, false, None)
             .await
             .map(|_| ())
     }
 
     /// Restart a format rebuild, discarding progress from an earlier encoding.
     pub(crate) async fn reindex_for_format(&self, collection_name: &str) -> Result<()> {
-        self.reindex_in_pages(collection_name, None, false, None, true, true)
+        self.reindex_in_pages(collection_name, None, false, None, true, true, None)
             .await
             .map(|_| ())
     }
@@ -126,9 +134,17 @@ where
         collection_name: &str,
         indexes: Vec<u32>,
     ) -> Result<()> {
-        self.reindex_in_pages(collection_name, None, false, Some(indexes), true, false)
-            .await
-            .map(|_| ())
+        self.reindex_in_pages(
+            collection_name,
+            None,
+            false,
+            Some(indexes),
+            true,
+            false,
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// [`Self::materialize_collection_as`] in [`defra_core::RequestContext::ambient`].
@@ -148,9 +164,15 @@ where
         context: &defra_core::RequestContext,
         collection_name: &str,
     ) -> Result<usize> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await?;
-        self.reindex_in_pages(collection_name, None, true, None, true, false)
+        let collection = self.get_collection(collection_name)?;
+        self.check_collection_or_node_access_as(
+            context,
+            collection.as_ref().map(|col| col.collection_id()),
+            acp::nac::NodePermission::CollectionPatch,
+        )
+        .await?;
+        let auth = self.collection_txn_auth(context, acp::nac::NodePermission::CollectionPatch);
+        self.reindex_in_pages(collection_name, None, true, None, true, false, auth)
             .await
     }
 
@@ -161,6 +183,7 @@ where
     /// rebuild does, else a new one its first page records; a `reset` always
     /// starts a new one. Returns how many documents had their stored version
     /// advanced.
+    #[allow(clippy::too_many_arguments)]
     async fn reindex_in_pages(
         &self,
         collection_name: &str,
@@ -169,6 +192,7 @@ where
         indexes: Option<Vec<u32>>,
         persist_migrations: bool,
         reset: bool,
+        auth: Option<crate::access::nac::CollectionTxnAuth>,
     ) -> Result<usize> {
         let collection = self
             .get_collection(collection_name)?
@@ -207,6 +231,7 @@ where
                 persist_migrations,
                 lens_store: Arc::clone(self.lens_store()),
                 collections: Arc::clone(&self.collections),
+                auth: auth.clone(),
             };
             let step = match self.run_page(page, &mut size).await {
                 Ok(step) => step,

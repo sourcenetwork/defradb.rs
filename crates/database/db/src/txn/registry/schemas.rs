@@ -46,15 +46,13 @@ where
                 let lens_registrations = owned.lens_registrations();
                 let caches = owned.caches();
                 let txn = owned.alone()?;
-                db.check_node_access_in_txn(
-                    &request,
-                    txn.acpstore()?,
-                    acp::nac::NodePermission::MigrationSet,
-                )
-                .await?;
-
                 let outcome = db
-                    .set_migration_in_txn_with_store(txn, txn_lens_store.clone(), config.clone())
+                    .set_migration_in_txn_with_store(
+                        txn,
+                        &request,
+                        txn_lens_store.clone(),
+                        config.clone(),
+                    )
                     .await?;
                 let transform_id = outcome.transform_id.clone();
                 let config = outcome.config;

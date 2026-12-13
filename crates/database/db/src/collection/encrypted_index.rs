@@ -45,6 +45,7 @@ where
                     &db,
                     &context,
                     txn,
+                    &collection,
                     NodePermission::EncryptedIndexAdd,
                 )
                 .await?;
@@ -104,6 +105,7 @@ where
                     &db,
                     &context,
                     txn,
+                    &collection,
                     NodePermission::EncryptedIndexDelete,
                 )
                 .await?;
@@ -126,6 +128,7 @@ where
                 self,
                 context,
                 &txn,
+                collection,
                 NodePermission::EncryptedIndexList,
             )
             .await?;
@@ -162,14 +165,17 @@ async fn check_encrypted_index_access_in<S>(
     db: &DB<S>,
     context: &RequestContext,
     txn: &DbTxn<S>,
+    collection: &str,
     permission: NodePermission,
 ) -> Result<()>
 where
     S: Store,
 {
-    db.check_node_permissions_in_txn(
+    let target = txn.get_collection(collection).await?;
+    db.check_collection_or_node_permissions_in_txn(
         context,
         txn.acpstore()?,
+        target.as_ref().map(|col| col.collection_id()),
         &[NodePermission::CollectionGet, permission],
     )
     .await

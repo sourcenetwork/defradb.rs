@@ -332,6 +332,8 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/api/v0/acp/node/source-permission", "POST", "dynamic"),
     ("/api/v0/acp/node/disable", "POST", "dynamic"),
     ("/api/v0/acp/node/re-enable", "POST", "dynamic"),
+    ("/api/v0/acp/collection/relationship", "POST", "dynamic"),
+    ("/api/v0/acp/collection/relationship", "DELETE", "dynamic"),
     ("/api/v0/backup/export", "POST", "dynamic"),
     ("/api/v0/backup/import", "POST", "dynamic"),
     ("/api/v0/block/verify-signature", "GET", "dynamic"),

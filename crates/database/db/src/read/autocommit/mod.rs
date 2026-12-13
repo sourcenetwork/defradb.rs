@@ -555,6 +555,7 @@ where
     async fn open_raw_collection_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
@@ -562,6 +563,7 @@ where
         crate::read::sagax_raw::open_autocommit_raw_collection_stream(
             &self.db,
             collection_name,
+            expected_version_id,
             show_deleted,
             need_doc_id,
             limit_hint,
@@ -572,6 +574,7 @@ where
     async fn open_raw_index_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         params: &query::planner::index_selection::IndexScanParams,
         show_deleted: bool,
         need_doc_id: bool,
@@ -580,6 +583,7 @@ where
         crate::read::sagax_raw::open_autocommit_raw_index_stream(
             &self.db,
             collection_name,
+            expected_version_id,
             params,
             crate::read::sagax_raw::RawIndexStreamOpts {
                 show_deleted,
@@ -692,6 +696,20 @@ where
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let pulled = match self.inner.as_mut() {
             Some(inner) => inner.next().await?,
+            None => None,
+        };
+        if pulled.is_none() {
+            self.close_inner_then_release().await?;
+        }
+        Ok(pulled)
+    }
+
+    async fn next_with_budget(
+        &mut self,
+        budget: &mut workers::Budget,
+    ) -> query::error::Result<Option<(Document, bool)>> {
+        let pulled = match self.inner.as_mut() {
+            Some(inner) => inner.next_with_budget(budget).await?,
             None => None,
         };
         if pulled.is_none() {

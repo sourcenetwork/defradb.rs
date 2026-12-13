@@ -565,19 +565,50 @@ where
         collection: &CollectionVersion,
     ) -> Result<bool> {
         let acpstore = txn.acpstore()?;
-        self.check_node_access_in_txn(context, acpstore.clone(), NodePermission::CollectionPatch)
+        let parent = match collection.chunk_of.as_ref() {
+            Some(source) => {
+                crate::collection::loader::load_collection_from_systemstore(
+                    &txn.systemstore()?,
+                    &source.collection,
+                )
+                .await?
+            }
+            None => None,
+        };
+        let parent_cid = parent
+            .as_ref()
+            .map(|p| p.collection_id())
+            .filter(|id| !id.is_empty());
+        let perms = [
+            NodePermission::CollectionPatch,
+            NodePermission::DocumentRead,
+        ];
+        // Check patch + read authority against the parent collection (or node
+        // arm if the parent is missing so unauthorized callers are refused
+        // before learning not-found), and also against the chunk collection
+        // itself when distinct.
+        self.check_collection_or_node_permissions_in_txn(
+            context,
+            acpstore.clone(),
+            parent_cid,
+            &perms,
+        )
+        .await?;
+        if !collection.collection_id.is_empty()
+            && Some(collection.collection_id.as_str()) != parent_cid
+        {
+            self.check_collection_permissions_in_txn(
+                context,
+                acpstore.clone(),
+                &collection.collection_id,
+                &perms,
+            )
             .await?;
-        self.check_node_access_in_txn(context, acpstore.clone(), NodePermission::DocumentRead)
-            .await?;
+        }
         let source = collection.chunk_of.as_ref().ok_or_else(|| {
             Error::InvalidPatch(format!("{} has no chunk source", collection.name))
         })?;
-        let parent = crate::collection::loader::load_collection_from_systemstore(
-            &txn.systemstore()?,
-            &source.collection,
-        )
-        .await?
-        .ok_or_else(|| Error::CollectionNotFound(source.collection.clone()))?;
+        let parent = parent.ok_or_else(|| Error::CollectionNotFound(source.collection.clone()))?;
         let has_policy = parent.schema().policy.is_some() || parent.schema().policy_cid.is_some();
         if !has_policy {
             return Ok(false);
@@ -598,12 +629,22 @@ where
             return Ok(true);
         }
         if let (Some(nac), Some(actor_did)) = (self.nac_manager(), actor.as_ref()) {
-            if nac.is_enabled().await
-                && nac
-                    .decide_in_txn(acpstore.clone(), actor_did, &[NodePermission::DacBypass])
-                    .await
-                    .map_err(|error| Error::Acp(error.to_string()))?
-                    .is_granted()
+            // The status and the grant are decided together, from this
+            // transaction's snapshot, and its commit validates both reads: a
+            // NAC change that commits first fails the switch's commit, and
+            // the re-run decides again on what committed. `None` covers a
+            // snapshot without an active NAC: a switch that cannot read a
+            // held `DacBypass` there is refused, as when NAC is off.
+            if nac
+                .decide_bound_in_txn(
+                    acpstore.clone(),
+                    actor_did,
+                    &[NodePermission::DacBypass],
+                    true,
+                )
+                .await
+                .map_err(|error| Error::Acp(error.to_string()))?
+                .is_some_and(|decided| decided.is_granted())
             {
                 return Ok(true);
             }

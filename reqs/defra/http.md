@@ -27,3 +27,21 @@ Go runs a mutation sent as a GET, so the refusals diverge under go-http (`.githu
 - **Scenarios:** ["node::https_key_exchange::https_negotiates_hybrid_and_accepts_classical_clients"]
 
 With the HTTPS server feature enabled, the native HTTP client offers `X25519MLKEM768` (X25519 + ML-KEM-768) first in TLS 1.3. The HTTPS server supports that group and negotiates it when the client prefers it. A TLS 1.3 client that offers only classical X25519 can still connect and make an HTTPS request. TLS 1.2 remains available for existing clients.
+
+# `defra.http.max_concurrent_requests`: The server serves no more than its set number of requests at once
+
+- **Parents:** ["defra.http"]
+- **Scenarios:** ["http::concurrency_limit::the_next_request_waits_until_a_permit_frees", "server::tests::concurrency_limit_holds_second_request_until_first_releases", "server::tests::cancelled_waiter_does_not_leak_concurrency_permit"]
+
+The HTTP server admits at most `--max-concurrent-requests` requests at once (1000 by default; `0` means unlimited). With every place taken, the next request waits, unanswered, and is admitted only once an admitted request frees its place. The wait is inside the request timeout, so a queued request still waiting when `--request-timeout` passes (300 s by default) is answered 408 instead of waiting for a permit; with `--request-timeout 0` the wait has no bound. Removing the gate is client-visible: the extra request is answered at once instead of waiting.
+
+A place is freed when the request is answered, not when its handler ends. Every handler runs as a task of the server's edge, so a request answered 408 by `--request-timeout`, or one whose client goes away, frees its place while its handler, and the pool work it started, run on to their end. Until that handler ends, the number of handlers running can exceed the limit: with a limit of 1, a request admitted after a timed-out one can run alongside its handler. The limit bounds requests waiting on an answer; the request timeout bounds how long one waits, not how long its work runs. This is how the limit behaved before it moved off tower's `ConcurrencyLimitLayer`, which sat at the same place.
+
+testo cannot reach this: it has no action that holds a request inside the server's handler while another one is sent, which the check needs. The Rust test above drives the router `Server::router` builds for the node and holds its GraphQL handlers open, so nothing is covered only by a unit test.
+
+# `defra.http.http2`: TLS clients negotiate HTTP/2 when the build serves it
+
+- **Parents:** ["defra.http"]
+- **Scenarios:** ["tls::certificate_flags_serve_https_and_reject_plaintext"]
+
+A build with the `http2` feature offers `h2` and `http/1.1` in ALPN and answers HTTP/2 where a client picks it, so an HTTPS request comes back as `HTTP/2`; a client that asks for HTTP/1.1 alone stays on it. Without the feature, ours (`defra-node`, and `defra-pinc`'s TLS-only link) offers only `http/1.1`: a client that picks HTTP/2 elsewhere gets HTTP/1.1 from such a node, which is the point of the split, not a behaviour a client relies on. The default build keeps the feature, so a node and `defradb client` behave as before, `cargo test -p net --test client` (which needs `http2`) covers the negotiation and `net`'s `http1_only` test the pinning, but `net` carries no `mantra-macros` dev-dependency so neither is tagged; the `http2`-off shape is a build-graph property, asserted by `.github/scripts/assert-defra-node-graph.sh`.
