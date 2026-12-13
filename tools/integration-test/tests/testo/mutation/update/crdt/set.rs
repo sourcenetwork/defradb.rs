@@ -427,6 +427,27 @@ fn a_signed_year_set_value_can_be_removed_using_its_utc_read() {
     run(integration_test::scenario_id!(), actions);
 }
 
+/// A plain `[DateTime!]` field accepts the signed-year UTC spelling too, and
+/// keeps it as DateTime once stored, so a later update to the document passes
+/// validation and the value reads back unchanged.
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.field")]
+fn a_signed_year_lww_datetime_array_survives_an_update() {
+    let mut actions = add_item(
+        "type Item { name: String times: [DateTime!] }",
+        json!({ "name": "early", "times": ["-0001-12-31T23:00:00Z"] }),
+    );
+    actions.extend([
+        Request {
+            request: r#"mutation { update_Item(filter: {name: {_eq: "early"}}, input: {name: "later"}) { _docID } }"#.into(),
+            ..Default::default()
+        }
+        .into(),
+        read("name times", json!({ "name": "later", "times": ["-0001-12-31T23:00:00Z"] })),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
 /// A set field the create leaves out reads `null`, as one created as null
 /// does, while one created with `[]` reads `[]`.
 #[test]
