@@ -268,7 +268,7 @@ pub fn public_key_from_string(
         let preview = if hex_str.len() > 64 {
             format!(
                 "{}...(truncated, length: {})",
-                &hex_str[..64],
+                &hex_str[..hex_str.floor_char_boundary(64)],
                 hex_str.len()
             )
         } else {

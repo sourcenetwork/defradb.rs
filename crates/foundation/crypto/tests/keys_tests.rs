@@ -160,6 +160,30 @@ fn test_private_key_from_string_invalid_hex_does_not_echo_input() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.signature.public_key_preview")]
+fn public_key_preview_respects_the_byte_budget() {
+    for (prefix, suffix) in [
+        ("z".repeat(64), ""),
+        ("z".repeat(64), "x"),
+        ("é".repeat(32), "x"),
+        ("a".repeat(63), "é"),
+        ("a".repeat(62), "€"),
+        ("a".repeat(61), "𐀀"),
+    ] {
+        let input = format!("{prefix}{suffix}");
+        let error = public_key_from_string(KeyType::Ed25519, &input)
+            .err()
+            .expect("non-hex key");
+        let expected = if suffix.is_empty() {
+            format!("input: {prefix}")
+        } else {
+            format!("input: {prefix}...(truncated, length: {})", input.len())
+        };
+        assert!(error.to_string().ends_with(&expected), "{error}");
+    }
+}
+
+#[test]
 fn test_public_key_from_string_invalid_hex() {
     // Invalid hex characters
     let result = public_key_from_string(KeyType::Ed25519, "gggggggg");
