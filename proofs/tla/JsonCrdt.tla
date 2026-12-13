@@ -91,7 +91,7 @@
 \*   Settled       json.rs settle_earlier: the shape a block's ops have once
 \*                 block_ops has settled them; Settle = FALSE is the RED that
 \*                 skips it
-\*   Anchored      json.rs write_data (landed, mismatch): where a write's ops
+\*   Anchored      json.rs write_data (landing_mismatch, mismatch): where a write's ops
 \*                 do not land as it reads, it rewrites that subtree whole,
 \*                 so a delete below a map that only sets below hold writes
 \*                 {} there too; Anchor = FALSE is the RED that skips it
