@@ -767,6 +767,13 @@ Existing non-English indexes do not prevent ordinary browser reads, writes, repl
 
 A document scores above zero when a term of `query` appears in any of `fields`, and exactly `0` otherwise, so an unknown term scores every document `0`. The score is returned under its alias (`score: BM25(…)`), or as `BM25` without one, and `filter: {_alias: {score: {_gt: 0}}}` keeps only the matching documents.
 
+# `defra.bm25.owed_reindex`: Scores wait for a complete index
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["index::owed_reindex::bm25_waits_for_the_rebuild_of_a_fulltext_only_collection"]
+
+When a collection still needs a rebuild at the snapshot being searched, `BM25` on a field with a full-text index fails with `fulltext index for field '<field>' is not ready on collection '<collection>'`. This applies to both `@fulltext` and dynamically added indexes on the selected version, even when the collection has no other indexes. A field without a full-text index still contributes zero. Once the rebuild finishes, new queries score matches again.
+
 # `defra.bm25.order`: Ordering by score
 
 - **Parents:** ["defra.bm25"]

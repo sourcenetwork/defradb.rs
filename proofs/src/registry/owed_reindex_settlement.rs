@@ -4,6 +4,24 @@ pub(super) const CRATES: &str = "db";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Owed reindex settlement",
+        name: "IndexVisibility / SiblingMissing",
+        axis: Tla,
+        anchor: "crates/database/db/src/collection/loader.rs load_collection_for_fulltext; crates/database/db/src/read/fulltext.rs search; crates/database/db/src/collection/mod.rs Collection::fulltext_index_for_query",
+        model_ref: "MC_FulltextRead_{Green,Red_Active,Red_AllFields,Red_Latest,Red_SkipSDL}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/collection/fulltext_index_status.rs a_fulltext_only_collection_uses_the_posting_snapshot, a_pinned_version_uses_its_own_dynamic_fulltext_declarations; tools/integration-test/tests/testo/index/owed_reindex.rs bm25_waits_for_the_rebuild_of_a_fulltext_only_collection",
+    },
+    Property {
+        family: "Owed reindex settlement",
+        name: "declared_visibility / dynamic_visibility / sibling_missing",
+        axis: Lean,
+        anchor: "crates/database/db/src/collection/index_status.rs IndexStatuses::load_for; crates/database/db/src/collection/mod.rs Collection::fulltext_index_for_query",
+        model_ref: "FulltextRead (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/collection/fulltext_index_status.rs a_fulltext_only_collection_uses_the_posting_snapshot, a_pinned_version_uses_its_own_dynamic_fulltext_declarations; crates/database/db/src/collection/mod.rs a_dynamic_fulltext_backfill_is_not_queryable_even_without_reindex_debt, duplicate_fulltext_declarations_read_the_sdl_postings_that_writers_maintain",
+    },
+    Property {
+        family: "Owed reindex settlement",
         name: "OneRebuild / NewerRetained / NoHotRetry / NoLostWake / Settles",
         axis: Tla,
         anchor: "crates/database/db/src/definition/migration/reindex/owed.rs DB::settle_owed_reindex; crates/database/db/src/definition/migration/reindex/task.rs DB::take_reindex_turns, DB::settle_requested_reindex, DB::queue_reindex_after_commit; crates/database/db/src/owed/requests.rs Requests::request_reindex, Requests::take_reindexes; crates/database/db/src/merge/merge_handler/stale_version.rs owe_reindex_off_active_version",
