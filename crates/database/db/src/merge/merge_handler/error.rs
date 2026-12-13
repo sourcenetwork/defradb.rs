@@ -95,6 +95,12 @@ pub enum MergeError {
         encryption_cid: Cid,
     },
 
+    /// The current merge attempt needs an external prepared input (e.g. a
+    /// replacement embedding vector for a late old-generation chunk). The retry
+    /// driver resolves it outside the engine attempt and starts a fresh attempt.
+    #[error("merge requires prepared input")]
+    NeedsInput(query::prepared::PreparedInputRequest),
+
     /// Block signature verification failed — block MUST be rejected.
     #[error("block signature verification failed for cid={cid}: {reason}")]
     SignatureVerificationFailed { cid: Cid, reason: String },
@@ -189,6 +195,7 @@ impl MergeError {
             | Self::Kms(_)
             | Self::NeedsDecryptionKey(_)
             | Self::NeedsBatchDecryptionKey { .. }
+            | Self::NeedsInput(_)
             | Self::HistoryRequired
             | Self::HistoryAborted(_)
             | Self::AdmissionTimedOut => MergeErrorDisposition::Retryable,

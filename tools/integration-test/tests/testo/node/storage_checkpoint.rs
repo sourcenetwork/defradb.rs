@@ -93,6 +93,23 @@ impl Action for CheckpointRoundTrip {
         )));
         assert_eq!(std::fs::read_dir(occupied.path()).unwrap().count(), 0);
 
+        // The source opens with the configured store sizing, so a sizing the
+        // store cannot hold refuses the checkpoint before anything is copied.
+        let config = root.path().join("config.yaml");
+        let sized = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!("{sized}  memory_budget: 1\n")).unwrap();
+        let too_small = checkpoint(root.path(), &destination);
+        assert!(!too_small.status.success());
+        let error = String::from_utf8_lossy(&too_small.stderr);
+        assert!(
+            error.contains(
+                "invalid config: store memory budget 1 bytes is below the minimum of 16777216 bytes"
+            ),
+            "{error}"
+        );
+        assert!(!destination.exists());
+        std::fs::write(&config, sized).unwrap();
+
         let output = checkpoint(root.path(), &destination);
         assert!(
             output.status.success(),

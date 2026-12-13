@@ -29,6 +29,22 @@ pub enum Error {
     TooManyHubs { max: usize, count: usize },
     #[error("the pinc connection limit must be between 1 and {max}, not {count}")]
     MaxConnections { max: usize, count: usize },
+    #[error(
+        "pinc hub {ticket} names {count} addresses: a hub is named by one, its UDP socket or a stream carrier"
+    )]
+    HubAddressCount { ticket: String, count: usize },
+    #[error(
+        "pinc hub {0} names an address this node does not speak: a hub is <ip>:<port>, tcp://<ip>:<port>, ws://<ip>:<port> or wss://<ip>:<port>"
+    )]
+    UnknownHubScheme(String),
+    #[error("pinc hub {0} has no <ip>:<port> address")]
+    HubAddress(String),
+    #[error("invalid TLS configuration: {0}")]
+    Tls(String),
+    #[error("a pinc hub certificate the node trusts could not be read: {0}")]
+    HubCa(String),
+    #[error("no randomness for a WebSocket key: {0}")]
+    Random(String),
     #[error("transport error: failed to bind {socket} {address}: {source}")]
     Bind {
         socket: &'static str,

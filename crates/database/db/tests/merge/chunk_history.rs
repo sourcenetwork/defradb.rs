@@ -208,9 +208,15 @@ pub(super) async fn write_first_block(
         .and_then(NormalValue::as_str)
         .unwrap()
         .to_string();
-    let chunk_id = db::chunk::id::chunk_doc_id(chunks.collection_id(), parent, source, &hash)
-        .unwrap()
-        .to_string();
+    let generation = chunks
+        .schema()
+        .embedding_generation
+        .as_deref()
+        .unwrap_or("");
+    let chunk_id =
+        db::chunk::id::chunk_doc_id(chunks.collection_id(), generation, parent, source, &hash)
+            .unwrap()
+            .to_string();
     let txn = author.db.new_txn(false).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
     let short_id = author.db.next_doc_short_id().await.unwrap();
@@ -274,8 +280,8 @@ pub(super) fn embedded_chunk(node: &Node, parent: &str, source: &str, vector: f6
 }
 
 /// A first block whose `_sourceID` and `sourceCID` links point at each
-/// other's block names no chunk: its block CID is its ID, not one its fields
-/// would give a document.
+/// other's block names no chunk: it is refused rather than given an ID its
+/// fields would give a document.
 #[test]
 fn a_chunk_first_block_with_its_links_swapped_names_no_chunk() {
     workers::block_on(async {
@@ -312,15 +318,22 @@ fn a_chunk_first_block_with_its_links_swapped_names_no_chunk() {
             .resolve_composite_doc_id(&first, &block, 0)
             .await
             .unwrap();
-        let unnamed = author
+        let swapped_id = author
             .handler
             .resolve_composite_doc_id(&swapped_cid, &swapped, 0)
-            .await
-            .unwrap();
+            .await;
 
         assert_eq!(named, chunk_id);
-        assert_eq!(unnamed, derive_doc_id(&swapped_cid));
-        assert_ne!(unnamed, chunk_id);
+        match swapped_id {
+            Err(db::Error::Merge(error)) => match *error {
+                db::merge::merge_handler::MergeError::ChunkRejected(reason) => assert!(
+                    reason.contains("mismatched field"),
+                    "expected a mismatched field refusal, got: {reason}"
+                ),
+                other => panic!("expected a chunk refusal, got {other:?}"),
+            },
+            other => panic!("a swapped first block names no chunk, got {other:?}"),
+        }
     })
     .unwrap()
 }

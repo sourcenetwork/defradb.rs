@@ -19,11 +19,16 @@ fn default_start_args() -> StartArgs {
         pinc_bind_port: None,
         pinc_public_addrs: None,
         pinc_hubs: None,
+        pinc_hub_ca: None,
         pinc_allowed_peers: None,
         pinc_max_connections: None,
         max_txn_retries: None,
         store: None,
+        store_profile: None,
         valuelogfilesize: None,
+        store_memory_budget: None,
+        store_block_cache_size: None,
+        store_write_buffer_size: None,
         vector_memory_budget: None,
         no_p2p: None,
         allowed_origins: None,
@@ -166,6 +171,26 @@ fn test_apply_to_config_removed_store_is_refused() {
     }
 }
 
+/// `--pinc-hub-ca` is resolved against `rootdir` at the point it is applied:
+/// `Config::load` resolved the file's paths already, and the flag arrives
+/// after, so without this a relative flag reaches pinc relative to the
+/// process's working directory instead.
+#[test]
+fn test_a_relative_hub_ca_flag_resolves_against_the_rootdir() {
+    let mut config = Config {
+        rootdir: "/srv/node".into(),
+        ..Config::default()
+    };
+    let mut args = default_start_args();
+    args.pinc_hub_ca = Some("certs/hub.pem".into());
+    args.apply_to_config(&mut config).expect("the flag applies");
+    assert_eq!(
+        config.net.pinc_hub_ca,
+        Some("/srv/node/certs/hub.pem".into()),
+        "a relative `--pinc-hub-ca` must read the file the config file's own relative paths name, not one in the working directory"
+    );
+}
+
 #[test]
 fn test_apply_to_config_all_flags() {
     let mut config = Config::default();
@@ -176,11 +201,16 @@ fn test_apply_to_config_all_flags() {
         pinc_bind_port: Some(4001),
         pinc_public_addrs: Some(vec!["203.0.113.9:4001".parse().unwrap()]),
         pinc_hubs: Some(vec!["hub1".to_string()]),
+        pinc_hub_ca: Some(std::path::PathBuf::from("/path/to/hub-ca.pem")),
         pinc_allowed_peers: Some(vec!["peer1".to_string()]),
         pinc_max_connections: Some(8),
         max_txn_retries: Some(10),
-        store: Some("memory".to_string()),
+        store: Some("regolith".to_string()),
+        store_profile: Some("embedded".to_string()),
         valuelogfilesize: Some(2 << 30),
+        store_memory_budget: Some(64 * 1024 * 1024),
+        store_block_cache_size: Some(8 * 1024 * 1024),
+        store_write_buffer_size: Some(2 * 1024 * 1024),
         vector_memory_budget: Some(1 << 20),
         no_p2p: Some(true),
         allowed_origins: Some(vec!["http://localhost:3000".to_string()]),
@@ -268,8 +298,15 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.max_concurrent_requests, 500);
     assert_eq!(config.net.peers, vec!["peer1", "peer2"]);
     assert_eq!(config.datastore.max_txn_retries, 10);
-    assert_eq!(config.datastore.store, DatastoreType::Memory);
+    assert_eq!(config.datastore.store, DatastoreType::Regolith);
+    assert_eq!(
+        config.datastore.store_profile,
+        cli::config::StoreProfile::Embedded
+    );
     assert_eq!(config.datastore.valuelogfilesize, Some(2 << 30));
+    assert_eq!(config.datastore.memory_budget, Some(64 * 1024 * 1024));
+    assert_eq!(config.datastore.block_cache_size, Some(8 * 1024 * 1024));
+    assert_eq!(config.datastore.write_buffer_size, Some(2 * 1024 * 1024));
     assert_eq!(config.datastore.vector_memory_budget, 1 << 20);
     assert_eq!(config.datastore.durability, DurabilityMode::Eventual);
     assert_eq!(
@@ -282,6 +319,10 @@ fn test_apply_to_config_all_flags() {
         vec!["203.0.113.9:4001".parse::<std::net::SocketAddr>().unwrap()]
     );
     assert_eq!(config.net.pinc_hubs, vec!["hub1"]);
+    assert_eq!(
+        config.net.pinc_hub_ca,
+        Some(std::path::PathBuf::from("/path/to/hub-ca.pem"))
+    );
     assert_eq!(config.net.pinc_allowed_peers, vec!["peer1"]);
     assert_eq!(config.net.pinc_max_connections, 8);
     assert!(config.net.p2p_disabled);
@@ -397,7 +438,11 @@ fn orbis_service_identity_is_absent_without_the_flag() {
 const STORAGE_START_FLAGS: &[&str] = &[
     "max-txn-retries",
     "store",
+    "store-profile",
     "valuelogfilesize",
+    "store-memory-budget",
+    "store-block-cache-size",
+    "store-write-buffer-size",
     "vector-memory-budget",
     "no-encryption",
     "default-key-type",
@@ -414,6 +459,7 @@ const P2P_START_FLAGS: &[&str] = &[
     "pinc-bind-port",
     "pinc-public-addrs",
     "pinc-hubs",
+    "pinc-hub-ca",
     "pinc-allowed-peers",
     "pinc-max-connections",
     "no-p2p",

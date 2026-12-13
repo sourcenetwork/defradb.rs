@@ -8,12 +8,27 @@
         ],
         annotations: [
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
+            // Testo covers an unrelated update and backfill lookup. The DB
+            // fixture compares the live index with a collection rebuild.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "index_string_timestamp.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },
+            // The query runner's install-point tests: each drives one path of
+            // the NAC walk directly (preparation, a batch, a turn, an export
+            // step, the direct mutation API), which only a testo client's
+            // GraphQL request reaches end to end.
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "scoped_fetcher_install_tests.rs" },
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
+            // The worker pool's blocking-thread regressions: the pool's stop
+            // is awaited under a deadline and a latch, which no testo client
+            // configures (a node's shutdown is one caller of it).
+            { path: "crates/foundation/workers/", source: "content", pattern: "*.rs" },
+            // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
+            // The embedded node's tests are already covered by crates/engine/vera-embedded/.
+            { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },
             // BLS is refused by three verifiers no integration client speaks:
             // a Postgres cleartext password, a pinc peer-identity challenge,
             // and a P2P management actor token.
@@ -35,6 +50,10 @@
             { path: "crates/foundation/crypto/", source: "content", pattern: "*.rs" },
             { path: "crates/database/kms/", source: "content", pattern: "*.rs" },
             { path: "crates/database/p2p/", source: "content", pattern: "*.rs" },
+            // The paged diff against a peer's prolly tree: no client reaches
+            // it until filtered sync's p2p service (#4044) calls it, so its
+            // tests drive the walk in the `prolly` crate.
+            { path: "crates/foundation/prolly/", source: "content", pattern: "*.rs" },
         ],
     }],
 }

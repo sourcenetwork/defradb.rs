@@ -131,7 +131,10 @@ async fn development_node_uses_the_requested_identity_key_type_without_p2p() {
         let node = RunningNode::start(root.path(), name, &["--development", "--no-keyring"]).await;
         let response = node.identity().await;
         let did = response["DID"].as_str().expect("generated node identity");
-        assert_eq!(crypto::parse_did_key(did).unwrap().0, expected);
+        let (key_type, public_bytes) = crypto::parse_did_key(did).unwrap();
+        assert_eq!(key_type, expected);
+        let public_key = crypto::public_key_from_bytes(key_type, &public_bytes).unwrap();
+        assert_eq!(response["PublicKey"], hex::encode(public_key.raw()));
         assert!(response["PeerID"].is_null());
     }
 }
@@ -352,7 +355,7 @@ async fn explicit_identity_overrides_the_generation_default() {
 async fn production_without_keyring_or_explicit_identity_stays_anonymous() {
     let root = tempfile::tempdir().unwrap();
     let node = RunningNode::start(root.path(), "ed25519", &["--no-keyring"]).await;
-    assert!(node.identity().await.get("DID").is_none());
+    assert_eq!(node.identity().await, serde_json::Value::Null);
 }
 
 /// Node ACP enabled on a store stays enforced when the node restarts without

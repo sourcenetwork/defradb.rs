@@ -47,7 +47,7 @@ impl StorageArgs {
             config.data_path(),
             crate::commands::start::Node::encryption_options(
                 config,
-                storage::RegolithStoreOptions::default(),
+                crate::commands::start::regolith_options(config)?,
                 false,
             )?,
         )?;
@@ -81,7 +81,7 @@ impl StorageArgs {
         }
         let options = crate::commands::start::Node::encryption_options(
             config,
-            storage::RegolithStoreOptions::default(),
+            crate::commands::start::regolith_options(config)?,
             false,
         )?;
         let store = storage::RegolithStore::open_with_options(source, options)?;

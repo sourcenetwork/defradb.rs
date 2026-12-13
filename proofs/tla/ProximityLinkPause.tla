@@ -33,19 +33,24 @@
 \*   | HostPause   | local_link/host.rs LocalLinks::received: paused.push                 |
 \*   | HostWake    | local_link/host.rs LocalLinks::wake: the flag and wakes.try_send     |
 \*   | EndTake     | local_link/bridge.rs Node::run_links: an inbound piece, Shared::taken|
-\*   | EndWake     | local_link/bridge.rs Node::run_links: a wake, Shared::woken          |
+\*   | EndWake     | local_link/bridge.rs Node::run_links: a wake, Shared::woken's swap   |
 \*   | EndSweep    | local_link/bridge.rs Node::run_links then local_link/host.rs Shared::unpause,   |
 \*   |             | RESUME_AT, and LinkHost::resume                           |
-\* Requests the node refuses in LocalLinks::opened ride the same wake
-\* (Shared::refused); they are one more host-side push before HostWake.
+\* Requests to release (Shared::released: a link the node refused in
+\* LocalLinks::opened, or LocalLinks::open_failed) and device reports
+\* (Shared::sighted, ProximityLinkReports.tla) ride the same wake; each is
+\* one more host-side push before HostWake.
 \*
 \* Guards, each turned off by one RED configuration:
 \*   | WakeGuard   | the host wakes the endpoint after pausing a link          |
 \*   | ClearFirst  | the endpoint clears the flag before it sweeps, not after  |
+\*   | ClearRmw    | the clear is a swap, not a plain store: a plain store may |
+\*   |             | land only after the sweep's reads of the queues, as a     |
+\*   |             | store buffer lets it, though the code clears first        |
 \*   | GateGuard   | the sweep resumes links only once at most RESUME_AT waits |
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS Links, Pieces, Budget, ResumeAt, WakeGuard, ClearFirst, GateGuard
+CONSTANTS Links, Pieces, Budget, ResumeAt, WakeGuard, ClearFirst, ClearRmw, GateGuard
 \* Links: the links; Pieces: what each link's host still has to deliver;
 \* Budget: the pieces the node holds untaken at most (INBOUND_BUDGET);
 \* ResumeAt: at most this many waiting before paused links resume.
@@ -53,7 +58,7 @@ CONSTANTS Links, Pieces, Budget, ResumeAt, WakeGuard, ClearFirst, GateGuard
 ASSUME /\ Pieces \in Nat \ {0}
        /\ Budget \in Nat \ {0}
        /\ ResumeAt \in 0..Budget
-       /\ \A g \in {WakeGuard, ClearFirst, GateGuard} : g \in BOOLEAN
+       /\ \A g \in {WakeGuard, ClearFirst, ClearRmw, GateGuard} : g \in BOOLEAN
 \* The sizes are sensible and each guard is on or off.
 
 VARIABLES
@@ -148,12 +153,22 @@ EndTake ==
   /\ UNCHANGED <<left, hpc, reading, paused, pending, wakes, resumedAt>>
 
 EndWake ==
-  \* The endpoint takes the wake; with ClearFirst it clears the flag now,
-  \* before it sweeps (RED: after the sweep, in EndSweep).
+  \* The endpoint takes the wake. With ClearFirst it clears the flag now,
+  \* before it sweeps (RED: after the sweep, in EndClear). With ClearRmw the
+  \* clear is a swap, which the sweep's reads cannot pass; a plain store (RED
+  \* ClearRmw) may instead land only after the sweep has read the queues,
+  \* exactly as if the code cleared last.
   /\ epc = "wait" /\ wakes = 1
   /\ wakes' = 0
-  /\ pending' = IF ClearFirst THEN FALSE ELSE pending
-  /\ epc' = IF ClearFirst THEN "sweep" ELSE "sweepWake"
+  /\ \/ /\ ClearFirst
+        \* The clear lands before the sweep looks.
+        /\ pending' = FALSE
+        /\ epc' = "sweep"
+     \/ /\ ~(ClearFirst /\ ClearRmw)
+        \* The clear lands only after the sweep: cleared last by the code,
+        \* or a plain store still in the store buffer.
+        /\ pending' = pending
+        /\ epc' = "sweepWake"
   /\ UNCHANGED <<left, hpc, reading, held, paused, resumedAt>>
 
 CanResume == ~GateGuard \/ held <= ResumeAt
@@ -174,8 +189,8 @@ EndSweep ==
   /\ UNCHANGED <<left, hpc, held, pending, wakes>>
 
 EndClear ==
-  \* RED ClearFirst only: after a wake, the flag is cleared once the sweep
-  \* has looked.
+  \* RED ClearFirst or ClearRmw only: after a wake, the flag's clear lands
+  \* once the sweep has looked.
   /\ epc = "clear"
   /\ pending' = FALSE
   /\ epc' = "wait"

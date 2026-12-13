@@ -7,6 +7,34 @@ use integration_test::test_case::TestCase;
 use serde_json::json;
 
 #[test]
+#[mantra_macros::req_test("defra.node.identity.absent")]
+fn a_node_without_an_identity_returns_null() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[
+            integration_test::ClientType::InProcess,
+            integration_test::ClientType::RustHttp,
+            integration_test::ClientType::Cli,
+        ]),
+        actions: vec![
+            NewNode {
+                without_node_identity: true,
+                ..Default::default()
+            }
+            .into(),
+            GetNodeIdentity {
+                expected_data: json!({"identity": null}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        without_db: true,
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("go.node.identity")]
 fn node_identity_node_identity_succeed() {
     TestCase {

@@ -142,8 +142,10 @@ where
     merge_handler_inner.install_local_commit_release();
     let merge_handler = Arc::new(create_acp_merge_handler(merge_handler_inner.clone()));
     let bus = db.event_bus().cloned();
-    let broadcast_mutator = Arc::new(create_broadcast_mutator(db, sync.clone()));
-    let txn_broadcaster: Arc<dyn TxnBroadcaster> = Arc::new(SyncTxnBroadcaster::new(sync, bus));
+    let txn_broadcaster: Arc<dyn TxnBroadcaster> =
+        Arc::new(SyncTxnBroadcaster::new(sync.clone(), bus));
+    db.set_txn_broadcaster(&txn_broadcaster);
+    let broadcast_mutator = Arc::new(create_broadcast_mutator(db, sync));
 
     ReplicationStack {
         merge_handler_inner,

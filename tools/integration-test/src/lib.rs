@@ -10,6 +10,7 @@ pub mod crash;
 mod cross_runtime;
 pub mod export;
 mod feature_binaries;
+mod genesis_read_access;
 pub mod hostile;
 pub mod index_gate;
 pub mod introspection_sdl;
@@ -100,7 +101,6 @@ pub use defra_harness::NodeKind;
 pub use defra_harness::TestCluster;
 pub use defra_harness::TestClusterBuilder;
 
-// Re-export modules moved to backbone
 pub use defra_harness::sse;
 
 pub use defra_harness::p2p_helpers::extract_doc_id;

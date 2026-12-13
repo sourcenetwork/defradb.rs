@@ -1,4 +1,9 @@
-//! The DocID a document's first block starts, which for a plain chunk comes from its fields.
+//! Generation-scoped DocID derivation for chunk genesis blocks on the merge path.
+//!
+//! Resolves the block's *exact* `CollectionVersion` (never the active version)
+//! so a late old-generation chunk always derives its old-generation DocID and
+//! an unknown future-generation chunk waits for its schema version instead of
+//! falling back to a CID-derived ID.
 
 use defra_core::block::DAGLink;
 use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD};
@@ -10,47 +15,82 @@ where
     S: Store,
     B: blockstore::Blockstore,
 {
+    /// Exact `CollectionVersion` stored under `version_id` (not redirected to
+    /// the collection's active version).
+    pub(super) async fn exact_collection_version(
+        &self,
+        version_id: &str,
+        systemstore: Option<&NamespaceView>,
+    ) -> std::result::Result<Option<CollectionVersion>, MergeError> {
+        if let Some(collection) = self.db.get_collection_by_version_id(version_id)? {
+            if collection.version_id() == version_id {
+                return Ok(Some(collection.schema().clone()));
+            }
+        }
+        if let Some(systemstore) = systemstore {
+            return crate::definition::loader::get_collection_by_version_id(
+                systemstore,
+                version_id,
+            )
+            .await
+            .map_err(MergeError::Database);
+        }
+        Ok(self
+            .db
+            .get_collection_by_version_id_full(version_id)
+            .await?
+            .map(|collection| collection.schema().clone()))
+    }
+
     /// The DocID the genesis composite `block`, stored under `cid`, starts.
     pub(super) async fn genesis_doc_id(
         &self,
+        systemstore: Option<&NamespaceView>,
         cid: &Cid,
         block: &Block,
     ) -> std::result::Result<String, MergeError> {
-        match self.chunk_genesis_id(block).await? {
+        match self.chunk_genesis_id(systemstore, block).await? {
             Some(doc_id) => Ok(doc_id),
             None => Ok(crate::block::builder::derive_doc_id(cid)),
         }
     }
 
-    // The writer named the chunk the same way (`chunk::id`), so its vector plays no part.
+    /// Computes the generation-scoped chunk DocID from the block's exact
+    /// collection version and its linked `_sourceID`, `sourceCID`, and `hash`
+    /// field blocks — ignoring the vector.
     async fn chunk_genesis_id(
         &self,
+        systemstore: Option<&NamespaceView>,
         block: &Block,
     ) -> std::result::Result<Option<String>, MergeError> {
-        // A protected parent's chunk is signed by its writer, so its first block's
-        // CID is its ID, as the writer's own `ChunkWrites::create` leaves it.
-        if block.signature.is_some() {
-            return Ok(None);
-        }
         let CrdtDelta::Composite(payload) = &block.delta else {
             return Ok(None);
         };
-        let links = block.links.as_deref().unwrap_or_default();
-        if !links.iter().any(|link| link.name == CHUNK_SOURCE_ID_FIELD) {
+        if block.encryption.is_some() || block.signature.is_some() {
             return Ok(None);
         }
-        let Some(collection) = self
-            .block_collection(&payload.collection_version_id, None)
+        let links = block.links.as_deref().unwrap_or_default();
+        let has_chunk_links = [
+            CHUNK_SOURCE_ID_FIELD,
+            CHUNK_SOURCE_CID_FIELD,
+            CHUNK_HASH_FIELD,
+        ]
+        .iter()
+        .all(|field| links.iter().any(|link| link.name == *field));
+        if !has_chunk_links {
+            return Ok(None);
+        }
+        let Some(version) = self
+            .exact_collection_version(&payload.collection_version_id, systemstore)
             .await?
+            .filter(|version| !version.is_placeholder)
         else {
-            // Not held yet: the writer named the chunk from its fields, so wait
-            // for the collection instead of falling back to the block CID.
             return Err(MergeError::MissingMetadata(format!(
-                "schema version {} is not held; a chunk's ID needs its collection",
+                "collection version {} for chunk genesis is not stored locally",
                 payload.collection_version_id
             )));
         };
-        if collection.schema().chunk_of.is_none() {
+        if version.chunk_of.is_none() {
             return Ok(None);
         }
         let mut parts = Vec::with_capacity(3);
@@ -64,8 +104,10 @@ where
                 None => return Ok(None),
             }
         }
+        let generation = version.embedding_generation.as_deref().unwrap_or("");
         let doc_id = crate::chunk::id::chunk_doc_id(
-            collection.collection_id(),
+            &version.collection_id,
+            generation,
             &parts[0],
             &parts[1],
             &parts[2],
@@ -74,17 +116,24 @@ where
         Ok(Some(doc_id.to_string()))
     }
 
-    /// The string `field` holds in its linked block, or `None` when it has no
-    /// readable one: an encrypted chunk keeps the ID of its first block.
+    /// Plain string value held by the linked field block `field`, or `None`
+    /// when encrypted or non-string (encrypted chunks keep their genesis CID ID).
+    /// Rejects duplicate links for `field` and links whose underlying delta
+    /// names a different field (preventing DocID squatting).
     async fn plain_string(
         &self,
         links: &[DAGLink],
         field: &str,
     ) -> std::result::Result<Option<String>, MergeError> {
-        let Some(link) = links.iter().find(|link| link.name == field) else {
+        let mut matching = links.iter().filter(|link| link.name == field);
+        let Some(link) = matching.next() else {
             return Ok(None);
         };
-        // Missing here means not fetched yet, so the merge waits and tries again.
+        if matching.next().is_some() {
+            return Err(MergeError::ChunkRejected(format!(
+                "chunk genesis block has duplicate '{field}' links"
+            )));
+        }
         let bytes = self
             .blockstore
             .get(&link.link)
@@ -102,12 +151,17 @@ where
         if field_block.encryption.is_some() {
             return Ok(None);
         }
-        // The delta names the field the merge will store the value under, so a
-        // block reached by the wrong link derives no ID.
-        let delta = match field_block.delta.field() {
-            Some(delta) if delta.field_name == field => delta,
-            _ => return Ok(None),
+        let Some(delta) = field_block.delta.field() else {
+            return Err(MergeError::ChunkRejected(format!(
+                "chunk link '{field}' does not point to a field delta"
+            )));
         };
+        if delta.field_name != field {
+            return Err(MergeError::ChunkRejected(format!(
+                "chunk link '{field}' points to mismatched field '{}'",
+                delta.field_name
+            )));
+        }
         let value = ciborium::from_reader::<NormalValue, _>(delta.data).ok();
         match value {
             Some(NormalValue::String(value)) => Ok(Some(value)),

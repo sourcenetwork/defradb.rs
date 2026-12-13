@@ -65,6 +65,14 @@ pub enum Error {
     #[error("invalid relationship field '{field}': {reason}")]
     InvalidRelationshipField { field: String, reason: String },
 
+    #[error("a deciding scan over relationship subjects needs the transaction that writes it")]
+    DecidingScanOutsideTransaction,
+
+    /// A lookup shape the subject-first index does not serve; answering it
+    /// from the unscanned range would be empty either way, so it is refused.
+    #[error("unsupported relationship query: {0}")]
+    UnsupportedRelationshipQuery(String),
+
     #[error("serialization error: {0}")]
     Serialization(String),
 

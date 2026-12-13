@@ -64,7 +64,7 @@
 \* rested on the void blocks is FollowDeployment.tla.
 \*
 \* The head can also be too old. The light client reads only at a revision
-\* within its age bound (30 seconds); a host starved for longer than that
+\* within its configured trust period; a host starved for longer than that
 \* finalizes no block, and the light client refuses to read at all ("verified
 \* revision is stale"). That refusal is late, not wrong: the read waits, for
 \* as long as its patience lasts, for the header stream to bring the next

@@ -471,15 +471,9 @@ where
                 .await
                 .map_err(operation_error);
         };
-        let id = id.to_string();
-        self.check_node_access_in_txn_as(context, &id, acp::nac::NodePermission::CollectionGet)
+        self.select_collections_in_txn_as(context, &id.to_string(), selector)
             .await
-            .map_err(operation_error)?;
-        let versions = self
-            .get_collections_in_txn_as(context, &id)
-            .await
-            .map_err(operation_error)?;
-        crate::collection::ops::select(versions, selector).map_err(operation_error)
+            .map_err(operation_error)
     }
 
     async fn check_node_access_as(
@@ -493,6 +487,79 @@ where
                     .await
             }
             None => self.db.check_node_access_as(context, permission).await,
+        }
+        .map_err(operation_error)
+    }
+
+    async fn check_node_permissions_as(
+        &self,
+        context: &RequestContext,
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::Result<()> {
+        match context.txn() {
+            Some(id) => {
+                self.check_node_permissions_in_txn_as(context, &id.to_string(), permissions)
+                    .await
+            }
+            None => {
+                self.db
+                    .check_node_permissions_as(context, permissions)
+                    .await
+            }
+        }
+        .map_err(operation_error)
+    }
+
+    fn nac_enabled(&self) -> bool {
+        self.db.nac_manager().is_some()
+    }
+
+    async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> query::Result<()> {
+        match context.txn() {
+            Some(id) => {
+                self.check_collection_access_in_txn_as(
+                    context,
+                    &id.to_string(),
+                    collection_id,
+                    permission,
+                )
+                .await
+            }
+            None => {
+                self.db
+                    .check_collection_access_as(context, collection_id, permission)
+                    .await
+            }
+        }
+        .map_err(operation_error)
+    }
+
+    async fn check_collection_permissions_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::Result<()> {
+        match context.txn() {
+            Some(id) => {
+                self.check_collection_permissions_in_txn_as(
+                    context,
+                    &id.to_string(),
+                    collection_id,
+                    permissions,
+                )
+                .await
+            }
+            None => {
+                self.db
+                    .check_collection_permissions_as(context, collection_id, permissions)
+                    .await
+            }
         }
         .map_err(operation_error)
     }
@@ -696,6 +763,60 @@ where
             .delete_nac_actor_relationship_as(context, relation, target_actor)
             .await
             .map_err(nac_error)
+    }
+
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> query::Result<bool> {
+        match context.txn() {
+            Some(id) => self
+                .change_nac_collection_relationship_in_txn(
+                    context,
+                    &id.to_string(),
+                    crate::nac::NacChange::Add,
+                    collection,
+                    relation,
+                    target_actor,
+                )
+                .await
+                .map_err(nac_txn_error),
+            None => self
+                .db
+                .add_nac_collection_relationship_as(context, collection, relation, target_actor)
+                .await
+                .map_err(nac_error),
+        }
+    }
+
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> query::Result<bool> {
+        match context.txn() {
+            Some(id) => self
+                .change_nac_collection_relationship_in_txn(
+                    context,
+                    &id.to_string(),
+                    crate::nac::NacChange::Remove,
+                    collection,
+                    relation,
+                    target_actor,
+                )
+                .await
+                .map_err(nac_txn_error),
+            None => self
+                .db
+                .delete_nac_collection_relationship_as(context, collection, relation, target_actor)
+                .await
+                .map_err(nac_error),
+        }
     }
 
     async fn set_active_collection_version_as(
@@ -914,6 +1035,11 @@ fn commit_error(handle: &str, error: crate::error::Error) -> query::QueryError {
                     .before_commit()
                     .with_context(format!("commit error for transaction '{handle}'")),
             )),
+            query::QueryError::Transaction(TransactionError::Storage(
+                storage::Error::WalLatched(cause),
+            )) => TransactionError::Storage(storage::Error::WalLatched(
+                cause.with_context(format!("commit error for transaction '{handle}'")),
+            )),
             query::QueryError::Transaction(
                 indeterminate @ TransactionError::Storage(storage::Error::CommitIndeterminate(_)),
             ) => indeterminate,
@@ -941,6 +1067,13 @@ fn nac_error(error: crate::Error) -> query::QueryError {
         false => TransactionError::operation(error.to_string()),
     }
     .into()
+}
+
+fn nac_txn_error(error: crate::Error) -> query::QueryError {
+    match error {
+        crate::Error::TransactionNotFound(message) => TransactionError::not_found(message).into(),
+        other => nac_error(other),
+    }
 }
 
 /// A refused operation inside a transaction, in the words the core gave it;

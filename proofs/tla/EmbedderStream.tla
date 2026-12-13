@@ -36,7 +36,7 @@
 \* holds it; an opener's finish reads as delivered after the node cancelled
 \* the stream, its data never taken; a bridge queue grows without a bound; a
 \* stream is served with no handler task behind it; a handler is cut by
-\* anything but its own deadline, a closed connection or shutdown; a handler
+\* anything but its own deadline, a closed connection, shutdown or a closed edge scope; a handler
 \* never receives its cancel; or a handler runs forever.
 \*
 \* Code this models:
@@ -50,7 +50,8 @@
 \*   crates/foundation/edge/src/handle.rs Edge::spawn (SpawnRefused: an edge
 \*     that stopped taking work drops the future, so the bridged halves go);
 \*   crates/foundation/edge/src/task.rs Task::within (EdgeExpires: the edge's
-\*     own deadline, off for a handler task);
+\*     own deadline, off for a handler task, so a handler task can be cut by
+\*     the edge only once the edge has stopped);
 \*   crates/database/pinc/src/stream_protocols.rs StreamProtocols::get (the tag
 \*     check), ProtocolRequest::release (DropRequest: releasing it frees the room),
 \*     StreamHandler::handle (the handler; Spin and Yield are its synchronous work);
@@ -91,7 +92,7 @@ CONSTANTS
   CancelMode,     \* "Delivered": the endpoint's abort reaches the handler task; "Never": the task keeps running
   ResetMode,      \* "Endpoint": the pumps reset the stream when the cancel fires; "AfterYield": only once the handler task lets go of its halves
   SpawnMode,      \* "Drop": a refused spawn drops the request and its halves; "Hold": the stream stays open with no handler
-  EdgeDeadlineMode, \* "Max": the handler task has no edge deadline; "Default": the edge's own deadline may cut it first
+  EdgeDeadlineMode, \* "Max": no edge deadline, cut only when the edge stops; "Default": the edge deadline may cut it; "AfterCancel": the old Max guard
   HandlerDropMode \* "Abort": dropping the serving task aborts its handler; "Detach": the handler task runs on alone
 
 VARIABLES
@@ -106,7 +107,7 @@ VARIABLES
   edgeOpen,       \* whether the edge pool still takes new tasks
   stop,           \* why the node stopped each stream's upload: none yet, handled, cancelled or refused
   fin,            \* each opener's finish: none yet, sent before any stop, ok or failed
-  handler,        \* each stream's handler task: none, running, returned, or stopped from outside
+  handler,        \* each stream's handler task: none, running, returned, stopped from outside, or cut when the edge's scope closes
   cancel,         \* the endpoint's abort of the handler task: none yet, sent, or seen by the handler
   queued          \* items waiting in one bridge direction for each stream
 
@@ -428,18 +429,21 @@ HandlerStops(s) == /\ handler[s] = "running"
                    \* nothing else moves
                    /\ UNCHANGED <<spinning, open, revoked, down, edgeOpen, stop, fin, queued>>
 
-\* The edge task's own deadline passes and the edge cuts the handler task
-\* between polls. The guard: the handler task's edge deadline is off, so
-\* it can come only after the endpoint has fired, never before the
-\* protocol's own deadline. The bug keeps the edge's default deadline, which
-\* may cut a handler whose protocol allows it longer.
+\* The edge stops and cuts a handler task between polls. The guard: with no
+\* edge deadline the edge can cut a handler only after it has stopped. The
+\* bug keeps the edge's default deadline, which can cut a handler whose
+\* protocol allows it longer.
 EdgeExpires(s) == /\ handler[s] = "running"
                   \* the handler is at an await
                   /\ ~spinning[s]
-                  \* the guard: with no edge deadline, only after the endpoint fired
-                  /\ (EdgeDeadlineMode = "Max" => cancel[s] # "none")
+                  \* the guard: with no edge deadline, only after the edge stopped;
+                  \* the red mode keeps the old guard and admits a cut after a
+                  \* protocol cancel while the edge still runs.
+                  /\ CASE EdgeDeadlineMode = "Max" -> ~edgeOpen
+                     [] EdgeDeadlineMode = "Default" -> TRUE
+                     [] OTHER -> cancel[s] # "none"
                   \* the task is cut
-                  /\ handler' = [handler EXCEPT ![s] = "stopped"]
+                  /\ handler' = [handler EXCEPT ![s] = "edge"]
                   \* its room is back
                   /\ leased' = [leased EXCEPT ![s] = FALSE]
                   \* and its request
@@ -577,8 +581,8 @@ INV_TypeOK == /\ phase \in [Streams -> Phases]
               /\ stop \in [Streams -> {"none", "handled", "cancelled", "refused"}]
               \* each finish has an outcome, or none yet
               /\ fin \in [Streams -> {"none", "sent", "ok", "failed"}]
-              \* a handler task is absent, running, returned or stopped
-              /\ handler \in [Streams -> {"none", "running", "returned", "stopped"}]
+              \* a handler task is absent, running, returned, stopped from outside, or cut when the edge's scope closes
+              /\ handler \in [Streams -> {"none", "running", "returned", "stopped", "edge"}]
               \* an abort is unsent, on its way or seen
               /\ cancel \in [Streams -> {"none", "sent", "seen"}]
               \* each bridge direction holds a finite queue
@@ -616,18 +620,17 @@ INV_BridgeBounded == \A s \in Streams : queued[s] <= BridgeCapacity
 \* A stream being served has a running handler task behind it.
 INV_RequestNeedsHandler == \A s \in Streams : phase[s] = "serving" => handler[s] = "running"
 
-\* A handler is stopped from outside only after the endpoint fired its
-\* cancel, at its deadline, on a closed connection or at shutdown; no hidden
-\* edge deadline cuts it sooner.
-INV_NoHiddenCut == \A s \in Streams : handler[s] = "stopped" => cancel[s] # "none"
+\* An edge cut happens only once the edge stopped, never after a protocol
+\* deadline or connection cut while the edge is still running.
+INV_EdgeCutAtStop == \A s \in Streams : handler[s] = "edge" => ~edgeOpen
 
 \* Every stream that is served eventually ends or is reset.
 LIVE_HandlerEnds == \A s \in Streams : (phase[s] = "serving") ~> (phase[s] \in {"ended", "reset"})
 
 \* An abort sent to a handler task eventually reaches it and stops it.
-LIVE_CancelledHandlerStops == \A s \in Streams : cancel[s] = "sent" ~> handler[s] = "stopped"
+LIVE_CancelledHandlerStops == \A s \in Streams : cancel[s] = "sent" ~> handler[s] \in {"stopped", "edge"}
 
 \* Every handler task that starts eventually returns or is stopped, and
 \* gives back its room: none runs on after its serving task is gone.
-LIVE_HandlerStops == \A s \in Streams : handler[s] = "running" ~> handler[s] \in {"returned", "stopped"}
+LIVE_HandlerStops == \A s \in Streams : handler[s] = "running" ~> handler[s] \in {"returned", "stopped", "edge"}
 ====

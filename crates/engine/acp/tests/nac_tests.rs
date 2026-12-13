@@ -332,3 +332,46 @@ fn test_wildcard_admin_grants_all_permissions() {
     })
     .unwrap()
 }
+
+#[test]
+fn test_collection_owner_and_reader_in_write() {
+    workers::block_on(async {
+        let store = Arc::new(MemoryZanzibarStore::new());
+        let nac = NodeACP::new(store);
+        let owner = test_did();
+        let alice = test_did2();
+        let bob = Did::new("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR").unwrap();
+        let col_id = "col-stable-1";
+
+        nac.enable(&owner).await.unwrap();
+        nac.record_collection_owner(col_id, &alice).await.unwrap();
+        assert!(nac.is_collection_owner(col_id, &alice).await.unwrap());
+        assert!(!nac.is_collection_owner(col_id, &bob).await.unwrap());
+        assert!(!nac
+            .is_collection_owner(col_id, &Did::wildcard())
+            .await
+            .unwrap());
+
+        assert!(nac
+            .store_collection_reader_in_write(col_id, &bob)
+            .await
+            .unwrap());
+        assert!(
+            !nac.store_collection_reader_in_write(col_id, &bob)
+                .await
+                .unwrap(),
+            "repeat store returns false (already existed)"
+        );
+        assert!(nac
+            .delete_collection_reader_in_write(col_id, &bob)
+            .await
+            .unwrap());
+        assert!(
+            !nac.delete_collection_reader_in_write(col_id, &bob)
+                .await
+                .unwrap(),
+            "repeat delete returns false (not found)"
+        );
+    })
+    .unwrap()
+}

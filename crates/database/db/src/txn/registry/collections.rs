@@ -67,6 +67,70 @@ where
         .await
     }
 
+    /// Select collection versions visible in `txn_id` for `selector`, checking
+    /// `get-collection` on each targeted collection inside the same
+    /// transaction turn.
+    pub async fn select_collections_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        selector: &schema::CollectionSelector,
+    ) -> Result<Vec<schema::CollectionVersion>> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let selector = selector.clone();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let txn = owned.alone()?;
+                let versions = {
+                    let systemstore = txn.systemstore()?;
+                    let prefix = storage::keys::systemstore::CollectionKey::collection_prefix();
+                    let opts = storage::corekv::IterOptions::new().with_prefix(prefix);
+                    let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
+
+                    let mut versions = Vec::new();
+                    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+                        match serde_json::from_slice::<schema::CollectionVersion>(&pair.value) {
+                            Ok(mut col) => {
+                                crate::collection::populate_collection_root_id(
+                                    &systemstore,
+                                    &mut col,
+                                )
+                                .await?;
+                                if db.is_collection_forbidden(&col.collection_id)?
+                                    && !txn.was_collection_created(&col.collection_id)
+                                {
+                                    continue;
+                                }
+                                versions.push(col);
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    error = %e,
+                                    "Failed to deserialize collection version during txn scan"
+                                );
+                            }
+                        }
+                    }
+                    iter.close().await.map_err(Error::Storage)?;
+                    versions
+                };
+                for target in crate::collection::ops::selector_access_targets(&selector, &versions)
+                {
+                    db.check_collection_or_node_access_in_txn(
+                        &request,
+                        txn.acpstore()?,
+                        target.as_deref(),
+                        acp::nac::NodePermission::CollectionGet,
+                    )
+                    .await?;
+                }
+                crate::collection::ops::select(versions, &selector)
+            })
+        })
+        .await
+    }
+
     /// [`Self::set_collection_active_in_txn_as`] in [`RequestContext::ambient`].
     pub async fn set_collection_active_in_txn(
         &self,
@@ -101,7 +165,9 @@ where
                     owned.begin_operation_statement()?;
                     let result = async {
                         let txn = owned.alone()?;
-                        let target = db.stage_active_collection_version(txn, &request, version_id).await?;
+                        let target = db
+                            .stage_active_collection_version(txn, &request, version_id, None)
+                            .await?;
                         let commit_token = txn.commit_token();
                         txn.on_commit(OnCommit::Async(Box::new(move || {
                             Box::pin(async move {
@@ -121,19 +187,23 @@ where
                     return result;
                 }
                 let txn = owned.alone()?;
-                db.check_node_access_in_txn(
-                    &request,
-                    txn.acpstore()?,
-                    acp::nac::NodePermission::CollectionPatch,
-                )
-                .await?;
-                let systemstore = txn.systemstore()?;
-                let key = storage::keys::systemstore::CollectionKey::new(version_id);
-                let data = systemstore
-                    .get(&key.bytes())
-                    .await
-                    .map_err(Error::from)?
-                    .ok_or_else(|| Error::CollectionVersionNotFound(version_id.to_string()))?;
+                let data = {
+                    let systemstore = txn.systemstore()?;
+                    let key = storage::keys::systemstore::CollectionKey::new(version_id);
+                    systemstore
+                        .get(&key.bytes())
+                        .await
+                        .map_err(Error::from)?
+                };
+                let Some(data) = data else {
+                    db.check_node_access_in_txn(
+                        &request,
+                        txn.acpstore()?,
+                        acp::nac::NodePermission::CollectionPatch,
+                    )
+                    .await?;
+                    return Err(Error::CollectionVersionNotFound(version_id.to_string()));
+                };
                 let mut target: schema::CollectionVersion =
                     serde_json::from_slice(&data).map_err(|error| {
                         Error::collection_schema_json(
@@ -141,6 +211,22 @@ where
                             error,
                         )
                     })?;
+                let target_cid = (!target.is_placeholder && !target.collection_id.is_empty())
+                    .then_some(target.collection_id.as_str());
+                db.check_collection_or_node_access_in_txn(
+                    &request,
+                    txn.acpstore()?,
+                    target_cid,
+                    acp::nac::NodePermission::CollectionPatch,
+                )
+                .await?;
+                // The deletes below stage systemstore, blockstore and
+                // acpstore writes; a failure part way rolls back to here so
+                // none of them stay in the caller's transaction.
+                owned.begin_operation_statement()?;
+                let txn = owned.alone()?;
+                let systemstore = txn.systemstore()?;
+                let key = storage::keys::systemstore::CollectionKey::new(version_id);
                 crate::collection::populate_collection_root_id(&systemstore, &mut target).await?;
                 crate::chunk::ensure_admin_changeable(&target)?;
                 let was_active = target.is_active;
@@ -202,7 +288,10 @@ where
                     caches.invalidate();
                 }
 
-                Ok(target)
+                // Kept on success so the deactivation persists, as the delete
+                // path keeps the batch it stages; a failure part way has
+                // already rolled back when its `?` returned.
+                finish_statement(owned, Ok(target))
             })
         })
         .await
@@ -227,31 +316,57 @@ where
         active_only: bool,
     ) -> Result<()> {
         if targets.is_empty() {
-            return Err(Error::InvalidPatch(
-                "collection name required: pass at least one name to delete".into(),
-            ));
+            let db = self.db.clone();
+            let request = context.clone();
+            return self
+                .in_txn(context, txn_id, move |owned| {
+                    Box::pin(async move {
+                        let txn = owned.alone()?;
+                        db.check_node_access_in_txn(
+                            &request,
+                            txn.acpstore()?,
+                            acp::nac::NodePermission::CollectionPatch,
+                        )
+                        .await?;
+                        Err(Error::InvalidPatch(
+                            "collection name required: pass at least one name to delete".into(),
+                        ))
+                    })
+                })
+                .await;
         }
         let db = self.db.clone();
         let request = context.clone();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
+                // The check and the deletes below both read and stage the
+                // caller's transaction; a failure, or a refusal, rolls back
+                // to here so none of it stays. The savepoint is taken before
+                // any store view exists, because a retained view keeps the
+                // engine's transaction borrowed.
+                owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
-                db.check_node_access_in_txn(
-                    &request,
-                    txn.acpstore()?,
-                    acp::nac::NodePermission::CollectionPatch,
-                )
-                .await?;
                 let systemstore = txn.systemstore()?;
+                // This scan decides which collections lose their last version,
+                // so it is validated: a version a concurrent P2P definition
+                // merge commits into the prefix after this read makes the
+                // delete conflict instead of clearing the relations of a
+                // collection whose new version survives. Any write under the
+                // prefix can abort the delete, which its caller may retry.
                 let mut iter = systemstore
                     .iterator(
                         IterOptions::new()
+                            .with_validation(true)
                             .with_prefix(storage::keys::systemstore::CollectionKey::collection_prefix()),
                     )
                     .await
                     .map_err(Error::from)?;
                 let pairs = iter.collect_all().await.map_err(Error::Storage)?;
+                // Released before the statement savepoint is released at the
+                // end of this closure, which needs the engine's transaction
+                // back to itself.
                 iter.close().await.map_err(Error::Storage)?;
+                drop(iter);
 
                 let mut versions = Vec::new();
                 for pair in pairs {
@@ -264,33 +379,56 @@ where
                 }
 
                 let mut deleting = rapidhash::RapidHashSet::new();
+                let mut checked_collections = rapidhash::RapidHashSet::new();
+                let mut missing_target: Option<String> = None;
                 for target in &targets {
-                    let selected: Vec<&schema::CollectionVersion> = if let Some(version) = versions
-                        .iter()
-                        .find(|version| version.version_id == *target)
+                    let selected: Option<Vec<&schema::CollectionVersion>> = if let Some(version) =
+                        versions.iter().find(|version| version.version_id == *target)
                     {
-                        vec![version]
+                        Some(vec![version])
                     } else {
-                        let Some(active) = versions
+                        versions
                             .iter()
                             .find(|version| version.name == *target && version.is_active)
-                        else {
-                            return Err(Error::CollectionNotFound(target.clone()));
-                        };
-                        if active_only {
-                            vec![active]
-                        } else {
-                            versions
-                                .iter()
-                                .filter(|version| version.collection_id == active.collection_id)
-                                .collect()
-                        }
+                            .map(|active| {
+                                if active_only {
+                                    vec![active]
+                                } else {
+                                    versions
+                                        .iter()
+                                        .filter(|version| {
+                                            version.collection_id == active.collection_id
+                                        })
+                                        .collect()
+                                }
+                            })
+                    };
+                    let target_cid = selected
+                        .as_ref()
+                        .and_then(|s| s.first())
+                        .filter(|v| !v.is_placeholder && !v.collection_id.is_empty())
+                        .map(|v| v.collection_id.clone());
+                    if checked_collections.insert(target_cid.clone()) {
+                        db.check_collection_or_node_access_in_txn(
+                            &request,
+                            txn.acpstore()?,
+                            target_cid.as_deref(),
+                            acp::nac::NodePermission::CollectionPatch,
+                        )
+                        .await?;
+                    }
+                    let Some(selected) = selected else {
+                        missing_target.get_or_insert_with(|| target.clone());
+                        continue;
                     };
                     deleting.extend(
                         selected
                             .into_iter()
                             .map(|version| version.version_id.clone()),
                     );
+                }
+                if let Some(missing) = missing_target {
+                    return Err(Error::CollectionNotFound(missing));
                 }
 
                 for version in &versions {
@@ -462,21 +600,29 @@ where
                     }
                 }
 
+                // Every relation on a collection that loses its last version
+                // goes with it, in this transaction, once for the batch.
+                if !removed_collection_ids.is_empty() {
+                    let ids: Vec<String> = removed_collection_ids.iter().cloned().collect();
+                    db.clear_collection_relations_in_txn(txn.acpstore()?, &ids)
+                        .await?;
+                }
+
                 let db = db.clone();
                 txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    db.collections.rcu(|old| {
-                        let mut cache = old.clone();
-                        for name in &removed_names {
-                            cache.remove(name);
+                        db.collections.rcu(|old| {
+                            let mut cache = old.clone();
+                            for name in &removed_names {
+                                cache.remove(name);
+                            }
+                            cache
+                        });
+                        for collection_id in &removed_collection_ids {
+                            db.forbid_collection_id(collection_id);
                         }
-                        cache
-                    });
-                    for collection_id in &removed_collection_ids {
-                        db.forbid_collection_id(collection_id);
-                    }
-                })))?;
+                    })))?;
 
-                Ok(())
+                finish_statement(owned, Ok(()))
             })
         })
         .await

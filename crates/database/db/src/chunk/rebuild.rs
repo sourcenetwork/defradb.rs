@@ -366,11 +366,9 @@ impl Edits<'_> {
 }
 
 fn doc_id_of(collection: &Collection, doc: &Document) -> Result<String, MergeError> {
-    Ok(
-        crate::chunk::id::of_document(collection.collection_id(), doc)
-            .map_err(failed)?
-            .to_string(),
-    )
+    Ok(crate::chunk::id::of_document(collection.schema(), doc)
+        .map_err(failed)?
+        .to_string())
 }
 
 async fn remove_all_of(

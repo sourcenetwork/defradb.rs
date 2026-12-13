@@ -38,7 +38,7 @@ use crate::identity_extractor::ExtractIdentity;
 use crate::query_context::{
     execute_in_txn_with_context, execute_with_context, execute_with_resolved_context,
 };
-use crate::router::{AppState, NodePermission};
+use crate::router::AppState;
 
 use super::streamed::json_response;
 use super::TX_HEADER_NAME;
@@ -151,6 +151,12 @@ pub(crate) fn mark_write_error_outcome(response: &mut QueryResponse, is_write: b
         return;
     }
     for error in &mut response.errors {
+        // An outcome the engine already decided wins over the code's default:
+        // a latched refusal keeps `STORAGE_FULL` and reports `aborted`, since
+        // it applies nothing (`defra.txn.commit_outcome.not_committed`).
+        if error.has_commit_outcome() {
+            continue;
+        }
         let outcome = match error.code() {
             Some(
                 query::executor::TXN_CONFLICT_ERROR_CODE
@@ -347,7 +353,12 @@ pub async fn graphql_transactional(
     if subscription && wants_sse(&headers) {
         state
             .executor
-            .check_node_access_as(&identity.context(), NodePermission::CollectionGet)
+            .check_subscription_access_as(
+                &identity.context(),
+                &request.query,
+                request.variables.as_ref(),
+                request.operation_name.as_deref(),
+            )
             .await
             .map_err(|error| http_error_from_backend_message(error.to_string()))?;
         // Validate before opening the stream. The per-event path enforces the
@@ -651,6 +662,42 @@ mod tests {
         assert_eq!(
             escaped_conflict_surface(&QueryResponse::transaction_conflict("conflict")),
             Some("graphql")
+        );
+    }
+
+    /// The engine's typed outcome survives the code-based pass. A latched
+    /// refusal keeps `STORAGE_FULL` yet reports `aborted`, because it applies
+    /// nothing; before, the code alone made it `indeterminate`
+    /// (`defra.txn.commit_outcome.not_committed`).
+    #[test]
+    fn a_latched_refusal_keeps_the_aborted_outcome_the_engine_decided() {
+        let latched =
+            query::error::QueryError::Storage(storage::Error::from(regolith::Error::WalLatched {
+                source: std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "injected full storage",
+                ),
+            }));
+        let mut response = QueryResponse {
+            data: None,
+            errors: vec![query::executor::QueryResponseError::from_query_error(
+                latched,
+            )],
+            extensions: None,
+        };
+
+        mark_write_error_outcome(&mut response, true);
+
+        assert_eq!(
+            response.errors[0].code(),
+            Some(query::executor::STORAGE_FULL_ERROR_CODE)
+        );
+        assert_eq!(
+            response.errors[0]
+                .extensions
+                .as_ref()
+                .and_then(|extensions| extensions.outcome),
+            Some(query::txn::WriteOutcome::Aborted)
         );
     }
 
