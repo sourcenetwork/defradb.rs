@@ -13,31 +13,21 @@ pub type SumSourceMeta = NumericSourceMeta;
 pub struct SumAccumulator {
     sum: f64,
     has_float: bool,
+    float: bool,
 }
 
 /// SUM aggregate operation
 pub struct SumOp;
 
 impl SumOp {
-    /// Extract numeric value from JSON, returning (value, is_float)
-    fn extract_numeric(value: Option<&JsonValue>) -> Option<(f64, bool)> {
-        match value {
-            Some(JsonValue::Number(n)) => n
-                .as_i64()
-                .map(|i| (i as f64, false))
-                .or_else(|| n.as_f64().map(|f| (f, true))),
-            _ => None,
-        }
-    }
-
-    /// Convert sum to JSON (int if no floats, float otherwise)
-    fn sum_to_json(sum: f64, has_float: bool) -> JsonValue {
-        if has_float {
-            serde_json::Number::from_f64(sum)
-                .map(JsonValue::Number)
-                .unwrap_or(JsonValue::Null)
-        } else {
+    /// Keep a floating total when a signed cast would saturate.
+    pub(crate) fn sum_to_json(sum: f64, has_float: bool) -> JsonValue {
+        // i64::MAX rounds up to 2^63 as f64, so this end is exclusive.
+        const END: f64 = -(i64::MIN as f64);
+        if !has_float && (-END..END).contains(&sum) {
             JsonValue::Number((sum as i64).into())
+        } else {
+            JsonValue::from(sum)
         }
     }
 }
@@ -51,30 +41,38 @@ impl AggregateOp for SumOp {
         SumAccumulator::default()
     }
 
+    fn init_accumulator_as(float: bool) -> Self::Accumulator {
+        SumAccumulator {
+            float,
+            ..SumAccumulator::default()
+        }
+    }
+
     fn accumulate(acc: &mut Self::Accumulator, value: Option<&JsonValue>) {
-        if let Some((val, is_float)) = Self::extract_numeric(value) {
-            acc.sum += val;
-            acc.has_float = acc.has_float || is_float;
+        let Some(JsonValue::Number(number)) = value else {
+            return;
+        };
+        if let Some(value) = number.as_f64() {
+            acc.sum += value;
+            // A declared Float projected as an unsigned JSON integer (2^63)
+            // is still a whole input. Other SUM paths keep their prior policy.
+            acc.has_float |= !(number.is_i64() || acc.float && number.is_u64());
         }
     }
 
     fn accumulate_from_group(acc: &mut Self::Accumulator, items: &[JsonValue], field_name: &str) {
         for item in items {
-            if let JsonValue::Object(obj) = item {
-                if let Some(val) = obj.get(field_name) {
-                    if let Some(i) = val.as_i64() {
-                        acc.sum += i as f64;
-                    } else if let Some(f) = val.as_f64() {
-                        acc.sum += f;
-                        acc.has_float = true;
-                    }
-                }
-            }
+            Self::accumulate(acc, item.get(field_name));
         }
     }
 
     fn finalize(acc: &Self::Accumulator) -> JsonValue {
-        Self::sum_to_json(acc.sum, acc.has_float)
+        if acc.float || acc.has_float {
+            Self::sum_to_json(acc.sum, acc.has_float)
+        } else {
+            // Preserve the Int path: i64::MAX also rounds to 2^63 in `sum`.
+            JsonValue::Number((acc.sum as i64).into())
+        }
     }
 
     fn kind() -> &'static str {
