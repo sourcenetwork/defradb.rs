@@ -345,19 +345,34 @@ where
     ) -> query::error::Result<CreateResult> {
         // Numbered before anything can miss, so a create keeps its number when one before it misses.
         let ordinal = self.creates.fetch_add(1, Ordering::Relaxed);
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::DocumentUpdate)
-            .await
-            .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
-
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+            match get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name)
+                .await
+            {
+                Ok(found) => found,
+                Err(error) => {
+                    let view = self
+                        .shared_txn()?
+                        .acpstore()
+                        .map_err(crate::error::commit_query_error)?;
+                    self.db
+                        .check_node_access_in_txn(
+                            context,
+                            view,
+                            acp::nac::NodePermission::DocumentUpdate,
+                        )
+                        .await
+                        .map_err(crate::error::commit_query_error)?;
+                    return Err(error);
+                }
+            };
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 context,
                 systemstore.sibling(storage::namespace::Namespace::Acpstore),
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentUpdate,
             )
             .await
@@ -472,19 +487,34 @@ where
         mut doc: Document,
         mut modified_fields: rapidhash::RapidHashSet<String>,
     ) -> query::error::Result<UpdateResult> {
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::DocumentUpdate)
-            .await
-            .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
-
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+            match get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name)
+                .await
+            {
+                Ok(found) => found,
+                Err(error) => {
+                    let view = self
+                        .shared_txn()?
+                        .acpstore()
+                        .map_err(crate::error::commit_query_error)?;
+                    self.db
+                        .check_node_access_in_txn(
+                            context,
+                            view,
+                            acp::nac::NodePermission::DocumentUpdate,
+                        )
+                        .await
+                        .map_err(crate::error::commit_query_error)?;
+                    return Err(error);
+                }
+            };
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 context,
                 systemstore.sibling(storage::namespace::Namespace::Acpstore),
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentUpdate,
             )
             .await
@@ -647,19 +677,34 @@ where
         collection_name: &str,
         doc_id: &DocID,
     ) -> query::error::Result<DeleteResult> {
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::DocumentDelete)
-            .await
-            .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
-
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+            match get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name)
+                .await
+            {
+                Ok(found) => found,
+                Err(error) => {
+                    let view = self
+                        .shared_txn()?
+                        .acpstore()
+                        .map_err(crate::error::commit_query_error)?;
+                    self.db
+                        .check_node_access_in_txn(
+                            context,
+                            view,
+                            acp::nac::NodePermission::DocumentDelete,
+                        )
+                        .await
+                        .map_err(crate::error::commit_query_error)?;
+                    return Err(error);
+                }
+            };
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 context,
                 systemstore.sibling(storage::namespace::Namespace::Acpstore),
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentDelete,
             )
             .await

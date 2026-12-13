@@ -52,6 +52,25 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/engine/storage/src/backends/regolith/post_commit.rs an_abort_waits_for_a_durable_retry_commits_post_commit_work",
     },
     Property {
+        // The pool's stop, which the database's close runs before regolith
+        // closes, waits for each blocking thread to run the jobs handed to it
+        // and stop, up to the pool's deadline. A compiled-query round on a
+        // blocking thread holds the runtime, and through it the cache
+        // directory's lock, so no round holds that lock once the node's
+        // shutdown returns: dropping the node then frees it, and the node
+        // opened again on the same directory finds it free. The wait is the
+        // caller's own when the waiting thread cannot start, under the same
+        // deadline, and the latch is counted out by each thread even when a
+        // job's value or an orphan it drains unwinds while being dropped.
+        family: "Node shutdown order",
+        name: "INV_CacheFreeOnReturn: when shutdown returns, no compiled-query round on a blocking thread still holds the cache lock, unless the pool's stop deadline gave up on it",
+        axis: Tla,
+        anchor: "crates/foundation/workers/src/pool/mod.rs PoolShared::all_stopped, Pool::stop, Pool::stopped; crates/foundation/workers/src/pool/blocking.rs Blocking::stopped; crates/database/db/src/compiled_queries/mod.rs run_round",
+        model_ref: "MC_NodeShutdown_{Green,Red_BlockingJobOutlivesStop}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/foundation/workers/src/pool/tests.rs stop_waits_for_a_running_blocking_job_to_drop_what_it_holds, a_blocking_jobs_panicking_destructor_does_not_hold_the_stop; crates/entry-points/defra-node/tests/compiled_queries.rs a_node_closed_and_reopened_two_hundred_times_never_finds_its_cache_locked",
+    },
+    Property {
         // A node dropped without shutdown aborts every task its shutdown set
         // holds, including the transaction sweep and Prolly reclaim. Drop
         // returns immediately, even while the node's pool is retained.

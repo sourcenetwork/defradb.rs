@@ -169,8 +169,18 @@ where
         if docs.is_empty() {
             return Ok(Vec::new());
         }
+        let precheck_cid = self
+            .db
+            .get_collection(collection_name)
+            .ok()
+            .flatten()
+            .map(|col| col.collection_id().to_owned());
         self.db
-            .check_node_access_as(context, acp::nac::NodePermission::DocumentUpdate)
+            .check_collection_or_node_access_as(
+                context,
+                precheck_cid.as_deref(),
+                acp::nac::NodePermission::DocumentUpdate,
+            )
             .await
             .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
 
@@ -296,9 +306,10 @@ where
             .await
             .map_err(crate::error::commit_query_error)?;
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 &attempt.context,
                 txn.acpstore().map_err(crate::error::commit_query_error)?,
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentUpdate,
             )
             .await

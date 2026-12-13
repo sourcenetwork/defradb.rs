@@ -6,8 +6,12 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::io::IoSlice;
-use std::pin::{pin, Pin};
+#[cfg(feature = "client")]
+use std::pin::pin;
+use std::pin::Pin;
+#[cfg(feature = "client")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "client")]
 use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 use std::time::{Duration, Instant};
@@ -15,6 +19,7 @@ use std::time::{Duration, Instant};
 use edge::Edge;
 use futures_io::{AsyncRead, AsyncWrite};
 use hyper::rt::ReadBufCursor;
+#[cfg(feature = "client")]
 use regolith::sync::Notify;
 
 /// The most one read takes: one of the buffer classes nuclei's driver reads
@@ -143,15 +148,18 @@ where
 
 /// The requests a client has in flight: each from the moment it is sent to
 /// the end of its response, dropped or read. Cloning shares the count.
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Default)]
 pub struct Inflight(Arc<Open>);
 
+#[cfg(feature = "client")]
 #[derive(Debug, Default)]
 struct Open {
     count: AtomicUsize,
     ended: Notify,
 }
 
+#[cfg(feature = "client")]
 impl Inflight {
     /// One more request in flight, until the guard is dropped.
     pub fn begin(&self) -> Busy {
@@ -173,9 +181,11 @@ impl Inflight {
 
 /// A request in flight. Dropping it, when its response ended however it
 /// ended, tells the client's connection drivers the request is over.
+#[cfg(feature = "client")]
 #[derive(Debug)]
 pub struct Busy(Arc<Open>);
 
+#[cfg(feature = "client")]
 impl Drop for Busy {
     fn drop(&mut self) {
         if self.0.count.fetch_sub(1, Ordering::SeqCst) == 1 {
@@ -189,18 +199,21 @@ impl Drop for Busy {
 /// edge stops accepting, a driver goes on while any request of the client is
 /// in flight, so its response completes, and ends when none is: an idle
 /// pooled connection never holds up the edge's shutdown.
+#[cfg(feature = "client")]
 #[derive(Debug, Clone)]
 pub struct ClientExecutor {
     edge: Edge,
     inflight: Inflight,
 }
 
+#[cfg(feature = "client")]
 impl ClientExecutor {
     pub fn new(edge: Edge, inflight: Inflight) -> Self {
         Self { edge, inflight }
     }
 }
 
+#[cfg(feature = "client")]
 impl<F> hyper::rt::Executor<F> for ClientExecutor
 where
     F: Future<Output = ()> + Send + 'static,
@@ -224,18 +237,21 @@ where
 
 /// A response body that keeps its request in flight until the body is
 /// dropped.
+#[cfg(feature = "client")]
 #[derive(Debug)]
 pub struct Tracked<B> {
     body: B,
     _busy: Busy,
 }
 
+#[cfg(feature = "client")]
 impl<B> Tracked<B> {
     pub fn new(body: B, busy: Busy) -> Self {
         Self { body, _busy: busy }
     }
 }
 
+#[cfg(feature = "client")]
 impl<B> http_body::Body for Tracked<B>
 where
     B: http_body::Body + Unpin,

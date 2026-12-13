@@ -70,7 +70,7 @@ where
         }
         self.execute_query_internal_with_vars(
             query,
-            self.fetcher.as_ref(),
+            self.read_fetcher().as_ref(),
             caller_identity,
             variables,
         )

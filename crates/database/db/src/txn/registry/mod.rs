@@ -245,6 +245,72 @@ where
         .await
     }
 
+    /// Check `permissions` in order on the node object inside transaction
+    /// `txn_id`, in one evaluation.
+    pub async fn check_node_permissions_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let permissions = permissions.to_vec();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let view = owned.alone()?.acpstore()?;
+                db.check_node_permissions_in_txn(&request, view, &permissions)
+                    .await
+            })
+        })
+        .await
+    }
+
+    /// Check `permission` against `collection:<collection_id>` inside
+    /// transaction `txn_id`, in one evaluation.
+    pub async fn check_collection_access_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let collection_id = collection_id.to_owned();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let view = owned.alone()?.acpstore()?;
+                db.check_collection_access_in_txn(&request, view, &collection_id, permission)
+                    .await
+            })
+        })
+        .await
+    }
+
+    /// Check `permissions` in order against `collection:<collection_id>`
+    /// inside transaction `txn_id`, in one evaluation.
+    pub async fn check_collection_permissions_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        collection_id: &str,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let collection_id = collection_id.to_owned();
+        let permissions = permissions.to_vec();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let view = owned.alone()?.acpstore()?;
+                db.check_collection_permissions_in_txn(&request, view, &collection_id, &permissions)
+                    .await
+            })
+        })
+        .await
+    }
+
     /// Stage a collection-level NAC relationship change inside an explicit
     /// transaction `txn_id`. A refusal or failure rolls back its statement
     /// savepoint without touching earlier staged work in `txn_id`, and any

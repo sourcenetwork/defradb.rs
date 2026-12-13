@@ -425,10 +425,14 @@ where
     pub async fn redrive_deferred(&self) {
         let mut budget = REDRIVE_BUDGET;
         while budget > 0 {
-            let Some(entry) = self.deferred.take_ready() else {
+            let Some(ready) = self.deferred.take_ready() else {
                 return;
             };
+            if ready.is_cancelled() {
+                continue;
+            }
             budget -= 1;
+            let entry = &ready.block;
             let data = match self.blockstore.get(&entry.cid).await {
                 Ok(Some(data)) => data,
                 Ok(None) => continue,
@@ -450,6 +454,9 @@ where
             metadata.doc_id = metadata.doc_id.filter(|id| !id.is_empty());
             metadata.collection_id = metadata.collection_id.filter(|id| !id.is_empty());
             metadata.creator = metadata.creator.filter(|creator| !creator.is_empty());
+            if ready.is_cancelled() {
+                continue;
+            }
             let outcome = self.merge_with_retries(&entry.cid, &data, metadata).await;
             tracing::debug!(cid = %entry.cid, ?outcome, "Re-drove deferred composite");
             let forward = match &outcome {
@@ -465,7 +472,7 @@ where
             };
             if forward {
                 if let Some(sink) = self.redriven_merge_sink() {
-                    sink.forward(RedrivenMerge::new(&entry, data)).await;
+                    sink.forward(RedrivenMerge::new(entry, data)).await;
                 }
             }
         }

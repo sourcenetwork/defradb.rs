@@ -52,11 +52,14 @@ where
         if context.txn().is_some() {
             return Err(Error::HistoryPruneInTransaction);
         }
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionTruncate)
-            .await?;
-        let collection = self
-            .get_collection(name)?
-            .ok_or_else(|| Error::CollectionNotFound(name.to_string()))?;
+        let collection = self.get_collection(name)?;
+        self.check_collection_or_node_access_as(
+            context,
+            collection.as_ref().map(|col| col.collection_id()),
+            acp::nac::NodePermission::CollectionTruncate,
+        )
+        .await?;
+        let collection = collection.ok_or_else(|| Error::CollectionNotFound(name.to_string()))?;
         if collection.schema().retention_max_depth.is_none() {
             return Ok(0);
         }
@@ -150,15 +153,16 @@ where
         self.transact_db(move |txn| {
             let (db, context, collection) = (Arc::clone(&db), context.clone(), collection.clone());
             Box::pin(async move {
-                db.check_node_access_in_txn(
-                    &context,
-                    txn.acpstore()?,
-                    acp::nac::NodePermission::CollectionTruncate,
-                )
-                .await?;
                 let collection = txn
                     .load_collection_for_write_attempt(collection.name(), &collection)
                     .await?;
+                db.check_collection_access_in_txn(
+                    &context,
+                    txn.acpstore()?,
+                    collection.collection_id(),
+                    acp::nac::NodePermission::CollectionTruncate,
+                )
+                .await?;
                 let Some(max_depth) = collection.schema().retention_max_depth else {
                     return Ok(0);
                 };

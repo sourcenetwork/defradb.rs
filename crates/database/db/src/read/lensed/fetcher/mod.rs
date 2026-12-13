@@ -300,6 +300,77 @@ where
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
+    async fn check_verified_collection_permissions(
+        &self,
+        collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
+        let Some(nac) = self.db.nac_manager() else {
+            return Ok(Some(acp::nac::NodeDecision::Granted));
+        };
+        let txn = &*self.shared_txn()?;
+        let view = txn
+            .acpstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        let bound = nac
+            .decide_collection_bound_in_txn(view, collection_id, identity, permissions, false)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        if bound.is_none() && !nac.is_enabled().await {
+            return Ok(Some(acp::nac::NodeDecision::Granted));
+        }
+        Ok(bound)
+    }
+
+    fn nac_enabled(&self) -> bool {
+        self.db.nac_manager().is_some()
+    }
+
+    async fn check_collection_permissions(
+        &self,
+        collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
+        if self.db.nac_manager().is_none() {
+            return Ok(None);
+        }
+        let txn = &*self.shared_txn()?;
+        let view = txn
+            .acpstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        self.db
+            .decide_collection_permissions_in_txn(view, collection_id, Some(identity), permissions)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))
+    }
+
+    async fn check_bound_collection_permissions(
+        &self,
+        collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+        require_active: bool,
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
+        let Some(nac) = self.db.nac_manager() else {
+            return Ok(None);
+        };
+        let txn = &*self.shared_txn()?;
+        let view = txn
+            .acpstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        nac.decide_collection_bound_in_txn(
+            view,
+            collection_id,
+            identity,
+            permissions,
+            require_active,
+        )
+        .await
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))
+    }
+
     async fn change_source_node_permission(
         &self,
         requestor: &identity::Did,

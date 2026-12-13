@@ -6,8 +6,8 @@
 # would pull the CLI's pinc into every tree.
 set -euo pipefail
 
-# Always `-p defra-node`, `-p cli`, `-p db`, `-p ffi` or `-p vera-delegation`.
-# Workspace trees are forbidden.
+# Always one package: `-p defra-node`, `-p cli`, `-p db`, `-p ffi`,
+# `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 assert_present() {
@@ -56,6 +56,10 @@ assert_present cli pinc
 # transport.
 assert_absent defra-node pinc
 assert_absent db pinc --no-default-features --features native
+# Vera clients stay off arkworks (vera-client default features).
+assert_absent defra-node ark-bls12-381
+assert_absent defra-node ark-ff
+assert_absent defra-node ark-bls12-381 --features embedded-vera
 
 # Lean local-ACP + native host. No Vera, no Wasmtime, no transport. Its TLS
 # stack runs on AWS-LC, which offers the hybrid key exchange.
@@ -68,10 +72,16 @@ assert_absent defra-node cranelift-codegen --no-default-features --features nati
 assert_absent defra-node pinc --no-default-features --features native
 assert_absent defra-node async-compat --no-default-features --features native
 assert_absent defra-node futures-timer --no-default-features --features native
+assert_absent defra-node h2 --no-default-features --features native
+assert_absent defra-node tokio-util --no-default-features --features native
 
 # Lean P2P: pinc present. `p2p` implies native, so listing native is redundant
 # but matches the advertised combo.
 assert_present defra-node pinc --no-default-features --features native,p2p
+assert_absent defra-node h2 --no-default-features --features native,http,p2p
+assert_absent defra-node tokio-util --no-default-features --features native,http,p2p
+assert_absent defra-pinc tokio
+assert_absent defra-pinc hyper
 
 # Lean-embedded ffi (#1345): pinc in, wasmtime/vera out.
 LEAN_FFI=(--no-default-features --features "native,p2p")
