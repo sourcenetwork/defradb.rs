@@ -409,6 +409,18 @@ Truncating an empty collection, or the same collection twice, succeeds; truncati
 
 Truncating an indexed collection removes its documents and leaves the documents, collection definitions and indexes of every other collection intact, including when legacy index prefixes overlap other datastore key families.
 
+# `defra.collection.truncate.deferred_indexes`: Truncate cleans up indexes without losing surviving deferred work
+
+- **Parents:** ["go.collection.truncate"]
+- **Scenarios:** ["truncate_deferred_indexes::filtered_truncate_keeps_a_surviving_counters_latest_value", "truncate_deferred_indexes::full_truncate_resets_fulltext_and_vector_search", "db::index::deferred::lifecycle_tests::cleanup_keeps_a_surviving_documents_deferred_work"]
+- **Scope:** "client behavior: in-process, Rust HTTP and CLI; pending key preservation: database lifecycle test"
+
+After a filtered truncate, an unmatched counter is searchable by its latest indexed value, not its former value.
+
+During full truncate cleanup, position records and pending writes for documents no longer present are removed. Work still pending for a document that exists when cleanup checks it keeps its original keys.
+
+On a collection with `@fulltext` and a vector index, a full truncate leaves no text or vector matches and resets the BM25 corpus. Adding a single document after the truncate scores it as if it were the only document ever indexed and makes only its new vector available to similarity search.
+
 # `go.collection.truncate.re_add`: Re-adding documents after truncate
 
 - **Parents:** ["go.collection.truncate"]

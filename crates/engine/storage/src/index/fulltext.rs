@@ -138,13 +138,20 @@ impl FullTextIndex {
         &self.ft_desc
     }
 
-    fn index_prefix(&self) -> Vec<u8> {
+    /// The prefix of every key of the index `index_id` over the collection
+    /// `collection_short_id`: its postings, its legacy statistics and every
+    /// statistics shard all start with it.
+    pub fn prefix_for(collection_short_id: u32, index_id: u32) -> Vec<u8> {
         let mut prefix = Vec::new();
-        prefix.extend_from_slice(&self.collection_short_id.to_be_bytes());
+        prefix.extend_from_slice(&collection_short_id.to_be_bytes());
         prefix.push(b'/');
-        prefix.extend_from_slice(&self.desc.id.to_be_bytes());
+        prefix.extend_from_slice(&index_id.to_be_bytes());
         prefix.push(b'/');
         prefix
+    }
+
+    fn index_prefix(&self) -> Vec<u8> {
+        Self::prefix_for(self.collection_short_id, self.desc.id)
     }
 
     fn posting_key(&self, term: &str, doc_short_id: u64) -> Vec<u8> {
