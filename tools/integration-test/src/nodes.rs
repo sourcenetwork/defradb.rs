@@ -103,6 +103,8 @@ pub struct NodeSpec {
     /// The most target documents one general join may index, in place of the
     /// default.
     pub max_join_rows: Option<usize>,
+    /// The maximum number of active named spreads on a Rust query's fragment path.
+    pub max_fragment_nesting: Option<usize>,
     /// The node's own identity, Go's `NodeIdentity(seed)`; the node signs as it.
     pub node_identity: Option<u64>,
     /// The node takes `node_identity` from the process's signing registry,
@@ -288,6 +290,7 @@ impl NodeSpec {
             || self.replay_pacing.is_some()
             || self.go_config
             || self.max_join_rows.is_some()
+            || self.max_fragment_nesting.is_some()
             || self.go_datastore
             || self.refused_reads.is_some()
             || self.embedding_url.is_some()
@@ -761,11 +764,15 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(bytes) = spec.compiled_query_cache_bytes {
         builder = builder.with_compiled_query_cache_bytes(bytes);
     }
-    if let Some(rows) = spec.max_join_rows {
-        builder = builder.with_query_limits(query::QueryLimits {
-            max_join_rows: rows,
-            ..query::QueryLimits::default()
-        });
+    if spec.max_join_rows.is_some() || spec.max_fragment_nesting.is_some() {
+        let mut limits = query::QueryLimits::default();
+        if let Some(rows) = spec.max_join_rows {
+            limits.max_join_rows = rows;
+        }
+        if let Some(depth) = spec.max_fragment_nesting {
+            limits.max_fragment_nesting = depth;
+        }
+        builder = builder.with_query_limits(limits);
     }
     if let Some(gate) = &spec.action_gate {
         builder = builder.with_action_start_gate(gate.clone());
