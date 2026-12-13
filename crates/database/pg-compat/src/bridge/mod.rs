@@ -51,6 +51,26 @@ pub struct AggregateExpr {
     pub distinct: bool,
 }
 
+/// A grouped predicate bound to a projected aggregate at SQL translation.
+#[derive(Debug, PartialEq)]
+#[non_exhaustive]
+pub enum HavingPredicate {
+    Compare(AggFunc, HavingOp, f64),
+    And(Box<(Self, Self)>),
+    Or(Box<(Self, Self)>),
+}
+
+#[derive(Debug, PartialEq)]
+#[non_exhaustive]
+pub enum HavingOp {
+    Eq,
+    Ne,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct JoinClause {
     pub table_name: String,
@@ -131,7 +151,7 @@ pub enum SqlStatement {
         aggregates: Vec<AggregateExpr>,
         non_agg_columns: Vec<String>,
         filter: Option<String>,
-        having_filter: Option<String>,
+        having_filter: Option<HavingPredicate>,
     },
     /// JOIN query — multiple tables joined in memory.
     Join {

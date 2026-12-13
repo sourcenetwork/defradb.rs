@@ -20,6 +20,7 @@ mod matchers;
 mod mutation;
 mod net;
 mod node;
+mod pg_compat;
 mod proximity;
 mod query;
 mod searchable_encryption;
