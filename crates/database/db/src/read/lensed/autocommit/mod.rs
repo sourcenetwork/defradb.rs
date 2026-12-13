@@ -368,53 +368,7 @@ where
         let txn = self.db.new_txn(true).await.map_err(|e| {
             query::error::QueryError::execution(format!("failed to create txn: {}", e))
         })?;
-        let (collection, datastore, _) =
-            crate::collection::loader::get_collection_with_lazy_load_query(&txn, collection_name)
-                .await?;
-
-        let short_id = collection.resolved_root_id();
-        let index_manager = crate::index::IndexManager::from_indexes(
-            short_id,
-            collection.schema(),
-            collection.write_indexes(),
-            collection.crdts(),
-        )
-        .map_err(|e| {
-            query::error::QueryError::execution(format!("failed to create index manager: {}", e))
-        })?;
-
-        let idx_name = collection.fulltext_index_for_query(field_name)?;
-        let ft_index = index_manager
-            .get_index(&idx_name)
-            .and_then(|idx| idx.as_fulltext())
-            .ok_or_else(|| {
-                query::error::QueryError::execution(format!(
-                    "fulltext index for field '{}' not found on collection '{}'",
-                    field_name, collection_name
-                ))
-            })?;
-
-        let result = match ft_index.search_scored(&datastore, query).await {
-            Ok(scores) => match txn.systemstore() {
-                Ok(systemstore) => crate::docid::map::resolve_doc_id_scores(&systemstore, scores)
-                    .await
-                    .map_err(|e| {
-                        query::error::QueryError::execution(format!(
-                            "doc ID resolution error: {}",
-                            e
-                        ))
-                    }),
-                Err(e) => Err(query::error::QueryError::execution(format!(
-                    "failed to get systemstore: {}",
-                    e
-                ))),
-            },
-            Err(e) => Err(query::error::QueryError::execution(format!(
-                "fulltext search error: {}",
-                e
-            ))),
-        };
-
+        let result = crate::read::fulltext::search(&txn, collection_name, field_name, query).await;
         let _ = txn.discard();
         result
     }

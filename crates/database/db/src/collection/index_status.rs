@@ -43,15 +43,21 @@ impl IndexStatuses {
 
     /// [`Self::load`] for `def`. Statuses only decide which of the indexes a
     /// definition declares take writes and answer queries, so one that
-    /// declares none reads nothing.
+    /// declares none reads nothing. SDL full-text indexes have no build
+    /// actions of their own, but share the collection's reindex marker.
     pub(crate) async fn load_for(
         systemstore: &NamespaceView,
         def: &CollectionVersion,
     ) -> Result<Self> {
-        if def.indexes.is_empty() {
-            return Ok(Self::default());
+        if !def.indexes.is_empty() {
+            return Self::load(systemstore, &def.collection_id).await;
         }
-        Self::load(systemstore, &def.collection_id).await
+        Ok(Self {
+            reindex_owed: !def.fulltext_indexes.is_empty()
+                && crate::definition::migration::reindex_owed(systemstore, &def.collection_id)
+                    .await?,
+            ..Self::default()
+        })
     }
 
     /// Statuses with `actions` and no reindex owed.
