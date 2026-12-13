@@ -8,6 +8,8 @@ use nuclei::time::timeout;
 use serde::Serialize;
 use testo::prelude::*;
 
+mod conflict_target;
+
 const LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -53,7 +55,15 @@ fn run_having(action: Having) {
     );
 }
 
-async fn check_having(edge: edge::Edge, action: Having) {
+trait Session {
+    type Output;
+    async fn exchange(self, client: TcpStream) -> Result<Self::Output, WireError>;
+}
+
+async fn run_session<S>(edge: edge::Edge, session: S) -> S::Output
+where
+    S: Session,
+{
     let root = tempfile::tempdir().unwrap();
     let mut config = cli::config::Config {
         rootdir: root.path().to_path_buf(),
@@ -73,6 +83,17 @@ async fn check_having(edge: edge::Edge, action: Having) {
     let shutdown = node.shutdown_tx.clone();
     drop(pg_reservation);
     let task = edge.spawn(node.run());
+    let responses = timeout(LIMIT, async {
+        let client = connect(&edge, pg_address).await?;
+        session.exchange(client).await
+    })
+    .await;
+    shutdown.send(()).await.unwrap();
+    timeout(LIMIT, task).await.unwrap().unwrap().unwrap();
+    responses.expect("PG session timed out").unwrap()
+}
+
+async fn check_having(edge: edge::Edge, action: Having) {
     let cases: &[(&str, &str, Expected)] = match action {
         Having::ExactEquality => &[
             (
@@ -175,10 +196,7 @@ async fn check_having(edge: edge::Edge, action: Having) {
             ),
         ],
     };
-    let responses = timeout(LIMIT, query_groups(&edge, pg_address, cases)).await;
-    shutdown.send(()).await.unwrap();
-    timeout(LIMIT, task).await.unwrap().unwrap().unwrap();
-    let responses = responses.expect("PG queries timed out").unwrap();
+    let responses = run_session(edge, cases).await;
     for ((_, predicate, expected), response) in cases.iter().zip(responses) {
         match (expected, response) {
             (Expected::Rows(expected), Ok(mut rows)) => {
@@ -214,11 +232,7 @@ enum WireError {
     Server(Vec<u8>),
 }
 
-async fn query_groups(
-    edge: &edge::Edge,
-    address: SocketAddr,
-    cases: &[(&str, &str, Expected)],
-) -> Result<Vec<Result<Vec<String>, WireError>>, WireError> {
+async fn connect(edge: &edge::Edge, address: SocketAddr) -> Result<TcpStream, WireError> {
     let mut client = loop {
         match TcpStream::connect(address).await {
             Ok(client) => break client,
@@ -234,29 +248,39 @@ async fn query_groups(
         .await?;
     client.write_all(startup).await?;
     read_rows(&mut client).await?;
+    Ok(client)
+}
 
-    sql(
+impl Session for &[(&str, &str, Expected)] {
+    type Output = Vec<Result<Vec<String>, WireError>>;
+
+    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+        let cases = self;
+
+        sql(
         &mut client,
         "CREATE TABLE Readings (bucket TEXT, discount DOUBLE PRECISION, other DOUBLE PRECISION)",
     )
     .await?;
-    sql(
-        &mut client,
-        "INSERT INTO Readings (bucket, discount, other) \
+        sql(
+            &mut client,
+            "INSERT INTO Readings (bucket, discount, other) \
          VALUES ('tiny', 0.00000000000000001, 1.0), ('zero', 0.0, 2.0), ('zero', 0.0, 3.0), \
                 ('many', 1.0, 4.0), ('many', 1.0, 5.0)",
-    )
-    .await?;
-    let mut responses = Vec::with_capacity(cases.len());
-    for (projection, predicate, _) in cases {
-        let query =
-            format!("SELECT bucket, {projection} FROM Readings GROUP BY bucket HAVING {predicate}");
-        match sql(&mut client, &query).await {
-            Err(error @ WireError::Io(_)) => return Err(error),
-            response => responses.push(response),
+        )
+        .await?;
+        let mut responses = Vec::with_capacity(cases.len());
+        for (projection, predicate, _) in cases {
+            let query = format!(
+                "SELECT bucket, {projection} FROM Readings GROUP BY bucket HAVING {predicate}"
+            );
+            match sql(&mut client, &query).await {
+                Err(error @ WireError::Io(_)) => return Err(error),
+                response => responses.push(response),
+            }
         }
+        Ok(responses)
     }
-    Ok(responses)
 }
 
 async fn sql(client: &mut TcpStream, query: &str) -> Result<Vec<String>, WireError> {
