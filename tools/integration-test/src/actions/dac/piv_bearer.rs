@@ -148,6 +148,7 @@ impl Op for PivBearer {
                 signing: None,
                 txn: None,
                 origin: None,
+                collection_version: None,
             };
             let node = state.node_on(node)?;
             let response = state.block_on(
