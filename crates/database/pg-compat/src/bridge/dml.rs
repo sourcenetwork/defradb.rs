@@ -41,6 +41,11 @@ pub(crate) fn translate_query(
         return join::translate_join(select, query);
     }
 
+    // Validate grouped HAVING even when no recognized aggregate is projected.
+    if select.having.is_some() && aggregate::has_group_by(select) {
+        return aggregate::translate_group_by(select, query);
+    }
+
     // Check for aggregates in projection
     if aggregate::is_aggregate_query(select) {
         if aggregate::has_group_by(select) {
