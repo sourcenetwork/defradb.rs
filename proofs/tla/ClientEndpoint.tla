@@ -1,6 +1,11 @@
 ---- MODULE ClientEndpoint ----
 \* A client checks its endpoint before authentication can contact the node.
 \* A typo must not downgrade an identity-bearing request to plain HTTP.
+\* Rust: crates/entry-points/cli/src/commands/client/http_client/mod.rs
+\* validate_endpoint (the scheme, host and suffix checks);
+\* crates/entry-points/cli/src/commands/client/mod.rs ClientArgs::execute
+\* (validation before identity setup), get_url and has_url_scheme (a supplied
+\* scheme is kept, never rewritten).
 EXTENDS TLC
 \* Negative controls omit either the scheme or host check.
 CONSTANTS CheckScheme, CheckHost, CheckSuffix, PreserveScheme
