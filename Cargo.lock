@@ -11965,6 +11965,7 @@ name = "workers"
 version = "0.5.0"
 dependencies = [
  "libc",
+ "mantra-macros",
  "rapidhash",
  "regolith",
  "thiserror 2.0.21",
