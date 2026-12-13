@@ -16,8 +16,8 @@ use crate::access::nac::acting_did;
 use crate::database::DB;
 use crate::error::Error;
 use crate::nac::{
-    NacCaller, NacChange, NacCollectionRelation, NacCollectionRelationshipRequest, NacRelation,
-    NacRelationshipRequest, NacTarget,
+    NacCaller, NacChange, NacCollectionLookup, NacCollectionRelation,
+    NacCollectionRelationshipRequest, NacRelation, NacRelationshipRequest, NacTarget,
 };
 
 pub use error::NodeAcpError;
@@ -264,12 +264,29 @@ where
             NacChange::Add => NodePermission::NacRelationAdd,
             NacChange::Remove => NodePermission::NacRelationDelete,
         };
+        // A definition that fails to decode still leaves the collection ID in
+        // its name and version indexes, which is what its owner relation is
+        // stored on, so the owner can be recognised without the definition.
+        // Only a caller with an identity can be its owner (or a node admin,
+        // whose authority is checked before the collection), and an anonymous
+        // caller is refused before the ID is read, so it never pays for the
+        // index scan that finds it.
         let collection_lookup = if request.collection.is_empty() {
-            Ok(None)
+            NacCollectionLookup::Missing
         } else {
-            txn.get_collection(&request.collection)
-                .await
-                .map(|opt| opt.map(|c| c.collection_id().to_string()))
+            match txn.get_collection(&request.collection).await {
+                Ok(Some(collection)) => {
+                    NacCollectionLookup::Found(collection.collection_id().to_owned())
+                }
+                Ok(None) => NacCollectionLookup::Missing,
+                Err(error) => NacCollectionLookup::Unreadable {
+                    error,
+                    object_id: match caller.identity {
+                        Some(_) => txn.collection_id_from_indexes(&request.collection).await,
+                        None => Ok(None),
+                    },
+                },
+            }
         };
         let acpstore = txn.acpstore().map_err(NodeAcpError::from)?;
         let (existed_or_found, object_id) = match nac

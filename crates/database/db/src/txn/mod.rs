@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::index::vector::engine::diskann::CodeCaches;
 use storage::corekv::{IterOptions, Key, OnAbort, OnCommit, Store};
-use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
+use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
 
 mod attempt;
 mod catalog;
@@ -26,6 +26,12 @@ pub(crate) mod held;
 pub(crate) mod lenses;
 pub(crate) mod owner;
 pub mod registry;
+#[cfg(test)]
+mod version_scan_tests;
+
+/// How many version index keys `DbTxn::collection_id_from_indexes` reads
+/// before it lets other tasks on the worker run.
+const VERSION_SCAN_YIELD_EVERY: u32 = 256;
 
 pub(crate) struct ProjectionInputs(pub query::prepared::PreparedInputMemo);
 
@@ -813,6 +819,88 @@ where
             "Collection version_id found but definition missing"
         );
         Ok(None)
+    }
+
+    /// The collection ID of the collection named `name`, read from the name
+    /// index (`/collection/name/{name}` -> version ID) and the version index
+    /// (`/collection/version/{collection_id}/{version_id}`) alone, never from
+    /// the stored definition: how a collection whose definition cannot be
+    /// decoded is still named. `None` when no collection has the name, the
+    /// name still holds a legacy inline definition, or the version index does
+    /// not name exactly one collection for its version. A migration's
+    /// placeholder can leave its own entry for the same version, under
+    /// `ORPHAN_COLLECTION_ID` (skipped) or under another collection's ID (two
+    /// collections claim the version, so neither is chosen). An entry for the
+    /// version whose collection ID is empty or not UTF-8 is a claimant that
+    /// cannot be told apart, so it too leaves the version named by none.
+    pub(crate) async fn collection_id_from_indexes(&self, name: &str) -> Result<Option<String>> {
+        let systemstore = self.systemstore()?;
+        let Some(version_id) = systemstore
+            .get(&CollectionNameKey::new(name).bytes())
+            .await
+            .map_err(Error::from)?
+        else {
+            return Ok(None);
+        };
+        let version_id = match std::str::from_utf8(&version_id) {
+            Ok(version_id) if !version_id.is_empty() && !version_id.starts_with('{') => version_id,
+            _ => return Ok(None),
+        };
+        let prefix = CollectionVersionKey::version_prefix();
+        let opts = IterOptions::new()
+            .with_prefix(prefix.clone())
+            .with_keys_only(true);
+        let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
+        let mut claimants: Vec<String> = Vec::new();
+        let mut damaged = false;
+        // Any caller, an anonymous one included, can reach this scan before it
+        // is authorized, and it reads every collection's versions, so it lets
+        // the other tasks on the worker run after each slice of keys.
+        let mut budget = workers::Budget::new(VERSION_SCAN_YIELD_EVERY);
+        let scanned = loop {
+            match iter.next().await {
+                Ok(Some(kv)) => {
+                    budget.spend(1).await;
+                    // The version is compared as bytes, before the collection
+                    // ID is decoded, so a damaged claimant of this version is
+                    // seen rather than skipped.
+                    let Some(rest) = kv.key.strip_prefix(prefix.as_slice()) else {
+                        continue;
+                    };
+                    let Some(split) = rest.iter().rposition(|byte| *byte == b'/') else {
+                        continue;
+                    };
+                    if &rest[split + 1..] != version_id.as_bytes() {
+                        continue;
+                    }
+                    match std::str::from_utf8(&rest[..split]) {
+                        Ok(schema::ORPHAN_COLLECTION_ID) => {}
+                        Ok(collection_id) if !collection_id.is_empty() => {
+                            if !claimants.iter().any(|claimant| claimant == collection_id) {
+                                claimants.push(collection_id.to_owned());
+                            }
+                        }
+                        _ => damaged = true,
+                    }
+                }
+                Ok(None) => break Ok(()),
+                Err(error) => break Err(Error::Storage(error)),
+            }
+        };
+        let closed = iter.close().await;
+        scanned?;
+        closed.map_err(Error::Storage)?;
+        if damaged || claimants.len() > 1 {
+            tracing::warn!(
+                collection_name = %name,
+                version_id = %version_id,
+                claimants = ?claimants,
+                damaged,
+                "the version index names no single collection for the version; naming none"
+            );
+            return Ok(None);
+        }
+        Ok(claimants.pop())
     }
 
     /// Load all collections from SystemStore into the cache.
