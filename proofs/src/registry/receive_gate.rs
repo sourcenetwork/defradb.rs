@@ -28,7 +28,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
-        // A node in Vera mode refuses an unsigned document of a collection
+        // A signed-only node refuses an unsigned document of a collection
         // under a policy when its push arrives, before the filter is asked:
         // nothing is stored or fetched, the sender is answered with the
         // refusal and the node counts it.
@@ -38,7 +38,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/p2p/src/sync/coordinator/receive_gate.rs SyncCoordinator::arrival_refusal; crates/database/p2p/src/sync/coordinator/event_handler/pushlog.rs build_pushlog_reply; crates/database/db/src/receive_gate.rs DbReceiveGate::refusal; crates/database/db/src/merge/unsigned.rs refuses_unsigned",
         model_ref: "MC_ReceiveGate_{Green,Red_UnsignedThrough}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/database/p2p/tests/unit/arrival_refusal.rs a_two_stream_push_refused_as_unsigned_is_answered_and_counted, a_pushlog_request_refused_as_unsigned_is_answered_and_counted, a_gossip_head_refused_as_unsigned_is_dropped_and_counted, a_push_the_gate_does_not_refuse_is_handled_as_before; crates/database/db/tests/merge/receive_gate.rs a_node_in_vera_mode_refuses_an_unsigned_head_of_a_policy_collection, a_node_outside_vera_mode_refuses_no_unsigned_head",
+        bound_by: "crates/database/p2p/tests/unit/arrival_refusal.rs a_two_stream_push_refused_as_unsigned_is_answered_and_counted, a_pushlog_request_refused_as_unsigned_is_answered_and_counted, a_gossip_head_refused_as_unsigned_is_dropped_and_counted, a_push_the_gate_does_not_refuse_is_handled_as_before; crates/database/db/tests/merge/receive_gate.rs a_signed_only_gate_refuses_an_unsigned_head_of_a_policy_collection, a_gate_that_is_not_signed_only_refuses_no_unsigned_head",
     },
     Property {
         // gate_fetched judges only roots with a resident pending record. Pulls

@@ -12,7 +12,7 @@
 \* deciding value is at hand when it arrives, or only in its CAR, is chosen
 \* by the world.
 \*
-\* The node may also be in Vera mode, where it takes only signed documents
+\* The node may also be signed-only, where it takes only signed documents
 \* into a collection under a policy. Whether a pushed document is such an
 \* unsigned one is written on its head, so the node sees it the moment the
 \* push arrives, before the filter is asked. That refusal is not silent: the
@@ -65,7 +65,7 @@ Docs == {"a", "b"}
 
 \* truth: per document, what a check that sees its deciding value says.
 \* unsigned: per document, whether it is an unsigned document of a
-\*   collection under a policy pushed to a node in Vera mode (what
+\*   collection under a policy pushed to a signed-only node (what
 \*   refuses_unsigned answers on its head).
 \* atHand: per document, whether that value is at hand on arrival (the head,
 \*   a CAR sent with it, or the local store hold it).
