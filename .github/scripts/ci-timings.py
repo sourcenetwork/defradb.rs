@@ -12,7 +12,7 @@ import subprocess
 import time
 
 
-WORKFLOWS = ("ci.yml", "native-consumer.yml", "ci-macos.yml")
+WORKFLOWS = ("ci.yml", "ci-macos.yml")
 OPTIONAL_CI = (
     "Feature tests", "Feature checks", "WASM Build Check", "Lean Conformance",
     "Conformance", "Integration (", "Testo (rust-http)",
@@ -74,8 +74,6 @@ def workflow_runs(repo, workflow, start, end):
 
 
 def workflow_group(workflow, event, jobs):
-    if workflow == "native-consumer.yml":
-        return f"Native ACP / {event}" if "Native ACP consumer" in jobs else None
     if workflow == "ci-macos.yml":
         if any("macos-fred" in name for name in jobs):
             return "macOS / Tart"

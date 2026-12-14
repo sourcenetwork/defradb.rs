@@ -67,8 +67,8 @@ jobs:
     steps:
       - run: echo "A maintainer approved this run."
 
-  # The one approval covers every pull request workflow. CI (macOS), the quick
-  # benchmark and the native consumer each ended waiting on it
+  # The one approval covers every pull request workflow. CI (macOS) and the quick
+  # benchmark each ended waiting on it
   # (ci-approved.yml), so re-run the newest run of each that left that notice.
   start-waiting:
     name: Start waiting workflows
@@ -85,7 +85,7 @@ jobs:
             const sha = context.payload.pull_request.head.sha;
             const deadline = Date.now() + 10 * 60 * 1000;
             const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-            for (const workflow of ['ci-macos.yml', 'perf-pr.yml', 'native-consumer.yml']) {
+            for (const workflow of ['ci-macos.yml', 'perf-pr.yml']) {
               let run = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: workflow, head_sha: sha, event: 'pull_request', per_page: 1 })).data.workflow_runs[0];
               if (!run) continue;
               // Only a finished run can be re-run; its approval check ends within seconds.
@@ -306,18 +306,14 @@ jobs:
               cargo clippy -p cli --no-default-features --features release-full --all-targets -- -D warnings
               cargo clippy -p cli --no-default-features --all-targets -- -D warnings
           # The optional checks run in three jobs, grouped by the features they share, so
-          # each build reuses its group's compilation and no job runs all thirteen in a row.
+          # each build reuses its group's compilation.
           - group: optional-otel
             commands: |
               cargo clippy -p telemetry --features otlp --all-targets -- -D warnings
               cargo clippy -p cli --features otel --all-targets -- -D warnings
               cargo clippy -p defra-node --features otel --all-targets -- -D warnings
-          - group: optional-vera
+          - group: optional-model-trace
             commands: |
-              cargo clippy -p vera-embedded --features node --all-targets -- -D warnings
-              cargo clippy -p defra-node --features embedded-vera --all-targets -- -D warnings
-              cargo clippy -p defra-node --features embedded-vera,p2p --all-targets -- -D warnings
-              cargo clippy -p cli --features embedded-vera --all-targets -- -D warnings
               cargo clippy -p cli --features model-trace --all-targets -- -D warnings
           - group: minimal
             commands: |
@@ -643,11 +639,11 @@ jobs:
     needs: ci-scope
     if: ${{ !cancelled() && !failure() && fromJson(needs.ci-scope.outputs.run).feature_tests }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
-    # Three jobs, grouped by the features they share, instead of nine runs in a row.
+    # Two jobs, grouped by the features they share.
     strategy:
       fail-fast: false
       matrix:
-        group: [telemetry-cli, vera, p2p]
+        group: [telemetry-cli, p2p]
     steps:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
@@ -668,30 +664,6 @@ jobs:
         run: |
           cargo nextest run --cargo-profile super-dev -p telemetry --features otlp
           cargo nextest run --cargo-profile super-dev -p cli --features otel --test telemetry_dedup
-          cargo nextest run --cargo-profile super-dev -p cli --features embedded-vera --test embedded_vera --test embedded_vera_config --test vera_mode_signing
-      - if: matrix.group == 'vera'
-        run: |
-          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --test hosted_node --test node_placement
-          cargo nextest run --cargo-profile super-dev -p defra-node --features embedded-vera,http --test embedded_vera
-          # The create gate scenario runs on an in-process Vera node and needs no verad and no
-          # CLI binary, so the nextest setup scripts are told not to build them.
-          DEFRA_RUST_BINARY=/usr/bin/false DEFRA_VERA_BINARY=/usr/bin/false \
-            cargo nextest run --cargo-profile super-dev -p integration-test --test vera -E 'test(/^create_gate::/)'
-          cargo nextest run --cargo-profile super-dev -p defra-node --features embedded-vera,p2p --test embedded_vera_replication
-      # Ignored for its length: a node runs past its retained history for minutes.
-      - if: matrix.group == 'vera' && github.event_name == 'schedule'
-        run: |
-          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --run-ignored only \
-            -E 'test(=host::pruned_tests::a_device_request_names_the_genesis_after_block_one_is_pruned)'
-      - if: matrix.group == 'vera'
-        # A purge of `defradb start` resets the embedded Vera node too; the
-        # testo test skips under a defradb built without the feature.
-        run: |
-          cargo build --profile super-dev -p cli --features embedded-vera --bin defradb --target-dir target/embedded-vera
-          cargo nextest run --cargo-profile super-dev -p integration-test --test testo -E 'test(=node::purge::purge_removes_the_embedded_vera_state)'
-        env:
-          DEFRA_RUST_BINARY: ${{ github.workspace }}/target/embedded-vera/super-dev/defradb
-          DEFRA_CLIENT: rust-http
       - if: matrix.group == 'p2p'
         run: |
           cargo nextest run --cargo-profile super-dev -p defra-node --features p2p
@@ -723,8 +695,6 @@ jobs:
         run: cargo clippy -p defra-wasm --target wasm32-unknown-unknown --all-targets -- -D warnings
       - name: Clippy (wasm32, no default features)
         run: cargo clippy -p defra-wasm --target wasm32-unknown-unknown --no-default-features --all-targets -- -D warnings
-      - name: Check Vera provider interfaces and delegation (wasm32)
-        run: cargo check -p vera --target wasm32-unknown-unknown --lib
       - name: Check the backup codec builds without zstd (wasm32)
         run: cargo check -p car --target wasm32-unknown-unknown
       - name: Install wasm-pack
@@ -1103,9 +1073,6 @@ jobs:
       # A failing scenario shows its in-process nodes' P2P trace.
       DEFRA_TEST_TRACE: p2p=debug,defra_p2p_adapter=debug,defra_pinc=debug,warn
       TESTO_FILTER: binary(testo)
-      # Not run here: vera, whose cluster needs the verad validator binary
-      # from vera.rs, which CI does not build; the feature tests run vera's
-      # create_gate scenarios, which need none.
       LEGACY_FILTER: >-
         binary(legacy) & test(/^(http_contract|issue1194_repro)::/)
       # Go gives Foo the wrong ID beside FooBar only in some runs (#2528), so a

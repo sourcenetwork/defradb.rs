@@ -13,19 +13,13 @@ ignore = [
     # under which it can be removed. Narrowed as part of #705.
     # ------------------------------------------------------------------
 
-    # derivative — unmaintained. Pulled by ark-ec 0.4 through decaf377 in
-    # vera.rs (vera-crypto). Removable when decaf377 moves to ark-ec 0.5+.
-    "RUSTSEC-2024-0388",
-
     # fxhash — unmaintained. Pulled by bm25 2.3.x (full-text search).
     # Our direct bm25 dep is already pinned to the latest workspace
     # version; upstream bm25 would need to switch its internal hasher
     # (e.g. to ahash) before this can be removed.
     "RUSTSEC-2025-0057",
 
-    # paste — unmaintained. Pulled by alloy-primitives (backbone repo,
-    # ACP light client). Removable when alloy migrates off paste; our
-    # direct alloy pin is already at the latest workspace version.
+    # paste — unmaintained. Pulled by integration-test.
     "RUSTSEC-2024-0436",
 
     # unsafe-libyaml — unmaintained. Pulled by serde_yaml 0.9, itself
@@ -38,43 +32,6 @@ ignore = [
     # atomics. Removable when postcard moves to heapless 0.8+.
     "RUSTSEC-2023-0089",
 
-    # ------------------------------------------------------------------
-    # Vulnerabilities unreachable from our feature set, or blocked on an
-    # upstream release. Tracked in #1874; each entry names the unblocking
-    # condition.
-    # ------------------------------------------------------------------
-
-    # crypto-bigint 0.5.5 has no patched release in its 0.5 line. It is
-    # required by elliptic-curve 0.13 through k256 and alloy. The 0.7
-    # dependency is patched in Cargo.lock.
-    # Remove when these upstream consumers move to patched RustCrypto
-    # releases; the remaining timing side-channel exposure is tracked in #2261.
-    { id = "RUSTSEC-2026-0387", reason = "Unpatched crypto-bigint 0.5 dependency through elliptic-curve 0.13; upstream migration tracked in #2261" },
-
-    # h2 0.3 and rustls-webpki 0.101 — pulled by reqwest 0.11 inside
-    # tendermint-rpc 0.40.4 (vera's Cosmos client), already the latest
-    # release. Reached only over TLS to the configured Cosmos RPC endpoint.
-    # Removable when tendermint-rpc moves to reqwest 0.12.
-    "RUSTSEC-2026-0258",
-    "RUSTSEC-2026-0098",
-    "RUSTSEC-2026-0099",
-    "RUSTSEC-2026-0104",
-    # emSign intermediates: 0.101 has no fix; our direct 0.103 is on 0.103.16.
-    "RUSTSEC-2026-0382",
-    # rustls 0.21 from the same reqwest 0.11. 0346 needs a custom session
-    # store that logs with Debug, which we don't have; 0349 is fixed only in
-    # rustls 0.23.46, which our direct rustls is already on.
-    "RUSTSEC-2026-0346",
-    "RUSTSEC-2026-0349",
-
-    # zstd 0.13 and zstd-safe 7 — pulled only by commonware-storage from the
-    # iverc/commonware-upstream fork, through vera.rs and backbone's
-    # acp-light-client (pinned revs). It calls bulk::Decompressor (one-shot
-    # DCtx::decompress) and CCtx, never stream::raw with_context (0391) or
-    # DCtx::decompress_stream (0403). zstd-sys is already on the patched 2.1.2.
-    # Remove when the fork moves to zstd 0.14.3 and vera.rs and backbone repin (#2298).
-    { id = "RUSTSEC-2026-0391", reason = "commonware-storage fork still on zstd 0.13; unreachable call; #2298" },
-    { id = "RUSTSEC-2026-0403", reason = "commonware-storage fork still on zstd-safe 7; no decompress_stream; #2298" },
     { id = "RUSTSEC-2026-0543", reason = "chrono 0.4 is unmaintained and pulled by the current schema/date ecosystem; migration tracked separately" },
 ]
 
@@ -94,23 +51,14 @@ allow = [
     "OpenSSL",
     "CDLA-Permissive-2.0",
 ]
-# BUSL-1.1 crates vera.rs depends on (acp-rs, its Zanzibar engine and Orbis
-# reporting), pinned to the versions vera.rs's own deny.toml allows.
-exceptions = [
-    { name = "sourcenetwork-acp", version = "=0.0.1", allow = ["BUSL-1.1"] },
-    { name = "orbis-reporting", version = "=0.0.3", allow = ["BUSL-1.1"] },
-    { name = "sourcenetwork-zanzi", version = "=0.0.1", allow = ["BUSL-1.1"] },
-]
+exceptions = []
 
 [bans]
 multiple-versions = "warn"
 allow = []
 # dashmap is banned in this codebase: the concurrent map is
 # regolith::sync::HopscotchMap (kovan's), plain maps are rapidhash's. No
-# workspace crate names it. The copy in the graph comes in only through
-# third-party crates, each allowed behind its own wrapper and removable only
-# upstream: governor and commonware-parallel, pulled by commonware through
-# vera.rs and backbone's acp-light-client (pinned revs).
+# workspace crate names it.
 # No crate of ours depends on tokio: nuclei runs our tasks, timers and
 # sockets, and a library that needs a tokio runtime is reached through
 # `edge::compat` (async-compat and the runtime it enters, `edge`'s alone). tokio stays in the graph only
@@ -121,7 +69,7 @@ allow = []
 # Regenerate the third-party list with
 #   cargo tree -i tokio -e normal,build --depth 1 --workspace --target all
 deny = [
-    { name = "dashmap", wrappers = ["commonware-parallel", "governor"] },
+    { name = "dashmap" },
     { name = "async-compat", wrappers = ["edge"] },
     # pinc is the only P2P transport; neither stack may come back.
     { name = "libp2p" },
@@ -130,16 +78,12 @@ deny = [
         # The test harness, driven from tokio runtimes outside this workspace too.
         "defra-harness",
         # Third-party crates that are themselves network or runtime code.
-        "async-compat", "axum", "commonware-macros",
-        "commonware-runtime", "commonware-utils", "edge", "h2",
+        "async-compat", "axum", "edge", "h2",
         "hyper", "hyper-rustls", "hyper-tls", "hyper-util",
-        "jsonrpsee-client-transport",
-        "jsonrpsee-core", "jsonrpsee-server",
         "n0-future", "opentelemetry_sdk",
         "pgwire", "reqwest",
         "tokio-native-tls", "tokio-rustls", "tokio-stream", "tokio-tungstenite",
-        "tokio-util", "tower", "vera-backend", "vera-client",
-        "vera-consensus", "vera-jsonrpc", "vera-light-client", "vera-node",
+        "tokio-util", "tower",
         "wasm-bindgen-futures",
     ] },
 ]
@@ -166,31 +110,24 @@ skip = [
     # sha2 0.11 — multihash-codetable 0.2.2 requires sha2 0.11 and sits
     # in the CID path via crates/engine/blockstore; ed25519-dalek 3, k256
     # 0.14 and p256 0.14 pull it too. Ours is declared on the 0.10 line,
-    # which vera.rs's stack and p2p are written against, so 0.11 is the
+    # which p2p is written against, so 0.11 is the
     # second version.
     { crate = "sha2@0.11.1", reason = "multihash-codetable 0.2.2, ed25519-dalek 3, k256/p256 0.14 need 0.11; our declaration is 0.10" },
 
-    # reqwest 0.12 — vera.rs's vera-client and vera-light-client (pinned
-    # revs), and the test harness beside them. Ours is 0.13.
-    { crate = "reqwest@0.12.28", reason = "vera-client and vera-light-client at their pinned revs; defra-harness" },
+    # reqwest 0.12 — the test harness. Ours is 0.13.
+    { crate = "reqwest@0.12.28", reason = "defra-harness" },
 
     # rand / getrandom — every major has third-party dependents that
-    # pin it: ring on getrandom 0.2 and rand 0.8, opentelemetry_sdk and
-    # governor on rand 0.9. The workspace is on rand 0.10, with commonware
-    # and pgwire.
-    { crate = "rand@0.8.8", reason = "ark-std 0.4, soketto, portpicker, and vera.rs's vera-client, vera-config and vera-harness" },
-    { crate = "rand@0.9.5", reason = "governor, opentelemetry_sdk, tungstenite 0.26" },
-    { crate = "getrandom@0.2.17", reason = "ring, rand_core 0.6, commonware" },
-    { crate = "getrandom@0.3.4", reason = "rand_core 0.9 under ahash, governor" },
+    # pin it: ring on getrandom 0.2 and rand 0.8, opentelemetry_sdk
+    # on rand 0.9. The workspace is on rand 0.10, with pgwire.
+    { crate = "rand@0.8.8", reason = "portpicker" },
+    { crate = "rand@0.9.5", reason = "opentelemetry_sdk" },
+    { crate = "getrandom@0.2.17", reason = "ring, rand_core 0.6" },
+    { crate = "getrandom@0.3.4", reason = "rand_core 0.9 under ahash" },
 
-    # sysinfo 0.33 — defra-perf (the benches and defra-wasm) keeps 0.33
-    # while commonware-runtime, under vera, is on 0.39.
-    { crate = "sysinfo@0.33.1", reason = "defra-perf; commonware-runtime is on 0.39" },
-
-    # thiserror 1 — graphql-parser 0.4, jni 0.21, regolith 0.2 and
-    # orbis-reporting. No first-party crate declares v1; the duplicate is
-    # entirely third-party.
-    { crate = "thiserror@1.0.69", reason = "graphql-parser, jni, regolith, orbis-reporting; no first-party declaration remains" },
+    # thiserror 1 — graphql-parser 0.4 and regolith 0.2. No first-party
+    # crate declares v1; the duplicate is entirely third-party.
+    { crate = "thiserror@1.0.69", reason = "graphql-parser, regolith; no first-party declaration remains" },
 ]
 skip-tree = []
 

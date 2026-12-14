@@ -6,8 +6,8 @@
 # would pull the CLI's pinc into every tree.
 set -euo pipefail
 
-# Always one package: `-p defra-node`, `-p cli`, `-p db`, `-p ffi`,
-# `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
+# Always one package: `-p defra-node`, `-p cli`, `-p db`, `-p ffi`
+# or `-p defra-pinc`. Workspace trees are forbidden.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 assert_present() {
@@ -46,7 +46,6 @@ unique_crate_names() {
     | awk '{print $1}' | grep -v '^(*)' | sort -u | wc -l
 }
 
-assert_present defra-node vera
 assert_present defra-node wasmtime
 assert_present defra-node cranelift-codegen
 # The CLI always runs P2P, over pinc.
@@ -56,17 +55,9 @@ assert_present cli pinc
 # transport.
 assert_absent defra-node pinc
 assert_absent db pinc --no-default-features --features native
-# Vera clients stay off arkworks (vera-client default features).
-assert_absent defra-node ark-bls12-381
-assert_absent defra-node ark-ff
-assert_absent defra-node ark-bls12-381 --features embedded-vera
 
-# Lean local-ACP + native host. No Vera, no Wasmtime, no transport. Its TLS
+# Lean local-ACP + native host. No Wasmtime, no transport. Its TLS
 # stack runs on AWS-LC, which offers the hybrid key exchange.
-assert_absent defra-node vera --no-default-features --features native
-assert_absent defra-node acp-light-client --no-default-features --features native
-assert_absent defra-node commonware-cryptography --no-default-features --features native
-assert_absent defra-node cosmrs --no-default-features --features native
 assert_absent defra-node wasmtime --no-default-features --features native
 assert_absent defra-node cranelift-codegen --no-default-features --features native
 assert_absent defra-node pinc --no-default-features --features native
@@ -83,45 +74,17 @@ assert_absent defra-node tokio-util --no-default-features --features native,http
 assert_absent defra-pinc tokio
 assert_absent defra-pinc hyper
 
-# Lean-embedded ffi (#1345): pinc in, wasmtime/vera out.
+# Lean-embedded ffi (#1345): pinc in, wasmtime out.
 LEAN_FFI=(--no-default-features --features "native,p2p")
 assert_present ffi pinc "${LEAN_FFI[@]}"
 assert_absent  ffi wasmtime "${LEAN_FFI[@]}"
-assert_absent  ffi vera "${LEAN_FFI[@]}"
-assert_absent  ffi cosmrs "${LEAN_FFI[@]}"
 
 # No-transport ffi (#1653): no pinc anywhere in the graph.
 assert_absent ffi pinc --no-default-features --features native
 
-# Default ffi carries pinc and Lens migrations, and no Vera client: no FFI
-# option configures one.
+# Default ffi carries pinc and Lens migrations.
 assert_present ffi pinc
-assert_absent ffi vera
 assert_present ffi wasmtime
-
-# Delegation minting (#3038) builds wherever a client runs: no vera.rs client
-# or Commonware runtime (which does not build for Windows), no keyring (the
-# upstream crate links the OS keyring), no network runtime. `--target all`
-# also takes in target-specific dependencies no real target selects.
-assert_graph_free_of() {
-  local crate=$1 target=$2 graph pkg
-  shift 2
-  graph="$(cargo tree -p "$crate" -e normal --locked --target "$target" --prefix none)"
-  for pkg in "$@"; do
-    if grep -q "^${pkg} v" <<<"$graph"; then
-      echo "error: unexpected ^${pkg} v in ${crate} --target ${target} tree" >&2
-      cargo tree -p "$crate" -e normal --locked --target "$target" -i "$pkg" >&2 || true
-      exit 1
-    fi
-  done
-  echo "ok: ${crate} --target ${target} has none of: $*"
-}
-for target in all x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
-  assert_graph_free_of vera-delegation "$target" \
-    commonware-runtime commonware-glue commonware-consensus commonware-p2p commonware-storage \
-    vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest \
-    ark-bls12-381 ark-ec ark-ff ark-serialize ark-poly jubjub borsh orbis-reporting imbl prost
-done
 
 # Unique crate names. Log only — not a gate and not binary size. Main may move.
 echo "defra-node default unique crate names: $(unique_crate_names)"
