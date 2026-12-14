@@ -634,9 +634,7 @@ where
         context: &RequestContext,
         policy: &str,
     ) -> crate::Result<String> {
-        self.registry
-            .add_dac_policy_as(context, policy)
-            .await
+        self.registry.add_dac_policy_as(context, policy).await
     }
 
     async fn list_dac_policies_as(

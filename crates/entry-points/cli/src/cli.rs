@@ -106,7 +106,6 @@ pub struct Cli {
     )]
     pub acp_document_type: Option<crate::config::AcpDocumentType>,
 
-
     #[command(subcommand)]
     pub command: Command,
 }

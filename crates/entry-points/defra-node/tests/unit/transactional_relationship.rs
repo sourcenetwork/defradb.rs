@@ -571,10 +571,6 @@ fn an_observation_in_a_transaction_sees_its_own_relationship_changes() {
     .unwrap();
 }
 
-/// The same call on a remote provider that cannot join the transaction and
-/// stages the change in it as owed: accepted with every guard holding, and
-/// refused by each guard as on a bound provider.
-
 #[test]
 fn relationship_observation_uses_the_named_transactions_schema() {
     workers::block_on(async {

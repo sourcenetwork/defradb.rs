@@ -50,7 +50,6 @@ pub struct Node {
     pub(super) deferred_index_task: Option<db::Background>,
     pub(super) txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
-
     pub(super) http_server: Option<defra_http::Server>,
     /// A listener the caller bound for the HTTP server, served in place of
     /// binding the configured address.

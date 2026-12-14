@@ -297,12 +297,7 @@ where
         context: &RequestContext,
         requests: Vec<query::prepared::PreparedInputRequest>,
     ) -> query::error::Result<Vec<Arc<[u8]>>> {
-        crate::write::prepare::resolve_inputs(
-            &self.db,
-            context,
-            requests,
-        )
-        .await
+        crate::write::prepare::resolve_inputs(&self.db, context, requests).await
     }
 
     fn set_document_acp(&self, provider: Arc<dyn acp::DocumentACP>) {
@@ -356,8 +351,7 @@ where
                     return Err(error);
                 }
             };
-        let datastore =
-            crate::txn::bind_projection(datastore, context);
+        let datastore = crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,
@@ -379,14 +373,7 @@ where
         // it. Keys are never minted here: the builder asks the memo for them.
         let identity = self.create_identity(&collection, ordinal).await?;
         pipeline::seed_identity(&self.db, &mut doc, identity);
-        let computed = pipeline::compute(
-            &collection,
-            &doc,
-            identity,
-            context,
-            inputs,
-            false,
-        )?;
+        let computed = pipeline::compute(&collection, &doc, identity, context, inputs, false)?;
 
         let created = {
             let txn = &*self.shared_txn()?;
@@ -498,8 +485,7 @@ where
                     return Err(error);
                 }
             };
-        let datastore =
-            crate::txn::bind_projection(datastore, context);
+        let datastore = crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,
@@ -688,8 +674,7 @@ where
                     return Err(error);
                 }
             };
-        let datastore =
-            crate::txn::bind_projection(datastore, context);
+        let datastore = crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,

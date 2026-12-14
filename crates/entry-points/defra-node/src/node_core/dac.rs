@@ -10,7 +10,6 @@ use crate::ops::transaction_error;
 use crate::Result;
 
 impl NodeCore<'_> {
-
     /// Add the YAML `policy` as the identity acting in `context`, its
     /// creator, and return its ID.
     pub(crate) async fn add_dac_policy(
@@ -94,5 +93,4 @@ impl NodeCore<'_> {
             })
             .await
     }
-
 }

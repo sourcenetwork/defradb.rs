@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-
 #[cfg(feature = "http")]
 use db::{DEFAULT_TRANSACTION_CLEANUP_INTERVAL, DEFAULT_TRANSACTION_IDLE_TIMEOUT};
 
@@ -410,7 +409,6 @@ pub struct NodeConfig {
     pub development: bool,
     /// Deadline of each step of a request; `None` keeps the engine default.
     pub query_timeout: Option<Duration>,
-    /// Deadline for preparing remote relationship authority.
 
     /// The introspection cache; `None` keeps it on.
     pub introspection_cache: Option<bool>,

@@ -91,9 +91,7 @@ where
                 Err(query::error::QueryError::NeedsInput(request)) => {
                     inputs
                         .answer_wave(&request, |wave| {
-                            crate::write::prepare::resolve_inputs(
-                                &self.db, context, wave,
-                            )
+                            crate::write::prepare::resolve_inputs(&self.db, context, wave)
                         })
                         .await?;
                 }
@@ -276,10 +274,7 @@ where
         let datastore = txn.datastore().map_err(|error| {
             query::error::QueryError::execution(format!("failed to get datastore: {error}"))
         })?;
-        let datastore = crate::txn::bind_projection(
-            datastore,
-            &attempt.context,
-        );
+        let datastore = crate::txn::bind_projection(datastore, &attempt.context);
         let systemstore = txn.systemstore().map_err(|error| {
             query::error::QueryError::execution(format!("failed to get systemstore: {error}"))
         })?;

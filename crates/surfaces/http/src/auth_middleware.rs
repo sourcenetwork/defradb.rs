@@ -66,15 +66,10 @@ pub async fn auth_middleware(
     // context, so the JWT is verified only once per request.
     let authenticated = match permission {
         RoutePermission::Exempt => Authenticated::default(),
-        _ => {
-            match authenticate_headers(
-                request.headers(),
-                &state.origin_audiences,
-            ) {
-                Ok(authenticated) => authenticated,
-                Err(err) => return err.into_response(),
-            }
-        }
+        _ => match authenticate_headers(request.headers(), &state.origin_audiences) {
+            Ok(authenticated) => authenticated,
+            Err(err) => return err.into_response(),
+        },
     };
 
     let (_, context) = bind_caller(&mut request, authenticated, !is_exempt);
@@ -108,10 +103,7 @@ pub async fn authenticate_application(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let authenticated = match authenticate_headers(
-        request.headers(),
-        &state.origin_audiences,
-    ) {
+    let authenticated = match authenticate_headers(request.headers(), &state.origin_audiences) {
         Ok(authenticated) => authenticated,
         Err(error) => return error.into_response(),
     };

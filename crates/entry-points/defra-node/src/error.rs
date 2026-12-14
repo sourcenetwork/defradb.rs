@@ -128,9 +128,6 @@ pub enum Error {
     /// A document relationship operation was refused.
     #[error(transparent)]
     DocAcp(db::DocAcpError),
-    /// The on-chain provider could not be created.
-
-    /// The Vera node this node runs did not start or did not stop.
 
     /// A call did not run on the worker pool.
     #[error("{}", .0.caller_message())]

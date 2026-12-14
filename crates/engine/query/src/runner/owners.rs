@@ -1,4 +1,3 @@
-
 use defra_core::RequestContext;
 use identity::Did;
 use rapidhash::RapidHashSet;

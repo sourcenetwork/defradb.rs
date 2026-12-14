@@ -99,7 +99,7 @@ where
         #[cfg(feature = "p2p")]
         persistence,
         #[cfg(not(feature = "p2p"))]
-        persistence: _,
+            persistence: _,
         transport,
         edge: given_edge,
         signing: _,
@@ -171,9 +171,7 @@ where
     let runs_transport = !matches!(transport, TransportConfig::None);
     let network = NodeEdge::start(
         given_edge,
-        node_identity_did.is_some()
-            || serves_http
-            || runs_transport,
+        node_identity_did.is_some() || serves_http || runs_transport,
     )?;
 
     // The data path's worker pool comes before the store, which places its

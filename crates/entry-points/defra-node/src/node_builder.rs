@@ -348,38 +348,6 @@ impl NodeBuilder {
         self
     }
 
-    /// Configure the node to use document ACP backed by a vera.rs node.
-    ///
-    /// A node in Vera mode signs every block it writes: with no signing
-    /// configured it generates its identity, and
-    /// [`with_identity_only`](Self::with_identity_only) is refused at
-    /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
-    ///
-    /// Requires the `vera` feature (on by default).
-
-    /// Use a document ACP provider the host built, for example one over a
-    /// Vera node it runs itself. The node wires it as it wires
-    /// [`with_vera`](Self::with_vera): verified access decisions without
-    /// a cache, remote policies mirrored locally, owed registrations gated.
-    ///
-    /// A node in Vera mode signs every block it writes: with no signing
-    /// configured it generates its identity, and
-    /// [`with_identity_only`](Self::with_identity_only) is refused at
-    /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
-    ///
-    /// Requires the `vera` feature (on by default).
-
-    /// Run a single-validator Vera node in this process and use it for
-    /// document ACP. The node starts before document ACP is set up and stops
-    /// in [`Node::shutdown`](crate::Node::shutdown).
-    ///
-    /// A node in Vera mode signs every block it writes: with no signing
-    /// configured it generates its identity, and
-    /// [`with_identity_only`](Self::with_identity_only) is refused at
-    /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
-    ///
-    /// Requires the `embedded-vera` feature.
-
     /// Use an identity already registered in DefraDB's process-local signing registry.
     ///
     /// The caller must register the signer before calling [`NodeBuilder::build`].

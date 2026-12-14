@@ -38,7 +38,6 @@ use defra_core::RequestContext;
 
 pub use batch::BatchMutator;
 
-
 /// Document mutator that auto-commits transactions for each operation.
 ///
 /// This is useful for mutations that don't need explicit transaction control.
@@ -205,10 +204,7 @@ where
     ) -> query::error::Result<Vec<std::sync::Arc<[u8]>>> {
         match &self.prepared_inputs {
             Some(_inputs) => {
-                crate::write::prepare::resolve_inputs(
-                    &self.db, context, requests,
-                )
-                .await
+                crate::write::prepare::resolve_inputs(&self.db, context, requests).await
             }
             None => crate::write::prepare::resolve_inputs(&self.db, context, requests).await,
         }

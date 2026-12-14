@@ -6,7 +6,6 @@ use identity::Did;
 use storage::corekv::{MaybeSendSync, OnCommit, Store};
 use storage::namespace::Namespace;
 
-
 /// Trusted context for projecting an authorized document mutation. The
 /// provider is the node's configured document ACP, and the view belongs to
 /// the same transaction as the mutation. Native ACP remains authoritative.

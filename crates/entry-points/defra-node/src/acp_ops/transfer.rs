@@ -6,7 +6,6 @@
 //! behind the document's registration and the transaction's earlier
 //! changes on it, and sent after the commit (`proofs/tla/OwnerTransfer.tla`).
 
-
 use defra_core::RequestContext;
 use identity::Did;
 use query::txn::{txn_job, TransactionHandle, TransactionRegistry};

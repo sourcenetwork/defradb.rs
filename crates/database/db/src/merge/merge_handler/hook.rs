@@ -3,7 +3,6 @@ use defra_core::merge::{BlockMetadata, MergeOutcome};
 use defra_core::thread_bounds::{MaybeSend, MaybeSendSync};
 use schema::CollectionVersion;
 
-
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait CompositePostCommitAction: MaybeSend {

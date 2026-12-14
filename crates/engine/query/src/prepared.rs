@@ -435,7 +435,6 @@ pub(crate) fn prepared_doc_id(write: &WritePreparation) -> document::DocID {
     ))
 }
 
-
 pub trait AnswerWaveCallback<Fut>: FnOnce(Vec<PreparedInputRequest>) -> Fut
 where
     Fut: Future<Output = Result<Vec<Arc<[u8]>>>>,

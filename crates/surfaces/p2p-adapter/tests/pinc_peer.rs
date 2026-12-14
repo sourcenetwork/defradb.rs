@@ -17,7 +17,7 @@ async fn start_peer(
 
 async fn start_peer_with_bus(
     store: Arc<RegolithStore>,
-    strict: bool,
+    _strict: bool,
     event_bus: Arc<dyn events::Bus>,
 ) -> std::sync::Arc<PincPeer<RegolithStore>> {
     let database = Arc::new(
@@ -32,7 +32,7 @@ async fn start_peer_with_bus(
         defra_pinc::generate_seed().expect("peer key"),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     );
-    let mut config = PincPeerConfig::new(endpoint, document_acp, edge::testing::edge());
+    let config = PincPeerConfig::new(endpoint, document_acp, edge::testing::edge());
     Arc::new(
         PincPeer::start(store, database, event_bus, config)
             .await

@@ -2,8 +2,8 @@
 //! License: AGPL-3.0-only OR LicenseRef-BSL-tests. Copyright 2026 Democratized Data Foundation.
 
 use integration_test::actions::{
-    AddCollection, AddCollectionSubscription, AddDACPolicy, AddDoc, ConnectPeers, GetCollections,
-    ListP2PCollections, NewNode, Request, WaitForPeersEvents, WaitForSync,
+    AddCollection, AddCollectionSubscription, AddDACPolicy, ConnectPeers, GetCollections,
+    ListP2PCollections, NewNode, WaitForPeersEvents,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};

@@ -74,8 +74,8 @@ impl defra_http::PurgeOperations for CliPurge {
     }
 }
 
-/// What a purge wipes: the store on disk (none in memory), the embedded Vera
-/// node's chain and journal whatever the store, and never the keyring files.
+/// What a purge wipes: the store on disk (none in memory), and never the
+/// keyring files.
 /// The keyring path is kept only when the backend the node opens stores its
 /// keys there (file, systemd-creds): a system keyring or a disabled one leaves
 /// the path unused, so it does not stop the node starting.
@@ -87,9 +87,7 @@ pub(super) fn wipe_target(config: &Config) -> Result<storage::WipeTarget> {
             Node::encryption_options(config, super::node::regolith_options(config)?, false)?,
         )),
     };
-    let mut owned_dirs = match config.acp.document_type {
-        _ => Vec::new(),
-    };
+    let mut owned_dirs = Vec::new();
     if matches!(config.datastore.store, DatastoreType::Regolith) {
         owned_dirs.push(db::compiled_queries::cache_dir_in(&config.data_path()));
     }
@@ -161,5 +159,4 @@ mod tests {
         config.keyring.disabled = true;
         assert!(wipe_target(&config).unwrap().kept.is_empty());
     }
-
 }

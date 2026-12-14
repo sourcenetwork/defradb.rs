@@ -483,8 +483,7 @@ where
             acp::nac::NodePermission::DocumentUpdate,
         )
         .await?;
-        let datastore =
-            crate::txn::bind_projection(datastore, context);
+        let datastore = crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,
@@ -619,8 +618,7 @@ where
             acp::nac::NodePermission::DocumentUpdate,
         )
         .await?;
-        let datastore =
-            crate::txn::bind_projection(datastore, context);
+        let datastore = crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,
@@ -814,8 +812,7 @@ where
             acp::nac::NodePermission::DocumentDelete,
         )
         .await?;
-        let datastore =
-            crate::txn::bind_projection(datastore, context);
+        let datastore = crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,

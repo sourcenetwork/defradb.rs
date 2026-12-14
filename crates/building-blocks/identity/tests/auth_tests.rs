@@ -4,10 +4,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crypto::generate_ed25519;
-use identity::auth::{
-    authenticate, bearer_of, request_context, verify_bearer, Caller,
-    Rejection,
-};
+use identity::auth::{authenticate, bearer_of, request_context, verify_bearer, Rejection};
 use identity::{sign_claims, Identity, RawIdentity};
 use serde_json::{json, Map, Value};
 
@@ -181,8 +178,7 @@ fn an_authenticated_request_acts_as_its_caller_with_its_token() {
     let exp = now() + 300;
     let token = token(&identity, json!({ "exp": exp }));
     let did = identity.did().unwrap();
-    let authenticated =
-        authenticate(Some(&format!("Bearer {token}")), &[AUDIENCE]).unwrap();
+    let authenticated = authenticate(Some(&format!("Bearer {token}")), &[AUDIENCE]).unwrap();
     let context = authenticated.context;
     assert_eq!(context.identity(), Some(did.as_str()));
     assert_eq!(context.bearer_token_for(did.as_str()), Some(token.clone()));
@@ -199,4 +195,3 @@ fn an_authenticated_request_acts_as_its_caller_with_its_token() {
         context.authorization_expiration()
     );
 }
-

@@ -10,9 +10,7 @@ use defra_core::RequestContext;
 use query::txn::{txn_job, TransactionHandle, TransactionRegistry};
 use storage::corekv::Store;
 
-use super::{
-    DocRelationship, DocumentRelationships, RelationshipChange, Result,
-};
+use super::{DocRelationship, DocumentRelationships, RelationshipChange, Result};
 
 /// Whether a native node administrator may change a relationship it does not
 /// manage. Go's public routes refuse one; only a trusted embedder's route

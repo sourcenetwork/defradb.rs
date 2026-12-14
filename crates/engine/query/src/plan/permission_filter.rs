@@ -113,9 +113,7 @@ impl AcpReadCheck {
                     %error,
                     "Permission check failed, failing the strict read"
                 );
-                Err(crate::error::QueryError::AccessCheckUnavailable {
-                    retryable: false,
-                })
+                Err(crate::error::QueryError::AccessCheckUnavailable { retryable: false })
             }
             Err(error) => {
                 tracing::warn!(

@@ -691,7 +691,6 @@ pub struct AcpConfig {
     /// - `none`: No document-level access control (default)
     /// - `local`: Local Zanzibar-based access control
     pub document_type: AcpDocumentType,
-
 }
 
 impl Default for AcpConfig {

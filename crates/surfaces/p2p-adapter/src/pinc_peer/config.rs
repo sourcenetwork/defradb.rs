@@ -19,7 +19,6 @@ pub struct PincPeerConfig {
     pub document_acp: Arc<dyn acp::DocumentACP>,
     /// Register replicated documents' owners, which is only right under an
     /// authoritative shared ACP.
-
     pub sync: SyncConfig,
     /// `Open` serves blocks to any peer; `Controlled` gates them on document
     /// ACP, which is right whenever a node has one.

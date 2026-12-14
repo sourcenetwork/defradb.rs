@@ -101,7 +101,6 @@ where
         let txn = self.txn.upgrade()?;
         Some(Arc::new(TxnCollectionProvider::new(self.db.clone(), &txn)))
     }
-
 }
 
 impl<S> DB<S>

@@ -29,7 +29,6 @@ pub use error::DocAcpError;
 
 type Result<T> = std::result::Result<T, DocAcpError>;
 
-
 /// The document relationship operations of one node, over its transaction
 /// registry and its document ACP provider.
 pub struct DocumentRelationships<S>
@@ -62,10 +61,7 @@ where
         registry: Arc<DbTransactionRegistry<S>>,
         provider: Arc<dyn acp::DocumentACP>,
     ) -> Self {
-        Self {
-            registry,
-            provider,
-        }
+        Self { registry, provider }
     }
 
     /// Whether a change in a named transaction is made in it.

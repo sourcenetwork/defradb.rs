@@ -99,9 +99,7 @@ where
                 Err(query::error::QueryError::NeedsInput(request)) => {
                     inputs
                         .answer_wave(&request, |wave| {
-                            crate::write::prepare::resolve_inputs(
-                                &self.db, context, wave,
-                            )
+                            crate::write::prepare::resolve_inputs(&self.db, context, wave)
                         })
                         .await?;
                 }
@@ -178,9 +176,7 @@ where
                 Err(query::error::QueryError::NeedsInput(request)) => {
                     inputs
                         .answer_wave(&request, |wave| {
-                            crate::write::prepare::resolve_inputs(
-                                &self.db, context, wave,
-                            )
+                            crate::write::prepare::resolve_inputs(&self.db, context, wave)
                         })
                         .await?;
                 }
@@ -285,10 +281,7 @@ where
         let datastore = txn.datastore().map_err(|error| {
             query::error::QueryError::execution(format!("failed to get datastore: {error}"))
         })?;
-        let datastore = crate::txn::bind_projection(
-            datastore,
-            &attempt.context,
-        );
+        let datastore = crate::txn::bind_projection(datastore, &attempt.context);
         let systemstore = txn.systemstore().map_err(|error| {
             query::error::QueryError::execution(format!("failed to get systemstore: {error}"))
         })?;
@@ -515,10 +508,7 @@ where
         let datastore = txn.datastore().map_err(|e| {
             query::error::QueryError::execution(format!("failed to get datastore: {e}"))
         })?;
-        let datastore = crate::txn::bind_projection(
-            datastore,
-            &attempt.context,
-        );
+        let datastore = crate::txn::bind_projection(datastore, &attempt.context);
         let systemstore = txn.systemstore().map_err(|e| {
             query::error::QueryError::execution(format!("failed to get systemstore: {e}"))
         })?;
@@ -617,8 +607,7 @@ where
             }
         };
         for (_doc_id, _, artifacts) in &results {
-            if artifacts.is_some() {
-            }
+            if artifacts.is_some() {}
         }
         if let Some(bus) = self.db.event_bus().cloned() {
             for (doc_id, _, artifacts) in &results {

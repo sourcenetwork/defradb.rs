@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use acp::DirectChecker;
 use acp::{
     check_doc_read_access,
     policy_yaml::{build_policy, parse_policy_yaml},
@@ -19,7 +20,6 @@ use acp::{
     MemoryZanzibarStore, Subject, ZanzibarDocumentACP, ZanzibarStore, READER_RELATION,
 };
 use identity::Did;
-use acp::DirectChecker;
 use query::txn::check_doc_access;
 
 const FS_POLICY: &str = r#"

@@ -63,7 +63,7 @@ export PATH := tooling_bin + ":" + go_root + "/bin" + ":" + go_defradb_dir + ":"
 
 # Integration areas: the top-level modules of the testo and legacy test binaries
 # in tools/integration-test. An area in both runs in both.
-integration_suites := "acp backup collection collection_version downsample_windows encryption explain export index issues matchers mutation net node pg_compat query searchable_encryption signature subscription truncate_deferred_indexes txn view basic cursor fts identity nac vector vera"
+integration_suites := "acp backup collection collection_version downsample_windows encryption explain export index issues matchers mutation net node pg_compat query searchable_encryption signature subscription truncate_deferred_indexes txn view basic cursor fts identity nac vector"
 
 # Cargo profile for the build and test recipes. `dev` is the stock debug
 # profile and the default; `just profile=super-dev test` opts into the lean
@@ -795,10 +795,6 @@ lint: lint-all-targets
     cargo clippy -p cli --features otel --all-targets -- -D warnings
     cargo clippy -p defra-node --features otel --all-targets -- -D warnings
     cargo clippy -p defra-node --features p2p --all-targets -- -D warnings
-    cargo clippy -p vera-embedded --features node --all-targets -- -D warnings
-    cargo clippy -p defra-node --features embedded-vera --all-targets -- -D warnings
-    cargo clippy -p defra-node --features embedded-vera,p2p --all-targets -- -D warnings
-    cargo clippy -p cli --features embedded-vera --all-targets -- -D warnings
     cargo clippy -p cli --features model-trace --all-targets -- -D warnings
     cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings
     cargo clippy -p defra-node --no-default-features --features native,p2p --all-targets -- -D warnings

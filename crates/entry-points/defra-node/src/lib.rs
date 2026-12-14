@@ -109,8 +109,8 @@ pub use config::PincConfig;
 #[cfg(feature = "p2p")]
 pub use config::SyncTuning;
 pub use config::{
-    ActionStartGateHandle, CommitGateHandle, IndexBuildGateHandle, NodeConfig,
-    NodeSigning, Persistence, ReplicationFilterHandle, SigningKey, TransportConfig,
+    ActionStartGateHandle, CommitGateHandle, IndexBuildGateHandle, NodeConfig, NodeSigning,
+    Persistence, ReplicationFilterHandle, SigningKey, TransportConfig,
 };
 /// The hook [`NodeBuilder::with_index_build_gate`] takes.
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
@@ -714,21 +714,6 @@ impl Node {
     pub fn local_zanzibar_store(&self) -> Option<&Arc<dyn acp::ZanzibarStore>> {
         self.local_zanzibar_store.as_ref()
     }
-
-    /// The Vera document ACP; `None` under local ACP.
-
-    /// What another node of the same account needs to verify against the
-    /// Vera deployment this node runs; `None` when it runs none.
-
-    /// The Vera node this node runs for document ACP, for a host that moves
-    /// the deployment's active role between the account's devices
-    /// ([`EmbeddedVeraDevice`]). Document ACP reaches whichever node a switch
-    /// leaves running. `None` when this node runs no Vera node.
-
-    /// The address bound at startup when the hosted Vera deployment serves JSON-RPC.
-
-    /// The address the hosted Vera node's consensus listener is bound to,
-    /// with the port the system chose for port 0
 
     /// The limits queries on this node run under.
     pub fn query_limits(&self) -> QueryLimits {

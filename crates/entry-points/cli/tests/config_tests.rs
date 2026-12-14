@@ -28,22 +28,6 @@ fn cli_with_defaults() -> Cli {
         keyring_backend: None,
         keyring_path: None,
         no_keyring: None,
-        #[cfg(feature = "vera")]
-        vera_address: None,
-        #[cfg(feature = "vera")]
-        vera_trust_period: None,
-        #[cfg(feature = "vera")]
-        vera_consensus_key: None,
-        #[cfg(feature = "vera")]
-        vera_genesis_id: None,
-        #[cfg(feature = "vera")]
-        vera_deployment_id: None,
-        #[cfg(feature = "embedded-vera")]
-        vera_embedded_operators: Vec::new(),
-        #[cfg(feature = "embedded-vera")]
-        vera_embedded_threshold: None,
-        #[cfg(feature = "embedded-vera")]
-        vera_embedded_listen: None,
         secret_file: None,
         no_telemetry: None,
         development: None,
@@ -158,13 +142,6 @@ fn test_apply_cli_flags_valid_values_succeed() {
     cli.development = Some(true);
     cli.acp_node_enable = Some(true);
     cli.acp_document_type = Some(cli::config::AcpDocumentType::Local);
-    #[cfg(feature = "vera")]
-    {
-        cli.vera_address = Some("http://localhost:8545".to_string());
-        cli.vera_trust_period = Some(60);
-        cli.vera_consensus_key = Some("trusted-key".to_string());
-        cli.vera_deployment_id = Some(9001);
-    }
 
     let result = config.apply_cli_flags(&cli);
     assert!(result.is_ok());
@@ -185,13 +162,6 @@ fn test_apply_cli_flags_valid_values_succeed() {
     assert!(config.development);
     assert!(config.acp.node_enable);
     assert_eq!(config.acp.document_type, AcpDocumentType::Local);
-    #[cfg(feature = "vera")]
-    {
-        assert_eq!(config.acp.vera_address, "http://localhost:8545");
-        assert_eq!(config.acp.vera_trust_period, 60);
-        assert_eq!(config.acp.vera_consensus_key, "trusted-key");
-        assert_eq!(config.acp.vera_deployment_id, Some(9001));
-    }
 }
 
 // These are all asserted above to change the typed node configuration.
@@ -208,16 +178,6 @@ const CONFIG_BACKED_GLOBAL_FLAGS: &[&str] = &[
     "keyring-backend",
     "keyring-path",
     "no-keyring",
-    #[cfg(feature = "vera")]
-    "vera-address",
-    #[cfg(feature = "vera")]
-    "vera-trust-period",
-    #[cfg(feature = "vera")]
-    "vera-consensus-key",
-    #[cfg(feature = "vera")]
-    "vera-genesis-id",
-    #[cfg(feature = "vera")]
-    "vera-deployment-id",
     "secret-file",
     "no-telemetry",
     "development",
@@ -432,47 +392,6 @@ fn test_config_serialization_roundtrip() {
         deserialized.embedding.api_key_env
     );
     assert_eq!(original.keyring.backend, deserialized.keyring.backend);
-}
-
-#[cfg(feature = "vera")]
-#[test]
-fn vera_consensus_key_survives_config_and_cli_override() {
-    use clap::Parser as _;
-    let mut config = Config::default();
-    config.acp.vera_consensus_key = "configured-key".into();
-    config.acp.vera_deployment_id = Some(9001);
-    let encoded = toml::to_string(&config).expect("serialize config");
-    let mut config: Config = toml::from_str(&encoded).expect("deserialize config");
-    assert_eq!(config.acp.vera_consensus_key, "configured-key");
-    assert_eq!(config.acp.vera_deployment_id, Some(9001));
-    let cli = Cli::try_parse_from([
-        "defra",
-        "--vera-consensus-key",
-        "operator-key",
-        "--vera-deployment-id",
-        "9002",
-        "version",
-    ])
-    .expect("parse trusted key flag");
-    config.apply_cli_flags(&cli).expect("apply config override");
-    assert_eq!(config.acp.vera_consensus_key, "operator-key");
-    assert_eq!(config.acp.vera_deployment_id, Some(9002));
-}
-
-#[cfg(feature = "vera")]
-#[test]
-fn vera_genesis_id_survives_config_and_cli_override() {
-    use clap::Parser as _;
-    let mut config = Config::default();
-    assert!(config.acp.vera_genesis_id.is_empty());
-    config.acp.vera_genesis_id = "aa".repeat(32);
-    let encoded = toml::to_string(&config).expect("serialize config");
-    let mut config: Config = toml::from_str(&encoded).expect("deserialize config");
-    assert_eq!(config.acp.vera_genesis_id, "aa".repeat(32));
-    let cli = Cli::try_parse_from(["defra", "--vera-genesis-id", "0xbb", "version"])
-        .expect("parse genesis flag");
-    config.apply_cli_flags(&cli).expect("apply config override");
-    assert_eq!(config.acp.vera_genesis_id, "0xbb");
 }
 
 type LocalCallback = fn();

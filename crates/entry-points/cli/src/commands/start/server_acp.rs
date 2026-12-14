@@ -37,7 +37,9 @@ impl NacSetup {
 }
 
 impl Node {
-    pub(super) fn setup_document_acp(zanzibar_store: Arc<dyn acp::ZanzibarStore>) -> DocumentAcpSetup {
+    pub(super) fn setup_document_acp(
+        zanzibar_store: Arc<dyn acp::ZanzibarStore>,
+    ) -> DocumentAcpSetup {
         info!("Document ACP configured (local)");
         let document_acp = Arc::new(acp::ZanzibarDocumentACP::new(zanzibar_store.clone()));
         DocumentAcpSetup {

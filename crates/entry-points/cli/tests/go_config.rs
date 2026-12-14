@@ -11,13 +11,6 @@ fn load_dir(root: &std::path::Path, extra: &[&str]) -> Config {
     Config::load(&Cli::try_parse_from(args).unwrap()).unwrap()
 }
 
-fn load(acp_yaml: &str, extra: &[&str]) -> Config {
-    let root = tempfile::tempdir().unwrap();
-    let indented: String = acp_yaml.lines().map(|line| format!("  {line}\n")).collect();
-    std::fs::write(root.path().join("config.yaml"), format!("acp:\n{indented}")).unwrap();
-    load_dir(root.path(), extra)
-}
-
 fn load_yaml(root: &std::path::Path, yaml: &str) -> Config {
     std::fs::write(root.join("config.yaml"), yaml).unwrap();
     load_dir(root, &[])
