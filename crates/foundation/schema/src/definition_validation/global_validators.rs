@@ -369,6 +369,27 @@ pub(super) fn validate_embedding_and_kind_compatible(
     errs
 }
 
+/// A vector index a browser cannot maintain must be refused when it is
+/// declared, and only then.
+///
+/// Deliberately not part of `GLOBAL_VALIDATORS`: that set also runs on a patch,
+/// over collections the patch did not touch, so a store an earlier build wrote
+/// with an IVF or SSG index would stop accepting unrelated schema patches. The
+/// indexes reaching here are the ones a definition is adding, which is the same
+/// scope the full-text language check refuses in.
+pub(super) fn validate_browser_vector_indexes(
+    new_state: &DefinitionState,
+    _old_state: &DefinitionState,
+) -> Vec<String> {
+    new_state
+        .collections
+        .iter()
+        .flat_map(|col| &col.indexes)
+        .filter_map(|index| Some(index.vector()?.browser_creation_errors(&index.name)))
+        .flatten()
+        .collect()
+}
+
 /// A vector index must declare its dimensions and be built with a metric its
 /// algorithm can rank by.
 ///
