@@ -2,8 +2,8 @@
 //! (`defra.chunk.embed.deferred.access_peer`).
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, NewNode, Request,
-    SyncDocs, WaitForPeersEvents,
+    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, GenesisReadAccessSpec,
+    NewNode, Request, SyncDocs, WaitForPeersEvents,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -33,8 +33,12 @@ fn node_with_articles(node: &str) -> Vec<Actions> {
         NewNode {
             network: true,
             with_identity: true,
-            // The peer registers the article to whoever signed it.
             enable_signing: true,
+            // Opt in so the peer registers Alice as owner; addressed grants no reader.
+            genesis_read_access: Some(Box::new(GenesisReadAccessSpec {
+                collection: "Article".into(),
+                addressed_by: Some("addressee".into()),
+            })),
             common: on(Some(node)),
             ..Default::default()
         }

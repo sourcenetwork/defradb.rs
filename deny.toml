@@ -114,7 +114,10 @@ allow = []
 # No crate of ours depends on tokio: nuclei runs our tasks, timers and
 # sockets, and a library that needs a tokio runtime is reached through
 # `edge::compat` (async-compat and the runtime it enters, `edge`'s alone). tokio stays in the graph only
-# under the third-party crates listed here, which bring it themselves.
+# under the third-party crates listed here, which bring it themselves, and
+# under `defra-harness` (tools/defra-harness): the test harness starts node
+# processes and calls them over HTTP on the tokio runtime of whoever drives
+# it, `edge::compat` in this workspace's tests and a tokio test in Backbone's.
 # Regenerate the third-party list with
 #   cargo tree -i tokio -e normal,build --depth 1 --workspace --target all
 deny = [
@@ -124,17 +127,19 @@ deny = [
     { name = "libp2p" },
     { name = "iroh" },
     { name = "tokio", wrappers = [
+        # The test harness, driven from tokio runtimes outside this workspace too.
+        "defra-harness",
         # Third-party crates that are themselves network or runtime code.
-        "acp-light-client", "async-compat", "axum", "commonware-macros",
-        "commonware-runtime", "commonware-utils", "defra-harness", "edge", "h2",
+        "async-compat", "axum", "commonware-macros",
+        "commonware-runtime", "commonware-utils", "edge", "h2",
         "hyper", "hyper-rustls", "hyper-tls", "hyper-util",
         "jsonrpsee-client-transport",
         "jsonrpsee-core", "jsonrpsee-server",
         "n0-future", "opentelemetry_sdk",
         "pgwire", "reqwest",
-        "test-infra", "tokio-native-tls", "tokio-rustls", "tokio-stream", "tokio-tungstenite",
+        "tokio-native-tls", "tokio-rustls", "tokio-stream", "tokio-tungstenite",
         "tokio-util", "tower", "vera-backend", "vera-client",
-        "vera-consensus", "vera-harness", "vera-jsonrpc", "vera-node", "vera-support",
+        "vera-consensus", "vera-jsonrpc", "vera-light-client", "vera-node",
         "wasm-bindgen-futures",
     ] },
 ]
@@ -165,15 +170,15 @@ skip = [
     # second version.
     { crate = "sha2@0.11.1", reason = "multihash-codetable 0.2.2, ed25519-dalek 3, k256/p256 0.14 need 0.11; our declaration is 0.10" },
 
-    # reqwest 0.12 — backbone's acp-light-client and defra-harness, and
-    # vera.rs's vera-client and vera-harness (pinned revs). Ours is 0.13.
-    { crate = "reqwest@0.12.28", reason = "acp-light-client, defra-harness, vera-client, vera-harness at their pinned revs" },
+    # reqwest 0.12 — vera.rs's vera-client and vera-light-client (pinned
+    # revs), and the test harness beside them. Ours is 0.13.
+    { crate = "reqwest@0.12.28", reason = "vera-client and vera-light-client at their pinned revs; defra-harness" },
 
     # rand / getrandom — every major has third-party dependents that
     # pin it: ring on getrandom 0.2 and rand 0.8, opentelemetry_sdk and
     # governor on rand 0.9. The workspace is on rand 0.10, with commonware
     # and pgwire.
-    { crate = "rand@0.8.8", reason = "ark-std 0.4, and the vera.rs/backbone test harness" },
+    { crate = "rand@0.8.8", reason = "ark-std 0.4, soketto, portpicker, and vera.rs's vera-client, vera-config and vera-harness" },
     { crate = "rand@0.9.5", reason = "governor, opentelemetry_sdk, tungstenite 0.26" },
     { crate = "getrandom@0.2.17", reason = "ring, rand_core 0.6, commonware" },
     { crate = "getrandom@0.3.4", reason = "rand_core 0.9 under ahash, governor" },
@@ -193,6 +198,4 @@ skip-tree = []
 unknown-registry = "warn"
 unknown-git = "warn"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = [
-    "https://github.com/sourcenetwork/backbone",
-]
+allow-git = []

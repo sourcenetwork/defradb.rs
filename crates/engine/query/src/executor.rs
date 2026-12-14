@@ -41,8 +41,10 @@ pub const WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE: &str = "WRITE_AUTHORITY_UNAVAI
 /// so the write may be made again with one.
 pub const DELEGATION_OUTSIDE_WINDOW_ERROR_CODE: &str = "DELEGATION_OUTSIDE_WINDOW";
 
-/// The storage operation failed with a typed disk-full cause. Commit outcome
-/// remains unknown; clients must not infer that replaying a mutation is safe.
+/// The storage operation failed with a typed disk-full cause. A write the WAL
+/// latch refused carries `outcome: aborted`, so replaying it is safe; any other
+/// disk-full failure leaves the commit outcome unknown, and replaying that one
+/// is not safe.
 pub const STORAGE_FULL_ERROR_CODE: &str = "STORAGE_FULL";
 
 /// A mutation input named the secondary side of a relation. The collection
@@ -421,6 +423,14 @@ impl QueryResponseError {
             provider_time: None,
         });
         self
+    }
+
+    /// Whether the engine already decided what this error's write did, so
+    /// that a later pass over the response cannot replace it.
+    pub fn has_commit_outcome(&self) -> bool {
+        self.extensions
+            .as_ref()
+            .is_some_and(|extensions| extensions.outcome.is_some())
     }
 
     /// Record whether a write was applied. Only `aborted` is safe for a

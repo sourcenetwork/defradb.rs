@@ -53,8 +53,8 @@
 \* the request; a request past it is told so, as any write is.
 \*
 \* Code it models:
-\*   crates/database/db/src/collection/ops/add/if_missing.rs  DB::add_missing_collections,
-\*     the preparations and their budget, and attempt_missing, one attempt; targets, what
+\*   crates/database/db/src/collection/ops/add/if_missing.rs  DB::add_collections_prepared,
+\*     the preparations and their budget, and attempt_beside, one attempt; prepare_beside, the parse against what was read; targets, what
 \*     an SDL only relates to
 \*   crates/database/db/src/txn/attempt.rs  DB::transact_db_or_end, which runs a lost
 \*     attempt again through Store::transact_retry

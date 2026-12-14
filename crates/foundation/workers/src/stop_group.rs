@@ -5,7 +5,8 @@
 //! group says when the last one ended. A stop never cuts a commit's
 //! post-commit work off: from its commit until that work ended, the job
 //! holds its member's [`CommitFence`], and the stop waits for it. Model:
-//! `proofs/tla/P2PMergeStop.tla`.
+//! `proofs/tla/P2PMergeStop.tla`. [`Background`](crate::Background) work's
+//! abort waits on the same fence (`proofs/tla/NodeShutdown.tla`).
 
 use std::cell::RefCell;
 use std::future::{poll_fn, Future};
@@ -17,8 +18,61 @@ use std::task::Poll;
 use regolith::sync::{Event, Notify};
 
 thread_local! {
-    /// The commit count of the member whose job this thread is polling.
-    static POLLING: RefCell<Option<Arc<AtomicUsize>>> = const { RefCell::new(None) };
+    /// The fence of the stoppable work this thread is polling.
+    static POLLING: RefCell<Option<Fence>> = const { RefCell::new(None) };
+}
+
+/// What a stop may not cut: the commits of one piece of stoppable work whose
+/// post-commit work has not ended.
+#[derive(Clone)]
+struct Fence {
+    commits: Arc<AtomicUsize>,
+    work: Fenced,
+}
+
+/// The stoppable work a [`CommitFence`] belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fenced {
+    /// A [`StopGroup`] member's job.
+    Member,
+    /// [`Background`](crate::Background) work.
+    Background,
+}
+
+/// Runs `job` until it ends, or until `stop` completes: `None` then, and
+/// `job` is dropped at that poll. The stop is checked before `job` on every
+/// poll, so a job stopped before it started never runs. While the job holds
+/// its [`CommitFence`] the stop waits, and it ends the job at the first poll
+/// after the fence is let go.
+pub(crate) async fn fenced<S, Fut>(work: Fenced, stop: S, job: Fut) -> Option<Fut::Output>
+where
+    S: Future,
+    Fut: Future,
+{
+    let fence = Fence {
+        commits: Arc::default(),
+        work,
+    };
+    let mut job = pin!(job);
+    let mut stop = pin!(stop);
+    let mut stopped = false;
+    let committing = || fence.commits.load(Ordering::Acquire) > 0;
+    poll_fn(|cx| {
+        stopped = stopped || stop.as_mut().poll(cx).is_ready();
+        if stopped && !committing() {
+            return Poll::Ready(None);
+        }
+        let polled = {
+            let _polling = Polling::enter(&fence);
+            job.as_mut().poll(cx)
+        };
+        match polled {
+            Poll::Ready(output) => Poll::Ready(Some(output)),
+            Poll::Pending if stopped && !committing() => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
 }
 
 /// Tasks that end together when [`stop`](StopGroup::stop) is called.
@@ -47,7 +101,6 @@ impl StopGroup {
         self.shared.live.fetch_add(1, Ordering::AcqRel);
         Member {
             shared: Arc::clone(&self.shared),
-            commits: Arc::default(),
         }
     }
 
@@ -78,8 +131,6 @@ impl StopGroup {
 /// run or not.
 pub struct Member {
     shared: Arc<Shared>,
-    /// Commits of its job whose post-commit work has not ended.
-    commits: Arc<AtomicUsize>,
 }
 
 impl Member {
@@ -92,35 +143,16 @@ impl Member {
     where
         Fut: Future,
     {
-        let mut job = pin!(job);
-        let mut stop = pin!(self.shared.stop.wait());
-        let mut stopped = false;
-        let committing = || self.commits.load(Ordering::Acquire) > 0;
-        poll_fn(|cx| {
-            stopped = stopped || stop.as_mut().poll(cx).is_ready();
-            if stopped && !committing() {
-                return Poll::Ready(None);
-            }
-            let polled = {
-                let _polling = Polling::enter(&self.commits);
-                job.as_mut().poll(cx)
-            };
-            match polled {
-                Poll::Ready(output) => Poll::Ready(Some(output)),
-                Poll::Pending if stopped && !committing() => Poll::Ready(None),
-                Poll::Pending => Poll::Pending,
-            }
-        })
-        .await
+        fenced(Fenced::Member, self.shared.stop.wait(), job).await
     }
 }
 
-/// Marks this thread as polling a member's job, until dropped.
-struct Polling(Option<Arc<AtomicUsize>>);
+/// Marks this thread as polling stoppable work, until dropped.
+struct Polling(Option<Fence>);
 
 impl Polling {
-    fn enter(commits: &Arc<AtomicUsize>) -> Self {
-        Self(POLLING.with(|slot| slot.replace(Some(Arc::clone(commits)))))
+    fn enter(fence: &Fence) -> Self {
+        Self(POLLING.with(|slot| slot.replace(Some(fence.clone()))))
     }
 }
 
@@ -131,30 +163,32 @@ impl Drop for Polling {
     }
 }
 
-/// The [`Member`] whose job is running here, as its storage commits see it.
-/// Taken inside the job ([`current`](Self::current)); outside any member's
-/// job it fences nothing.
+/// The stoppable work running here (a [`Member`]'s job or
+/// [`Background`](crate::Background) work), as its storage commits see it.
+/// Taken inside the work ([`current`](Self::current)); outside any it fences
+/// nothing.
 #[derive(Clone, Default)]
-pub struct CommitFence(Option<Arc<AtomicUsize>>);
+pub struct CommitFence(Option<Fence>);
 
 impl CommitFence {
-    /// The fence of the member whose job this thread is polling, if any.
+    /// The fence of the stoppable work this thread is polling, if any.
     pub fn current() -> Self {
         Self(POLLING.with(|slot| slot.borrow().clone()))
     }
 
-    /// Whether a member's job runs here, so a hold delays its group's stop.
-    pub fn fences(&self) -> bool {
-        self.0.is_some()
+    /// Which stoppable work runs here, if any: a hold delays its stop.
+    pub fn fenced(&self) -> Option<Fenced> {
+        self.0.as_ref().map(|fence| fence.work)
     }
 
     /// Held from just before a commit until its post-commit work ended: the
-    /// group's stop does not end the job meanwhile.
+    /// work's stop does not end it meanwhile.
     pub fn hold(&self) -> CommitHold {
-        if let Some(commits) = &self.0 {
+        let commits = self.0.as_ref().map(|fence| Arc::clone(&fence.commits));
+        if let Some(commits) = &commits {
             commits.fetch_add(1, Ordering::AcqRel);
         }
-        CommitHold(self.0.clone())
+        CommitHold(commits)
     }
 }
 
@@ -252,8 +286,9 @@ mod tests {
             Poll::Ready(None),
             "the poll that lets the fence go ends the job"
         );
-        assert!(
-            !CommitFence::current().fences(),
+        assert_eq!(
+            CommitFence::current().fenced(),
+            None,
             "outside a member's job nothing is fenced"
         );
     }

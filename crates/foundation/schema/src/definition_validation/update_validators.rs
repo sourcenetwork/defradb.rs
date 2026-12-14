@@ -318,7 +318,7 @@ pub(super) fn validate_indexes_not_modified(
             .iter()
             .map(|index| carried_index(index, &renames))
             .collect();
-        if new_col.indexes != carried {
+        if new_col.indexes != carried && !super::chunk_embedding_switch(old_col, new_col) {
             errs.push(format!(
                 "collection indexes cannot be mutated. CollectionID: {}",
                 new_col.version_id

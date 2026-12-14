@@ -12,6 +12,7 @@
 mod aggregates;
 mod cursor;
 mod explain;
+pub(crate) mod export;
 mod filter_shape;
 mod filters;
 mod fragment_cycles;
@@ -26,6 +27,8 @@ mod values;
 mod variable_position_tests;
 pub(crate) mod variable_positions;
 mod variables;
+
+pub use export::ExportOperation;
 
 // Re-export everything from parser for backwards compatibility
 pub use filters::parse_filter_string;

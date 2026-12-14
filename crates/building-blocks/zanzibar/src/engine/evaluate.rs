@@ -270,6 +270,41 @@ where
                     Ok((false, tainted))
                 }
 
+                RelationExpression::FixedTargetUserset {
+                    target_resource,
+                    target_object_id,
+                    computed_relation,
+                } => {
+                    // A fixed-target arrow names its one target here instead of
+                    // reading it from stored tuples. It is evaluated exactly as
+                    // `TupleToUserset` evaluates each of its targets: same cache
+                    // key, one budget charge, the same trail node and taint.
+                    cache.budget.charge()?;
+                    let node_id = NodeId::new(target_resource, target_object_id, computed_relation);
+                    if trail.contains(&node_id) {
+                        // The one target cycles back onto the trail: truncated,
+                        // so trail-dependent, exactly as a cycled TTU target.
+                        return Ok((false, true));
+                    }
+                    let new_trail = trail.with_node(node_id);
+                    let target_expr = self.lookup.get_expression(
+                        policy_id,
+                        target_resource,
+                        computed_relation,
+                    )?;
+                    self.evaluate_expr_cached(
+                        policy_id,
+                        target_resource,
+                        target_object_id,
+                        computed_relation,
+                        subject,
+                        target_expr,
+                        new_trail,
+                        cache.clone(),
+                    )
+                    .await
+                }
+
                 RelationExpression::Union(exprs) => {
                     let mut tainted = false;
                     for expr in exprs {

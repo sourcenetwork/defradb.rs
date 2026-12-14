@@ -4,9 +4,9 @@
 //! use that transaction, and a valid owner transaction still filters documents
 //! belonging to another identity. Discarding the write leaves no committed data.
 
-use crate::support;
-use defra_harness::fixtures::{users_schema_with_policy, USER_ACP_POLICY};
-use defra_harness::{generate_identity, TestCluster};
+use crate::support::{
+    self, generate_identity, users_schema_with_policy, TestCluster, USER_ACP_POLICY,
+};
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
@@ -16,14 +16,13 @@ fn user_count(v: &Value) -> usize {
 }
 
 /// A client that never reads the developer's config in $HOME.
-fn client(binary: &Path, url: &str) -> Command {
-    // One fixed empty root, as the integration tests use, so no run leaves a directory behind.
-    let rootdir = std::env::temp_dir().join("defra-cli-rootdir");
-    std::fs::create_dir_all(&rootdir).expect("create the CLI root directory");
+fn client(binary: &Path, root: &Path, url: &str) -> Command {
+    // The cluster's own root, so the client never reads the developer's config
+    // in $HOME and the test leaves nothing behind outside its temp directory.
     let mut command = Command::new(binary);
     command
         .arg("--rootdir")
-        .arg(&rootdir)
+        .arg(root)
         .args(["--url", url, "client"]);
     command
 }
@@ -35,12 +34,13 @@ fn client(binary: &Path, url: &str) -> Command {
 /// build the exact `exec` arg shape directly against the node's binary + URL.
 fn query_with_tx_and_identity(
     binary: &Path,
+    root: &Path,
     url: &str,
     gql: &str,
     tx_id: &str,
     hex_key: &str,
 ) -> Value {
-    let output = client(binary, url)
+    let output = client(binary, root, url)
         .args(["-i", hex_key, "--tx", tx_id, "query", gql])
         .output()
         .expect("spawn tx+identity query");
@@ -57,8 +57,8 @@ fn query_with_tx_and_identity(
     val.get("data").cloned().unwrap_or(val)
 }
 
-fn transaction_command(binary: &Path, url: &str, key: &str, args: &[&str]) -> String {
-    let output = client(binary, url)
+fn transaction_command(binary: &Path, root: &Path, url: &str, key: &str, args: &[&str]) -> String {
+    let output = client(binary, root, url)
         .args(["-i", key, "tx"])
         .args(args)
         .output()
@@ -71,8 +71,15 @@ fn transaction_command(binary: &Path, url: &str, key: &str, args: &[&str]) -> St
     String::from_utf8(output.stdout).expect("transaction output is UTF-8")
 }
 
-fn assert_transaction_denied(binary: &Path, url: &str, query: &str, tx: &str, key: Option<&str>) {
-    let mut command = client(binary, url);
+fn assert_transaction_denied(
+    binary: &Path,
+    root: &Path,
+    url: &str,
+    query: &str,
+    tx: &str,
+    key: Option<&str>,
+) {
+    let mut command = client(binary, root, url);
     if let Some(key) = key {
         command.args(["-i", key]);
     }
@@ -103,6 +110,7 @@ async fn deferred_acp_txn_local_gating() {
             .expect("build ACP-enabled single-node cluster");
         let node = cluster.client(0);
         let binary = node.binary_path().to_path_buf();
+        let root = node.root_path().to_path_buf();
         // The CLI `--url` flag wants a bare `host:port`; `api_url` carries the
         // `http://` scheme (used for raw HTTP), so strip it for CLI invocation.
         let url = cluster
@@ -145,7 +153,8 @@ async fn deferred_acp_txn_local_gating() {
             1
         );
 
-        let created_tx = transaction_command(&binary, &url, &owner.private_key_hex, &["new"]);
+        let created_tx =
+            transaction_command(&binary, &root, &url, &owner.private_key_hex, &["new"]);
         let created_tx: Value = serde_json::from_str(&created_tx).expect("transaction response");
         let tx = created_tx["id"]
             .as_u64()
@@ -155,6 +164,7 @@ async fn deferred_acp_txn_local_gating() {
         // Owner creates an ACP-protected document *inside the uncommitted txn*.
         let created = query_with_tx_and_identity(
             &binary,
+            &root,
             &url,
             r#"mutation { add_User(input: {name: "TxnSecret", age: 7}) { _docID } }"#,
             &tx,
@@ -170,7 +180,7 @@ async fn deferred_acp_txn_local_gating() {
         // txn-scoped, identity-bearing path. If this were empty, every later denial
         // would be vacuous.
         let owner_in_tx =
-            query_with_tx_and_identity(&binary, &url, user_q, &tx, &owner.private_key_hex);
+            query_with_tx_and_identity(&binary, &root, &url, user_q, &tx, &owner.private_key_hex);
         assert_eq!(
             user_count(&owner_in_tx),
             1,
@@ -183,12 +193,25 @@ async fn deferred_acp_txn_local_gating() {
         );
 
         // Transaction ownership is checked before the document ACP overlay.
-        assert_transaction_denied(&binary, &url, user_q, &tx, Some(&mallory.private_key_hex));
-        assert_transaction_denied(&binary, &url, user_q, &tx, None);
+        assert_transaction_denied(
+            &binary,
+            &root,
+            &url,
+            user_q,
+            &tx,
+            Some(&mallory.private_key_hex),
+        );
+        assert_transaction_denied(&binary, &root, &url, user_q, &tx, None);
 
         // ---- Phase 2: rollback is a no-op (no residue) ----
 
-        transaction_command(&binary, &url, &owner.private_key_hex, &["discard", &tx]);
+        transaction_command(
+            &binary,
+            &root,
+            &url,
+            &owner.private_key_hex,
+            &["discard", &tx],
+        );
 
         // The owner - now in committed state - must see NOTHING: the discarded
         // write left no residue. Contrast with Phase 1 where the owner saw exactly

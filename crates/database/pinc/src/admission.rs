@@ -56,11 +56,16 @@ pub struct Allowlist {
     only: Rc<RefCell<Option<RapidHashSet<NodeId>>>>,
 }
 
-/// The peer an allowlist entry names, or the error that refuses it: the
-/// one a node's start fails with, so a config check can say it first.
-fn allowed_peer(id: &str) -> crate::Result<NodeId> {
+/// What a node's allowlist (`net.pinc_allowed_peers`) calls its entries.
+const ALLOWLIST_ENTRY: &str = "pinc allowlist entry";
+
+/// The peer an allowlist entry names, or the error that refuses it as an
+/// invalid `entry`: the one a start fails with, so a config check can say
+/// it first.
+fn allowed_peer(id: &str, entry: &'static str) -> crate::Result<NodeId> {
     pinc::node_from_str(&id.trim().to_ascii_lowercase()).map_err(|source| {
         crate::Error::AllowlistEntry {
+            entry,
             id: id.to_owned(),
             source,
         }
@@ -70,16 +75,24 @@ fn allowed_peer(id: &str) -> crate::Result<NodeId> {
 /// Whether `id` is a peer id an allowlist (`net.pinc_allowed_peers`) takes;
 /// the error is the message the endpoint's start would fail with.
 pub fn check_allowed_peer(id: &str) -> crate::Result<()> {
-    allowed_peer(id).map(drop)
+    allowed_peer(id, ALLOWLIST_ENTRY).map(drop)
 }
 
 impl Allowlist {
     pub fn from_config(config: &PincAllowlistConfig) -> Result<Self> {
+        Self::parse(config, ALLOWLIST_ENTRY)
+    }
+
+    /// The allowlist `config` names; an id that is not a pinc peer id fails
+    /// as an invalid `entry`.
+    pub(super) fn parse(config: &PincAllowlistConfig, entry: &'static str) -> Result<Self> {
         let only = match config {
             PincAllowlistConfig::AcceptAll => None,
             PincAllowlistConfig::Explicit(ids) => Some(
                 ids.iter()
-                    .map(|id| allowed_peer(id).map_err(|e| Error::InvalidConfig(e.to_string())))
+                    .map(|id| {
+                        allowed_peer(id, entry).map_err(|e| Error::InvalidConfig(e.to_string()))
+                    })
                     .collect::<Result<RapidHashSet<_>>>()?,
             ),
         };
@@ -102,6 +115,15 @@ impl Allowlist {
                 ids.insert(peer);
             }
         }
+    }
+
+    /// How many distinct peers an explicit allowlist lists; `None` when it
+    /// accepts all.
+    pub(super) fn listed(&self) -> Option<usize> {
+        self.only
+            .try_borrow()
+            .ok()
+            .and_then(|only| only.as_ref().map(|ids| ids.len()))
     }
 
     /// Drop `peer`; whether it was listed.

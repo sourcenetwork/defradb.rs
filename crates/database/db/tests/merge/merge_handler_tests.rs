@@ -1024,7 +1024,7 @@ fn synced_collection_definition_persists_short_id_mapping() {
 
         let payload = CollectionDefinitionDeltaPayload::new(1).with_name("Users");
         let block = Block {
-            delta: CrdtDelta::CollectionDefinition(payload.clone()),
+            delta: CrdtDelta::CollectionDefinition(Box::new(payload.clone())),
             heads: None,
             links: None,
             encryption: None,

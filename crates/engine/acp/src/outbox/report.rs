@@ -137,6 +137,50 @@ impl OwedEntry {
     }
 }
 
+/// How many registrations and relationship changes this node still owes its
+/// external ACP provider, split by whether automatic retries can still settle
+/// them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwedCount {
+    /// Registrations still owed that automatic retries can still submit
+    /// (staged, or waiting for authority that is usable now).
+    pub retryable_registrations: u64,
+    /// Registrations parked as refused or waiting for a fresh credential.
+    pub parked_registrations: u64,
+    /// Relationship changes still staged in the outbox.
+    pub retryable_changes: u64,
+    /// Relationship changes parked as refused or waiting for a fresh
+    /// credential.
+    pub parked_changes: u64,
+}
+
+impl OwedCount {
+    /// Every registration still owed, retryable or parked.
+    pub fn registrations(&self) -> u64 {
+        self.retryable_registrations + self.parked_registrations
+    }
+
+    /// Every relationship change still owed, retryable or parked.
+    pub fn changes(&self) -> u64 {
+        self.retryable_changes + self.parked_changes
+    }
+
+    /// Every entry still owed that automatic retries will try again.
+    pub fn retryable(&self) -> u64 {
+        self.retryable_registrations + self.retryable_changes
+    }
+
+    /// Every entry still owed that stays parked until its actor acts.
+    pub fn parked(&self) -> u64 {
+        self.parked_registrations + self.parked_changes
+    }
+
+    /// Every registration and relationship change still owed.
+    pub fn total(&self) -> u64 {
+        self.registrations() + self.changes()
+    }
+}
+
 /// Which entries a report holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwedFilter<'a> {

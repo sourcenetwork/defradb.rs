@@ -65,8 +65,8 @@ struct Held {
 /// Two merges can reach it on a restart: the governance sweep's, and the
 /// replication loop's re-merge of the DAG it kept pending. They are told
 /// apart by where they run: the replication merge runs on the pool as a
-/// member of P2P's stop group, whose commit fence is then in place, and the
-/// sweep's does not.
+/// member of P2P's stop group, and the sweep's as background work; each
+/// has its own commit fence in place.
 #[derive(Default)]
 struct Hold {
     database: OnceCell<Weak<db::DB<storage::RegolithStore>>>,
@@ -102,9 +102,9 @@ impl MergeValidator for Hold {
         _candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
     ) -> db::Result<MergeVerdict> {
-        let path = match workers::CommitFence::current().fences() {
-            true => &self.replication,
-            false => &self.sweep,
+        let path = match workers::CommitFence::current().fenced() {
+            Some(workers::Fenced::Member) => &self.replication,
+            _ => &self.sweep,
         };
         let _pending = Pending {
             database: &self.database,

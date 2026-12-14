@@ -28,18 +28,24 @@
 //! or any admin can perform any operation.
 
 mod dac_bypass;
+mod decision;
 mod delegation;
+mod go_order;
 mod node_acp;
 mod permission;
 mod policy;
 
 pub use dac_bypass::should_bypass_dac;
+pub use decision::NodeDecision;
 pub use delegation::{
     DelegationFacts, NacRelation, PermissionProvenance, PermissionVia, ADMIN_CLASS,
 };
+pub use go_order::GoOrder;
 pub use node_acp::{NacStatus, NodeACP, NodeAcpOperations, ScopeTry, NODE_OBJECT_ID};
 pub use permission::NodePermission;
 pub use policy::{
-    create_node_policy, is_valid_nac_relation, validate_node_policy, ADMIN_RELATION,
+    collection_scoped_permissions, create_collection_resource, create_node_policy,
+    is_valid_nac_relation, validate_node_policy, validate_stored_node_policy, ADMIN_RELATION,
+    COLLECTION_OWNER_RELATION, COLLECTION_READER_RELATION, COLLECTION_RESOURCE_NAME,
     NODE_POLICY_ID, NODE_RESOURCE_NAME, OWNER_RELATION, VALID_NAC_RELATIONS,
 };

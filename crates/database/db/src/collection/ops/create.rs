@@ -462,13 +462,28 @@ where
             }
         }
 
-        if let (Some(document_acp), Some(creator)) = (document_acp, creator) {
+        if let (Some(document_acp), Some(registration_creator)) = (document_acp, creator.clone()) {
             txn.stage_collection_acp_registration(
                 context,
                 document_acp,
-                creator,
+                registration_creator,
                 finalized_schemas.clone(),
             );
+        }
+
+        // The creator owns what it adds, written in the same transaction as the
+        // collection definition: a DID that is not the node's identity and not
+        // anonymous, while NAC is enabled. A P2P definition merge does not call
+        // this, so a collection that arrives from a peer has no owner.
+        if let Some(creator) = &creator {
+            if self.node_did().as_ref() != Some(creator) && !creator.is_wildcard() {
+                let ids: Vec<String> = finalized_schemas
+                    .iter()
+                    .map(|schema| schema.collection_id.clone())
+                    .collect();
+                self.record_collection_owners_in_txn(txn.acpstore()?, &ids, creator)
+                    .await?;
+            }
         }
 
         let mut collections = Vec::with_capacity(finalized_schemas.len());
@@ -490,7 +505,9 @@ mod tests {
     #[test]
     fn schema_head_is_not_published_when_collection_transaction_is_discarded() {
         workers::block_on(async {
-            let db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+            let db = std::sync::Arc::new(
+                crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap(),
+            );
             let schema = query::parse_sdl("type HeadPublicationProbe { value: String }")
                 .unwrap()
                 .remove(0);

@@ -158,7 +158,7 @@ A composite index (unique or not) is used only when its first field is in the fi
 - **Go-Tests:** ["index/query_performance_test.go::TestQueryPerformance_Simple", "index/query_performance_test.go::TestQueryPerformance_WithFloat32"]
 - **Scope:** "benchmark measured on the go client only"
 
-An `_eq` filter on an indexed Int or Float32 field over 500 generated documents runs at least twice as fast as the same filter on an identical non-indexed collection.
+An `_eq` filter on an indexed Int or Float32 field over 500 generated documents runs faster than the same filter on an identical non-indexed collection. Go requires at least twice as fast; defradb.rs compiles the non-indexed filter, so at this size both queries cost little more than a request does, and it requires only faster.
 
 # `go.index.order`: Ordering through an index
 

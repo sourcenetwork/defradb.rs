@@ -23,6 +23,22 @@ impl ViewStamp {
     }
 }
 
+/// A provider's schema epoch and the counter it was read from. The two
+/// counters are unrelated numbers: equal values from different counters say
+/// nothing about the collections behind them, so a cache keyed on an epoch
+/// keys on both parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaEpoch {
+    /// The epoch of a process-wide collection cache (`DB::schema_epoch`):
+    /// it advances on every swap of the cache and starts again at zero when
+    /// the process does.
+    Process(u64),
+    /// The committed schema version a snapshot reads from the store
+    /// (`SCHEMA_VERSION_KEY`): every catalog write advances it, and it
+    /// survives a restart.
+    Committed(u64),
+}
+
 /// Trait for resolving collection schemas by name.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -34,12 +50,11 @@ pub trait CollectionProvider: MaybeSendSync {
     async fn list_collections(&self) -> Result<Vec<String>>;
 
     /// A monotonic epoch identifying the provider's current schema view, when
-    /// the provider can prove one: equal epochs from the same provider mean
-    /// the visible collection set is unchanged. `None` (the default) means no
-    /// such proof exists and cached schemas must not be reused on its basis —
-    /// transaction-scoped providers return `None` because uncommitted schema
-    /// changes have no committed epoch.
-    fn schema_epoch(&self) -> Option<u64> {
+    /// the provider can prove one: equal epochs mean the visible collection
+    /// set is unchanged. `None` (the default) means no such proof exists and
+    /// cached schemas must not be reused on its basis, as for a transaction
+    /// that can see uncommitted schema changes no committed epoch describes.
+    fn schema_epoch(&self) -> Option<SchemaEpoch> {
         None
     }
 
@@ -107,8 +122,8 @@ impl CollectionProvider for StaticCollectionProvider {
     }
 
     /// A static set never changes, so any constant epoch is proof.
-    fn schema_epoch(&self) -> Option<u64> {
-        Some(0)
+    fn schema_epoch(&self) -> Option<SchemaEpoch> {
+        Some(SchemaEpoch::Process(0))
     }
 
     async fn get_collection_by_version_id(

@@ -110,6 +110,10 @@ where
         format!("/zanzibar/{}{}", policy_id, rel.storage_key())
     }
 
+    fn index_key(policy_id: &str, rel: &Relationship) -> String {
+        format!("/zanzibar/{}{}", policy_id, rel.subject_index_key())
+    }
+
     fn relationship_prefix(policy_id: &str, resource: &str, object_id: &str) -> String {
         format!(
             "/zanzibar/{}{}",
@@ -216,6 +220,52 @@ where
         Ok(())
     }
 
+    async fn replace_policy(&self, policy: &Policy) -> Result<bool> {
+        // Compare and write in one transaction: a concurrent purge or upgrade
+        // either commits first (this try then reads its result and decides
+        // again) or loses to this write. A conflict is retried by the caller,
+        // not flattened, so a startup upgrade never fails on one.
+        let key = Self::policy_key(&policy.id);
+        let value = serde_json::to_vec(policy)?;
+        let mut txn = self.store.new_txn(false).await.map_err(|e| {
+            Error::Serialization(format!("replace_policy: create transaction: {}", e))
+        })?;
+        let existing = txn
+            .get(key.as_bytes())
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))?;
+        let Some(existing) = existing else {
+            // No stored body: nothing to upgrade, and writing one here would
+            // create a policy with no owner.
+            return Ok(false);
+        };
+        if existing.as_ref() == value.as_slice() {
+            return Ok(false);
+        }
+        // A body that is not a policy is not one an older build wrote: refuse
+        // it instead of overwriting bytes this code cannot read.
+        serde_json::from_slice::<Policy>(existing.as_ref()).map_err(|error| {
+            Error::InvalidPolicy(format!(
+                "stored policy '{}' does not parse as a policy: {}",
+                policy.id, error
+            ))
+        })?;
+        // Overwrite the body in place. Relationships live under
+        // `/zanzibar/<policy>/rel/`, apart from the body key, so they are
+        // untouched.
+        txn.set(key.as_bytes(), &value)
+            .await
+            .map_err(|e| Error::Serialization(format!("replace_policy: set key: {}", e)))?;
+        txn.commit().await.map_err(|error| {
+            if error.is_txn_conflict() {
+                Error::TransactionConflict(error.to_string())
+            } else {
+                Error::Serialization(error.to_string())
+            }
+        })?;
+        Ok(true)
+    }
+
     async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>> {
         let txn =
             self.store.new_txn(true).await.map_err(|e| {
@@ -302,16 +352,20 @@ where
                 .await
                 .map_err(|e| Error::Serialization(e.to_string()))?;
 
-            let rel_prefix = format!("/zanzibar/{}/rel/", policy_id);
-            let iter_opts = IterOptions::new().with_prefix(rel_prefix.into_bytes());
-
+            // The policy's relationship tuples (`/rel/`) and their
+            // subject-first index entries (`/subject-index/`) live under two
+            // prefixes. Deleting one family alone leaves the other orphaned,
+            // and a later `remove_admin` would read a stale entry.
             let mut keys_to_delete = Vec::new();
-            {
+            for prefix in [
+                format!("/zanzibar/{}/rel/", policy_id),
+                format!("/zanzibar/{}/subject-index/", policy_id),
+            ] {
+                let iter_opts = IterOptions::new().with_prefix(prefix.into_bytes());
                 let mut iter = txn
                     .iterator(iter_opts)
                     .await
                     .map_err(|e| Error::Serialization(e.to_string()))?;
-
                 while let Some(kv) = iter
                     .next()
                     .await
@@ -348,11 +402,64 @@ where
         txn.set(key.as_bytes(), &value)
             .await
             .map_err(|e| Error::Serialization(e.to_string()))?;
+        // Its subject-first index entry, in the same transaction, for the
+        // tuples the deciding scan reads: the revoke scan reads only this
+        // index. Any other tuple — a DAC document relationship, a collection
+        // `reader` — carries none.
+        if super::indexed(policy_id, rel) {
+            txn.set(
+                Self::index_key(policy_id, rel).as_bytes(),
+                rel.object_id.as_bytes(),
+            )
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        }
 
         txn.commit()
             .await
             .map_err(|e| Error::Serialization(e.to_string()))?;
 
+        Ok(())
+    }
+
+    async fn store_relationship_index(&self, policy_id: &str, rel: &Relationship) -> Result<()> {
+        if !super::indexed(policy_id, rel) {
+            return Ok(());
+        }
+        let mut txn = self
+            .store
+            .new_txn(false)
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        // Blind write of one key: the index entry of a tuple that is already
+        // there is written again, and conflicts with nothing around it.
+        txn.set(
+            Self::index_key(policy_id, rel).as_bytes(),
+            rel.object_id.as_bytes(),
+        )
+        .await
+        .map_err(|e| Error::Serialization(e.to_string()))?;
+        txn.commit()
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn delete_relationship_index(&self, policy_id: &str, rel: &Relationship) -> Result<()> {
+        if !super::indexed(policy_id, rel) {
+            return Ok(());
+        }
+        let mut txn = self
+            .store
+            .new_txn(false)
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        txn.delete(Self::index_key(policy_id, rel).as_bytes())
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        txn.commit()
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
         Ok(())
     }
 
@@ -374,6 +481,11 @@ where
             txn.delete(key.as_bytes())
                 .await
                 .map_err(|e| Error::Serialization(e.to_string()))?;
+            if super::indexed(policy_id, rel) {
+                txn.delete(Self::index_key(policy_id, rel).as_bytes())
+                    .await
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+            }
         }
 
         txn.commit()
@@ -539,6 +651,9 @@ where
         let prefix = Self::relationship_prefix(policy_id, resource, object_id);
         let iter_opts = IterOptions::new().with_prefix(prefix.clone().into_bytes());
 
+        // The prefix holds the tuples alone: a subject-first index entry lives
+        // under `/subject-index/`, outside it. The loop below reads each tuple
+        // it finds and deletes that tuple's index entry beside it.
         let mut keys_to_delete = Vec::new();
         {
             let mut iter = txn
@@ -556,6 +671,18 @@ where
         }
 
         for key in keys_to_delete {
+            let value = txn
+                .get(&key)
+                .await
+                .map_err(|e| Error::Serialization(e.to_string()))?;
+            if let Some(value) = value {
+                let rel: Relationship = serde_json::from_slice(&value)?;
+                if super::indexed(policy_id, &rel) {
+                    txn.delete(Self::index_key(policy_id, &rel).as_bytes())
+                        .await
+                        .map_err(|e| Error::Serialization(e.to_string()))?;
+                }
+            }
             txn.delete(&key)
                 .await
                 .map_err(|e| Error::Serialization(e.to_string()))?;
@@ -566,5 +693,20 @@ where
             .map_err(|e| Error::Serialization(e.to_string()))?;
 
         Ok(())
+    }
+
+    /// Every object of `resource` whose `relation` names `subject`. The scan
+    /// decides the set, so it is validated: a tuple landing in the scanned
+    /// range that commits first aborts the caller.
+    async fn objects_with_relation_subject(
+        &self,
+        _policy_id: &str,
+        _resource: &str,
+        _relation: &str,
+        _subject: &Subject,
+    ) -> Result<Vec<String>> {
+        // A standalone store has no caller transaction to validate the scan
+        // in, so it cannot decide this set; the transaction-bound store does.
+        Err(Error::DecidingScanOutsideTransaction)
     }
 }
