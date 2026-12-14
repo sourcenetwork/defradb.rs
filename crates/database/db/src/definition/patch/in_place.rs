@@ -110,6 +110,18 @@ where
             )
             .await?;
         }
+        // An activation or a changed transform changes how stored documents
+        // migrate to the active version, which no write notes.
+        let transform_changed = new_schema.previous_version != old_schema.previous_version;
+        if (is_isactive_only_change && new_schema.is_active) || transform_changed {
+            crate::sync_query::restart_backfills(
+                &txn.systemstore()?,
+                &txn.datastore()?,
+                old_schema.resolved_root_id(),
+                Some(&self.owed.requests),
+            )
+            .await?;
+        }
         if new_schema.is_active || old_schema.is_active {
             let cached_collection = match new_schema.is_active {
                 true => Some(

@@ -12,6 +12,9 @@ pub struct ComputedBlocks {
     /// The document's new heads, merged into its head set once.
     pub head_write: storage::merge::head_set::Write,
     pub doc_short_id: u64,
+    /// The root ID of the document's collection, whose sync queries the
+    /// write notes.
+    pub collection_root_id: u32,
     pub block_result: BlockResult,
     /// The blocks a batch signing session collects once the write commits:
     /// every block that starts a field's history, and the composite.
@@ -328,6 +331,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
         headstore_entries,
         head_write,
         doc_short_id: identity.doc_short_id,
+        collection_root_id: identity.collection_short_id,
         batch_signed,
         block_result: BlockResult {
             cid: composite_cid,
@@ -340,12 +344,14 @@ pub(crate) fn compute_document_blocks_with_inputs(
 }
 
 /// Batch-insert pre-computed blocks into blockstore and headstore, their CIDs
-/// collected into `batch_session` once they commit.
+/// collected into `batch_session` once they commit, and note the document for
+/// its collection's sync queries, asking `requests` to drain them.
 pub async fn insert_computed_blocks(
     blockstore: &NamespaceView,
     headstore: &NamespaceView,
     blocks: &ComputedBlocks,
     batch_session: Option<&str>,
+    requests: Option<&crate::owed::Requests>,
 ) -> crate::Result<()> {
     for (key, value) in &blocks.blockstore_entries {
         blockstore
@@ -359,12 +365,21 @@ pub async fn insert_computed_blocks(
             .await
             .map_err(|e| format!("Failed to write head: {}", e))?;
     }
-    crate::block::heads::document::commit(headstore, blocks.doc_short_id, &blocks.head_write)
-        .await
-        .map_err(|e| {
-            let e = crate::error::storage_detail(&e);
-            format!("Failed to write heads: {}", e)
-        })?;
+    let note = crate::sync_query::NoteTo {
+        collection_root_id: blocks.collection_root_id,
+        requests,
+    };
+    crate::block::heads::document::commit(
+        headstore,
+        blocks.doc_short_id,
+        &blocks.head_write,
+        Some(note),
+    )
+    .await
+    .map_err(|e| {
+        let e = crate::error::storage_detail(&e);
+        format!("Failed to write heads: {}", e)
+    })?;
     crate::read::related_history::record(headstore, blocks.doc_short_id, &blocks.block_result.cid)
         .await
         .map_err(|error| format!("Failed to record document history: {error}"))?;

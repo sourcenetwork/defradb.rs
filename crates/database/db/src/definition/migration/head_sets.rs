@@ -314,7 +314,8 @@ async fn migrate_batch(
         }
     }
     for (doc_short_id, write) in &writes.documents {
-        document::commit(headstore, *doc_short_id, write).await?;
+        // The heads move between layouts unchanged, so no sync query is noted.
+        document::commit(headstore, *doc_short_id, write, None).await?;
     }
     for (collection, write) in &writes.collections {
         let key = HeadstoreColSetKey::new(*collection).bytes();

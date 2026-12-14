@@ -252,17 +252,23 @@ where
         )
         .await
         .map_err(failed)?;
-        insert_computed_blocks(&blockstore, &headstore, &built, None)
-            .await
-            .map_err(|error| {
-                crate::error::storage_query_error(
-                    error,
-                    &format!(
-                        "failed to write chunk blocks on collection {}",
-                        collection.name()
-                    ),
-                )
-            })?;
+        insert_computed_blocks(
+            &blockstore,
+            &headstore,
+            &built,
+            None,
+            Some(&self.db.owed.requests),
+        )
+        .await
+        .map_err(|error| {
+            crate::error::storage_query_error(
+                error,
+                &format!(
+                    "failed to write chunk blocks on collection {}",
+                    collection.name()
+                ),
+            )
+        })?;
         let mut block = built.block_result;
         // A peer can't read an encrypted chunk's fields and a signed chunk's
         // first block names its writer, so their IDs stay their first block's,

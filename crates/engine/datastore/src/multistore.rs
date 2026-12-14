@@ -894,6 +894,13 @@ impl storage::stores::prolly_nodes::ProllyTxn for RootView {
     ) -> storage::stores::prolly_nodes::ProllyTxnFuture<'txn, ()> {
         Box::pin(self.txn.root_set_engine(key, value))
     }
+
+    fn remove<'txn>(
+        &'txn mut self,
+        key: &'txn [u8],
+    ) -> storage::stores::prolly_nodes::ProllyTxnFuture<'txn, ()> {
+        Box::pin(self.txn.root_delete_engine(key))
+    }
 }
 
 /// Helper to prefix a key with namespace.

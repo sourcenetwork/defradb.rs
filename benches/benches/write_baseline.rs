@@ -10,7 +10,9 @@
 //! DEFRA_BASELINE_PROJECTOR=empty installs a document projector that changes
 //! nothing. DEFRA_BASELINE_VECTOR=sync|deferred adds a 128-dimension HNSW
 //! vector to every create and emits the families with a `_vector_<mode>`
-//! suffix; DEFRA_BASELINE_SCENARIOS (comma-separated names) runs only those. Raw samples and provenance go to stdout as JSON
+//! suffix; DEFRA_BASELINE_SYNC_QUERY=<filter JSON> registers a sync query
+//! first, reports the drain's catch-up time per sample and adds a
+//! `_sync_query` suffix; DEFRA_BASELINE_SCENARIOS (comma-separated names) runs only those. Raw samples and provenance go to stdout as JSON
 //! lines; dashboard families use DEFRA_BENCH_OUT through the existing emitter.
 
 use defra_perf::emit::{Family, Group, Row, Trust};
@@ -155,6 +157,7 @@ fn main() {
                             "client_conflicts": sample.client_conflicts,
                             "engine_exhaustions": sample.engine_exhaustions,
                             "elapsed_seconds": sample.elapsed.as_secs_f64(),
+                            "sync_query_drain_seconds": sample.sync_query_drain.map(|drain| drain.as_secs_f64()),
                             "metrics": metrics.iter().map(|(name, _, _, value)| (*name, *value)).collect::<std::collections::BTreeMap<_, _>>(),
                         }
                     })
@@ -190,6 +193,9 @@ fn main() {
         .to_string();
         if let Some(mode) = workload::vector_maintenance() {
             suffix.push_str(&format!("_vector_{mode}"));
+        }
+        if workload::sync_query().is_some() {
+            suffix.push_str("_sync_query");
         }
         family.emit(&format!("write_baseline_{}{suffix}", scenario.name()));
     }

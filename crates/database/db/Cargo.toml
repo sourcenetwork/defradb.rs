@@ -80,6 +80,8 @@ datastore = { path = "../../engine/datastore" }
 schema = { path = "../../foundation/schema" }
 chunk-split = { path = "../../building-blocks/chunk-split" }
 document = { path = "../../building-blocks/document" }
+# The tree each sync query keeps of its documents.
+prolly = { path = "../../foundation/prolly" }
 query = { path = "../../engine/query" }
 blockstore = { path = "../../engine/blockstore" }
 crypto = { path = "../../foundation/crypto" }

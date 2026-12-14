@@ -36,6 +36,17 @@ pub fn vector_maintenance() -> Option<String> {
     })
 }
 
+/// `DEFRA_BASELINE_SYNC_QUERY=<filter JSON>` registers a sync query with that
+/// filter before the writers start; the sample then reports how long the
+/// drain takes to apply every write they noted.
+pub fn sync_query() -> Option<serde_json::Value> {
+    std::env::var("DEFRA_BASELINE_SYNC_QUERY")
+        .ok()
+        .map(|filter| {
+            serde_json::from_str(&filter).expect("DEFRA_BASELINE_SYNC_QUERY is a filter in JSON")
+        })
+}
+
 /// A vector that differs per write, spread so the graph has real work.
 fn vector_literal(writer: usize, operation: usize) -> String {
     let seed = (writer * 7919 + operation * 104_729 + 1) as f64;
@@ -161,6 +172,8 @@ pub struct Measurement {
     pub engine_retries: u64,
     pub retries_before: ConflictMetricsSnapshot,
     pub retries_after: ConflictMetricsSnapshot,
+    /// How long the sync query's drain took to apply the run's writes.
+    pub sync_query_drain: Option<Duration>,
 }
 
 struct Fixture {
@@ -216,6 +229,10 @@ impl Fixture {
         db.add_collection(&defra_core::RequestContext::ambient(), &sdl)
             .await
             .unwrap();
+        if let Some(filter) = sync_query() {
+            db.add_sync_query(COLLECTION, filter).await.unwrap();
+            db.drain_sync_queries().await.unwrap();
+        }
         if matches!(scenario, Scenario::CountersIndexes) {
             db.create_index(
                 COLLECTION,
@@ -391,6 +408,14 @@ pub async fn run(
     );
     let commits = successes.len() as u64;
     let retries_after = telemetry::conflict_metrics_snapshot();
+    let sync_query_drain = match sync_query() {
+        Some(_) => {
+            let start = Instant::now();
+            fixture.db.drain_sync_queries().await.unwrap();
+            Some(start.elapsed())
+        }
+        None => None,
+    };
     let measurement = Measurement {
         elapsed,
         latencies,
@@ -401,6 +426,7 @@ pub async fn run(
         engine_retries: retries_after.engine.attempts - retries_before.engine.attempts,
         retries_before,
         retries_after,
+        sync_query_drain,
     };
     verify::check(&fixture, scenario, &successes).await;
     fixture.store.close().await.unwrap();

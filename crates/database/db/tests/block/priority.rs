@@ -70,7 +70,7 @@ fn backfill_indexes_a_shared_cid_for_each_document() {
             for doc_short_id in [1, 2] {
                 let mut heads = storage::merge::head_set::Write::default();
                 heads.add(&db::block::heads::document::name("name", &cid), 0);
-                db::block::heads::document::commit(&headstore, doc_short_id, &heads)
+                db::block::heads::document::commit(&headstore, doc_short_id, &heads, None)
                     .await
                     .unwrap();
             }

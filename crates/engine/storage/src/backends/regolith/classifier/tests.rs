@@ -76,6 +76,9 @@ fn every_other_family_has_its_declared_class() {
         b"d/iplog/7/3/head",
         b"d/iplog/7/3/row/00000000000000000001",
         b"/iplog/7/3/head",
+        b"d/sqlog/7/3/head",
+        b"d/sqlog/7/3/row/00000000000000000001",
+        b"/sqlog/7/3/head",
     ] {
         assert_eq!(class(key), KeyClass::Log, "{key:?}");
     }
@@ -88,6 +91,11 @@ fn every_other_family_has_its_declared_class() {
         b"d/vplog",
         b"d/iplog",
         b"d/iprec/7/3/\x00\x00\x00\x00\x00\x00\x00\x01",
+        b"d/sqlog",
+        b"d/sqroot/7/3",
+        b"d/sqm/7/3/\x00\x00\x00\x00\x00\x00\x00\x01",
+        b"d/sqfill/7/3",
+        b"s/sq/reg/7",
         b"h/p/\x01/0000000000000001/cid",
         b"h/p/applied",
         b"h/r/\x01/field/cid",

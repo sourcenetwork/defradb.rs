@@ -349,6 +349,13 @@ where
         let mut migration = migration;
         let mut stored = Vec::new();
         for patched in changed {
+            if patched.new_schema.is_active {
+                crate::sync_query::refuse_filtered_field_change(
+                    &txn.systemstore()?,
+                    &patched.new_schema,
+                )
+                .await?;
+            }
             if schema::definition_validation::chunk_embedding_switch(
                 &patched.old_schema,
                 &patched.new_schema,
@@ -367,6 +374,16 @@ where
             if self.update_version_in_place(txn, &patched).await? {
                 continue;
             }
+            // A new version is active unless the patch says otherwise.
+            let activates = patched.new_schema.is_active || !patched.is_active_explicitly_set;
+            if activates && !patched.new_schema.is_active {
+                crate::sync_query::refuse_filtered_field_change(
+                    &txn.systemstore()?,
+                    &patched.new_schema,
+                )
+                .await?;
+            }
+            let restart = activates.then(|| patched.old_schema.resolved_root_id());
             stored.push(
                 self.store_new_version(
                     txn,
@@ -382,6 +399,15 @@ where
                 )
                 .await?,
             );
+            if let Some(root_id) = restart {
+                crate::sync_query::restart_backfills(
+                    &txn.systemstore()?,
+                    &txn.datastore()?,
+                    root_id,
+                    Some(&self.owed.requests),
+                )
+                .await?;
+            }
         }
         // A new version of an existing collection whose IDs name stored
         // blocks is stored as given, as Go does.

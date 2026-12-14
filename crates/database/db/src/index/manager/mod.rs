@@ -236,6 +236,11 @@ impl IndexManager {
         self
     }
 
+    /// The drain a write through this manager asks, when it has one.
+    pub(crate) fn owed_requests(&self) -> Option<&crate::owed::Requests> {
+        self.asks.as_ref().map(crate::owed::Asks::requests)
+    }
+
     /// Marks this manager as maintaining indexes for a peer's writes (a
     /// merge): a deferred vector index's positive `pendingLimit` refuses none
     /// of them, since it bounds this node's own writers only.

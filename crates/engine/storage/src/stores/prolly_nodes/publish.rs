@@ -4,11 +4,11 @@ use std::sync::Arc;
 use prolly::{Hash, Node};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
-use super::{node_error, node_key, read_node, read_roots, Pending, ProllyTxn, ROOTS_KEY};
+use super::{node_error, node_key, read_node, read_roots, Pending, ProllyTxn};
 use crate::corekv::{Result, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryTxn};
 
-/// One publication of a store's complete live root set, with the pending
-/// nodes those roots need, taken by [`super::ProllyNodes::publication`].
+/// One publication of a tree's complete live roots, with the pending nodes
+/// those roots need, taken by [`super::ProllyNodes::publication`].
 ///
 /// [`Self::stage`] writes it into a transaction; the caller's commit
 /// publishes it, and [`super::ProllyNodes::published`] then drops the nodes it
@@ -17,6 +17,8 @@ use crate::corekv::{Result, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValu
 #[derive(Clone)]
 pub struct Publication {
     pub(super) writes: Arc<RapidHashMap<Hash, Pending>>,
+    /// The key that holds the tree's roots.
+    pub(super) key: Vec<u8>,
     pub(super) roots: Vec<Hash>,
     /// The put generation it carries: every pending node put at or before it.
     pub(super) taken: u64,
@@ -32,10 +34,11 @@ impl RetryAttemptFn for Publication {
 }
 
 impl Publication {
-    /// Stages the publication in `txn`: reads the live root list (validated,
-    /// so a publication that commits first runs the attempt again), writes
-    /// the pending nodes the roots reach and any stored node no previous
-    /// root proves live, and replaces the root list. Call it once in every
+    /// Stages the publication in `txn`: reads the tree's live roots
+    /// (validated, so a publication of the same tree that commits first runs
+    /// the attempt again), writes the pending nodes the roots reach and any
+    /// stored node no previous root of the tree proves live, and replaces the
+    /// tree's roots, removing them when there are none. Call it once in every
     /// attempt of the transaction that publishes the roots; each attempt
     /// stages the same writes. A root naming a node neither pending nor
     /// stored fails with [`prolly::Error::MissingNode`].
@@ -43,10 +46,13 @@ impl Publication {
     where
         T: ProllyTxn + ?Sized,
     {
-        let previous = read_roots(&*txn).await?;
+        let previous = read_roots(&*txn, &self.key).await?;
         self.write_reachable(txn, previous).await?;
+        if self.roots.is_empty() {
+            return txn.remove(&self.key).await;
+        }
         let encoded: Vec<_> = self.roots.iter().flat_map(|root| root.0).collect();
-        txn.write(ROOTS_KEY, &encoded).await
+        txn.write(&self.key, &encoded).await
     }
 
     async fn write_reachable<T>(&self, txn: &mut T, previous: Vec<Hash>) -> Result<()>

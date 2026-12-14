@@ -5,7 +5,7 @@ use bytes::Bytes;
 use prolly::{Hash, Item, Node, Store as _};
 use rapidhash::{HashMapExt, RapidHashMap};
 
-use super::{leaf, node_key, publish, ProllyNodes, RegolithStore, ROOTS_KEY};
+use super::{leaf, node_key, publish, roots_key, ProllyNodes, RegolithStore, TREE};
 use crate::corekv::{engine_retry_options, Store};
 use crate::stores::prolly_nodes::{ProllyTxn, ProllyTxnFuture, Publication};
 
@@ -37,7 +37,7 @@ impl PublicationTxn {
     fn new(roots: &[Hash], nodes: &[&Node]) -> Self {
         let mut stored = RapidHashMap::new();
         stored.insert(
-            ROOTS_KEY.to_vec(),
+            roots_key(TREE),
             roots
                 .iter()
                 .flat_map(|root| root.0)
@@ -56,7 +56,7 @@ impl PublicationTxn {
 
 impl ProllyTxn for PublicationTxn {
     fn read<'txn>(&'txn self, key: &'txn [u8]) -> ProllyTxnFuture<'txn, Option<Bytes>> {
-        if key != ROOTS_KEY {
+        if key != roots_key(TREE) {
             self.node_reads.fetch_add(1, Ordering::Relaxed);
         }
         let value = self.stored.get(key).cloned();
@@ -69,6 +69,11 @@ impl ProllyTxn for PublicationTxn {
         value: &'txn [u8],
     ) -> ProllyTxnFuture<'txn, ()> {
         self.writes.insert(key.to_vec(), value.to_vec());
+        Box::pin(async { Ok(()) })
+    }
+
+    fn remove<'txn>(&'txn mut self, key: &'txn [u8]) -> ProllyTxnFuture<'txn, ()> {
+        self.writes.remove(key);
         Box::pin(async { Ok(()) })
     }
 }
@@ -102,6 +107,7 @@ fn publication_skips_shared_subtrees_after_a_height_change() {
 
         Publication {
             roots: vec![shared.hash(), sibling.hash()],
+            key: roots_key(TREE),
             writes: Arc::default(),
             taken: 0,
         }
@@ -114,7 +120,7 @@ fn publication_skips_shared_subtrees_after_a_height_change() {
         assert_eq!(txn.node_reads.load(Ordering::Relaxed), 3);
         assert_eq!(txn.writes.len(), 1);
         assert_eq!(
-            txn.writes[ROOTS_KEY],
+            txn.writes[&roots_key(TREE)],
             [shared.hash().0, sibling.hash().0].concat()
         );
     })
@@ -135,6 +141,7 @@ fn publication_rewrites_a_stored_subtree_outside_the_live_roots() {
 
         Publication {
             roots: vec![live.hash(), orphan.hash()],
+            key: roots_key(TREE),
             writes: Arc::default(),
             taken: 0,
         }
@@ -179,12 +186,15 @@ fn publication_refuses_a_stored_subtree_with_a_missing_descendant() {
         assert_eq!(page.deleted, 1);
         assert!(writer.get(&orphan_hash).await.unwrap().is_some());
 
-        let error = writer.publish(&[live_hash, orphan_hash]).await.unwrap_err();
+        let error = writer
+            .publish(TREE, &[live_hash, orphan_hash])
+            .await
+            .unwrap_err();
         assert!(matches!(error, crate::corekv::Error::Other(message)
             if message == prolly::Error::MissingNode(child_hash).to_string()));
         let read = store.new_txn(true).await.unwrap();
         assert_eq!(
-            &read.get(ROOTS_KEY).await.unwrap().unwrap()[..],
+            &read.get(&roots_key(TREE)).await.unwrap().unwrap()[..],
             &live_hash.0
         );
         read.discard();

@@ -447,6 +447,14 @@ where
                 None,
             )
             .await?;
+            crate::sync_query::refuse_filtered_field_change(&systemstore, &target_schema).await?;
+            crate::sync_query::restart_backfills(
+                &systemstore,
+                &txn.datastore()?,
+                target_schema.resolved_root_id(),
+                Some(&self.owed.requests),
+            )
+            .await?;
 
             // Find and deactivate other versions with the same collection_id
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
@@ -850,6 +858,15 @@ where
                 .delete(&version_index_key.bytes())
                 .await
                 .map_err(Error::from)?;
+
+            if is_deleting_last_local_version {
+                crate::sync_query::forget_collection(
+                    &systemstore,
+                    target_schema.resolved_root_id(),
+                    Some(&self.owed.requests),
+                )
+                .await?;
+            }
 
             // 3. If version was active, delete /collection/name/{name}
             if target_schema.is_active {

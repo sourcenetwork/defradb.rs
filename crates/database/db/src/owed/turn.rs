@@ -94,7 +94,7 @@ where
     S: Store + 'static,
 {
     let mut failure = None;
-    for (label, target) in kind.targets(db)? {
+    for (label, target) in kind.targets(db).await? {
         let report = turn(
             db,
             &kind,

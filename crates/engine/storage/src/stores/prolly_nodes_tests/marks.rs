@@ -7,15 +7,15 @@ use std::sync::Arc;
 use prolly::{tree::DEFAULT_TARGET, Hash, Tree};
 
 use super::{
-    entries, entry, mark, node_keys, publish, read_roots, sweep, LiveRoots, LiveRootsFuture,
-    ProllyNodes, NODES_PER_SWEEP,
+    all_roots, entries, entry, mark, node_keys, publish, sweep, LiveRoots, LiveRootsFuture,
+    ProllyNodes, NODES_PER_SWEEP, TREE,
 };
 use crate::backends::RegolithStore;
-use crate::corekv::{engine_retry_options, RetryTxn};
+use crate::corekv::{engine_retry_options, RetryAttemptIO};
 use crate::stores::prolly_nodes::node_key;
 use crate::stores::prolly_nodes::reclaim::MARKS_FLOOR;
 
-/// The roots under `ROOTS_KEY`, with a writer that publishes once, right
+/// Every tree's stored roots, with a writer that publishes once, right
 /// after the sweep's first read of them.
 struct PublishedAfterTheRead {
     store: Arc<RegolithStore>,
@@ -24,9 +24,9 @@ struct PublishedAfterTheRead {
 }
 
 impl LiveRoots for PublishedAfterTheRead {
-    fn read<'txn>(&'txn self, txn: &'txn mut dyn RetryTxn) -> LiveRootsFuture<'txn> {
+    fn read<'txn>(&'txn self, io: &'txn dyn RetryAttemptIO) -> LiveRootsFuture<'txn> {
         Box::pin(async move {
-            let roots = read_roots(&*txn).await?;
+            let roots = all_roots(io, true).await?;
             if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
                 let mut writer = ProllyNodes::new(Arc::clone(&self.store), engine_retry_options(5));
                 publish(&mut writer, &[self.root]).await;
@@ -327,10 +327,10 @@ fn marks_that_outgrow_their_bound_are_marked_again() {
 struct CountedRoots(AtomicUsize);
 
 impl LiveRoots for CountedRoots {
-    fn read<'txn>(&'txn self, txn: &'txn mut dyn RetryTxn) -> LiveRootsFuture<'txn> {
+    fn read<'txn>(&'txn self, io: &'txn dyn RetryAttemptIO) -> LiveRootsFuture<'txn> {
         Box::pin(async move {
             self.0.fetch_add(1, Ordering::SeqCst);
-            read_roots(&*txn).await
+            all_roots(io, true).await
         })
     }
 }
@@ -375,7 +375,7 @@ fn bench_sweep_while_a_writer_publishes() {
                     workers::block_on(async {
                         let (key, value) = entry(next.fetch_add(1, Ordering::SeqCst));
                         tree.insert(&mut owner, key, value).await.unwrap();
-                        if owner.publish(&[tree.root().unwrap()]).await.is_ok() {
+                        if owner.publish(TREE, &[tree.root().unwrap()]).await.is_ok() {
                             published.fetch_add(1, Ordering::SeqCst);
                         }
                     })

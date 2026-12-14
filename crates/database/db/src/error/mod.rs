@@ -39,6 +39,8 @@ pub enum Error {
     #[error(transparent)]
     AddCollection(#[from] crate::AddCollectionError),
     #[error(transparent)]
+    SyncQuery(#[from] crate::sync_query::Error),
+    #[error(transparent)]
     Backup(#[from] crate::backup::BackupError),
     #[error(transparent)]
     Block(#[from] crate::block::BlockError),

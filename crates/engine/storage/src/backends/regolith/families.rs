@@ -116,7 +116,7 @@ const fn family(start: &'static [u8], entity: &'static [Part], class: Class) -> 
 /// stable as a key grows: a key still shorter than one of the longer starts
 /// falls to the shorter family, which names no entity in so few bytes (`b`
 /// names none, and `d/` needs six).
-static FAMILIES: [Family; 21] = [
+static FAMILIES: [Family; 23] = [
     // Block merge markers: decision keys, not blocks.
     family(b"bm", &[], Class::Ordinary),
     // Blocks, keyed by the CID of their bytes (`keys::BlockstoreKey`).
@@ -155,6 +155,11 @@ static FAMILIES: [Family; 21] = [
     // (`keys::index_pending_log`), with and without the namespace.
     family(b"d/iplog/", &[], Class::Log),
     family(b"/iplog/", &[], Class::Log),
+    // A sync query's log of documents its tree owes an update: its head and
+    // rows (`keys::sync_query::sync_query_log`), with and without the
+    // namespace.
+    family(b"d/sqlog/", &[], Class::Log),
+    family(b"/sqlog/", &[], Class::Log),
     // One index's entries, with and without the datastore namespace.
     family(
         b"d/index/",

@@ -179,6 +179,7 @@ where
         vec![
             crate::index::deferred::kind(),
             crate::index::vector::pending::kind(),
+            crate::sync_query::kind(),
         ]
     }
 

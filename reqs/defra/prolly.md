@@ -84,14 +84,14 @@ Bytes handed to the walk for a hash it has not asked for, or for a hash already 
 
 - **Parents:** ["defra"]
 
-A node stores prolly tree nodes in regolith, one content-addressed key per node, and the complete list of live roots under one key. One publication owner per store writes that list. Filtered sync (#4044) publishes each page of its tree edits this way once its drain is wired in; until then the tests live in the `storage` and `datastore` crates, since no client reaches a publication.
+A node stores prolly tree nodes in regolith, one content-addressed key per node, and each tree's live roots under a key of the tree's own. One publisher per tree writes that tree's roots. Filtered sync (#4044) publishes each page of a query's tree edits this way, from the query's drain.
 
 # `defra.prolly.publish.with_root`: A publication writes the nodes and the root list in one commit
 
 - **Parents:** ["defra.prolly.publish"]
 - **Scenarios:** ["storage::stores::prolly_nodes::publish_tests::a_put_is_readable_before_and_after_its_publish", "storage::stores::prolly_nodes::publish_tests::publication_only_stores_nodes_named_by_its_roots", "storage::stores::prolly_nodes::publish_tests::an_edit_stores_nothing_until_the_transaction_that_publishes_its_root", "storage::stores::prolly_nodes::publish_tests::a_missing_root_leaves_the_other_nodes_pending", "storage::stores::prolly_nodes::publish_tests::a_failed_publish_keeps_its_nodes_pending_and_the_next_publish_writes_them", "storage::stores::prolly_nodes::publish_tests::a_publish_dropped_before_its_commit_keeps_its_nodes_pending", "storage::stores::prolly_nodes::publish_tests::reuse::publication_skips_shared_subtrees_after_a_height_change"]
 
-A node put by a tree edit is readable at once and stays in memory, stored nowhere, until a publication commits. A publication replaces the live root list with the roots it is given and, in the same commit, writes the pending nodes those roots reach; the pending nodes they do not reach are dropped. A root that names a node neither pending nor stored fails the publication with `prolly tree node <hash> is missing from the store`. A publication that fails or is dropped before its commit writes nothing and leaves every pending node in place for the next one.
+A node put by a tree edit is readable at once and stays in memory, stored nowhere, until a publication commits. A publication replaces its tree's live roots with the roots it is given and, in the same commit, writes the pending nodes those roots reach; the pending nodes they do not reach are dropped. A root that names a node neither pending nor stored fails the publication with `prolly tree node <hash> is missing from the store`. A publication that fails or is dropped before its commit writes nothing and leaves every pending node in place for the next one.
 
 # `defra.prolly.publish.in_txn`: A publication commits or aborts with the caller's transaction
 
@@ -99,6 +99,13 @@ A node put by a tree edit is readable at once and stays in memory, stored nowher
 - **Scenarios:** ["storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_staged_in_a_callers_transaction_commits_with_its_writes", "storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_staged_in_an_explicit_transaction_commits_with_it", "datastore::prolly_publication::a_publication_staged_through_the_root_view_commits_with_the_transaction", "storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_in_an_aborted_transaction_writes_nothing", "storage::stores::prolly_nodes::publish_tests::in_txn::a_node_put_after_the_publication_was_taken_stays_pending"]
 
 A caller can stage a publication in a transaction of its own, beside its other writes: a retry attempt, an explicit transaction, or the root view of the datastore transaction the owed-work drain runs. The nodes, the root list and the caller's writes then commit together or not at all: a transaction that aborts, or an attempt that runs again, leaves nothing of the publication stored, and every attempt stages the same writes. The pending nodes stay in memory until the caller records the commit; from then on they are dropped. A node put after the publication was taken is not part of it and stays pending, even when the publication carried the same node.
+
+# `defra.prolly.publish.per_tree`: Each tree publishes its roots on its own
+
+- **Parents:** ["defra.prolly.publish"]
+- **Scenarios:** ["storage::stores::prolly_nodes::publish_tests::a_sweep_keeps_every_trees_roots_until_a_tree_is_emptied", "storage::stores::prolly_nodes::publish_tests::in_txn::publications_of_two_trees_commit_side_by_side"]
+
+A publication names its tree and replaces only that tree's roots; the other trees' roots stay as they were. Publications of two different trees never make each other run again, even when they commit at the same time. A publication with no roots removes its tree's roots, and the nodes only that tree reached become eligible for reclaim.
 
 # `defra.prolly.reclaim`: Nodes no live root names are deleted in bounded pages
 
@@ -109,9 +116,9 @@ A node deletes stored prolly tree nodes that no live root reaches. It works in s
 # `defra.prolly.reclaim.keeps_live`: A sweep never deletes a node a live root names
 
 - **Parents:** ["defra.prolly.reclaim"]
-- **Scenarios:** ["storage::stores::prolly_nodes::tests::marks::a_root_published_while_a_page_is_swept_keeps_the_old_nodes_it_names", "storage::stores::prolly_nodes::tests::marks::a_root_published_after_the_mark_keeps_the_nodes_it_adds", "storage::stores::prolly_nodes::publish_tests::sweep_protects_all_trees_only_while_the_publication_owner_lists_them", "storage::stores::prolly_nodes::publish_tests::an_edit_stores_nothing_until_the_transaction_that_publishes_its_root", "storage::stores::prolly_nodes::publish_tests::reuse::publication_rewrites_a_stored_subtree_outside_the_live_roots", "storage::stores::prolly_nodes::publish_tests::reuse::publication_refuses_a_stored_subtree_with_a_missing_descendant", "storage::stores::prolly_nodes::tests::marks::marks_that_outgrow_their_bound_are_marked_again"]
+- **Scenarios:** ["storage::stores::prolly_nodes::tests::marks::a_root_published_while_a_page_is_swept_keeps_the_old_nodes_it_names", "storage::stores::prolly_nodes::tests::marks::a_root_published_after_the_mark_keeps_the_nodes_it_adds", "storage::stores::prolly_nodes::publish_tests::a_sweep_keeps_every_trees_roots_until_a_tree_is_emptied", "storage::stores::prolly_nodes::publish_tests::an_edit_stores_nothing_until_the_transaction_that_publishes_its_root", "storage::stores::prolly_nodes::publish_tests::reuse::publication_rewrites_a_stored_subtree_outside_the_live_roots", "storage::stores::prolly_nodes::publish_tests::reuse::publication_refuses_a_stored_subtree_with_a_missing_descendant", "storage::stores::prolly_nodes::tests::marks::marks_that_outgrow_their_bound_are_marked_again"]
 
-Every node a live root reaches stays stored, whenever its root was published: before the sweep began, while it marked, between two of its pages, or while a page was being decided. A page whose roots change before it commits is decided again against the new roots. An edit's nodes are never on a page before their root is published, because they are stored only by the commit that publishes it.
+Every node a live root of any tree reaches stays stored, whenever its root was published: before the sweep began, while it marked, between two of its pages, or while a page was being decided. A page whose roots change before it commits is decided again against the new roots. An edit's nodes are never on a page before their root is published, because they are stored only by the commit that publishes it.
 
 # `defra.prolly.reclaim.deletes_unreachable`: A sweep deletes the nodes no root named while it ran
 

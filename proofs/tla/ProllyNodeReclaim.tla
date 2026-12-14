@@ -6,8 +6,11 @@
 \* crates/engine/storage/src/stores/prolly_nodes/reclaim.rs, `node_keys` in
 \* crates/engine/storage/src/stores/prolly_nodes.rs), whose `run_schedule`
 \* in crates/engine/storage/src/stores/prolly_nodes/schedule.rs runs one page
-\* per period, and the store's single publication owner. The owner supplies
-\* every live root. Publication and sweeping use the same list (`read_roots`).
+\* per period, and the writers that publish trees. Each tree keeps its roots
+\* under a key of its own; a publication reads and replaces only its tree's
+\* key (`read_roots`), and a sweep reads every tree's key in one prefix scan
+\* (`all_roots`). The model's one root stands for the union of all trees'
+\* roots: a publication to any tree changes that union.
 \*
 \* What can happen: a sweep starts by marking every node the live roots name,
 \* read from one snapshot, outside any transaction: nothing validates it, so a
@@ -35,8 +38,9 @@
 \* What must never happen: a node the live root names is missing from the
 \* store (SweepKeepsLiveRoots).
 \*
-\* The root list uses an ordinary key. Regolith refuses a delete whose
-\* validated root read changed. The snapshot mark reads only content-addressed
+\* Each tree's roots use an ordinary key. Regolith refuses a delete whose
+\* validated scan of the roots prefix saw any tree's key change or a new
+\* tree's key appear. The snapshot mark reads only content-addressed
 \* nodes and an unvalidated root list, so it never conflicts. A node write is blind: the later commit wins.
 \* Publication keeps already-live subtrees through a validated root-list read.
 \* Any other subtree it uses is staged with the new root, even when its bytes
