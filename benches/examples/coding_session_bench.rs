@@ -488,7 +488,7 @@ mod runner {
              Runs a coding-session-style nested BM25 benchmark against a local persistent store.\n\
              \n\
              Usage:\n\
-               cargo run -p defra-node --bin coding-session-bench -- [options]\n\
+               cargo run --release -p benches --example coding-session-bench -- [options]\n\
              \n\
              Options:\n\
                --profile NAME            Fixture profile: smoke, default, or large\n\

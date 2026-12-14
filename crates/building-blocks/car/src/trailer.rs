@@ -29,9 +29,20 @@ impl TrailerDigest {
     /// Folds one section in: its CID's bytes into the digest, and its payload
     /// into the counts.
     pub fn section(&mut self, cid: &Cid, payload_len: usize) {
+        struct HasherWriter<'a>(&'a mut Sha256);
+        impl std::io::Write for HasherWriter<'_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
         // A CID's bytes go straight into the hasher, without a copy.
         let written = cid
-            .write_bytes(&mut self.hasher)
+            .write_bytes(HasherWriter(&mut self.hasher))
             .expect("a SHA-256 hasher takes every byte");
         debug_assert_eq!(written, cid.encoded_len());
         self.blocks += 1;

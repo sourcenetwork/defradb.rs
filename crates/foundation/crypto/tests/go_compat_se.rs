@@ -9,7 +9,7 @@
 //! 3. Truncate to 16 bytes
 
 use crypto::se::{generate_equality_tag, generate_equality_tag_str, SEARCH_TAG_SIZE};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
