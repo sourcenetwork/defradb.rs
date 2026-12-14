@@ -343,6 +343,28 @@ pub(super) fn convert_variables(
     })
 }
 
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
+    /// Commit `handle`. Under a document ACP provider that joins the
+    /// transaction the commit begins even if the caller stops waiting;
+    /// otherwise a caller that stops waiting before the commit begins
+    /// releases the transaction uncommitted.
+    async fn commit_for_provider(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+    ) -> crate::Result<()> {
+        if self.acp.supports_transactions() {
+            self.registry.commit_detached_as(context, handle).await
+        } else {
+            self.registry.commit_as(context, handle).await
+        }
+    }
+}
+
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl<F, R> QueryExecutor for QueryRunner<F, R>
@@ -499,8 +521,7 @@ where
     }
 
     async fn commit_txn(&self, handle: &TransactionHandle) -> crate::Result<()> {
-        self.registry
-            .commit_detached_as(&RequestContext::ambient(), handle)
+        self.commit_for_provider(&RequestContext::ambient(), handle)
             .await
     }
 
@@ -509,7 +530,7 @@ where
         context: &RequestContext,
         handle: &TransactionHandle,
     ) -> crate::Result<()> {
-        self.registry.commit_detached_as(context, handle).await
+        self.commit_for_provider(context, handle).await
     }
 
     async fn discard_txn(&self, handle: &TransactionHandle) -> crate::Result<()> {
