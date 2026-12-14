@@ -156,6 +156,11 @@ impl PeerStateTracker {
             .collect()
     }
 
+    /// Whether at least one peer is currently connected; stops at the first.
+    pub fn has_connected_peers(&self) -> bool {
+        self.peers.iter().any(|(_, info)| info.is_connected())
+    }
+
     /// Whether any connected peer is subscribed to `topic`; stops at the
     /// first one.
     pub fn has_subscriber(&self, topic: &str) -> bool {

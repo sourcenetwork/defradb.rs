@@ -174,6 +174,12 @@ pub struct SyncConfig {
     /// Bytes of committed writes' gossip that may wait to be published at
     /// once. A writer that finds it full waits for room (#2489).
     pub broadcast_pending_bytes: usize,
+
+    /// Whether local document broadcasts also publish on per-document topics
+    /// in addition to collection topics. Embedders that replicate only by
+    /// collection set this to `false` so topic count stays bounded by the
+    /// number of collections rather than growing with every document.
+    pub publish_document_topics: bool,
 }
 
 impl Default for SyncConfig {
@@ -197,6 +203,7 @@ impl Default for SyncConfig {
             gossip_deferral_total_bytes: DEFAULT_GOSSIP_DEFERRAL_TOTAL_BYTES,
             broadcast_wait_deadline: DEFAULT_BROADCAST_WAIT_DEADLINE,
             broadcast_pending_bytes: DEFAULT_BROADCAST_PENDING_BYTES,
+            publish_document_topics: true,
         }
     }
 }

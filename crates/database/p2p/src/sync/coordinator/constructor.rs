@@ -215,6 +215,7 @@ where
             config.push_send_timeout.max(Duration::from_millis(1))
         };
         let broadcast_wait_deadline = config.broadcast_wait_deadline;
+        let publish_document_topics = config.publish_document_topics;
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let broadcast_room = Arc::new(super::broadcast_room::BroadcastRoom::new(
             config.broadcast_pending_bytes,
@@ -285,6 +286,7 @@ where
                         max_car_serves,
                     )),
                     filter_matcher,
+                    publish_document_topics,
                 },
                 manager,
                 access: SyncAccessState {

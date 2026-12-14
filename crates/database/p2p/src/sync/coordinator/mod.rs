@@ -1128,6 +1128,9 @@ where
 
     /// Filter matcher used to evaluate replication filters during push.
     pub(super) filter_matcher: Arc<dyn ReplicationFilterMatcher>,
+
+    /// Whether local document broadcasts also publish on per-document topics.
+    pub(super) publish_document_topics: bool,
 }
 
 /// Access control and peer identity state for the coordinator.
