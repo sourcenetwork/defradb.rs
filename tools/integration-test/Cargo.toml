@@ -20,7 +20,8 @@ defra-harness = { path = "../defra-harness" }
 crypto = { path = "../../crates/foundation/crypto" }
 document = { path = "../../crates/building-blocks/document" }
 blockstore = { path = "../../crates/engine/blockstore" }
-edge = { path = "../../crates/foundation/edge", features = ["testing"] }
+# `edge::compat` runs the legacy tests' tokio clients on the edge's runtime.
+edge = { path = "../../crates/foundation/edge", features = ["testing", "compat"] }
 nuclei.workspace = true
 net = { path = "../../crates/building-blocks/net" }
 serde_json = "1.0"
