@@ -21,7 +21,7 @@ impl PolicySpecification {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
     pub id: String,
     pub name: String,
@@ -80,9 +80,11 @@ impl Policy {
 
     /// The relations of `resource` that the managers of `relation` are
     /// computed from on the same object: each manager, and every relation its
-    /// expression reads there, a tuple-to-userset's tuple relation included.
-    /// A revocation of a tuple of any other relation cannot take away an
-    /// actor's authority to change `relation` on that object.
+    /// expression reads there, a tuple-to-userset's tuple relation included,
+    /// and a fixed-target arrow's relation when the arrow names this resource
+    /// (its fixed object may be the object asked about). A revocation of a
+    /// tuple of any other relation cannot take away an actor's authority to
+    /// change `relation` on that object.
     pub fn management_sources(&self, resource: &str, relation: &str) -> Vec<String> {
         let Some(found) = self.get_resource(resource) else {
             return Vec::new();
@@ -98,7 +100,7 @@ impl Policy {
                 continue;
             }
             if let Some(rel) = found.get_relation(&name) {
-                Self::expression_relations(&rel.expression, &mut pending);
+                Self::expression_relations(resource, &rel.expression, &mut pending);
             }
             sources.push(name);
         }
@@ -106,21 +108,40 @@ impl Policy {
         sources
     }
 
-    /// The relations of the same object `expression` reads.
-    fn expression_relations(expression: &RelationExpression, into: &mut Vec<String>) {
+    /// The relations of `resource` that `expression` may read on the same
+    /// object.
+    fn expression_relations(
+        resource: &str,
+        expression: &RelationExpression,
+        into: &mut Vec<String>,
+    ) {
         match expression {
             RelationExpression::ComputedUserset { relation } => into.push(relation.clone()),
             RelationExpression::TupleToUserset { tuple_relation, .. } => {
                 into.push(tuple_relation.clone())
             }
+            // A fixed-target arrow reads its relation on the one object it
+            // names. Validation lets that object be of this resource, and the
+            // sources do not know which object is asked about, so an arrow to
+            // this resource counts its relation: a revocation of that
+            // relation on another object then over-refuses, never under.
+            RelationExpression::FixedTargetUserset {
+                target_resource,
+                computed_relation,
+                ..
+            } => {
+                if target_resource == resource {
+                    into.push(computed_relation.clone())
+                }
+            }
             RelationExpression::Union(parts) | RelationExpression::Intersection(parts) => {
                 for part in parts {
-                    Self::expression_relations(part, into);
+                    Self::expression_relations(resource, part, into);
                 }
             }
             RelationExpression::Difference { base, subtract } => {
-                Self::expression_relations(base, into);
-                Self::expression_relations(subtract, into);
+                Self::expression_relations(resource, base, into);
+                Self::expression_relations(resource, subtract, into);
             }
             _ => {}
         }
@@ -178,6 +199,9 @@ impl Policy {
             RelationExpression::TupleToUserset {
                 computed_relation, ..
             } => computed_relation == "owner",
+            // A fixed-target arrow asks the target object's relation, which is
+            // not this object's `owner`, so it says nothing about this object.
+            RelationExpression::FixedTargetUserset { .. } => false,
             RelationExpression::Union(exprs) => exprs.iter().any(Self::expression_includes_owner),
             // Intersection requires `owner` in EVERY branch. An actor only gains
             // access through an intersection if they satisfy all branches, so the
@@ -198,6 +222,7 @@ impl Policy {
             RelationExpression::This => None,
             RelationExpression::ComputedUserset { .. } => None,
             RelationExpression::TupleToUserset { .. } => None,
+            RelationExpression::FixedTargetUserset { .. } => None,
             RelationExpression::Union(exprs) => {
                 exprs.iter().find_map(Self::find_disallowed_operation)
             }
@@ -234,6 +259,28 @@ impl Policy {
                     )));
                 }
                 let _ = computed_relation;
+                Ok(())
+            }
+            RelationExpression::FixedTargetUserset {
+                target_resource,
+                target_object_id,
+                computed_relation,
+            } => {
+                if target_resource.is_empty() || target_object_id.is_empty() {
+                    return Err(Error::InvalidPolicy(format!(
+                        "FixedTargetUserset in resource '{}' names an empty target",
+                        resource_name
+                    )));
+                }
+                if self
+                    .get_relation(target_resource, computed_relation)
+                    .is_none()
+                {
+                    return Err(Error::InvalidPolicy(format!(
+                        "FixedTargetUserset references non-existent relation '{}' in resource '{}'",
+                        computed_relation, target_resource
+                    )));
+                }
                 Ok(())
             }
             RelationExpression::Union(exprs) => {

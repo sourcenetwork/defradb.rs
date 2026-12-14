@@ -171,6 +171,15 @@ impl Engine<'_> {
             "substring" => {
                 got.as_str().is_some_and(|s| s.contains(string_of("value"))) && next(current)
             }
+            "jsonReference" => {
+                got.as_object().is_some_and(|object| {
+                    object.len() == 1
+                        && object
+                            .get("$ref")
+                            .and_then(Value::as_str)
+                            .is_some_and(|reference| reference == string_of("value"))
+                }) && next(current)
+            }
             "explainScan" => match_explain_scan(w, got) && next(current),
             "introspectionTypes" => introspection_types(got) && next(current),
             "sameSchema" => super::schema::same_schema(&w["value"], got) && next(current),

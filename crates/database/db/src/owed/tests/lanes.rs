@@ -137,10 +137,15 @@ impl Timer for RetriesOnly {
     }
 }
 
+/// What the test waits for the lanes to do.
+trait Holds: Fn() -> bool {}
+
+impl<F> Holds for F where F: Fn() -> bool {}
+
 /// Runs the lanes of `script` until `until` holds, for a bounded time.
 async fn run_until<U>(db: &Arc<DB<RegolithStore>>, script: &Arc<Script>, until: U) -> bool
 where
-    U: Fn() -> bool,
+    U: Holds,
 {
     let kinds: Vec<Box<dyn Drive<RegolithStore>>> =
         vec![Box::new(Driven(Arc::new(Scripted(Arc::clone(script)))))];

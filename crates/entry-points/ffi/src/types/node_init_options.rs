@@ -139,8 +139,10 @@ pub struct NodeInitOptions {
     /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved3: u32,
     /// Comma-separated pinc hubs topics run through, each
-    /// `<peer id>@<udp address>`, at most four. Topic broadcasts and the KMS
-    /// key exchange reach peers only through a hub.
+    /// `<peer id>@<address>` with one address (`<ip>:<port>` for the hub's
+    /// UDP socket, `tcp://`, `ws://` or `wss://` for a stream carrier), at
+    /// most four. Topic broadcasts and the KMS key exchange reach peers only
+    /// through a hub.
     pub pinc_hubs: *const c_char,
     /// Comma-separated peer ids allowed to open an inbound connection. Empty
     /// admits every peer.
@@ -296,6 +298,12 @@ pub struct NodeInitOptions {
     /// Reserved, so the struct has no padding: leave it zero. Short of a C API
     /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved6: u32,
+    /// The most established pinc sessions with peers, 1 to 65536. 0 keeps the
+    /// default, 64. pinc reserves about 360 KiB per slot when the node
+    /// starts, for the power of two at or above it, and the node's hubs share
+    /// those slots. A peer past the limit is refused; no open session is
+    /// closed for it.
+    pub pinc_max_connections: usize,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -375,6 +383,7 @@ impl Default for NodeInitOptions {
             link_host_context: 0,
             max_links: 0,
             _reserved6: 0,
+            pinc_max_connections: 0,
         }
     }
 }

@@ -6,7 +6,7 @@
 //!   that the live Rust types are asserted against — anti-drift, no binary.
 //!   See [`lean_contract`] and `tests/lean_conformance.rs`.
 //! - **TLA axis (behavioral):** each family's invariant is driven against the
-//!   running release binary via the backbone `defra-harness`.
+//!   running release binary via Testo's integration launcher.
 //!   See `tests/tla_conformance.rs`.
 //!
 //! [`registry`] is the spine — one file per family under `registry/` — and its

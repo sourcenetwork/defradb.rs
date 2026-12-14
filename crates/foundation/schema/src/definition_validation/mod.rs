@@ -5,6 +5,10 @@
 
 mod chunk_validators;
 mod field_mutation;
+pub use chunk_validators::{
+    chunk_embedding_settings_unchanged, chunk_embedding_switch, chunk_embedding_switch_forward,
+    chunk_embedding_switch_settings,
+};
 mod global_validators;
 mod helpers;
 mod new_field_validators;

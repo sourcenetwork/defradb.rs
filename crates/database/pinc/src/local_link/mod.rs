@@ -22,6 +22,5 @@ mod table;
 
 pub use addr::LinkAddr;
 pub use host::{
-    DeviceToken, HostSend, LinkConfig, LinkHost, LinkId, LinkPort, LinkRequest, LocalLinks,
-    Received,
+    DeviceToken, LinkConfig, LinkHost, LinkId, LinkPort, LinkRequest, LocalLinks, Received,
 };

@@ -12,9 +12,11 @@ description = "DefraDB database and collection management"
 ignored = ["bytes", "multihash", "rand", "serde", "serde_bytes", "serde_cbor", "zeroize"]
 
 [features]
-default = ["native", "wasmtime-runtime"]
+default = ["native", "wasmtime-runtime", "machine-code"]
 native = ["acp/native"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
+# Compile hot queries to machine code. Default-on; without it they run vectorized.
+machine-code = ["query/machine-code"]
 testing = []
 
 [lib]
@@ -33,6 +35,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_bytes.workspace = true
 ciborium.workspace = true
+sagax.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 
 # Bytes (zero-copy block data on hot path)

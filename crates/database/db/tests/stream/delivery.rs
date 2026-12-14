@@ -131,14 +131,35 @@ fn failed(error: QueryError) -> QueryResponse {
 }
 
 fn update(doc_id: &str) -> Message {
+    update_in(doc_id, "collection")
+}
+
+/// A local write of `doc_id` in the collection whose stable ID is `collection_id`.
+fn update_in(doc_id: &str, collection_id: &str) -> Message {
     Message::update(Update::new(
         doc_id.to_owned(),
         Cid::default(),
-        "collection".to_owned(),
+        collection_id.to_owned(),
         Vec::<u8>::new(),
         false,
         false,
     ))
+}
+
+/// A merge of `doc_id`: the collection version ID in `collection_id`, the
+/// stable ID only in the observation field.
+fn merged(doc_id: &str, version_id: &str, stable_id: &str) -> Message {
+    Message::update(
+        Update::new(
+            doc_id.to_owned(),
+            Cid::default(),
+            version_id.to_owned(),
+            Vec::<u8>::new(),
+            false,
+            true,
+        )
+        .with_observation_collection_id(stable_id.to_owned()),
+    )
 }
 
 fn request() -> SubscriptionRequest {
@@ -149,6 +170,7 @@ fn request() -> SubscriptionRequest {
         identity: None,
         context: Default::default(),
         limits: Default::default(),
+        collection_id: None,
     }
 }
 
@@ -422,4 +444,77 @@ fn the_event_bus_delivers_only_what_the_subscriber_may_observe() {
         kinds
     });
     assert_eq!(kinds, ["ready", "data", "complete"]);
+}
+
+/// The data of every data frame left on the socket.
+async fn data<T>(mut socket: mpsc::UnboundedReceiver<DeliveryFrame<T>>) -> Vec<T> {
+    let mut items = Vec::new();
+    while let Some(frame) = socket.next().await {
+        if let DeliveryFrame::Data(item) = frame {
+            items.push(item);
+        }
+    }
+    items
+}
+
+/// A subscription filtered to its collection runs no query for another
+/// collection's update, even one whose query would return rows, and still
+/// runs it for a merge of its own collection, which carries a version ID in
+/// `collection_id`, and for a local write.
+#[test]
+#[mantra_macros::req_test("defra.events.collection.skip-other")]
+fn another_collections_update_runs_no_query_and_a_merge_of_its_own_does() {
+    let bus = ChannelBus::new();
+    let subscription = bus.subscribe_closing_on_overflow(&[EventName::Update]);
+    // Every document's query answers with a row, so a query the filter let
+    // through would be a data frame.
+    let answers = Answers {
+        open: opened(),
+        documents: vec![
+            ("bae-other", users(&["Other"])),
+            ("bae-merged", users(&["Merged"])),
+            ("bae-local", users(&["Local"])),
+        ],
+    };
+    let frames = graphql(
+        subscription,
+        SubscriptionRequest {
+            collection_id: Some("user-stable".to_owned()),
+            ..request()
+        },
+        pending(),
+        answers,
+    );
+    bus.publish(update_in("bae-other", "device-stable"));
+    bus.publish(merged("bae-merged", "user-version", "user-stable"));
+    bus.publish(update_in("bae-local", "user-stable"));
+    bus.close();
+    let delivered: Vec<_> = over_socket(frames, data)
+        .into_iter()
+        .map(|response| response.data)
+        .collect();
+    assert_eq!(
+        delivered,
+        [
+            Some(json!({"User": [{"name": "Merged"}]})),
+            Some(json!({"User": [{"name": "Local"}]})),
+        ]
+    );
+}
+
+/// No collection ID, for a shape that names none or a view, keeps every
+/// update.
+#[test]
+#[mantra_macros::req_test("defra.events.collection.unfiltered")]
+fn a_subscription_without_a_collection_keeps_every_update() {
+    let bus = ChannelBus::new();
+    let subscription = bus.subscribe_closing_on_overflow(&[EventName::Update]);
+    let answers = Answers {
+        open: opened(),
+        documents: vec![("bae-other", users(&["Other"]))],
+    };
+    let frames = graphql(subscription, request(), pending(), answers);
+    bus.publish(update_in("bae-other", "device-stable"));
+    bus.close();
+    assert_eq!(over_socket(frames, data).len(), 1);
 }

@@ -24,6 +24,13 @@ struct Collections(Vec<schema::CollectionVersion>);
 
 #[async_trait::async_trait]
 impl CollectionLookup for Collections {
+    async fn find_collection_by_name(
+        &self,
+        name: &str,
+    ) -> defra_http::Result<Option<schema::CollectionVersion>> {
+        Ok(self.0.iter().find(|c| c.name == name).cloned())
+    }
+
     async fn find_collection_by_id(
         &self,
         collection_id: &str,

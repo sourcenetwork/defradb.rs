@@ -5,3 +5,4 @@ import ChunkSplit.Local
 import ChunkSplit.Identity
 import ChunkSplit.Cascade
 import ChunkSplit.TextSource
+import ChunkSplit.EmbeddingSwitch

@@ -13,7 +13,7 @@ use crate::error::{QueryError, Result};
 use crate::executor::{QueryExecutor, QueryRequest, QueryResponse};
 use crate::fetcher::{CollectionProvider, DocFetcher};
 use crate::prepared::PreparedInputMemo;
-use crate::runner::turn::Turned;
+use crate::runner::turn::{Start, Turned};
 use crate::runner::QueryRunner;
 use crate::test_utils::MockFetcher;
 use crate::txn::{SharedTurn, TransactionContext};
@@ -101,7 +101,12 @@ fn a_provider_failure_in_a_transaction_is_not_an_invalid_request() {
         let runner = QueryRunner::new(MockFetcher::new(), Vec::new());
         let mut turn = SharedTurn(Arc::new(FailingTxn));
         match runner
-            .run_turn(&mut turn, request(), PreparedInputMemo::default(), None)
+            .run_turn(
+                &mut turn,
+                request(),
+                PreparedInputMemo::default(),
+                Start::Text,
+            )
             .await
         {
             Turned::Done(response) => backend_error(&response),
