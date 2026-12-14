@@ -1370,30 +1370,6 @@
         "x-defra-permission": "dynamic"
       }
     },
-    "/acp/status": {
-      "get": {
-        "description": "Served by this node. No description or request body is derived yet (#3263).",
-        "operationId": "get_acp_status",
-        "responses": {
-          "200": {
-            "description": "The operation's result. No response schema is derived yet (#3263)."
-          },
-          "default": {
-            "$ref": "#/components/responses/rust_error"
-          }
-        },
-        "security": [
-          {},
-          {
-            "bearerToken": []
-          }
-        ],
-        "tags": [
-          "acp"
-        ],
-        "x-defra-permission": "dynamic"
-      }
-    },
     "/actions": {
       "get": {
         "description": "List information pertaining to long running actions",
