@@ -20,7 +20,7 @@ path = "tests/vera/main.rs"
 
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
 defra-harness = { path = "../defra-harness" }
 crypto = { path = "../../crates/foundation/crypto" }
 document = { path = "../../crates/building-blocks/document" }
@@ -109,10 +109,10 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["embed
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a62c8aa878aa5e484a920da6ed6bf850cb0fde49" }
 # The genesis record of a home that lists several devices' voter keys.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
-vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a62c8aa878aa5e484a920da6ed6bf850cb0fde49" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a62c8aa878aa5e484a920da6ed6bf850cb0fde49" }
 mantra-macros = "0.9"
 vera-client = { version = "0.3.0", default-features = false }
 vera-domain = "0.3.0"

@@ -53,13 +53,13 @@ edge = { path = "../../foundation/edge" }
 # The embedded node's in-process method table. The revision is the one
 # `tools/integration-test` pins for `vera-harness`; the native consumer check
 # refuses a difference.
-vera-jsonrpc = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-jsonrpc = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a62c8aa878aa5e484a920da6ed6bf850cb0fde49" }
 
 # The node a host starts with the `node` feature, at the same revision.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6", optional = true }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a62c8aa878aa5e484a920da6ed6bf850cb0fde49", optional = true }
 # The encoding of the node's consensus key, and of the newest block a
 # header subscription starts with.
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
 hex.workspace = true
 # The block and header types of that newest block.
 vera-domain = "0.3.0"
@@ -89,10 +89,10 @@ identity = { path = "../../building-blocks/identity" }
 # The term certificate the takeover test approves as the deployment's operator.
 vera-client = { version = "0.3.0", default-features = false }
 # The node the tests host in their own process.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a62c8aa878aa5e484a920da6ed6bf850cb0fde49" }
 # The genesis record of a home that lists several devices' voter keys.
-vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a62c8aa878aa5e484a920da6ed6bf850cb0fde49" }
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "f8bbe9195547799ce3435f707c90150271ff3f88" }
 edge = { path = "../../foundation/edge", features = ["testing"] }
 events = { path = "../../foundation/events" }
 # The device key a sealed bulletin reader signs its key with.
