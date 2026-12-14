@@ -12,7 +12,6 @@ const REPEATABLE: &[&str] = &[
     "--pinc-allowed-peers",
     "--allowed-origins",
     "--replicator-retry-intervals",
-    "--vera-embedded-operator",
 ];
 
 /// Flags that take no separate value. Their following token may be another
@@ -167,20 +166,6 @@ mod tests {
             "peer-a",
             "--pinc-allowed-peers",
             "peer-b",
-        ]);
-        let mut kept = given.clone();
-        let subcommand = no_subcommand(&kept);
-        retain_last_occurrences(&mut kept, subcommand);
-        assert_eq!(kept, given);
-    }
-
-    #[test]
-    fn every_embedded_vera_operator_is_kept() {
-        let given = args(&[
-            "--vera-embedded-operator",
-            "a",
-            "--vera-embedded-operator",
-            "b",
         ]);
         let mut kept = given.clone();
         let subcommand = no_subcommand(&kept);

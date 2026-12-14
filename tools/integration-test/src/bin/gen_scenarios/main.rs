@@ -95,6 +95,16 @@ fn selected(loaded: &corpus::Loaded, areas: &[String]) -> bool {
     areas.is_empty() || areas.iter().any(|a| loaded.dir.first() == Some(a))
 }
 
+/// A scenario that starts a node with Go's `isDocumentAcpTest`: it runs on a
+/// remote document ACP, which defradb.rs does not have, so it is not generated.
+fn remote_document_acp(loaded: &corpus::Loaded) -> bool {
+    loaded
+        .scenario
+        .steps
+        .iter()
+        .any(|step| step.args["isDocumentAcpTest"] == true)
+}
+
 fn generate(args: &Args) -> Result<()> {
     let tests = args.one("tests")?;
     let leaves = mantra::load(&args.many("mantra"))?;
@@ -127,7 +137,10 @@ fn generate(args: &Args) -> Result<()> {
     let mut trees: BTreeMap<String, Tree> = BTreeMap::new();
     let mut files: BTreeMap<Vec<String>, Vec<&corpus::Loaded>> = BTreeMap::new();
 
-    for item in all.iter().filter(|l| selected(l, &areas)) {
+    for item in all
+        .iter()
+        .filter(|l| selected(l, &areas) && !remote_document_acp(l))
+    {
         let top = item.dir[0].clone();
         let at_pin = pin.as_deref() == Some(item.scenario.source.revision.as_str());
         if drifted.contains(&item.scenario.source.path) && !at_pin {
@@ -349,6 +362,7 @@ fn check(args: &Args) -> Result<()> {
                 && (!drifted.contains(&l.scenario.source.path)
                     || pin == Some(&l.scenario.source.revision))
                 && !HAND_PORTED.contains(&l.scenario.source.path.as_str())
+                && !remote_document_acp(l)
         })
         .collect();
     let outcome = check::run(&loaded, &args.one("exported")?, &scenarios)?;

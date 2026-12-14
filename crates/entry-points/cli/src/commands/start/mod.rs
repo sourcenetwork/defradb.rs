@@ -202,10 +202,8 @@ pub struct StartArgs {
     /// separately from `--identity`.
     ///
     /// The ring authenticates a Sign request by a JWT whose algorithm follows
-    /// the key type, and it accepts EdDSA (ed25519) only. `--identity` is also
-    /// the key that signs Vera transactions, which must be
-    /// secp256k1. One key therefore cannot serve both roles: without this
-    /// flag a node with a secp256k1 identity presents an ES256K token and the
+    /// the key type, and it accepts EdDSA (ed25519) only. Without this flag a
+    /// node with a secp256k1 `--identity` presents an ES256K token and the
     /// ring rejects it as an unknown algorithm.
     ///
     /// Defaults to `--identity` when unset, which keeps the previous behaviour

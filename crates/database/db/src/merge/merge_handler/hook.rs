@@ -56,28 +56,20 @@ pub trait CompositeMergeHook: MaybeSendSync {
         Ok(None)
     }
 
-    /// `no_owner` says the frame is the document's first block and states
-    /// that the document has no owner. The statement is recorded only under
-    /// the block's verified signature, which covers it, when the block is
-    /// stored.
     async fn on_protected_composite(
         &self,
         _doc_id: &str,
         _collection: &CollectionVersion,
         _metadata: &BlockMetadata<'_>,
-        _no_owner: bool,
     ) -> crate::Result<Option<MergeOutcome>> {
         Ok(None)
     }
 
-    /// `no_owner` is as for
-    /// [`on_protected_composite`](Self::on_protected_composite).
     async fn on_encrypted_link(
         &self,
         _doc_id: &str,
         _collection: &CollectionVersion,
         _metadata: &BlockMetadata<'_>,
-        _no_owner: bool,
     ) -> crate::Result<Option<MergeOutcome>> {
         Ok(None)
     }

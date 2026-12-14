@@ -18,9 +18,10 @@ fn prepared_upsert_keeps_hidden_matches_out_of_its_target_set() {
             .add_collection(&defra_core::RequestContext::ambient(), protected_sdl)
             .await
             .unwrap();
-        let acp = Arc::new(acp::LocalDocumentACP::new(Arc::new(
-            acp::MemoryAcpStore::new(),
+        let acp: Arc<dyn DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(fixture.db.store().clone()),
         )));
+        fixture.db.set_document_acp(acp.clone());
         let alice = identity::Did::new("did:key:z6Mkalice").unwrap();
         let bob = identity::Did::new("did:key:z6Mkbob").unwrap();
         let mutator = AutoCommitMutator::new(Arc::clone(&fixture.db));
@@ -28,20 +29,19 @@ fn prepared_upsert_keeps_hidden_matches_out_of_its_target_set() {
             if value == "visible" && !has_visible_match {
                 continue;
             }
-            let doc = mutator
-                .create(
+            defra_core::signing::scope_broadcast_creator_did(
+                Some(owner.to_string()),
+                mutator.create(
                     "Protected",
                     Document::from_json_str(
                         &format!(r#"{{"left":"match","right":"{value}"}}"#),
                         protected.clone(),
                     )
                     .unwrap(),
-                )
-                .await
-                .unwrap();
-            acp.register_doc_object(owner, "policy", "protected", &doc.doc_id.to_string(), &[])
-                .await
-                .unwrap();
+                ),
+            )
+            .await
+            .unwrap();
         }
         let runner = query::QueryRunner::with_provider(
             db::LensedAutoCommitFetcher::new(Arc::clone(&fixture.db)),

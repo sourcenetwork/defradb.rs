@@ -439,7 +439,6 @@ where
     async fn project_host_source_change(
         &self,
         actor: &defra_core::RequestContext,
-        _inputs: &query::prepared::PreparedInputMemo,
     ) -> query::error::Result<()> {
         let txn = &*self.shared_txn()?;
         let view = txn

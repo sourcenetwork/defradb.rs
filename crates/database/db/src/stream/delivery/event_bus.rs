@@ -69,26 +69,6 @@ where
                         "by_peer": data.by_peer,
                     }
                 })
-            } else if let Some(data) = message.as_acp_height_advanced() {
-                json!({
-                    "name": "acp-height-advanced",
-                    "data": {
-                        "height": data.height,
-                        "module_state_root": data.module_state_root,
-                    }
-                })
-            } else if let Some(data) = message.as_acp_cache_invalidated() {
-                json!({
-                    "name": "acp-cache-invalidated",
-                    "data": {
-                        "height": data.height,
-                        "module_state_root": data.module_state_root,
-                        "previous_root": data.previous_root,
-                        "entries_invalidated": data.entries_invalidated,
-                    }
-                })
-            } else if let Some(data) = message.as_acp_takeover_reconciled() {
-                takeover_reconciled(data)
             } else if message.name == events::EventName::ReplicatorCompleted {
                 let data = message
                     .as_replicator_completed()
@@ -113,38 +93,4 @@ where
         }
         yield DeliveryFrame::Complete;
     }
-}
-
-fn takeover_reconciled(data: &events::AcpTakeoverReconciledData) -> Value {
-    let submission = |item: &events::AcpTakeoverSubmission| {
-        json!({
-            "kind": item.kind,
-            "policy_id": item.policy_id,
-            "resource": item.resource,
-            "object": item.object,
-            "relation": item.relation,
-            "subject": item.subject,
-            "add": item.add,
-            "actor": item.actor,
-        })
-    };
-    json!({
-        "name": "acp-takeover-reconciled",
-        "data": {
-            "term": data.term,
-            "cut_height": data.cut_height,
-            "cut_block": data.cut_block,
-            "closed": data.closed,
-            "applied_again": data.applied_again.iter().map(submission).collect::<Vec<_>>(),
-            "owed_again": data.owed_again.iter().map(submission).collect::<Vec<_>>(),
-            "unrestorable": data.unrestorable.iter().map(|item| json!({
-                "kind": item.kind,
-                "policy_id": item.policy_id,
-                "resource": item.resource,
-                "object": item.object,
-                "actor": item.actor,
-                "reason": item.reason,
-            })).collect::<Vec<_>>(),
-        }
-    })
 }

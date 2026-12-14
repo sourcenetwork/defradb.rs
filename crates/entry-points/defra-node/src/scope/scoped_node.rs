@@ -49,15 +49,6 @@ impl<'n> ScopedNode<'n> {
         Self::new(self.node, self.scope.with_bearer(token.into()))
     }
 
-    /// This scope presenting `token` as the caller's delegation bound to the
-    /// one command each request sends a remote ACP provider: a provider that
-    /// knows such delegations takes it for that command and for nothing
-    /// else.
-    #[must_use]
-    pub fn with_request_delegation(self, token: String) -> Self {
-        Self::new(self.node, self.scope.with_request_delegation(token))
-    }
-
     /// This scope signing with the caller's own `key` instead, or with none
     /// for `None`. See [`Node::with_signing`].
     #[must_use]

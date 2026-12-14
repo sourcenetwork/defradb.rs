@@ -84,7 +84,6 @@ pub(crate) trait AcpOps: Send + Sync {
     /// a relation that manages one on that resource.
     async fn list_dac_relationships(
         &self,
-        _context: &RequestContext,
         _identity: &str,
         _collection: &str,
         _doc_id: &str,
@@ -126,7 +125,7 @@ where
         ops.add_dac_actor_relationship(context, identity, collection, doc_id, relation, target)
             .await?
     };
-    Ok(transactional::RelationshipChange::Applied { existed })
+    Ok(transactional::RelationshipChange { existed })
 }
 
 /// [`AcpOps`] over the core's document relationship operations. Only the
@@ -189,13 +188,12 @@ where
 
     async fn list_dac_relationships(
         &self,
-        context: &RequestContext,
         identity: &str,
         collection: &str,
         doc_id: &str,
     ) -> Result<Vec<acp::DocumentRelationship>> {
         self.relationships
-            .list_as(context, identity, collection, doc_id)
+            .list_as(identity, collection, doc_id)
             .await
             .map_err(relationship_error)
     }
@@ -219,11 +217,7 @@ where
             .into());
         }
         let handle = query::txn::TransactionHandle::new(id.to_string());
-        let job = query::txn::embedded_source_permission_job(
-            actor_context.clone(),
-            edge.clone(),
-            query::prepared::PreparedInputMemo::default(),
-        )?;
+        let job = query::txn::embedded_source_permission_job(actor_context.clone(), edge.clone())?;
         Ok(self
             .registry
             .run_as(transaction_context, &handle, None, job)

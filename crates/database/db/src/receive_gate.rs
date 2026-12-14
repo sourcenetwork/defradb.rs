@@ -1,5 +1,5 @@
 //! The database's side of the receive gate, asked about a pushed document
-//! before its blocks are fetched or stored. A node in Vera mode refuses an
+//! before its blocks are fetched or stored. A signed-only node refuses an
 //! unsigned document of a collection under a policy on its head alone
 //! (`merge::unsigned`). The replication filter is asked on whatever blocks
 //! are at hand; a field the gate cannot read is left out of what the filter
@@ -15,8 +15,8 @@ use storage::Store;
 use crate::merge::unsigned::refuses_unsigned;
 use crate::replication_filter::{add_field_values, FieldValues};
 
-/// Asks a database about pushed documents: its replication filter, and in
-/// Vera mode whether an unsigned document may enter its collection.
+/// Asks a database about pushed documents: its replication filter, and on
+/// a signed-only node whether an unsigned document may enter its collection.
 pub struct DbReceiveGate<S>
 where
     S: Store,

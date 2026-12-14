@@ -116,13 +116,7 @@ impl StagedView {
         S: Store + 'static,
     {
         let created = db
-            .stage_new_collections(
-                txn,
-                request,
-                self.collections,
-                self.document_acp,
-                self.creator,
-            )
+            .stage_new_collections(txn, self.collections, self.document_acp, self.creator)
             .await?;
         let ids: Vec<String> = created.iter().map(|c| c.collection_id.clone()).collect();
         let lifted = Arc::clone(db);

@@ -25,7 +25,7 @@ pub struct WipeTarget {
     /// which the close already dropped.
     pub store: Option<(PathBuf, RegolithStoreOptions)>,
     /// Directories the node owns besides the store, removed whole: the
-    /// embedded Vera node's chain and journal.
+    /// compiled queries' cache.
     pub owned_dirs: Vec<PathBuf>,
     /// Paths no removal may equal or sit above: the keyring, when its backend
     /// keeps it on disk.
@@ -45,10 +45,10 @@ impl std::fmt::Debug for WipeTarget {
 /// Refuses a target that would remove the data directory, a kept path or a
 /// directory above either, before anything is touched. Paths are compared as
 /// the filesystem resolves them: symbolic links followed, `.` and `..`
-/// resolved, so `root/../root/vera/keys` and `root/vera/link/../keys` are seen
+/// resolved, so `root/../root/cache/keys` and `root/cache/link/../keys` are seen
 /// where they lead. A kept path is also refused when a symbolic link it passes
-/// through sits in an owned directory, such as `root/vera/keys` linking to a
-/// keyring outside `root/vera`: removing the directory removes the link, and
+/// through sits in an owned directory, such as `root/cache/keys` linking to a
+/// keyring outside `root/cache`: removing the directory removes the link, and
 /// the configured path no longer leads to the keyring. An absent directory
 /// still passes; a path that cannot be resolved is refused.
 pub fn check(target: &WipeTarget) -> Result<()> {

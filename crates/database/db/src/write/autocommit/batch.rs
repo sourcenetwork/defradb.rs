@@ -530,7 +530,6 @@ where
             identity,
             context,
             self.prepared_inputs.as_ref(),
-            false,
         )?;
 
         let created = {

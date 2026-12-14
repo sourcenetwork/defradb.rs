@@ -194,7 +194,6 @@ where
                     (db.document_acp().cloned(), creator.clone())
                 {
                     txn.stage_collection_acp_registration(
-                        &request,
                         document_acp,
                         registration_creator,
                         finalized.clone(),

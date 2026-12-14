@@ -27,7 +27,6 @@ const ADMIN: &str = "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH";
 struct ContextMutator {
     creators: SegQueue<Option<String>>,
     encryptions: SegQueue<Option<defra_core::encryption::EncryptionConfig>>,
-    authorizations: SegQueue<Option<defra_core::signing::SigningAuthorization>>,
 }
 
 fn drain<T: 'static>(queue: &SegQueue<T>) -> Vec<T> {
@@ -54,11 +53,6 @@ impl DocMutator for ContextMutator {
     ) -> Result<CreateResult> {
         self.creators.push(context.creator().map(str::to_owned));
         self.encryptions.push(context.encryption().cloned());
-        self.authorizations.push(
-            context
-                .signing()
-                .and_then(|signing| signing.signing_authorization.clone()),
-        );
         let seq = self.creators.len();
         doc.set_id(DocID::new_v0_from_seed(&format!("context-doc-{seq}")));
         let id = doc
@@ -180,8 +174,7 @@ fn each_create_carries_only_its_own_mutations_encryption() {
     .unwrap()
 }
 
-/// Grants every create an access decision a remote signer signs under, and
-/// hides the documents it names from everyone but their owner.
+/// Hides the documents it names from everyone but their owner.
 #[derive(Default)]
 struct PolicyAcp {
     private_docs: RapidHashMap<String, Did>,
@@ -260,71 +253,6 @@ impl DocumentACP for PolicyAcp {
     }
 }
 
-struct UnusedSigner;
-
-impl defra_core::signing::RemoteSigner for UnusedSigner {
-    fn sign_sync(
-        &self,
-        _data: &[u8],
-        _authorization: Option<&defra_core::signing::SigningAuthorization>,
-    ) -> defra_core::Result<Vec<u8>> {
-        Err(defra_core::Error::RemoteSigning(
-            "the context mutator signs nothing".to_string(),
-        ))
-    }
-}
-
-#[test]
-fn a_remote_signed_create_carries_its_access_decision_in_its_context() {
-    workers::block_on(async {
-        let mut notes = CollectionVersion::new(
-            "Note",
-            "v1",
-            "coll-note",
-            vec![
-                FieldDescription::new(
-                    "1",
-                    "_docID",
-                    FieldKind::doc_id(),
-                    schema::CType::LwwRegister,
-                ),
-                FieldDescription::new("2", "body", FieldKind::string(), schema::CType::LwwRegister),
-            ],
-        );
-        notes.policy = Some(PolicyDescription::new("policy", "notes"));
-        let mutator = Arc::new(ContextMutator::default());
-        let runner = QueryRunner::new(MockFetcher::new(), vec![notes])
-            .with_mutator(mutator.clone())
-            .with_acp(Arc::new(PolicyAcp::default()));
-        let signing = defra_core::signing::SigningConfig {
-            key_type: defra_core::signing::SigningKeyType::Ed25519,
-            private_key_bytes: Vec::new(),
-            public_key_bytes: Vec::new(),
-            public_key_hex: "remote".to_string(),
-            remote_signer: Some(Arc::new(UnusedSigner)),
-            signing_authorization: None,
-        };
-
-        assert_ok(
-            &runner
-                .execute(
-                    QueryRequest::new(r#"mutation { add_Note(input: { body: "a" }) { _docID } }"#)
-                        .with_identity(Some(Did::new(CALLER).unwrap()))
-                        .with_context(RequestContext::default().with_signing(Some(signing))),
-                )
-                .await,
-        );
-
-        assert_eq!(
-            drain(&mutator.authorizations),
-            vec![Some(defra_core::signing::SigningAuthorization::Decision {
-                decision_id: "decision-1".to_string(),
-            })]
-        );
-    })
-    .unwrap()
-}
-
 #[test]
 fn the_dac_bypass_in_a_request_reads_documents_dac_hides() {
     workers::block_on(async {
@@ -392,137 +320,6 @@ fn the_dac_bypass_in_a_request_reads_documents_dac_hides() {
             visible(read(None, true).await),
             0,
             "the bypass never lets an anonymous request read a private document"
-        );
-    })
-    .unwrap()
-}
-
-/// Records the bearer each access check presents: the one of the request it
-/// is bound to.
-#[derive(Default)]
-struct BearerAcp {
-    seen: Arc<SegQueue<Option<String>>>,
-    bearer: Option<String>,
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl DocumentACP for BearerAcp {
-    async fn register_doc_object(
-        &self,
-        _identity: &Did,
-        _policy_id: &str,
-        _resource_name: &str,
-        _doc_id: &str,
-        _relationships: &[acp::DerivedRelationship],
-    ) -> acp::Result<()> {
-        Ok(())
-    }
-
-    async fn is_doc_registered(
-        &self,
-        _policy_id: &str,
-        _resource_name: &str,
-        _doc_id: &str,
-    ) -> acp::Result<bool> {
-        Ok(true)
-    }
-
-    async fn check_doc_access(
-        &self,
-        _identity: &Identity,
-        _permission: DocumentPermission,
-        _policy_id: &str,
-        _resource_name: &str,
-        _doc_id: &str,
-    ) -> acp::Result<bool> {
-        self.seen.push(self.bearer.clone());
-        Ok(true)
-    }
-
-    async fn add_actor_relationship(
-        &self,
-        _requestor: &Did,
-        _target: &Did,
-        _policy_id: &str,
-        _collection_id: &str,
-        _doc_id: &str,
-        _relation: &str,
-        _managing_relations: &[String],
-    ) -> acp::Result<bool> {
-        Ok(false)
-    }
-
-    async fn delete_actor_relationship(
-        &self,
-        _requestor: &Did,
-        _target: &Did,
-        _policy_id: &str,
-        _collection_id: &str,
-        _doc_id: &str,
-        _relation: &str,
-        _managing_relations: &[String],
-    ) -> acp::Result<bool> {
-        Ok(false)
-    }
-
-    async fn unregister_doc_object(
-        &self,
-        _policy_id: &str,
-        _resource_name: &str,
-        _doc_id: &str,
-    ) -> acp::Result<()> {
-        Ok(())
-    }
-}
-
-#[test]
-fn each_read_checks_access_with_its_own_requests_bearer() {
-    workers::block_on(async {
-        let mut company = CollectionVersion::new(
-            "Company",
-            "v1",
-            "coll-company",
-            vec![
-                FieldDescription::new(
-                    "1",
-                    "_docID",
-                    FieldKind::doc_id(),
-                    schema::CType::LwwRegister,
-                ),
-                FieldDescription::new("2", "name", FieldKind::string(), schema::CType::LwwRegister),
-            ],
-        );
-        company.policy = Some(PolicyDescription::new("policy", "companies"));
-        let fetcher = MockFetcher::new();
-        fetcher.add_doc(
-            "Company",
-            crate::test_utils::doc_from_json(
-                r#"{"_docID":"bae-47bd7c29-69cc-5b8a-856f-caaa93d9ace0","name":"Acme"}"#,
-            ),
-        );
-        let acp = Arc::new(BearerAcp::default());
-        let runner = QueryRunner::new(fetcher, vec![company]).with_acp(acp.clone());
-        let read = |token: &str| {
-            runner.execute(
-                QueryRequest::new("{ Company { name } }")
-                    .with_identity(Some(Did::new(CALLER).unwrap()))
-                    .with_context(
-                        RequestContext::default()
-                            .with_bearer(Some(CALLER.to_string()), Some(token.to_string())),
-                    ),
-            )
-        };
-
-        let (first, second) = futures::join!(read("first"), read("second"));
-        assert_ok(&first);
-        assert_ok(&second);
-
-        let seen: std::collections::BTreeSet<_> = drain(&acp.seen).into_iter().collect();
-        assert_eq!(
-            seen,
-            [Some("first".to_string()), Some("second".to_string())].into(),
-            "a read checked access with another request's bearer, or none"
         );
     })
     .unwrap()

@@ -43,11 +43,10 @@ pub use channel_bus::{ChannelBus, ChannelBusConfig};
 #[cfg(feature = "channel")]
 pub use document_changes::{DocumentChange, DocumentChangeBatch, DocumentChangeSubscription};
 pub use event::{
-    AcpCacheInvalidatedData, AcpHeightAdvancedData, AcpOwedChangeRefusedData,
-    AcpTakeoverReconciledData, AcpTakeoverSubmission, AcpTakeoverUnrestorable, EventName,
-    MergeCompleteData, Message, MessageData, P2PBroadcastDroppedData, P2PGossipHeadDroppedData,
-    PeerConnectionData, PeersLearnedData, PendingDagQuarantinedData, ReplicatorCompletedData,
-    SEArtifactReceivedData, TopicPeerEventData, UniqueIndexConflictData, Update,
+    EventName, MergeCompleteData, Message, MessageData, P2PBroadcastDroppedData,
+    P2PGossipHeadDroppedData, PeerConnectionData, PeersLearnedData, PendingDagQuarantinedData,
+    ReplicatorCompletedData, SEArtifactReceivedData, TopicPeerEventData, UniqueIndexConflictData,
+    Update,
 };
 pub use noop_bus::NoOpBus;
 #[cfg(feature = "channel")]

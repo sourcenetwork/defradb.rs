@@ -2,7 +2,7 @@
 
 mod events;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::task::JoinHandle;
@@ -175,48 +175,6 @@ pub async fn wait_for_merge_events(events: &SseEvents, count: usize, timeout: Du
         .await
     {
         panic!("failed waiting for {count} update events: {failure}");
-    }
-}
-
-/// Open an SSE connection to `/api/v0/events?event=acp-cache-invalidated`.
-///
-/// Subscribes to ACP cache invalidation events emitted when the light client
-/// detects a module state root change and invalidates stale cache entries.
-#[cfg_attr(
-    all(dylint_lib = "defra_code_shape", not(test)),
-    expect(
-        crate_result,
-        reason = "a facade over the stream's typed wait error, wrapped at this boundary"
-    )
-)]
-pub async fn open_acp_events_sse(api_url: &str) -> Result<(JoinHandle<()>, SseEvents)> {
-    open_events_sse(api_url, "acp-cache-invalidated").await
-}
-
-fn height(event: &Value) -> Option<u64> {
-    event.pointer("/data/height").and_then(Value::as_u64)
-}
-
-/// Wait until an `acp-cache-invalidated` event arrives with `height > min_height`.
-///
-/// Used after Vera ACP mutations (set_relationship, register_object) to wait
-/// for DefraDB's light client to pick up the state root change and invalidate
-/// its cache, so subsequent queries reflect the new permissions.
-pub async fn wait_for_acp_invalidation(events: &SseEvents, min_height: u64, timeout: Duration) {
-    let start = Instant::now();
-    let above = |events: &[Value]| events.iter().filter_map(height).any(|h| h > min_height);
-    match events.wait_until(timeout, above).await {
-        Ok(current) => {
-            let invalidated = current.iter().filter_map(height).find(|h| *h > min_height);
-            eprintln!(
-                "[defra-harness]   ACP cache invalidated at height {} (waited {:.2}s)",
-                invalidated.unwrap_or_default(),
-                start.elapsed().as_secs_f64()
-            );
-        }
-        Err(failure) => {
-            panic!("failed waiting for ACP cache invalidation above height {min_height}: {failure}")
-        }
     }
 }
 

@@ -120,9 +120,8 @@ fn in_process(state: &State, node: &str, token: &str, request: &str) -> Result<V
 
 /// A bad token has to fail `from_token`, the check the HTTP extractor runs,
 /// and the same bytes have to be presented to the node. The embedded node does
-/// not verify identity JWTs: [`NodeScope::bearer`] is a Vera credential, so the
-/// request runs with no DID and must not return the document. Over HTTP the
-/// node itself answers 403.
+/// not verify identity JWTs, so the request runs with no DID and must not
+/// return the document. Over HTTP the node itself answers 403.
 fn handed_to_the_node(state: &State, node: &str, token: &str, kind: &str) -> Result<(), Failure> {
     let decoded = identity::from_token(token.as_bytes());
     let presented = present(state, node, None, token, READ);

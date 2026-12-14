@@ -113,7 +113,7 @@ impl AcpReadCheck {
                     %error,
                     "Permission check failed, failing the strict read"
                 );
-                Err(crate::error::QueryError::AccessCheckUnavailable { retryable: false })
+                Err(crate::error::QueryError::AccessCheckUnavailable)
             }
             Err(error) => {
                 tracing::warn!(
@@ -976,17 +976,13 @@ mod tests {
             "a denial is an answer: it filters the row, it is no error"
         );
         assert!(matches!(
-            strict_rows(&["allowed", "late", "denied"]),
-            Err(crate::error::QueryError::AccessCheckUnavailable { retryable: true })
-        ));
-        assert!(matches!(
             strict_rows(&["error", "allowed"]),
-            Err(crate::error::QueryError::AccessCheckUnavailable { retryable: false })
+            Err(crate::error::QueryError::AccessCheckUnavailable)
         ));
-        let error = strict_rows(&["late"]).unwrap_err().to_string();
+        let error = strict_rows(&["error"]).unwrap_err().to_string();
         assert!(
-            !error.contains("late"),
-            "the error names the document: {error}"
+            !error.contains("injected failure"),
+            "the error carries the check's failure: {error}"
         );
     }
 }

@@ -168,7 +168,7 @@ pub struct SyncDiagnosticsSnapshot {
     /// Gossip heads refused with the durable store full: counted losses (#2489).
     pub gossip_heads_shed: u64,
     /// Pushed unsigned documents of a collection under a policy, refused as
-    /// they arrived on this node in Vera mode.
+    /// they arrived on this signed-only node.
     pub unsigned_documents_refused: u64,
     pub pending_dag_retry_dispatched: u64,
     pub pending_dag_retry_suppressed: u64,

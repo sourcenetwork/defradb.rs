@@ -143,15 +143,6 @@ pub(crate) async fn load_update_heads(
 /// short-ID <-> DocID mapping, register `creator` as the document's ACP owner,
 /// and record block ownership for the genesis composite, field, and
 /// encryption blocks. Returns the parsed DocID.
-///
-/// A provider that cannot join the transaction is owed the registration.
-/// Its record keeps what lets the node send it as the creator once the
-/// request `context` serves is gone: the node's key for the creator, or the
-/// delegation the request itself carries, asked about this registration as
-/// a verified create is asked when it is admitted. With neither, the record
-/// says the registration waits for authority. The same transaction owes the
-/// reader `doc`'s genesis asks for, when its collection opted in
-/// ([`crate::write::genesis_reader`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn register_created_doc(
     acp: Option<&Arc<dyn acp::DocumentACP>>,
@@ -159,7 +150,6 @@ pub(crate) async fn register_created_doc(
     systemstore: &NamespaceView,
     datastore: &NamespaceView,
     collection: &Collection,
-    _doc: &Document,
     doc_short_id: u64,
     block_result: &BlockResult,
     gate: crate::collection::create_gate::CreateGate,

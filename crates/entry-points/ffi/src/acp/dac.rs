@@ -97,7 +97,7 @@ pub unsafe fn defra_acp_dac_policy_add(
         let context = request.context();
         let runner = try_ffi!(request.runner());
         // The core checks the creator and the policy, and stores it with the
-        // node's document ACP, local or Vera.
+        // node's document ACP.
         ffi_async!(caller, {
             let policy_id = runner
                 .add_dac_policy_as(&context, &policy)
@@ -245,7 +245,7 @@ pub unsafe fn defra_acp_dac_relationship_add(
             }
 
             // Local ACP relationships are node-local (matches Go): a grant is not
-            // propagated to peers. Cross-node access control is Vera's role.
+            // propagated to peers.
             let json = serde_json::json!({ "ExistedAlready": !added }).to_string();
             Ok::<String, String>(json)
         });
@@ -372,7 +372,7 @@ pub unsafe fn defra_acp_dac_relationship_delete(
                 .map_err(|e| e.to_string())?;
 
             // Local ACP relationships are node-local (matches Go): a revoke is not
-            // propagated to peers. Cross-node access control is Vera's role.
+            // propagated to peers.
             let json = serde_json::json!({ "RecordFound": deleted }).to_string();
             Ok::<String, String>(json)
         });

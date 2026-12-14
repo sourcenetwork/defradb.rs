@@ -70,9 +70,6 @@ struct Fields {
     /// The DID that presented a bearer token and the token, when the request
     /// carries a bearer at all.
     bearer: Option<(Option<String>, Option<String>)>,
-    /// Whether the bearer is a delegation its presenter bound to the one
-    /// command this request sends a remote ACP provider.
-    bearer_names_request: bool,
     txn: Option<TxnId>,
     authorization_expiration: Option<u64>,
     /// The collection version the request works through, when it names one
@@ -202,7 +199,6 @@ impl RequestContext {
             fields.creator = fields.creator.take().or_else(|| ambient.0.creator.clone());
             if fields.bearer.is_none() {
                 fields.bearer = ambient.0.bearer.clone();
-                fields.bearer_names_request = ambient.0.bearer_names_request;
             }
             context
         }
@@ -460,30 +456,8 @@ impl RequestContext {
     /// request with, `None` when it presented none.
     #[must_use]
     pub fn with_bearer(mut self, did: Option<String>, token: Option<String>) -> Self {
-        let fields = Arc::make_mut(&mut self.0);
-        fields.bearer = Some((did, token));
-        fields.bearer_names_request = false;
+        Arc::make_mut(&mut self.0).bearer = Some((did, token));
         self
-    }
-
-    /// This context carrying `token` as the delegation `did` bound to the
-    /// one command this request sends a remote ACP provider. A provider
-    /// that knows such delegations takes it for that command and for
-    /// nothing else, and takes no plain delegation in its place, when the
-    /// command is admitted and again when it is sent.
-    #[must_use]
-    pub fn with_request_delegation(mut self, did: String, token: String) -> Self {
-        let fields = Arc::make_mut(&mut self.0);
-        fields.bearer = Some((Some(did), Some(token)));
-        fields.bearer_names_request = true;
-        self
-    }
-
-    /// Whether the bearer this request carries was presented as bound to the
-    /// one command the request sends
-    /// ([`with_request_delegation`](Self::with_request_delegation)).
-    pub fn bearer_names_request(&self) -> bool {
-        self.0.bearer_names_request
     }
 }
 

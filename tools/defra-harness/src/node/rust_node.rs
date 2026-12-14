@@ -5,7 +5,7 @@ use std::process::Command;
 use crate::error::{Result, WrapErr};
 
 use super::{DefraNode, KeyringBackend, NodeConfig};
-use crate::divergences::{self, NodeKind};
+use crate::divergences::NodeKind;
 use crate::workspace_root;
 
 type Parts = (PathBuf, Vec<String>, Vec<(String, String)>);
@@ -236,49 +236,12 @@ impl DefraNode for RustNode {
             args.push("--node-acp-enable".to_string());
         }
 
-        // DIVERGENCE: Only Rust supports --vera-* flags
-        if divergences::supports_vera_flags(NodeKind::Rust) {
-            if let Some(ref vera) = config.vera {
-                args.extend([
-                    "--vera-address".into(),
-                    vera.address.clone(),
-                    "--vera-consensus-key".into(),
-                    vera.consensus_key.clone(),
-                    "--vera-genesis-id".into(),
-                    vera.genesis_id.clone(),
-                    "--vera-deployment-id".into(),
-                    vera.deployment_id.to_string(),
-                ]);
-            }
-        }
-
         if config.development {
             args.push("--development".to_string());
         }
 
         if let Some(timeout) = config.query_timeout {
             args.push("--query-timeout".to_string());
-            args.push(timeout.to_string());
-        }
-
-        if let Some(ttl) = config.acp_cache_ttl {
-            args.push("--acp-cache-ttl".to_string());
-            args.push(ttl.to_string());
-        }
-        if let Some(threshold) = config.acp_circuit_breaker_threshold {
-            args.push("--acp-circuit-breaker-threshold".to_string());
-            args.push(threshold.to_string());
-        }
-        if let Some(timeout) = config.acp_circuit_breaker_reset_timeout {
-            args.push("--acp-circuit-breaker-reset-timeout".to_string());
-            args.push(timeout.to_string());
-        }
-        if let Some(timeout) = config.acp_request_timeout {
-            args.push("--acp-request-timeout".to_string());
-            args.push(timeout.to_string());
-        }
-        if let Some(timeout) = config.acp_receipt_timeout {
-            args.push("--acp-receipt-timeout".to_string());
             args.push(timeout.to_string());
         }
 
@@ -429,34 +392,8 @@ mod tests {
             RustNode::workspace_binary_path_with_features(&["otel"])
         );
         assert_eq!(
-            RustNode::workspace_binary_path_with_features(&["otel", "embedded-vera"]),
-            RustNode::workspace_binary_path_with_features(&["embedded-vera", "otel"])
+            RustNode::workspace_binary_path_with_features(&["otel", "orbis"]),
+            RustNode::workspace_binary_path_with_features(&["orbis", "otel"])
         );
-    }
-
-    #[test]
-    fn vera_passes_the_deployment_trust_material() {
-        let node = RustNode::from_binary("/nonexistent/defra");
-        let mut config = test_config();
-        config.vera = Some(super::super::VeraNodeConfig {
-            address: "http://127.0.0.1:8545".to_string(),
-            consensus_key: "aabb".to_string(),
-            genesis_id: "cc".repeat(32),
-            deployment_id: 9003,
-        });
-
-        let (_binary, args, _envs) = node.command_parts(&config);
-
-        let value = |flag: &str| {
-            let position = args
-                .iter()
-                .position(|argument| argument == flag)
-                .unwrap_or_else(|| panic!("{flag} should be present"));
-            args[position + 1].clone()
-        };
-        assert_eq!(value("--vera-address"), "http://127.0.0.1:8545");
-        assert_eq!(value("--vera-consensus-key"), "aabb");
-        assert_eq!(value("--vera-genesis-id"), "cc".repeat(32));
-        assert_eq!(value("--vera-deployment-id"), "9003");
     }
 }

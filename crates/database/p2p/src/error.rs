@@ -265,9 +265,9 @@ pub enum Error {
     /// dropped; the node reported it with a `p2p-gossip-head-dropped` event
     /// (#2489).
     /// An unsigned document of a collection under a policy was pushed to
-    /// this node in Vera mode. Its sender is answered and the refusal is
-    /// counted, so it is not a fault.
-    #[error("unsigned document {doc_id} of collection {collection_id} refused: the collection is under an access policy and this node, in Vera mode, takes only signed blocks")]
+    /// this node, which takes only signed ones. Its sender is answered and
+    /// the refusal is counted, so it is not a fault.
+    #[error("unsigned document {doc_id} of collection {collection_id} refused: the collection is under an access policy and this node takes only signed blocks")]
     UnsignedDocumentRefused {
         collection_id: String,
         doc_id: String,

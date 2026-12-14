@@ -241,7 +241,6 @@ where
                 let created = db
                     .stage_beside(
                         txn,
-                        &context,
                         std::mem::take(&mut sorted.create),
                         &stored,
                         db.document_acp().cloned(),

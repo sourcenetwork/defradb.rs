@@ -99,12 +99,11 @@ impl NodeCore<'_> {
             .identity()
             .ok_or_else(|| query::QueryError::execution("identity required for document ACP"))?
             .to_owned();
-        let context = context.clone();
         let ops = std::sync::Arc::clone(&self.node.acp_ops);
         let (collection, doc_id) = (collection.to_owned(), doc_id.to_owned());
         self.node
             .on_acp(move || async move {
-                ops.list_dac_relationships(&context, &identity, &collection, &doc_id)
+                ops.list_dac_relationships(&identity, &collection, &doc_id)
                     .await
             })
             .await

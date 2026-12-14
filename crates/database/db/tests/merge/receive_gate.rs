@@ -1,7 +1,7 @@
 //! The database's receive gate: the replication filter asked on whatever
 //! blocks of a pushed document are at hand, before any is fetched or stored,
-//! and Vera mode's refusal of an unsigned document of a collection under a
-//! policy, judged on its head.
+//! and a signed-only gate's refusal of an unsigned document of a collection
+//! under a policy, judged on its head.
 
 use std::sync::Arc;
 
@@ -177,7 +177,7 @@ async fn refusal(
 }
 
 #[test]
-fn a_node_in_vera_mode_refuses_an_unsigned_head_of_a_policy_collection() {
+fn a_signed_only_gate_refuses_an_unsigned_head_of_a_policy_collection() {
     workers::block_on(async {
         let (gate, open, guarded) = signed_only_gate(true).await;
         assert_eq!(
@@ -230,7 +230,7 @@ fn a_node_in_vera_mode_refuses_an_unsigned_head_of_a_policy_collection() {
 }
 
 #[test]
-fn a_node_outside_vera_mode_refuses_no_unsigned_head() {
+fn a_gate_that_is_not_signed_only_refuses_no_unsigned_head() {
     workers::block_on(async {
         let options = DbOptions::new().with_replication_filter(Arc::new(Cutoff(100)));
         let store = Arc::new(RegolithStore::in_memory().unwrap());

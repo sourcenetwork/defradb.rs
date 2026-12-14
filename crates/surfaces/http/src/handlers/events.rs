@@ -50,18 +50,6 @@ fn parse_event_filter(event: Option<&str>) -> crate::Result<EventSubscriptionFil
             permissions: &[NodePermission::P2pPeerInfo],
             events: vec![events::EventName::TopicPeerEvent],
         }),
-        Some("acp-cache-invalidated") => Ok(EventSubscriptionFilter {
-            permissions: &[NodePermission::DacStatus],
-            events: vec![events::EventName::AcpCacheInvalidated],
-        }),
-        Some("acp-height-advanced") => Ok(EventSubscriptionFilter {
-            permissions: &[NodePermission::DacStatus],
-            events: vec![events::EventName::AcpHeightAdvanced],
-        }),
-        Some("acp-takeover-reconciled") => Ok(EventSubscriptionFilter {
-            permissions: &[NodePermission::DacStatus],
-            events: vec![events::EventName::AcpTakeoverReconciled],
-        }),
         Some("update") => Ok(EventSubscriptionFilter {
             permissions: &[NodePermission::DocumentRead],
             events: vec![events::EventName::Update],
@@ -248,16 +236,6 @@ mod tests {
     fn parse_event_filter_rejects_unknown_filters() {
         let err = parse_event_filter(Some("typo-event")).unwrap_err();
         assert!(matches!(err, HttpError::BadRequest(_)));
-    }
-
-    #[test]
-    fn parse_event_filter_accepts_takeover_reports() {
-        let filter = parse_event_filter(Some("acp-takeover-reconciled")).expect("takeover filter");
-        assert_eq!(
-            filter.events,
-            vec![events::EventName::AcpTakeoverReconciled]
-        );
-        assert_eq!(filter.permissions, &[NodePermission::DacStatus]);
     }
 
     #[test]

@@ -184,7 +184,7 @@ where
                 })
             {
                 let view = systemstore.sibling(Namespace::Acpstore);
-                if let Some(refusal) = self
+                if let Some(outcome) = self
                     .check_signed_update(
                         cid,
                         block,
@@ -195,7 +195,6 @@ where
                     )
                     .await?
                 {
-                    let outcome = refusal.into_outcome();
                     return match outcome {
                         MergeOutcome::Rejected { reason } => Err(MergeError::ChunkRejected(
                             format!("its signer may not update its parent: {reason}"),
@@ -621,7 +620,6 @@ where
             systemstore,
             datastore,
             collection,
-            &doc,
             short_id,
             &built_block,
             Default::default(),

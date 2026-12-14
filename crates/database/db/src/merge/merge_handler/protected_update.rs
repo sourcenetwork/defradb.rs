@@ -3,26 +3,13 @@
 use super::hook::CompositeFrame;
 use super::*;
 
-/// What the write check says about a frame it does not let through.
-pub(crate) enum Refusal {
-    /// The frame's outcome, as the hook gave it.
-    Outcome(MergeOutcome),
-}
-
-impl Refusal {
-    pub(crate) fn into_outcome(self) -> MergeOutcome {
-        match self {
-            Self::Outcome(outcome) => outcome,
-        }
-    }
-}
-
 impl<S, B> DbMergeHandler<S, B>
 where
     S: Store,
     B: blockstore::Blockstore,
 {
-    /// Judge one composite by its own signature. Ancestors loaded from the
+    /// Judge one composite by its own signature: the outcome of a frame the
+    /// write check does not let through, as the hook gave it. Ancestors loaded from the
     /// blockstore and composites linked from a collection block arrive with
     /// the carrier's metadata, whose signer says nothing about this block.
     pub(crate) async fn check_protected_update(
@@ -33,7 +20,7 @@ where
         doc_id: &str,
         collection: &CollectionVersion,
         view: Option<datastore::NamespaceView>,
-    ) -> std::result::Result<Option<Refusal>, MergeError> {
+    ) -> std::result::Result<Option<MergeOutcome>, MergeError> {
         if block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
             return Ok(None);
         }
@@ -52,7 +39,7 @@ where
         doc_id: &str,
         collection: &CollectionVersion,
         view: Option<datastore::NamespaceView>,
-    ) -> std::result::Result<Option<Refusal>, MergeError> {
+    ) -> std::result::Result<Option<MergeOutcome>, MergeError> {
         let Some(hook) = self.composite_merge_hook() else {
             return Ok(None);
         };
@@ -70,7 +57,7 @@ where
             cid,
             self.verify_block_signature_merge(cid, block, &[]).await,
         );
-        let outcome = hook
+        Ok(hook
             .on_protected_update(
                 doc_id,
                 collection,
@@ -80,8 +67,7 @@ where
                     signer: signer.as_ref(),
                 },
             )
-            .await?;
-        Ok(outcome.map(Refusal::Outcome))
+            .await?)
     }
 }
 

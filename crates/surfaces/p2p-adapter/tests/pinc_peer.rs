@@ -8,16 +8,12 @@ use defra_p2p_adapter::{P2PError, PincPeer, PincPeerConfig};
 use defra_pinc::PincEndpointConfig;
 use storage::RegolithStore;
 
-async fn start_peer(
-    store: Arc<RegolithStore>,
-    strict: bool,
-) -> std::sync::Arc<PincPeer<RegolithStore>> {
-    start_peer_with_bus(store, strict, Arc::new(events::ChannelBus::new())).await
+async fn start_peer(store: Arc<RegolithStore>) -> std::sync::Arc<PincPeer<RegolithStore>> {
+    start_peer_with_bus(store, Arc::new(events::ChannelBus::new())).await
 }
 
 async fn start_peer_with_bus(
     store: Arc<RegolithStore>,
-    _strict: bool,
     event_bus: Arc<dyn events::Bus>,
 ) -> std::sync::Arc<PincPeer<RegolithStore>> {
     let database = Arc::new(
@@ -78,7 +74,7 @@ async fn a_zero_governance_sweep_interval_is_refused_before_the_peer_starts() {
 #[nuclei::test]
 async fn shutdown_releases_every_store_reference() {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let peer = start_peer(Arc::clone(&store), false).await;
+    let peer = start_peer(Arc::clone(&store)).await;
 
     peer.shutdown.shutdown().await;
     drop(peer);
@@ -115,13 +111,9 @@ async fn peer_connection_changes_are_published() {
     let bus = Arc::new(events::ChannelBus::new());
     let mut connections =
         events::Bus::subscribe(bus.as_ref(), &[events::EventName::PeerConnection]);
-    let local = start_peer_with_bus(
-        Arc::new(RegolithStore::in_memory().unwrap()),
-        false,
-        bus.clone(),
-    )
-    .await;
-    let remote = start_peer(Arc::new(RegolithStore::in_memory().unwrap()), false).await;
+    let local =
+        start_peer_with_bus(Arc::new(RegolithStore::in_memory().unwrap()), bus.clone()).await;
+    let remote = start_peer(Arc::new(RegolithStore::in_memory().unwrap())).await;
 
     let remote_addr = remote
         .ops

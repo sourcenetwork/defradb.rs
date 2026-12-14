@@ -37,9 +37,6 @@ use crate::Node;
 pub(crate) struct Scope {
     caller: Caller,
     bearer: Option<String>,
-    /// The bearer is a delegation bound to the one command a request sends
-    /// a remote ACP provider.
-    bearer_names_request: bool,
     signing: Option<SigningConfig>,
     dac_bypass: Option<bool>,
     origin: Option<String>,
@@ -77,15 +74,6 @@ impl Scope {
     fn with_bearer(self, token: Option<String>) -> Self {
         Self {
             bearer: token,
-            bearer_names_request: false,
-            ..self
-        }
-    }
-
-    fn with_request_delegation(self, token: String) -> Self {
-        Self {
-            bearer: Some(token),
-            bearer_names_request: true,
             ..self
         }
     }
@@ -134,13 +122,9 @@ impl Scope {
         };
         if let Some(token) = &self.bearer {
             let presenter = context.identity().map(str::to_owned);
-            context = match (self.bearer_names_request, presenter) {
-                (true, Some(presenter)) => {
-                    context.with_request_delegation(presenter, token.clone())
-                }
-                (_, presenter) => context.with_bearer(presenter, Some(token.clone())),
-            }
-            .with_authorization_expiration(identity::auth::unverified_expiry(token));
+            context = context
+                .with_bearer(presenter, Some(token.clone()))
+                .with_authorization_expiration(identity::auth::unverified_expiry(token));
         }
         if self.signing.is_some() {
             context = context.with_signing(self.signing.clone());

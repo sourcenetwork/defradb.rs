@@ -25,9 +25,6 @@ const ARRAY: u8 = 4;
 const MAP: u8 = 5;
 const TAG: u8 = 6;
 
-/// The simple value `true`.
-const TRUE: u8 = 0xf5;
-
 /// The DAG-CBOR tag of a CID.
 const CID_TAG: u64 = 42;
 
@@ -172,8 +169,7 @@ where
 }
 
 /// The block's map, keys in canonical order: `delta`, `heads`, `links`,
-/// `noOwner`, `signature`, `encryption`; an absent option, and a `noOwner`
-/// that is not stated, has no entry.
+/// `signature`, `encryption`; an absent option has no entry.
 fn write_block<S>(sink: &mut S, block: &Block, payload: Payload<'_>) -> Result<()>
 where
     S: Sink,
@@ -181,7 +177,6 @@ where
     let entries = 1
         + u64::from(block.heads.is_some())
         + u64::from(block.links.is_some())
-        + u64::from(block.no_owner)
         + u64::from(block.signature.is_some())
         + u64::from(block.encryption.is_some());
     head(sink, MAP, entries);
@@ -200,10 +195,6 @@ where
         for each in links {
             link(sink, each)?;
         }
-    }
-    if block.no_owner {
-        text(sink, "noOwner");
-        sink.put(&[TRUE]);
     }
     if let Some(signature) = &block.signature {
         text(sink, "signature");
@@ -397,14 +388,12 @@ mod tests {
             links in prop::collection::vec((text_strategy(), cid_strategy()), 0..4),
             encryption in prop::option::of(cid_strategy()),
             signature in prop::option::of(cid_strategy()),
-            no_owner in any::<bool>(),
         ) {
             let links = links
                 .into_iter()
                 .map(|(name, link)| DAGLink::new(name, link))
                 .collect();
-            let mut block = Block::new_with_options(delta, heads, links, encryption, signature);
-            block.no_owner = no_owner;
+            let block = Block::new_with_options(delta, heads, links, encryption, signature);
             let bytes = direct(&block);
             prop_assert_eq!(&bytes, &serde(&block));
             prop_assert_eq!(bytes.len(), bytes.capacity());
@@ -424,7 +413,6 @@ mod tests {
                 links: links.then(Vec::new),
                 encryption: None,
                 signature: None,
-                no_owner: false,
             };
             prop_assert_eq!(direct(&block), serde(&block));
         }

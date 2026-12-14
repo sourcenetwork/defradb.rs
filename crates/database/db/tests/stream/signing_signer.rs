@@ -12,12 +12,7 @@ fn the_connection_signer_answers_with_the_session_verdict() {
     edge::testing::edge()
         .block_on(async {
             let private = crypto::generate_ed25519().unwrap();
-            let public = crypto::public_key_from_string(
-                crypto::KeyType::Ed25519,
-                &hex::encode(private.public_key().raw()),
-            )
-            .unwrap();
-            let (signer, mut requests) = SessionSigner::new(Arc::from(public));
+            let (signer, mut requests) = SessionSigner::new();
             let payloads: Vec<Arc<[u8]>> =
                 vec![Arc::from(b"one".as_slice()), Arc::from(b"two".as_slice())];
             let (answers, ()) = futures::join!(signer.sign_batch(payloads.clone(), None), async {

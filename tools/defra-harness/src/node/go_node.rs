@@ -4,7 +4,7 @@ use std::process::Command;
 use crate::error::{Result, WrapErr};
 
 use super::{DefraNode, KeyringBackend, NodeConfig};
-use crate::divergences::{self, NodeKind};
+use crate::divergences::NodeKind;
 
 /// A Go DefraDB node backed by the `defradb` binary.
 pub struct GoNode {
@@ -147,11 +147,6 @@ impl DefraNode for GoNode {
 
         if config.nac_enabled {
             args.push("--node-acp-enable".to_string());
-        }
-
-        // DIVERGENCE: Go does not support --vera-* flags
-        if config.vera.is_some() && divergences::supports_vera_flags(NodeKind::Go) {
-            unreachable!("Go node does not support Vera flags");
         }
 
         if config.development {

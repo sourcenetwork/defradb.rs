@@ -49,7 +49,7 @@ where
         database
             .transact_with_context(move |ctx| {
                 let write = Arc::clone(&write);
-                Box::pin(async move { Ok(write.run(&ctx).await?.reported(delete)) })
+                Box::pin(async move { Ok(write.run(&ctx).await?.existed) })
             })
             .await
     }

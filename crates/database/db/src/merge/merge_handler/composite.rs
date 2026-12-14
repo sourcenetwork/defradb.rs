@@ -3,7 +3,6 @@ use super::batch::{
     PendingPostCommitAction,
 };
 use super::frame_source::FrameSource;
-use super::protected_update::Refusal;
 use super::*;
 use crate::merge::governance::{Deferral, GovernedFrame, Judgement};
 
@@ -358,15 +357,9 @@ where
                 .await?
             {
                 Judgement::Ungoverned => {
-                    // The genesis that states its document has no owner.
-                    // Its signature, which covers the statement, is verified
-                    // before the statement is recorded
-                    // (`persist_merged_document`): a block it was added to
-                    // or removed from is admitted here and fails there.
-                    let no_owner = collection.schema().policy.is_some() && block.states_no_owner();
                     if let Some(hook) = self.composite_merge_hook() {
                         if let Some(outcome) = hook
-                            .on_protected_composite(doc_id, collection.schema(), metadata, no_owner)
+                            .on_protected_composite(doc_id, collection.schema(), metadata)
                             .await?
                         {
                             return Ok(CompositeMergePreparation::Complete(outcome));
@@ -385,7 +378,7 @@ where
                         .await?
                     {
                         None => {}
-                        Some(Refusal::Outcome(outcome)) => {
+                        Some(outcome) => {
                             return Ok(CompositeMergePreparation::Complete(outcome));
                         }
                     }

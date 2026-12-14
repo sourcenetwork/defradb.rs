@@ -30,13 +30,6 @@ impl Node {
         ScopedNode::new(self, Scope::default().with_bearer(token.into()))
     }
 
-    /// This node presenting `token` as a delegation bound to the one command
-    /// each request sends a remote ACP provider, for the identity the scope
-    /// acts as.
-    pub fn with_request_delegation(&self, token: String) -> ScopedNode<'_> {
-        ScopedNode::new(self, Scope::default().with_request_delegation(token))
-    }
-
     /// This node signing its writes with the caller's own `key`, for the
     /// identity the scope acts as. A key of another identity, or one paired
     /// with a DAC bypass, is refused before anything is written.

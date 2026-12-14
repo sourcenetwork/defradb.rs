@@ -317,7 +317,7 @@ impl db::Client for MockClient {
                 Some(relationship.target),
             ],
         );
-        Ok(RelationshipChange::Applied { existed: delete })
+        Ok(RelationshipChange { existed: delete })
     }
 
     async fn observe_doc_relationship(

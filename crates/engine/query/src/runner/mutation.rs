@@ -868,47 +868,11 @@ where
             }
         };
 
-        // This mutation's own encryption and, for a remote signer, the access
-        // decision its creates are signed under, so neither reaches another one.
+        // This mutation's own encryption, so it reaches no other one.
         let context = self
             .context()
             .into_owned()
             .with_encryption(mutation.encryption());
-
-        if matches!(mutation.mutation_type, MutationType::Add) {
-            match context.signing().cloned() {
-                Some(config)
-                    if config.remote_signer.as_ref().is_some_and(|signer| {
-                        signer.takes_authorization()
-                            && !caller_identity
-                                .as_ref()
-                                .is_some_and(|caller| signer.uses_caller_key(caller.as_str()))
-                    }) =>
-                {
-                    tracing::warn!(
-                        collection = %mutation.collection_name,
-                        "create mutation has no access decision for its remote signer"
-                    );
-                }
-                Some(_) => {
-                    tracing::info!(
-                        collection = %mutation.collection_name,
-                        "create mutation's signer takes no authorization; remote signer authorization skipped"
-                    );
-                }
-                None => {
-                    // No signing config is the normal case for nodes that don't
-                    // run with `--signer-type=...`. There is nothing to authorize
-                    // and nothing actionable for an operator to do, so this stays
-                    // at debug. The two `warn!` arms above remain warnings because
-                    // they signal a *partially* configured remote-signer setup.
-                    tracing::debug!(
-                        collection = %mutation.collection_name,
-                        "create mutation has no signing config; remote signer authorization skipped"
-                    );
-                }
-            }
-        }
 
         let bound_prepared = prepared.map(|prepared| {
             let mut prepared = prepared.clone();

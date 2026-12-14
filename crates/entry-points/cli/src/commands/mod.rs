@@ -188,8 +188,8 @@ mod tests {
             rootdir: "/rootdir".into(),
             ..Default::default()
         };
-        config.keyring.path = "vera/keys".into();
-        let on_disk = Some(PathBuf::from("/rootdir/vera/keys"));
+        config.keyring.path = "secrets/keys".into();
+        let on_disk = Some(PathBuf::from("/rootdir/secrets/keys"));
 
         config.keyring.backend = KeyringBackend::File;
         assert_eq!(keyring_on_disk(&config), on_disk);

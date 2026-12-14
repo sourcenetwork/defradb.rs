@@ -53,8 +53,8 @@ pub trait ReceiveGate: defra_core::thread_bounds::MaybeSendSync {
 /// Why a pushed head is refused for good when it arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArrivalRefusal {
-    /// An unsigned document of a collection under a policy, on a node in
-    /// Vera mode.
+    /// An unsigned document of a collection under a policy, on a
+    /// signed-only node.
     UnsignedUnderPolicy,
 }
 

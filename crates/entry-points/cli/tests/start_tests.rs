@@ -372,9 +372,9 @@ fn test_rebroadcast_flag_precedence() {
 }
 
 /// The Orbis ring authenticates a signing request with an EdDSA bearer token,
-/// while a node whose document ACP is Vera/Vera must keep a secp256k1
-/// identity to sign chain transactions. `--signer-orbis-identity` is what lets
-/// one node hold both, and it falls back to `--identity` when unset.
+/// while a node's identity may be a secp256k1 key. `--signer-orbis-identity`
+/// is what lets one node hold both, and it falls back to `--identity` when
+/// unset.
 #[cfg(feature = "orbis")]
 #[test]
 fn orbis_service_identity_is_separate_from_the_node_identity() {
@@ -504,11 +504,7 @@ const QUERY_START_FLAGS: &[&str] = &[
 ];
 
 // Consumed by start/server_acp.rs provider construction.
-const ACP_START_FLAGS: &[&str] = &[
-    "acp-request-timeout",
-    "acp-receipt-timeout",
-    "node-acp-owner",
-];
+const ACP_START_FLAGS: &[&str] = &["node-acp-owner"];
 
 // Consumed by start/server.rs when constructing DbOptions.
 const EMBEDDING_START_FLAGS: &[&str] =

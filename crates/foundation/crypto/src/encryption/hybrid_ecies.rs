@@ -2,7 +2,7 @@
 //!
 //! X-Wing combines X25519 and ML-KEM-768 (FIPS 203) into one KEM whose shared
 //! secret hashes both component secrets, so it is unknown to anyone who lacks
-//! either; Vera uses the same construction. A requester advertises a fresh
+//! either. A requester advertises a fresh
 //! X-Wing key per request. The responder encapsulates to it once per reply,
 //! derives the reply's AES-256-GCM and HMAC-SHA256 keys from the shared secret,
 //! and seals every released key block under them with the block's own

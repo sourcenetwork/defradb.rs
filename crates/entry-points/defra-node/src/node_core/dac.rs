@@ -39,9 +39,7 @@ impl NodeCore<'_> {
     /// ID, so every peer joining a policy-bound collection must reproduce the
     /// creator's policy ID. Passing the creator's counter (typically 1, its
     /// first policy) makes the ID reproducible, and storing an existing ID
-    /// overwrites it, so registering again is idempotent. Local ACP only: a
-    /// node on vera.rs names a policy by its nonce
-    /// ([`Self::add_dac_policy`] with a nonce) and refuses a counter.
+    /// overwrites it, so registering again is idempotent.
     pub(crate) async fn add_dac_policy_with_counter(
         &self,
         context: &RequestContext,

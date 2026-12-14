@@ -145,7 +145,7 @@ mod tests {
             vec!["DELETE /api/v0/p2p/replicators".to_string()]
         );
 
-        // A path whose suffix another row also ends with: `/acp/status` must not
+        // A path whose suffix another row also ends with: `/p2p/sync/status` must not
         // cover `/acp/node/status`.
         assert_eq!(
             uncovered(source, &without("/api/v0/acp/node/status", "GET")),

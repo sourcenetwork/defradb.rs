@@ -309,7 +309,7 @@ where
         doc_id: &str,
     ) -> crate::Result<Vec<acp::DocumentRelationship>> {
         self.relationships()?
-            .list_as(context, requestor(context), collection, doc_id)
+            .list_as(requestor(context), collection, doc_id)
             .await
     }
 

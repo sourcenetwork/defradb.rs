@@ -279,7 +279,6 @@ where
             &target.systemstore,
             &target.datastore,
             collection,
-            &doc,
             identity.doc_short_id,
             &block,
             Default::default(),

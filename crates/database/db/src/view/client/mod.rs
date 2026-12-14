@@ -110,7 +110,7 @@ where
                 .map_err(|error| ViewError::create(error).into());
         }
         let created = db
-            .create_view_collections_as(context, collections, document_acp, creator)
+            .create_view_collections_as(collections, document_acp, creator)
             .await
             .map_err(ViewError::create)?;
         if !materialized.is_empty() {

@@ -302,12 +302,8 @@ impl DocFetcher for ScopedFetcher {
             .await
     }
 
-    async fn project_host_source_change(
-        &self,
-        actor: &defra_core::RequestContext,
-        inputs: &crate::prepared::PreparedInputMemo,
-    ) -> Result<()> {
-        self.inner.project_host_source_change(actor, inputs).await
+    async fn project_host_source_change(&self, actor: &defra_core::RequestContext) -> Result<()> {
+        self.inner.project_host_source_change(actor).await
     }
 
     async fn dac_bypass(&self, identity: &identity::Did) -> Result<bool> {

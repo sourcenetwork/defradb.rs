@@ -73,7 +73,7 @@ impl PushGrant {
 pub(in crate::sync) struct SelectiveCarAccess {
     durable: OnceCell<Arc<dyn SelectedCarStore>>,
     next_id: AtomicU64,
-    /// Replayed heads a receiver in Vera mode refused for being unsigned
+    /// Replayed heads a signed-only receiver refused for being unsigned
     /// documents of a collection under a policy.
     replays_refused_unsigned: AtomicU64,
     recovery_window: Duration,
@@ -265,7 +265,7 @@ impl HeadHintCarAuthority {
         self.access.durable.get_or_init_racy(|| Arc::new(store));
     }
 
-    /// Count `reply` when it says the receiver, in Vera mode, refused the
+    /// Count `reply` when it says the receiver refused the
     /// replayed head as an unsigned document of a collection under a
     /// policy: the replay senders' counterpart of the live push's
     /// `head_hints_refused_unsigned`.

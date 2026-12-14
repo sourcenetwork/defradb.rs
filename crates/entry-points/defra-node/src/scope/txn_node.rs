@@ -97,15 +97,6 @@ impl<'n> TxnNode<'n> {
         }
     }
 
-    /// This scope presenting `token` as the caller's request-bound
-    /// delegation instead. See [`crate::ScopedNode::with_request_delegation`].
-    pub fn with_request_delegation(self, token: String) -> Self {
-        Self {
-            scope: self.scope.with_request_delegation(token),
-            ..self
-        }
-    }
-
     /// This scope signing with the caller's own `key` instead, or with none
     /// for `None`. See [`Node::with_signing`].
     pub fn with_signing<K>(self, key: K) -> Self
@@ -157,8 +148,7 @@ impl<'n> TxnNode<'n> {
     ///
     /// The actor inherits nothing else from this scope: its bearer, signing
     /// key and DAC bypass belong to this scope's caller, not to `actor`. The
-    /// actor presents only what [`ActingFor::with_bearer`] or
-    /// [`ActingFor::with_request_delegation`] gives it.
+    /// actor presents only what [`ActingFor::with_bearer`] gives it.
     pub fn acting_for(&self, actor: Did) -> ActingFor<'n> {
         ActingFor::new(self.node, self.id, Scope::default().with_identity(actor))
     }

@@ -364,14 +364,9 @@ fn a_patched_definition_does_not_unmake_a_view() {
         .unwrap()
         .remove(0);
         view.query = Some(schema::QuerySource::new(query::select_to_go_json(&select)));
-        db.create_view_collections_as(
-            &defra_core::RequestContext::ambient(),
-            vec![view],
-            None,
-            None,
-        )
-        .await
-        .unwrap();
+        db.create_view_collections_as(vec![view], None, None)
+            .await
+            .unwrap();
         let blockstore = Arc::new(DefraBlockstore::new(store, false));
         let handler = DbMergeHandler::new(db.clone(), blockstore.clone());
 

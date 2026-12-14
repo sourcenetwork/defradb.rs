@@ -43,12 +43,8 @@ pub const SECONDARY_RELATION_ERROR_CODE: &str = "SECONDARY_RELATION_INPUT";
 /// A mutation named a collection that does not exist. The collection API
 /// reports it in Go's collection words rather than GraphQL's.
 pub const UNKNOWN_MUTATION_COLLECTION_ERROR_CODE: &str = "UNKNOWN_MUTATION_COLLECTION";
-/// A strict read met a document whose access check the ACP provider did not
-/// answer in time (unreachable, stale, busy or overtaken after its waits):
-/// it returned nothing, and the same read may answer later.
-pub const ACCESS_CHECK_UNAVAILABLE_ERROR_CODE: &str = "ACCESS_CHECK_UNAVAILABLE";
-/// A strict read met a document whose access check failed for another reason
-/// and returned nothing; reading again does not help until the cause is fixed.
+/// A strict read met a document whose access check failed and returned
+/// nothing; reading again does not help until the cause is fixed.
 pub const ACCESS_CHECK_FAILED_ERROR_CODE: &str = "ACCESS_CHECK_FAILED";
 /// A create's document ID is already stored: its genesis block, and so its
 /// ID, is the stored document's (`a document with the given ID already exists`).
@@ -465,10 +461,8 @@ impl QueryResponseError {
         );
         let needs_sse = matches!(&error, crate::error::QueryError::SubscriptionNeedsSse);
         let is_unique_violation = matches!(&error, crate::error::QueryError::UniqueViolation(_));
-        let access_check = match &error {
-            crate::error::QueryError::AccessCheckUnavailable { retryable } => Some(*retryable),
-            _ => None,
-        };
+        let access_check_failed =
+            matches!(&error, crate::error::QueryError::AccessCheckUnavailable);
         let retry_input = match &error {
             crate::error::QueryError::NeedsInput(request) => Some(request.clone()),
             _ => None,
@@ -495,11 +489,8 @@ impl QueryResponseError {
             response_error.with_code(SUBSCRIPTION_NEEDS_SSE_ERROR_CODE)
         } else if is_unique_violation {
             response_error.with_code(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE)
-        } else if let Some(retryable) = access_check {
-            response_error.with_code(match retryable {
-                true => ACCESS_CHECK_UNAVAILABLE_ERROR_CODE,
-                false => ACCESS_CHECK_FAILED_ERROR_CODE,
-            })
+        } else if access_check_failed {
+            response_error.with_code(ACCESS_CHECK_FAILED_ERROR_CODE)
         } else {
             response_error
         };

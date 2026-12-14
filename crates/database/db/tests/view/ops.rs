@@ -42,14 +42,9 @@ async fn with_view(name: &str) -> std::sync::Arc<db::DB<storage::backends::Regol
     db.add_collection(&defra_core::RequestContext::ambient(), ORDERS_SDL)
         .await
         .expect("store the source");
-    db.create_view_collections_as(
-        &defra_core::RequestContext::ambient(),
-        vec![materialized(name)],
-        None,
-        None,
-    )
-    .await
-    .expect("store view");
+    db.create_view_collections_as(vec![materialized(name)], None, None)
+        .await
+        .expect("store view");
     db
 }
 

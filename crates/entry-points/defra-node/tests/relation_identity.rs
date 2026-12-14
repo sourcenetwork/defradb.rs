@@ -3,7 +3,6 @@
 //! definition that kept only its target's name does not take the node's
 //! GraphQL schema down.
 
-use defra_core::RequestContext;
 use defra_node::{Node, NodeBuilder};
 use schema::{CollectionVersion, FieldKind};
 use serde_json::{json, Value as JsonValue};
@@ -146,12 +145,7 @@ fn a_stored_named_relation_keeps_its_identity_and_the_node_its_schema() {
 
         let node = node_with(&[AUTHOR]).await;
         node.database()
-            .create_view_collections_as(
-                &RequestContext::default(),
-                vec![legacy.clone()],
-                None,
-                None,
-            )
+            .create_view_collections_as(vec![legacy.clone()], None, None)
             .await
             .expect("the legacy definition is stored");
 

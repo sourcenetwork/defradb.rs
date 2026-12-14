@@ -64,36 +64,28 @@ fn an_actor_inherits_nothing_from_the_transaction_scope() {
             signing_authorization: None,
         };
         let txn = defra_core::TxnId { start: 0, route: 1 };
-        for names_request in [false, true] {
-            let scoped = node.with_identity(Did::new(caller).unwrap());
-            let scoped = if names_request {
-                scoped.with_request_delegation("caller-token".to_owned())
-            } else {
-                scoped.with_bearer(Some("caller-token".to_owned()))
-            };
-            let acting = scoped
-                .with_signing(Some(signing.clone()))
-                .with_dac_bypass(true)
-                .with_transaction(txn)
-                .acting_for(Did::new(actor).unwrap());
+        let acting = node
+            .with_identity(Did::new(caller).unwrap())
+            .with_bearer(Some("caller-token".to_owned()))
+            .with_signing(Some(signing))
+            .with_dac_bypass(true)
+            .with_transaction(txn)
+            .acting_for(Did::new(actor).unwrap());
 
-            let context = acting.actor.context(&node);
-            assert_eq!(context.identity(), Some(actor));
-            assert_eq!(context.bearer_token_for(actor), None);
-            assert!(!context.bearer_names_request());
-            assert!(context.signing().is_none());
-            assert!(!context.dac_bypass());
+        let context = acting.actor.context(&node);
+        assert_eq!(context.identity(), Some(actor));
+        assert_eq!(context.bearer_token_for(actor), None);
+        assert!(context.signing().is_none());
+        assert!(!context.dac_bypass());
 
-            let context = acting
-                .with_request_delegation("actor-token".to_owned())
-                .actor
-                .context(&node);
-            assert_eq!(
-                context.bearer_token_for(actor).as_deref(),
-                Some("actor-token")
-            );
-            assert!(context.bearer_names_request());
-        }
+        let context = acting
+            .with_bearer(Some("actor-token".to_owned()))
+            .actor
+            .context(&node);
+        assert_eq!(
+            context.bearer_token_for(actor).as_deref(),
+            Some("actor-token")
+        );
         node.shutdown().await.unwrap();
     })
     .unwrap();

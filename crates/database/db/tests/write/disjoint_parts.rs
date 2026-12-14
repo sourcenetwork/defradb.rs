@@ -291,7 +291,6 @@ fn updates_of_a_downsample_source_both_commit() {
         // As `AddView` registers a downsample: its SDL with its source query.
         node.db
             .create_view_collections_as(
-                &defra_core::RequestContext::ambient(),
                 vec![rollup],
                 None,
                 None,

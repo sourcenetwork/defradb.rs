@@ -147,7 +147,7 @@ where
                 )
             })))?;
         }
-        Ok(RelationshipChange::Applied {
+        Ok(RelationshipChange {
             existed: if *delete { changed } else { !changed },
         })
     }

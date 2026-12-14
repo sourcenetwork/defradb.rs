@@ -374,13 +374,10 @@ pub struct NodeConfig {
     /// with a transport that names none runs them on the process's own
     /// ([`edge::on_demand`]); a node without networking starts none.
     pub edge: Option<edge::Edge>,
-    /// Where the node's signing identity comes from. A node whose
-    /// `document_acp` is Vera signs even when this is
-    /// [`NodeSigning::Disabled`] ([`Self::effective_signing`]).
+    /// Where the node's signing identity comes from.
     pub signing: NodeSigning,
     /// Keep the identity `signing` configures but write unsigned blocks, as a
-    /// Go node with a `NodeIdentity` and `EnableSigning` off. Refused when
-    /// `document_acp` is Vera.
+    /// Go node with a `NodeIdentity` and `EnableSigning` off.
     pub identity_only: bool,
     /// Run each request as its caller, never as the node, while the node
     /// still signs with its identity: a request that names nobody acts as

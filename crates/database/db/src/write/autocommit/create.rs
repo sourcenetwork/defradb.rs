@@ -201,7 +201,6 @@ where
                 identity,
                 context,
                 self.prepared_inputs.as_ref(),
-                false,
             )?;
             vec![(doc, blocks)]
         } else {

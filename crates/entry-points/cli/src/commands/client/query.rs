@@ -165,8 +165,8 @@ mod tests {
             "errors": [
                 {"message": "plain"},
                 {
-                    "message": "outside",
-                    "extensions": {"code": "DELEGATION_OUTSIDE_WINDOW", "providerTime": 7},
+                    "message": "conflict",
+                    "extensions": {"code": "TRANSACTION_CONFLICT", "outcome": "aborted"},
                 },
             ],
         }))
@@ -177,8 +177,8 @@ mod tests {
             serde_json::json!([
                 {"message": "plain"},
                 {
-                    "message": "outside",
-                    "extensions": {"code": "DELEGATION_OUTSIDE_WINDOW", "providerTime": 7},
+                    "message": "conflict",
+                    "extensions": {"code": "TRANSACTION_CONFLICT", "outcome": "aborted"},
                 },
             ])
         );

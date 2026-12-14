@@ -76,8 +76,8 @@ impl TestClusterBuilder {
             None
         };
 
-        // Vera or NAC requires an identity at startup.
-        if (self.nac_enabled || self.vera.is_some()) && self.node_identity.is_none() {
+        // NAC requires an identity at startup.
+        if self.nac_enabled && self.node_identity.is_none() {
             let binary = if let Some(ref p) = go_binary_path {
                 p.clone()
             } else if let Some(ref p) = rust_binary_path {
@@ -86,7 +86,7 @@ impl TestClusterBuilder {
                 crate::error::bail!("no binary available for identity generation");
             };
             let id = crate::identity::generate_identity(&binary)
-                .wrap_err("auto-generating identity for NAC/Vera")?;
+                .wrap_err("auto-generating identity for NAC")?;
             self.node_identity = Some(id.private_key_hex);
         }
 
@@ -104,8 +104,6 @@ impl TestClusterBuilder {
             &crate::workspace_root().join("target/e2e"),
             "DEFRA_E2E_KEEP",
         )?;
-
-        let vera_config = self.vera.clone();
 
         let mut nodes = Vec::with_capacity(total);
 
@@ -145,7 +143,6 @@ impl TestClusterBuilder {
                 encryption_enabled: self.encryption_enabled,
                 signing_enabled: self.signing_enabled,
                 nac_enabled: self.nac_enabled,
-                vera: vera_config.clone(),
                 orbis_signer: None,
                 keyring,
                 development: self.development,
@@ -157,11 +154,6 @@ impl TestClusterBuilder {
                     .or_else(|| self.store.clone()),
                 query_timeout: self.query_timeout,
                 shared_se_key: self.shared_se_key,
-                acp_cache_ttl: self.acp_cache_ttl,
-                acp_circuit_breaker_threshold: self.acp_circuit_breaker_threshold,
-                acp_circuit_breaker_reset_timeout: self.acp_circuit_breaker_reset_timeout,
-                acp_request_timeout: self.acp_request_timeout,
-                acp_receipt_timeout: self.acp_receipt_timeout,
                 extra_args: self.rust_args_for(i),
             };
 
@@ -230,7 +222,6 @@ impl TestClusterBuilder {
                 encryption_enabled: self.encryption_enabled,
                 signing_enabled: self.signing_enabled,
                 nac_enabled: self.nac_enabled,
-                vera: vera_config.clone(),
                 orbis_signer: None,
                 keyring,
                 development: self.development,
@@ -242,11 +233,6 @@ impl TestClusterBuilder {
                     .or_else(|| self.store.clone()),
                 query_timeout: self.query_timeout,
                 shared_se_key: self.shared_se_key,
-                acp_cache_ttl: self.acp_cache_ttl,
-                acp_circuit_breaker_threshold: self.acp_circuit_breaker_threshold,
-                acp_circuit_breaker_reset_timeout: self.acp_circuit_breaker_reset_timeout,
-                acp_request_timeout: self.acp_request_timeout,
-                acp_receipt_timeout: self.acp_receipt_timeout,
                 extra_args: self.extra_go_args.clone(),
             };
 

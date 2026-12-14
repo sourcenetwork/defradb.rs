@@ -138,12 +138,11 @@ impl MergeOutcome {
     /// already holds every document head it links.
     pub const NO_LINKED_COMPOSITES_NEEDED_MERGING: &'static str =
         "no linked composites needed merging";
-    /// Rejection reason, and the text a pusher is answered with: a node in
-    /// Vera mode takes only signed documents into a collection under a
-    /// policy, because an unsigned document names nobody whose registration
-    /// it could wait for.
+    /// Rejection reason, and the text a pusher is answered with: a
+    /// signed-only node takes only signed documents into a collection under
+    /// a policy.
     pub const UNSIGNED_UNDER_POLICY: &'static str =
-        "unsigned document refused: its collection is under an access policy and this node, in Vera mode, takes only signed blocks";
+        "unsigned document refused: its collection is under an access policy and this node takes only signed blocks";
 
     /// Whether a terminal skip for `reason` means this node already holds the
     /// block's content, as opposed to refusing or deferring it.

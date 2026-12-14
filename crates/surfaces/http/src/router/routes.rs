@@ -502,7 +502,6 @@ mod tests {
             "/schema",
             "/collections",
             "/p2p/info",
-            "/acp/status",
             "/collections/indexes",
             "/encrypted-indexes",
             "/node/identity",

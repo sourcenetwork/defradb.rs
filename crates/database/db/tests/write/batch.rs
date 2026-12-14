@@ -51,7 +51,7 @@ fn batch_create_publishes_event_on_commit() {
 }
 
 #[test]
-fn batch_create_registers_external_acp_before_ordered_event() {
+fn batch_create_registers_its_document_before_its_ordered_event() {
     workers::block_on(async {
         let (db, bus) = make_test_db_with_bus().await;
         db.add_collection(
@@ -61,13 +61,12 @@ fn batch_create_registers_external_acp_before_ordered_event() {
         .await
         .expect("schema");
 
-        let acp: Arc<dyn acp::DocumentACP> = Arc::new(acp::LocalDocumentACP::new(Arc::new(
-            acp::MemoryAcpStore::new(),
+        let acp: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(db.store().clone()),
         )));
+        db.set_document_acp(acp.clone());
         let txn = db.new_txn(false).await.expect("new_txn");
         let mutator = Arc::new(BatchMutator::new(Arc::clone(&db), Arc::new(txn)).await);
-        // The database gates a non-transactional provider itself.
-        mutator.set_document_acp(acp.clone());
         let mut sub = bus.subscribe(&[EventName::Update]);
         let owner = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
         let result = defra_core::signing::scope_broadcast_creator_did(

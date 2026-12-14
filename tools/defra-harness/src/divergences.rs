@@ -91,14 +91,3 @@ pub fn p2p_listening_pattern(kind: NodeKind) -> &'static str {
         NodeKind::Rust => r"pinc transport initialized",
     }
 }
-
-// -- Vera support --
-
-/// Whether the node supports `--vera-*` start flags.
-/// Rust: yes, Go: not yet
-pub fn supports_vera_flags(kind: NodeKind) -> bool {
-    match kind {
-        NodeKind::Rust => true,
-        NodeKind::Go => false,
-    }
-}

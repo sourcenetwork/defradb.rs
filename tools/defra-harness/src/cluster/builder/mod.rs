@@ -5,9 +5,7 @@ use reqwest::Client;
 
 use crate::divergences::NodeKind;
 use crate::error::{Result, WrapErr};
-use crate::node::{
-    start_node, BinarySource, GoNode, KeyringBackend, NodeConfig, RustNode, VeraNodeConfig,
-};
+use crate::node::{start_node, BinarySource, GoNode, KeyringBackend, NodeConfig, RustNode};
 use crate::ports::allocate_node_ports;
 
 use super::health::health_check_all;
@@ -66,18 +64,12 @@ pub struct TestClusterBuilder {
     encryption_enabled: bool,
     signing_enabled: bool,
     nac_enabled: bool,
-    vera: Option<VeraNodeConfig>,
     development: bool,
     store: Option<String>,
     query_timeout: Option<u64>,
     keyring: KeyringBackend,
     shared_se_key: Option<[u8; 32]>,
     file_keyring: bool,
-    acp_cache_ttl: Option<u64>,
-    acp_circuit_breaker_threshold: Option<u32>,
-    acp_circuit_breaker_reset_timeout: Option<u64>,
-    acp_request_timeout: Option<u64>,
-    acp_receipt_timeout: Option<u64>,
     signing_multiplier_opt_out: bool,
     extra_rust_args: Vec<String>,
     node_extra_rust_args: Vec<Vec<String>>,
@@ -106,18 +98,12 @@ impl TestClusterBuilder {
             encryption_enabled: false,
             signing_enabled: false,
             nac_enabled: false,
-            vera: None,
             development: false,
             store: None,
             query_timeout: None,
             keyring: KeyringBackend::None,
             shared_se_key: None,
             file_keyring: false,
-            acp_cache_ttl: None,
-            acp_circuit_breaker_threshold: None,
-            acp_circuit_breaker_reset_timeout: None,
-            acp_request_timeout: None,
-            acp_receipt_timeout: None,
             signing_multiplier_opt_out: false,
             extra_rust_args: Vec::new(),
             node_extra_rust_args: Vec::new(),
@@ -303,17 +289,6 @@ impl TestClusterBuilder {
         self
     }
 
-    /// Point every Rust node at a running vera.rs deployment through
-    /// DefraDB's native Vera provider. The caller starts the deployment and
-    /// keeps it alive for as long as the nodes need it. The provider journals
-    /// its worker's key in the node's keyring, so nodes get a File keyring.
-    pub fn with_vera(mut self, vera: VeraNodeConfig) -> Self {
-        self.vera = Some(vera);
-        self.file_keyring = true;
-        self.acp_document_type = Some(crate::node::VERA_ACP_DOCUMENT_TYPE.to_string());
-        self
-    }
-
     pub fn with_development(mut self) -> Self {
         self.development = true;
         self
@@ -326,31 +301,6 @@ impl TestClusterBuilder {
 
     pub fn with_query_timeout(mut self, secs: u64) -> Self {
         self.query_timeout = Some(secs);
-        self
-    }
-
-    pub fn with_acp_cache_ttl(mut self, secs: u64) -> Self {
-        self.acp_cache_ttl = Some(secs);
-        self
-    }
-
-    pub fn with_acp_circuit_breaker_threshold(mut self, threshold: u32) -> Self {
-        self.acp_circuit_breaker_threshold = Some(threshold);
-        self
-    }
-
-    pub fn with_acp_circuit_breaker_reset_timeout(mut self, secs: u64) -> Self {
-        self.acp_circuit_breaker_reset_timeout = Some(secs);
-        self
-    }
-
-    pub fn with_acp_request_timeout(mut self, secs: u64) -> Self {
-        self.acp_request_timeout = Some(secs);
-        self
-    }
-
-    pub fn with_acp_receipt_timeout(mut self, secs: u64) -> Self {
-        self.acp_receipt_timeout = Some(secs);
         self
     }
 

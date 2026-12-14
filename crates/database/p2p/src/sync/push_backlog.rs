@@ -291,10 +291,10 @@ pub struct PushBacklogSnapshot {
     pub head_hints_acked_collection: u64,
     pub head_hints_nacked_capacity: u64,
     pub head_hints_nacked_other: u64,
-    /// Head hints a receiver in Vera mode refused for being unsigned
+    /// Head hints a signed-only receiver refused for being unsigned
     /// documents of a collection under a policy.
     pub head_hints_refused_unsigned: u64,
-    /// Heads replayed to a replicator that a receiver in Vera mode refused
+    /// Heads replayed to a replicator that a signed-only receiver refused
     /// for the same reason. The replay senders count them; the backlog's own
     /// snapshot leaves the field at zero and the sync status fills it in.
     pub replays_refused_unsigned: u64,
@@ -1350,8 +1350,7 @@ impl BacklogOwner {
 pub(crate) enum HeadHintFailureReason {
     CapacityNack,
     OtherNack,
-    /// The receiver, in Vera mode, takes only signed documents into the
-    /// collection.
+    /// The receiver takes only signed documents into the collection.
     UnsignedRefused,
     Transport,
     Local,

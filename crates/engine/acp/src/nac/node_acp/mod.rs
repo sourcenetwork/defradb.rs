@@ -77,7 +77,6 @@ impl std::fmt::Display for NacStatus {
 /// Node Access Control implementation.
 ///
 /// Uses a local Zanzibar store to manage node-level permissions.
-/// Unlike DAC, NAC is always local (no Vera option).
 pub struct NodeACP<S>
 where
     S: ZanzibarStore + ?Sized + 'static,

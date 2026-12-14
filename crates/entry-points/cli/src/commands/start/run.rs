@@ -72,8 +72,8 @@ impl Node {
     }
 
     /// Run the node until a signal, a crashed server or a purge stops it.
-    /// A purge is [`RunOutcome::Purged`] only when the Vera node stopped and
-    /// the database closed; otherwise it is the error that stopped it.
+    /// A purge is [`RunOutcome::Purged`] only when the database closed;
+    /// otherwise it is the error that stopped it.
     #[doc(hidden)]
     pub async fn run_until(mut self, signals: &mut Signals) -> Result<RunOutcome> {
         info!("DefraDB node started");

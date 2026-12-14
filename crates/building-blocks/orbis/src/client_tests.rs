@@ -130,8 +130,11 @@ async fn current_protocol_signs_with_distinct_message_bound_tokens() {
         assert!(client.public_key.verify(message, &signature).unwrap());
     }
     assert_eq!(tokens.len(), 2);
-    let authorization = SigningAuthorization::Decision {
-        decision_id: "decision".into(),
+    let authorization = SigningAuthorization::Policy {
+        policy_id: "policy".into(),
+        resource: "users".into(),
+        object_id: "doc".into(),
+        permission: "update".into(),
     };
     assert!(client
         .sign_sync(b"message", Some(&authorization))

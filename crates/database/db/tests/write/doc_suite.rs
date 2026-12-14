@@ -2,8 +2,6 @@ use crate::common::fixture::make_test_db_with_bus;
 use crate::common::owned::in_txn;
 use crate::common::schema::{parsed, test_collection, TEST_COLLECTION_SDL};
 use acp::DocumentACP;
-use acp::LocalDocumentACP;
-use acp::MemoryAcpStore;
 use db::database::DB;
 use db::index::IndexManager;
 use db::txn::registry::DbTransactionRegistry;
@@ -1098,11 +1096,11 @@ fn auto_commit_create_registers_acp_before_publishing_update() {
         .await
         .expect("schema");
 
-        let acp: Arc<dyn DocumentACP> =
-            Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
+        let acp: Arc<dyn DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(db.store().clone()),
+        )));
+        db.set_document_acp(acp.clone());
         let mutator = db::AutoCommitMutator::new(db);
-        // The database gates a non-transactional provider itself.
-        mutator.set_document_acp(acp.clone());
         let mut sub = bus.subscribe(&[EventName::Update]);
         let owner = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
         let create = workers::spawn(

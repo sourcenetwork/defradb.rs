@@ -16,9 +16,8 @@ impl CompositeMergeHook for AdmissionHook {
         argument_0: &str,
         argument_1: &schema::CollectionVersion,
         argument_2: &BlockMetadata<'_>,
-        argument_3: bool,
     ) -> db::Result<Option<MergeOutcome>> {
-        self.on_protected_composite_merge(argument_0, argument_1, argument_2, argument_3)
+        self.on_protected_composite_merge(argument_0, argument_1, argument_2)
             .await
             .map_err(db::Error::from)
     }
@@ -29,7 +28,6 @@ impl AdmissionHook {
         _: &str,
         _: &schema::CollectionVersion,
         _: &BlockMetadata<'_>,
-        _: bool,
     ) -> Result<Option<MergeOutcome>, MergeError> {
         Ok(
             (!self.0.load(Ordering::SeqCst))
@@ -79,9 +77,8 @@ impl CompositeMergeHook for ConcurrentAdmission {
         argument_0: &str,
         argument_1: &schema::CollectionVersion,
         argument_2: &BlockMetadata<'_>,
-        argument_3: bool,
     ) -> db::Result<Option<MergeOutcome>> {
-        self.on_protected_composite_merge(argument_0, argument_1, argument_2, argument_3)
+        self.on_protected_composite_merge(argument_0, argument_1, argument_2)
             .await
             .map_err(db::Error::from)
     }
@@ -92,7 +89,6 @@ impl ConcurrentAdmission {
         _: &str,
         _: &schema::CollectionVersion,
         _: &BlockMetadata<'_>,
-        _: bool,
     ) -> Result<Option<MergeOutcome>, MergeError> {
         if self.calls.fetch_add(1, Ordering::SeqCst) < 2 {
             self.ready.wait().await;

@@ -87,7 +87,7 @@ impl Node {
 
     /// Checks the wipe target, shuts the node down, then wipes its store:
     /// drops every key of a store on disk and removes the directories the
-    /// node owns (the embedded Vera node's). A target the check refuses
+    /// node owns (the compiled queries' cache). A target the check refuses
     /// returns its error with the node still running. Never wipes after a
     /// shutdown that failed, or one another caller ran. Build the node again
     /// with the same settings afterwards.

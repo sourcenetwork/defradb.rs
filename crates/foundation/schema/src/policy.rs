@@ -13,8 +13,6 @@ use crate::error::{Result, SchemaError};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PolicyDescription {
     /// The policy ID.
-    /// - For local ACP: local policy ID
-    /// - For remote ACP (Vera): global policy ID
     #[serde(rename = "ID", default)]
     pub id: String,
 

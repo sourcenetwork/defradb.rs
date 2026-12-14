@@ -1061,7 +1061,6 @@ where
     /// Stage branchable collection ACP registration to run before commit.
     pub(crate) fn stage_collection_acp_registration(
         &self,
-        _context: &defra_core::RequestContext,
         acp: Arc<dyn acp::DocumentACP>,
         creator: identity::Did,
         schemas: Vec<CollectionVersion>,

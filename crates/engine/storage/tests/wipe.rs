@@ -10,10 +10,10 @@ fn wipe_empties_the_store_and_removes_only_owned_dirs() {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
         let keys = root.path().join("keys");
-        let vera = root.path().join("vera");
+        let cache = root.path().join("cache");
         std::fs::create_dir_all(&keys).unwrap();
-        std::fs::create_dir_all(&vera).unwrap();
-        std::fs::write(vera.join("chain"), b"old").unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("entry"), b"old").unwrap();
 
         let store =
             RegolithStore::open_with_options(&data, RegolithStoreOptions::default()).unwrap();
@@ -25,13 +25,13 @@ fn wipe_empties_the_store_and_removes_only_owned_dirs() {
 
         storage::wipe(&WipeTarget {
             store: Some((data.clone(), RegolithStoreOptions::default())),
-            owned_dirs: vec![vera.clone()],
+            owned_dirs: vec![cache.clone()],
             kept: vec![keys.clone()],
         })
         .unwrap();
 
         assert!(data.is_dir(), "the data directory is emptied, not removed");
-        assert!(!vera.exists(), "an owned directory is removed");
+        assert!(!cache.exists(), "an owned directory is removed");
         assert!(keys.is_dir(), "a kept path survives");
         let store =
             RegolithStore::open_with_options(&data, RegolithStoreOptions::default()).unwrap();
@@ -60,13 +60,13 @@ fn wipe_refuses_an_owned_dir_holding_a_kept_path() {
 fn wipe_refuses_a_kept_path_that_climbs_back_into_an_owned_dir() {
     let root = tempfile::tempdir().unwrap();
     let node = root.path().join("node");
-    let vera = node.join("vera");
-    let keys = vera.join("keys");
+    let cache = node.join("cache");
+    let keys = cache.join("keys");
     std::fs::create_dir_all(&keys).unwrap();
     let error = storage::wipe(&WipeTarget {
         store: None,
-        owned_dirs: vec![vera.clone()],
-        kept: vec![node.join("../node/vera/keys")],
+        owned_dirs: vec![cache.clone()],
+        kept: vec![node.join("../node/cache/keys")],
     })
     .unwrap_err();
     assert!(error.to_string().contains("refusing to wipe"), "{error}");
@@ -77,13 +77,13 @@ fn wipe_refuses_a_kept_path_that_climbs_back_into_an_owned_dir() {
 fn wipe_refuses_a_data_dir_that_climbs_back_into_an_owned_dir() {
     let root = tempfile::tempdir().unwrap();
     let node = root.path().join("node");
-    let vera = node.join("vera");
+    let cache = node.join("cache");
     let error = storage::check_wipe(&WipeTarget {
         store: Some((
-            node.join("./../node/vera/store"),
+            node.join("./../node/cache/store"),
             RegolithStoreOptions::default(),
         )),
-        owned_dirs: vec![vera],
+        owned_dirs: vec![cache],
         kept: Vec::new(),
     })
     .unwrap_err();
@@ -96,7 +96,7 @@ fn wipe_accepts_disjoint_paths_written_with_dots() {
     let node = root.path().join("node");
     storage::check_wipe(&WipeTarget {
         store: Some((node.join("./data"), RegolithStoreOptions::default())),
-        owned_dirs: vec![node.join("vera"), node.join("x/../vera-worker")],
+        owned_dirs: vec![node.join("cache"), node.join("x/../cache-extra")],
         kept: vec![node.join("../node/keys")],
     })
     .unwrap();
@@ -106,15 +106,15 @@ fn wipe_accepts_disjoint_paths_written_with_dots() {
 #[test]
 fn wipe_refuses_a_kept_path_that_climbs_through_a_symlink_into_an_owned_dir() {
     let root = tempfile::tempdir().unwrap();
-    let vera = root.path().join("node/vera");
-    let keys = vera.join("keys");
-    std::fs::create_dir_all(vera.join("a/b")).unwrap();
+    let cache = root.path().join("node/cache");
+    let keys = cache.join("keys");
+    std::fs::create_dir_all(cache.join("a/b")).unwrap();
     std::fs::create_dir_all(&keys).unwrap();
-    std::os::unix::fs::symlink(vera.join("a/b"), vera.join("link")).unwrap();
+    std::os::unix::fs::symlink(cache.join("a/b"), cache.join("link")).unwrap();
     let error = storage::wipe(&WipeTarget {
         store: None,
-        owned_dirs: vec![vera.clone()],
-        kept: vec![vera.join("link/../../keys")],
+        owned_dirs: vec![cache.clone()],
+        kept: vec![cache.join("link/../../keys")],
     })
     .unwrap_err();
     assert!(error.to_string().contains("refusing to wipe"), "{error}");
@@ -127,7 +127,7 @@ fn wipe_removes_an_owned_symlink_and_not_what_it_points_to() {
     let root = tempfile::tempdir().unwrap();
     let node = root.path().join("node");
     let keys = node.join("keys");
-    let link = node.join("vera");
+    let link = node.join("cache");
     std::fs::create_dir_all(&keys).unwrap();
     std::os::unix::fs::symlink(&node, &link).unwrap();
     storage::wipe(&WipeTarget {
@@ -147,15 +147,15 @@ fn wipe_removes_an_owned_symlink_and_not_what_it_points_to() {
 #[test]
 fn wipe_refuses_a_kept_symlink_inside_an_owned_dir() {
     let root = tempfile::tempdir().unwrap();
-    let vera = root.path().join("node/vera");
+    let cache = root.path().join("node/cache");
     let keyring = root.path().join("safe/keyring");
-    let keys = vera.join("keys");
-    std::fs::create_dir_all(&vera).unwrap();
+    let keys = cache.join("keys");
+    std::fs::create_dir_all(&cache).unwrap();
     std::fs::create_dir_all(&keyring).unwrap();
     std::os::unix::fs::symlink(&keyring, &keys).unwrap();
     let error = storage::wipe(&WipeTarget {
         store: None,
-        owned_dirs: vec![vera.clone()],
+        owned_dirs: vec![cache.clone()],
         kept: vec![keys.clone()],
     })
     .unwrap_err();
@@ -170,16 +170,16 @@ fn wipe_refuses_a_kept_symlink_inside_an_owned_dir() {
 #[test]
 fn wipe_refuses_a_kept_path_whose_link_chain_passes_through_an_owned_dir() {
     let root = tempfile::tempdir().unwrap();
-    let vera = root.path().join("node/vera");
+    let cache = root.path().join("node/cache");
     let keyring = root.path().join("safe/keyring");
     let keys = root.path().join("node/keys");
-    std::fs::create_dir_all(&vera).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
     std::fs::create_dir_all(&keyring).unwrap();
-    std::os::unix::fs::symlink(&keyring, vera.join("hop")).unwrap();
-    std::os::unix::fs::symlink(vera.join("hop"), &keys).unwrap();
+    std::os::unix::fs::symlink(&keyring, cache.join("hop")).unwrap();
+    std::os::unix::fs::symlink(cache.join("hop"), &keys).unwrap();
     let error = storage::wipe(&WipeTarget {
         store: None,
-        owned_dirs: vec![vera.clone()],
+        owned_dirs: vec![cache.clone()],
         kept: vec![keys.clone()],
     })
     .unwrap_err();
@@ -194,18 +194,18 @@ fn wipe_refuses_a_kept_path_whose_link_chain_passes_through_an_owned_dir() {
 #[test]
 fn wipe_accepts_a_kept_symlink_outside_every_owned_dir() {
     let root = tempfile::tempdir().unwrap();
-    let vera = root.path().join("node/vera");
+    let cache = root.path().join("node/cache");
     let keyring = root.path().join("safe/keyring");
     let keys = root.path().join("node/keys");
-    std::fs::create_dir_all(&vera).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
     std::fs::create_dir_all(&keyring).unwrap();
     std::os::unix::fs::symlink(&keyring, &keys).unwrap();
     storage::wipe(&WipeTarget {
         store: None,
-        owned_dirs: vec![vera.clone()],
+        owned_dirs: vec![cache.clone()],
         kept: vec![keys.clone()],
     })
     .unwrap();
-    assert!(!vera.exists(), "the owned directory is removed");
+    assert!(!cache.exists(), "the owned directory is removed");
     assert!(keys.is_dir(), "the linked keyring survives");
 }

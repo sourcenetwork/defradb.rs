@@ -183,7 +183,6 @@ const CONFIG_BACKED_GLOBAL_FLAGS: &[&str] = &[
     "development",
     "node-acp-enable",
     "document-acp-type",
-    "remote-dac-address",
 ];
 
 // `rootdir` selects the config file before Config exists, so it cannot be

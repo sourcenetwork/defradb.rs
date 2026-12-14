@@ -543,7 +543,6 @@ where
                 context.encryption(),
                 Some(signer),
                 None,
-                false,
             )
             .map_err(|error| {
                 query::error::QueryError::execution(format!(

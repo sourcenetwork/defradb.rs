@@ -16,27 +16,19 @@ pub(crate) struct Wave {
 }
 
 /// One signer belongs to one session and never consults the DID registry.
-/// It keeps the session key's DID, not the key, so it stays `Send + Sync` on
-/// wasm32, where a key is neither.
 pub(crate) struct SessionSigner {
-    did: Option<String>,
     requests: mpsc::Sender<Wave>,
 }
 
 impl SessionSigner {
-    /// The signer for the session of `public`, and the waves it asks for.
-    pub(crate) fn new(public: Arc<dyn crypto::PublicKey>) -> (Self, mpsc::Receiver<Wave>) {
+    /// The signer of one session, and the waves it asks for.
+    pub(crate) fn new() -> (Self, mpsc::Receiver<Wave>) {
         let (requests, receiver) = mpsc::channel(0);
-        let did = public.did().ok();
-        (Self { did, requests }, receiver)
+        (Self { requests }, receiver)
     }
 }
 
 impl RemoteSigner for SessionSigner {
-    fn uses_caller_key(&self, caller: &str) -> bool {
-        self.did.as_deref() == Some(caller)
-    }
-
     fn sign_sync(&self, _: &[u8], _: Option<&SigningAuthorization>) -> defra_core::Result<Vec<u8>> {
         Err(defra_core::Error::RemoteSigning(
             "connection signing requires asynchronous preparation".to_owned(),

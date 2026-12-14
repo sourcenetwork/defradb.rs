@@ -572,8 +572,11 @@ mod prepared_signature_tests {
             public_key_bytes: vec![1, 2, 3],
             public_key_hex: "010203".into(),
             remote_signer: Some(remote.clone()),
-            signing_authorization: Some(defra_core::signing::SigningAuthorization::Decision {
-                decision_id: "decision-9".into(),
+            signing_authorization: Some(defra_core::signing::SigningAuthorization::Policy {
+                policy_id: "policy".into(),
+                resource: "users".into(),
+                object_id: "doc-9".into(),
+                permission: "update".into(),
             }),
         };
         let memo = query::prepared::PreparedInputMemo::default();
@@ -595,8 +598,11 @@ mod prepared_signature_tests {
             public_key_bytes: signer.public_key_bytes.clone(),
             public_key_hex: signer.public_key_hex.clone(),
             remote_signer: signer.remote_signer.clone(),
-            signing_authorization: Some(defra_core::signing::SigningAuthorization::Decision {
-                decision_id: "decision-10".into(),
+            signing_authorization: Some(defra_core::signing::SigningAuthorization::Policy {
+                policy_id: "policy".into(),
+                resource: "users".into(),
+                object_id: "doc-10".into(),
+                permission: "update".into(),
             }),
         };
         assert!(input.resolve(&changed_authorization).is_err());
@@ -642,7 +648,6 @@ mod prepared_signature_tests {
             Some(&config),
             None,
             Some(&memo),
-            false,
         )
         .unwrap_err();
         let BuildError::NeedsInput(request) = error else {

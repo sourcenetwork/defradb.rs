@@ -303,12 +303,11 @@ where
     /// Go's `AddView` needs.
     pub async fn create_view_collections_as(
         &self,
-        context: &defra_core::RequestContext,
         schemas: Vec<CollectionVersion>,
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
         creator: Option<identity::Did>,
     ) -> Result<Vec<CollectionVersion>> {
-        self.create_collections_atomic(context, schemas, document_acp, creator)
+        self.create_collections_atomic(schemas, document_acp, creator)
             .await
     }
 
@@ -345,14 +344,13 @@ where
 
     pub(crate) async fn create_collections_atomic(
         &self,
-        context: &defra_core::RequestContext,
         schemas: Vec<CollectionVersion>,
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
         creator: Option<identity::Did>,
     ) -> Result<Vec<CollectionVersion>> {
         let txn = self.new_txn(false).await?;
         let finalized_schemas = self
-            .stage_new_collections(&txn, context, schemas, document_acp, creator)
+            .stage_new_collections(&txn, schemas, document_acp, creator)
             .await?;
         txn.commit().await?;
         for schema in &finalized_schemas {
@@ -369,13 +367,12 @@ where
     pub(crate) async fn stage_new_collections(
         &self,
         txn: &DbTxn<S>,
-        context: &defra_core::RequestContext,
         schemas: Vec<CollectionVersion>,
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
         creator: Option<identity::Did>,
     ) -> Result<Vec<CollectionVersion>> {
         let existing = self.get_all_collection_versions_with_txn(txn).await?;
-        self.stage_beside(txn, context, schemas, &existing, document_acp, creator)
+        self.stage_beside(txn, schemas, &existing, document_acp, creator)
             .await
     }
 
@@ -384,7 +381,6 @@ where
     pub(crate) async fn stage_beside(
         &self,
         txn: &DbTxn<S>,
-        context: &defra_core::RequestContext,
         schemas: Vec<CollectionVersion>,
         existing: &[CollectionVersion],
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
@@ -476,7 +472,6 @@ where
 
         if let (Some(document_acp), Some(registration_creator)) = (document_acp, creator.clone()) {
             txn.stage_collection_acp_registration(
-                context,
                 document_acp,
                 registration_creator,
                 finalized_schemas.clone(),

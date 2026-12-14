@@ -1,8 +1,7 @@
 //! `POST /purge` under `defradb start`: Go's `PurgeAndRestart`.
 //!
 //! The request records the purge and asks the node to shut down; `run`
-//! returns [`RunOutcome::Purged`] only when the Vera node stopped and the
-//! database closed; `execute` wipes the store off the data path and starts
+//! returns [`RunOutcome::Purged`] only when the database closed; `execute` wipes the store off the data path and starts
 //! the node again on the same address. `proofs/tla/StorePurge.tla` models the
 //! order, `proofs/lean/StorePurge.lean` the removal set [`wipe_target`] builds.
 
@@ -23,10 +22,9 @@ pub enum RunOutcome {
     Purged(Box<storage::WipeTarget>),
 }
 
-/// How a run ends once its teardown is over: a purge whose Vera stop or
-/// database close failed ends `defradb start` with that error and wipes
-/// nothing (the CliChecksVeraStop and CliChecksClose guards of
-/// `proofs/tla/StorePurge.tla`).
+/// How a run ends once its teardown is over: a purge whose database close
+/// failed ends `defradb start` with that error and wipes nothing (the
+/// CliChecksClose guard of `proofs/tla/StorePurge.tla`).
 pub(super) fn outcome(
     purge_requested: bool,
     teardown_failure: Option<String>,
@@ -109,21 +107,17 @@ mod tests {
     fn target() -> storage::WipeTarget {
         storage::WipeTarget {
             store: None,
-            owned_dirs: vec!["/rootdir/vera".into()],
+            owned_dirs: vec!["/rootdir/data/compiled".into()],
             kept: Vec::new(),
         }
     }
 
     #[test]
     fn a_failed_teardown_ends_the_purge_with_its_error_and_nothing_to_wipe() {
-        for reason in [
-            "the embedded Vera node did not stop: deadline",
-            "the database did not close: busy",
-        ] {
-            match outcome(true, Some(reason.into()), &target()) {
-                Err(Error::PurgeTeardown(got)) => assert_eq!(got, reason),
-                other => panic!("a failed teardown must end the run, got {other:?}"),
-            }
+        let reason = "the database did not close: busy";
+        match outcome(true, Some(reason.into()), &target()) {
+            Err(Error::PurgeTeardown(got)) => assert_eq!(got, reason),
+            other => panic!("a failed teardown must end the run, got {other:?}"),
         }
     }
 
@@ -151,10 +145,10 @@ mod tests {
 
     #[test]
     fn the_keyring_path_is_kept_only_while_the_keyring_is_on_disk() {
-        let mut config = config("vera/keys");
+        let mut config = config("secrets/keys");
         assert_eq!(
             wipe_target(&config).unwrap().kept,
-            vec![std::path::PathBuf::from("/rootdir/vera/keys")]
+            vec![std::path::PathBuf::from("/rootdir/secrets/keys")]
         );
         config.keyring.disabled = true;
         assert!(wipe_target(&config).unwrap().kept.is_empty());

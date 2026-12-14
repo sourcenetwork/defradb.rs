@@ -19,7 +19,7 @@ required-features = ["compat"]
 # `edge::testing::edge()`: one runtime a test binary's tests share.
 testing = []
 # Tokio runtime bridge (`edge::compat`) for libraries that bind their own
-# tokio sockets and cannot take nuclei's (currently vera.rs clients).
+# tokio sockets and cannot take nuclei's (the legacy integration tests' clients).
 compat = ["dep:async-compat", "dep:tokio", "dep:futures-timer"]
 
 [dependencies]

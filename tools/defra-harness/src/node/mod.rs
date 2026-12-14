@@ -24,7 +24,7 @@ pub enum BinarySource {
     /// This is the default for Rust nodes.
     Workspace,
 
-    /// Build from the local workspace with extra cargo features (e.g. `["embedded-vera"]`).
+    /// Build from the local workspace with extra cargo features (e.g. `["otel"]`).
     /// Rust nodes only.
     WorkspaceWithFeatures(Vec<String>),
 
@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn a_workspace_feature_build_cannot_be_a_go_binary() {
-        let error = BinarySource::WorkspaceWithFeatures(vec!["embedded-vera".to_string()])
+        let error = BinarySource::WorkspaceWithFeatures(vec!["otel".to_string()])
             .resolve(NodeKind::Go)
             .expect_err("a Go node cannot run a Rust feature build");
         assert!(error.to_string().contains("Go node"), "{error}");
@@ -440,29 +440,13 @@ impl KeyringBackend {
 pub struct OrbisSignerConfig {
     /// gRPC endpoint of an Orbis node (e.g. `"http://127.0.0.1:8081"`).
     pub endpoint: String,
-    /// Id of the key derivation registered on Vera that the node signs with.
+    /// Id of the key derivation the node signs with.
     pub derivation_id: String,
     /// The derived BLS public key (hex), provisioned independently of the ring.
     pub public_key: String,
     /// Hex Ed25519 key (seed followed by public key) the node authenticates
     /// to the ring with; the ring accepts only EdDSA tokens.
     pub identity: String,
-}
-
-/// The `--document-acp-type` selector of DefraDB's native Vera provider.
-pub const VERA_ACP_DOCUMENT_TYPE: &str = "vera";
-
-/// How a Rust node reaches its Vera deployment, as operators configure it.
-#[derive(Clone, Debug)]
-pub struct VeraNodeConfig {
-    /// JSON-RPC endpoint of a Vera node.
-    pub address: String,
-    /// The deployment's consensus public key (hex).
-    pub consensus_key: String,
-    /// The deployment's genesis block identifier (hex).
-    pub genesis_id: String,
-    /// The deployment identifier that signed submissions bind to.
-    pub deployment_id: u64,
 }
 
 /// Configuration for a single DefraDB node.
@@ -482,7 +466,6 @@ pub struct NodeConfig {
     pub encryption_enabled: bool,
     pub signing_enabled: bool,
     pub nac_enabled: bool,
-    pub vera: Option<VeraNodeConfig>,
     pub orbis_signer: Option<OrbisSignerConfig>,
     pub keyring: KeyringBackend,
     pub development: bool,
@@ -494,11 +477,6 @@ pub struct NodeConfig {
     /// keyring backend the node uses, so the node's `getOrCreate` finds it.
     /// Both Go and Rust read it -- the keyring JWE format is cross-compatible.
     pub shared_se_key: Option<[u8; 32]>,
-    pub acp_cache_ttl: Option<u64>,
-    pub acp_circuit_breaker_threshold: Option<u32>,
-    pub acp_circuit_breaker_reset_timeout: Option<u64>,
-    pub acp_request_timeout: Option<u64>,
-    pub acp_receipt_timeout: Option<u64>,
     /// Raw CLI flags appended after every managed flag, so they win under
     /// clap's last-one-wins parsing. The escape hatch for options the builder
     /// has no typed method for -- notably enforcement tests, which must set an
@@ -526,18 +504,12 @@ impl NodeConfig {
             encryption_enabled: false,
             signing_enabled: false,
             nac_enabled: false,
-            vera: None,
             orbis_signer: None,
             keyring: KeyringBackend::None,
             development: false,
             store: None,
             query_timeout: None,
             shared_se_key: None,
-            acp_cache_ttl: None,
-            acp_circuit_breaker_threshold: None,
-            acp_circuit_breaker_reset_timeout: None,
-            acp_request_timeout: None,
-            acp_receipt_timeout: None,
             extra_args: Vec::new(),
         }
     }

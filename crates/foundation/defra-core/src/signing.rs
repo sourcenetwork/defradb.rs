@@ -36,13 +36,6 @@ pub use crate::ambient::{
 /// completion form the write path uses: one call per wave of signatures,
 /// completing without holding a thread while the service works.
 pub trait RemoteSigner: Send + Sync {
-    /// Only a connection signer verifying every signature against the
-    /// authenticated caller's key returns true. Signing services retain the
-    /// ACP decision that authorizes their signature ceremony.
-    fn uses_caller_key(&self, _caller: &str) -> bool {
-        false
-    }
-
     fn sign_sync(
         &self,
         data: &[u8],
@@ -64,14 +57,6 @@ pub trait RemoteSigner: Send + Sync {
             .map(|payload| self.sign_sync(payload, authorization.as_ref()))
             .collect();
         Box::pin(std::future::ready(signatures))
-    }
-
-    /// Whether this signer signs under an access decision
-    /// ([`SigningAuthorization::Decision`]) that a create obtains from
-    /// document ACP for it first. A signer that takes none says so, and the
-    /// create asks for no decision.
-    fn takes_authorization(&self) -> bool {
-        true
     }
 
     /// The host context this signer calls, if it calls one. Two signers with
@@ -134,9 +119,6 @@ pub enum SigningAuthorization {
         resource: String,
         object_id: String,
         permission: String,
-    },
-    Decision {
-        decision_id: String,
     },
 }
 
@@ -204,8 +186,11 @@ mod remote_signature_input_tests {
             data: vec![0x81, 0x01, 0x02],
             key_type: SigningKeyType::BlsAugV1,
             public_key_hex: "public-key-id".to_string(),
-            authorization: Some(SigningAuthorization::Decision {
-                decision_id: "decision-7".to_string(),
+            authorization: Some(SigningAuthorization::Policy {
+                policy_id: "policy".to_string(),
+                resource: "users".to_string(),
+                object_id: "doc-7".to_string(),
+                permission: "update".to_string(),
             }),
         };
         let encoded = input.encode().unwrap();

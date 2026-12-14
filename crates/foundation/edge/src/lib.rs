@@ -4,7 +4,7 @@
 //! [`EdgeRuntime`] starts the runtime from an [`EdgeConfig`] and shuts it
 //! down in one order: stop accepting, drain admitted work with a deadline,
 //! stop the rest, drop the runtime outside any async context. Every network
-//! component (HTTP, P2P, the KMS transport, the Orbis and Vera clients) is
+//! component (HTTP, P2P, the KMS transport, the Orbis client) is
 //! given an [`Edge`] at construction and runs on it; nothing looks a
 //! runtime up on its own. A [`Scope`] lets one component stop accepting and
 //! drain its own work.

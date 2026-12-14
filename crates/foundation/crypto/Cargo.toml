@@ -27,8 +27,7 @@ p256 = "0.14"              # secp256r1 (P-256) support
 
 # Additional crypto primitives
 x25519-dalek = { version = "3.0", features = ["static_secrets"] }     # X25519 ECDH for ECIES
-# X-Wing (X25519 + ML-KEM-768) for the peer key envelope: the crate and
-# version Vera uses for its hybrid encapsulation.
+# X-Wing (X25519 + ML-KEM-768) for the peer key envelope.
 hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "chacha", "mlkem", "x25519"] }
 hkdf = "0.12"             # HKDF key derivation for ECIES
 hmac = "0.12"             # HMAC authentication for ECIES

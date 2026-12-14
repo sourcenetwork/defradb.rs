@@ -82,27 +82,12 @@ where
             )
         })?;
         let handle = TransactionHandle::new(id.to_string());
-        let inputs = query::prepared::PreparedInputMemo::default();
-        loop {
-            let job =
-                query::txn::host_source_permission_job(owner.clone(), edge.clone(), inputs.clone())
-                    .map_err(Error::Transaction)?;
-            match self
-                .run_as(owner, &handle, None, job)
-                .await
-                .map_err(Error::Transaction)?
-            {
-                Err(query::QueryError::Transaction(TransactionError::NeedsInput(request))) => {
-                    inputs
-                        .answer_wave(&request, |wave| {
-                            crate::write::prepare::resolve_inputs(&self.db, owner, wave)
-                        })
-                        .await
-                        .map_err(Error::Transaction)?
-                }
-                done => return done.map_err(Error::Transaction),
-            }
-        }
+        let job = query::txn::host_source_permission_job(owner.clone(), edge)
+            .map_err(Error::Transaction)?;
+        self.run_as(owner, &handle, None, job)
+            .await
+            .map_err(Error::Transaction)?
+            .map_err(Error::Transaction)
     }
 
     /// A commit the owner could not take: `transaction not found`, with what

@@ -1,10 +1,7 @@
 //! Giving a document to another owner inside a node-owned transaction.
 //!
-//! With document ACP that joins the transaction the owner tuple is replaced
-//! there, and the change commits or rolls back with the transaction's rows.
-//! With a remote provider (Vera) the transfer is owed in the transaction,
-//! behind the document's registration and the transaction's earlier
-//! changes on it, and sent after the commit (`proofs/tla/OwnerTransfer.tla`).
+//! The owner tuple is replaced in the transaction, and the change commits or
+//! rolls back with the transaction's rows.
 
 use defra_core::RequestContext;
 use identity::Did;

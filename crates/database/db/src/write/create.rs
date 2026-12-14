@@ -167,14 +167,13 @@ where
 /// Every block of one document, computed without touching storage. Blocks
 /// prepared before the request reached the database are reused while they
 /// name this identity and the complete schema they were built against is
-/// still current. `no_owner` is `DB::states_no_owner` for the request.
+/// still current.
 pub(crate) fn compute(
     collection: &Collection,
     doc: &Document,
     identity: DocRef,
     context: &RequestContext,
     inputs: Option<&PreparedInputMemo>,
-    no_owner: bool,
 ) -> query::error::Result<ComputedBlocks> {
     if let Some(prepared) = doc
         .write_preparation()
@@ -194,7 +193,6 @@ pub(crate) fn compute(
         context.encryption(),
         context.signing(),
         inputs,
-        no_owner,
     )
     .map_err(|error| error.into_query_error_in("failed to compute document blocks"))
 }
@@ -235,13 +233,11 @@ where
             &collection.shared_schema(),
             context,
             inputs,
-            false,
         )
         .await?
     };
     #[cfg(not(feature = "native"))]
     let computed: Vec<_> = {
-        let no_owner = false;
         docs.into_iter()
             .map(|(doc, identity)| {
                 let blocks = compute_document_blocks_with_inputs(
@@ -252,7 +248,6 @@ where
                     context.encryption(),
                     context.signing(),
                     inputs,
-                    no_owner,
                 );
                 (doc, blocks)
             })
@@ -311,15 +306,13 @@ where
         ))
     })?;
     let block_result = &computed.block_result;
-    let gate =
-        gate::create_gate(db, collection, doc, &block_result.doc_id, context, inputs).await?;
+    let gate = gate::create_gate(db, collection, doc, context).await?;
     let doc_id = register_created_doc(
         db.document_acp(),
         context,
         stores.systemstore,
         stores.datastore,
         collection,
-        doc,
         computed.doc_short_id,
         block_result,
         gate,

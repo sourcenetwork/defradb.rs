@@ -3,7 +3,6 @@
 //! checks this.
 
 use super::composite::{CompositeMergeContext, CompositeMergePreparation};
-use super::protected_update::Refusal;
 use super::*;
 use crate::merge::governance::{Deferral, WaitKey};
 use schema::CHUNK_SOURCE_ID_FIELD;
@@ -87,7 +86,7 @@ where
                 Some(view),
             )
             .await?;
-        match refusal.map(Refusal::into_outcome) {
+        match refusal {
             None => Ok(()),
             Some(MergeOutcome::Rejected { reason }) => Err(MergeError::ChunkRejected(format!(
                 "its signer may not update its parent: {reason}"
@@ -230,9 +229,7 @@ where
         let refusal = self
             .check_signed_update(cid, block, UPDATE_STATUS, &parent_id, parent.schema(), None)
             .await?;
-        Ok(refusal.map(|refusal| match refusal {
-            Refusal::Outcome(outcome) => CompositeMergePreparation::Complete(outcome),
-        }))
+        Ok(refusal.map(CompositeMergePreparation::Complete))
     }
 
     /// Snapshot classification of a chunk block's version against the active

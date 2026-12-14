@@ -1,9 +1,5 @@
 //! A document created without an identity under a policy is public, and an
-//! update to it replicates like any other: unsigned between local-DAC
-//! nodes; signed between remote-DAC (Vera) nodes, where the document's
-//! signed first block states that it has no owner, so the receiving node
-//! takes it as public instead of waiting for a registration. A node in Vera
-//! mode signs every block it writes and refuses a write that asks for none.
+//! unsigned update to it replicates between local-DAC nodes like any other.
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACPolicy, AddDoc, AddReplicator, NewNode, Request, UpdateDoc,

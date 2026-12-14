@@ -47,7 +47,7 @@ where
                 )
                 .await?
             {
-                return Ok(Some(outcome.into_outcome()));
+                return Ok(Some(outcome));
             }
         }
         state.is_branchable = collection.schema().is_branchable;
@@ -240,41 +240,39 @@ where
                         .await?,
                 ) {
                     let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
-                    if !context.block.states_no_owner() {
-                        // Only a collection the host opted into genesis read
-                        // access registers a replicated genesis's signer here:
-                        // its addressed or public reader, and its deleted
-                        // history, rest on that owner. Elsewhere ownership
-                        // stays with the creating node, and the replica is
-                        // unregistered on this node, as in Go.
-                        let access = crate::document_projection::genesis_read_access(
-                            datastore,
-                            collection.name(),
-                            &policy.id,
-                            &policy.resource_name,
-                        )
-                        .map_err(MergeError::Database)?;
-                        if access.is_some() {
-                            if let Some(scoped) = provider.bind_transaction(acpstore) {
-                                let signer = identity::Did::new(signer)
-                                    .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
-                                // A public opt-in names everyone whether or not
-                                // the genesis carries an Immutable block; an
-                                // addressed one names nobody without it.
-                                let reader = state.genesis_reader.take().or_else(|| {
-                                    super::genesis_access::genesis_reader(access, |_| None, None)
-                                });
-                                super::genesis_access::register_signed_genesis(
-                                    &*scoped,
-                                    &signer,
-                                    &policy.id,
-                                    &policy.resource_name,
-                                    context.doc_id_str,
-                                    reader.as_ref(),
-                                )
-                                .await
-                                .map_err(MergeError::SignedGenesisRegistration)?;
-                            }
+                    // Only a collection the host opted into genesis read
+                    // access registers a replicated genesis's signer here:
+                    // its addressed or public reader, and its deleted
+                    // history, rest on that owner. Elsewhere ownership
+                    // stays with the creating node, and the replica is
+                    // unregistered on this node, as in Go.
+                    let access = crate::document_projection::genesis_read_access(
+                        datastore,
+                        collection.name(),
+                        &policy.id,
+                        &policy.resource_name,
+                    )
+                    .map_err(MergeError::Database)?;
+                    if access.is_some() {
+                        if let Some(scoped) = provider.bind_transaction(acpstore) {
+                            let signer = identity::Did::new(signer)
+                                .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+                            // A public opt-in names everyone whether or not
+                            // the genesis carries an Immutable block; an
+                            // addressed one names nobody without it.
+                            let reader = state.genesis_reader.take().or_else(|| {
+                                super::genesis_access::genesis_reader(access, |_| None, None)
+                            });
+                            super::genesis_access::register_signed_genesis(
+                                &*scoped,
+                                &signer,
+                                &policy.id,
+                                &policy.resource_name,
+                                context.doc_id_str,
+                                reader.as_ref(),
+                            )
+                            .await
+                            .map_err(MergeError::SignedGenesisRegistration)?;
                         }
                     }
                 }

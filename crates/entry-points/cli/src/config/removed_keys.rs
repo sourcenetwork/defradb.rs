@@ -5,24 +5,24 @@ use serde_yaml::{Mapping, Value};
 
 /// A removed `acp` key and what the operator does instead.
 const REMOVED_ACP_KEYS: &[(&str, &str)] = &[
-    ("vera_rs_address", "set acp.vera_address instead"),
-    ("hub_rs_address", "set acp.vera_address instead"),
-    ("sourcehub_address", GO_CHAIN_REMOVED),
-    ("sourcehub_grpc_address", GO_CHAIN_REMOVED),
-    ("sourcehub_comet_address", GO_CHAIN_REMOVED),
-    ("sourcehub_events_ws", GO_CHAIN_REMOVED),
-    ("sourcehub_chain_id", GO_CHAIN_REMOVED),
-    ("vera_grpc_address", GO_CHAIN_REMOVED),
-    ("vera_comet_address", GO_CHAIN_REMOVED),
-    ("vera_events_ws", GO_CHAIN_REMOVED),
-    ("vera_chain_id", GO_CHAIN_REMOVED),
-    ("circuit_breaker_threshold", GO_CHAIN_REMOVED),
-    ("circuit_breaker_reset_timeout", GO_CHAIN_REMOVED),
-    ("cache_ttl", GO_CHAIN_REMOVED),
+    ("vera_rs_address", NO_REMOTE_ACP),
+    ("hub_rs_address", NO_REMOTE_ACP),
+    ("sourcehub_address", NO_REMOTE_ACP),
+    ("sourcehub_grpc_address", NO_REMOTE_ACP),
+    ("sourcehub_comet_address", NO_REMOTE_ACP),
+    ("sourcehub_events_ws", NO_REMOTE_ACP),
+    ("sourcehub_chain_id", NO_REMOTE_ACP),
+    ("vera_grpc_address", NO_REMOTE_ACP),
+    ("vera_comet_address", NO_REMOTE_ACP),
+    ("vera_events_ws", NO_REMOTE_ACP),
+    ("vera_chain_id", NO_REMOTE_ACP),
+    ("circuit_breaker_threshold", NO_REMOTE_ACP),
+    ("circuit_breaker_reset_timeout", NO_REMOTE_ACP),
+    ("cache_ttl", NO_REMOTE_ACP),
 ];
 
-const GO_CHAIN_REMOVED: &str =
-    "the Go-chain ACP provider was removed; acp.vera_address names a vera.rs node";
+const NO_REMOTE_ACP: &str =
+    "document ACP has no remote provider; set acp.document_type to none or local";
 
 const NO_PINC_SETTING: &str = "pinc has no equivalent setting";
 const HUBS_INSTEAD: &str = "set net.pinc_hubs to use a pinc hub";

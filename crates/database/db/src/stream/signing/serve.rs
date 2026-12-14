@@ -186,7 +186,7 @@ where
         Ok(txn) => txn,
         Err(_) => return SessionEnd::Closed,
     };
-    let (signer, mut waves) = SessionSigner::new(public.clone());
+    let (signer, mut waves) = SessionSigner::new();
     let signing = SigningConfig {
         key_type: SigningKeyType::Ed25519,
         private_key_bytes: Vec::new(),

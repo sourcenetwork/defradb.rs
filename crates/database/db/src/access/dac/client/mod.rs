@@ -152,7 +152,7 @@ where
         let existed = self
             .apply(context, identity, relationship, ChangeKind::of(delete))
             .await?;
-        Ok(RelationshipChange::Applied { existed })
+        Ok(RelationshipChange { existed })
     }
 
     /// A trusted embedder's change in the transaction
@@ -233,7 +233,6 @@ where
     /// holding a relation that manages one on that resource.
     pub async fn list_as(
         &self,
-        _context: &RequestContext,
         identity: &str,
         collection: &str,
         doc_id: &str,
@@ -304,7 +303,7 @@ where
         let wrap = change.wrap();
 
         // Local ACP relationships are node-local (matches Go): a change is
-        // not propagated to peers. Cross-node access control is Vera's role.
+        // not propagated to peers.
         let provider = std::sync::Arc::clone(&self.provider);
         if delete {
             return provider

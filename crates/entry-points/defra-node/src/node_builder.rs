@@ -168,7 +168,7 @@ impl NodeBuilder {
 
     /// What [`Node::shutdown_and_wipe`](crate::Node::shutdown_and_wipe)
     /// wipes: the store on disk, opened with its options off any pool, and
-    /// the embedded Vera node's directories.
+    /// the compiled queries' cache directory.
     #[cfg(not(target_arch = "wasm32"))]
     fn wipe_target(&self) -> Result<storage::WipeTarget> {
         let store = match self.data_path.as_ref() {
@@ -618,9 +618,7 @@ impl NodeBuilder {
     /// in them. A trusted document projector still acts as the node's DID.
     ///
     /// [`NodeBuilder::build`] fails with [`Error::IdentityOnlyNeedsIdentity`]
-    /// when nothing gives the node an identity, and with
-    /// [`Error::SigningOffInVeraMode`] when its document access control is
-    /// Vera: a node in Vera mode signs every block it writes.
+    /// when nothing gives the node an identity.
     pub fn with_identity_only(mut self) -> Self {
         self.config.identity_only = true;
         self
@@ -630,7 +628,7 @@ impl NodeBuilder {
     /// as the node: a request that names nobody acts as no one, and a
     /// document it adds has no owner. This is
     /// [`with_identity_only`](Self::with_identity_only) without turning
-    /// signing off, for a node that must sign, as one in Vera mode does.
+    /// signing off.
     pub fn with_requests_as_callers(mut self) -> Self {
         self.config.requests_as_callers = true;
         self

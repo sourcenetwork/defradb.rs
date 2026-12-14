@@ -9,7 +9,6 @@
 //! ## Cargo features
 //!
 //! - `native` — native host (event channel). Default-on.
-//! - `vera` — on-chain document ACP. Default-on. Omit for local-only ACP.
 //! - `wasmtime-runtime` — Lens WASM execution. Default-on. Without it,
 //!   [`Node::set_migration`] returns an explicit error.
 //! - `p2p` — pinc replication. Implies `native`.
@@ -164,8 +163,6 @@ pub use storage::WipeTarget;
 pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
-/// The embedded Vera host's types: a deployment's key material, the
-/// account's devices, term certificates and what a switch reports.
 pub use zeroize::Zeroizing;
 
 use network::NodeEdge;
@@ -200,15 +197,10 @@ pub struct Node {
     network: Option<NodeEdge>,
     /// The database's worker pool: the node's data-path calls run there.
     pool: Option<workers::Pool>,
-    /// The Vera node this node runs for document ACP. Shutdown stops it; a
-    /// node dropped without [`Node::shutdown`] drops it here, which tells it
-    /// to stop and waits for nothing.
-    /// Document ACP is a remote provider: its calls reach the network, so
-    /// they stay where they are made.
     #[cfg(not(target_arch = "wasm32"))]
     transaction_stats: Option<storage::TransactionStatsHandle>,
     /// Vector index rebuild, downsample view refresh, Prolly node reclaim,
-    /// parked-block replay, the Vera redrive and the HTTP transaction sweep.
+    /// parked-block replay and the HTTP transaction sweep.
     /// Dropping the set aborts the tasks and releases their storage handles.
     #[cfg(not(target_arch = "wasm32"))]
     background_tasks: Arc<BackgroundTasks>,
@@ -710,7 +702,7 @@ impl Node {
         &self.nac_manager
     }
 
-    /// The local document-ACP policy store; `None` under Vera ACP.
+    /// The local document-ACP policy store.
     pub fn local_zanzibar_store(&self) -> Option<&Arc<dyn acp::ZanzibarStore>> {
         self.local_zanzibar_store.as_ref()
     }
@@ -820,10 +812,7 @@ impl Node {
     /// with no error surfaced. Drop the node after shutdown completes.
     ///
     /// Every step of the teardown runs; the database close error, if any, is
-    /// returned once it has. With `embedded-vera`, a Vera node that did not
-    /// stop is returned when the database closed cleanly; when both fail the
-    /// database error is returned and the Vera one is logged. Only the first
-    /// caller gets that outcome: a
+    /// returned once it has. Only the first caller gets that outcome: a
     /// concurrent or later caller waits for the teardown and returns `Ok`.
     pub async fn shutdown(&self) -> Result<()> {
         // The first caller tears the node down; a concurrent caller waits for
@@ -863,12 +852,6 @@ impl Node {
         if let Some(topics) = &self.application_topics {
             topics.close();
         }
-
-        // No request and no peer asks for an access decision any more, and
-        // the redrive has stopped: the Vera node stops while the network
-        // runtime still times the wait.
-        // A failed stop is returned once the rest of the teardown has run: the
-        // Vera node may still hold its directory.
 
         // Stop accepting the rest of the node's network work and drain what is
         // in flight.

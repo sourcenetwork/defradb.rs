@@ -322,10 +322,9 @@ pub enum QueryError {
     /// A strict read (`RequestContext::with_strict_access_reads`) met a
     /// document whose access check could not be answered, and returns no
     /// rows rather than fewer than the caller may read. It names nothing
-    /// about that document. `retryable` when the provider was unavailable or
-    /// late: the same read may answer later.
+    /// about that document.
     #[error("access check unavailable: a document's access could not be checked, so the read returned nothing")]
-    AccessCheckUnavailable { retryable: bool },
+    AccessCheckUnavailable,
 
     /// A transaction attempt needs a remote input. The caller must end the
     /// attempt, resolve this exact request outside the transaction, memoize
@@ -465,7 +464,7 @@ impl QueryError {
             | Self::CoreContext { .. }
             | Self::TransactionConflict(_)
             | Self::TransactionRetryExhausted(_)
-            | Self::AccessCheckUnavailable { .. }
+            | Self::AccessCheckUnavailable
             | Self::NeedsInput(_)
             | Self::IndexOwed(_)
             | Self::FullTextIndexNotReady { .. }
