@@ -12,9 +12,9 @@ below is the whole story; the rest of this book walks each box. (The participant
 API. It owns its own agent logic: leases, claims, streaming segments, event consumption.
 
 **The network edge** is one tokio runtime, held in one place (`crates/foundation/edge`). It terminates
-HTTP, P2P, the KMS transport, the Orbis, Vera and embeddings clients, and telemetry export.
+HTTP, P2P, the KMS transport, the Orbis and embeddings clients, and telemetry export.
 It is the only place in the process where a tokio runtime exists; no data-path crate depends
-on tokio. The edge also resolves *remote inputs*: KMS keys, signatures, Vera decisions,
+on tokio. The edge also resolves *remote inputs*: KMS keys, signatures,
 embeddings. These are fetched before the transaction that needs them, with single-flight
 deduplication, batching and caching, because nothing remote may run inside a transaction
 closure that can re-run.

@@ -557,7 +557,7 @@ With node ACP enabled, a backup export is checked for the `read-document` node p
 
 - **Parents:** ["go.encryption.peer"]
 
-Rust peers request and release document keys in a version 2 envelope built on X-Wing (X25519 and ML-KEM-768, FIPS 203; both must hold), the construction Vera uses, then HKDF-SHA256, AES-256-GCM and HMAC-SHA256. Requests on the previous topic, and values of any other envelope version, are refused without a key.
+Rust peers request and release document keys in a version 2 envelope built on X-Wing (X25519 and ML-KEM-768, FIPS 203; both must hold), then HKDF-SHA256, AES-256-GCM and HMAC-SHA256. Requests on the previous topic, and values of any other envelope version, are refused without a key.
 
 # `defra.encryption.peer.hybrid_key_envelope.fetch`: A granted peer obtains a hybrid key reply
 

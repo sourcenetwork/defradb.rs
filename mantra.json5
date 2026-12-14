@@ -29,8 +29,6 @@
             // is awaited under a deadline and a latch, which no testo client
             // configures (a node's shutdown is one caller of it).
             { path: "crates/foundation/workers/", source: "content", pattern: "*.rs" },
-            // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
-            // The embedded node's tests are already covered by crates/engine/vera-embedded/.
             { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },
             // BLS is refused by three verifiers no integration client speaks:
             // a Postgres cleartext password, a pinc peer-identity challenge,
@@ -38,12 +36,6 @@
             { path: "crates/database/pg-compat/", source: "content", pattern: "*.rs" },
             { path: "crates/database/pinc/", source: "content", pattern: "*.rs" },
             { path: "crates/surfaces/p2p-adapter/", source: "content", pattern: "*.rs" },
-            // A Vera device that switches the active role, a takeover and a
-            // backup's refusal are set up by an embedding host, which no
-            // testo client can configure: the provider, its embedded
-            // transport and the status the node reports test them.
-            { path: "crates/engine/vera/", source: "content", pattern: "*.rs" },
-            { path: "crates/engine/vera-embedded/", source: "content", pattern: "*.rs" },
             { path: "crates/engine/acp/", source: "content", pattern: "*.rs" },
             // The KMS envelope's version refusals and its need for both X-Wing
             // secrets: testo cannot publish a version 1 request, hand a node a

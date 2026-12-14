@@ -8,7 +8,7 @@ flowchart TB
     subgraph NET["network edge: one tokio runtime, held in one place"]
         H["HTTP, pg-compat and embedded API tasks"]
         P["P2P tasks"]
-        RI["remote inputs: KMS keys, signatures, Vera decisions,<br/>embeddings: single-flight, batched, cached,<br/>resolved before the transaction"]
+        RI["remote inputs: KMS keys, signatures,<br/>embeddings: single-flight, batched, cached,<br/>resolved before the transaction"]
         RT["routing at the edge:<br/>an explicit transaction goes to its owner core;<br/>one document's writes and merges go to the document's core;<br/>read-only queries go to the least-loaded core"]
     end
 

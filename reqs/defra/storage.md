@@ -265,7 +265,7 @@ A node with its data on disk that is purged, then stopped and started again over
 - **Parents:** ["defra.store_purge"]
 - **Scenarios:** ["node::purge::purge_restarts_defradb_start_on_the_same_address"]
 
-`defradb start --url 127.0.0.1:0`, once purged, stops answering and then answers again at the URL it served before the purge: the port the first start was given is kept, never a new one picked from `:0`. The restarted node lists no collection. If the node's teardown fails during a purge (the embedded Vera node does not stop, or the database does not close), `defradb start` exits with that error and wipes nothing, instead of restarting over a store it could not close.
+`defradb start --url 127.0.0.1:0`, once purged, stops answering and then answers again at the URL it served before the purge: the port the first start was given is kept, never a new one picked from `:0`. The restarted node lists no collection. If the node's teardown fails during a purge (the database does not close), `defradb start` exits with that error and wipes nothing, instead of restarting over a store it could not close.
 
 # `defra.store_purge.keyring_kept`: A purge keeps what the keyring holds
 

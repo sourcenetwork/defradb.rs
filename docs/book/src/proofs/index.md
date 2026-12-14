@@ -62,7 +62,7 @@ entries, by book chapter:
 
 The coverage map also records the backlog: engine OCC is an implementation boundary;
 [`HeadSet.tla`](https://github.com/sourcenetwork/defradb.rs/blob/main/proofs/tla/HeadSet.tla) models derived head keys and scan/write conflicts, not
-collection-version validation; remote ACP/Vera check paths, dynamic KMS policy
+collection-version validation; dynamic KMS policy
 changes, and cold read-time decryption remain audit gaps. The inventory says so in
 the same table as the coverage, because a proof map that hides its holes is a
 falsified map.

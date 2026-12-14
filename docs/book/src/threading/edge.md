@@ -3,7 +3,7 @@
 Every network-facing component runs on **one tokio runtime**, held in one place: the
 `Edge` (`crates/foundation/edge`). Natively it is a single runtime; in the browser it is the event
 loop behind the same handle. Every network component (the HTTP server, P2P, the KMS
-transport, the Orbis and Vera clients, the embeddings fetcher, telemetry export) is
+transport, the Orbis client, the embeddings fetcher, telemetry export) is
 handed an `Edge` at construction. Nothing finds a runtime ambiently: no
 `Handle::current`, no second runtime, ever.
 
@@ -14,7 +14,7 @@ handed an `Edge` at construction. Nothing finds a runtime ambiently: no
   ([`crates/surfaces/http/src/pool_layer.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/surfaces/http/src/pool_layer.rs)); transaction routes, SSE and subscriptions stay on
   the edge (they are streams, not database work).
 - **P2P**: the pinc endpoint task (all protocols muxed over one connection per peer).
-- **Remote input services**: the KMS pubsub transport, Vera clients, the embeddings
+- **Remote input services**: the KMS pubsub transport, the embeddings
   client: single-flight, batching, byte-bounded caches.
 - **pg-compat** (the Postgres wire server) and telemetry export.
 

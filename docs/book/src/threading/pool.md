@@ -89,7 +89,7 @@ was not routed is visible in telemetry.
 
 ## Remote inputs
 
-KMS keys, signatures, Vera decisions and embeddings are resolved *before* the
+KMS keys, signatures and embeddings are resolved *before* the
 transaction, at the edge: single-flight per request key, batched, cached, deadlined,
 bounded. A P2P merge is admitted only once its blocks and keys are local. This is why
 workers never block on the network: by the time work reaches them, nothing remote is

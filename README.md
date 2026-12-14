@@ -19,7 +19,7 @@ Compatible with Go DefraDB v1.0.0-rc1. Full feature parity across CLI, HTTP API 
 
 - **GraphQL query engine** — queries, mutations, subscriptions, aggregates, explain - full coverage of the defradb test suite
 - **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc) (encrypted, over UDP): blocks move on direct peer sessions; update announcements and KMS key exchange go through hubs (`defradb hub`). A hub admits only the nodes it lists with `--member <peer-id>`; `--open` admits every node, as hubs did before members existed. `--diagnostics` serves a hub's counters, such as the peers it refused, at `GET /api/v1/hub/stats` (loopback by default)
-- **Access control** — local Zanzibar engine, and remote via [`vera.rs`](https://github.com/sourcenetwork/vera.rs) (Commonware)
+- **Access control** — local Zanzibar engine
 - **Full-text search** — (rust only) BM25 ranking with language-aware tokenization
 - **Schema migration** — non-destructive evolution via WASM transforms (Lens)
 - **Searchable encryption** — encrypted indexes with ACP integration
@@ -226,13 +226,7 @@ cargo nextest run -p integration-test --test query                # A testo area
 cargo nextest run -p integration-test --test legacy -- acp::negative:: # A legacy module (tests/legacy/)
 ```
 
-Areas: `basic`, `query`, `acp`, `nac`, `p2p`, `fts`, `encryption`, `identity`, `backup`, `vera`
-
-Vera integration uses the `vera` crate and Cargo feature, and the `vera` test
-suite. Select it with `--document-acp-type vera` and configure it with the
-`--vera-address`, `--vera-consensus-key` and `--vera-deployment-id` flags,
-their `DEFRA_VERA_*` environment variables, or the `vera_*` configuration
-fields (see `crates/engine/vera/README.md`).
+Areas: `basic`, `query`, `acp`, `nac`, `p2p`, `fts`, `encryption`, `identity`, `backup`
 
 ### Go Compatibility Tests
 
@@ -273,15 +267,13 @@ cargo bench -p benches --bench document_write
 
 ## P2P Replication
 
-### Protected writes with Vera ACP
+### Protected writes with ACP
 
 For a policy-protected document, inbound updates and deletes require the
-**verified signer of each composite block** to hold the corresponding Vera
+**verified signer of each composite block** to hold the corresponding
 `update` or `delete` permission. This also applies to ancestors, batch merges,
 and explicit-replicator replay. An unsigned update is rejected. The receiving
 node's read access is a separate check, not permission for the sender to write.
-If document registration is not yet visible, strict-mode updates wait for a
-retry rather than treating the document as public.
 
 HTTP/JWT authentication and block signing are different identities: the JWT
 identifies the caller for the local mutation, but the serving node signs the

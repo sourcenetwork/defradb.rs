@@ -31,7 +31,7 @@ The remaining Go `dac/p2p` relationship-propagation families are not local-ACP p
 - `replicator_with_doc_actor_relationship`
 - `subscribe_with_doc_actor_relationship`
 
-Their Rust home was the Vera-backed iroh DAC suite, which #3415 deleted with the iroh transport. They come back as testo tests on pinc with the rest of the P2P cases in #3411; like the iroh suite, they need `verad` in the test environment, so they are tracked separately from the local-ACP suite.
+They run on Go's remote document ACP, which defradb.rs does not have.
 
 The corresponding local-ACP product gap is tracked in issue `#772`: local ACP does not currently replicate document-actor relationship tuples across peers. The P2P negative tests that asserted that non-replication were deleted with libp2p in #3415 and return in #3411.
 

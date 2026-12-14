@@ -141,7 +141,7 @@ An import interrupted part way (the node stopped, the connection dropped) finish
 
 - **Parents:** ["defra.backup.car.import"]
 
-With local document ACP, an imported document has the owner it had, and every relationship granted on it since is restored: an identity that could read or update it on the exporting node can on the importing node, and no other can. With remote ACP (Vera), the backup carries no relationships; the importing node reads them from the chain.
+With local document ACP, an imported document has the owner it had, and every relationship granted on it since is restored: an identity that could read or update it on the exporting node can on the importing node, and no other can.
 
 # `defra.backup.car.import.encrypted`: Encrypted documents read back
 

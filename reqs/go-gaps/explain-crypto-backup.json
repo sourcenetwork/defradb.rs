@@ -732,15 +732,10 @@
     "id": "go.encryption.peer.acp",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/testo/encryption/peer_acp.rs::doc_encryption_acp_if_client_node_has_doc_permission_but_server_node_is_not_available_should_not_fetch",
-      "tools/integration-test/tests/testo/encryption/peer_acp.rs::doc_encryption_acp_if_node_has_access_to_some_docs_should_fetch_only_them",
-      "tools/integration-test/tests/testo/encryption/peer_acp.rs::doc_encryption_acp_if_user_and_node_have_access_should_fetch",
-      "tools/integration-test/tests/testo/encryption/peer_acp.rs::doc_encryption_acp_if_user_has_access_but_not_node_should_not_fetch",
-      "tools/integration-test/tests/testo/encryption/peer_acp_branchable.rs::doc_encryption_acp_branchable_collection_authorized_peer_can_fetch",
-      "tools/integration-test/tests/testo/encryption/peer_acp_branchable.rs::doc_encryption_acp_branchable_collection_with_remote_dac_authorized_peer_can_fetch"
+      "tools/integration-test/tests/testo/encryption/peer_acp_branchable.rs::doc_encryption_acp_branchable_collection_authorized_peer_can_fetch"
     ],
-    "evidence": "The six testo ports of the leaf's Go tests run on pinc nodes. Four pass in-process (#3755); the partial-access port and the branchable remote-DAC port fail on every Rust client (#3553).",
-    "note": "Pending #3553: a node granted some documents fetching only those, and a branchable collection under remote DAC, are unverified until those ports pass."
+    "evidence": "The branchable-collection testo port runs on pinc nodes and passes in-process (#3755).",
+    "note": "The leaf's other Go tests run under remote document ACP, which defradb.rs does not have."
   },
   {
     "id": "go.encryption.peer.nac",

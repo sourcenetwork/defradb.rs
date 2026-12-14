@@ -43,7 +43,6 @@
   - [The Zanzibar engine](./acp/zanzibar.md)
   - [DAC and NAC](./acp/dac-nac.md)
   - [ACP inside the transaction](./acp/transactional.md)
-  - [Vera: external policy decisions](./acp/vera.md)
 
 - [Threading](./threading/index.md)
   - [Why thread-per-core](./threading/why.md)

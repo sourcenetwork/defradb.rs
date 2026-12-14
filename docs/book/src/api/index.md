@@ -26,7 +26,7 @@ Defaults: `127.0.0.1:9181`, 300 s timeout, bounded concurrency.
 ## CLI (`crates/entry-points/cli`)
 
 `defra` starts a node (HTTP, optional pg-compat, P2P over pinc, keyring-backed keys,
-optional at-rest encryption, Vera or local ACP) and carries a full HTTP client surface
+optional at-rest encryption, local ACP) and carries a full HTTP client surface
 (`defra client ...`: acp, backup, blocks, collections, documents, graphql, indexes,
 lens, p2p, txns, views), plus a pinc hub (`defra hub`), keyring, identity and SDL
 utilities.

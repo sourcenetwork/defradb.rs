@@ -20,7 +20,7 @@ features:
 .github/scripts/code-shape.sh tools
 ```
 
-`native` checks the root workspace and its release, embedded Vera, generator,
+`native` checks the root workspace and its release, generator,
 CLI profiling, and lean Pinc feature combinations. `wasm` checks the browser
 crate with and without its defaults. `tools` checks the standalone lint, vector
 benchmark, and integration-fixture workspaces and checks the lens modules on

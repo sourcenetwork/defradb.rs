@@ -382,28 +382,17 @@
   },
   {
     "id": "go.acp.dac.p2p.remote-dac",
-    "verdict": "partial",
-    "rust_tests": [
-      "tools/integration-test/tests/testo/acp/dac/p2p/add.rs::acp_p2_p_add_private_document_and_sync_after_adding_relationship_remote_dac",
-      "tools/integration-test/tests/testo/acp/dac/p2p/add.rs::acp_p2_p_add_private_documents_on_different_nodes_remote_dac",
-      "tools/integration-test/tests/testo/acp/dac/p2p/delete.rs::acp_p2_p_delete_private_documents_on_different_nodes_remote_dac",
-      "tools/integration-test/tests/testo/acp/dac/p2p/update.rs::acp_p2_p_update_private_documents_on_different_nodes_remote_dac",
-      "tools/integration-test/tests/testo/acp/dac/p2p/replicator.rs::acp_p2_p_one_to_one_replicator_with_permissioned_collection_remote_dac",
-      "tools/integration-test/tests/testo/acp/dac/p2p/subscribe.rs::acp_p2_p_subscribe_add_get_single_with_permissioned_collection_remote_dac"
-    ],
-    "evidence": "The six testo ports of the leaf's Go tests run on pinc nodes against a shared Vera. The two add ports and the subscribe port pass in-process (#3755); the replicator, update and delete ports fail on every Rust client (#3553).",
-    "note": "Pending #3553: replicated updates and deletes and replicator delivery under remote DAC are unverified until those ports pass."
+    "verdict": "missing",
+    "rust_tests": [],
+    "evidence": "",
+    "note": "The leaf's Go tests run under remote document ACP, which defradb.rs does not have."
   },
   {
     "id": "go.acp.dac.p2p.relationship-sync",
     "verdict": "missing",
-    "rust_tests": [
-      "tools/integration-test/tests/testo/acp/dac/p2p/replicator_with_doc_actor_relationship.rs::acp_p2_p_replicator_with_permissioned_collection_add_doc_actor_relationship_remote_dac",
-      "tools/integration-test/tests/testo/acp/dac/p2p/subscribe_with_doc_actor_relationship.rs::acp_p2_p_subscribe_add_get_single_with_permissioned_collection_add_doc_actor_relationship_remote_dac",
-      "tools/integration-test/tests/testo/acp/dac/p2p/subscribe_grant_race.rs::acp_p2_p_subscribe_multi_block_doc_non_creator_reads_after_grants_land_remote_dac"
-    ],
-    "evidence": "The three testo ports of the leaf's Go tests run on pinc nodes against a shared Vera and fail on every Rust client (#3553).",
-    "note": "Pending #3553. The Vera tests that covered this before (vera/p2p_acp.rs, vera/iroh_dac.rs) were deleted with libp2p and iroh in #3415 (#3411 tracks the harness ports)."
+    "rust_tests": [],
+    "evidence": "",
+    "note": "The leaf's Go tests run under remote document ACP, which defradb.rs does not have."
   },
   {
     "id": "go.acp.dac.p2p.local-dac",
@@ -424,13 +413,10 @@
   },
   {
     "id": "go.acp.dac.p2p.non-creator-update",
-    "verdict": "covered",
-    "rust_tests": [
-      "tools/integration-test/tests/testo/acp/dac/p2p/update_by_non_creator_on_peer.rs::acp_p2_p_non_creator_updates_indexed_field_on_peer_node_succeeds",
-      "tools/integration-test/tests/testo/acp/dac/p2p/update_by_non_creator_on_peer.rs::acp_p2_p_non_creator_updates_non_indexed_field_on_peer_node_succeeds"
-    ],
-    "evidence": "Both testo ports of the leaf's Go tests (indexed and non-indexed field) run on pinc nodes and pass in-process (#3755); no known-failure list names them.",
-    "note": ""
+    "verdict": "missing",
+    "rust_tests": [],
+    "evidence": "",
+    "note": "The leaf's Go tests run under remote document ACP, which defradb.rs does not have."
   },
   {
     "id": "go.acp.nac.lifecycle.start",

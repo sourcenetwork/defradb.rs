@@ -81,9 +81,6 @@ crates/
 │   └── pg-compat/          # Postgres wire protocol compatibility
 ├── engine/
 │   ├── query/              # Query engine (GraphQL, BM25)
-│   ├── vera-embedded/      # Transports to a Vera node hosted in the same process
-│   ├── vera/               # Vera document ACP provider (native vera.rs)
-│   ├── vera-delegation/    # Vera delegations and the policy commands they digest, without the provider
 │   ├── acp/                # Access Control Policy
 │   ├── datastore/          # Data persistence abstractions
 │   ├── blockstore/         # IPLD block storage
@@ -336,7 +333,7 @@ that is correct but slower is not done.
 
 ### The network edge
 
-- One nuclei runtime, held by `edge`, serves all networking (HTTP, pg-compat, P2P, the Orbis, Vera and KMS clients,
+- One nuclei runtime, held by `edge`, serves all networking (HTTP, pg-compat, P2P, the Orbis and KMS clients,
   embeddings, telemetry export). It is passed in as a narrow handle (`edge::Edge`) at construction; nothing finds a
   runtime ambiently, and no other runtime is built.
 - The network runtime runs on cores of its own: sized from the machine, it holds a quarter of the cores alone in the
@@ -349,19 +346,9 @@ that is correct but slower is not done.
   over HTTP on its caller's tokio runtime: `edge::compat` in our tests, a tokio test in Backbone's.
   Every socket of ours is a nuclei socket: `net` serves HTTP and gRPC, is the HTTP client in place of reqwest, and is
   the gRPC channel tonic's clients run on; pinc runs on a nuclei UDP socket too. A library
-  that binds its own tokio sockets and takes none of ours (the vera.rs clients) runs
+  that binds its own tokio sockets and takes none of ours runs
   inside `edge::compat`, the one place that tokio runtime is entered. The edge's owner thread builds it, so its workers
   and the blocking threads they start later run on the whole edge CPU set, in the ledger; async-compat starts none.
-- One exception to "no other runtime is built": the embedded Vera node. With the `embedded-vera` feature of `defra-node`
-  or of `cli` (`defradb start --document-acp-type vera-embedded`) a single-validator Vera node runs in the process
-  on a runtime of its own, because Commonware 2026.10's runner always
-  builds its own tokio runtime and takes none from outside. The exception is bounded. `vera-embedded`'s `HostedNode` is
-  its only entry. It pins the node thread to the edge's CPUs (`Edge::pin_current_thread`) before that runtime is built,
-  so where a thread inherits its creator's CPUs, as on Linux, the node's workers, blocking threads, verification pool
-  and history store threads run on the edge cores, in the ledger, and share no core with a database worker; a refused
-  pin fails the start. Its worker and verification threads are capped at the edge's thread count, pinned or not, and
-  `HostedNode::threads` reports what it runs. Shutdown stops it with a deadline (`proofs/tla/EmbeddedVeraStop.tla`).
-  #2847 removes the exception by moving the node onto the edge runtime.
 - The data-path crates (storage, datastore, blockstore, crdt, defra-core, query, db, acp, zanzibar, lens, kms, events)
   do not depend on a runtime: no `nuclei::spawn`, `nuclei::time`, `block_on`, and no tokio at all.
 - A network task that panics fails only its own request. Every completion a worker waits on carries a deadline.
@@ -370,7 +357,7 @@ that is correct but slower is not done.
 - Shutdown in one order: stop accepting, drain in-flight requests with a deadline, stop the workers, close regolith,
   drop the runtime outside any async context.
 
-### Remote inputs: KMS keys, signatures, Vera decisions, embeddings
+### Remote inputs: KMS keys, signatures, embeddings
 
 - Resolved at the network edge before the transaction that needs them, never inside it.
 - Each input kind has one service: single-flight (a lock-free map from the request key to a `regolith::sync::Event`),
@@ -389,8 +376,7 @@ that is correct but slower is not done.
   found); unregistration in the delete transaction. No window where a new document is public.
 - Policy IDs come from `Db::allocate`. A policy is created if absent; a different body under an existing ID is a typed
   error. The check path writes nothing. The policy snapshot is an `Atom`, swapped on load and reload.
-- Read-only queries decide ACP at the same snapshot as their rows. Remote ACP (Vera) stays at the network edge, with
-  its staleness documented.
+- Read-only queries decide ACP at the same snapshot as their rows.
 
 ### Requirements and tests
 
@@ -488,8 +474,8 @@ cargo nextest run -p integration-test --test legacy -- acp::negative::
 cargo nextest run -p integration-test --test legacy -- acp::basic::rust_acp_basic
 ```
 
-Integration tests live in `tools/integration-test/tests/` and build into three
-test binaries: `testo`, `legacy` and `vera`. Each top-level module is an area, so a
+Integration tests live in `tools/integration-test/tests/` and build into two
+test binaries: `testo` and `legacy`. Each top-level module is an area, so a
 test's name starts with its area (`query::simple::…`), and `just
 integration-suite <area>` runs one area in both binaries.
 
@@ -497,7 +483,6 @@ integration-suite <area>` runs one area in both binaries.
 |--------|--------|------|
 | `testo` | `tests/testo/` | testo scenarios (`TestCase` + actions), run under every client by `DEFRA_CLIENT` (in-process, rust-http, go-http, cli). Most are generated from the Go corpus by `scripts/generate_scenarios.sh`. Every new integration test goes here. Areas: `acp`, `backup`, `chunk`, `collection`, `collection_version`, `cursor`, `encryption`, `explain`, `index`, `issues`, `mutation`, `net`, `node`, `query`, `searchable_encryption`, `signature`, `subscription`, `txn`, `view`, plus the framework self-tests `matchers` and `export`. |
 | `legacy` | `tests/legacy/` | hand-written `TestCluster`/`DefraClient` tests, deleted as testo covers them. Areas below. |
-| `vera` | `tests/vera/` | vera.rs native ACP tests (compartments, create_gate, native_worker, policy_generations, policy_lifecycle, smoke, verified_records). Its own binary so the Native consumer workflow builds only these in release; run with `--test vera`. |
 
 Legacy areas with submodules:
 
@@ -625,7 +610,7 @@ open PR ──▶ lean CI ──▶ review ────▶ "Merge when ready" �
 - **Every run waits for a maintainer.** On a PR from this repository, CI starts
   only once a member of `database-team` or `database-rust-team` approves its
   `ci-approval` environment ("Review deployments" on the CI run). That one click
-  also starts CI (macOS), the quick benchmark and the native consumer, which
+  also starts CI (macOS) and the quick benchmark, which
   wait on it. Each push or label change starts a new CI run that waits again.
   An agent that pushes to a PR tells its operator the run waits for that
   approval. Main, the queue and forks (GitHub's fork approval) never wait here.

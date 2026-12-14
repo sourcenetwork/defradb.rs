@@ -8,8 +8,6 @@ register a document's owner, check access, add and remove relationships. Impleme
 - **Zanzibar-backed local ACP** (`ZanzibarDocumentACP`, `--document-acp-type local`):
   tuples in the local store, evaluated by the engine above. `defradb start` runs with
   `none`, no document ACP, unless told otherwise (`AcpDocumentType::None`).
-- **External ACP** (Vera): decisions from a Vera deployment, wrapped in
-  `ExternalDocumentAcp` so the database still gates every read ([Vera](vera.md)).
 - An in-memory variant for tests (`LocalDocumentACP` over `MemoryAcpStore`).
 
 The contract every implementation honours:
@@ -21,7 +19,6 @@ The contract every implementation honours:
   (`go.acp.dac.ownership`).
 - **Unregistration at delete**, in the delete transaction, for the local ACP. Anyone the
   policy lets delete may delete, not only the owner (`go.acp.dac.relationship.deleter`).
-  On Vera the delete archives the object instead ([Vera](vera.md#replicated-documents)).
   Keeping a deleted document's object under the local ACP too is proposed in
   [#3399](https://github.com/sourcenetwork/defradb.rs/pull/3399).
 - **Exactly one owner**: registering a document that has one fails with
@@ -37,8 +34,8 @@ arrival entry: anything that reveals a document's data goes through the same che
 
 ## NAC: node access control
 
-NAC is one policy over a single singleton object (the node), always local (no Vera
-option), with a lifecycle: not configured -> enabled -> (optionally) temporarily
+NAC is one policy over a single singleton object (the node), always local,
+with a lifecycle: not configured -> enabled -> (optionally) temporarily
 disabled -> purged. It gates administrative surface: collection and index management,
 backup, P2P configuration, lens, views, and document reads and writes. The database
 core makes every decision, whichever surface (embedded, FFI, CLI, HTTP GraphQL or

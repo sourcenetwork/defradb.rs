@@ -129,8 +129,7 @@ resources, relations and permissions, hashed again with a counter
 so two adds of one body get two IDs (`go.acp.dac.policy.ids`). A policy that uses
 `actor:individual` or a `create` rule, which acp_core cannot express, also hashes those
 (under `defra/individual-actor/v1` and `defra/parent-registration/v1`), so its ID is not
-one acp_core would compute. Vera names its policies
-itself ([Vera](vera.md)). A policy body is content-checked: a different body under an
+one acp_core would compute. A policy body is content-checked: a different body under an
 existing ID is a typed error (`a different policy already exists under ID ...`), not a
 silent overwrite.
 

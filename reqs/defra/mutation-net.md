@@ -436,7 +436,7 @@ A node whose only connected peer admits no request (its rate bucket is empty and
 # `defra.net.replicator.collection_scope`: The receiving node scopes the ordinary replicator exception by collection
 
 - **Parents:** ["go.net.replicator.push"]
-- **Scenarios:** ["net::simple::replicator::collection_scope::a_registered_sender_delivers_a_protected_document_after_a_schema_patch", "p2p::sync::coordinator::access_tests::two_stream_registration_applies_only_to_the_registered_collection"]
+- **Scenarios:** ["p2p::sync::coordinator::access_tests::two_stream_registration_applies_only_to_the_registered_collection"]
 
 For a new root received over a two-stream push, the receiver checks whether the sender is a registered replicator for the named collection. When the block's schema version is active in the receiver's cache, the receiver resolves the stable collection ID from that version. With document ACP and strict replicated-document access (remote DAC), the ordinary replicator exception for composite and encrypted-link checks on a policy collection requires a registered scope matching the resolved collection. A missing or different scope does not confer the exception; ordinary access checks still apply. A new schema version does not change the stable collection ID. The rules for separate explicit replay authorization do not change.
 

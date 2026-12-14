@@ -15,7 +15,7 @@ flowchart TB
         subgraph NB["network edge: one tokio runtime, held in one place"]
             N1["HTTP and embedded API"]
             N2["P2P networking"]
-            N3["remote inputs: KMS keys, signatures,<br/>Vera decisions, embeddings:<br/>single-flight, batched, cached"]
+            N3["remote inputs: KMS keys, signatures,<br/>embeddings:<br/>single-flight, batched, cached"]
         end
         subgraph POOL["thread-per-core: one pinned async executor per core, no task stealing"]
             W1["GraphQL parsing and query planning"]

@@ -32,7 +32,7 @@ The book follows the reading order of the system itself:
 - **Reads and Writes**: which read and write mechanisms exist and when each is correct.
 - **Documents and CRDTs**: the document model, blocks, CRDT types, head sets, the arrival journal.
 - **Querying**: the GraphQL pipeline, indexes, history queries.
-- **Access Control**: the Zanzibar engine, document- and node-level policy, external deciders.
+- **Access Control**: the Zanzibar engine, document- and node-level policy.
 - **Threading**: thread-per-core workers, the network edge, single-threaded targets.
 - **Replication**: transports, push/pull sync, provider discovery.
 - **Lens Migrations, Events, Memory Reclamation, API Surfaces, Verification.**
