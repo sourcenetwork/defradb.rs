@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 use storage::keys::{index_pending_log, index_position_key};
 
 use crate::collection::loader::load_collection_from_systemstore;
@@ -58,15 +57,12 @@ impl Plan {
 
 /// The oldest entries of the log, read on a snapshot. Entries committed after
 /// it take later positions, so they stay owed.
-pub(crate) async fn plan<S>(
-    db: &DB<S>,
+pub(crate) async fn plan(
+    db: &DB,
     short_id: u32,
     index_id: u32,
     size: PageSize,
-) -> Result<Option<Plan>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<Plan>> {
     let snapshot = db.new_txn(true).await?;
     let read = async {
         let datastore = snapshot.datastore()?;
@@ -270,7 +266,7 @@ pub(super) mod tests {
 
     pub(crate) const NAME: &str = "Tallies";
 
-    pub(crate) async fn indexed() -> (Arc<DB<RegolithStore>>, u32, u32) {
+    pub(crate) async fn indexed() -> (Arc<DB>, u32, u32) {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(
             &defra_core::RequestContext::ambient(),
@@ -294,7 +290,7 @@ pub(super) mod tests {
         (db, short_id, index.id)
     }
 
-    pub(crate) async fn create(db: &Arc<DB<RegolithStore>>, count: i64) -> DocID {
+    pub(crate) async fn create(db: &Arc<DB>, count: i64) -> DocID {
         let mut doc = Document::new(db.require_collection(NAME).unwrap().schema_arc());
         doc.set("count", NormalValue::Int(count)).unwrap();
         AutoCommitMutator::new(Arc::clone(db))
@@ -304,7 +300,7 @@ pub(super) mod tests {
             .doc_id
     }
 
-    pub(crate) async fn increment(db: &Arc<DB<RegolithStore>>, id: &DocID) {
+    pub(crate) async fn increment(db: &Arc<DB>, id: &DocID) {
         let mut doc = Document::new(db.require_collection(NAME).unwrap().schema_arc());
         doc.set_id(id.clone());
         doc.edit("count", FieldOp::Increment(NormalValue::Int(1)))
@@ -317,7 +313,7 @@ pub(super) mod tests {
             .unwrap();
     }
 
-    async fn apply_committed(db: &DB<RegolithStore>, short_id: u32, index_id: u32, plan: Plan) {
+    async fn apply_committed(db: &DB, short_id: u32, index_id: u32, plan: Plan) {
         let plan = Arc::new(plan);
         let lens_store = Arc::clone(db.lens_store());
         datastore::transact(

@@ -1,5 +1,5 @@
 struct CountingReads {
-    inner: DefraBlockstore<RegolithStore>,
+    inner: DefraBlockstore,
     reads: std::sync::atomic::AtomicUsize,
     block_read: regolith::sync::Semaphore,
     reading: regolith::sync::Notify,

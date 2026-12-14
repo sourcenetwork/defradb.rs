@@ -2,10 +2,7 @@ use super::*;
 use rapidhash::HashSetExt;
 use storage::corekv::OnCommit;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Delete a collection within an existing transaction.
     ///
     /// This removes:
@@ -20,7 +17,7 @@ where
     #[instrument(skip(self, txn), fields(collection = %name), name = "db.delete_collection")]
     pub(crate) async fn delete_collection_with_txn(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         name: &str,
     ) -> Result<Vec<(String, u32)>> {
         let chunk_collections: Vec<String> = match txn.get_collection(name).await? {
@@ -45,7 +42,7 @@ where
         Ok(deleted)
     }
 
-    async fn delete_one_collection(&self, txn: &mut DbTxn<S>, name: &str) -> Result<u32> {
+    async fn delete_one_collection(&self, txn: &mut DbTxn, name: &str) -> Result<u32> {
         // Get the collection to find its version_id and collection_id
         let collection = txn
             .get_collection(name)

@@ -2,7 +2,7 @@
 
 use lens::{LensConfig, TransformId};
 use schema::CollectionSource;
-use storage::corekv::{Key, OnCommit, Store};
+use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{CollectionKey, CollectionVersionKey};
 use tracing::instrument;
 
@@ -18,10 +18,7 @@ pub(crate) struct SetMigrationInTxnOutcome {
     pub(crate) config: LensConfig,
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Set a migration between two schema versions.
     ///
     /// This registers a lens transform that will be applied to documents
@@ -141,7 +138,7 @@ where
     /// [`Self::set_migration_in_txn_as`] for `identity`, or for the identity acting in [`defra_core::RequestContext::ambient`] when there is none.
     pub async fn set_migration_in_txn(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         config: LensConfig,
         identity: Option<&identity::Did>,
     ) -> Result<TransformId> {
@@ -152,7 +149,7 @@ where
     pub async fn set_migration_in_txn_as(
         &self,
         context: &defra_core::RequestContext,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         config: LensConfig,
     ) -> Result<TransformId> {
         self.set_migration_in_txn_with_store(txn, context, self.lens_store().clone(), config)
@@ -166,7 +163,7 @@ where
     ))]
     pub(crate) async fn set_migration_in_txn_with_store(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &defra_core::RequestContext,
         lens_store: std::sync::Arc<dyn lens::TransformStore>,
         config: LensConfig,
@@ -193,7 +190,7 @@ where
     async fn check_migration_access_in_txn(
         &self,
         context: &defra_core::RequestContext,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         source_version_id: &str,
         dest_version_id: &str,
     ) -> Result<()> {
@@ -256,7 +253,7 @@ where
 
     async fn stage_migration(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         lens_store: &dyn lens::TransformStore,
         lens: PreparedLens,
     ) -> Result<SetMigrationInTxnOutcome> {

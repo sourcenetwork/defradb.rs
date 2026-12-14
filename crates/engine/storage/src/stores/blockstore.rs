@@ -14,33 +14,19 @@ use cid::Cid;
 use std::sync::Arc;
 
 /// Blockstore provides storage for IPLD blocks with merge tracking
-pub struct Blockstore<S>
-where
-    S: Store,
-{
-    store: NamespacedStore<S>,
+#[derive(Clone)]
+pub struct Blockstore {
+    store: NamespacedStore,
     /// Whether this is a P2P blockstore (affects merge tracking behavior)
     is_p2p: bool,
 }
 
-impl<S> Clone for Blockstore<S>
-where
-    S: Store,
-{
-    fn clone(&self) -> Self {
-        Self {
-            store: self.store.clone(),
-            is_p2p: self.is_p2p,
-        }
-    }
-}
-
-impl<S> Blockstore<S>
-where
-    S: Store,
-{
+impl Blockstore {
     /// Create a new Blockstore with specified namespace
-    pub fn new_with_namespace(store: Arc<S>, is_p2p: bool, namespace: Namespace) -> Self {
+    pub fn new_with_namespace<S>(store: Arc<S>, is_p2p: bool, namespace: Namespace) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
             store: NamespacedStore::new(store, namespace),
             is_p2p,
@@ -48,7 +34,10 @@ where
     }
 
     /// Create a new Blockstore (uses Blockstore namespace by default)
-    pub fn new(store: Arc<S>, is_p2p: bool) -> Self {
+    pub fn new<S>(store: Arc<S>, is_p2p: bool) -> Self
+    where
+        S: Store + 'static,
+    {
         Self::new_with_namespace(store, is_p2p, Namespace::Blockstore)
     }
 
@@ -156,14 +145,11 @@ impl RetryAttemptFn for BlockWritesAttempt {
     }
 }
 
-impl<S> crate::corekv::private::Sealed for Blockstore<S> where S: Store {}
+impl crate::corekv::private::Sealed for Blockstore {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> Store for Blockstore<S>
-where
-    S: Store,
-{
+impl Store for Blockstore {
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }

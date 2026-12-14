@@ -253,7 +253,7 @@ impl<T> ReaderWriter for T where T: Reader + Writer {}
 /// This trait defines the basic store interface with transaction support.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-pub trait Store: MaybeSendSync + private::Sealed {
+pub trait Store: MaybeSendSync + private::Sealed + std::any::Any {
     /// Reserve IDs outside a transaction. Reservations survive aborted mutations.
     /// Store wrappers must forward this capability; database schema and document
     /// creation depend on it, so omission must fail at compile time.

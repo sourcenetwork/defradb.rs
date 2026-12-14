@@ -26,7 +26,6 @@
 
 use async_trait::async_trait;
 use identity::Did;
-use storage::corekv::Store;
 
 use super::{ExternalDocumentAcp, RedriveMode};
 use crate::error::{Error, Result};
@@ -68,10 +67,7 @@ pub trait OweAgain: defra_core::thread_bounds::MaybeSendSync {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> OweAgain for ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl OweAgain for ExternalDocumentAcp {
     async fn owe_again(&self, effects: &[VoidedEffect]) -> Result<()> {
         if effects.is_empty() {
             return Ok(());

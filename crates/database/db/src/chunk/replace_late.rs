@@ -23,7 +23,7 @@ use schema::{
     CollectionVersion, CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD,
     CHUNK_TEXT_FIELD,
 };
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 use storage::keys::blockstore::ToMergeIndexKey;
 use storage::keys::doc_id_index::DocRef;
 use storage::keys::peerstore::ReplicatorKey;
@@ -126,9 +126,8 @@ enum LateChunkRead {
     Encrypted,
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Replaces a late old-generation chunk create block on arrival under the
@@ -548,7 +547,7 @@ where
                 let db_peerstore = self.db.peerstore();
                 let schedule = db_peerstore.retry_schedule();
                 for (peer_id, generation) in gens {
-                    Peerstore::<S>::record_doc_retry_in(
+                    Peerstore::record_doc_retry_in(
                         &mut peerstore,
                         &peer_id,
                         &removed_doc_id,
@@ -663,7 +662,7 @@ where
             let db_peerstore = self.db.peerstore();
             let schedule = db_peerstore.retry_schedule();
             for (peer_id, generation) in retry_generations {
-                Peerstore::<S>::record_doc_retry_in(
+                Peerstore::record_doc_retry_in(
                     &mut peerstore,
                     &peer_id,
                     &doc_id_str,

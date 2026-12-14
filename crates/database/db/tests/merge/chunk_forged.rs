@@ -22,11 +22,11 @@ pub(super) const SDL: &str = r#"
 "#;
 const CHUNKS: &str = "Article__body_chunk";
 
-type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+type Handler = DbMergeHandler<DefraBlockstore>;
 
 pub(super) struct Node {
-    pub(super) db: Arc<DB<RegolithStore>>,
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    pub(super) db: Arc<DB>,
+    blockstore: Arc<DefraBlockstore>,
     handler: Handler,
 }
 

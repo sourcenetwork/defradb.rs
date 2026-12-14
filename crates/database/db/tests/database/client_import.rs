@@ -16,7 +16,7 @@ const USERS_SDL: &str = "type User { name: String }";
 
 /// A database in development mode, the only one that imports, with the
 /// `User` collection and a runner writing to it.
-async fn users() -> (Arc<DB<RegolithStore>>, Arc<dyn QueryExecutor>) {
+async fn users() -> (Arc<DB>, Arc<dyn QueryExecutor>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let options = db::DbOptions::new().with_development(true);
     let database = Arc::new(
@@ -122,7 +122,7 @@ const SECOND: &str = "bae-22222222-2222-5222-8222-222222222222";
 /// writer import a document under the file ID [`SECOND`].
 struct ClaimingAfterSave {
     inner: RunnerHost,
-    database: Arc<DB<RegolithStore>>,
+    database: Arc<DB>,
     claimed: AtomicUsize,
 }
 

@@ -37,7 +37,7 @@ fn the_old_policy() -> Policy {
     policy
 }
 
-fn persistent_store() -> Arc<PersistentZanzibarStore<RegolithStore>> {
+fn persistent_store() -> Arc<PersistentZanzibarStore> {
     Arc::new(PersistentZanzibarStore::from_store(Arc::new(
         RegolithStore::in_memory().unwrap(),
     )))
@@ -45,7 +45,7 @@ fn persistent_store() -> Arc<PersistentZanzibarStore<RegolithStore>> {
 
 /// Seed a store as an older node left it: the old body, its owner, and a
 /// `patch-collection` grant.
-async fn seeded(store: &PersistentZanzibarStore<RegolithStore>, owner: &Did, granted: &Did) {
+async fn seeded(store: &PersistentZanzibarStore, owner: &Did, granted: &Did) {
     store.store_policy(&the_old_policy()).await.unwrap();
     for (relation, subject) in [
         ("owner", owner.clone()),

@@ -9,7 +9,7 @@ use super::collect_missing_region;
 use crate::sync::car::collect_dag_blocks_within;
 use crate::sync::car::doc_dag::{updates, DocDag};
 
-type Store = DefraBlockstore<RegolithStore>;
+type Store = DefraBlockstore;
 
 fn store() -> Store {
     DefraBlockstore::new(Arc::new(RegolithStore::in_memory().unwrap()), true)

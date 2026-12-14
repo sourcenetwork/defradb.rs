@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use defra_core::RequestContext;
 use identity::Did;
-use storage::corekv::Store;
 
 use crate::DbTransactionRegistry;
 use checks::ChangeKind;
@@ -34,19 +33,13 @@ const DEFAULT_RELATIONSHIP_LOOKUP_TIMEOUT: std::time::Duration = std::time::Dura
 
 /// The document relationship operations of one node, over its transaction
 /// registry and its document ACP provider.
-pub struct DocumentRelationships<S>
-where
-    S: Store + 'static,
-{
-    registry: Arc<DbTransactionRegistry<S>>,
+pub struct DocumentRelationships {
+    registry: Arc<DbTransactionRegistry>,
     provider: Arc<dyn acp::DocumentACP>,
     relationship_lookup_timeout: std::time::Duration,
 }
 
-impl<S> Clone for DocumentRelationships<S>
-where
-    S: Store + 'static,
-{
+impl Clone for DocumentRelationships {
     fn clone(&self) -> Self {
         Self {
             registry: Arc::clone(&self.registry),
@@ -56,16 +49,10 @@ where
     }
 }
 
-impl<S> DocumentRelationships<S>
-where
-    S: Store + 'static,
-{
+impl DocumentRelationships {
     /// The operations over `registry`, deciding through `provider`, the
     /// document ACP the node installed on its database.
-    pub fn new(
-        registry: Arc<DbTransactionRegistry<S>>,
-        provider: Arc<dyn acp::DocumentACP>,
-    ) -> Self {
+    pub fn new(registry: Arc<DbTransactionRegistry>, provider: Arc<dyn acp::DocumentACP>) -> Self {
         Self {
             registry,
             provider,

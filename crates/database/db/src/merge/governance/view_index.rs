@@ -2,16 +2,14 @@ use std::sync::Arc;
 
 use document::{Document, NormalValue};
 use schema::IndexDescription;
-use storage::corekv::Store;
 use storage::index::{IndexIterator, SimpleIndex};
 
 use super::view::DbMergeView;
 use crate::collection::loader::load_collection_from_systemstore_query;
 use crate::collection::Collection;
 
-impl<S, B> DbMergeView<'_, S, B>
+impl<B> DbMergeView<'_, B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// The documents `field`'s secondary index lists under `value` on this

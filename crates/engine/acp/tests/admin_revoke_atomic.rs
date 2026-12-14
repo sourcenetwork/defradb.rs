@@ -202,9 +202,9 @@ async fn admin_tuple(store: &Arc<dyn ZanzibarStore>) -> bool {
 /// A configured node over a persistent store, with `ADMIN` an admin and the
 /// owner of one collection.
 async fn node_over(
-    store: Arc<acp::PersistentZanzibarStore<RegolithStore>>,
+    store: Arc<acp::PersistentZanzibarStore>,
 ) -> (
-    acp::NodeACP<PersistentZanzibarStore<RegolithStore>>,
+    acp::NodeACP<PersistentZanzibarStore>,
     Arc<dyn ZanzibarStore>,
 ) {
     let nac = acp::NodeACP::new(store.clone());

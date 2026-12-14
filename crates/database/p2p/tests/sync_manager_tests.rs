@@ -724,9 +724,9 @@ mod pending_persistence {
     async fn manager_with_store(
         store: Arc<RegolithStore>,
     ) -> (
-        SyncManager<DefraBlockstore<RegolithStore>>,
+        SyncManager<DefraBlockstore>,
         p2p::sync::SyncEventReceiver,
-        Arc<PendingDagStore<RegolithStore>>,
+        Arc<PendingDagStore>,
     ) {
         let blockstore = Arc::new(DefraBlockstore::new(store.clone(), true));
         let (manager, events) =

@@ -17,7 +17,7 @@
 
 use identity::Did;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 
 use super::settle::{object_of, ObjectKey, Write};
 use super::{ExternalDocumentAcp, OwedScope};
@@ -143,10 +143,7 @@ fn unwritten(entry: &OwedRef, actor: &Did, still_owed: bool) -> Error {
     }
 }
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl ExternalDocumentAcp {
     fn not_found(entry: &OwedRef, actor: &Did) -> Error {
         unwritten(entry, actor, false)
     }

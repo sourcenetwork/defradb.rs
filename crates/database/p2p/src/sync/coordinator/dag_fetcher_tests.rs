@@ -91,7 +91,7 @@ fn diagnostics() -> Arc<SyncDiagnostics> {
 struct TestTransport {
     peer_id: PeerId,
     pubkey: Vec<u8>,
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
     selective_blocks: Arc<RapidHashMap<Cid, Vec<u8>>>,
     /// A request naming only the root is answered with the root block
     /// alone, as a reply cut at its size cap is.
@@ -137,17 +137,14 @@ struct TestTransport {
             rapidhash::fast::RandomState,
         >,
     >,
-    closure_provider: Arc<AtomOption<Arc<DefraBlockstore<RegolithStore>>>>,
+    closure_provider: Arc<AtomOption<Arc<DefraBlockstore>>>,
     closure_rounds: Arc<Atom<Vec<(u32, usize)>>>,
     /// When non-zero, a served selective block lands this long after it was asked for.
     drip_delay_nanos: Arc<AtomicU64>,
 }
 
 impl TestTransport {
-    fn new(
-        blockstore: Arc<DefraBlockstore<RegolithStore>>,
-        selective_blocks: RapidHashMap<Cid, Vec<u8>>,
-    ) -> Self {
+    fn new(blockstore: Arc<DefraBlockstore>, selective_blocks: RapidHashMap<Cid, Vec<u8>>) -> Self {
         Self {
             peer_id: PeerId::new("local-peer".to_string()),
             pubkey: vec![1, 2, 3],
@@ -196,7 +193,7 @@ impl TestTransport {
     }
 
     /// Serve depth-cut syncs from `provider` the way the pinc responder does.
-    fn set_closure_provider(&self, provider: Arc<DefraBlockstore<RegolithStore>>) {
+    fn set_closure_provider(&self, provider: Arc<DefraBlockstore>) {
         self.closure_provider.store_some(provider);
     }
 
@@ -1290,7 +1287,7 @@ async fn poll_fetch_dag_exhausted_retries_do_not_emit_dag_ready() {
 /// publisher stays connected while it stays silent, and `alt-peer` simply
 /// does not hold this DAG.
 async fn silent_publisher_fetch(
-    blockstore: &Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: &Arc<DefraBlockstore>,
 ) -> (TestTransport, Cid, DagFetchContext) {
     let (root_cid, root_data, child_cid, child_data) = single_child_dag();
     blockstore.put(&root_cid, &root_data).await.unwrap();
@@ -1808,7 +1805,7 @@ async fn local_complete_fetch_releases_peer_permit_before_waiting_to_send() {
 
 /// A blockstore that pauses a fixed number of reads of one child.
 struct DelayedChildRead {
-    inner: Arc<DefraBlockstore<RegolithStore>>,
+    inner: Arc<DefraBlockstore>,
     child: Cid,
     pauses: AtomicUsize,
     entered: Arc<regolith::sync::Notify>,

@@ -14,7 +14,7 @@ use schema::CollectionVersion;
 use std::sync::Arc;
 
 use crate::index::vector::engine::diskann::CodeCaches;
-use storage::corekv::{IterOptions, Key, OnAbort, OnCommit, Store};
+use storage::corekv::{IterOptions, Key, OnAbort, OnCommit};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
 
 mod attempt;
@@ -184,10 +184,7 @@ impl OwedAcpRegistration {
 /// handles of one request (its fetcher, mutator and collection provider)
 /// share it with no lock. What needs it held alone (a statement savepoint, the
 /// commit, a discard) takes `&mut self` or `self`.
-pub struct DbTxn<S>
-where
-    S: Store,
-{
+pub struct DbTxn {
     /// The underlying BasicTxn. `None` after commit/discard.
     txn: Option<BasicTxn>,
     /// Whether this is an explicit transaction.
@@ -226,7 +223,7 @@ where
     crdts: crdt::Crdts,
     /// The store `DB::new_txn` began this transaction on, for a later
     /// snapshot of it. `None` for a transaction begun any other way.
-    store: Option<Arc<S>>,
+    store: Option<Arc<storage::DynStore>>,
     /// The fence of this transaction's explicit commit, once its owner hands
     /// it over. Post-commit work uses it to wait for every other landing
     /// commit without waiting on its own.
@@ -244,36 +241,27 @@ struct StatementSavepoint {
 /// A transaction lent to the handles of one request (its fetcher, mutator and
 /// collection provider). They share it through `&self`, with no lock;
 /// whoever lent it takes it back with [`reclaim`] once they are gone.
-pub type LentTxn<S> = Arc<DbTxn<S>>;
+pub type LentTxn = Arc<DbTxn>;
 
 /// Takes a lent transaction back, by value. A handle that still holds it (an
 /// open stream, a component kept past its request) is an error, never a wait.
-pub fn reclaim<S>(txn: LentTxn<S>) -> Result<DbTxn<S>>
-where
-    S: Store,
-{
+pub fn reclaim(txn: LentTxn) -> Result<DbTxn> {
     Arc::try_unwrap(txn).map_err(|_| Error::TxnInUse)
 }
 
 /// A transaction is lent to the handles of one request as a shared value, so
-/// it must be shareable on every store: checked here at compile time.
+/// it must be shareable: checked here at compile time.
 #[cfg(not(target_arch = "wasm32"))]
-fn _lendable_on_every_store<S>()
-where
-    S: Store + 'static,
-{
+fn _lendable() {
     fn shareable<T>()
     where
         T: Send + Sync,
     {
     }
-    shareable::<DbTxn<S>>();
+    shareable::<DbTxn>();
 }
 
-impl<S> DbTxn<S>
-where
-    S: Store,
-{
+impl DbTxn {
     /// Create a new implicit DbTxn.
     pub fn new(txn: BasicTxn) -> Self {
         Self::with_codes(txn, false, Arc::default())
@@ -314,7 +302,7 @@ where
         self.commit_token.store(Some(token));
     }
 
-    pub(crate) fn on_store(mut self, store: Arc<S>) -> Self {
+    pub(crate) fn on_store(mut self, store: Arc<storage::DynStore>) -> Self {
         self.store = Some(store);
         self
     }

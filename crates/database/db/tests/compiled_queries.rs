@@ -30,16 +30,13 @@ const QUERIES: [&str; 4] = [
     "query { User(filter: {_and: [{age: {_gt: 2}}, {age: {_lt: 15}}]}, order: {name: ASC}) { name age } }",
 ];
 
-async fn seeded(docs: i64) -> (Arc<DB<RegolithStore>>, Vec<CollectionVersion>) {
+async fn seeded(docs: i64) -> (Arc<DB>, Vec<CollectionVersion>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store).await.unwrap());
     populate(db, docs).await
 }
 
-async fn populate(
-    db: Arc<DB<RegolithStore>>,
-    docs: i64,
-) -> (Arc<DB<RegolithStore>>, Vec<CollectionVersion>) {
+async fn populate(db: Arc<DB>, docs: i64) -> (Arc<DB>, Vec<CollectionVersion>) {
     let versions = db
         .add_collection(&RequestContext::ambient(), SDL)
         .await
@@ -61,17 +58,13 @@ async fn populate(
     (db, versions)
 }
 
-type Runner = QueryRunner<db::AutoCommitFetcher<RegolithStore>>;
+type Runner = QueryRunner<db::AutoCommitFetcher>;
 
-fn plain(db: &Arc<DB<RegolithStore>>, versions: &[CollectionVersion]) -> Runner {
+fn plain(db: &Arc<DB>, versions: &[CollectionVersion]) -> Runner {
     QueryRunner::new(db::AutoCommitFetcher::new(db.clone()), versions.to_vec())
 }
 
-fn compiled(
-    db: &Arc<DB<RegolithStore>>,
-    versions: &[CollectionVersion],
-    runtime: &Arc<SagaxRuntime>,
-) -> Runner {
+fn compiled(db: &Arc<DB>, versions: &[CollectionVersion], runtime: &Arc<SagaxRuntime>) -> Runner {
     plain(db, versions).with_sagax(runtime.clone())
 }
 
@@ -192,7 +185,7 @@ fn registering_in_one_call_or_one_at_a_time_gives_the_same_ids() {
 /// Fills a cache directory with compiled plans the way a node's first run would, with native
 /// code compiled at the first run so the test does not depend on the interpreter's timings.
 fn warm_cache(
-    db: &Arc<DB<RegolithStore>>,
+    db: &Arc<DB>,
     versions: &[CollectionVersion],
     dir: &Path,
     at_rest_key: Option<[u8; 32]>,

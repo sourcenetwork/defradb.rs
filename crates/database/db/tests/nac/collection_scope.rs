@@ -92,19 +92,11 @@ fn assert_gql_refused(response: &query::QueryResponse, expected_perm: &str) {
 }
 
 struct ScopedHarness {
-    db: Arc<DB<RegolithStore>>,
-    nac: Arc<NacManager<PersistentZanzibarStore<RegolithStore>>>,
-    registry: Arc<DbTransactionRegistry<RegolithStore>>,
-    runner: Arc<
-        QueryRunner<
-            db::LensedAutoCommitFetcher<RegolithStore>,
-            DbTransactionRegistry<RegolithStore>,
-        >,
-    >,
-    rest: RestOperationsImpl<
-        db::LensedAutoCommitFetcher<RegolithStore>,
-        DbTransactionRegistry<RegolithStore>,
-    >,
+    db: Arc<DB>,
+    nac: Arc<NacManager<PersistentZanzibarStore>>,
+    registry: Arc<DbTransactionRegistry>,
+    runner: Arc<QueryRunner<db::LensedAutoCommitFetcher, DbTransactionRegistry>>,
+    rest: RestOperationsImpl<db::LensedAutoCommitFetcher, DbTransactionRegistry>,
 }
 
 async fn harness() -> ScopedHarness {
@@ -1670,7 +1662,7 @@ fn node_grant_fast_path_skips_storage_reads_in_nac_manager() {
     use acp::{Policy, Subject};
 
     struct CountingStore {
-        inner: PersistentZanzibarStore<RegolithStore>,
+        inner: PersistentZanzibarStore,
         scopes: AtomicUsize,
         reads: AtomicUsize,
     }

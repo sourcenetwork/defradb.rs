@@ -39,7 +39,7 @@ const QUICK: Duration = Duration::from_secs(15);
 #[derive(Default)]
 struct Hold {
     entered: Event,
-    database: OnceCell<Weak<db::DB<storage::RegolithStore>>>,
+    database: OnceCell<Weak<db::DB>>,
     ended_open: Event,
     ended_closing: Event,
 }

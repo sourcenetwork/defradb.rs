@@ -13,14 +13,13 @@ use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta, DAGLink, LwwDel
 use defra_core::merge::BlockMetadata;
 use document::{Document, NormalValue};
 use query::fetcher::{DocFetcher, DocumentReader, DocumentUpdateOptions, DocumentUpdatePage};
-use storage::RegolithStore;
 
 use super::merge_handler_tests::{create_doc_locally, make_handler_with_schema_and_bus};
 
-type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+type Handler = DbMergeHandler<DefraBlockstore>;
 
 /// The first page of the `Users` journal, read by anyone.
-pub(super) async fn journal(db: &Arc<DB<RegolithStore>>) -> DocumentUpdatePage {
+pub(super) async fn journal(db: &Arc<DB>) -> DocumentUpdatePage {
     let acp = acp::LocalDocumentACP::new(Arc::new(acp::MemoryAcpStore::new()));
     db::LensedAutoCommitFetcher::new(db.clone())
         .get_document_updates(
@@ -51,7 +50,7 @@ struct PeerUpdate {
 
 impl PeerUpdate {
     async fn store(
-        blockstore: &DefraBlockstore<RegolithStore>,
+        blockstore: &DefraBlockstore,
         created: &db::block::builder::BlockResult,
         name: &str,
         priority: u64,

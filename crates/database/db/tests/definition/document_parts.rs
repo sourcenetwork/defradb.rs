@@ -48,7 +48,7 @@ fn reads_of(doc: &Document) -> BTreeMap<String, NormalValue> {
         .collect()
 }
 
-async fn read_all(db: &Arc<DB<RegolithStore>>, ids: &[DocID]) -> Reads {
+async fn read_all(db: &Arc<DB>, ids: &[DocID]) -> Reads {
     let mutator = AutoCommitMutator::new(db.clone());
     let mut reads = Reads::new();
     for id in ids {

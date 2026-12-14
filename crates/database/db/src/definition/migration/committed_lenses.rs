@@ -30,7 +30,7 @@ use kovan_map::HopscotchMap;
 use lens::{LensConfig, LensDoc, LensDocResultStream, LensDocStream, TransformId, TransformStore};
 use rapidhash::fast::RandomState;
 use rapidhash::RapidHashMap;
-use storage::corekv::{IterOptions, Key, OnAbort, OnCommit, Store};
+use storage::corekv::{IterOptions, Key, OnAbort, OnCommit};
 use storage::keys::systemstore::LensConfigKey;
 
 use crate::error::{Error, Result};
@@ -394,10 +394,7 @@ pub(crate) async fn write_lens_config(
         .map_err(Error::from)
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// `config` ready to commit, for a caller: a module named by a file path
     /// on the node's disk is read only in development mode, whatever the
     /// caller; inline module bytes always are.
@@ -504,7 +501,7 @@ where
     /// nothing.
     pub(crate) fn owe_lens_on_commit(
         &self,
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
         id: TransformId,
         config: LensConfig,
         holder: Arc<dyn TransformStore>,

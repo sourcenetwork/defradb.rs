@@ -22,7 +22,7 @@ fn test_schema() -> Vec<CollectionVersion> {
 }
 
 /// Create a test DB with collections pre-registered.
-async fn test_db_with_collections() -> Arc<DB<RegolithStore>> {
+async fn test_db_with_collections() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await
@@ -33,11 +33,11 @@ async fn test_db_with_collections() -> Arc<DB<RegolithStore>> {
 /// Create a Users doc through the interactive mutator inside an open txn.
 /// Returns the txn (for the caller to commit or discard) and the derived DocID.
 async fn seed_user_in_txn(
-    db: &Arc<DB<RegolithStore>>,
-    txn: db::txn::DbTxn<RegolithStore>,
+    db: &Arc<DB>,
+    txn: db::txn::DbTxn,
     name: &str,
     age: Option<i64>,
-) -> (db::txn::DbTxn<RegolithStore>, document::DocID) {
+) -> (db::txn::DbTxn, document::DocID) {
     let mutator = db::write::doc::DbDocMutator::new(db.clone(), txn);
     let mut doc = Document::new(test_schema().remove(0));
     doc.set("name", NormalValue::String(name.to_string()))
@@ -51,11 +51,7 @@ async fn seed_user_in_txn(
 }
 
 /// Create and commit a Users doc, returning its derived DocID.
-async fn seed_committed_user(
-    db: &Arc<DB<RegolithStore>>,
-    name: &str,
-    age: Option<i64>,
-) -> document::DocID {
+async fn seed_committed_user(db: &Arc<DB>, name: &str, age: Option<i64>) -> document::DocID {
     let txn = db.new_txn(false).await.unwrap();
     let (txn, doc_id) = seed_user_in_txn(db, txn, name, age).await;
     txn.commit().await.unwrap();
@@ -63,10 +59,7 @@ async fn seed_committed_user(
 }
 
 /// Whether a request for `txn_id` still reaches its transaction.
-async fn found(
-    registry: &DbTransactionRegistry<RegolithStore>,
-    txn_id: &TransactionHandle,
-) -> bool {
+async fn found(registry: &DbTransactionRegistry, txn_id: &TransactionHandle) -> bool {
     registry
         .run(txn_id, None, txn_job(|_| Box::pin(async {})))
         .await
@@ -75,7 +68,7 @@ async fn found(
 
 /// Every document of `collection`, read by a request on `txn_id`.
 async fn get_all(
-    registry: &DbTransactionRegistry<RegolithStore>,
+    registry: &DbTransactionRegistry,
     txn_id: &TransactionHandle,
     collection: &'static str,
 ) -> query::error::Result<Vec<Document>> {

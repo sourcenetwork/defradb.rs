@@ -13,33 +13,28 @@ use std::sync::Arc;
 pub const CHUNK_SIZE: usize = 1_048_576;
 
 /// Datastore provides storage for documents and collection data
-pub struct Datastore<S>
-where
-    S: Store,
-{
-    store: NamespacedStore<S>,
+#[derive(Clone)]
+pub struct Datastore {
+    store: NamespacedStore,
 }
 
-impl<S> Datastore<S>
-where
-    S: Store,
-{
+impl Datastore {
     /// Create a new Datastore
-    pub fn new(store: Arc<S>) -> Self {
+    pub fn new<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
             store: NamespacedStore::new(store, Namespace::Datastore),
         }
     }
 }
 
-impl<S> crate::corekv::private::Sealed for Datastore<S> where S: Store {}
+impl crate::corekv::private::Sealed for Datastore {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> Store for Datastore<S>
-where
-    S: Store,
-{
+impl Store for Datastore {
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }

@@ -2,7 +2,6 @@
 //! body, and a replicator that takes only public articles.
 
 use db::DB;
-use storage::RegolithStore;
 
 /// `kind` is `@immutable`, as every replication filter field must be.
 pub const SDL: &str = "type Article { kind: String @immutable body: String @chunk(maxChars: 64) }";
@@ -12,7 +11,7 @@ pub const SECRET: &str = "secret";
 pub const PEER: &str = "receiver";
 
 /// A replicator for `PEER` that takes only public articles, with their chunks.
-pub fn public_only_replicator(db: &DB<RegolithStore>) -> p2p::ReplicatorInfo {
+pub fn public_only_replicator(db: &DB) -> p2p::ReplicatorInfo {
     let id_of = |name: &str| {
         db.get_collection(name)
             .unwrap()
