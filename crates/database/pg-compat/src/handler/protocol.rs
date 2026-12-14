@@ -16,8 +16,8 @@ use pgwire::messages::PgWireBackendMessage;
 use tracing::debug;
 
 use crate::bridge::{
-    count_params, extract_table_from_sql, is_select_or_returning, is_system_catalog_query,
-    is_transaction_control, substitute_params,
+    count_params, extract_table_from_statement, first_statement, is_select_or_returning,
+    is_system_catalog_query, is_transaction_control, substitute_params,
 };
 use crate::encode;
 
@@ -128,7 +128,7 @@ impl ExtendedQueryHandler for DefraQueryHandler {
             return Ok(DescribeStatementResponse::new(param_types, vec![]));
         }
 
-        let fields = self.build_field_infos_for_describe(sql).await;
+        let fields = self.build_field_infos_for_describe(sql).await?;
         Ok(DescribeStatementResponse::new(param_types, fields))
     }
 
@@ -153,25 +153,36 @@ impl ExtendedQueryHandler for DefraQueryHandler {
             return Ok(DescribePortalResponse::new(vec![]));
         }
 
-        let fields = self.build_field_infos_for_describe(sql).await;
+        let fields = self.build_field_infos_for_describe(sql).await?;
         Ok(DescribePortalResponse::new(fields))
     }
 }
 
 impl DefraQueryHandler {
-    async fn build_field_infos_for_describe(&self, sql: &str) -> Vec<FieldInfo> {
+    pub(super) async fn build_field_infos_for_describe(
+        &self,
+        sql: &str,
+    ) -> PgWireResult<Vec<FieldInfo>> {
         if is_system_catalog_query(sql) {
-            return encode::describe_system_catalog(sql);
+            return Ok(encode::describe_system_catalog(sql));
         }
 
-        let table_name = match extract_table_from_sql(sql) {
+        let statement = first_statement(sql);
+        if let Some(sqlparser::ast::Statement::Query(query)) = &statement {
+            if let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref() {
+                if crate::bridge::join::has_joins(select) {
+                    return self.describe_join(select).await;
+                }
+            }
+        }
+        let table_name = match statement.as_ref().and_then(extract_table_from_statement) {
             Some(name) => name,
-            None => return encode::describe_synthetic_query(sql),
+            None => return Ok(encode::describe_synthetic_query(sql)),
         };
 
         let collection = match self.collections.get_collection(&table_name).await {
             Ok(Some(col)) => col,
-            _ => return vec![],
+            _ => return Ok(vec![]),
         };
 
         let columns = {
@@ -184,13 +195,10 @@ impl DefraQueryHandler {
         };
 
         if columns.is_empty() || columns.iter().any(|c| c == "*") {
-            return encode::build_field_infos_from_collection(&collection);
+            return Ok(encode::build_field_infos_from_collection(&collection));
         }
 
-        // For aggregate/JOIN queries, column names are aliases that won't be in
-        // the collection. build_field_infos_for_columns falls back to TEXT for
-        // unknown columns, which is correct for text-format wire protocol.
-        encode::build_field_infos_for_columns(&collection, &columns)
+        Ok(encode::build_field_infos_for_columns(&collection, &columns))
     }
 }
 

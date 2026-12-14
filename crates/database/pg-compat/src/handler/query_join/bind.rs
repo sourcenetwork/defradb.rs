@@ -1,0 +1,256 @@
+use pgwire::api::results::{FieldFormat, FieldInfo};
+use pgwire::api::Type;
+use pgwire::error::{PgWireError, PgWireResult};
+
+use crate::bridge::join::{JoinField, JoinSelection};
+use crate::bridge::{AggFunc, JoinClause};
+use crate::types::field_kind_to_pg_type;
+
+use super::{join_fields, pg_error, JoinColumn, JoinSource};
+
+pub(super) struct BoundJoin<'query> {
+    pub left_source: usize,
+    pub left_col: &'query str,
+    pub right_col: &'query str,
+    pub right_is_text: bool,
+    pub clause: &'query JoinClause,
+}
+
+pub(super) struct JoinPlan<'query> {
+    pub joins: Vec<BoundJoin<'query>>,
+    pub columns: Vec<JoinColumn<'query>>,
+    pub fields: Vec<FieldInfo>,
+    /// A grouped output emits either a key slot or the aggregate count.
+    pub group_slots: Vec<Option<usize>>,
+}
+
+impl<'query> JoinPlan<'query> {
+    pub fn bind(
+        sources: &'query [JoinSource<'_>],
+        selection: &'query JoinSelection,
+    ) -> PgWireResult<Self> {
+        let joins = bind_joins(sources, &selection.joins)?;
+        let mut columns = projection(sources, &selection.all_select_columns)?;
+        let mut fields = join_fields(&columns);
+        let mut group_slots = Vec::new();
+        if !selection.group_columns.is_empty() {
+            let keys = selection
+                .group_columns
+                .iter()
+                .map(|key| group_key(sources, &columns, key))
+                .collect::<PgWireResult<Vec<_>>>()?;
+            group_slots.reserve(columns.len() + selection.group_aggregates.len());
+            for column in &columns {
+                let slot = keys.iter().position(|key| key.source == column.source && key.field == column.field).ok_or_else(|| pg_error("42803", format!("column \"{}\" must appear in the GROUP BY clause or be used in an aggregate function", column.field)))?;
+                group_slots.push(Some(slot));
+            }
+            for (prior, (item, aggregate)) in selection.group_aggregates.iter().enumerate() {
+                // One wildcard before an aggregate can stand for many slots.
+                let position = prior + columns.partition_point(|column| column.item < item - prior);
+                let pg_type = if aggregate.func == AggFunc::Avg {
+                    Type::FLOAT8
+                } else {
+                    Type::INT8
+                };
+                fields.insert(
+                    position,
+                    FieldInfo::new(
+                        aggregate.alias.clone(),
+                        None,
+                        None,
+                        pg_type,
+                        FieldFormat::Text,
+                    ),
+                );
+                group_slots.insert(position, None);
+            }
+            columns = keys;
+        }
+        Ok(Self {
+            joins,
+            columns,
+            fields,
+            group_slots,
+        })
+    }
+}
+
+fn ambiguous(name: &str) -> PgWireError {
+    pg_error("42702", format!("column reference \"{name}\" is ambiguous"))
+}
+
+fn qualified_source(sources: &[JoinSource<'_>], table: &str, field: &str) -> PgWireResult<usize> {
+    let by_alias = sources.iter().any(|source| source.alias == table);
+    let mut matches = sources.iter().enumerate().filter(|(_, source)| {
+        if by_alias {
+            source.alias == table
+        } else {
+            source.collection.name == table
+        }
+    });
+    let (source, _) = matches
+        .next()
+        .ok_or_else(|| pg_error("42P01", format!("relation \"{table}\" does not exist")))?;
+    if matches.next().is_some() {
+        return Err(ambiguous(&format!("{table}.{field}")));
+    }
+    Ok(source)
+}
+
+fn field_type(source: &JoinSource<'_>, field: &str) -> PgWireResult<Type> {
+    let collection = &source.collection;
+    collection
+        .field_by_name(field)
+        .map(|description| field_kind_to_pg_type(&description.kind))
+        .ok_or_else(|| {
+            pg_error(
+                "XX000",
+                format!(
+                    "Cannot query field \"{field}\" on type \"{}\".",
+                    collection.name
+                ),
+            )
+        })
+}
+
+fn unqualified_source(sources: &[JoinSource<'_>], field: &str) -> PgWireResult<Option<usize>> {
+    let mut matches = sources
+        .iter()
+        .enumerate()
+        .filter(|(_, source)| source.collection.field_by_name(field).is_some());
+    let source = matches.next().map(|(index, _)| index);
+    if matches.next().is_some() {
+        return Err(ambiguous(field));
+    }
+    Ok(source)
+}
+
+fn bind_joins<'query>(
+    sources: &[JoinSource<'_>],
+    joins: &'query [JoinClause],
+) -> PgWireResult<Vec<BoundJoin<'query>>> {
+    let mut bound = Vec::with_capacity(joins.len());
+    for (index, clause) in joins.iter().enumerate() {
+        let right_source = index + 1;
+        let visible = &sources[..=right_source];
+        let resolve = |key: &JoinField| {
+            key.table
+                .as_deref()
+                .map(|table| {
+                    if table == clause.alias {
+                        Ok(right_source)
+                    } else {
+                        qualified_source(visible, table, &key.field)
+                    }
+                })
+                .transpose()
+        };
+        let left = resolve(&clause.left)?;
+        let right = resolve(&clause.right)?;
+        let (prior, left_col, right_col) = match (left, right) {
+            (Some(a), Some(b)) if (a == right_source) == (b == right_source) => {
+                return Err(pg_error(
+                    "42601",
+                    "JOIN condition must reference both sides".into(),
+                ));
+            }
+            (Some(a), _) if a == right_source => (right, &clause.right.field, &clause.left.field),
+            (None, Some(b)) if b != right_source => {
+                (right, &clause.right.field, &clause.left.field)
+            }
+            _ => (left, &clause.left.field, &clause.right.field),
+        };
+        let left_source = match prior {
+            Some(source) => source,
+            None => unqualified_source(&sources[..right_source], left_col)?.unwrap_or(0),
+        };
+        field_type(&sources[left_source], left_col)?;
+        let right_is_text = field_type(&sources[right_source], right_col)? == Type::TEXT;
+        bound.push(BoundJoin {
+            left_source,
+            left_col,
+            right_col,
+            right_is_text,
+            clause,
+        });
+    }
+    Ok(bound)
+}
+
+/// Resolve every SELECT item, including those that a zero-row page never reads.
+pub(super) fn projection<'query>(
+    sources: &'query [JoinSource<'_>],
+    selected: &'query [(String, String, String)],
+) -> PgWireResult<Vec<JoinColumn<'query>>> {
+    let mut columns = Vec::with_capacity(selected.len());
+    for (item, (table, field, alias)) in selected.iter().enumerate() {
+        let range = match table.as_str() {
+            "*" => 0..sources.len(),
+            "" => {
+                let source = unqualified_source(sources, field)?.unwrap_or(0);
+                source..source + 1
+            }
+            table => {
+                let source = qualified_source(sources, table, field)?;
+                source..source + 1
+            }
+        };
+        for source in range {
+            if field == "*" {
+                columns.extend(
+                    sources[source]
+                        .collection
+                        .fields
+                        .iter()
+                        .filter(|f| f.kind.is_scalar())
+                        .map(|f| JoinColumn {
+                            item,
+                            source,
+                            field: &f.name,
+                            alias: &f.name,
+                            pg_type: field_kind_to_pg_type(&f.kind),
+                        }),
+                );
+            } else {
+                columns.push(JoinColumn {
+                    item,
+                    source,
+                    field,
+                    alias,
+                    pg_type: field_type(&sources[source], field)?,
+                });
+            }
+        }
+    }
+    Ok(columns)
+}
+
+fn group_key<'query>(
+    sources: &[JoinSource<'_>],
+    columns: &[JoinColumn<'query>],
+    key: &'query JoinField,
+) -> PgWireResult<JoinColumn<'query>> {
+    let field = &key.field;
+    let source = if let Some(table) = &key.table {
+        qualified_source(sources, table, field)?
+    } else if let Some(source) = unqualified_source(sources, field)? {
+        source
+    } else {
+        // GROUP BY may use an output alias only when no input field owns the name.
+        let mut aliases = columns.iter().filter(|column| column.alias == field);
+        if let Some(column) = aliases.next() {
+            if aliases.any(|other| other.source != column.source || other.field != column.field) {
+                return Err(ambiguous(field));
+            }
+            return Ok(column.clone());
+        }
+        0
+    };
+    Ok(JoinColumn {
+        item: 0,
+        source,
+        field,
+        alias: field,
+        pg_type: field_type(&sources[source], field)?,
+    })
+}
