@@ -972,8 +972,11 @@ where
         // bound to.
         let context = defra_core::RequestContext::default();
         let txn = self.new_txn(false).await?;
-        let view = txn.datastore()?.with_projection_context(&context);
-        projector.reconcile(&view).await?;
+        let reconciled = {
+            let view = txn.datastore()?.with_projection_context(&context);
+            projector.reconcile(&view).await
+        };
+        reconciled?;
         txn.commit().await
     }
 
