@@ -91,9 +91,14 @@ pub struct NodeSpec {
     /// The node names `RELAY_HUB` in place of `PINC_HUB`: a Rust node
     /// under every client.
     pub relay_hub: bool,
-    /// The hubs the node names in place of the process's shared ones: a
-    /// Rust node under every client.
+    /// The node's pinc hubs, if overriding the process's shared ones.
     pub pinc_hubs: Vec<String>,
+    /// The most topics the node's pinc endpoint tracks at once; `None` keeps
+    /// the default.
+    pub pinc_max_topics: Option<usize>,
+    /// Whether local document broadcasts also publish on per-document topics;
+    /// `None` keeps the default (`true`).
+    pub publish_document_topics: Option<bool>,
     /// The certificate the node trusts besides the system's roots for a
     /// `wss://` hub carrier, as a PEM path.
     pub pinc_hub_ca: Option<std::path::PathBuf>,
@@ -594,6 +599,7 @@ impl TestNode {
             EventName::TopicPeerEvent,
             EventName::PeerConnection,
             EventName::P2PGossipHeadDropped,
+            EventName::P2PBroadcastDropped,
             EventName::SEArtifactReceived,
             EventName::PeersLearned,
             EventName::ReplicatorCompleted,
@@ -944,6 +950,12 @@ fn pinc_transport(
         bootstrap_peers: spec.bootstrap_peers.clone(),
         ..Default::default()
     };
+    if let Some(max_topics) = spec.pinc_max_topics {
+        config.max_topics = max_topics;
+    }
+    if let Some(publish_document_topics) = spec.publish_document_topics {
+        config.sync.publish_document_topics = publish_document_topics;
+    }
     if let Some(depth) = spec.max_merge_depth {
         config.max_merge_depth = depth;
     }
@@ -1118,6 +1130,8 @@ struct EventLog {
     disconnected: VecDeque<String>,
     /// Gossip heads the node dropped past a deferral budget, not yet awaited.
     gossip_dropped: VecDeque<events::P2PGossipHeadDroppedData>,
+    /// Committed writes whose gossip broadcast was dropped or failed, not yet awaited.
+    broadcast_dropped: VecDeque<events::P2PBroadcastDroppedData>,
     /// The peers whose lists the node read and settled the dials of, not yet
     /// awaited, oldest first.
     peers_learned: VecDeque<String>,
@@ -1214,6 +1228,9 @@ impl Events {
             }
             MessageData::P2PGossipHeadDropped(event) => {
                 self.update(|log| log.gossip_dropped.push_back(event))
+            }
+            MessageData::P2PBroadcastDropped(event) => {
+                self.update(|log| log.broadcast_dropped.push_back(event))
             }
             MessageData::SEArtifactReceived(event) => self.update(|log| {
                 log.se_synced.insert(event.doc_id);
@@ -1349,6 +1366,28 @@ impl Events {
                     "{} of {count} dropped gossip heads: {reason}",
                     dropped.len()
                 )
+            })?;
+        }
+        Ok(dropped)
+    }
+
+    pub(crate) fn broadcast_dropped_harness(
+        &self,
+        count: usize,
+        deadline: Duration,
+    ) -> Result<Vec<events::P2PBroadcastDroppedData>, String> {
+        let end = std::time::Instant::now() + deadline;
+        let mut dropped = Vec::with_capacity(count);
+        while dropped.len() < count {
+            let mut log = self.log.load_clone();
+            if let Some(event) = log.broadcast_dropped.pop_front() {
+                self.log.store(log);
+                dropped.push(event);
+                continue;
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            self.receive(left).map_err(|reason| {
+                format!("{} of {count} dropped broadcasts: {reason}", dropped.len())
             })?;
         }
         Ok(dropped)

@@ -231,6 +231,14 @@ pub struct NewNode {
     /// place of the process's shared hubs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinc_hubs: Vec<Text>,
+    /// A Rust node whose pinc endpoint tracks at most this many topics at
+    /// once (`PincConfig::max_topics`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinc_max_topics: Option<usize>,
+    /// A Rust node with per-document broadcast topics enabled or disabled
+    /// (`SyncTuning::publish_document_topics`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_document_topics: Option<bool>,
     /// The certificate this node trusts besides the system's roots for a
     /// `wss://` hub carrier, as the PEM path a `StartCliHub { ws_tls: true }`
     /// captured at `/ca`. Boxed to keep `Actions` within clippy's
@@ -354,6 +362,8 @@ impl Op for NewNode {
         probe.go_config = None;
         probe.go_datastore = false;
         probe.pinc_hubs = Vec::new();
+        probe.pinc_max_topics = None;
+        probe.publish_document_topics = None;
         probe.pinc_hub_ca = None;
         probe.peer_key_seed = None;
         probe.relay_hub = false;
@@ -457,6 +467,13 @@ impl Op for NewNode {
                 "orphanSweep requires a Rust node hosted by the test harness",
             ));
         }
+        if (self.pinc_max_topics.is_some() || self.publish_document_topics.is_some())
+            && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "pincMaxTopics and publishDocumentTopics require a Rust node hosted by the test harness",
+            ));
+        }
         let vector_memory_budget = self.vector_memory_budget(state.client_type())?;
         if self.query_timeout_secs.is_some() && state.client_type() == ClientType::GoHttp {
             return Err(Failure::unsupported(format!(
@@ -548,6 +565,8 @@ impl Op for NewNode {
                 .iter()
                 .map(|hub| hub.as_str().to_owned())
                 .collect(),
+            pinc_max_topics: self.pinc_max_topics,
+            publish_document_topics: self.publish_document_topics,
             pinc_hub_ca: self.pinc_hub_ca.as_ref().map(|ca| ca.as_str().into()),
             peer_key: self
                 .peer_key_seed
