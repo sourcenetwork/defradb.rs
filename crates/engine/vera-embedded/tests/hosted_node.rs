@@ -793,6 +793,32 @@ async fn a_cold_host_verifies_committee_history_before_its_first_device_change()
     host.stop().await.unwrap();
 }
 
+async fn idle_provider(node: &HostedNode, directory: &Path, edge: &edge::Edge) -> VeraRsProvider {
+    let tuning = AcpTuning {
+        trust_period: Duration::from_secs(15),
+        ..Default::default()
+    };
+    let transport = Arc::new(node.transport(tuning.request_timeout));
+    let keyring =
+        keyring::FileKeyring::open(directory.join("keys"), b"test-password").expect("keyring");
+    let worker =
+        NativeWorker::open(&directory.join("worker"), &keyring, DEPLOYMENT).expect("worker");
+    VeraRsProvider::with_transition(
+        transport.clone(),
+        transport,
+        node.home_trust().expect("home trust"),
+        std::sync::Arc::new(
+            vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+        ),
+        worker,
+        &tuning,
+        None,
+        edge,
+    )
+    .await
+    .expect("provider")
+}
+
 #[nuclei::test]
 async fn idle_local_home_refreshes_without_finalizing_a_block() {
     let directory = tempfile::tempdir().unwrap();
@@ -808,29 +834,7 @@ async fn idle_local_home_refreshes_without_finalizing_a_block() {
             .expect("hosted node");
         assert_eq!(node.chain_id(), DEPLOYMENT);
 
-        let tuning = AcpTuning {
-            trust_period: Duration::from_secs(15),
-            ..Default::default()
-        };
-        let transport = Arc::new(node.transport(tuning.request_timeout));
-        let keyring = keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
-            .expect("keyring");
-        let worker = NativeWorker::open(&directory.path().join("worker"), &keyring, DEPLOYMENT)
-            .expect("worker");
-        let provider = VeraRsProvider::with_transition(
-            transport.clone(),
-            transport,
-            node.home_trust().expect("home trust"),
-            std::sync::Arc::new(
-                vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
-            ),
-            worker,
-            &tuning,
-            None,
-            &edge,
-        )
-        .await
-        .expect("provider");
+        let provider = idle_provider(&node, directory.path(), &edge).await;
         (node, provider)
     };
     let (node, provider) = open().await;
@@ -868,4 +872,77 @@ async fn idle_local_home_refreshes_without_finalizing_a_block() {
         .unwrap());
     assert_eq!(provider.acp_light_client_status().unwrap().height, height);
     node.stop().await.unwrap();
+}
+
+#[nuclei::test]
+async fn idle_backup_refreshes_a_verified_read_through_the_holder() {
+    use vera_embedded::{Device, DeviceKey, HostDevice, Switching};
+    let edge = edge::testing::edge();
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let keys = [
+        DeviceKey::generate().unwrap(),
+        DeviceKey::generate().unwrap(),
+    ];
+    let addresses = [backup_owed::free_address(), backup_owed::free_address()];
+    let identity = vera_node::SoloGenesis {
+        sealed_bulletin: false,
+        chain_id: DEPLOYMENT,
+        operators: serde_json::from_value(serde_json::json!({"threshold":1,"keys":[ACCOUNT_KEY]}))
+            .unwrap(),
+        timestamp: now(),
+        policies: Vec::new(),
+        devices: keys.iter().map(DeviceKey::public_key).collect(),
+    };
+    let record = support::home(&identity, &[first.path(), second.path()]);
+    let switching = |i: usize| {
+        let mut settings = Switching::new(
+            keys[i].clone(),
+            vec![Device {
+                key: keys[1 - i].public_key(),
+                address: addresses[1 - i],
+            }],
+        );
+        settings.freshness = Duration::from_secs(10);
+        Some(settings)
+    };
+    let mut host = config(first.path());
+    host.listen = addresses[0];
+    host.device = HostDevice::Active {
+        record: Some(record.clone()),
+        switching: switching(0),
+    };
+    let active = HostedNode::start(host, &edge).await.unwrap();
+    let writer = idle_provider(&active, first.path(), &edge).await;
+    let policy = writer.create_policy(POLICY, None).await.unwrap();
+    let owner = writer.self_did().unwrap();
+    let token = writer.create_bearer_token(&owner).await.unwrap();
+    writer
+        .register_object(&token, &policy, "document", "shared", &[])
+        .await
+        .unwrap();
+
+    let mut host = config(second.path());
+    host.listen = addresses[1];
+    host.device = HostDevice::Backup {
+        record,
+        active: addresses[0],
+        switching: switching(1),
+    };
+    let backup = HostedNode::start(host, &edge).await.unwrap();
+    let reader = idle_provider(&backup, second.path(), &edge).await;
+    let read = async || {
+        reader
+            .verify_access(&policy, "document", "shared", "read", &owner)
+            .await
+            .unwrap()
+    };
+    assert!(read().await);
+    let tip = reader.acp_light_client_status().unwrap().height;
+    edge.sleep(Duration::from_secs(17)).await;
+    assert!(reader.decision_state().is_none());
+    assert!(read().await);
+    assert_eq!(reader.acp_light_client_status().unwrap().height, tip);
+    backup.stop().await.unwrap();
+    active.stop().await.unwrap();
 }

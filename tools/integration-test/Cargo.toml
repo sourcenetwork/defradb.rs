@@ -109,10 +109,10 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["embed
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "0f56ec8a2ce2e94c9a743d7e6ffbaf25861cea22" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "149083f16a1dff0f7d6d2376619728ce5b0c1814" }
 # The genesis record of a home that lists several devices' voter keys.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "0f56ec8a2ce2e94c9a743d7e6ffbaf25861cea22" }
-vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "0f56ec8a2ce2e94c9a743d7e6ffbaf25861cea22" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "149083f16a1dff0f7d6d2376619728ce5b0c1814" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "149083f16a1dff0f7d6d2376619728ce5b0c1814" }
 mantra-macros = "0.9"
 vera-client = { version = "0.3.0", default-features = false }
 vera-domain = "0.3.0"

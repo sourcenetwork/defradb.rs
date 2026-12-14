@@ -650,16 +650,8 @@ fn placed(
     edge: &Edge,
 ) -> Result<(EmbeddedConfig, ThreadBudget), HostError> {
     let mut settings = device::settings(config)?;
-    // A shared home still needs periodic headers for backups without a
-    // direct challenge route to the holder.
-    settings.demand_driven = rpc_listen.is_none()
-        && matches!(
-            config.device,
-            HostDevice::Active {
-                record: None,
-                switching: None
-            }
-        );
+    // External header-only clients still need periodic finalized headers.
+    settings.demand_driven = rpc_listen.is_none() && !matches!(config.device, HostDevice::Alone);
     settings.rpc_listen = rpc_listen;
     // The node runs no more worker or verification threads than the
     // network runtime runs, pinned or not.
