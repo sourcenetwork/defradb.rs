@@ -2,6 +2,8 @@
 //!
 //! Used by both FFI and HTTP code paths to process subscription events.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 
 use graphql_parser::query::{
@@ -11,6 +13,7 @@ use graphql_parser::query::{
 use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
+use crate::mapper::AggregateType;
 use crate::query_parse::{parse_request_with_limits, ParsedOperation};
 use crate::{QueryLimits, QueryResponse};
 
@@ -83,6 +86,117 @@ pub fn subscription_accepts_origin(
     event_origin: Option<&str>,
 ) -> bool {
     subscriber_origin.is_none() || subscriber_origin != event_origin
+}
+
+/// Return whether a live update can reach a subscription whose root selection
+/// reads `subscribed_collection_id`, the root collection's stable collection
+/// ID: an update in any other collection is skipped before its query runs.
+///
+/// Go answers this the same way for a plain root `Select`
+/// (`internal/db/subscriptions.go`, `#4909`) and not at all for `_commits`,
+/// which keeps every update. So `None`, for a shape whose root collection is
+/// unknown or which reads more than one collection, never skips: the update is
+/// handled exactly as it is without this check.
+///
+/// Read the event's collection through `events::Update::observation_collection_id`:
+/// a chunk rebuild and a merge publish a version ID in `collection_id` and the
+/// stable ID only there.
+pub fn subscription_accepts_collection(
+    subscribed_collection_id: Option<&str>,
+    event_collection_id: &str,
+) -> bool {
+    match subscribed_collection_id {
+        None => true,
+        Some(subscribed) if subscribed == event_collection_id => true,
+        Some(subscribed) => {
+            SKIPPED_UPDATES.fetch_add(1, Ordering::Relaxed);
+            tracing::debug!(
+                subscribed_collection_id = %subscribed,
+                event_collection_id = %event_collection_id,
+                "Skipped an update from a collection the subscription does not read"
+            );
+            false
+        }
+    }
+}
+
+/// Process-lifetime count of updates a subscription skipped because they came
+/// from a collection it does not read. Read it to see the filter work; it is
+/// never reset, so a test compares two reads.
+static SKIPPED_UPDATES: AtomicU64 = AtomicU64::new(0);
+
+/// How many updates subscriptions have skipped for another collection so far.
+pub fn skipped_updates() -> u64 {
+    SKIPPED_UPDATES.load(Ordering::Relaxed)
+}
+
+/// The collection a subscription's root selection reads, when that is one
+/// plain collection `Select`; `None` for every other shape.
+///
+/// This is Go's `handleSubscription` rule (`internal/db/subscriptions.go`): it
+/// resolves the collection for a `*request.Select` and never for a
+/// `CommitSelect`. A relation or `_join` selection is still a `Select` on its
+/// root collection, so it names that collection and no other. `None` never
+/// skips, so a shape it does not cover behaves exactly as it did.
+///
+/// The caller resolves the name to the stable collection ID, once, when the
+/// stream opens.
+pub fn subscription_collection_name(
+    query: &str,
+    variables: Option<&JsonValue>,
+    operation_name: Option<&str>,
+) -> Option<String> {
+    subscription_collection_name_with_limits(
+        query,
+        variables,
+        operation_name,
+        QueryLimits::default(),
+    )
+}
+
+/// [`subscription_collection_name`] under the node's `limits`.
+pub fn subscription_collection_name_with_limits(
+    query: &str,
+    variables: Option<&JsonValue>,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> Option<String> {
+    let variable_map = variables_to_map(variables);
+    let ParsedOperation::Subscription { select } =
+        parse_request_with_limits(query, variable_map.as_ref(), operation_name, limits).ok()?
+    else {
+        return None;
+    };
+    // `_commits`, `_documentUpdates` and `_jsonConflicts` are not collections.
+    if select.collection_name.starts_with('_') {
+        return None;
+    }
+    // A `_cursor` wrapper is resolved to the collection it wraps, but its
+    // scoping arguments are the cursor's, not a plain select's.
+    if select.is_cursor || select.is_encrypted {
+        return None;
+    }
+    // A top-level aggregate names the collection it counts in its argument,
+    // and its selection is the aggregate, not a document.
+    if AggregateType::parse(&select.field.name).is_some() {
+        return None;
+    }
+    Some(select.collection_name.clone())
+}
+
+/// The collection ID a subscription whose root selection names `collection`
+/// filters its updates by: the collection's stable ID, or `None`, which
+/// skips nothing, when `collection` is a view.
+///
+/// A view's rows come from its source query, so an update of a source
+/// collection is one that can change them, and it carries the source's ID,
+/// not the view's. Go filters a view by its own ID like any collection; this
+/// keeps every update a view's subscription received before the filter.
+pub fn subscription_collection_filter(collection: &schema::CollectionVersion) -> Option<String> {
+    match collection.query {
+        Some(_) => None,
+        None => Some(collection.collection_id.clone()),
+    }
 }
 
 /// Convert a subscription operation into a query scoped to the live update's docID and CID.
@@ -570,6 +684,57 @@ mod tests {
         }
         validate_subscription(&document, None).unwrap();
         assert!(subscription_to_scoped_query(&document, "bae-1", "cid-1", None).is_ok());
+    }
+
+    /// A plain collection selection names its collection however deep its
+    /// root hides behind fragments; `_commits` and every other shape names
+    /// none, so it skips nothing.
+    #[test]
+    fn a_plain_root_select_names_its_collection_and_no_other_shape_does() {
+        for (query, expected) in [
+            ("subscription { User { name } }", Some("User")),
+            (
+                "subscription { User { name author { name } } }",
+                Some("User"),
+            ),
+            (
+                "subscription { ...F } fragment F on Subscription { Device { label } }",
+                Some("Device"),
+            ),
+            ("subscription { _commits { cid } }", None),
+            ("subscription { COUNT(User: {}) }", None),
+            (
+                r#"subscription { _documentUpdates(collection: "User") { entries { cursor } } }"#,
+                None,
+            ),
+        ] {
+            assert_eq!(
+                subscription_collection_name(query, None, None).as_deref(),
+                expected,
+                "for: {query}"
+            );
+        }
+    }
+
+    /// A `_join` selection is still a plain select on its root collection: it
+    /// names that collection, not the one it joins to, because the event that
+    /// runs its query is the root document's.
+    #[test]
+    fn a_join_selection_names_its_root_collection() {
+        let query = r#"subscription { Doc { _docID _join(collection: "Author", on: {authorId: "_docID"}) { name } } }"#;
+        assert_eq!(
+            subscription_collection_name(query, None, None).as_deref(),
+            Some("Doc")
+        );
+    }
+
+    /// The skip is exactly "another collection": no name skips nothing, the
+    /// same collection passes, another is refused.
+    #[test]
+    fn the_collection_filter_skips_only_another_collection() {
+        assert!(subscription_accepts_collection(None, "people"));
+        assert!(subscription_accepts_collection(Some("people"), "people"));
+        assert!(!subscription_accepts_collection(Some("people"), "devices"));
     }
 
     /// A subscription whose root sits behind a chain of `count` fragments.

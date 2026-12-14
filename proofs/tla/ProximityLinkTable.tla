@@ -49,7 +49,9 @@
 \*
 \*   | Model              | Rust                                                     |
 \*   |--------------------|----------------------------------------------------------|
-\*   | Discover, Lose     | LinkTable::discovered, LinkTable::lost (local_link/table.rs)        |
+\*   | Discover, Lose     | LinkTable::discovered, LinkTable::lost (local_link/table.rs),       |
+\*   |                    | fed each device's latest report by Shared::sightings     |
+\*   |                    | (local_link/host.rs, ProximityLinkReports.tla)            |
 \*   | Readvertise        | LinkTable::discovered for a device already in range      |
 \*   | adv                | Device::hint, what each device advertises now            |
 \*   | lk[l].hint         | Entry::hint (the request's until opened): the node a     |
@@ -58,8 +60,10 @@
 \*   | Open, Pump         | LinkTable::pump: the open requests it returns            |
 \*   | wake               | LinkTable::dirty, set by discovered and by every close   |
 \*   | Admit              | the admission check pump calls (Allowlist, DisconnectGate)|
-\*   | HostOpened         | LinkTable::opened for an outbound request                |
-\*   | Inbound            | LinkTable::opened with request = None                    |
+\*   | HostOpened         | LinkTable::opened with Opening::Asked: the host's report |
+\*   |                    | of the link it was asked for, under its own handle       |
+\*   |                    | (ProximityLinkHost.tla)                                   |
+\*   | Inbound            | LinkTable::opened with Opening::Accepted                 |
 \*   | Prove              | LinkTable::proved, called by the bridge (local_link/bridge.rs) when |
 \*   |                    | the link's handshake (ProximityLinkHandshake.tla) proves |
 \*   |                    | a peer; a lie is caught earlier, at the hello, by        |

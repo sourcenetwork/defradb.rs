@@ -89,6 +89,85 @@ pub(super) fn chunk(collection: &Collection, parent: &DocID, text: &str, hash: &
     doc
 }
 
+/// [`chunk`] naming the commit it was cut from, as a node's own chunk write does.
+pub(super) fn sourced_chunk(
+    collection: &Collection,
+    parent: &DocID,
+    text: &str,
+    hash: &str,
+    source: &str,
+) -> Document {
+    let mut doc = chunk(collection, parent, text, hash);
+    doc.set("sourceCID", NormalValue::String(source.into()))
+        .unwrap();
+    doc
+}
+
+/// Writes `doc`, a chunk of an embedding collection, on `node` under the DocID
+/// its `_sourceID`, `sourceCID` and `hash` give, as the node's own write names
+/// it; returns that ID, its short ID, and its first block.
+pub(super) async fn write_sourced_chunk(
+    node: &Node,
+    collection: &Collection,
+    doc: &mut Document,
+) -> (DocID, u64, cid::Cid) {
+    let field = |name: &str| match doc.get(name) {
+        Some(NormalValue::String(value)) => value.clone(),
+        _ => panic!("a chunk has no {name}"),
+    };
+    let id = db::chunk::id::chunk_doc_id(
+        collection.collection_id(),
+        collection
+            .schema()
+            .embedding_generation
+            .as_deref()
+            .unwrap_or(""),
+        &field("_sourceID"),
+        &field("sourceCID"),
+        &field("hash"),
+    )
+    .unwrap()
+    .to_string();
+    let txn = node.db.new_txn(false).await.unwrap();
+    let short_id = node.db.next_doc_short_id().await.unwrap();
+    let written = db::block::builder::write_document_blocks(
+        &txn.blockstore().unwrap(),
+        &txn.headstore().unwrap(),
+        doc,
+        collection.schema(),
+        db::block::builder::DocRef::new(collection.resolved_root_id(), short_id),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    {
+        let systemstore = txn.systemstore().unwrap();
+        db::docid::map::set_doc_id_mapping(
+            &systemstore,
+            collection.resolved_root_id(),
+            short_id,
+            &id,
+        )
+        .await
+        .unwrap();
+        for block in std::iter::once(&written.cid).chain(&written.field_cids) {
+            db::docid::map::set_block_doc_id_mapping(&systemstore, &block.to_string(), &id)
+                .await
+                .unwrap();
+        }
+    }
+    doc.set_id(DocID::from_string(&id).unwrap());
+    collection
+        .save_with_datastore(&txn.datastore().unwrap(), doc, short_id)
+        .await
+        .unwrap();
+    txn.force_commit().await.unwrap();
+    (DocID::from_string(&id).unwrap(), short_id, written.cid)
+}
+
 async fn parent_article(node: &Node) -> DocID {
     parent_article_titled(node, "t").await
 }

@@ -33,7 +33,7 @@ async fn server_dump_reads_encrypted_regolith_store() {
             )
             .unwrap(),
         );
-        let database = DB::open_from_arc(store).await.unwrap();
+        let database = std::sync::Arc::new(DB::open_from_arc(store).await.unwrap());
         database
             .add_collection(
                 &defra_core::RequestContext::ambient(),

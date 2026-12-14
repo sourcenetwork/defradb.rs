@@ -133,7 +133,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "ACP soundness + revocation + dual-path commits",
         name: "INV_RevocationConsistent + both User and _commits paths gated",
         axis: Tla,
-        anchor: "crates/engine/acp; crates/building-blocks/zanzibar; crates/engine/query dag-scan",
+        anchor: "crates/engine/acp; crates/building-blocks/zanzibar/src/expression/mod.rs RelationExpression::FixedTargetUserset, RelationExpression::fixed_target_userset; crates/building-blocks/zanzibar/src/engine/evaluate.rs PermissionEngine::evaluate_expr_inner; crates/engine/query dag-scan",
         model_ref: "MC_Acp_{Green,StaleStore_Red}.cfg / MC_Commits_{Green,Red_ReplicationUngated,Red_UserOnly}.cfg",
         tiers: &[Behavioral, Contract],
         bound_by: "proofs/tests/behavioral/acp.rs acp_dual_path_gating_and_revocation; proofs/tests/lean_conformance.rs lean_relation_expression_vocab_matches_rust",
@@ -155,6 +155,24 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_VerifiedRead_{Green,Green_Exhausted,Green_Stale,Red_AcceptStale,Red_NoRetry,Red_Uncapped,Red_NoBusyRetry,Red_BusyUncapped,Red_PausesOnly,Red_UndrawnPause,Red_NoStaleWait,Red_DecideStale}.cfg",
         tiers: &[Boundary],
         bound_by: "",
+    },
+    Property {
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "INV_Minimum / INV_Fresh / INV_Root: the trust-period guard shape admits a period at the floor or above, and reuse requires an unexpired revision of the current root",
+        axis: Tla,
+        anchor: "crates/engine/vera/src/tuning.rs AcpTuning::validate_trust_period; crates/engine/vera/src/vera_rs/provider.rs connect, decision_state; crates/engine/vera/src/dac.rs check_doc_access",
+        model_ref: "MC_VeraTrustPeriod_{Green_Floor,Green_Long,Green_Invalid,Red_NoFloor,Red_NoAge,Red_NoRoot}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/vera-embedded/tests/stopped_node_decisions.rs a_remembered_decision_is_not_given_past_the_configured_freshness_limit; crates/entry-points/cli/tests/vera_names.rs cli_rejects_a_trust_period_below_the_floor; crates/entry-points/cli/src/commands/start/server_acp.rs the_configured_trust_period_reaches_the_provider_tuning",
+    },
+    Property {
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "VerifiedRemoteAuthority.no_reuse_at_expiry / no_reuse_at_changed_root / reuse_inside_period",
+        axis: Lean,
+        anchor: "crates/engine/vera/src/vera_rs/provider.rs decision_state; crates/engine/vera/src/dac.rs check_doc_access",
+        model_ref: "VerifiedRemoteAuthority (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/vera-embedded/tests/stopped_node_decisions.rs a_remembered_decision_is_not_given_past_the_configured_freshness_limit",
     },
     Property {
         // When a direct proof RPC returns a root that disagrees with an

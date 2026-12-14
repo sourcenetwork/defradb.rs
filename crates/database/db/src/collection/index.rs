@@ -210,7 +210,35 @@ impl Collection {
         doc_short_id: u64,
         index_manager: &IndexManager,
     ) -> Result<bool> {
-        self.validate_write_definition(datastore, true).await?;
+        self.delete_with_indexes_checked(datastore, doc_id, doc_short_id, index_manager, true)
+            .await
+    }
+
+    /// Like [`Self::delete_with_indexes`], but allows deleting a document from a
+    /// version that the current transaction itself just superseded (e.g. an
+    /// embedding switch deleting old-generation chunks in the same transaction
+    /// that activated the new generation).
+    pub(crate) async fn delete_superseded_with_indexes(
+        &self,
+        datastore: &NamespaceView,
+        doc_id: &DocID,
+        doc_short_id: u64,
+        index_manager: &IndexManager,
+    ) -> Result<bool> {
+        self.delete_with_indexes_checked(datastore, doc_id, doc_short_id, index_manager, false)
+            .await
+    }
+
+    async fn delete_with_indexes_checked(
+        &self,
+        datastore: &NamespaceView,
+        doc_id: &DocID,
+        doc_short_id: u64,
+        index_manager: &IndexManager,
+        require_current: bool,
+    ) -> Result<bool> {
+        self.validate_write_definition(datastore, require_current)
+            .await?;
 
         let key = self.doc_key(doc_short_id);
         let deleted_key = self.deleted_key(doc_short_id);

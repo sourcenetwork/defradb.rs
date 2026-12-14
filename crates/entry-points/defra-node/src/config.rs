@@ -232,14 +232,20 @@ pub struct PincConfig {
     pub secret_key_path: Option<std::path::PathBuf>,
     /// Where the secret key lives.
     pub peer_key: PeerKeySource,
-    /// The most sessions at once.
+    /// The most established sessions with peers, 1 to 65,536 (default 64); see
+    /// [`defra_pinc::PincEndpointConfig::max_connections`] for how the hubs
+    /// share the table and what a refused peer sees.
     pub max_connections: usize,
     /// How long a block sync waits for a provider's blocks, Go's
     /// `P2PBlockSyncTimeout`. Defaults to 30 s.
     pub block_sync_timeout: std::time::Duration,
-    /// The pinc hubs topics run through, as `<peer id>@<udp address>`. With
+    /// The pinc hubs topics run through, as `<peer id>@<udp address>`, or
+    /// with one stream carrier address (`tcp://`, `ws://`, `wss://`). With
     /// none, gossip and the KMS key exchange reach no one.
     pub hubs: Vec<String>,
+    /// The certificate the node trusts besides the system's roots when it
+    /// dials a `wss://` hub carrier, as a PEM path.
+    pub hub_ca: Option<std::path::PathBuf>,
     /// Peers dialed at start, as `<peer id>@<udp address>`. One that does
     /// not answer is logged and does not fail the start.
     pub bootstrap_peers: Vec<String>,
@@ -273,6 +279,7 @@ impl Default for PincConfig {
             max_connections: defra_pinc::PincEndpointConfig::DEFAULT_MAX_CONNECTIONS,
             block_sync_timeout: defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT,
             hubs: Vec::new(),
+            hub_ca: None,
             bootstrap_peers: Vec::new(),
             rebroadcast_on_merge: false,
             orphan_sweep: db::block::orphan_gc::OrphanSweepConfig::default(),
@@ -440,6 +447,12 @@ pub struct NodeConfig {
     pub relationship_lookup_timeout: Option<Duration>,
     /// The introspection cache; `None` keeps it on.
     pub introspection_cache: Option<bool>,
+    /// Compiled queries; `None` keeps them on.
+    pub compiled_queries: Option<bool>,
+    /// On-disk limit of the compiled queries in bytes; `None` keeps the default.
+    pub compiled_query_cache_bytes: Option<u64>,
+    /// Telling peers the query shapes compiled and preparing theirs; `None` keeps it on.
+    pub compiled_query_sharing: Option<bool>,
     /// The embedder's check on replicated documents; `None` keeps them all.
     pub replication_filter: Option<ReplicationFilterHandle>,
     /// The gate index backfills pass before each batch; `None` holds none.

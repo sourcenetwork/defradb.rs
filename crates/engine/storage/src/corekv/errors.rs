@@ -164,6 +164,12 @@ pub enum Error {
     #[error("I/O error: {0}")]
     Io(#[from] super::IoFailure),
 
+    /// A failed log sync latched the write-ahead log. Later commits are
+    /// refused before they apply anything, while the original I/O facts stay
+    /// available for status mapping.
+    #[error("write-ahead log left in an unknown state: {0}")]
+    WalLatched(#[source] super::IoFailure),
+
     /// Serialization error occurred.
     ///
     /// This wraps errors from serializing or deserializing data.
@@ -197,6 +203,10 @@ pub enum Error {
     #[error("{0}")]
     Other(String),
 
+    /// Store sizing values cannot produce a usable engine configuration.
+    #[error("{0}")]
+    InvalidStoreTuning(String),
+
     #[error("projection requires a prepared ACP observation")]
     ProjectionAcpInput(ProjectionAcpInput),
 
@@ -228,7 +238,11 @@ impl std::fmt::Debug for ProjectionAcpInput {
 impl Error {
     /// The typed I/O cause reports full storage; message text is not evidence.
     pub fn is_storage_full(&self) -> bool {
-        matches!(self, Self::Io(cause) if cause.kind() == std::io::ErrorKind::StorageFull)
+        matches!(
+            self,
+            Self::Io(cause) | Self::WalLatched(cause)
+                if cause.kind() == std::io::ErrorKind::StorageFull
+        )
     }
 
     /// Check if this error indicates a key was not found.
@@ -259,6 +273,7 @@ impl Error {
             refused @ (Self::TxnConflict
             | Self::TxnConflictDetails(_)
             | Self::TxnRetryExhausted(_)
+            | Self::WalLatched(_)
             | Self::CommitIndeterminate(_)) => refused,
             other => Self::CommitIndeterminate(Box::new(other)),
         }
@@ -271,6 +286,7 @@ impl Error {
     pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
         match self {
             Self::Io(cause) => cause.commit_outcome(),
+            Self::WalLatched(_) => Some(defra_core::CommitOutcome::NotCommitted),
             Self::CommitIndeterminate(_) => Some(defra_core::CommitOutcome::Indeterminate),
             Self::TxnConflict | Self::TxnConflictDetails(_) | Self::TxnRetryExhausted(_) => {
                 Some(defra_core::CommitOutcome::NotCommitted)
@@ -297,6 +313,7 @@ impl From<regolith::Error> for Error {
     fn from(error: regolith::Error) -> Self {
         match error {
             regolith::Error::Io(cause) => cause.into(),
+            regolith::Error::WalLatched { source } => Self::WalLatched(source.into()),
             other => Self::Backend(other.to_string()),
         }
     }
@@ -401,5 +418,23 @@ mod tests {
         let err = Error::NotFound;
         let cloned = err.clone();
         assert_eq!(err, cloned);
+    }
+
+    #[test]
+    fn wal_latch_keeps_io_facts_and_reports_not_committed() {
+        let error = Error::from(regolith::Error::WalLatched {
+            source: std::io::Error::from_raw_os_error(28),
+        });
+        let Error::WalLatched(cause) = &error else {
+            panic!("latched failure lost: {error:?}")
+        };
+        assert_eq!(cause.kind(), std::io::ErrorKind::StorageFull);
+        assert_eq!(cause.raw_os_error(), Some(28));
+        assert!(error.is_storage_full());
+        assert_eq!(
+            error.commit_outcome(),
+            Some(defra_core::CommitOutcome::NotCommitted)
+        );
+        assert!(!error.is_retriable());
     }
 }

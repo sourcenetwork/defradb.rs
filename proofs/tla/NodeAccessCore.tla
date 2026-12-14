@@ -36,7 +36,7 @@
 \* The Rust code this models:
 \*   - the one decision, autocommit     crates/database/db/src/access/nac.rs DB::check_node_access_as
 \*   - the one decision, in a           crates/database/db/src/access/nac.rs DB::check_node_access_in_txn,
-\*     transaction                        DB::holds_node_permission_in_txn;
+\*     transaction                        DB::decide_node_permissions_in_txn (Go's order in one evaluation);
 \*                                       crates/database/db/src/txn/registry/mod.rs
 \*                                       DbTransactionRegistry::check_node_access_in_txn_as;
 \*                                       crates/database/db/src/txn/registry/lifecycle.rs
@@ -46,8 +46,8 @@
 \*                                       runner of every surface gets the core's answer)
 \*   - a GraphQL request in an          crates/engine/query/src/runner/turn.rs QueryRunner::lent,
 \*     explicit transaction               turn_node_permission; crates/database/db/src/read/lensed/fetcher/mod.rs
-\*                                       LensedDocFetcher::check_node_permission (the core's
-\*                                       holds_node_permission_in_txn, node identity included)
+\*                                       LensedDocFetcher::check_node_permissions (the core's
+\*                                       decide_node_permissions_in_txn, node identity included)
 \*   - a REST document read             crates/engine/query/src/rest/operations.rs
 \*                                       RestOperationsImpl::check_read_access
 \*   - signed block material            crates/database/db/src/block/verify.rs

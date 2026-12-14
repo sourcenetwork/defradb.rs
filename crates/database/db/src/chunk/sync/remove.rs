@@ -21,6 +21,27 @@ pub(crate) async fn remove(
     headstore: &NamespaceView,
     doc_short_id: u64,
 ) -> Result<Option<Removed>> {
+    remove_checked(target, blockstore, headstore, doc_short_id, true).await
+}
+
+/// Like [`remove`], for deleting an old-generation chunk inside the same
+/// transaction that just activated the superseding embedding-switch version.
+pub(crate) async fn remove_superseded(
+    target: &ChunkCollection,
+    blockstore: &NamespaceView,
+    headstore: &NamespaceView,
+    doc_short_id: u64,
+) -> Result<Option<Removed>> {
+    remove_checked(target, blockstore, headstore, doc_short_id, false).await
+}
+
+async fn remove_checked(
+    target: &ChunkCollection,
+    blockstore: &NamespaceView,
+    headstore: &NamespaceView,
+    doc_short_id: u64,
+    require_current: bool,
+) -> Result<Option<Removed>> {
     let collection = &target.collection;
     let Some(doc_id) = crate::docid::map::get_doc_id(&target.systemstore, doc_short_id)
         .await
@@ -36,15 +57,26 @@ pub(crate) async fn remove(
         .await
         .map_err(|e| QueryError::execution(format!("chunk read failed: {e}")))?
         .and_then(|doc| json(&doc));
-    let existed = collection
-        .delete_with_indexes(
-            &target.datastore,
-            &doc_id,
-            doc_short_id,
-            &target.index_manager,
-        )
-        .await
-        .map_err(|e| QueryError::execution(format!("chunk delete error: {e}")))?;
+    let existed = if require_current {
+        collection
+            .delete_with_indexes(
+                &target.datastore,
+                &doc_id,
+                doc_short_id,
+                &target.index_manager,
+            )
+            .await
+    } else {
+        collection
+            .delete_superseded_with_indexes(
+                &target.datastore,
+                &doc_id,
+                doc_short_id,
+                &target.index_manager,
+            )
+            .await
+    }
+    .map_err(|e| QueryError::execution(format!("chunk delete error: {e}")))?;
     if !existed {
         return Ok(None);
     }

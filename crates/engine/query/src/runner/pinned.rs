@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use schema::{CollectionVersion, PolicyDescription};
 
-use crate::collection_provider::CollectionProvider;
+use crate::collection_provider::{CollectionProvider, SchemaEpoch};
 use crate::error::Result;
 
 /// `inner`, except that the version `version_id` names answers lookups of
@@ -44,7 +44,7 @@ impl CollectionProvider for PinnedProvider {
 
     /// No epoch: what this provider answers depends on the request, so a
     /// cache keyed by the schema epoch must not keep it.
-    fn schema_epoch(&self) -> Option<u64> {
+    fn schema_epoch(&self) -> Option<SchemaEpoch> {
         None
     }
 

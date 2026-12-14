@@ -13,17 +13,24 @@
 //! reload drops the old codes first, so they never squeeze the new ones out
 //! (`proofs/tla/VectorMemoryBudget.tla`), and only one search reloads each
 //! generation: the others read codes from storage until it is done.
+//!
+//! Room is first-come, with one exception: a search that keeps being refused
+//! room can take the codes of an index that has gone idle
+//! ([`reclamation`](super::reclamation)). The idle index's bytes go back to
+//! the budget once the searches still reading them let go, and it takes room
+//! again like any other when it is searched or reloaded.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{fence, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
-use kovan::Atom;
+use kovan::{Atom, AtomGuard};
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::RapidHashMap;
 
 use super::codec::NO_CLUSTER;
 use super::pending_cache::PendingCache;
+use super::reclamation::{Activity, Registry, Search};
 use super::reload::Reload;
 use crate::index::error::{Error, Result};
 use crate::index::vector::budget::{Charge, MemoryBudget};
@@ -130,6 +137,9 @@ pub struct CodeCache {
     budget: Arc<MemoryBudget>,
     /// The next reload's ticket.
     reloads: AtomicU64,
+    /// The caches this one may take room from; none outside a node.
+    registry: Weak<Registry>,
+    pub(super) activity: Activity,
 }
 
 /// A cache nothing is refused from, for an index used outside a node.
@@ -167,6 +177,8 @@ pub(super) struct Claim {
 
 #[derive(Debug)]
 pub(super) struct Loaded {
+    /// The index was dropped: nothing is kept or loaded here again.
+    pub(super) detached: bool,
     /// The graph generation the codes were loaded at; `None` until loaded.
     pub(super) generation: Option<u64>,
     /// The reload running, if any: the generation it loads and its ticket.
@@ -188,6 +200,7 @@ impl Loaded {
         loading: Option<Claim>,
     ) -> Self {
         Self {
+            detached: false,
             generation,
             loading,
             codes: Codes::default(),
@@ -214,7 +227,74 @@ impl CodeCache {
             quantizers: Atom::default(),
             budget,
             reloads: AtomicU64::new(0),
+            registry: Weak::new(),
+            activity: Activity::default(),
         }
+    }
+
+    /// A cache that can take room from the idle caches of `registry`.
+    pub(super) fn with_registry(budget: Arc<MemoryBudget>, registry: &Arc<Registry>) -> Self {
+        let mut cache = Self::with_budget(budget);
+        cache.registry = Arc::downgrade(registry);
+        cache
+    }
+
+    /// Counts a search of this index, for the caches of a node with a budget
+    /// to reclaim within.
+    pub(super) fn search(&self) -> Option<Search<'_>> {
+        if self.budget.limit() == 0 {
+            return None;
+        }
+        let registry = self.registry.upgrade()?;
+        (!self.detached()).then(|| Search::begin(self, registry))
+    }
+
+    pub(super) fn detached(&self) -> bool {
+        self.loaded.load().detached
+    }
+
+    /// The codes held, if they can be reclaimed: they hold bytes, and the
+    /// index was last searched at or before `idle_through`. A copy a reload
+    /// has claimed and the copy of a dropped index hold nothing, so neither
+    /// is ever taken.
+    pub(super) fn idle(&self, idle_through: u64) -> Option<AtomGuard<'_, Arc<Loaded>>> {
+        let current = self.loaded.load();
+        let held = current.codes_charge.bytes() + current.misses_charge.bytes();
+        (held > 0 && self.activity.last_search() <= idle_through).then_some(current)
+    }
+
+    /// Swaps out the codes [`idle`](Self::idle) saw, unless they were
+    /// replaced since. A search that began between the idle check and the
+    /// swap changed nothing the swap compares, so the check runs again after
+    /// it and the codes go back if the index is no longer idle
+    /// (`proofs/tla/VectorCacheReclamation.tla` `Restore`).
+    ///
+    /// The generation is kept, so the index fills its working set on demand
+    /// when searched again instead of loading every code at once. The codes
+    /// keep their charge until the last search reading them lets go: the
+    /// room is not handed out twice.
+    pub(super) fn take(&self, current: AtomGuard<'_, Arc<Loaded>>, idle_through: u64) -> bool {
+        let retired = Arc::clone(&current);
+        let empty = Arc::new(Loaded::empty(&self.budget, retired.generation, None));
+        let Ok(published) = self.loaded.compare_and_swap(&current, empty) else {
+            return false;
+        };
+        // Paired with the fence in `Activity::publish`.
+        fence(Ordering::SeqCst);
+        if self.activity.last_search() <= idle_through {
+            return true;
+        }
+        // If the empty copy was itself replaced, a reload or a drop owns the
+        // cache now and the retired codes stay retired.
+        self.loaded.compare_and_swap(&published, retired).is_err()
+    }
+
+    /// Empties the cache of a dropped index for good.
+    pub(super) fn detach(&self) {
+        let mut empty = Loaded::empty(&self.budget, None, None);
+        empty.detached = true;
+        self.loaded.store(Arc::new(empty));
+        self.pending.close();
     }
 
     pub fn budget(&self) -> &Arc<MemoryBudget> {
@@ -265,7 +345,16 @@ impl CodeCache {
     /// A node's code and cluster. The cluster may be another generation's:
     /// a search that finds no record under it reads the node's own.
     pub fn get(&self, id: NodeId) -> Option<Coded> {
+        self.get_at(id, None)
+    }
+
+    /// [`get`](Self::get) for a search reading at `generation`: only codes
+    /// loaded at that generation, so it never ranks by another's.
+    pub(super) fn get_at(&self, id: NodeId, generation: Option<u64>) -> Option<Coded> {
         let loaded = self.loaded.load();
+        if generation.is_some() && generation != loaded.generation {
+            return None;
+        }
         match loaded.codes.get(id) {
             Some((code, cluster)) => Some((code.to_vec(), cluster)),
             None => loaded.misses.get(&id),
@@ -281,14 +370,30 @@ impl CodeCache {
     /// Keeps a code read on a miss, where the budget has room for it and no
     /// reload is waiting for that room.
     pub fn insert(&self, id: NodeId, coded: Coded) {
+        self.insert_at(id, coded, None);
+    }
+
+    /// [`insert`](Self::insert) for a search reading at `generation`, which
+    /// keeps a code only beside codes of that generation. False only when
+    /// the budget refused the code: a reload in progress, another generation
+    /// and a dropped index are not pressure on the budget.
+    pub(super) fn insert_at(&self, id: NodeId, coded: Coded, generation: Option<u64>) -> bool {
         let loaded = self.loaded.load();
-        if loaded.loading.is_some() || loaded.misses.contains_key(&id) {
-            return;
+        if loaded.detached
+            || loaded.loading.is_some()
+            || (generation.is_some() && generation != loaded.generation)
+            || loaded.misses.contains_key(&id)
+        {
+            return true;
         }
         let bytes = coded.0.len() as u64 + MISS_OVERHEAD;
-        if loaded.misses_charge.grow(bytes) && loaded.misses.insert_if_absent(id, coded).is_some() {
+        if !loaded.misses_charge.grow(bytes) {
+            return false;
+        }
+        if loaded.misses.insert_if_absent(id, coded).is_some() {
             loaded.misses_charge.shrink(bytes);
         }
+        true
     }
 
     /// Starts reloading the codes for `generation`, unless they are already
@@ -301,8 +406,10 @@ impl CodeCache {
     /// Publishes a pending-list copy unless a code reload is running, so the
     /// pending copy cannot take the room that reload reserved.
     pub fn publish_pending(&self, next: Arc<super::pending_cache::Copy>) {
-        self.pending
-            .publish_if(next, || self.loaded.load().loading.is_none());
+        self.pending.publish_if(next, || {
+            let loaded = self.loaded.load();
+            !loaded.detached && loaded.loading.is_none()
+        });
     }
 
     /// Whether the codes are at least as new as `generation`.
@@ -350,7 +457,7 @@ impl CodeCache {
         self.loaded.rcu(|current| {
             replaced = None;
             let newer = current.generation.is_none_or(|loaded| loaded < generation);
-            if newer && (claim.is_none() || current.loading == claim) {
+            if !current.detached && newer && (claim.is_none() || current.loading == claim) {
                 replaced = Some(current.clone());
                 fresh.clone()
             } else {
@@ -364,79 +471,5 @@ impl CodeCache {
         // The replaced codes are retired to this thread; reclaim them now
         // rather than holding two copies until the thread retires more.
         kovan::flush();
-    }
-}
-
-/// One [`CodeCache`] per DiskANN index, owned by the database, all charged
-/// to one budget.
-#[derive(Debug)]
-pub struct CodeCaches {
-    by_index: HopscotchMap<(u32, u32), Arc<CodeCache>, RandomState>,
-    budget: Arc<MemoryBudget>,
-}
-
-/// Caches nothing is refused from, for indexes used outside a node.
-impl Default for CodeCaches {
-    fn default() -> Self {
-        Self::new(MemoryBudget::unlimited())
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Test-only: the [`CodeCaches`] this thread built.
-    pub(crate) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-impl CodeCaches {
-    pub fn new(budget: Arc<MemoryBudget>) -> Self {
-        #[cfg(test)]
-        BUILT.with(|built| built.set(built.get() + 1));
-        Self {
-            by_index: HopscotchMap::with_hasher(RandomState::default()),
-            budget,
-        }
-    }
-
-    /// The budget every cache here is charged to.
-    pub fn budget(&self) -> &Arc<MemoryBudget> {
-        &self.budget
-    }
-
-    pub fn get(&self, collection_short_id: u32, index_id: u32) -> Arc<CodeCache> {
-        let key = (collection_short_id, index_id);
-        // Looked up first so a hit allocates no cache to throw away.
-        self.by_index.get(&key).unwrap_or_else(|| {
-            let cache = Arc::new(CodeCache::with_budget(self.budget.clone()));
-            self.by_index.get_or_insert(key, cache)
-        })
-    }
-
-    /// Drops the caches of an index that no longer exists. Nothing rebuilds
-    /// them, since no search can name a dropped index; a search that began
-    /// before the drop and loads a copy afterwards leaves that copy behind.
-    pub fn evict(&self, collection_short_id: u32, index_id: u32) {
-        self.by_index.remove(&(collection_short_id, index_id));
-    }
-
-    /// [`evict`](Self::evict) for every index of a dropped collection.
-    pub fn evict_collection(&self, collection_short_id: u32) {
-        let dropped: Vec<_> = self
-            .by_index
-            .keys()
-            .filter(|(collection, _)| *collection == collection_short_id)
-            .collect();
-        for key in dropped {
-            self.by_index.remove(&key);
-        }
-    }
-
-    /// How many indexes have caches.
-    pub fn len(&self) -> usize {
-        self.by_index.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 }

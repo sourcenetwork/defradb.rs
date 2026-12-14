@@ -8,8 +8,13 @@ reader is, and proves that nobody else becomes one: not a node the genesis did
 not name, not anyone when the host did not opt in, and nobody when the genesis
 arrives again after the document was registered.
 
+Only a collection the host opted in is registered on a receiver whose
+provider is its own; any other replica stays unregistered there.
+
 The code: `genesis_reader` and `register_signed_genesis` in
-`crates/database/db/src/merge/merge_handler/genesis_access.rs`. -/
+`crates/database/db/src/merge/merge_handler/genesis_access.rs`, and the opt-in
+check in `persist_merged_document` in
+`crates/database/db/src/merge/merge_handler/composite_persist.rs`. -/
 namespace EnrollmentGenesis
 open Lean
 
@@ -72,22 +77,62 @@ theorem ordinary_delivery_keeps_private (receiver : Option String) :
 
 /-- Local initial read access is registered only at the first registration of
 a verified genesis that asks for a reader. -/
-def initialReader (first verified : Bool) (reader : Option String) : Option String :=
-  -- The guard holds only for a first registration of a signed genesis.
-  if first && verified then reader else none
+def initialReader (first verified noOwner : Bool) (reader : Option String) : Option String :=
+  -- The guard holds only for a first registration of a signed genesis that
+  -- does not state the document has no owner.
+  if first && verified && !noOwner then reader else none
 
 /-- A genesis that arrives again, after the document is registered, grants
 nothing: an owner's revocation stands. -/
 theorem replay_keeps_revocation (verified : Bool) (reader : Option String) :
-    initialReader false verified reader = none := by
+    initialReader false verified false reader = none := by
   -- `false && _` is `false`, so the guard fails.
   simp [initialReader]
 
 /-- An unsigned genesis grants nothing. -/
 theorem unsigned_grants_nothing (first : Bool) (reader : Option String) :
-    initialReader first false reader = none := by
+    initialReader first false false reader = none := by
   -- `_ && false` is `false`, so the guard fails.
   simp [initialReader]
+
+/-- A no-owner genesis grants no initial reader. -/
+theorem no_owner_never_answers (first verified : Bool) (reader : Option String) :
+    initialReader first verified true reader = none := by
+  -- The no-owner flag fails the reader guard.
+  simp [initialReader]
+
+/-- Whether a receiver on a provider of its own registers a replicated
+genesis's signer as owner: only a verified genesis of a collection the host
+opted in, unless the genesis states the document has no owner. Any other
+replica stays unregistered there. -/
+def registersReplica (access : Access) (verified noOwner : Bool) : Bool :=
+  -- Signed, opted in, and not a statement that the document has no owner.
+  verified && access != .off && !noOwner
+
+/-- A collection the host did not opt in is never registered on a receiver. -/
+theorem off_never_registers (verified : Bool) :
+    registersReplica .off verified false = false := by
+  -- `access != .off` is `false` for `.off`.
+  cases verified <;> rfl
+
+/-- A verified genesis of an opted-in collection that does not state it has no
+owner always registers its signer. -/
+theorem opted_in_registers (access : Access) (h : access ≠ .off) :
+    registersReplica access true false = true := by
+  -- Every access but `.off` passes the opt-in check.
+  cases access <;> simp_all [registersReplica]
+
+/-- A genesis that states it has no owner never registers the signer. -/
+theorem no_owner_never_registers (access : Access) (verified : Bool) :
+    registersReplica access verified true = false := by
+  -- The no-owner flag fails the registration guard.
+  simp [registersReplica]
+
+/-- An unsigned genesis is never registered. -/
+theorem unsigned_never_registers (access : Access) :
+    registersReplica access false false = false := by
+  -- `false && _` is `false`.
+  simp [registersReplica]
 
 -- A lowercase hexadecimal digit, as a provider actor's digest is written.
 def isLowerHex (c : Char) : Bool := c.isDigit || ('a' ≤ c && c ≤ 'f')

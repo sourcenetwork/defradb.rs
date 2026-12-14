@@ -2,9 +2,10 @@
 //! a fetch in progress cannot undo.
 //!
 //! Entries live in a `HopscotchMap`; their insertion order in a `SegQueue`.
-//! An insert that takes the total past the budget evicts the oldest entries
-//! until it is back under. Each entry carries an id, so the queue's record of
-//! a replaced or removed entry never evicts its successor.
+//! An insert reserves its bytes before it stores anything, evicting the oldest
+//! entries until they fit, so the total never passes the budget. Each entry
+//! carries an id, so the queue's record of a replaced or removed entry never
+//! evicts its successor.
 //!
 //! Invalidation bumps a generation before it removes anything. A fetch notes
 //! the generation when it starts and caches its answer only if no
@@ -96,6 +97,9 @@ where
         if bytes > self.budget || self.generation() != generation {
             return false;
         }
+        if !self.reserve(bytes) {
+            return false;
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let entry = Arc::new(Entry {
             id,
@@ -106,7 +110,6 @@ where
         if let Some(old) = self.entries.insert(key.clone(), entry) {
             self.bytes.fetch_sub(old.bytes, Ordering::AcqRel);
         }
-        self.bytes.fetch_add(bytes, Ordering::AcqRel);
         self.order.push((key.clone(), id));
         // An invalidation that began after the check above may have scanned
         // before this entry landed: it must not survive it.
@@ -114,7 +117,7 @@ where
             self.remove_entry(&key, id);
             return false;
         }
-        self.evict();
+        self.trim_order();
         true
     }
 
@@ -168,13 +171,30 @@ where
         }
     }
 
-    fn evict(&self) {
-        while self.bytes() > self.budget {
+    /// Claims `bytes` of the budget, evicting the oldest entries until they
+    /// fit. The counter only grows here, through a compare-exchange under the
+    /// budget check.
+    fn reserve(&self, bytes: usize) -> bool {
+        loop {
+            let held = self.bytes();
+            if held.saturating_add(bytes) <= self.budget {
+                if self
+                    .bytes
+                    .compare_exchange_weak(held, held + bytes, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return true;
+                }
+                continue;
+            }
             let Some((key, id)) = self.order.pop() else {
-                break;
+                return false;
             };
             self.remove_entry(&key, id);
         }
+    }
+
+    fn trim_order(&self) {
         // Records of replaced or removed entries: drop them once they
         // outnumber the live entries, so the queue stays proportional to the
         // cache. A live record met on the way goes back to the end, a second

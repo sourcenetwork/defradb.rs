@@ -74,9 +74,9 @@ fn definition(collection: &str, fields: &[&str]) -> (Cid, Vec<(Cid, Vec<u8>)>) {
         links.push(DAGLink::new(*field, cid));
     }
     let block = Block::new(
-        CrdtDelta::CollectionDefinition(
+        CrdtDelta::CollectionDefinition(Box::new(
             CollectionDefinitionDeltaPayload::new(1).with_name(collection),
-        ),
+        )),
         vec![],
         links,
     );
@@ -290,7 +290,7 @@ fn a_patched_definition_keeps_what_the_delta_cannot_carry() {
             .await
             .unwrap();
         let patch = Block::new(
-            CrdtDelta::CollectionDefinition(CollectionDefinitionDeltaPayload::new(2)),
+            CrdtDelta::CollectionDefinition(Box::new(CollectionDefinitionDeltaPayload::new(2))),
             vec![previous],
             vec![DAGLink::new("body", field_cid)],
         );
@@ -380,7 +380,7 @@ fn a_patched_definition_does_not_unmake_a_view() {
         let previous: Cid = held.schema().version_id.parse().expect("a CID version id");
 
         let patch = Block::new(
-            CrdtDelta::CollectionDefinition(CollectionDefinitionDeltaPayload::new(2)),
+            CrdtDelta::CollectionDefinition(Box::new(CollectionDefinitionDeltaPayload::new(2))),
             vec![previous],
             vec![],
         );

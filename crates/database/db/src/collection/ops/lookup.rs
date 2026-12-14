@@ -145,6 +145,47 @@ where
         self.has_collection(name)
     }
 
+    /// Find the active collection `name` names, reading the store when the
+    /// cache does not hold it.
+    ///
+    /// The cache-first form is [`get_collection`](Self::get_collection); this
+    /// one also answers for a collection this process has not touched yet,
+    /// which is the case a subscription resolving its root collection at open
+    /// hits.
+    pub async fn find_collection_by_name_full(&self, name: &str) -> Result<Option<Collection>>
+    where
+        S: 'static,
+    {
+        if let Some(collection) = self.get_collection(name)? {
+            return Ok(Some(collection));
+        }
+        let (collection, discarded) = self.read_collection_by_name(name).await?;
+        // A read-only transaction holds nothing to roll back; a failed
+        // discard is traced, and the read it served stands.
+        if let Err(error) = discarded {
+            tracing::warn!(%error, %name, "discarding the collection lookup's read transaction failed");
+        }
+        Ok(collection)
+    }
+
+    /// Read the active collection `name` names from the store, in a read-only
+    /// transaction, and say how discarding that transaction went.
+    ///
+    /// The system store view shares the transaction, so it is dropped before
+    /// the discard; a view still open would leave the transaction in use.
+    async fn read_collection_by_name(&self, name: &str) -> Result<(Option<Collection>, Result<()>)>
+    where
+        S: 'static,
+    {
+        let txn = self.new_txn(true).await?;
+        let systemstore = txn.systemstore()?;
+        let collection =
+            crate::collection::loader::query_collection(&txn, &systemstore, name).await;
+        drop(systemstore);
+        let discarded = txn.discard();
+        Ok((collection.map_err(crate::Error::QueryBoundary)?, discarded))
+    }
+
     /// Find a collection by its collection ID (collection version ID).
     ///
     /// This is useful for P2P sync where we receive blocks with collection_version_id
@@ -210,5 +251,21 @@ where
         Ok(CollectionSnapshot::new(
             self.collections.load_clone().by_name(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A store read for a name the cache does not hold releases its read
+    /// transaction: nothing still holds it when it is discarded.
+    #[test]
+    fn a_store_read_by_name_discards_its_transaction_cleanly() {
+        workers::block_on(async {
+            let db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+            let (found, discarded) = db.read_collection_by_name("Missing").await.unwrap();
+            assert!(found.is_none());
+            discarded.unwrap();
+        })
+        .unwrap()
     }
 }
