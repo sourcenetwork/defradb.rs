@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use testo::prelude::*;
 
+/// Go benchmarks only its embedded client. A process per query costs more
+/// than the gap the benchmark measures.
+const OVER_CLI: &str = "Benchmark over the CLI, whose process per query swamps the gap";
+
 /// The `query.benchmarkIndex` op.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +95,13 @@ impl Benchmark {
             .unwrap_or(&self.expected_data)
     }
 
+    /// Why no benchmark runs under `client`, whatever its nodes: the reason
+    /// the CLI's arm of `query_once` gives, and the one `TestCase::execute`
+    /// reports before any setup runs.
+    pub(crate) fn unsupported_under(client: ClientType) -> Option<&'static str> {
+        (client == ClientType::Cli).then_some(OVER_CLI)
+    }
+
     /// How long one run of `query` takes; an error response fails the
     /// benchmark.
     fn timed(&self, state: &State, query: &str) -> crate::Result<Duration> {
@@ -124,13 +135,7 @@ impl Benchmark {
                     response.errors.into_iter().map(|e| e.message).collect();
                 (!messages.is_empty()).then(|| json!(messages))
             }
-            // Go benchmarks only its embedded client. A process per query
-            // costs more than the gap the benchmark measures.
-            ClientType::Cli => {
-                return Err(Failure::unsupported(
-                    "Benchmark over the CLI, whose process per query swamps the gap",
-                ))
-            }
+            ClientType::Cli => return Err(Failure::unsupported(OVER_CLI)),
         };
         match errors {
             Some(errors) => Err(Failure::operation(format!(

@@ -5,7 +5,7 @@ mod remove;
 mod write;
 
 pub(crate) use lookup::Stored;
-pub(crate) use remove::remove;
+pub(crate) use remove::{remove, remove_superseded};
 pub(crate) use write::chunk_document;
 
 use std::sync::Arc;
@@ -143,7 +143,7 @@ pub(crate) struct ChunkWrites<'a, S>
 where
     S: Store + 'static,
 {
-    pub(crate) db: &'a Arc<DB<S>>,
+    pub(crate) db: &'a DB<S>,
     pub(crate) txn: &'a DbTxn<S>,
     pub(crate) context: &'a RequestContext,
     pub(crate) prepared_inputs: Option<&'a PreparedInputMemo>,

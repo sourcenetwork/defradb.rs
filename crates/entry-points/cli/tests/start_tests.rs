@@ -19,10 +19,16 @@ fn default_start_args() -> StartArgs {
         pinc_bind_port: None,
         pinc_public_addrs: None,
         pinc_hubs: None,
+        pinc_hub_ca: None,
         pinc_allowed_peers: None,
+        pinc_max_connections: None,
         max_txn_retries: None,
         store: None,
+        store_profile: None,
         valuelogfilesize: None,
+        store_memory_budget: None,
+        store_block_cache_size: None,
+        store_write_buffer_size: None,
         vector_memory_budget: None,
         no_p2p: None,
         allowed_origins: None,
@@ -66,6 +72,9 @@ fn default_start_args() -> StartArgs {
         p2p_max_active_pushes_per_peer: None,
         max_merge_depth: None,
         query_timeout: None,
+        no_compiled_queries: None,
+        no_compiled_query_sharing: None,
+        compiled_query_cache_bytes: None,
         transaction_idle_timeout: None,
         transaction_cleanup_interval: None,
         query_max_depth: None,
@@ -162,6 +171,26 @@ fn test_apply_to_config_removed_store_is_refused() {
     }
 }
 
+/// `--pinc-hub-ca` is resolved against `rootdir` at the point it is applied:
+/// `Config::load` resolved the file's paths already, and the flag arrives
+/// after, so without this a relative flag reaches pinc relative to the
+/// process's working directory instead.
+#[test]
+fn test_a_relative_hub_ca_flag_resolves_against_the_rootdir() {
+    let mut config = Config {
+        rootdir: "/srv/node".into(),
+        ..Config::default()
+    };
+    let mut args = default_start_args();
+    args.pinc_hub_ca = Some("certs/hub.pem".into());
+    args.apply_to_config(&mut config).expect("the flag applies");
+    assert_eq!(
+        config.net.pinc_hub_ca,
+        Some("/srv/node/certs/hub.pem".into()),
+        "a relative `--pinc-hub-ca` must read the file the config file's own relative paths name, not one in the working directory"
+    );
+}
+
 #[test]
 fn test_apply_to_config_all_flags() {
     let mut config = Config::default();
@@ -172,10 +201,16 @@ fn test_apply_to_config_all_flags() {
         pinc_bind_port: Some(4001),
         pinc_public_addrs: Some(vec!["203.0.113.9:4001".parse().unwrap()]),
         pinc_hubs: Some(vec!["hub1".to_string()]),
+        pinc_hub_ca: Some(std::path::PathBuf::from("/path/to/hub-ca.pem")),
         pinc_allowed_peers: Some(vec!["peer1".to_string()]),
+        pinc_max_connections: Some(8),
         max_txn_retries: Some(10),
-        store: Some("memory".to_string()),
+        store: Some("regolith".to_string()),
+        store_profile: Some("embedded".to_string()),
         valuelogfilesize: Some(2 << 30),
+        store_memory_budget: Some(64 * 1024 * 1024),
+        store_block_cache_size: Some(8 * 1024 * 1024),
+        store_write_buffer_size: Some(2 * 1024 * 1024),
         vector_memory_budget: Some(1 << 20),
         no_p2p: Some(true),
         allowed_origins: Some(vec!["http://localhost:3000".to_string()]),
@@ -221,6 +256,9 @@ fn test_apply_to_config_all_flags() {
         p2p_max_active_pushes_per_peer: Some(3),
         max_merge_depth: Some(2048),
         query_timeout: Some(45),
+        no_compiled_queries: Some(true),
+        no_compiled_query_sharing: Some(true),
+        compiled_query_cache_bytes: Some(32 * 1024 * 1024),
         transaction_idle_timeout: Some(900),
         transaction_cleanup_interval: Some(30),
         query_max_depth: Some(12),
@@ -260,8 +298,15 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.max_concurrent_requests, 500);
     assert_eq!(config.net.peers, vec!["peer1", "peer2"]);
     assert_eq!(config.datastore.max_txn_retries, 10);
-    assert_eq!(config.datastore.store, DatastoreType::Memory);
+    assert_eq!(config.datastore.store, DatastoreType::Regolith);
+    assert_eq!(
+        config.datastore.store_profile,
+        cli::config::StoreProfile::Embedded
+    );
     assert_eq!(config.datastore.valuelogfilesize, Some(2 << 30));
+    assert_eq!(config.datastore.memory_budget, Some(64 * 1024 * 1024));
+    assert_eq!(config.datastore.block_cache_size, Some(8 * 1024 * 1024));
+    assert_eq!(config.datastore.write_buffer_size, Some(2 * 1024 * 1024));
     assert_eq!(config.datastore.vector_memory_budget, 1 << 20);
     assert_eq!(config.datastore.durability, DurabilityMode::Eventual);
     assert_eq!(
@@ -274,7 +319,12 @@ fn test_apply_to_config_all_flags() {
         vec!["203.0.113.9:4001".parse::<std::net::SocketAddr>().unwrap()]
     );
     assert_eq!(config.net.pinc_hubs, vec!["hub1"]);
+    assert_eq!(
+        config.net.pinc_hub_ca,
+        Some(std::path::PathBuf::from("/path/to/hub-ca.pem"))
+    );
     assert_eq!(config.net.pinc_allowed_peers, vec!["peer1"]);
+    assert_eq!(config.net.pinc_max_connections, 8);
     assert!(config.net.p2p_disabled);
     assert_eq!(config.api.allowed_origins, vec!["http://localhost:3000"]);
     assert_eq!(config.api.pubkey_path, "/path/to/pub.key");
@@ -286,6 +336,9 @@ fn test_apply_to_config_all_flags() {
     assert!(config.datastore.at_rest_encryption);
     assert_eq!(config.replicator_retry_intervals, vec![10, 20, 30]);
     assert_eq!(config.api.query_timeout, 45);
+    assert!(!config.api.compiled_queries);
+    assert!(!config.api.compiled_query_sharing);
+    assert_eq!(config.api.compiled_query_cache_bytes, 32 * 1024 * 1024);
     assert_eq!(config.api.transaction_idle_timeout, 900);
     assert_eq!(config.api.transaction_cleanup_interval, 30);
     assert_eq!(config.api.query_max_depth, 12);
@@ -385,7 +438,11 @@ fn orbis_service_identity_is_absent_without_the_flag() {
 const STORAGE_START_FLAGS: &[&str] = &[
     "max-txn-retries",
     "store",
+    "store-profile",
     "valuelogfilesize",
+    "store-memory-budget",
+    "store-block-cache-size",
+    "store-write-buffer-size",
     "vector-memory-budget",
     "no-encryption",
     "default-key-type",
@@ -402,7 +459,9 @@ const P2P_START_FLAGS: &[&str] = &[
     "pinc-bind-port",
     "pinc-public-addrs",
     "pinc-hubs",
+    "pinc-hub-ca",
     "pinc-allowed-peers",
+    "pinc-max-connections",
     "no-p2p",
     "replicator-retry-intervals",
     "p2p-rate-limit-burst",
@@ -445,6 +504,9 @@ const QUERY_START_FLAGS: &[&str] = &[
     "query-max-filter-depth",
     "query-max-fragment-nesting",
     "query-max-join-rows",
+    "no-compiled-queries",
+    "no-compiled-query-sharing",
+    "compiled-query-cache-bytes",
 ];
 
 // Consumed by start/server_acp.rs provider construction.
@@ -552,3 +614,54 @@ fn every_start_flag_has_a_check_or_explicit_runtime_exemption() {
 }
 
 type LocalCallback = fn();
+
+/// `defradb start --pinc-max-connections <n>` with `n` outside 1 to 65536
+/// exits before the node starts, with the config check's words, and writes
+/// nothing under its rootdir: the flag is checked once applied, as
+/// `net.pinc_max_connections` is when the config file is read.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.max_connections")]
+fn start_refuses_a_connection_limit_flag_pinc_cannot_run() {
+    use std::io::Read as _;
+    for limit in ["0", "65537"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("node");
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_defradb"))
+            .arg("--rootdir")
+            .arg(&root)
+            .args(["--url", "127.0.0.1:0", "start", "--store", "memory"])
+            .args(["--no-keyring", "--pinc-max-connections", limit])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run defradb start");
+        // The process's stderr closes when it exits: read it to the end on
+        // a thread, and stop the node if it is still running at the deadline.
+        let mut stderr = child.stderr.take().expect("piped stderr");
+        let (tell, told) = kovan_channel::bounded(1);
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            tell.send(text);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let printed = match told.recv_deadline(deadline) {
+            kovan_channel::RecvDeadline::Msg(printed) => printed,
+            _ => {
+                let _ = child.kill();
+                panic!("defradb start --pinc-max-connections {limit} kept running");
+            }
+        };
+        let status = child.wait().expect("reap defradb start");
+        assert!(
+            !status.success(),
+            "--pinc-max-connections {limit} started: {printed}"
+        );
+        let refused = format!(
+            "invalid config: the pinc connection limit must be between 1 and 65536, not {limit}"
+        );
+        assert!(printed.contains(&refused), "{printed}");
+        assert!(!root.exists(), "a refused start wrote its rootdir");
+    }
+}

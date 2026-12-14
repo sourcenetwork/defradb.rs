@@ -1,28 +1,32 @@
+//! Generation-scoped chunk DocID derivation without the embedding vector.
+
 use db::chunk::id::chunk_doc_id;
 
-fn id(parts: [&str; 4]) -> String {
-    chunk_doc_id(parts[0], parts[1], parts[2], parts[3])
-        .unwrap()
-        .to_string()
-}
-
 #[test]
-fn the_same_parts_give_the_same_id() {
-    let parts = ["col", "bae-parent", "bafy-source", "hash"];
-    assert_eq!(id(parts), id(parts));
-}
+fn chunk_id_is_deterministic_and_generation_scoped() {
+    let gen0_a = chunk_doc_id("col-1", "", "bae-parent", "bafy-src", "hash-1").unwrap();
+    let gen0_b = chunk_doc_id("col-1", "", "bae-parent", "bafy-src", "hash-1").unwrap();
+    assert_eq!(gen0_a, gen0_b);
 
-#[test]
-fn every_part_changes_the_id() {
-    let base = ["col", "bae-parent", "bafy-source", "hash"];
-    for i in 0..base.len() {
-        let mut other = base;
-        other[i] = "other";
-        assert_ne!(id(base), id(other), "part {i}");
+    let gen1 = chunk_doc_id("col-1", "gen-1", "bae-parent", "bafy-src", "hash-1").unwrap();
+    assert_ne!(gen0_a, gen1);
+
+    let other_col = chunk_doc_id("col-2", "", "bae-parent", "bafy-src", "hash-1").unwrap();
+    let other_parent = chunk_doc_id("col-1", "", "bae-other", "bafy-src", "hash-1").unwrap();
+    let other_source = chunk_doc_id("col-1", "", "bae-parent", "bafy-other", "hash-1").unwrap();
+    let other_hash = chunk_doc_id("col-1", "", "bae-parent", "bafy-src", "hash-2").unwrap();
+
+    for other in [other_col, other_parent, other_source, other_hash] {
+        assert_ne!(gen0_a, other);
     }
 }
 
 #[test]
-fn moving_bytes_between_parts_changes_the_id() {
-    assert_ne!(id(["ab", "c", "s", "h"]), id(["a", "bc", "s", "h"]));
+fn chunk_id_framing_prevents_boundary_collisions() {
+    let a = chunk_doc_id("ab", "", "c", "d", "e").unwrap();
+    let b = chunk_doc_id("a", "b", "c", "d", "e").unwrap();
+    let c = chunk_doc_id("a", "", "bc", "d", "e").unwrap();
+    assert_ne!(a, b);
+    assert_ne!(a, c);
+    assert_ne!(b, c);
 }

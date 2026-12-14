@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 
 use crate::doc_stream::DocStream;
 use crate::error::{QueryError, Result};
-use crate::fetcher::{CommitsQueryOptions, DocFetcher, FetchByIdsResult};
+use crate::fetcher::{CommitsQueryOptions, DocFetcher, FetchByIdsResult, RawDocStream};
 use crate::planner::index_selection::IndexScanParams;
 
 /// Wrapper to convert a `&dyn DocFetcher` reference into an owned `DocFetcher`.
@@ -413,5 +413,39 @@ impl DocFetcher for FetcherWrapper {
                     collection_id, e
                 ))
             })
+    }
+
+    async fn open_raw_collection_stream(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> Result<Option<Box<dyn RawDocStream>>> {
+        self.get_fetcher()
+            .open_raw_collection_stream(collection_name, show_deleted, need_doc_id, limit_hint)
+            .await
+    }
+
+    async fn open_raw_index_stream(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> Result<Option<Box<dyn RawDocStream>>> {
+        if !self.indexes {
+            return Ok(None);
+        }
+        self.get_fetcher()
+            .open_raw_index_stream(
+                collection_name,
+                params,
+                show_deleted,
+                need_doc_id,
+                limit_hint,
+            )
+            .await
     }
 }

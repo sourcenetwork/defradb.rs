@@ -14,7 +14,7 @@ use crate::fetch_stats::FetchStats;
 use crate::services;
 use crate::topics::PublishCounters;
 use crate::transport::IDENTITY_DEADLINE;
-use crate::{PincEndpointConfig, PincPeerIdentityResolver, PincTransport, SERVICE_POINTER_LEN};
+use crate::{PincEndpointConfig, PincPeerIdentityResolver, PincTransport};
 use p2p::access::ReplicatorRegistry;
 use p2p::message::{IdentityResponse, PushLogReply};
 use p2p::peer_identity::PeerIdentityResolver as _;
@@ -37,26 +37,25 @@ fn the_peer_id_is_the_hex_of_the_seed_public_key_and_signatures_verify() {
     });
 }
 
+/// Every connection carries each side's signed record, and the peer keeps it:
+/// that record is what lets it dial this node by id later.
 #[test]
-fn a_peer_reads_the_service_record_pointer_another_published() {
+fn a_peer_reads_the_record_another_sent_on_the_connection() {
     run(async {
         let a = TestNode::spawn().await;
         let b = TestNode::spawn().await;
-        let pointer = *b"defra/service-records/1:0123456789abcd";
-        assert_eq!(pointer.len(), SERVICE_POINTER_LEN);
-        b.transport.set_service_pointer(pointer).await.unwrap();
         connect(&a.transport, &b.transport).await;
-        let seen = p2p::rt::time::timeout(IO_TIMEOUT, async {
+        let record = p2p::rt::time::timeout(IO_TIMEOUT, async {
             loop {
-                if let Some(seen) = a.transport.service_pointer(&b.id).await.unwrap() {
-                    return seen;
+                if let Some(record) = a.transport.record(&b.id).await.unwrap() {
+                    return record;
                 }
                 p2p::rt::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
         .expect("b's record reaches a on the connection");
-        assert_eq!(seen, pointer);
+        assert!(!record.is_empty(), "b's record crossed the connection");
         a.shutdown().await;
         b.shutdown().await;
     });

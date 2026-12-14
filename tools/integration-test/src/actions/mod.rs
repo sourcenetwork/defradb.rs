@@ -1,6 +1,7 @@
 mod backup;
 mod block;
 mod collection;
+mod compiled_queries;
 mod dac;
 mod document;
 mod embedding;
@@ -31,16 +32,22 @@ mod wait;
 pub use backup::*;
 pub use block::*;
 pub use collection::*;
+pub use compiled_queries::{CompiledQueryFiles, CompiledQueryReport};
 pub use dac::*;
 pub use document::*;
 pub use embedding::*;
 pub use encrypted_index::*;
 pub use graphql_get::GraphqlGet;
 pub use http_auth::HttpAuth;
-pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub};
+pub use hub::{
+    CliHub, HubSignal, StartCliHub, StopCliHub, WaitForCliHubCarriers, WaitForCliHubRefusal,
+};
 pub use index::*;
 pub use lens::*;
-pub use link::{LinkInRange, LinkOutOfRange, PeerPath};
+pub use link::{
+    LinkCutNextOpen, LinkFailNextOpen, LinkHandles, LinkInRange, LinkOutOfRange, LinkReportedAgain,
+    PeerPath,
+};
 pub use list_actions::ListActions;
 pub use nac::*;
 pub use node::*;
@@ -81,6 +88,9 @@ macro_rules! client_actions {
             )*
 
             /// Every action a test can run, named after the action Go's suite has for it.
+            // This is the scenario wire format; boxing a shared action would
+            // change every typed constructor without changing what tests hold.
+            #[allow(clippy::large_enum_variant)]
             #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Action)]
             #[TState = "State"]
             pub enum Actions {
@@ -198,11 +208,19 @@ client_actions! {
         LensFile,
         StartCliHub,
         StopCliHub,
+        WaitForCliHubRefusal,
+        LinkCutNextOpen,
+        LinkFailNextOpen,
+        LinkHandles,
         LinkInRange,
         LinkOutOfRange,
+        LinkReportedAgain,
         PeerPath,
+        WaitForCliHubCarriers,
         ArmCommitFault,
         StorageStats,
+        CompiledQueryFiles,
+        CompiledQueryReport,
         Connect,
         Parallel,
         AllowStreamPeer,

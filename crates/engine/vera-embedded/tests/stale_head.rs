@@ -34,8 +34,7 @@ resources:
         types:
           - actor
 ";
-/// Past the light client's freshness limit of 30 seconds.
-const STARVED: Duration = Duration::from_secs(32);
+const TRUST_PERIOD: Duration = Duration::from_secs(15);
 
 /// The node's transport, whose finalized headers can be held back.
 struct Starving {
@@ -109,7 +108,10 @@ async fn a_read_at_a_starved_head_waits_for_the_next_revision() {
     )
     .await
     .expect("hosted node");
-    let tuning = AcpTuning::default();
+    let tuning = AcpTuning {
+        trust_period: TRUST_PERIOD,
+        ..AcpTuning::default()
+    };
     let held = Arc::new(AtomicBool::new(false));
     let transport = Arc::new(Starving {
         inner: node.transport(tuning.request_timeout),
@@ -143,7 +145,7 @@ async fn a_read_at_a_starved_head_waits_for_the_next_revision() {
     // The host is starved: no header reaches the light client for longer
     // than its freshness limit.
     held.store(true, Ordering::Relaxed);
-    edge.sleep(STARVED).await;
+    edge.sleep(TRUST_PERIOD + Duration::from_secs(2)).await;
     assert!(provider.decision_state().is_none(), "the head is stale");
 
     let release = {

@@ -11,8 +11,8 @@ use storage::RegolithStore;
 const OWNER_DID: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 const STRANGER_DID: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
 
-fn new_db() -> DB<RegolithStore> {
-    DB::new(RegolithStore::in_memory().unwrap()).unwrap()
+fn new_db() -> std::sync::Arc<DB<RegolithStore>> {
+    std::sync::Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap())
 }
 
 fn acting(did: &str) -> RequestContext {
@@ -81,9 +81,13 @@ fn invalid_schema_keeps_its_error_context() {
 #[test]
 fn caller_without_collection_patch_is_denied() {
     workers::block_on(async {
-        let db = new_db();
-        let manager = Arc::new(NacManager::new(
-            Arc::new(MemoryZanzibarStore::new()),
+        // Bound to the database's store, as `defradb start` builds it: the
+        // owner's add records its `owner` tuple in the creating transaction.
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db =
+            Arc::new(DB::from_arc_with_options(store.clone(), db::DbOptions::default()).unwrap());
+        let manager = Arc::new(NacManager::new_bound(
+            Arc::new(acp::PersistentZanzibarStore::from_store(store)),
             NacConfig::new().with_enabled().with_dev_mode(),
         ));
         manager

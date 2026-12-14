@@ -9,35 +9,39 @@ use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
 
 use super::chunk_forged::{
-    chunk, chunks_of, merge, node_with, stored, write_update, Node, EMBEDDED_SDL,
+    chunks_of, merge, node_with, sourced_chunk, stored, write_sourced_chunk, write_update, Node,
+    EMBEDDED_SDL,
 };
 
 const TEXT: &str = "original text";
 
-async fn untexted_article(node: &Node) -> DocID {
+/// The parent's DocID and the commit of its create, the source a chunk names.
+async fn untexted_article(node: &Node) -> (DocID, String) {
     let articles = node.db.get_collection("Article").unwrap().unwrap();
     let mut doc = Document::new(articles.schema_arc());
     doc.set("title", NormalValue::String("t".into())).unwrap();
-    db::AutoCommitMutator::new(Arc::clone(&node.db))
+    let created = db::AutoCommitMutator::new(Arc::clone(&node.db))
         .create("Article", doc)
         .await
-        .unwrap()
-        .doc_id
+        .unwrap();
+    (
+        created.doc_id,
+        created.commit_cid.expect("a create commits").to_string(),
+    )
 }
 
-/// A chunk with no vector, created on `author` and merged on `peer`.
-async fn merged_chunk(author: &Node, peer: &Node) -> (Collection, DocID, u64) {
-    let parent = untexted_article(peer).await;
+/// A chunk with no vector, created on `author` and merged on `peer`, and the
+/// commit it was cut from.
+async fn merged_chunk(author: &Node, peer: &Node) -> (Collection, DocID, u64, String) {
+    let (parent, source) = untexted_article(peer).await;
     let collection = chunks_of(author);
-    let mut doc = chunk(&collection, &parent, TEXT, &text_hash(TEXT));
-    let (id, short_id, created) =
-        super::merge_handler_tests::create_doc_locally(&author.handler, &collection, &mut doc)
-            .await;
-    let outcome = merge(author, peer, &collection, &created.cid, &id.to_string())
+    let mut doc = sourced_chunk(&collection, &parent, TEXT, &text_hash(TEXT), &source);
+    let (id, short_id, first) = write_sourced_chunk(author, &collection, &mut doc).await;
+    let outcome = merge(author, peer, &collection, &first, &id.to_string())
         .await
         .unwrap();
     assert!(outcome.is_merged(), "{outcome:?}");
-    (collection, id, short_id)
+    (collection, id, short_id, source)
 }
 
 async fn vector_update(
@@ -71,7 +75,7 @@ fn a_vector_that_follows_its_chunk_merges_and_may_change() {
     workers::block_on(async {
         let author = node_with(EMBEDDED_SDL, None).await;
         let peer = node_with(EMBEDDED_SDL, None).await;
-        let (collection, id, short_id) = merged_chunk(&author, &peer).await;
+        let (collection, id, short_id, _) = merged_chunk(&author, &peer).await;
         assert_eq!(vector_of(&peer, &id).await, None);
 
         for vector in [[1.0, 0.0], [0.0, 1.0]] {
@@ -92,7 +96,7 @@ fn a_vector_that_reaches_a_peer_after_the_chunks_delete_is_dropped() {
     workers::block_on(async {
         let author = node_with(EMBEDDED_SDL, None).await;
         let peer = node_with(EMBEDDED_SDL, None).await;
-        let (collection, id, short_id) = merged_chunk(&author, &peer).await;
+        let (collection, id, short_id, _) = merged_chunk(&author, &peer).await;
         let update = vector_update(&author, &collection, &id, short_id, [1.0, 0.0]).await;
         let parent = {
             let chunk = stored(&peer, &chunks_of(&peer), &id).await.unwrap();
@@ -189,7 +193,7 @@ fn a_delta_that_is_no_vector_of_the_declared_length_is_refused() {
                 for stored in [false, true] {
                     let author = node_with(sdl, None).await;
                     let peer = node_with(sdl, None).await;
-                    let (collection, id, short_id) = merged_chunk(&author, &peer).await;
+                    let (collection, id, short_id, _) = merged_chunk(&author, &peer).await;
                     let before = match stored {
                         true => {
                             let update =
@@ -232,22 +236,20 @@ fn a_refused_delta_is_refused_in_any_order() {
         for bad_first in [true, false] {
             let author = node_with(INDEXED_SDL, None).await;
             let peer = node_with(INDEXED_SDL, None).await;
-            let (collection, id, short_id) = merged_chunk(&author, &peer).await;
+            let (collection, id, short_id, source) = merged_chunk(&author, &peer).await;
             let other = node_with(INDEXED_SDL, None).await;
             let good = vector_update(&author, &collection, &id, short_id, [1.0, 0.0]).await;
-            // Made from the same first block, so neither is behind the other.
-            let mut doc = chunk(
+            // The same chunk again: one DocID, so neither is behind the other.
+            let mut doc = sourced_chunk(
                 &collection,
                 &parent_of(&peer, &id).await,
                 TEXT,
                 &text_hash(TEXT),
+                &source,
             );
-            let (_, other_short, _) = super::merge_handler_tests::create_doc_locally(
-                &other.handler,
-                &chunks_of(&other),
-                &mut doc,
-            )
-            .await;
+            let (other_id, other_short, _) =
+                write_sourced_chunk(&other, &collection, &mut doc).await;
+            assert_eq!(other_id, id, "the same chunk");
             let bad = update_to(
                 &other,
                 &chunks_of(&other),

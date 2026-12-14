@@ -38,6 +38,7 @@ where
     /// Migration contexts keyed by `"{collection_id}:{version_id}"`, as one
     /// snapshot per committed migration-graph generation.
     migration_cache: MigrationCache,
+    index_dedup_limit: usize,
 }
 
 impl<S> LensedAutoCommitFetcher<S>
@@ -49,7 +50,15 @@ where
         Self {
             db,
             migration_cache: MigrationCache::default(),
+            index_dedup_limit: crate::read::sagax_raw::MAX_INDEX_DEDUP_IDS,
         }
+    }
+
+    /// Cap the distinct documents a raw index scan tracks before the query
+    /// is handed to the general engine.
+    pub fn with_index_dedup_limit(mut self, limit: usize) -> Self {
+        self.index_dedup_limit = limit;
+        self
     }
 
     /// Build a lightweight fetcher for use by a `DocStream` that outlives a
@@ -60,6 +69,7 @@ where
         Self {
             db: self.db.clone(),
             migration_cache: MigrationCache::default(),
+            index_dedup_limit: self.index_dedup_limit,
         }
     }
 }
@@ -418,5 +428,52 @@ where
         nac.check_permission(identity, acp::nac::NodePermission::DacBypass)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
+    }
+
+    async fn open_raw_collection_stream(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        let scope =
+            crate::read::sagax_raw::AutocommitScope::begin(&self.db, collection_name).await?;
+        if self.load_migration_context(scope.collection()).await?.1 {
+            scope.discard();
+            return Ok(None);
+        }
+        scope
+            .collection_stream(show_deleted, need_doc_id, limit_hint)
+            .await
+    }
+
+    async fn open_raw_index_stream(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        let scope =
+            crate::read::sagax_raw::AutocommitScope::begin(&self.db, collection_name).await?;
+        if self.load_migration_context(scope.collection()).await?.1 {
+            scope.discard();
+            return Ok(None);
+        }
+        scope
+            .index_stream(
+                params,
+                crate::read::sagax_raw::RawIndexStreamOpts {
+                    show_deleted,
+                    need_doc_id,
+                    limit_hint,
+                    lens_store: Some(self.db.lens_store()),
+                    check_owed: true,
+                    dedup_limit: self.index_dedup_limit,
+                },
+            )
+            .await
     }
 }
