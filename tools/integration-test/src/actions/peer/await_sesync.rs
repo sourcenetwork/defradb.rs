@@ -49,8 +49,8 @@ impl Op for WaitForSESync {
             .iter()
             .map(|id| id.as_str().to_owned())
             .collect();
-        state
-            .block_on(events.se_synced_harness(&doc_ids, MERGE_EVENT))
+        events
+            .se_synced_harness(&doc_ids, MERGE_EVENT)
             .map_err(Failure::operation)?;
         Ok(json!({}))
     }

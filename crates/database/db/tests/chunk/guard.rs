@@ -1,4 +1,4 @@
-use db::chunk::guard::{check_chunk_merge, ChunkMergeError};
+use db::chunk::guard::{check_chunk_merge, check_vector_delta, ChunkMergeError};
 use db::chunk::hash::text_hash;
 use document::{Document, NormalValue};
 
@@ -116,16 +116,19 @@ fn a_chunk_whose_text_or_hash_is_not_a_string_is_refused() {
     }
 }
 
-fn embedded_chunk(vector: Option<NormalValue>) -> Document {
-    let chunks = query::parse_sdl(
+fn embedded_chunks() -> schema::CollectionVersion {
+    query::parse_sdl(
         r#"type Article { body: String @chunk body_v: [Float32!] @embedding(fields: ["body"]) }"#,
     )
     .unwrap()
     .into_iter()
     .find(|c| c.name == "Article__body_chunk")
-    .expect("chunk collection");
+    .expect("chunk collection")
+}
+
+fn embedded_chunk(vector: Option<NormalValue>) -> Document {
     let text = "Some text.";
-    let mut doc = Document::new(chunks);
+    let mut doc = Document::new(embedded_chunks());
     doc.set("_sourceID", NormalValue::String("bae-p".into()))
         .unwrap();
     doc.set("text", NormalValue::String(text.into())).unwrap();
@@ -188,4 +191,22 @@ fn a_vector_delta_may_replace_the_chunks_whatever_its_writer() {
         check_chunk_merge(Some(&old), &moved, false),
         Err(db::Error::ChunkMerge(ChunkMergeError::Changed(field))) if field == "_sourceID"
     ));
+}
+
+#[test]
+fn a_chunk_with_non_float_vector_is_refused() {
+    // The delta decides, so this is where a value that is no vector is refused.
+    let chunks = embedded_chunks();
+    for bogus in [
+        NormalValue::Null,
+        NormalValue::String("not a vector".into()),
+        NormalValue::Int(42),
+        NormalValue::Float64Array(Vec::new()),
+        NormalValue::Float64Array(vec![f64::NAN]),
+    ] {
+        assert!(matches!(
+            check_vector_delta(&chunks, "body_v", &bogus),
+            Err(db::Error::ChunkMerge(ChunkMergeError::NotVector { field, .. })) if field == "body_v"
+        ));
+    }
 }

@@ -434,6 +434,7 @@ fn a_document_that_states_no_owner_is_never_given_one() {
 /// its own actor registers nobody for one that states it has no owner, and
 /// owes nothing on it.
 #[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis.no_owner")]
 fn a_replica_registering_receiver_registers_nobody_for_a_document_with_no_owner() {
     workers::block_on(async {
         let chain = public_absence();

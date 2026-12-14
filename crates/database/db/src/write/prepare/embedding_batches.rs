@@ -26,13 +26,19 @@ where
     resolve_in_windows(db.remote_inputs().embeddings(), memo, requests).await
 }
 
+/// Says what a wave already holds for a request, so the service is not asked
+/// for it again.
+trait HoldsAnswer: Fn(&PreparedInputRequest) -> Option<Arc<[u8]>> {}
+
+impl<F> HoldsAnswer for F where F: Fn(&PreparedInputRequest) -> Option<Arc<[u8]>> + ?Sized {}
+
 type SplitWindow<'a> = (
     Vec<Option<Arc<[u8]>>>,
     Vec<(usize, &'a PreparedInputRequest)>,
 );
 
 fn split_window<'a>(
-    held: impl Fn(&PreparedInputRequest) -> Option<Arc<[u8]>>,
+    held: impl HoldsAnswer,
     window: &[&'a PreparedInputRequest],
 ) -> SplitWindow<'a> {
     let mut answers = vec![None; window.len()];

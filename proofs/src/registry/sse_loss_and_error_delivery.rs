@@ -59,6 +59,29 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "tools/integration-test/tests/testo/subscription/with_origin.rs a_subscription_skips_the_updates_its_own_origin_made",
     },
     Property {
+        // A subscription whose root field is a plain collection selection
+        // resolves that collection's stable ID when the stream opens and
+        // skips, before any query, an update another collection published.
+        // The comparison reads `observation_collection_id`, so a chunk
+        // rebuild or a merge of the subscribed collection still delivers.
+        family: "SSE loss and error delivery",
+        name: "INV_NoQueryForOther / INV_SameSkipped: a subscription runs no query for another collection's update, and never skips one of its own, a chunk rebuild or a merge included",
+        axis: Tla,
+        anchor: "crates/engine/query/src/subscription.rs subscription_accepts_collection, subscription_collection_name, subscription_collection_filter; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse, subscription_collection_id; crates/entry-points/ffi/src/query/exec.rs subscribe; crates/foundation/events/src/event.rs Update::observation_collection_id",
+        model_ref: "MC_SubscriptionCollection_{Green,Red_ByVersionId,Red_SkipAll,Red_NoFilter}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/subscription/with_collection.rs another_collections_update_is_skipped_before_its_query, a_merged_update_of_the_subscribed_collection_is_delivered, a_live_views_subscription_skips_no_source_update; crates/database/db/tests/stream/delivery.rs another_collections_update_runs_no_query_and_a_merge_of_its_own_does; crates/surfaces/http/tests/subscription_collection_skip.rs another_collections_update_runs_no_query, a_chunk_rebuild_or_merge_of_the_subscribed_collection_still_runs_its_query",
+    },
+    Property {
+        family: "SSE loss and error delivery",
+        name: "collection_skip_only_other / no_name_skips_nothing / same_collection_queried / version_id_would_be_skipped: the collection filter skips exactly another collection's update, never one of the subscribed collection's, and an unknown collection skips nothing",
+        axis: Lean,
+        anchor: "crates/engine/query/src/subscription.rs subscription_accepts_collection",
+        model_ref: "SseDelivery (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/query/src/subscription.rs the_collection_filter_skips_only_another_collection, a_plain_root_select_names_its_collection_and_no_other_shape_does",
+    },
+    Property {
         family: "SSE loss and error delivery",
         name: "origin_skips_only_own / untagged_subscription_skips_nothing / untagged_update_reaches_all / own_update_skipped / origin_never_hides_loss / others_unchanged: a subscription skips exactly the updates carrying its own tag, whatever their query would answer, never hides a loss, and answers every other update as without a tag",
         axis: Lean,

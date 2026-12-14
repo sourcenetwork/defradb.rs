@@ -77,8 +77,10 @@ where
 {
     /// Gives every chunk this node owes a vector its vector now, but those
     /// that fail, which stay owed. The first failure is returned.
-    pub async fn drain_chunk_embeddings(&self) -> Result<()> {
-        drain_all(self, Arc::new(ChunkEmbedding::default())).await
+    pub async fn drain_chunk_embeddings(&self) -> crate::Result<()> {
+        drain_all(self, Arc::new(ChunkEmbedding::default()))
+            .await
+            .map_err(Into::into)
     }
 }
 

@@ -87,13 +87,16 @@ where
         F: NacWrite<Fut> + MaybeSendSync + 'static,
         Fut: Future<Output = crate::Result<T>> + MaybeSend + 'static,
     {
-        let nac = Arc::clone(&self.nac);
         let config = self.config.clone();
         let transaction_store_bound = self.transaction_store_bound;
         let op = Arc::new(op);
+        // The attempt runs over a store of its own, with a policy snapshot of
+        // its own: a body this try writes is not published to the shared
+        // snapshot until the commit succeeds (the reload below), so an
+        // aborted attempt leaves the shared cache as it was.
         let attempt = move |store: Arc<dyn ZanzibarStore>| {
             let manager = Arc::new(NacManager {
-                nac: Arc::new(nac.scoped(store)),
+                nac: Arc::new(acp::nac::NodeACP::new(store)),
                 config: config.clone(),
                 transaction_store_bound,
                 edge: Arc::new(super::edge::EdgeGrants::new()),

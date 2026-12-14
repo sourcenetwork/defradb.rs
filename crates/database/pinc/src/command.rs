@@ -93,6 +93,14 @@ pub enum Command {
     ConnectedPeers {
         reply: Reply<Vec<PeerId>>,
     },
+    /// The record this node holds for `peer_id`, as its record stream
+    /// delivered it. Test-only: the endpoint verifies a record before it uses
+    /// it, so a test can check that one crossed a connection and is signed.
+    #[cfg(test)]
+    Record {
+        peer_id: PeerId,
+        reply: Reply<Option<Vec<u8>>>,
+    },
     /// Resolves once `peer_id` holds a connection; dropped when the reply's
     /// receiver goes.
     WaitConnected {
@@ -114,14 +122,6 @@ pub enum Command {
     },
     NetworkChange {
         reply: Reply<()>,
-    },
-    SetServicePointer {
-        pointer: [u8; super::SERVICE_POINTER_LEN],
-        reply: Reply<()>,
-    },
-    ServicePointer {
-        peer_id: PeerId,
-        reply: Reply<Option<Vec<u8>>>,
     },
     /// Open a `tag` stream to `peer_id`, write `body`, and handle the reply
     /// as `outbound` says.

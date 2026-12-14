@@ -10,7 +10,7 @@
 
 use async_trait::async_trait;
 use query::error::{QueryError, Result as QueryResult};
-use query::fetcher::{CollectionProvider, ViewStamp};
+use query::fetcher::{CollectionProvider, SchemaEpoch, ViewStamp};
 use schema::{CollectionVersion, PolicyDescription};
 use std::sync::Arc;
 use storage::corekv::Store;
@@ -61,12 +61,12 @@ where
             .map_err(|e| QueryError::execution(e.to_string()))
     }
 
-    /// The committed collection set's epoch; every swap of the process-wide
-    /// cache advances it. `TxnCollectionProvider` deliberately keeps the
-    /// `None` default: a transaction may see uncommitted schema changes that
-    /// no committed epoch describes.
-    fn schema_epoch(&self) -> Option<u64> {
-        Some(self.db.schema_epoch())
+    /// The process-wide collection cache's epoch; every swap of the cache
+    /// advances it, and it starts at zero on every process start. It is a
+    /// `SchemaEpoch::Process`, so it never matches the persisted version a
+    /// `TxnCollectionProvider` reports, which is a `SchemaEpoch::Committed`.
+    fn schema_epoch(&self) -> Option<SchemaEpoch> {
+        Some(SchemaEpoch::Process(self.db.schema_epoch()))
     }
 
     async fn get_collection_by_version_id(
@@ -100,6 +100,12 @@ where
     db: Arc<DB<S>>,
     /// The transaction lent to it; whoever lent it keeps it.
     shared_txn: std::sync::Weak<DbTxn<S>>,
+    /// The committed view this transaction answers from, resolved once per
+    /// provider. A read-only transaction's snapshot never moves, so the view
+    /// is fixed for its whole life: every statement after the first is one
+    /// pointer clone. `None` is settled for a transaction that is not
+    /// read-only or pinned a version, which own their view.
+    view: regolith::sync::OnceCell<Option<Arc<collection::views::SchemaView>>>,
 }
 
 impl<S> TxnCollectionProvider<S>
@@ -111,6 +117,7 @@ where
         Self {
             db,
             shared_txn: Arc::downgrade(shared_txn),
+            view: regolith::sync::OnceCell::new(),
         }
     }
 
@@ -118,6 +125,44 @@ where
         self.shared_txn
             .upgrade()
             .ok_or_else(|| QueryError::execution("transaction already consumed"))
+    }
+
+    /// The committed view a read-only `txn` answers from, resolved once per
+    /// provider. A read-only transaction sees exactly the committed
+    /// definitions of its snapshot, and every catalog write advanced the
+    /// committed schema version in the transaction that made it, so one
+    /// version names its whole view. `None` for a transaction that is not
+    /// read-only or pinned a version: those answer their own view.
+    async fn committed_view(
+        &self,
+        txn: &LentTxn<S>,
+    ) -> QueryResult<Option<Arc<collection::views::SchemaView>>> {
+        if let Some(view) = self.view.get() {
+            return Ok(view.clone());
+        }
+        let view = self.resolve_view(txn).await?;
+        // Settlement is idempotent: a read-only snapshot cannot answer two
+        // views, so the value another lookup stored is this one.
+        self.view.set(view.clone()).ok();
+        Ok(view)
+    }
+
+    async fn resolve_view(
+        &self,
+        txn: &LentTxn<S>,
+    ) -> QueryResult<Option<Arc<collection::views::SchemaView>>> {
+        if !txn.is_readonly().map_err(snapshot_error)? || txn.pinned_version().is_some() {
+            return Ok(None);
+        }
+        let Some(version) = txn.schema_version().await.map_err(snapshot_error)? else {
+            return Ok(None);
+        };
+        self.db
+            .schema_views
+            .collections(txn, version)
+            .await
+            .map(Some)
+            .map_err(snapshot_error)
     }
 }
 
@@ -130,6 +175,13 @@ where
     async fn get_collection(&self, name: &str) -> QueryResult<Option<Arc<CollectionVersion>>> {
         let txn = self.txn()?;
         if txn.is_readonly().map_err(snapshot_error)? {
+            // A read-only transaction answers the committed view of the version
+            // its snapshot sees, which is one shared cache read once it is
+            // warm: no name read, no definition decode and no index status
+            // load per collection per statement.
+            if let Some(view) = self.committed_view(&txn).await? {
+                return Ok(view.get(name));
+            }
             let systemstore = txn.systemstore().map_err(snapshot_error)?;
             return Ok(
                 collection::loader::query_collection(&txn, &systemstore, name)
@@ -157,6 +209,29 @@ where
         Ok(self.db.query_schema(name))
     }
 
+    /// The committed schema version a read-only transaction's snapshot sees,
+    /// once this provider has resolved its view.
+    ///
+    /// The value is the persisted `SCHEMA_VERSION_KEY`, a
+    /// `SchemaEpoch::Committed`, which never keys the same head slot as the
+    /// process-wide epoch `DbCollectionProvider` reports. `request_schema`
+    /// reads it before listing, and the runner gives each statement a fresh
+    /// provider, so a statement's schema lookup that runs before anything
+    /// resolved the view finds no epoch and is served by the build kept for
+    /// its collections: the shared view's. A transaction that is not
+    /// read-only or has written a catalog key reports no epoch and builds its
+    /// own view.
+    fn schema_epoch(&self) -> Option<SchemaEpoch> {
+        // The version this provider's own snapshot resolved, never the one the
+        // cache now holds: an older read-only snapshot must not be served the
+        // newer view's build. Until the view is resolved there is nothing to
+        // name, and the caller materializes as it did before.
+        self.view
+            .get()?
+            .as_ref()
+            .map(|view| SchemaEpoch::Committed(view.version()))
+    }
+
     /// The transaction's own stamp and the committed epoch: the view reads
     /// the transaction's snapshot and writes, its pin, and the committed
     /// collections a writable transaction falls back to.
@@ -167,6 +242,9 @@ where
 
     async fn list_collections(&self) -> QueryResult<Vec<String>> {
         let txn = self.txn()?;
+        if let Some(view) = self.committed_view(&txn).await? {
+            return Ok(view.names());
+        }
         let mut names: rapidhash::RapidHashSet<String> =
             if txn.is_readonly().map_err(snapshot_error)? {
                 Default::default()
@@ -219,6 +297,9 @@ where
         version_id: &str,
     ) -> QueryResult<Option<Arc<CollectionVersion>>> {
         let txn = self.txn()?;
+        // Not from the shared view: it is built from the collection name
+        // keys, and a version a migration created has none until it is made
+        // active, so a lookup by version id must read the store.
         let systemstore = txn.systemstore().map_err(snapshot_error)?;
         let shared = txn.shared_collection_by_version_id(version_id);
         collection::loader::load_query_schema_by_version_id(

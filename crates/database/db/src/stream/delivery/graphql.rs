@@ -7,8 +7,9 @@ use futures::Stream;
 use identity::Did;
 use query::executor::{QueryRequest, QueryResponse};
 use query::subscription::{
-    open_failure, response_has_data, subscription_accepts_doc_id, subscription_accepts_origin,
-    subscription_doc_ids_with_limits, subscription_to_scoped_query_with_limits, OpenFailure,
+    open_failure, response_has_data, subscription_accepts_collection, subscription_accepts_doc_id,
+    subscription_accepts_origin, subscription_doc_ids_with_limits,
+    subscription_to_scoped_query_with_limits, OpenFailure,
 };
 use query::QueryLimits;
 
@@ -31,6 +32,13 @@ pub struct SubscriptionRequest {
     pub context: RequestContext,
     /// The node's query limits.
     pub limits: QueryLimits,
+    /// The stable ID of the collection the root selection reads, resolved
+    /// once when the stream opens (see
+    /// [`subscription_collection_filter`](query::subscription::subscription_collection_filter)):
+    /// an update of any other collection is skipped before its query. `None`,
+    /// for a shape that names no collection, a view, or a collection that
+    /// could not be resolved, skips nothing.
+    pub collection_id: Option<String>,
 }
 
 impl SubscriptionRequest {
@@ -54,7 +62,8 @@ impl SubscriptionRequest {
 /// update events before it calls this, so no update committed after the
 /// subscription was registered is lost. Each update runs the subscription
 /// scoped to the changed document through `queries`, unless the update
-/// carries the subscriber's own origin tag: that one is skipped before any
+/// carries the subscriber's own origin tag or comes from a collection other
+/// than [`SubscriptionRequest::collection_id`]: those are skipped before any
 /// query.
 ///
 /// The request first runs once as a plain request: one it refuses as invalid
@@ -129,6 +138,14 @@ where
                     continue;
                 };
                 if !subscription_accepts_origin(request.context.origin(), update.origin.as_deref()) {
+                    continue;
+                }
+                // The stable ID: a chunk rebuild and a merge carry a version
+                // ID in `collection_id`.
+                if !subscription_accepts_collection(
+                    request.collection_id.as_deref(),
+                    update.observation_collection_id(),
+                ) {
                     continue;
                 }
                 if !subscription_accepts_doc_id(doc_ids.as_deref(), &update.doc_id) {

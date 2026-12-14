@@ -333,6 +333,90 @@ where
                     Ok(false)
                 }
 
+                RelationExpression::FixedTargetUserset {
+                    target_resource,
+                    target_object_id,
+                    computed_relation,
+                } => {
+                    trace.add_step(EvaluationStep {
+                        expression_type: "FixedTargetUserset".to_string(),
+                        resource: resource.to_string(),
+                        object_id: object_id.to_string(),
+                        relation: relation.to_string(),
+                        result: StepResult::Continuing,
+                        details: Some(format!(
+                            "Checking '{computed_relation}' on {target_resource}:{target_object_id}"
+                        )),
+                    });
+
+                    // One budget charge, as `evaluate_expr_inner` charges for
+                    // the same arm, so an explanation consumes the same steps
+                    // a check does (a cycle included).
+                    cache.budget.charge()?;
+                    let node_id = NodeId::new(target_resource, target_object_id, computed_relation);
+                    if trail.contains(&node_id) {
+                        trace.add_step(EvaluationStep {
+                            expression_type: "FixedTargetUserset target".to_string(),
+                            resource: target_resource.to_string(),
+                            object_id: target_object_id.to_string(),
+                            relation: computed_relation.to_string(),
+                            result: StepResult::Skipped,
+                            details: Some("Cycle detected".to_string()),
+                        });
+                        trace.add_step(EvaluationStep {
+                            expression_type: "FixedTargetUserset (result)".to_string(),
+                            resource: resource.to_string(),
+                            object_id: object_id.to_string(),
+                            relation: relation.to_string(),
+                            result: StepResult::Denied,
+                            details: Some("The fixed target cycles back".to_string()),
+                        });
+                        return Ok(false);
+                    }
+                    let new_trail = trail.with_node(node_id);
+
+                    let target_expr = self.lookup.get_expression(
+                        policy_id,
+                        target_resource,
+                        computed_relation,
+                    )?;
+
+                    let granted = self
+                        .evaluate_expr_cached(
+                            policy_id,
+                            target_resource,
+                            target_object_id,
+                            computed_relation,
+                            subject,
+                            target_expr,
+                            new_trail,
+                            cache.clone(),
+                        )
+                        .await?
+                        .0;
+
+                    trace.add_step(EvaluationStep {
+                        expression_type: "FixedTargetUserset (result)".to_string(),
+                        resource: resource.to_string(),
+                        object_id: object_id.to_string(),
+                        relation: relation.to_string(),
+                        result: if granted {
+                            StepResult::Granted
+                        } else {
+                            StepResult::Denied
+                        },
+                        details: Some(if granted {
+                            format!(
+                                "Found permission via {target_resource}:{target_object_id}#{computed_relation}"
+                            )
+                        } else {
+                            "The fixed target grants nothing".to_string()
+                        }),
+                    });
+
+                    Ok(granted)
+                }
+
                 RelationExpression::Union(exprs) => {
                     trace.add_step(EvaluationStep {
                         expression_type: "Union".to_string(),

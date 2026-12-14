@@ -293,11 +293,11 @@ where
     }
     let actor = actor.cloned().unwrap_or_else(Did::wildcard);
     match fetcher
-        .check_bound_node_permission(&actor, permission, false)
+        .check_bound_node_permissions(&actor, &[permission], false)
         .await?
     {
-        Some(true) => Ok(()),
-        Some(false) => Err(crate::Error::NotAuthorized {
+        Some(acp::nac::NodeDecision::Granted) => Ok(()),
+        Some(acp::nac::NodeDecision::Refused(permission)) => Err(crate::Error::NotAuthorized {
             permission: permission.as_str().to_owned(),
         }
         .into()),

@@ -159,7 +159,7 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<JsonValue> {
 }
 
 /// Go's `encoding/json` error for a NaN or an infinity in a result.
-fn non_finite(f: f64) -> QueryError {
+pub(crate) fn non_finite(f: f64) -> QueryError {
     QueryError::execution(
         document::Error::NonFiniteFloat(document::encoding::go_non_finite(f).to_owned())
             .to_string(),

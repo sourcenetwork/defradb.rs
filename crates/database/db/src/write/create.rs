@@ -83,7 +83,7 @@ where
 /// KMS configured, the block builder then asks the memo for each key.
 pub(crate) fn seed_identity<S>(db: &DB<S>, doc: &mut Document, identity: DocRef)
 where
-    S: Store + 'static,
+    S: Store,
 {
     if doc.write_preparation().is_some() {
         return;

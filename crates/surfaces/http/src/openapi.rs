@@ -9,9 +9,10 @@
 //!
 //! Two things the generated operations do not have yet, because the table
 //! carries no request or response types: a request body, and a typed success
-//! response. Both say so in the document rather than staying silent. The error
-//! response is Go's `#/components/responses/error`, so the envelope is right
-//! even while the bodies are not.
+//! response. Both say so in the document rather than staying silent. A
+//! generated operation declares the JSON envelope returned by `HttpError`;
+//! axum extractor rejections and the empty timeout and admitted-task failure
+//! responses are not that envelope.
 //!
 //! The document declares [`OPENAPI_VERSION`]; Go's is 3.0.3 and its schemas are
 //! written in that dialect, so this one is too until the schemas are derived
@@ -74,9 +75,46 @@ pub fn document() -> Value {
     }
     doc["paths"] = paths;
     doc["openapi"] = json!(OPENAPI_VERSION);
+    add_rust_error_response(&mut doc);
     describe_bearer_scheme(&mut doc);
     add_missing_tags(&mut doc);
     doc
+}
+
+/// The JSON envelope returned by `HttpError`: `error` is always present, `code`
+/// and `outcome` only when the refusal carries one. Go's `error` response stays
+/// untouched for Go's operations.
+///
+/// The schema below restates the fields of `ErrorResponse` by hand, because the
+/// error type carries no schema derive yet (#3263): rename or add a field there
+/// and this must change with it. `outcome` lists the two values `wire_parts`
+/// can put on the wire, `of_commit`'s and `StorageFull`'s, not every
+/// `WriteOutcome` variant.
+fn add_rust_error_response(doc: &mut Value) {
+    doc["components"]["schemas"]["rust_error"] = json!({
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+            "error": { "type": "string" },
+            "code": {
+                "type": "string",
+                "description": "A stable refusal code, when the handler classifies the error."
+            },
+            "outcome": {
+                "type": "string",
+                "enum": ["aborted", "indeterminate"],
+                "description": "Whether a failed write is known not to have committed, or its commit state is unknown."
+            }
+        }
+    });
+    doc["components"]["responses"]["rust_error"] = json!({
+        "description": "The JSON error envelope returned by the Rust `HttpError` type. It does not describe axum extractor rejections or the empty timeout and admitted-task failure responses.",
+        "content": {
+            "application/json": {
+                "schema": { "$ref": "#/components/schemas/rust_error" }
+            }
+        }
+    });
 }
 
 /// Go's bearer scheme says authentication is optional unless DAC or NAC is
@@ -166,7 +204,7 @@ fn operation(row: &Route, path: &str, method: &str) -> Value {
             "200": {
                 "description": "The operation's result. No response schema is derived yet (#3263)."
             },
-            "default": { "$ref": "#/components/responses/error" }
+            "default": { "$ref": "#/components/responses/rust_error" }
         },
         "x-defra-permission": permission_name(&row.permission),
     });
@@ -201,11 +239,12 @@ fn responses_for(path: &str, operation: &mut Value) {
             });
         }
         "/graphql/ws" => {
-            operation["responses"] = json!({
-                "501": {
-                    "description": "Not Implemented: subscriptions over a WebSocket are not served yet."
-                },
-                "default": { "$ref": "#/components/responses/error" }
+            operation["responses"]
+                .as_object_mut()
+                .expect("generated responses are an object")
+                .remove("200");
+            operation["responses"]["501"] = json!({
+                "description": "Not Implemented: subscriptions over a WebSocket are not served yet."
             });
         }
         _ => {}
@@ -408,6 +447,44 @@ mod tests {
                 row.path
             );
         }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.http.openapi")]
+    fn generated_operations_use_the_rust_error_envelope() {
+        let document = document();
+        assert_eq!(
+            document["components"]["responses"]["rust_error"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/rust_error"
+        );
+        let schema = &document["components"]["schemas"]["rust_error"];
+        assert_eq!(schema["required"], json!(["error"]));
+        assert_eq!(schema["properties"]["error"]["type"], "string");
+        assert_eq!(schema["properties"]["code"]["type"], "string");
+        assert_eq!(
+            schema["properties"]["outcome"]["enum"],
+            json!(["aborted", "indeterminate"])
+        );
+
+        let go: Value = serde_json::from_str(OPENAPI_GO).expect("the pinned Go document parses");
+        let mut generated_operations = 0;
+        for (path, item) in document["paths"].as_object().expect("paths") {
+            for (method, generated) in item.as_object().expect("path item") {
+                if !is_operation(method) || go["paths"][path].get(method).is_some() {
+                    continue;
+                }
+                generated_operations += 1;
+                assert_eq!(
+                    generated["responses"]["default"]["$ref"], "#/components/responses/rust_error",
+                    "{method} {path} does not use the Rust error envelope"
+                );
+            }
+        }
+        assert!(
+            generated_operations > 0,
+            "the document has no generated operations"
+        );
     }
 
     /// And the other way: the document lists nothing this server does not
