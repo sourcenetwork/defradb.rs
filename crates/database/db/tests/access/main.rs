@@ -5,4 +5,5 @@ mod common;
 mod context_enforcement;
 mod coverage;
 mod dac_bypass_writes;
+mod dac_policy;
 mod nac_toggle_race;

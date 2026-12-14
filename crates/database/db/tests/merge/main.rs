@@ -3,6 +3,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod acp_merge_handler;
 mod acp_protected_update;
 mod broadcast_chunk_filter;
 mod broadcast_marker_handoff;
