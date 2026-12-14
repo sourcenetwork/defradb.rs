@@ -123,7 +123,12 @@ where
                 Err(Error::Query(QueryError::NeedsInput(request))) => {
                     inputs
                         .answer_wave(&request, |wave| {
-                            crate::write::prepare::resolve_inputs(self, context, wave)
+                            crate::write::prepare::resolve_inputs(
+                                self,
+                                context,
+                                Some(&inputs),
+                                wave,
+                            )
                         })
                         .await?;
                 }

@@ -500,7 +500,12 @@ where
                         let context = defra_core::RequestContext::default();
                         if let Err(error) = retry_inputs
                             .answer_wave(&request, |wave| {
-                                crate::write::prepare::resolve_inputs(&self.db, &context, wave)
+                                crate::write::prepare::resolve_inputs(
+                                    &self.db,
+                                    &context,
+                                    Some(retry_inputs.as_ref()),
+                                    wave,
+                                )
                             })
                             .await
                         {
