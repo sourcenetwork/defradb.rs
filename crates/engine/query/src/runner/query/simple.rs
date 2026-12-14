@@ -150,8 +150,7 @@ where
             let mut results = Vec::new();
 
             while plan.next().await? {
-                let doc = plan.value();
-                let json = self.doc_to_json(doc, &mapping)?;
+                let json = self.doc_to_json(plan.take_value(), &mapping)?;
                 results.push(json);
             }
 

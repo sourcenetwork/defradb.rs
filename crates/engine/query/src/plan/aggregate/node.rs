@@ -235,7 +235,7 @@ where
             if let Some(JsonValue::Array(items)) = doc.get(group_index) {
                 Op::accumulate_from_group(&mut acc, items, field_name);
             }
-            let mut new_doc = doc.deep_clone();
+            let mut new_doc = self.source.take_value();
             new_doc.set(self.aggregate_index, Op::finalize(&acc));
             self.current_doc = new_doc;
             return Ok(true);
@@ -272,7 +272,7 @@ where
                         Op::accumulate(&mut acc, Some(&JsonValue::Null));
                     }
                 }
-                let mut doc = self.source.value().deep_clone();
+                let mut doc = self.source.take_value();
                 if doc.num_fields() <= self.aggregate_index {
                     doc.set(self.aggregate_index, JsonValue::Null);
                 }
@@ -295,6 +295,10 @@ where
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

@@ -369,8 +369,7 @@ where
 
             let mut docs = Vec::new();
             while plan.next().await? {
-                let doc = plan.value().deep_clone();
-                docs.push(doc);
+                docs.push(plan.take_value());
             }
             Ok(docs)
         }

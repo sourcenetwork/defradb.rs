@@ -344,8 +344,8 @@ impl TypeJoinMany {
         self.parent_plan.start().await?;
 
         while self.parent_plan.next().await? {
-            if let Some(doc_id) = self.parent_plan.value().doc_id() {
-                parent_doc_ids.insert(doc_id.to_string());
+            if let Some(doc_id) = self.parent_plan.take_value().doc_id().map(str::to_owned) {
+                parent_doc_ids.insert(doc_id);
             }
         }
 

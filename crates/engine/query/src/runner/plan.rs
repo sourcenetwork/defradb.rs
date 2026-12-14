@@ -523,9 +523,13 @@ pub(crate) fn build_plan(
 
 /// Convert a plan Doc to JSON for output.
 ///
+/// Takes the doc because the render is the last reader of the row: each field
+/// value moves into the object it is rendered under, so a large field has one
+/// owner instead of a copy per render.
+///
 /// Special handling for `__typename`: if the mapping has type_info set and the
 /// render_key index matches the __typename field index, the stored type name is used.
-pub(crate) fn doc_to_json(doc: &Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
+pub(crate) fn doc_to_json(mut doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
     let mut obj = Map::new();
 
     // Get the __typename index and name if set
@@ -535,28 +539,38 @@ pub(crate) fn doc_to_json(doc: &Doc, mapping: &DocumentMapping) -> Result<JsonVa
 
     // Get the _deleted index if present
     let deleted_index = mapping.first_index_of_name("_deleted");
+    let deleted = doc.is_deleted();
 
-    for render_key in &mapping.render_keys {
+    for (position, render_key) in mapping.render_keys.iter().enumerate() {
+        // Several render keys on one index are aliases of one value: the last
+        // of them moves it out of the row, the earlier ones copy what they
+        // render. A mapping has a handful of keys, so the scan is cheaper than
+        // tracking which index was already claimed.
+        let moves = !mapping.render_keys[position + 1..]
+            .iter()
+            .any(|later| later.index == render_key.index);
+        let field = |doc: &Doc| {
+            doc.get(render_key.index)
+                .cloned()
+                .unwrap_or(JsonValue::Null)
+        };
+
         // Check for _deleted special handling
         let value = if Some(render_key.index) == deleted_index && render_key.key == "_deleted" {
-            JsonValue::Bool(doc.is_deleted())
+            JsonValue::Bool(deleted)
         } else if let Some((typename_idx, ref typename)) = typename_info {
             if render_key.index == typename_idx {
                 // Return the stored type name for __typename
                 JsonValue::String(typename.clone())
+            } else if moves {
+                doc.take_field(render_key.index).unwrap_or(JsonValue::Null)
             } else {
-                doc.fields()
-                    .get(render_key.index)
-                    .cloned()
-                    .flatten()
-                    .unwrap_or(JsonValue::Null)
+                field(&doc)
             }
+        } else if moves {
+            doc.take_field(render_key.index).unwrap_or(JsonValue::Null)
         } else {
-            doc.fields()
-                .get(render_key.index)
-                .cloned()
-                .flatten()
-                .unwrap_or(JsonValue::Null)
+            field(&doc)
         };
         obj.insert(render_key.key.clone(), value);
     }

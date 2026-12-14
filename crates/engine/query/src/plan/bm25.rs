@@ -65,7 +65,7 @@ impl PlanNode for BM25Node {
             return Ok(false);
         }
 
-        let mut doc = self.source.value().deep_clone();
+        let mut doc = self.source.take_value();
 
         let score = doc
             .doc_id()
@@ -84,6 +84,10 @@ impl PlanNode for BM25Node {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

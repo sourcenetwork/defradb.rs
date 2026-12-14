@@ -124,10 +124,8 @@ where
                     break;
                 }
 
-                let doc = plan.value();
-
                 let doc_render_start = Instant::now();
-                let mut json = self.doc_to_json(doc, &mapping)?;
+                let mut json = self.doc_to_json(plan.take_value(), &mapping)?;
                 profile.doc_render_elapsed += doc_render_start.elapsed();
 
                 // Strip ordering-only fields from nested objects.

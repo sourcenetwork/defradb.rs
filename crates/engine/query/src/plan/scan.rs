@@ -708,6 +708,13 @@ impl PlanNode for ScanNode {
         &self.current_doc
     }
 
+    fn take_value(&mut self) -> Doc {
+        // `current_doc` is this row alone: a stream pull moves the document in,
+        // and the pre-loaded path copies it out of the vector, which it keeps
+        // for a re-init (a join re-scans its child per parent).
+        std::mem::take(&mut self.current_doc)
+    }
+
     async fn close(&mut self) -> Result<()> {
         self.docs.clear();
         // Close before dropping: a scan stopped early by a satisfied LimitNode

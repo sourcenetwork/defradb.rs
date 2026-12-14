@@ -116,28 +116,19 @@ impl PlanNode for SimilarityNode {
             return Ok(false);
         }
 
-        let doc = self.source.value();
-        let mut new_doc = doc.deep_clone();
+        let mut new_doc = self.source.take_value();
 
-        // Get the document's vector field
-        if let Some(field_value) = doc.get(self.field_index) {
-            if let Some(doc_vector) = Self::extract_vector(field_value) {
-                let result = score_vectors(self.metric, &doc_vector, &self.vector)?;
-
-                // Store as Float (f64)
-                let json_result = serde_json::Number::from_f64(result)
-                    .map(JsonValue::Number)
-                    .unwrap_or(JsonValue::Null);
-
-                new_doc.set(self.similarity_index, json_result);
-            } else {
-                // Field value is not a numeric array
-                new_doc.set(self.similarity_index, JsonValue::Null);
-            }
-        } else {
-            // Field not present in document
-            new_doc.set(self.similarity_index, JsonValue::Null);
-        }
+        // A field that is missing or not a numeric array scores null.
+        let score = new_doc
+            .get(self.field_index)
+            .and_then(Self::extract_vector)
+            .map(|doc_vector| score_vectors(self.metric, &doc_vector, &self.vector))
+            .transpose()?;
+        let json_result = score
+            .and_then(serde_json::Number::from_f64)
+            .map(JsonValue::Number)
+            .unwrap_or(JsonValue::Null);
+        new_doc.set(self.similarity_index, json_result);
 
         self.current_doc = new_doc;
         Ok(true)
@@ -145,6 +136,10 @@ impl PlanNode for SimilarityNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
