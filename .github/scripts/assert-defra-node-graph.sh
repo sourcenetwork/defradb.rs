@@ -69,6 +69,14 @@ assert_absent defra-node ring --no-default-features --features native
 assert_absent defra-node ring --no-default-features --features native,http,p2p
 assert_absent cli ring
 assert_absent ffi ring
+# Native full-text uses build-time stop words without bm25/default_tokenizer -> cached.
+assert_absent defra-node cached
+assert_absent cli cached
+# async-graphql stays on dynamic-schema only (no graphiql/handlebars/email-validator).
+assert_absent defra-node handlebars
+assert_absent defra-node fast_chemail
+assert_absent cli handlebars
+assert_absent cli fast_chemail
 
 # Lean local-ACP + native host. No Vera, no Wasmtime, no transport. Its TLS
 # stack runs on AWS-LC, which offers the hybrid key exchange.
