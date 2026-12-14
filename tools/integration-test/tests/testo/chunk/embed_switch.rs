@@ -14,7 +14,7 @@ use super::access_support::{ALICE, BOB};
 use super::embed_failure::{model_fails, MODEL_FAILED};
 use super::embed_support::{
     add_embedded_collection, chunks_have_vectors, chunks_of, embedded_schema, embedding_input,
-    model_embedded,
+    model_embedded, vectors_written,
 };
 use super::support::{add_article_on, body, CHUNKS};
 
@@ -23,6 +23,8 @@ fn initial() -> Vec<Actions> {
         model_embedded(&[]),
         add_embedded_collection(None),
         add_article_on(&body(1, "rivers"), "article", None),
+        // A chunk's vector follows its write's commit on this branch.
+        vectors_written(None),
     ]
 }
 
@@ -86,6 +88,8 @@ fn switch_replaces_searchable_chunks() {
         }
         .into(),
         add_article_on(&body(1, "music"), "newArticle", None),
+        // The chunk's vector is written after its write commits.
+        vectors_written(None),
         Request {
             request: format!(
                 "query {{ {CHUNKS}(order: {{_alias: {{sim: DESC}}}}, limit: 4) {{
@@ -177,6 +181,8 @@ fn a_protected_source_requires_bulk_read_authority() {
             ..Default::default()
         }
         .into(),
+        // The model is asked once the write has committed, not inside it.
+        vectors_written(None),
         model_embedded(&[embedding_input(&chunks_of(1, "rivers")[0])]),
         patch.into(),
         model_embedded(&[]),

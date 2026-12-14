@@ -6,6 +6,7 @@
 //! — preparing the new vector outside any regolith transaction via
 //! `PreparedInputMemo` — without storing the superseded-generation chunk.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use cid::Cid;
@@ -90,14 +91,14 @@ pub(crate) async fn classify_chunk_version(
         else {
             return Ok(ChunkVersionRelation::FutureOrUnrelated);
         };
+        let matched_generation =
+            prev_schema.embedding_generation == active_schema.embedding_generation;
         if prev_id == block_version_id {
-            return Ok(
-                if prev_schema.embedding_generation == active_schema.embedding_generation {
-                    ChunkVersionRelation::Active
-                } else {
-                    ChunkVersionRelation::OlderGeneration
-                },
-            );
+            return Ok(if matched_generation {
+                ChunkVersionRelation::Active
+            } else {
+                ChunkVersionRelation::OlderGeneration
+            });
         }
         match prev_schema.previous_version {
             Some(next) if !next.source_collection_id.is_empty() => {
@@ -250,8 +251,31 @@ where
                     cid,
                     metadata.doc_id.unwrap_or_default(),
                     metadata,
-                    Deferral::Awaiting(vec![awaited]),
+                    Deferral::Awaiting(vec![awaited.clone()]),
                 );
+                // The parent may merge before this chunk is indexed: then nothing re-drives it.
+                let txn = self.db.new_txn(true).await.map_err(MergeError::Database)?;
+                let arrived_now = {
+                    let fresh_datastore = txn.datastore().map_err(MergeError::Database)?;
+                    let fresh_systemstore = txn.systemstore().map_err(MergeError::Database)?;
+                    parent_state(
+                        &self.db,
+                        &fresh_datastore,
+                        &fresh_systemstore,
+                        collection,
+                        &fields.parent_id,
+                        &fields.hash,
+                    )
+                    .await
+                    .map_err(MergeError::Database)?
+                };
+                let _ = txn.force_discard();
+                if !matches!(
+                    arrived_now,
+                    ParentState::UnknownCollection | ParentState::NotArrived
+                ) {
+                    self.deferred.release([awaited]);
+                }
                 return Ok(MergeOutcome::retryable_skip(
                     "late old-generation chunk waits for its parent",
                 ));
@@ -751,19 +775,20 @@ where
         if block.encryption.is_some() {
             return Ok(LateChunkRead::Encrypted);
         }
-        let links = block.links.as_deref().unwrap_or_default();
+        let field_links = self.late_chunk_field_links(block).await?;
         let mut parent_id = None;
         let mut source_cid = None;
         let mut text = None;
         let mut hash = None;
         let mut filtered_fields = crate::replication_filter::FieldValues::default();
-        let mut linked_field_cids = Vec::with_capacity(links.len());
+        // Only its own links are finalized for it: an inherited one is another revision's.
+        let linked_field_cids: Vec<Cid> =
+            block.links.iter().flatten().map(|link| link.link).collect();
         let mut linked_signature_cids = Vec::new();
 
-        for link in links {
-            linked_field_cids.push(link.link);
+        for (name, link_cid) in field_links {
             let is_wanted = matches!(
-                link.name.as_str(),
+                name.as_str(),
                 CHUNK_SOURCE_ID_FIELD
                     | CHUNK_SOURCE_CID_FIELD
                     | CHUNK_TEXT_FIELD
@@ -771,14 +796,13 @@ where
             );
             let bytes = self
                 .blockstore
-                .get(&link.link)
+                .get(&link_cid)
                 .await
                 .map_err(|error| MergeError::Storage(error.to_string()))?;
             let Some(bytes) = bytes else {
                 if is_wanted {
                     return Err(MergeError::MissingMetadata(format!(
-                        "late chunk field block {} ({}) is missing",
-                        link.link, link.name
+                        "late chunk field block {link_cid} ({name}) is missing"
                     )));
                 }
                 continue;
@@ -797,37 +821,29 @@ where
             }
             let Some(field_delta) = field_block.delta.field() else {
                 return Err(MergeError::ChunkRejected(format!(
-                    "late chunk link '{}' does not point to a field delta",
-                    link.name
+                    "late chunk link '{name}' does not point to a field delta"
                 )));
             };
-            if field_delta.field_name != link.name {
+            if field_delta.field_name != name {
                 return Err(MergeError::ChunkRejected(format!(
-                    "late chunk link '{}' points to mismatched field '{}'",
-                    link.name, field_delta.field_name
+                    "late chunk link '{name}' points to mismatched field '{}'",
+                    field_delta.field_name
                 )));
             }
             let value = ciborium::from_reader::<NormalValue, _>(field_delta.data)
                 .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
             let NormalValue::String(s) = value else {
                 return Err(MergeError::ChunkRejected(format!(
-                    "late chunk field '{}' must be a string",
-                    link.name
+                    "late chunk field '{name}' must be a string"
                 )));
             };
-            let slot = match link.name.as_str() {
+            let slot = match name.as_str() {
                 CHUNK_SOURCE_ID_FIELD => &mut parent_id,
                 CHUNK_SOURCE_CID_FIELD => &mut source_cid,
                 CHUNK_TEXT_FIELD => &mut text,
                 CHUNK_HASH_FIELD => &mut hash,
                 _ => continue,
             };
-            if slot.is_some() {
-                return Err(MergeError::ChunkRejected(format!(
-                    "late chunk has duplicate '{}' links",
-                    link.name
-                )));
-            }
             *slot = Some(s);
         }
 
@@ -843,6 +859,82 @@ where
             linked_field_cids,
             linked_signature_cids,
         }))
+    }
+
+    /// The links that decide this block's chunk: its own, then the nearest revision's.
+    async fn late_chunk_field_links(
+        &self,
+        block: &Block,
+    ) -> Result<Vec<(String, Cid)>, MergeError> {
+        let mut links: Vec<(String, Cid)> = Vec::new();
+        for link in block.links.iter().flatten() {
+            if !links.iter().any(|(name, _)| name == &link.name) {
+                links.push((link.name.clone(), link.link));
+                continue;
+            }
+            if matches!(
+                link.name.as_str(),
+                CHUNK_SOURCE_ID_FIELD
+                    | CHUNK_SOURCE_CID_FIELD
+                    | CHUNK_TEXT_FIELD
+                    | CHUNK_HASH_FIELD
+            ) {
+                return Err(MergeError::ChunkRejected(format!(
+                    "late chunk has duplicate '{}' links",
+                    link.name
+                )));
+            }
+        }
+
+        // Nearest first, then by CID, so two peers rebuild the same replacement.
+        let mut frontier: VecDeque<(Cid, usize)> = block
+            .heads
+            .iter()
+            .flatten()
+            .map(|previous| (*previous, 0usize))
+            .collect();
+        let mut visited: RapidHashSet<Cid> = RapidHashSet::default();
+        let mut slice = workers::Budget::new(16);
+        while let Some((previous, depth)) = frontier.pop_front() {
+            if !visited.insert(previous) {
+                continue;
+            }
+            self.ensure_merge_depth_merge(&previous, depth)?;
+            slice.spend(1).await;
+            let Some(bytes) = self
+                .blockstore
+                .get(&previous)
+                .await
+                .map_err(|error| MergeError::Storage(error.to_string()))?
+            else {
+                // A missing revision leaves the state unknown; a retry can still learn it.
+                return Err(MergeError::MissingMetadata(format!(
+                    "late chunk revision block {previous} is missing"
+                )));
+            };
+            let previous_block = Block::from_dag_cbor(&bytes)
+                .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
+            for link in previous_block.links.iter().flatten() {
+                if !links.iter().any(|(name, _)| name == &link.name) {
+                    links.push((link.name.clone(), link.link));
+                }
+            }
+            frontier.extend(
+                previous_block
+                    .heads
+                    .iter()
+                    .flatten()
+                    .map(|head| (*head, depth + 1)),
+            );
+            let mut pending: Vec<(Cid, usize)> = frontier.drain(..).collect();
+            pending.sort_by(|left, right| {
+                left.1
+                    .cmp(&right.1)
+                    .then(left.0.to_string().cmp(&right.0.to_string()))
+            });
+            frontier.extend(pending);
+        }
+        Ok(links)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1054,4 +1146,147 @@ fn prepared_retry_generation(
         .map(u64::from_be_bytes)
         .map(Ok)
         .map_err(|_| MergeError::MergeFailed("invalid prepared late chunk retry generation".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::DB;
+    use blockstore::{Blockstore, DefraBlockstore};
+    use defra_core::block::{CrdtDelta, DAGLink, LwwDeltaPayload};
+    use storage::RegolithStore;
+
+    /// A revision that restates one field, for the link to point at.
+    fn string_field(name: &str, value: &str) -> Block {
+        let mut data = Vec::new();
+        ciborium::into_writer(&NormalValue::String(value.into()), &mut data).unwrap();
+        Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: name.into(),
+                priority: 1,
+                collection_version_id: "version".into(),
+                data,
+            }),
+            vec![],
+            vec![],
+        )
+    }
+
+    async fn put(blocks: &DefraBlockstore<RegolithStore>, block: &Block) -> Cid {
+        let cid = block.generate_cid().unwrap();
+        blocks
+            .put(&cid, &block.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        cid
+    }
+
+    /// The write that carries the text, as the old-generation peer cuts it.
+    async fn create_revision(blocks: &DefraBlockstore<RegolithStore>) -> (Cid, Vec<DAGLink>) {
+        let source_id = put(blocks, &string_field(CHUNK_SOURCE_ID_FIELD, "parent")).await;
+        let source_cid = put(blocks, &string_field(CHUNK_SOURCE_CID_FIELD, "source")).await;
+        let text = put(blocks, &string_field(CHUNK_TEXT_FIELD, "hello")).await;
+        let hash = put(blocks, &string_field(CHUNK_HASH_FIELD, "abc")).await;
+        let links = vec![
+            DAGLink::new(CHUNK_SOURCE_ID_FIELD, source_id),
+            DAGLink::new(CHUNK_SOURCE_CID_FIELD, source_cid),
+            DAGLink::new(CHUNK_TEXT_FIELD, text),
+            DAGLink::new(CHUNK_HASH_FIELD, hash),
+        ];
+        let create = Block::new(
+            CrdtDelta::Composite(defra_core::block::CompositeDeltaPayload {
+                collection_version_id: "version".into(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            links.clone(),
+        );
+        (put(blocks, &create).await, links)
+    }
+
+    /// A later write that restates only the vector and heads the create.
+    async fn vector_only_revision(blocks: &DefraBlockstore<RegolithStore>, head: Cid) -> Block {
+        let vector = put(blocks, &string_field("body_v", "[1,2]")).await;
+        Block::new(
+            CrdtDelta::Composite(defra_core::block::CompositeDeltaPayload {
+                collection_version_id: "version".into(),
+                priority: 2,
+                status: 1,
+            }),
+            vec![head],
+            vec![DAGLink::new("body_v", vector)],
+        )
+    }
+
+    fn handler() -> DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>> {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let blocks = Arc::new(DefraBlockstore::new(db.store().clone(), false));
+        DbMergeHandler::new(db, blocks)
+    }
+
+    /// A vector-only later block is judged by the chunk it heads, not refused.
+    #[test]
+    fn a_vector_only_late_revision_inherits_the_identity_of_the_chunk_it_heads() {
+        workers::block_on(async {
+            let handler = handler();
+            let (create_cid, own_links) = create_revision(&handler.blockstore).await;
+            let block = vector_only_revision(&handler.blockstore, create_cid).await;
+
+            let fields = match handler.read_late_chunk_fields(&block).await.unwrap() {
+                LateChunkRead::Plain(fields) => fields,
+                LateChunkRead::Encrypted => panic!("a block with no encryption is not encrypted"),
+            };
+
+            assert_eq!(fields.parent_id, "parent");
+            assert_eq!(fields.source_cid, "source");
+            assert_eq!(fields.text, "hello");
+            assert_eq!(fields.hash, "abc");
+            // The vector block restates none of these itself.
+            let own: Vec<&str> = block
+                .links
+                .iter()
+                .flatten()
+                .map(|link| link.name.as_str())
+                .collect();
+            assert_eq!(own, vec!["body_v"], "the block restates only the vector");
+            assert_eq!(
+                own_links.len(),
+                4,
+                "the create carried the chunk's identity"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A later block that restates a field keeps its own value, never the ancestor's.
+    #[test]
+    fn a_late_revision_that_restates_a_field_keeps_its_own_value() {
+        workers::block_on(async {
+            let handler = handler();
+            let (create_cid, _) = create_revision(&handler.blockstore).await;
+            let text = put(
+                &handler.blockstore,
+                &string_field(CHUNK_TEXT_FIELD, "rewritten"),
+            )
+            .await;
+            let block = Block::new(
+                CrdtDelta::Composite(defra_core::block::CompositeDeltaPayload {
+                    collection_version_id: "version".into(),
+                    priority: 2,
+                    status: 1,
+                }),
+                vec![create_cid],
+                vec![DAGLink::new(CHUNK_TEXT_FIELD, text)],
+            );
+
+            let fields = match handler.read_late_chunk_fields(&block).await.unwrap() {
+                LateChunkRead::Plain(fields) => fields,
+                LateChunkRead::Encrypted => panic!("a block with no encryption is not encrypted"),
+            };
+            assert_eq!(fields.text, "rewritten");
+            assert_eq!(fields.parent_id, "parent");
+        })
+        .unwrap();
+    }
 }
