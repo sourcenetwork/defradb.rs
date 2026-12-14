@@ -667,6 +667,26 @@ mod query_input_tests {
         assert_eq!(input.url, "https://api.openai.com/v1");
     }
 
+    /// A field's missing URL skips a collection endpoint for another provider
+    /// and takes the node's endpoint for its own: the query goes to the node's
+    /// proxy, not to the collection's Ollama endpoint or OpenAI's public one.
+    #[test]
+    #[mantra_macros::req_test("defra.embedding.defaults.query")]
+    fn a_field_query_skips_a_collection_endpoint_for_another_provider() {
+        let field = VectorEmbeddingDescription::new("title_v", "my-model", "ollama")
+            .with_fields(vec!["title".into()]);
+        let config = config("ollama", "", "http://proxy.example:17").with_collection_defaults(
+            &schema::VectorEmbeddingDefaults {
+                provider: "openai".into(),
+                model: "text-embedding-3-small".into(),
+                url: "https://collection.example/v1".into(),
+            },
+        );
+        let input = field_query_input(&field, &config, QuerySettings::default(), "rivers").unwrap();
+        assert_eq!(input.provider, "ollama");
+        assert_eq!(input.url, "http://proxy.example:17");
+    }
+
     /// A field with nothing to embed with reports the missing setting, in
     /// the order a write does.
     #[test]

@@ -67,10 +67,11 @@ impl<'a> EmbeddingSettings<'a> {
 /// bundle; a model or provider never comes from another layer. In that layer
 /// a missing provider is the one its own model or URL infers, except on the
 /// field, which keeps Go's missing-provider error. A missing URL is that of
-/// the nearest layer below naming one, when that layer names no other
-/// provider (a node's endpoint for the field's provider, or one nothing
-/// identifies), else the provider's default endpoint. A value still empty is
-/// a missing setting for the caller to report.
+/// the nearest layer below naming one whose provider is unknown or the same,
+/// skipping layers that name another provider (so a collection's Ollama
+/// endpoint never hides the node's OpenAI proxy); when no layer below names
+/// one, the provider's default endpoint. A value still empty is a missing
+/// setting for the caller to report.
 pub fn resolve_settings<'a>(
     field: EmbeddingSettings<'a>,
     collection: EmbeddingSettings<'a>,
@@ -88,8 +89,8 @@ pub fn resolve_settings<'a>(
     let url = match layer.url {
         "" => layers[chosen + 1..]
             .iter()
-            .find(|lower| !lower.url.is_empty())
-            .filter(|lower| {
+            .filter(|lower| !lower.url.is_empty())
+            .find(|lower| {
                 let named = lower.provider_named();
                 named.is_empty() || named == provider
             })
@@ -606,6 +607,40 @@ mod tests {
         );
         assert_eq!(
             url_of(node("", "http://localhost:11434")),
+            "https://api.openai.com/v1"
+        );
+    }
+
+    /// A lower level naming an endpoint for another provider is skipped, not
+    /// stopping the search: a field embedding with OpenAI under a collection
+    /// naming an Ollama endpoint takes the node's OpenAI proxy, or OpenAI's
+    /// default endpoint when the node names none.
+    #[test]
+    #[mantra_macros::req_test("defra.embedding.defaults.inference")]
+    fn a_missing_url_skips_a_lower_level_serving_another_provider() {
+        let field = VectorEmbeddingDescription::new("name_v", "text-embedding-3-small", "openai");
+        let collection = VectorEmbeddingDefaults {
+            provider: "ollama".into(),
+            model: "nomic-embed-text".into(),
+            url: "http://localhost:11434/api".into(),
+        };
+        let url_of =
+            |node: VectorEmbeddingDefaults| field.clone().with_defaults(&collection, &node).url;
+        let node = |provider: &str, url: &str| VectorEmbeddingDefaults {
+            provider: provider.into(),
+            model: String::new(),
+            url: url.into(),
+        };
+        assert_eq!(
+            url_of(node("openai", "https://proxy.example/v1")),
+            "https://proxy.example/v1"
+        );
+        assert_eq!(
+            url_of(node("", "https://proxy.example/v1")),
+            "https://proxy.example/v1"
+        );
+        assert_eq!(
+            url_of(VectorEmbeddingDefaults::default()),
             "https://api.openai.com/v1"
         );
     }

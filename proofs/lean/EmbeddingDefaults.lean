@@ -168,8 +168,9 @@ def providerNamed (signals : Signals) (level : Defaults) : Setting :=
   | none => (inferred signals level).map Provider.name
 
 -- A chosen level's missing URL: the URL of the nearest level below that names
--- one, when that level names no provider or the same one; else the
--- provider's default endpoint.
+-- one and serves the same provider or none, skipping the levels that name
+-- another provider; else, when no level below serves it, the provider's
+-- default endpoint.
 def lowerUrl (signals : Signals) (provider : Setting) : List Defaults → Setting
   -- No level below names a URL: the provider's endpoint.
   | [] => defaultUrl provider
@@ -181,7 +182,8 @@ def lowerUrl (signals : Signals) (provider : Setting) : List Defaults → Settin
     | some value =>
       if providerNamed signals lower == none || providerNamed signals lower == provider then
         some value
-      else defaultUrl provider
+      -- Another provider's endpoint hides nothing: look further down.
+      else lowerUrl signals provider rest
 
 -- The chosen level completed: its provider (inferred from its own model or
 -- URL unless it is the field), its model, and its URL else a lower one.
@@ -480,6 +482,70 @@ theorem a_lower_url_fills_only_for_the_same_provider :
   -- The field is chosen; each node is the nearest level naming a URL.
   simp [resolveAtRuntime, resolveAtWrite, resolveBundle, namesAny, openaiField, complete,
     lowerUrl, providerNamed, inferred, inferProvider, noSignals, defaultUrl, unset]
+
+-- A collection naming a model and an Ollama endpoint, and no provider.
+def ollamaEndpointCollection : Defaults :=
+  { provider := none, model := some "nomic-embed-text", url := some "http://localhost:11434" }
+
+-- A node whose endpoint serves OpenAI, as a proxy does, and names nothing else.
+def openaiProxyNode : Defaults :=
+  { provider := none, model := none, url := some "https://proxy.example/v1" }
+
+-- Promise: another provider's endpoint below the chosen level hides nothing:
+-- OpenAI's field under a collection's Ollama endpoint still takes the node's
+-- OpenAI proxy, and OpenAI's own endpoint when the node names no proxy.
+theorem another_providers_endpoint_hides_nothing :
+    (resolveAtWrite openaiField ollamaEndpointCollection openaiProxyNode caseSignals).url =
+      some "https://proxy.example/v1" ∧
+    (resolveAtWrite openaiField ollamaEndpointCollection unset caseSignals).url =
+      some "https://api.openai.com/v1" := by
+  -- The collection's endpoint names Ollama, so the search goes on to the node.
+  simp [resolveAtWrite, resolveBundle, namesAny, openaiField, ollamaEndpointCollection,
+    openaiProxyNode, complete, lowerUrl, providerNamed, inferred, inferProvider, caseSignals,
+    defaultUrl, unset, Provider.name]
+
+-- The RED resolver: the nearest level below naming a URL, whether or not it
+-- serves the chosen level's provider.
+def lowerUrlParksAtAnotherProvider (signals : Signals) (provider : Setting) :
+    List Defaults → Setting
+  | [] => defaultUrl provider
+  | lower :: rest =>
+    match lower.url with
+    | none => lowerUrlParksAtAnotherProvider signals provider rest
+    | some value =>
+      if providerNamed signals lower == none || providerNamed signals lower == provider then
+        some value
+      else defaultUrl provider
+
+-- The chosen level completed by the RED resolver.
+def completeParksAtAnotherProvider (signals : Signals) (infers : Bool) (level : Defaults)
+    (lower : List Defaults) : Defaults :=
+  let provider := if infers then providerNamed signals level else level.provider
+  { provider := provider
+    model := level.model
+    url := match level.url with
+      | some value => some value
+      | none => lowerUrlParksAtAnotherProvider signals provider lower }
+
+-- A bundle resolved by the RED resolver.
+def resolveParksAtAnotherProvider (field collection node : Defaults) (signals : Signals) :
+    Defaults :=
+  if namesAny field then completeParksAtAnotherProvider signals false field [collection, node]
+  else if namesAny collection then completeParksAtAnotherProvider signals true collection [node]
+  else if namesAny node then completeParksAtAnotherProvider signals true node []
+  else unset
+
+-- Promise, the RED case for the search: stopping at the collection's Ollama
+-- endpoint sends OpenAI's field to Ollama's server, not the node's proxy.
+theorem red_parking_at_another_providers_endpoint_sends_openai_to_ollama :
+    (resolveParksAtAnotherProvider openaiField ollamaEndpointCollection openaiProxyNode
+      caseSignals).url = some "https://api.openai.com/v1" ∧
+      (resolveParksAtAnotherProvider openaiField ollamaEndpointCollection openaiProxyNode
+        caseSignals).url ≠ some "https://proxy.example/v1" := by
+  -- The collection's URL is the first one below, and it names Ollama.
+  simp [resolveParksAtAnotherProvider, namesAny, openaiField, ollamaEndpointCollection,
+    openaiProxyNode, completeParksAtAnotherProvider, lowerUrlParksAtAnotherProvider,
+    providerNamed, inferred, inferProvider, caseSignals, defaultUrl, Provider.name]
 
 /-! ## A dense query embeds as its vector field writes -/
 

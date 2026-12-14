@@ -1,6 +1,6 @@
 use integration_test::actions::{
-    AddCollection, AddDoc, GetCollections, NewNode, NodeEmbedding, PatchCollection, Request,
-    Restart,
+    prompt_embedding_of, shifted_model_url, AddCollection, AddDoc, GetCollections, NewNode,
+    NodeEmbedding, PatchCollection, Request, Restart,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -128,6 +128,62 @@ fn a_field_naming_no_url_takes_its_same_provider_collections_endpoint() {
         "#,
         1536,
     )
+    .execute();
+}
+
+/// A collection naming an endpoint for another provider hides nothing: a
+/// field embedding with Ollama under a collection naming an OpenAI endpoint
+/// embeds at the node's endpoint, not at the collection's. Both endpoints are
+/// the test's own model here (the collection's OpenAI one through the SDL, the
+/// node's through its embedding URL), which answers Ollama's `prompt` form with
+/// `rivers` counted, so `title_v` holds that vector only when the node's
+/// endpoint is called. Without the skip the write goes to the collection's
+/// `/v1`, which takes only OpenAI's form, and stores no vector.
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.inference")]
+fn a_field_skips_its_collections_other_provider_endpoint_for_the_nodes_proxy() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: vec![
+            NewNode {
+                embedding: Some(Box::new(NodeEmbedding {
+                    provider: None,
+                    model: None,
+                    url: Some(shifted_model_url(0)),
+                })),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: r#"
+                    type Article @embedding(provider: "openai", model: "text-embedding-3-small", url: "https://api.openai.com/v1") {
+                        title: String
+                        title_v: [Float32!] @embedding(fields: ["title"], provider: "ollama", model: "nomic-embed-text")
+                    }
+                "#
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Article".into(),
+                doc_map: Some(json!({ "title": "rivers" })),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Article { title_v } }".into(),
+                result_types: Some(json!({ "/Article/0/title_v": "float32Array" })),
+                expected_data: json!({
+                    "Article": [{ "title_v": prompt_embedding_of("rivers\n") }],
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
     .execute();
 }
 
