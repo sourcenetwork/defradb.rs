@@ -1,21 +1,16 @@
 import DeferredMerges.Invariant
 
-/-! What releasing does, and what the sweep's release of parked composites
-does.
+/-! What releasing does.
 
-The story: a key arrives (a composite merged, a field value appeared) or a
-document's relationships changed on this node, and the node releases that
-key: everything filed under it is handed back to be tried again. The bounded
-sweep releases up to `n` document keys at once, for grants made elsewhere.
+The story: a key arrives (a composite merged, a field value appeared), and
+the node releases that key: everything filed under it is handed back to be
+tried again.
 
 What must never happen: a released composite left behind under another of
 its keys (it would dangle there); a composite handed back that the released
 keys did not hold; a composite filed under none of the released keys
-touched; releasing twice doing anything more than releasing once; the
-sweep handing back a composite that waits only for governance (another
-composite or a field value).
-Rust owner: crates/database/db/src/merge/governance/deferred.rs DeferredMerges::release,
-DeferredMerges::release_parked. -/
+touched; releasing twice doing anything more than releasing once.
+Rust owner: crates/database/db/src/merge/governance/deferred.rs DeferredMerges::release. -/
 namespace DeferredMerges
 
 /-! ## Facts that need nothing -/
@@ -214,15 +209,7 @@ theorem wf_run (L : Limits) (ops : List Op) : (run L empty ops).waiters.WF := by
     intro s h; apply ih
     cases op with
     | defer c ks => exact wf_defer L c ks h
-    | park c doc r =>
-      -- A defer, or only taking `c`'s old entry.
-      show (park L c doc r s).waiters.WF
-      unfold park; dsimp only
-      split
-      · exact wf_defer L c _ h
-      · exact wf_takeEntry c h
     | release ks => exact wf_release h ks
-    | releaseParked n => exact wf_release h _
     | enqueueReady c =>
       show (enqueueReady c s).2.waiters.WF
       unfold enqueueReady; split; exact h; exact wf_takeEntry c h
@@ -346,77 +333,5 @@ theorem release_hands_back {L : Limits} {s : State} (h : Inv L s) {ks : List Key
         exact Or.inr ⟨k0, List.mem_cons_self _ _, e, he, hec, hke⟩
     · -- Handed back by the rest: its entry was there before.
       exact Or.inr ⟨k, List.mem_cons_of_mem _ hk, e, ((h2 e).mp he).1, hec, hke⟩
-
-/-! ## The sweep's release of parked composites -/
-
-/-- The sweep reports how many documents it released, at most `n`. -/
-theorem releaseParked_count (n : Nat) (s : State) :
-    (releaseParked n s).1 = (pickParked n s).length ∧ (releaseParked n s).1 ≤ n :=
-  -- It counts the keys it picked, of which there are at most `n`.
-  ⟨rfl, List.length_take_le _ _⟩
-
-/-- The sweep picks only document keys. -/
-theorem picked_are_documents (n : Nat) (s : State) (k : Key) (h : k ∈ pickParked n s) :
-    k.isAcp = true :=
-  -- They pass the document filter.
-  (List.mem_filter.mp (List.mem_of_mem_take h)).2
-
-/-- The sweep picks only keys that hold someone. -/
-theorem picked_hold_someone {L : Limits} {s : State} (h : Inv L s) (n : Nat) (k : Key)
-    (hk : k ∈ pickParked n s) : s.waiters k ≠ [] :=
-  -- They are present keys.
-  (present_iff h k).mp (List.mem_filter.mp (List.mem_of_mem_take hk)).1
-
-/-- The sweep hands back only composites parked under a document. -/
-theorem release_parked_hands_back_only_parked {L : Limits} {s : State} (h : Inv L s) (n : Nat)
-    {c : Cid} (hc : c ∈ (releaseParked n s).2.ready) :
-    c ∈ s.ready ∨ ∃ e ∈ s.entries, e.cid = c ∧ ∃ k ∈ e.keys, k.isAcp = true := by
-  -- What a release hands back, with the keys picked being documents.
-  rcases release_hands_back h hc with hc | ⟨k, hk, e, he, hec, hke⟩
-  · exact Or.inl hc
-  · exact Or.inr ⟨e, he, hec, k, hke, picked_are_documents n s k hk⟩
-
-/-- The sweep leaves a governance waiter, one filed under no document,
-exactly where it was. -/
-theorem release_parked_keeps_governance {L : Limits} {s : State} (h : Inv L s) (n : Nat)
-    {e : Entry} (he : e ∈ s.entries) (hg : ∀ k ∈ e.keys, k.isAcp = false) :
-    e ∈ (releaseParked n s).2.entries ∧
-      ∀ k, (e.cid ∈ s.waiters k ↔ e.cid ∈ (releaseParked n s).2.waiters k) := by
-  -- None of its keys is a document, so none was picked.
-  have hk : ∀ k ∈ e.keys, k ∉ pickParked n s := fun k hk hp => by
-    have := picked_are_documents n s k hp; rw [hg k hk] at this; cases this
-  exact ⟨release_keeps h he hk, release_keeps_waiting h he hk⟩
-
-/-- A sweep that may pick every parked document leaves nothing parked under
-a document. -/
-theorem release_parked_drains {L : Limits} {s : State} (h : Inv L s) (n : Nat)
-    (hn : ((presentKeys s).filter Key.isAcp).length ≤ n) :
-    ∀ e ∈ (releaseParked n s).2.entries, ∀ k ∈ e.keys, k.isAcp = false := by
-  intro e he k hk
-  -- Suppose `k` were a document.
-  cases hd : k.isAcp
-  · rfl
-  · exfalso
-    -- The entry was there before, so `k` was present, so it was picked.
-    have he0 := release_shrinks s _ e he
-    have hp : k ∈ pickParked n s := by
-      unfold pickParked; rw [List.take_of_length_le hn]
-      exact List.mem_filter.mpr ⟨(mem_dedup k _).mpr (List.mem_flatMap.mpr ⟨e, he0, hk⟩), hd⟩
-    -- A picked key's composites have no entry afterwards.
-    exact release_takes h hp ((mem_waiters_iff h he0 k).mpr hk) (List.mem_map.mpr ⟨e, he, rfl⟩)
-
-/-- After such a sweep, another one finds no document to release. -/
-theorem release_parked_twice_finds_nothing {L : Limits} {s : State} (h : Inv L s) (n m : Nat)
-    (hn : ((presentKeys s).filter Key.isAcp).length ≤ n) :
-    (releaseParked m (releaseParked n s).2).1 = 0 := by
-  -- No present key of the swept index is a document.
-  have hd := release_parked_drains h n hn
-  show (pickParked m (releaseParked n s).2).length = 0
-  unfold pickParked
-  rw [List.filter_eq_nil_iff.mpr ?_]
-  · simp
-  · intro k hk
-    obtain ⟨e, he, hke⟩ := List.mem_flatMap.mp ((mem_dedup k _).mp hk)
-    simp [hd e he k hke]
 
 end DeferredMerges

@@ -27,7 +27,7 @@ The Lean model is grounded in the Zanzibar expression and evaluator code:
 - `crates/building-blocks/zanzibar/src/store/traits.rs:34-57`: store interface for relationship
   presence and direct permission checks.
 
-The TLA model is grounded in ACP tuple storage and Vera access checks:
+The TLA model is grounded in ACP tuple storage:
 
 - `crates/engine/acp/src/store.rs:42-130`: ACP tuple store operations, including put,
   delete, relation scans, and document registration.
@@ -39,12 +39,6 @@ The TLA model is grounded in ACP tuple storage and Vera access checks:
   write and delete tuples.
 - `crates/engine/acp/src/local.rs:390-439`: local P2P export/replace reconciles
   document-scoped relationships while preserving owner.
-- `crates/engine/vera/src/dac.rs` `VeraDocumentACP::check_doc_access`: a Vera ACP
-  check goes through the remote decision service.
-- `crates/engine/vera/src/decisions.rs` `RemoteDecisions`: a decision is reused only
-  under the verified state it was read at, so a revocation that moves the state is a
-  new key. Checks at the same verified state are represented by reads of the
-  same tuple view.
 
 ## Brainstorming Outcome
 
@@ -65,8 +59,7 @@ Chosen fragment:
 Out of scope:
 
 - Complete Zanzibar conformance, subject restrictions, wildcard storage-hash
-  details, parser behavior, policy YAML validation, and all Vera chain
-  mechanics.
+  details, parser behavior, policy YAML validation.
 - Key rotation or undoing access already exercised before revocation.  The TLA
   property is post-propagation enforcement, not retroactive secrecy.
 - A global "removing any tuple never grants" theorem for expressions containing

@@ -1,41 +1,34 @@
-/-! The index of deferred and parked composites, as one node keeps it.
+/-! The index of deferred composites, as one node keeps it.
 
 The story: a composite (one change to a document) that cannot merge yet is
 deferred. Governance defers it until something it awaits arrives (another
-composite, or a field value). The ACP gate parks it when a remote provider
-refused its signer: it then waits under its document, and under the refused
-composite, for the document's relationships to change. Either way the node
-files it in an in-memory index under each key it waits for, so that the
-arrival of that key, or a change of that document, hands it back to be
-tried again (`release`). A bounded sweep hands back everything parked under
-some documents (`release_parked`). A composite that merged drops its own
-entry (`forget`); the governance sweep can queue a composite directly
+composite, or a field value). The node files it in an in-memory index under
+each key it waits for, so that the arrival of that key hands it back to be
+tried again (`release`). A composite that merged drops its own entry
+(`forget`); the governance sweep can queue a composite directly
 (`enqueue_ready`).
 
 The index is bounded: at most `capacity` composites in all, at most
 `perKey` composites under one key, and at most `perComposite` keys per
-composite. A composite past a bound is simply not indexed (or, deferred by
-governance, not under the full key): it stays unmerged, and the node's
-slower retry paths try it again. A parked composite whose document is full
-is not indexed at all, since its document is what releases it.
+composite. A composite past a bound is simply not indexed, or not under the
+full key: it stays unmerged, and the node's slower retry paths try it
+again.
 
 What must never happen: a bound exceeded; a key naming a composite the
 index no longer holds, or a held composite missing from a key it is filed
-under (a dangling entry); filing a composite pushing out another one; the
-sweep's release of parked composites handing back a governance waiter.
+under (a dangling entry); filing a composite pushing out another one.
 
 This file is the model. The proofs are in `DeferredMerges/Invariant.lean`,
-`DeferredMerges/Release.lean` and `DeferredMerges/Park.lean`.
+`DeferredMerges/Release.lean` and `DeferredMerges/Defer.lean`.
 
 The model is sequential: one operation at a time. The Rust is lock-free and
 its operations are atomic per map, not across maps; a race costs only a
 composite's fast path, never its bound (see the Rust type's comment).
 Rust owner: crates/database/db/src/merge/governance/deferred.rs DeferredMerges
-(defer, park, release, release_parked, enqueue_ready, take_ready, forget,
+(defer, release, enqueue_ready, take_ready, forget,
 take_entry, unindex; MAX_DEFERRED_COMPOSITES, MAX_WAITERS_PER_DEPENDENCY,
 MAX_AWAITED_PER_COMPOSITE), over crates/database/db/src/merge/governance/awaited.rs
-WaitKey; parking by crates/database/db/src/merge/merge_handler/composite.rs
-prepare_composite_merge. -/
+WaitKey. -/
 namespace DeferredMerges
 
 /-- A composite's CID, as a number. -/
@@ -47,17 +40,7 @@ inductive Key where
   | composite (cid : Cid)
   /-- A field value, named by a number (`WaitKey::ImmutableField`). -/
   | field (value : Nat)
-  /-- The relationships of one document on a remote provider
-  (`WaitKey::AcpObject`). -/
-  | acpObject (doc : Nat)
   deriving DecidableEq, Repr
-
-/-- Whether a key is a document's relationships: what parks a refusal. -/
-def Key.isAcp : Key → Bool
-  -- A document key.
-  | .acpObject _ => true
-  -- A composite or a field value: governance's keys.
-  | _ => false
 
 /-- The bounds of the index. -/
 structure Limits where
@@ -173,7 +156,7 @@ def file (L : Limits) (c : Cid) : List Key → Waiters → List Key × Waiters
     -- Otherwise skip this key and go on.
     else file L c ks w
 
-/-- Defer composite `c` until any of `awaiting` (`defer`, and parking). Its
+/-- Defer composite `c` until any of `awaiting` (`defer`). Its
 old entry goes first. Then nothing is filed when it awaits nothing, when
 the index is full, or when no key has room. -/
 def defer (L : Limits) (c : Cid) (awaiting : List Key) (s : State) : State :=
@@ -190,21 +173,6 @@ def defer (L : Limits) (c : Cid) (awaiting : List Key) (s : State) : State :=
     if r.1 = [] then s
     -- Otherwise it is indexed under the keys it was filed under.
     else { s with entries := s.entries ++ [⟨c, r.1⟩], waiters := r.2 }
-
-/-- Park composite `c`, whose frame `refused` the provider refused, under
-its document `doc` and under the refused composite (`park`, called by
-`prepare_composite_merge` returning `Deferral::Parked` for a
-`Refusal::Parked`). Its document is what releases it, so it is indexed only
-when its document has room: past that bound it is not indexed at all, not
-even under the refused composite, and its old entry, if any, is gone. -/
-def park (L : Limits) (c : Cid) (doc : Nat) (refused : Cid) (s : State) : State :=
-  -- The index once `c`'s old entry, if any, is gone.
-  let t := (takeEntry c s).2
-  -- Its document has room: filed as a defer under the two keys it waits for.
-  if (t.waiters (.acpObject doc)).length < L.perKey then
-    defer L c [.acpObject doc, .composite refused] s
-  -- Its document is full: not indexed.
-  else t
 
 /-- Hand back one composite a released key held (the inner loop of
 `release`): whoever takes its entry queues it, once. -/
@@ -244,19 +212,6 @@ def presentKeys (s : State) : List Key :=
   -- All keys of all entries, without repeats.
   dedup (s.entries.flatMap (·.keys))
 
-/-- The document keys the sweep picks: up to `n` of them. -/
-def pickParked (n : Nat) (s : State) : List Key :=
-  -- The present document keys, at most `n`.
-  ((presentKeys s).filter Key.isAcp).take n
-
-/-- Release what is parked under up to `n` documents (`release_parked`).
-Returns how many documents were released. The Rust picks in its map's
-order; the theorems hold for every pick of document keys. -/
-def releaseParked (n : Nat) (s : State) : Nat × State :=
-  -- The documents picked, how many, and their release.
-  let ks := pickParked n s
-  (ks.length, release s ks)
-
 /-- Queue `c` directly (`enqueue_ready`): once, taking its entry if it has
 one. Returns whether it was queued now. -/
 def enqueueReady (c : Cid) (s : State) : Bool × State :=
@@ -287,12 +242,8 @@ def forget (c : Cid) (s : State) : Bool × State :=
 inductive Op where
   /-- Governance defers `c` until any of `keys`. -/
   | defer (c : Cid) (keys : List Key)
-  /-- The gate parks `c` under document `doc` and refused composite `refused`. -/
-  | park (c : Cid) (doc : Nat) (refused : Cid)
   /-- These keys arrived or changed. -/
   | release (keys : List Key)
-  /-- The sweep releases up to `n` documents. -/
-  | releaseParked (n : Nat)
   /-- The governance sweep queues `c`. -/
   | enqueueReady (c : Cid)
   /-- Re-drive takes the next handed-back composite. -/
@@ -304,9 +255,7 @@ inductive Op where
 def step (L : Limits) (s : State) : Op → State
   -- Each operation by its function, keeping only the new index.
   | .defer c ks => defer L c ks s
-  | .park c doc r => park L c doc r s
   | .release ks => release s ks
-  | .releaseParked n => (releaseParked n s).2
   | .enqueueReady c => (enqueueReady c s).2
   | .takeReady => match takeReady s with | some (_, s) => s | none => s
   | .forget c => (forget c s).2

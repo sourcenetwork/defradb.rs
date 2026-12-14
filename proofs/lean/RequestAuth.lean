@@ -37,7 +37,7 @@ Nothing here is temporal: the doors, the clock and dispatch are the TLA+
 model `proofs/tla/RequestAuth.tla`.
 
 Rust anchors: `crates/building-blocks/identity/src/auth/authenticate.rs`
-`bearer_of`, `authenticate`, `Authenticated`, `DelegationCheck`;
+`bearer_of`, `authenticate`, `Authenticated`;
 `crates/building-blocks/identity/src/auth/verify.rs`
 `verify_bearer`;
 `crates/building-blocks/identity/src/auth/caller.rs`

@@ -10,9 +10,6 @@
 \* assumes native cryptographic verification and Regolith's snapshot/read-set
 \* validation; it does not prove their encodings or algorithms. In particular,
 \* an inactive authority imposes no permission or transaction-binding check.
-\* A DAC that is a remote provider cannot share the snapshot: there "bound"
-\* means owed in the transaction with authority for the signer, which
-\* VerifiedRemoteWrite.tla models.
 \*
 \* Rust owners: crates/database/db/src/block/builder/verified_client_{create,mutation}.rs,
 \* crates/entry-points/defra-node/src/node_core/execute.rs NodeCore::execute_verified_graph,

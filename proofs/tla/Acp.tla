@@ -1,8 +1,8 @@
 ---- MODULE Acp ----
 \* The story, in plain words.
 \*
-\* Who acts: one authority that holds the real permission tuples (Vera, or
-\* the owner node's own tuple store), and a few nodes that each keep a
+\* Who acts: one authority that holds the real permission tuples (the
+\* owner node's own tuple store), and a few nodes that each keep a
 \* replicated copy of those tuples and answer access checks from it.
 \*
 \* What can happen: the authority grants a tuple or revokes one; a grant or a
@@ -10,18 +10,11 @@
 \* access check.
 \*
 \* What must never happen: once a revocation has reached a node, that node
-\* still says yes for the revoked tuple. `VeraDocumentACP` keeps no decision
-\* cache of its own, but `RemoteDecisions` reuses an allow until the light
-\* client's verified root moves. So for a Vera-backed node, `known[n]` is what
-\* the newest verified root says, and "a revocation has reached a node" means
-\* the light client has verified a root after it.
+\* still says yes for the revoked tuple.
 \*
 \* Rust it models:
 \*   crates/engine/acp/src/local.rs check and add/delete relationship
 \*   crates/engine/acp/src/persistent.rs tuple put/delete/has
-\*   crates/engine/vera/src/dac.rs VeraDocumentACP::check_doc_access
-\*   crates/engine/vera/src/decisions.rs RemoteDecisions (an answer is reused
-\*     only at the verified state it was read at)
 EXTENDS FiniteSets
 \* FiniteSets is the standard set library; only plain set operations are used.
 

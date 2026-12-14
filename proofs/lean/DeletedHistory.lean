@@ -20,7 +20,7 @@ revoked reader still reads it, or a document added again after a purge
 inherits a grant.
 
 Code this models:
-* `archive_deleted_doc` in `crates/database/db/src/write/autocommit/helpers.rs`
+* `execute_single_mutation` in `crates/engine/query/src/runner/mutation.rs`
   (a delete keeps the object),
 * `release_purged_doc_objects` in `crates/database/db/src/collection/acp.rs`
   (a purge removes it; a truncate keeps it, as Go does),

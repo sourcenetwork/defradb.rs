@@ -1,8 +1,8 @@
--- The index of deferred and parked composites: the model.
+-- The index of deferred composites: the model.
 import DeferredMerges.Core
 -- Everything that stays true, whatever happens to the index.
 import DeferredMerges.Invariant
--- What releasing, and the sweep's release of parked composites, do.
+-- What releasing does.
 import DeferredMerges.Release
--- What deferring and parking do.
-import DeferredMerges.Park
+-- What deferring does.
+import DeferredMerges.Defer

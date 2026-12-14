@@ -3,7 +3,7 @@
 \*
 \* A node starts its background tasks on its worker pool during assembly.
 \* The vector rebuild, downsample refresh, Prolly node reclaim, parked-block
-\* replay, Vera redrive and HTTP idle-transaction sweep all use its shutdown
+\* replay and HTTP idle-transaction sweep all use its shutdown
 \* set. Each task holds the database or its store. A task carries that
 \* handle until it ends.
 \*

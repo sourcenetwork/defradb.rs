@@ -2,8 +2,8 @@ import DeferredMerges.Core
 
 /-! What stays true of the index whatever happens to it.
 
-The story: the index starts empty, and then any sequence of defers, parks,
-releases, sweeps, direct queueing, takes and forgets happens. Whatever the
+The story: the index starts empty, and then any sequence of defers,
+releases, direct queueing, takes and forgets happens. Whatever the
 sequence, five things stay true (`Inv`):
 
 * each composite has at most one entry;
@@ -400,15 +400,6 @@ theorem inv_defer {L : Limits} {s : State} (h : Inv L s) (c : Cid) (ks : List Ke
     · exact h1.keyed e he
     · simp only [List.mem_singleton] at he; subst he; exact hne
 
-/-- Park keeps everything that stays true. -/
-theorem inv_park {L : Limits} {s : State} (h : Inv L s) (c : Cid) (doc : Nat) (r : Cid) :
-    Inv L (park L c doc r s) := by
-  -- Parking is a defer, or only taking `c`'s old entry.
-  unfold park; dsimp only
-  split
-  · exact inv_defer h c _
-  · exact inv_takeEntry h c
-
 /-- Handing back one composite changes the index exactly as taking its entry. -/
 theorem releaseOne_entries (s : State) (c : Cid) :
     (releaseOne s c).entries = (takeEntry c s).2.entries ∧
@@ -549,12 +540,6 @@ theorem inv_release {L : Limits} {s : State} (h : Inv L s) (ks : List Key) :
   | nil => exact h
   | cons k ks ih => exact ih (releaseKey_spec h k).1
 
-/-- The sweep's release keeps everything that stays true. -/
-theorem inv_releaseParked {L : Limits} {s : State} (h : Inv L s) (n : Nat) :
-    Inv L (releaseParked n s).2 :=
-  -- It is a release.
-  inv_release h _
-
 /-- Queueing directly keeps everything that stays true. -/
 theorem inv_enqueueReady {L : Limits} {s : State} (h : Inv L s) (c : Cid) :
     Inv L (enqueueReady c s).2 := by
@@ -588,9 +573,7 @@ theorem inv_step {L : Limits} {s : State} (h : Inv L s) (op : Op) : Inv L (step 
   -- Each operation by its own theorem.
   cases op with
   | defer c ks => exact inv_defer h c ks
-  | park c doc r => exact inv_park h c doc r
   | release ks => exact inv_release h ks
-  | releaseParked n => exact inv_releaseParked h n
   | enqueueReady c => exact inv_enqueueReady h c
   | takeReady => exact inv_takeReady h
   | forget c => exact inv_forget h c

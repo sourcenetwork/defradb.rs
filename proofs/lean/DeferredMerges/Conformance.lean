@@ -1,8 +1,7 @@
-import DeferredMerges.Park
+import DeferredMerges.Defer
 import Lean
 
-/-! Runs the index model on operation traces, for
-`crates/database/db/src/merge/governance/deferred_conformance_tests.rs` to run the
+/-! Runs the index model on operation traces, for a Rust test to run the
 same traces through the Rust `DeferredMerges` and compare.
 
 The story: the Rust test writes one line of JSON, a list of traces. Each
@@ -19,9 +18,9 @@ namespace DeferredMerges.Conformance
 
 /-- A key as the test writes it: a kind and a number. -/
 structure KeyIn where
-  /-- "composite", "field" or "acp". -/
+  /-- "composite" or "field". -/
   kind : String
-  /-- The CID, value or document number. -/
+  /-- The CID or value. -/
   n : Nat
   deriving FromJson
 
@@ -31,7 +30,6 @@ def KeyIn.toKey (k : KeyIn) : Except String Key :=
   match k.kind with
   | "composite" => pure (.composite k.n)
   | "field" => pure (.field k.n)
-  | "acp" => pure (.acpObject k.n)
   | other => throw s!"unknown key kind {other}"
 
 /-- One operation as the test writes it. -/
@@ -42,12 +40,6 @@ structure OpIn where
   cid : Nat := 0
   /-- The keys, for a defer or a release. -/
   keys : List KeyIn := []
-  /-- The document, for a park or a fill. -/
-  doc : Nat := 0
-  /-- The refused composite, for a park. -/
-  refused : Nat := 0
-  /-- How many documents the sweep may release, or how many to fill. -/
-  n : Nat := 0
   deriving FromJson
 
 /-- One trace: a capacity and its operations. -/
@@ -79,20 +71,10 @@ def apply (L : Limits) (s : State) (o : OpIn) : Except String (State × Json) :=
     -- Governance defers under the keys given.
     let ks ← o.keys.mapM KeyIn.toKey
     pure (defer L o.cid ks s, Json.null)
-  | "park" =>
-    -- The gate parks under a document and a refused composite.
-    pure (park L o.cid o.doc o.refused s, Json.null)
-  | "fill" =>
-    -- Park `n` composites from `cid` on, each refused itself, under one document.
-    pure ((List.range o.n).foldl (fun s i => park L (o.cid + i) o.doc (o.cid + i) s) s, Json.null)
   | "release" =>
     -- These keys arrived.
     let ks ← o.keys.mapM KeyIn.toKey
     pure (release s ks, Json.null)
-  | "releaseParked" =>
-    -- The sweep; its result is how many documents it released.
-    let r := releaseParked o.n s
-    pure (r.2, toJson r.1)
   | "enqueue" =>
     -- Direct queueing; its result is whether it queued.
     let r := enqueueReady o.cid s

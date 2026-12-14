@@ -3,10 +3,10 @@
 \*
 \* A caller reads documents of a collection under a document access policy.
 \* Every row the scan finds is checked: may this caller read it? The answer
-\* comes from the document ACP, which on a remote provider (vera.rs) can fail
+\* comes from the document ACP, which on a remote provider can fail
 \* to come: the provider is unreachable, its verified revision is stale, it
 \* is busy, or its proof deadline passed. Those failures are late, not wrong:
-\* the provider's own waits (provider/verified.rs: busy, overtaken, stale)
+\* the provider's own waits (busy, overtaken, stale)
 \* run first, and only a check still unanswered after them is a failure here.
 \* A check can also break for another reason (a storage error, a malformed
 \* answer); that is no answer either.
@@ -48,8 +48,7 @@
 \* AcpReadCheck::allows; crates/engine/query/src/runner/strict_access.rs
 \* access_check_failure; crates/foundation/defra-core/src/request_context.rs
 \* RequestContext::strict_access_reads; crates/engine/query/src/error.rs
-\* QueryError::AccessCheckUnavailable; crates/engine/vera/src/vera_rs/provider/verified.rs
-\* verified; crates/engine/vera/src/vera_rs/provider/reach.rs read_error.
+\* QueryError::AccessCheckUnavailable.
 EXTENDS Naturals, FiniteSets
 
 \* Each RED configuration plants exactly one bug by naming it here.

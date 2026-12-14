@@ -7,7 +7,7 @@
 \* rest is stopped.
 \*
 \* A request already admitted may need more work to finish: an outbound
-\* connection to the KMS or to Vera, whose driver must run as its own task
+\* connection to the KMS, whose driver must run as its own task
 \* (net::rt::ClientExecutor). That task continues the request, so the gate
 \* admits it after closing as long as admitted work is still in flight
 \* (Gate::admit_continuation, Edge::spawn_continuation).

@@ -22,8 +22,6 @@ requests, ACP config plumbing (`node_acp`), and a large benchmark harness
   flipping the persisted replicator status. The replicator
   backfill/live/resume/backoff state machine itself lives in `p2p`/`storage`/the
   adapter, not here.
-- **Document ACP selection** (`node_acp.rs`): a two-arm match (Local vs Vera);
-  no transitions.
 All emergent protocol behavior (replication, convergence, ACP gating, KMS, integrity)
 is delegated to other crates and modeled by their own slices.
 

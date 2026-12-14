@@ -41,8 +41,6 @@ property about the missing gate, not about CRDT merge details.
 - P2P merge-side ACP filtering is in `crates/database/db/src/merge/acp_merge_handler.rs:71`: with
   strict replicated-doc access enabled, protected composites require local
   `DocumentPermission::Read` before merge.
-- Embedded setup wires that strict merge-side mode for Vera-backed ACP in
-  `crates/entry-points/defra-node/src/assemble.rs`.
 - P2P egress passes every served block through the read gate
   (`BlockReadGate` in `crates/database/p2p/src/access/read_gate.rs`), which
   the CAR serve path consults before it hands a block to a peer.

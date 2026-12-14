@@ -642,11 +642,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
-        // Rejected is assumed content-determined. Under strict (Vera) ACP a
-        // signed update the provider refuses is no longer Rejected: it is
-        // parked by its document and re-driven (ParkedMerge.tla), so it never
-        // reaches the quarantine. An unsigned update's refusal stays
-        // Rejected, and is content-determined: no grant can cover it.
+        // Rejected is assumed content-determined.
         family: "Sync ownership transfer (head hint / receiver pull)",
         name: "INV_NoSilentDrop / LIVE_SoundEventuallyMerged / LIVE_PoisonQuiesces assume a rejection is content-determined",
         axis: Tla,

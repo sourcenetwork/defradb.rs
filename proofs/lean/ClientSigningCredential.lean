@@ -5,8 +5,8 @@ verifies that credential once. The socket carries the verified caller and its
 expiration; it never demands a second credential format. The node's ordinary
 write permission and the signing-key match still decide the write.
 
-Rust owners: `identity::auth::authenticate`, `http::auth_middleware`,
-`http::client_signing`, and `vera::vera_rs::bearer`.
+Rust owners: `identity::auth::authenticate`, `http::auth_middleware` and
+`http::client_signing`.
 -/
 namespace ClientSigningCredential
 

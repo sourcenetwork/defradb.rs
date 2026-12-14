@@ -169,7 +169,7 @@ structure Block where
   encryption : Option Cid
   signature : Option Cid
   -- The statement that the document the block creates has no owner
-  -- (`block.rs` `no_owner`); its encoding laws are in `BlockNoOwner.lean`.
+  -- (`block.rs` `no_owner`).
   noOwner : Bool := false
 deriving DecidableEq, Repr
 

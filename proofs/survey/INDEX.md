@@ -148,7 +148,6 @@ integration tests, Go FFI parity, or unit tests. One line each on why.
 - **pg-compat** — stateless SQL→GraphQL transpiler + pgwire IO; auth check is a one-line DID==username guard; translation pinned by integration tests.
 - **query** — deterministic single-node dataflow + trait-seam glue; every security/replication concern delegated to already-modeled crates.
 - **schema** — pure deterministic definition logic; content-addressing core lives in defra-core; validation = "matches Go" via FFI parity.
-- **vera** — on-chain ACP client plumbing; decision reuse is keyed by the verified root and modelled in the Acp slice; light-client trust is external.
 - **telemetry** — OpenTelemetry exporter glue; only a once-per-process latch + dedup string filter, covered by unit tests.
 - **wasm** — wasm-bindgen JS-boundary shim; only a 2-state open/closed lifecycle; substantive logic re-exported from already-modeled crates.
 - **zanzibar** — entire correctness surface already proven by the acp Lean slice (`Acp/Soundness.lean`); remaining modules are deterministic glue.

@@ -3,24 +3,11 @@
 \* gate its reads as the committed state would. Anchors are in DeferredAcp_DESIGN.md.
 \*
 \* THE CODE THIS ABSTRACTS.  The projection is the transaction's own writes in its ACP
-\* namespace:
-\*   * a local provider joins the transaction (DocumentACP::bind_transaction) and registers
-\*     or unregisters through the transaction's view (register_created_doc in
-\*     crates/database/db/src/write/autocommit/helpers.rs; a purge's
-\*     release_purged_doc_objects in crates/database/db/src/collection/acp.rs: a delete
-\*     keeps the object, DeletedHistory.tla);
-\*   * an external provider cannot join, so the create records the registration it owes in
-\*     the same view (PendingRegistrations::record in crates/engine/acp/src/pending.rs), and
-\*     AcpRegistrationProjection in crates/engine/query/src/txn/context.rs reads it back
-\*     (owed_creator), built per transaction by DbTxn::acp_registration_projection in
-\*     crates/database/db/src/txn/mod.rs.
-\* Public query helpers wrap errors in QueryError and delegate the decisions
-\* below to owed_creator_acp, is_doc_registered_with_projection_acp and
-\* check_doc_access_with_projection_acp in the same context.rs module. The
-\* required ObjectAccessChecker signature calls these same narrow helpers.
-\* No actor, snapshot, registration or permission decision moved across a
-\* transaction boundary; only the public error constructor changes.
-\* What happens to an owed registration after the commit is AcpOutbox.tla, not this model.
+\* namespace: the provider joins the transaction (DocumentACP::bind_transaction) and
+\* registers or unregisters through the transaction's view (register_created_doc in
+\* crates/database/db/src/write/autocommit/helpers.rs; a purge's
+\* release_purged_doc_objects in crates/database/db/src/collection/acp.rs: a delete
+\* keeps the object, DeletedHistory.tla).
 \*
 \* THE MECHANISM.  An explicit DefraDB transaction writes ACP registrations and
 \* unregistrations into its own view (`proj` below). Access checks within the txn read that

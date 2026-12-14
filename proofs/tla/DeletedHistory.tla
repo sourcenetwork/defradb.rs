@@ -32,12 +32,8 @@
 \* current owner has not let read it (INV_NoUnintendedRead).
 \*
 \* Code this models:
-\*   crates/database/db/src/write/autocommit/helpers.rs     archive_deleted_doc (a local
-\*       delete keeps the object; only vera.rs, which denies a missing object, archives)
-\*   crates/database/db/src/write/autocommit/mod.rs         register_deleted_doc_with_acp_as
-\*       (no unregistration on a provider that reads a missing object as public)
-\*   crates/engine/query/src/runner/mutation.rs             execute_single_mutation (the
-\*       same rule for a mutator that leaves ACP hooks to the runner)
+\*   crates/engine/query/src/runner/mutation.rs             execute_single_mutation (a
+\*       delete keeps the object: nothing is unregistered)
 \*   crates/database/db/src/merge/merge_handler/composite_persist.rs  handle_deletion (a
 \*       delete merged from a peer keeps the object too)
 \*   crates/database/db/src/collection/acp.rs               release_purged_doc_objects (a

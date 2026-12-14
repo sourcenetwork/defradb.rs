@@ -35,10 +35,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "HTTP client-signed create",
         name: "both_formats_admit_the_same_caller / expired_never_dispatches / permission_denied_never_dispatches",
         axis: Lean,
-        anchor: "crates/surfaces/http/src/client_signing.rs upgrade; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/engine/vera/src/vera_rs/bearer.rs caller_of_delegation",
+        anchor: "crates/surfaces/http/src/client_signing.rs upgrade; crates/surfaces/http/src/auth_middleware.rs auth_middleware",
         model_ref: "ClientSigningCredential (lake build)",
-        tiers: &[Boundary, Contract],
-        bound_by: "crates/entry-points/defra-node/tests/embedded_vera.rs a_caller_that_keeps_its_key_writes_through_its_own_delegation",
+        tiers: &[Boundary],
+        bound_by: "",
     },
     Property {
         family: "HTTP client-signed create",
@@ -47,7 +47,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/surfaces/http/src/client_signing.rs upgrade and run; crates/database/db/src/stream/signing/serve.rs serve",
         model_ref: "MC_SigningCredential_{Green,Red_*}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/tests/embedded_vera.rs a_caller_that_keeps_its_key_writes_through_its_own_delegation",
+        bound_by: "",
     },
     Property {
         family: "HTTP client-signed create",
