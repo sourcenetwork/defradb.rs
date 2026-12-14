@@ -7,29 +7,34 @@
 //! never changes once named, so any copy of one, here or in a
 //! [`prolly::Cached`] in front of this store, is never stale.
 //!
-//! Pending nodes and the root list commit together. Reclamation reads that
-//! same list with a validated read before deleting unmarked node keys.
+//! Pending nodes and the root list commit together, in the publication's own
+//! transaction or in a caller's ([`Publication::stage`]). Reclamation marks
+//! from that same list in a snapshot, then reads it validated before deleting
+//! a page's unmarked node keys (`reclaim`).
 //! The `t` key family and `x/prolly-roots` are outside the namespaces
 //! traversed by namespace dump and purge operations.
 
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use cid::{multihash::Multihash, Cid};
 use prolly::{Hash, Node};
-use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use rapidhash::{HashMapExt, RapidHashMap};
 
-use crate::corekv::{
-    engine_retry_options, transact, IterOptions, MaybeSendSync, RetryAttemptFn, RetryAttemptFuture,
-    RetryAttemptValue, RetryOptions, RetryTxn, Store,
-};
-use defra_core::thread_bounds::MaybeBoxFuture;
+use crate::corekv::{transact, IterOptions, RetryOptions, Store};
 
 mod publish;
+mod reclaim;
 mod schedule;
+mod txn;
 
-use publish::PublishNodes;
-
+pub use publish::Publication;
+#[cfg(test)]
+use reclaim::{LiveRoots, LiveRootsFuture};
+pub use reclaim::{Marks, ReclaimPage};
 pub use schedule::reclaim_every;
+pub use txn::{ProllyTxn, ProllyTxnFuture};
 
 /// The multicodec of raw bytes.
 const RAW: u64 = 0x55;
@@ -45,36 +50,26 @@ const ROOTS_KEY: &[u8] = b"x/prolly-roots";
 /// How many node keys one bounded sweep examines before it resumes.
 pub const NODES_PER_SWEEP: usize = 8192;
 
-/// What one bounded call to [`ProllyNodes::reclaim`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReclaimPage {
-    /// Node keys examined on the page.
-    pub scanned: usize,
-    /// Distinct nodes the live roots named.
-    pub marked: usize,
-    /// Unmarked node keys deleted.
-    pub deleted: usize,
-    /// Where the next call resumes; `None` once the scan reached the end of
-    /// `t`.
-    pub next_start: Option<Vec<u8>>,
-}
-
-type LiveRootsFuture<'txn> = MaybeBoxFuture<'txn, crate::corekv::Result<Vec<Hash>>>;
-
-trait LiveRoots: MaybeSendSync {
-    fn read<'txn>(&'txn self, txn: &'txn mut dyn RetryTxn) -> LiveRootsFuture<'txn>;
+/// A node put and not yet written: its encoding, and the put generation of
+/// its latest put (`ProllyNodes::published` keeps it when that is newer than
+/// the publication's).
+#[derive(Clone)]
+struct Pending {
+    bytes: Vec<u8>,
+    put: u64,
 }
 
 /// A [`prolly::Store`] over a regolith store.
 ///
 /// Each underlying store has one publication owner for all its Prolly trees.
 /// Other handles may read nodes. The owner keeps the complete live root set
-/// and passes it to every [`Self::publish`]. Reclaim uses that same set.
+/// and passes it to every publication. Reclaim uses that same set.
 pub struct ProllyNodes<S> {
     store: Arc<S>,
     retry: RetryOptions,
-    pending: Arc<RapidHashMap<Hash, Vec<u8>>>,
+    pending: Arc<RapidHashMap<Hash, Pending>>,
     pending_bytes: usize,
+    generation: u64,
 }
 
 impl<S> ProllyNodes<S> {
@@ -85,12 +80,47 @@ impl<S> ProllyNodes<S> {
             retry,
             pending: Arc::new(RapidHashMap::new()),
             pending_bytes: 0,
+            generation: 0,
         }
     }
 
     /// The encoded bytes of the nodes put and not yet written.
     pub fn pending_bytes(&self) -> usize {
         self.pending_bytes
+    }
+
+    /// Takes a publication of `roots`, the store's complete live root set
+    /// (see [`ProllyNodes::publish`] for what that set must hold). It carries
+    /// the nodes pending now; nodes put afterwards wait for the next one.
+    ///
+    /// Stage it in every attempt of the transaction that commits the roots
+    /// ([`Publication::stage`]), then hand it to [`Self::published`] once that
+    /// transaction committed. A node put while a publication is out copies
+    /// the pending set once.
+    pub fn publication(&mut self, roots: &[Hash]) -> Publication {
+        let taken = self.generation;
+        self.generation += 1;
+        Publication {
+            writes: Arc::clone(&self.pending),
+            roots: roots.to_vec(),
+            taken,
+        }
+    }
+
+    /// Drops the pending nodes `publication` carried, once the transaction
+    /// that staged it committed. A node put after it was taken stays pending,
+    /// even when the publication carried the same node. After a failed or
+    /// dropped commit, skip this call: every node stays for the next
+    /// publication.
+    pub fn published(&mut self, publication: Publication) {
+        let taken = publication.taken;
+        drop(publication);
+        let pending = Arc::make_mut(&mut self.pending);
+        pending.retain(|_, node| node.put > taken);
+        self.pending_bytes = pending.values().map(|node| node.bytes.len()).sum();
+        if pending.is_empty() {
+            self.pending = Arc::new(RapidHashMap::new());
+        }
     }
 }
 
@@ -99,8 +129,10 @@ where
     S: Store + 'static,
 {
     /// Replaces the store's complete live root set and writes the nodes it
-    /// needs in one commit. Only the store's publication owner may call this.
-    /// Include roots of unchanged trees and roots that readers still need.
+    /// needs in one commit of its own: [`Self::publication`],
+    /// [`Publication::stage`] in a transaction, then [`Self::published`].
+    /// Only the store's publication owner may publish. Include roots of
+    /// unchanged trees and roots that readers still need.
     ///
     /// Every successful call replaces the previous list in full, including
     /// when called through a different handle. A second owner publishing
@@ -116,66 +148,19 @@ where
     ///
     /// A build must fit the process's memory budget and Regolith's 1 GiB
     /// record limit. Before using this store for production-sized builds,
-    /// cap the pending set or spill it under a provisional root (#3279).
+    /// cap the pending set or spill it under a provisional root (#4044).
     pub async fn publish(&mut self, roots: &[Hash]) -> crate::Result<()> {
-        let attempt = Box::new(PublishNodes {
-            writes: Arc::clone(&self.pending),
-            roots: roots.to_vec(),
-        });
-        transact::<_, ()>(&*self.store, self.retry, None, attempt)
-            .await
-            .map_err(crate::corekv::RetryAttemptError::into_storage)?;
-        self.pending = Arc::new(RapidHashMap::new());
-        self.pending_bytes = 0;
-        Ok(())
-    }
-
-    /// Deletes unmarked nodes from one page of the node keyspace.
-    pub async fn reclaim(
-        store: &S,
-        start: Option<Vec<u8>>,
-        limit: usize,
-    ) -> crate::Result<ReclaimPage> {
-        Self::reclaim_with_roots(store, Arc::new(StoredRoots), start, limit).await
-    }
-
-    async fn reclaim_with_roots<R>(
-        store: &S,
-        roots: Arc<R>,
-        start: Option<Vec<u8>>,
-        limit: usize,
-    ) -> crate::Result<ReclaimPage>
-    where
-        R: LiveRoots + 'static,
-    {
-        let (keys, next_start) = node_keys(store, start.as_deref(), limit)
-            .await
-            .map_err(reclaim_error)?;
-        let scanned = keys.len();
-        if keys.is_empty() {
-            return Ok(ReclaimPage {
-                scanned,
-                marked: 0,
-                deleted: 0,
-                next_start,
-            });
-        }
-        let attempt = Box::new(ReclaimNodes { keys, roots });
-        let (marked, deleted) = transact::<_, (u64, u64)>(
-            store,
-            engine_retry_options(crate::corekv::DEFAULT_MAX_TXN_RETRIES),
+        let publication = self.publication(roots);
+        transact::<_, ()>(
+            &*self.store,
+            self.retry,
             None,
-            attempt,
+            Box::new(publication.clone()),
         )
         .await
-        .map_err(|error| reclaim_error(error.into_storage()))?;
-        let (marked, deleted) = (marked as usize, deleted as usize);
-        Ok(ReclaimPage {
-            scanned,
-            marked,
-            deleted,
-            next_start,
-        })
+        .map_err(crate::corekv::RetryAttemptError::into_storage)?;
+        self.published(publication);
+        Ok(())
     }
 }
 
@@ -238,20 +223,15 @@ where
     Ok((keys, page_end))
 }
 
-async fn read_roots(txn: &dyn RetryTxn) -> crate::corekv::Result<Vec<Hash>> {
-    let bytes = txn.get(ROOTS_KEY).await?.unwrap_or_default();
+async fn read_roots<V>(view: &V) -> crate::corekv::Result<Vec<Hash>>
+where
+    V: ProllyTxn + ?Sized,
+{
+    let bytes = view.read(ROOTS_KEY).await?.unwrap_or_default();
     bytes
         .chunks(32)
         .map(|bytes| Hash::from_slice(bytes).map_err(node_error))
         .collect()
-}
-
-struct StoredRoots;
-
-impl LiveRoots for StoredRoots {
-    fn read<'txn>(&'txn self, txn: &'txn mut dyn RetryTxn) -> LiveRootsFuture<'txn> {
-        Box::pin(async move { read_roots(txn).await })
-    }
 }
 
 fn node_error(error: prolly::Error) -> crate::corekv::Error {
@@ -268,57 +248,13 @@ fn add_children(bytes: &[u8], pending: &mut Vec<Hash>) -> crate::corekv::Result<
     Ok(())
 }
 
-async fn read_node(txn: &dyn RetryTxn, hash: Hash) -> crate::corekv::Result<bytes::Bytes> {
-    txn.get(&node_key(&hash))
+async fn read_node<V>(view: &V, hash: Hash) -> crate::corekv::Result<Bytes>
+where
+    V: ProllyTxn + ?Sized,
+{
+    view.read(&node_key(&hash))
         .await?
         .ok_or_else(|| node_error(prolly::Error::MissingNode(hash)))
-}
-
-async fn mark_roots(
-    txn: &mut dyn RetryTxn,
-    roots: Vec<Hash>,
-) -> crate::corekv::Result<RapidHashSet<Hash>> {
-    let mut marked = RapidHashSet::new();
-    let mut pending = roots;
-    while let Some(hash) = pending.pop() {
-        if !marked.insert(hash) {
-            continue;
-        }
-        let bytes = read_node(txn, hash).await?;
-        add_children(&bytes, &mut pending)?;
-    }
-    Ok(marked)
-}
-
-/// One attempt at one page. It reads the live roots in its own transaction,
-/// so a run that lost to a root's publication marks again from that root.
-struct ReclaimNodes<R> {
-    keys: Vec<Vec<u8>>,
-    roots: Arc<R>,
-}
-
-impl<R> RetryAttemptFn for ReclaimNodes<R>
-where
-    R: LiveRoots,
-{
-    fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
-        Box::pin(async move {
-            let roots = self.roots.read(txn).await?;
-            let marked = mark_roots(txn, roots).await?;
-            let mut deleted = 0;
-            for key in &self.keys {
-                let Some(hash) = node_hash(key) else {
-                    continue;
-                };
-                if marked.contains(&hash) {
-                    continue;
-                }
-                txn.delete(key).await?;
-                deleted += 1;
-            }
-            Ok(Box::new((marked.len() as u64, deleted as u64)) as RetryAttemptValue)
-        })
-    }
 }
 
 impl<S> prolly::Store for ProllyNodes<S>
@@ -326,8 +262,8 @@ where
     S: Store + 'static,
 {
     async fn get(&self, hash: &Hash) -> prolly::Result<Option<Arc<Node>>> {
-        if let Some(bytes) = self.pending.get(hash) {
-            return Node::decode(bytes).map(|node| Some(Arc::new(node)));
+        if let Some(pending) = self.pending.get(hash) {
+            return Node::decode(&pending.bytes).map(|node| Some(Arc::new(node)));
         }
         let txn = self.store.new_txn(true).await.map_err(store_error)?;
         let read = txn.get(&node_key(hash)).await;
@@ -341,9 +277,16 @@ where
     async fn put(&mut self, node: Node) -> prolly::Result<Hash> {
         let bytes = node.encode();
         let hash = Hash::of(&bytes);
-        if !self.pending.contains_key(&hash) {
-            self.pending_bytes += bytes.len();
-            Arc::make_mut(&mut self.pending).insert(hash, bytes);
+        let put = self.generation;
+        if self.pending.get(&hash).is_some_and(|node| node.put == put) {
+            return Ok(hash);
+        }
+        match Arc::make_mut(&mut self.pending).entry(hash) {
+            Entry::Occupied(mut entry) => entry.get_mut().put = put,
+            Entry::Vacant(entry) => {
+                self.pending_bytes += bytes.len();
+                entry.insert(Pending { bytes, put });
+            }
         }
         Ok(hash)
     }

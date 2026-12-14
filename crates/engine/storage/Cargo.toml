@@ -93,6 +93,7 @@ regolith = { workspace = true, features = ["testing"] }
 storage = { path = ".", features = ["test-suite", "testing"] }
 
 [dev-dependencies]
+mantra-macros = "0.9"
 proptest.workspace = true
 tempfile = "3.8"
 

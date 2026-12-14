@@ -7,11 +7,15 @@
 \* crates/foundation/prolly/src/cache.rs).
 \*
 \* What can happen: the worker puts a node, which waits in memory (pending).
-\* Publishing a root writes its reachable pending nodes and the root in one regolith
-\* transaction (`ProllyNodes::publish`), which commits or fails; nothing else
-\* writes a node. The worker reads any node it put, and the process can
-\* crash, losing everything in memory. A read that misses the
-\* cache fills it, and the cache evicts nodes once it is over budget.
+\* Publishing a root first takes a publication of the pending nodes
+\* (`ProllyNodes::publication`), which one regolith transaction stages with the
+\* root (`Publication::stage`): the publication's own (`ProllyNodes::publish`)
+\* or a caller's. While it is out the worker keeps putting and reading. When
+\* the transaction commits, the worker drops the nodes the publication
+\* carried (`ProllyNodes::published`); when it fails, it drops nothing.
+\* Nothing else writes a node. The process can crash, losing everything in
+\* memory. A read that misses the cache fills it, and the cache evicts nodes
+\* once it is over budget.
 \*
 \* What must never happen: a read misses a node that was put and not lost in
 \* a crash (GetFinds); the cache holds more than its budget (CacheBounded); a
@@ -22,7 +26,9 @@
 \* What this model trusts. A node is named by the hash of its bytes, so the
 \* node under a name never changes: a cached or pending copy is never stale,
 \* and the model does not track node contents at all. The worker owns the
-\* store (`&mut self` in Rust), so a publish and a read never overlap.
+\* store (`&mut self` in Rust), so two of its steps never overlap. Commit and
+\* `published` are one step here: a put between them is stamped after the
+\* publication was taken, as a put before the commit is.
 EXTENDS Naturals, FiniteSets
 
 \* The guards. Each RED configuration turns one off.
@@ -32,7 +38,9 @@ CONSTANTS
   SkipHuge,         \* a node larger than the budget is never cached
   KeepOnFail,       \* a failed write leaves the nodes pending
   NodesWithRoot,    \* the transaction that publishes a root writes the nodes the root names
-  RefuseAfterFail   \* a build whose put failed refuses to finish
+  RefuseAfterFail,  \* a build whose put failed refuses to finish
+  KeepLater,        \* `published` drops only the nodes the publication carried
+  Restamp           \* a node put again while a publication is out leaves it
 
 \* The nodes: a, b and c are one byte each, h is three bytes; the budget is two.
 Nodes == {"a", "b", "c", "h"}
@@ -57,12 +65,19 @@ VARIABLES
   lostRef,    \* a put in the running build failed, so the reference it was
               \* to hand the level above is gone (`Builder::feed`)
   buildFailed, \* the builder remembers that failure (`Builder::failed`)
-  finished    \* how the build ended: "no" (still running), "whole" or "short"
+  finished,   \* how the build ended: "no" (still running), "whole" or "short"
+  out,        \* whether a publication is taken and its transaction not done
+  root,       \* the root the publication publishes ("none" when none is out)
+  carried,    \* the pending nodes the publication carries: put before it was taken, and not put since
+  late        \* the nodes put while the publication is out, which must stay readable
 
 \* The build's variables, which only the build steps and a crash change.
 buildVars == <<lostRef, buildFailed, finished>>
 
-vars == <<put, pending, stored, cache, published, found, dropped, lastRead, lostRef, buildFailed, finished>>
+\* The publication's variables, which the publication steps and a crash change.
+pubVars == <<out, root, carried, late>>
+
+vars == <<put, pending, stored, cache, published, found, dropped, lastRead, lostRef, buildFailed, finished, out, root, carried, late>>
 
 \* Every variable holds what its comment says.
 TypeOK ==
@@ -70,6 +85,7 @@ TypeOK ==
   /\ cache \subseteq Nodes /\ published \subseteq Nodes
   /\ found \in BOOLEAN /\ dropped \subseteq Nodes /\ lastRead \in Nodes \cup {"none"}
   /\ lostRef \in BOOLEAN /\ buildFailed \in BOOLEAN /\ finished \in {"no", "whole", "short"}
+  /\ out \in BOOLEAN /\ root \in Nodes \cup {"none"} /\ carried \subseteq Nodes /\ late \subseteq Nodes
 
 \* Nothing put, stored or cached yet.
 Init ==
@@ -77,42 +93,71 @@ Init ==
   /\ found = TRUE /\ dropped = {} /\ lastRead = "none"
   \* A build is running and nothing has failed in it.
   /\ lostRef = FALSE /\ buildFailed = FALSE /\ finished = "no"
+  \* No publication is out.
+  /\ out = FALSE /\ root = "none" /\ carried = {} /\ late = {}
 
-\* The worker puts node n: it waits, pending (`ProllyNodes::put`).
+\* The worker puts node n, perhaps again: it waits, pending, stamped with the
+\* current generation (`ProllyNodes::put`). A node put again while a
+\* publication is out gets a stamp after the publication's, so the
+\* publication no longer carries it; with Restamp off it keeps its old stamp.
 Put(n) ==
-  /\ n \notin put
   /\ put' = put \cup {n}
   /\ pending' = pending \cup {n}
-  /\ UNCHANGED <<stored, cache, published, found, dropped, lastRead>>
+  /\ carried' = IF Restamp THEN carried \ {n} ELSE carried
+  \* A put while a publication is out is one the commit must not lose.
+  /\ late' = IF out THEN late \cup {n} ELSE late
+  /\ UNCHANGED <<stored, cache, published, found, dropped, lastRead, out, root>>
   /\ UNCHANGED buildVars
 
-\* Each root here is a leaf. A publication stores that leaf and discards
-\* pending nodes outside it (`ProllyNodes::publish`).
-Publish(n) ==
+\* The worker takes a publication of root n (`ProllyNodes::publication`): it
+\* carries every pending node, by sharing the pending set. Each root here is
+\* a leaf.
+Take(n) ==
+  \* One publication at a time: the owner takes the next only once the last
+  \* one's transaction is done. Rust does not enforce it; the stamps keep
+  \* overlapping ones correct, which this model leaves out.
+  /\ ~out
   \* The leaf must be available to the transaction.
   /\ n \in pending \/ n \in stored
+  /\ out' = TRUE /\ root' = n
+  /\ carried' = pending
+  /\ late' = {}
+  /\ UNCHANGED <<put, pending, stored, cache, published, found, dropped, lastRead>>
+  /\ UNCHANGED buildVars
+
+\* The transaction that staged the publication commits, and the worker
+\* records it (`ProllyNodes::published`): the root key names the leaf, the
+\* leaf lands in the same commit when the guard holds, and the pending nodes
+\* the publication carried are dropped; those put since stay.
+Commit ==
+  /\ out
   \* The root key now names it.
-  /\ published' = published \cup {n}
+  /\ published' = published \cup {root}
   \* The leaf lands in the same commit as the root when the guard holds.
-  /\ stored' = IF NodesWithRoot THEN stored \cup {n} ELSE stored
-  \* A successful publication discards pending bytes for abandoned roots.
-  /\ pending' = IF NodesWithRoot THEN {} ELSE pending
-  \* Stop expecting reads to find the discarded leaves after publication.
-  /\ put' = IF NodesWithRoot THEN stored' ELSE put
+  /\ stored' = IF NodesWithRoot THEN stored \cup {root} ELSE stored
+  \* Without KeepLater, `published` drops every pending node.
+  /\ pending' = IF ~NodesWithRoot THEN pending
+                ELSE IF KeepLater THEN pending \ carried ELSE {}
+  \* A node carried and not put since, which the root does not name, was
+  \* abandoned: reads of it need not find it. Every other node put stays
+  \* readable, those put while the publication was out above all.
+  /\ put' = IF NodesWithRoot THEN (put \ carried) \cup late \cup stored' ELSE put
+  /\ out' = FALSE /\ root' = "none" /\ carried' = {} /\ late' = {}
   \* Nothing else changes.
   /\ UNCHANGED <<cache, found, dropped, lastRead>>
   /\ UNCHANGED buildVars
 
-\* The publishing transaction fails, or the publish is dropped before it
-\* commits: nothing is stored and no root goes out. The nodes stay pending, so
-\* they can still be read and the next publish writes them. The attempt shares
-\* the pending set instead of taking it, so a dropped publish has nothing to
-\* put back.
+\* The publishing transaction fails, or is dropped before it commits:
+\* nothing is stored and no root goes out. The nodes stay pending, so they
+\* can still be read and the next publication carries them. The publication
+\* shares the pending set instead of taking it, so a dropped one has nothing
+\* to put back.
 PublishFails ==
-  \* There is something it would have written.
-  /\ pending # {}
+  \* A publication is out.
+  /\ out
   \* Without KeepOnFail the nodes taken for the write are dropped.
   /\ pending' = IF KeepOnFail THEN pending ELSE {}
+  /\ out' = FALSE /\ root' = "none" /\ carried' = {} /\ late' = {}
   \* Nothing else changes.
   /\ UNCHANGED <<put, stored, cache, published, found, dropped, lastRead>>
   /\ UNCHANGED buildVars
@@ -139,6 +184,7 @@ Read(n) ==
        ELSE \E S \in Fills(n) : /\ cache' = S /\ dropped' = cache \ S
   /\ UNCHANGED <<put, pending, stored, published>>
   /\ UNCHANGED buildVars
+  /\ UNCHANGED pubVars
 
 \* The process crashes: memory is lost, regolith is not. Nodes never stored
 \* were never published by a correct worker, so they are simply gone.
@@ -151,6 +197,8 @@ Crash ==
   /\ lastRead' = "none"
   \* The builder was in memory too: the build starts over, nothing failed.
   /\ lostRef' = FALSE /\ buildFailed' = FALSE /\ finished' = "no"
+  \* The publication was in memory: its transaction never commits.
+  /\ out' = FALSE /\ root' = "none" /\ carried' = {} /\ late' = {}
   /\ UNCHANGED <<stored, published>>
 
 \* A put inside the running build returns an error (a store whose put
@@ -165,6 +213,7 @@ BuildPutFails ==
   \* failed before it waits on the put and clears that only once the put returns.
   /\ buildFailed' = RefuseAfterFail
   /\ UNCHANGED <<finished, put, pending, stored, cache, published, found, dropped, lastRead>>
+  /\ UNCHANGED pubVars
 
 \* The build finishes (`Builder::finish`). A builder that remembers a failure
 \* returns `BuildFailed` instead, so this step cannot run; otherwise the tree
@@ -174,11 +223,12 @@ FinishBuild ==
   /\ ~buildFailed
   /\ finished' = IF lostRef THEN "short" ELSE "whole"
   /\ UNCHANGED <<lostRef, buildFailed, put, pending, stored, cache, published, found, dropped, lastRead>>
+  /\ UNCHANGED pubVars
 
 \* Any of the steps above, in any order.
 Next ==
-  \/ \E n \in Nodes : Put(n) \/ Publish(n) \/ Read(n)
-  \/ PublishFails \/ Crash \/ BuildPutFails \/ FinishBuild
+  \/ \E n \in Nodes : Put(n) \/ Take(n) \/ Read(n)
+  \/ Commit \/ PublishFails \/ Crash \/ BuildPutFails \/ FinishBuild
 
 Spec == Init /\ [][Next]_vars
 

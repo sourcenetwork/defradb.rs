@@ -1,21 +1,31 @@
 ---------------------------- MODULE ProllyNodeReclaim ----------------------------
 \* The story, in plain words.
 \*
-\* Who acts: a reclamation worker (`ProllyNodes::reclaim`, `node_keys`,
-\* `ReclaimNodes::run` and `mark_roots` in
+\* Who acts: a reclamation worker (`ProllyNodes::mark`,
+\* `ProllyNodes::reclaim`, `ReclaimNodes::run` and `mark_from` in
+\* crates/engine/storage/src/stores/prolly_nodes/reclaim.rs, `node_keys` in
 \* crates/engine/storage/src/stores/prolly_nodes.rs), whose `run_schedule`
 \* in crates/engine/storage/src/stores/prolly_nodes/schedule.rs runs one page
 \* per period, and the store's single publication owner. The owner supplies
 \* every live root. Publication and sweeping use the same list (`read_roots`).
 \*
-\* What can happen: the worker scans a page of stored node keys. Then, in one
-\* transaction, it reads the live root, marks every node that root names, and
-\* deletes the page's unmarked keys. Meanwhile the writer edits the tree: the
+\* What can happen: a sweep starts by marking every node the live roots name,
+\* read from one snapshot, outside any transaction: nothing validates it, so a
+\* publication never re-runs it. The sweep keeps those marks for all its
+\* pages. For each page it scans stored node keys and marks, from a fresh
+\* snapshot, what newer roots add (`Marks::catch_up`). Then, in one short
+\* transaction, it reads the live roots, validated, marks the nodes of the
+\* roots it has not marked yet (stopping at marked nodes, whose children are
+\* marked too), deletes the page's unmarked keys, and keeps the new marks.
+\* Marks that outgrew their bound are replaced, before a page, by a fresh
+\* mark of the live roots (`Marks::is_full`).
+\* Meanwhile the writer edits the tree: the
 \* edit's puts wait in memory (`ProllyNodes::put`; `collapse` in
 \* crates/foundation/prolly/src/tree.rs no longer writes them), and then one
-\* transaction writes those nodes and the new root together
-\* (`ProllyNodes::publish`, `PublishNodes::run`, `PublishNodes::write_reachable`
-\* and `PreviousTree::contains` in
+\* transaction writes those nodes and the new root together: the writer's own
+\* (`ProllyNodes::publish`) or a caller's, which stages the same writes
+\* (`ProllyNodes::publication`, `Publication::stage`,
+\* `Publication::write_reachable` and `PreviousTree::contains` in
 \* crates/engine/storage/src/stores/prolly_nodes/publish.rs). The writer
 \* follows a single path by upper key in each previous tree to prove a
 \* subtree is still live. A stored node without that proof is written again
@@ -26,7 +36,8 @@
 \* store (SweepKeepsLiveRoots).
 \*
 \* The root list uses an ordinary key. Regolith refuses a delete whose
-\* validated root read changed. A node write is blind: the later commit wins.
+\* validated root read changed. The snapshot mark reads only content-addressed
+\* nodes and an unvalidated root list, so it never conflicts. A node write is blind: the later commit wins.
 \* Publication keeps already-live subtrees through a validated root-list read.
 \* Any other subtree it uses is staged with the new root, even when its bytes
 \* already exist in storage. The only bytes it can stage come from its edit
@@ -39,6 +50,7 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS
   RootsInTxn,        \* the delete transaction reads the live root itself
   ValidateRoots,     \* a root that changed before the commit re-runs the delete
+  RemarkNew,         \* the delete transaction marks the roots it read that the sweep has not marked
   PublishWithNodes,  \* the root's nodes commit in the transaction that publishes it (`ProllyNodes::publish`)
   OnlyDeleteUnmarked, \* a delete skips every marked node
   ProveReuse,         \* only a matching path from a previous live root lets the writer skip a subtree
@@ -48,7 +60,9 @@ CONSTANTS
 
 \* The old tree reaches "kept" through "branch". The new tree reaches it
 \* directly and also names "back", an abandoned branch with its own child.
-Nodes == {"old", "new", "branch", "kept", "shared", "gone", "back", "detail"}
+\* "junk" is a stored node no root ever names, so a page that caught up on
+\* the new root still has something to delete.
+Nodes == {"old", "new", "branch", "kept", "shared", "gone", "back", "detail", "junk"}
 \* The two published roots.
 Roots == {"old", "new"}
 \* Each branch's direct children, as recorded in its immutable bytes.
@@ -116,6 +130,20 @@ NeedsWrites(fringe, previous, snapshot) ==
        \* Skip an entire proven subtree, otherwise add the node to the writes.
        IN (IF reuse THEN {} ELSE {n}) \cup NeedsWrites(rest, previous, snapshot)
 
+\* The nodes reachable from `frontier` that the walk finds outside `marked`,
+\* added to `found`: it stops at a marked node, because a marked node's
+\* children are marked too (MarksClosed), so nothing new lies below it.
+RECURSIVE Unmarked(_, _, _)
+Unmarked(frontier, marked, found) ==
+  \* Nothing left to visit: the walk found all it will.
+  IF frontier = {} THEN found
+  \* Take one node from the frontier.
+  ELSE LET n == CHOOSE m \in frontier : TRUE
+       \* A marked or already found node adds nothing and is not opened.
+       IN IF n \in marked \cup found THEN Unmarked(frontier \ {n}, marked, found)
+          \* A new node is found, and its children join the frontier.
+          ELSE Unmarked((frontier \ {n}) \cup Children[n], marked, found \cup {n})
+
 \* Every node reachable from `frontier`, the frontier included.
 RECURSIVE Closure(_)
 Closure(frontier) ==
@@ -131,13 +159,14 @@ VARIABLES
   pending,   \* the new root's nodes the writer put, waiting in its memory
   held,      \* keys whose bytes the publication snapshot made available, wrapped in a set that is empty before it reads
   written,   \* the new root's nodes the writer committed on their own
-  phase,     \* the worker: "idle", "scanned" (has a page) or "running" (in its transaction)
+  phase,     \* the worker: "idle" (no sweep), "marked" (a sweep between pages), "scanned" (has a page) or "running" (in its transaction)
   page,      \* the keys the page scan found
-  argRoots,  \* the roots as they were when the page was scanned
+  markRoots, \* the roots the sweep's snapshot held when it marked
+  marks,     \* the nodes the sweep keeps: what its snapshot's roots name, plus what its pages marked since
   txnRoots   \* the roots the running transaction read and marks from
 
 \* Every variable, for the steps that leave some unchanged.
-vars == <<stored, liveRoots, pending, held, written, phase, page, argRoots, txnRoots>>
+vars == <<stored, liveRoots, pending, held, written, phase, page, markRoots, marks, txnRoots>>
 
 \* Each variable holds the kind of value it should.
 TypeOK ==
@@ -151,20 +180,22 @@ TypeOK ==
   /\ written \subseteq Wrote
   \* The writer only puts the new root's nodes.
   /\ pending \subseteq Wrote
-  \* The worker is in one of its three steps.
-  /\ phase \in {"idle", "scanned", "running"}
+  \* The worker is in one of its four states.
+  /\ phase \in {"idle", "marked", "scanned", "running"}
   \* A page is a set of node names.
   /\ page \subseteq Nodes
-  \* The roots seen at the scan are roots.
-  /\ argRoots \subseteq Roots
+  \* The roots seen by the snapshot are roots.
+  /\ markRoots \subseteq Roots
+  \* The marks are node names.
+  /\ marks \subseteq Nodes
   \* The roots the transaction read are roots.
   /\ txnRoots \subseteq Roots
 
-\* The start: the old tree is stored and live, "back" is a leftover no root
-\* names, and the new root does not exist yet.
+\* The start: the old tree is stored and live, "back" and "junk" are
+\* leftovers no root names, and the new root does not exist yet.
 Init ==
-  \* The old tree and the leftover branch, whose child is absent.
-  /\ stored = {"old", "branch", "kept", "shared", "gone", "back"}
+  \* The old tree, the leftover branch, whose child is absent, and the junk.
+  /\ stored = {"old", "branch", "kept", "shared", "gone", "back", "junk"}
   \* Only the old root is published.
   /\ liveRoots = {"old"}
   \* The writer has put nothing.
@@ -178,7 +209,9 @@ Init ==
   \* It has no page.
   /\ page = {}
   \* It has seen no roots.
-  /\ argRoots = {}
+  /\ markRoots = {}
+  \* It has marked nothing.
+  /\ marks = {}
   \* Its transaction has read no roots.
   /\ txnRoots = {}
 
@@ -197,7 +230,7 @@ PutAlone(n) ==
   \* The writer remembers it wrote it.
   /\ written' = written \cup {n}
   \* Nothing else changes.
-  /\ UNCHANGED <<liveRoots, pending, held, phase, page, argRoots, txnRoots>>
+  /\ UNCHANGED <<liveRoots, pending, held, phase, page, markRoots, marks, txnRoots>>
 
 \* The writer's edit puts one node of the new root (`ProllyNodes::put`): it
 \* waits in memory, so the store and every page see nothing of it.
@@ -209,7 +242,7 @@ Put(n) ==
   \* It waits in the writer's memory.
   /\ pending' = pending \cup {n}
   \* Nothing else changes: the store holds nothing new.
-  /\ UNCHANGED <<stored, liveRoots, held, written, phase, page, argRoots, txnRoots>>
+  /\ UNCHANGED <<stored, liveRoots, held, written, phase, page, markRoots, marks, txnRoots>>
 
 \* Publication starts after the edit and uses the node bytes in its snapshot.
 ReadForPublish ==
@@ -222,7 +255,7 @@ ReadForPublish ==
   \* A later sweep cannot take away bytes the writer read in its snapshot.
   /\ held' = {stored}
   \* Reading changes no other state.
-  /\ UNCHANGED <<stored, liveRoots, pending, written, phase, page, argRoots, txnRoots>>
+  /\ UNCHANGED <<stored, liveRoots, pending, written, phase, page, markRoots, marks, txnRoots>>
 
 \* The writer publishes the new root (`ProllyNodes::publish`).
 Publish ==
@@ -247,35 +280,91 @@ Publish ==
   \* The root key now names the new root.
   /\ liveRoots' = {"new"}
   \* Nothing else changes.
-  /\ UNCHANGED <<pending, held, written, phase, page, argRoots, txnRoots>>
+  /\ UNCHANGED <<pending, held, written, phase, page, markRoots, marks, txnRoots>>
+
+\* A sweep starts: it marks every node the live roots name, read from one
+\* snapshot outside any transaction (`ProllyNodes::mark`). Nothing validates
+\* it, so no later publication re-runs it.
+Mark ==
+  \* No sweep is under way.
+  /\ phase = "idle"
+  \* The roots as the snapshot holds them.
+  /\ markRoots' = liveRoots
+  \* Every node they name: the snapshot holds them all (SweepKeepsLiveRoots).
+  /\ marks' = Closure(liveRoots)
+  \* The sweep goes on to its pages.
+  /\ phase' = "marked"
+  \* Nothing else changes.
+  /\ UNCHANGED <<stored, liveRoots, pending, held, written, page, txnRoots>>
+
+\* A sweep ends after any page and drops its marks; the next one marks
+\* afresh (`run_schedule`, once a page reaches the end of `t`).
+EndSweep ==
+  \* The sweep is between pages.
+  /\ phase = "marked"
+  \* No sweep is under way.
+  /\ phase' = "idle"
+  \* Its marks and roots are dropped.
+  /\ marks' = {} /\ markRoots' = {}
+  \* Nothing else changes.
+  /\ UNCHANGED <<stored, liveRoots, pending, held, written, page, txnRoots>>
+
+\* Before a page's transaction, the sweep marks from a fresh snapshot what
+\* the live roots reach and its marks lack (`Marks::catch_up`). Like the
+\* sweep's first mark, it reads outside any transaction and only adds keeps.
+CatchUp ==
+  \* The sweep is between pages, or has its page and no transaction running.
+  /\ phase \in {"marked", "scanned"}
+  \* The marks gain what the roots, as they are now, add.
+  /\ marks' = marks \cup Unmarked(liveRoots, marks, {})
+  \* Nothing else changes.
+  /\ UNCHANGED <<stored, liveRoots, pending, held, written, phase, page, markRoots, txnRoots>>
+
+\* Marks that outgrew their bound are dropped and the live roots marked again
+\* from a fresh snapshot, before the page's catch-up (`Marks::is_full` and
+\* `ProllyNodes::mark` in `reclaim_with_roots`). Any number of times: the
+\* model leaves the bound itself to the Rust test.
+MarkAgain ==
+  \* The sweep is between pages, or has its page and no transaction running.
+  /\ phase \in {"marked", "scanned"}
+  \* The roots as the fresh snapshot holds them.
+  /\ markRoots' = liveRoots
+  \* Only what they name: the marks of replaced roots are gone.
+  /\ marks' = Closure(liveRoots)
+  \* Nothing else changes.
+  /\ UNCHANGED <<stored, liveRoots, pending, held, written, phase, page, txnRoots>>
 
 \* The worker scans one page of stored keys (`node_keys`).
 Scan ==
-  \* It is not in the middle of a page.
-  /\ phase = "idle"
+  \* The sweep is between pages.
+  /\ phase = "marked"
   \* The page is any part of what is stored: a page has a bounded size.
   /\ page' \in SUBSET stored
-  \* The roots as they are now: what a caller would pass as a fixed list.
-  /\ argRoots' = liveRoots
   \* It has a page to decide on.
   /\ phase' = "scanned"
   \* Nothing else changes.
-  /\ UNCHANGED <<stored, liveRoots, pending, held, written, txnRoots>>
+  /\ UNCHANGED <<stored, liveRoots, pending, held, written, markRoots, marks, txnRoots>>
 
 \* The delete transaction starts, or starts again (`ReclaimNodes::run`).
 Begin ==
   \* It has a page and no transaction running.
   /\ phase = "scanned"
-  \* With the guard it reads the roots now; without it, it uses the old list.
-  /\ txnRoots' = IF RootsInTxn THEN liveRoots ELSE argRoots
+  \* With the guard it reads the roots now; without it, it uses the roots the
+  \* sweep marked from.
+  /\ txnRoots' = IF RootsInTxn THEN liveRoots ELSE markRoots
   \* The transaction is running.
   /\ phase' = "running"
   \* Nothing else changes.
-  /\ UNCHANGED <<stored, liveRoots, pending, held, written, page, argRoots>>
+  /\ UNCHANGED <<stored, liveRoots, pending, held, written, page, markRoots, marks>>
+
+\* The nodes the transaction marks on top of the sweep's marks: those the
+\* roots it read name and the sweep has not marked (`mark_from`). With the
+\* guard off it marks nothing new.
+Remarked == IF RemarkNew THEN Unmarked(txnRoots, marks, {}) ELSE {}
 
 \* The keys the transaction deletes: the page without the marked nodes, or,
 \* with the guard off, the whole page.
-Doomed == IF OnlyDeleteUnmarked THEN page \ Closure(txnRoots) ELSE page
+Doomed == IF OnlyDeleteUnmarked THEN page \ (marks \cup Remarked) ELSE page
 
 \* The roots the transaction read have changed since it read them.
 RootsChanged == RootsInTxn /\ ValidateRoots /\ txnRoots # liveRoots
@@ -286,12 +375,15 @@ Commit ==
   /\ phase = "running"
   \* A root was published since the read: regolith refuses the commit.
   /\ IF RootsChanged
-       \* Nothing is deleted, and the transaction will run again.
-       THEN phase' = "scanned" /\ UNCHANGED stored
-       \* Otherwise the deletes land and the page is done.
-       ELSE phase' = "idle" /\ stored' = stored \ Doomed
+       \* Nothing is deleted or marked, and the transaction will run again.
+       THEN phase' = "scanned" /\ UNCHANGED <<stored, marks>>
+       \* Otherwise the deletes land, the sweep keeps the new marks, and the
+       \* page is done.
+       ELSE /\ phase' = "marked"
+            /\ stored' = stored \ Doomed
+            /\ marks' = marks \cup Remarked
   \* Nothing else changes.
-  /\ UNCHANGED <<liveRoots, pending, held, written, page, argRoots, txnRoots>>
+  /\ UNCHANGED <<liveRoots, pending, held, written, page, markRoots, txnRoots>>
 
 \* One step of the writer or of the worker.
 Next ==
@@ -303,6 +395,14 @@ Next ==
   \/ ReadForPublish
   \* The writer publishes the new root if its attempt can finish.
   \/ Publish
+  \* A sweep marks from a snapshot.
+  \/ Mark
+  \* A sweep ends between pages.
+  \/ EndSweep
+  \* The sweep marks what newer roots add, outside any transaction.
+  \/ CatchUp
+  \* The sweep's marks outgrew their bound and are marked again.
+  \/ MarkAgain
   \* The worker scans a page.
   \/ Scan
   \* The worker starts its delete transaction.
@@ -315,6 +415,9 @@ Spec == Init /\ [][Next]_vars
 
 \* Every node a live root names is stored.
 SweepKeepsLiveRoots == Closure(liveRoots) \subseteq stored
+
+\* A marked node's children are marked too, so a walk may stop at one.
+MarksClosed == \A n \in marks : Children[n] \subseteq marks
 
 \* Every variable keeps its kind of value.
 TypeHolds == TypeOK

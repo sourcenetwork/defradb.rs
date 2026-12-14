@@ -79,3 +79,64 @@ The same rules hold for a peer subtree the local tree holds. It counts as held o
 - **Scenarios:** ["prolly::remote_walk::a_node_not_asked_for_is_refused"]
 
 Bytes handed to the walk for a hash it has not asked for, or for a hash already answered, are refused with `prolly tree node <hash> was not asked for`, and the walk keeps nothing of them.
+
+# `defra.prolly.publish`: A tree's nodes commit with the root that names them
+
+- **Parents:** ["defra"]
+
+A node stores prolly tree nodes in regolith, one content-addressed key per node, and the complete list of live roots under one key. One publication owner per store writes that list. Filtered sync (#4044) publishes each page of its tree edits this way once its drain is wired in; until then the tests live in the `storage` and `datastore` crates, since no client reaches a publication.
+
+# `defra.prolly.publish.with_root`: A publication writes the nodes and the root list in one commit
+
+- **Parents:** ["defra.prolly.publish"]
+- **Scenarios:** ["storage::stores::prolly_nodes::publish_tests::a_put_is_readable_before_and_after_its_publish", "storage::stores::prolly_nodes::publish_tests::publication_only_stores_nodes_named_by_its_roots", "storage::stores::prolly_nodes::publish_tests::an_edit_stores_nothing_until_the_transaction_that_publishes_its_root", "storage::stores::prolly_nodes::publish_tests::a_missing_root_leaves_the_other_nodes_pending", "storage::stores::prolly_nodes::publish_tests::a_failed_publish_keeps_its_nodes_pending_and_the_next_publish_writes_them", "storage::stores::prolly_nodes::publish_tests::a_publish_dropped_before_its_commit_keeps_its_nodes_pending", "storage::stores::prolly_nodes::publish_tests::reuse::publication_skips_shared_subtrees_after_a_height_change"]
+
+A node put by a tree edit is readable at once and stays in memory, stored nowhere, until a publication commits. A publication replaces the live root list with the roots it is given and, in the same commit, writes the pending nodes those roots reach; the pending nodes they do not reach are dropped. A root that names a node neither pending nor stored fails the publication with `prolly tree node <hash> is missing from the store`. A publication that fails or is dropped before its commit writes nothing and leaves every pending node in place for the next one.
+
+# `defra.prolly.publish.in_txn`: A publication commits or aborts with the caller's transaction
+
+- **Parents:** ["defra.prolly.publish"]
+- **Scenarios:** ["storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_staged_in_a_callers_transaction_commits_with_its_writes", "storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_staged_in_an_explicit_transaction_commits_with_it", "datastore::prolly_publication::a_publication_staged_through_the_root_view_commits_with_the_transaction", "storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_in_an_aborted_transaction_writes_nothing", "storage::stores::prolly_nodes::publish_tests::in_txn::a_node_put_after_the_publication_was_taken_stays_pending"]
+
+A caller can stage a publication in a transaction of its own, beside its other writes: a retry attempt, an explicit transaction, or the root view of the datastore transaction the owed-work drain runs. The nodes, the root list and the caller's writes then commit together or not at all: a transaction that aborts, or an attempt that runs again, leaves nothing of the publication stored, and every attempt stages the same writes. The pending nodes stay in memory until the caller records the commit; from then on they are dropped. A node put after the publication was taken is not part of it and stays pending, even when the publication carried the same node.
+
+# `defra.prolly.reclaim`: Nodes no live root names are deleted in bounded pages
+
+- **Parents:** ["defra"]
+
+A node deletes stored prolly tree nodes that no live root reaches. It works in sweeps over the node keys, one bounded page at a time.
+
+# `defra.prolly.reclaim.keeps_live`: A sweep never deletes a node a live root names
+
+- **Parents:** ["defra.prolly.reclaim"]
+- **Scenarios:** ["storage::stores::prolly_nodes::tests::marks::a_root_published_while_a_page_is_swept_keeps_the_old_nodes_it_names", "storage::stores::prolly_nodes::tests::marks::a_root_published_after_the_mark_keeps_the_nodes_it_adds", "storage::stores::prolly_nodes::publish_tests::sweep_protects_all_trees_only_while_the_publication_owner_lists_them", "storage::stores::prolly_nodes::publish_tests::an_edit_stores_nothing_until_the_transaction_that_publishes_its_root", "storage::stores::prolly_nodes::publish_tests::reuse::publication_rewrites_a_stored_subtree_outside_the_live_roots", "storage::stores::prolly_nodes::publish_tests::reuse::publication_refuses_a_stored_subtree_with_a_missing_descendant", "storage::stores::prolly_nodes::tests::marks::marks_that_outgrow_their_bound_are_marked_again"]
+
+Every node a live root reaches stays stored, whenever its root was published: before the sweep began, while it marked, between two of its pages, or while a page was being decided. A page whose roots change before it commits is decided again against the new roots. An edit's nodes are never on a page before their root is published, because they are stored only by the commit that publishes it.
+
+# `defra.prolly.reclaim.deletes_unreachable`: A sweep deletes the nodes no root named while it ran
+
+- **Parents:** ["defra.prolly.reclaim"]
+- **Scenarios:** ["storage::stores::prolly_nodes::tests::a_reclaim_keeps_only_the_nodes_the_live_roots_name", "storage::stores::prolly_nodes::tests::a_multi_level_tree_reclaims_only_the_nodes_the_live_root_reaches", "storage::stores::prolly_nodes::tests::a_sweep_with_no_live_roots_reclaims_every_node_page_by_page", "storage::stores::prolly_nodes::tests::marks::a_root_published_after_the_mark_keeps_the_nodes_it_adds", "storage::stores::prolly_nodes::publish_tests::pages_reclaim_every_node_the_live_root_left_behind", "storage::stores::prolly_nodes::tests::marks::a_node_a_root_dropped_during_a_sweep_goes_in_the_next_one", "storage::stores::prolly_nodes::publish_tests::schedule::the_scheduler_marks_again_for_each_sweep"]
+
+A stored node that no live root reached when a sweep began, and that no root published while the sweep runs reaches, is deleted once the sweep's pages pass its key. A node that a root reached during the sweep and no longer does is kept until the sweep marks again: by the next sweep at the latest.
+
+# `defra.prolly.reclaim.under_publication`: A sweep finishes while its owner keeps publishing
+
+- **Parents:** ["defra.prolly.reclaim"]
+- **Scenarios:** ["storage::stores::prolly_nodes::tests::marks::a_root_published_after_the_mark_keeps_the_nodes_it_adds", "storage::stores::prolly_nodes::tests::marks::a_root_published_while_a_page_is_swept_keeps_the_old_nodes_it_names"]
+
+A sweep reads the nodes the live roots reach from one snapshot, outside any transaction, so no publication makes it read them again. Before each page it reads, from a fresh snapshot, the nodes that roots published since add. The page is then decided in one short transaction, which reads the live roots and only the nodes a root published after that snapshot adds. Only a publication that commits while that transaction runs makes the page run again, and the page then reads only what that publication added.
+
+# `defra.prolly.reclaim.schedule`: The node reclaims one page per period
+
+- **Parents:** ["defra.prolly.reclaim"]
+- **Scenarios:** ["storage::stores::prolly_nodes::publish_tests::the_scheduler_reclaims_old_nodes_and_keeps_the_live_root", "storage::stores::prolly_nodes::tests::a_sweep_walks_one_bounded_page_at_a_time", "storage::stores::prolly_nodes::publish_tests::schedule::a_failed_page_keeps_the_sweeps_marks", "storage::stores::prolly_nodes::publish_tests::schedule::a_dropped_page_keeps_the_sweeps_marks", "storage::stores::prolly_nodes::publish_tests::schedule::a_failed_page_runs_again_from_the_same_place", "storage::stores::prolly_nodes::publish_tests::schedule::the_scheduler_marks_again_for_each_sweep"]
+
+A running node reclaims one page of at most 8,192 node keys every 60 seconds, each page resuming where the last one stopped. A sweep marks once, before its first page, and uses those marks until a page reaches the end of the node keys; the next page starts a new sweep with a new mark. A page or a mark that fails is logged and tried again a period later, from the same place and with the marks the sweep already has; a page dropped before it finishes keeps them too.
+
+# `defra.prolly.reclaim.marks_bound`: A sweep's marks stay within twice what its mark found
+
+- **Parents:** ["defra.prolly.reclaim"]
+- **Scenarios:** ["storage::stores::prolly_nodes::tests::marks::marks_that_outgrow_their_bound_are_marked_again"]
+
+A sweep's marks grow by the nodes each root published during the sweep adds, including roots replaced since. Once they hold more than twice the nodes the sweep's mark found, and more than 8,192, the next page marks again from a fresh snapshot before it deletes anything: the new marks hold only what the live roots reach, and the page reports that it marked again. A sweep under a steady stream of publications therefore holds at most about twice its live nodes, plus one page's catch-up.
