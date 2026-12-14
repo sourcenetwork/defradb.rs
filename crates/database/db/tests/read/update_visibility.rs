@@ -4,6 +4,7 @@
 
 mod arrivals;
 mod decisions;
+mod transaction_fetcher;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -356,6 +357,73 @@ fn a_page_in_a_writing_transaction_does_not_fail_it_when_its_documents_object_is
     workers::block_on(async {
         let committed = commit_after_removing_a_paged_document(true).await;
         committed.expect("the page's access read decides nothing the transaction writes");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_delete_during_the_page_hides_the_row_from_a_provider_outside_its_transaction() {
+    workers::block_on(async {
+        for path in [Path::Registry, Path::AutoCommit] {
+            let node = Node::new(true).await;
+            let removed = node.updated_document("removed").await;
+            let kept = node.updated_document("kept").await;
+            for id in [&removed, &kept] {
+                assert!(node
+                    .acp
+                    .is_doc_registered(POLICY, RESOURCE, id)
+                    .await
+                    .unwrap());
+            }
+            let racing: Arc<dyn DocumentACP> = Arc::new(decisions::DeletesMidPage::new(
+                node.acp.clone(),
+                node.db.clone(),
+                removed.clone(),
+            ));
+
+            let data = run(node.runner(path, racing).as_ref(), UPDATES, None).await;
+            let (next, entries) = shown(&data);
+            assert_eq!(next, "2", "{path:?}");
+            assert!(
+                entries.is_empty(),
+                "{path:?}: deleted after the page began, public to the provider: {entries:?}"
+            );
+            let (_, entries) = node.page(path, Some(owner())).await;
+            assert_eq!(entries, [kept], "{path:?}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_transaction_fetcher_pages_for_a_provider_outside_its_transaction() {
+    use query::fetcher::{DocFetcher, DocumentReader, DocumentUpdateOptions};
+    workers::block_on(async {
+        let node = Node::new(true).await;
+        let kept = node.updated_document("kept").await;
+        let outside = decisions::DeletesMidPage::outside(node.acp.clone(), node.db.clone());
+
+        let page = db::DbDocFetcher::new(node.db.new_txn(true).await.unwrap())
+            .get_document_updates(
+                &DocumentUpdateOptions {
+                    collection: "Users".into(),
+                    after: 0,
+                    limit: 10,
+                },
+                &DocumentReader {
+                    context: &defra_core::RequestContext::default(),
+                    acp: &outside,
+                    identity: &acp::Identity::Authenticated(owner()),
+                },
+            )
+            .await;
+        let docs: Vec<String> = page
+            .expect("a page its owner may read")
+            .entries
+            .into_iter()
+            .map(|entry| entry.doc_id)
+            .collect();
+        assert_eq!(docs, [kept]);
     })
     .unwrap();
 }
