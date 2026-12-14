@@ -140,12 +140,12 @@ struct BoundOnlyFetcher {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl crate::fetcher::DocFetcher for BoundOnlyFetcher {
-    async fn check_node_permission(
+    async fn check_node_permissions(
         &self,
         _identity: &identity::Did,
-        _permission: acp::nac::NodePermission,
-    ) -> crate::Result<Option<bool>> {
-        Ok(Some(true))
+        _permissions: &[acp::nac::NodePermission],
+    ) -> crate::Result<Option<acp::nac::NodeDecision>> {
+        Ok(Some(acp::nac::NodeDecision::Granted))
     }
     async fn transaction_acp(
         &self,
@@ -211,18 +211,18 @@ fn delegated_turn_uses_certified_acp_even_if_fetcher_fallback_is_unbound() {
             super::turn::turn_node_permission(
                 &fetcher,
                 &actor,
-                acp::nac::NodePermission::DocumentRead,
+                &[acp::nac::NodePermission::DocumentRead],
                 false
             )
             .await
             .unwrap(),
-            Some(true)
+            Some(acp::nac::NodeDecision::Granted)
         );
         assert_eq!(
             super::turn::turn_node_permission(
                 &fetcher,
                 &actor,
-                acp::nac::NodePermission::DocumentRead,
+                &[acp::nac::NodePermission::DocumentRead],
                 true
             )
             .await

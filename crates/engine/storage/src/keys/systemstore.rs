@@ -35,6 +35,52 @@ pub fn is_catalog_key(key: &[u8]) -> bool {
         .any(|prefix| key.starts_with(prefix))
 }
 
+/// The committed schema version: an `i64`, big-endian, that every transaction
+/// writing a key a collection view is read from advances, in that same
+/// transaction.
+///
+/// One value therefore names one committed collection view: two snapshots that
+/// read the same version read the same definitions, which is what lets decoded
+/// query schemas be kept against it without reading a single definition key.
+/// The value is advanced by a blind merge of one
+/// ([`crate::merge::counter_i64`]), so writers that commit at once all land and
+/// none of them conflicts over it.
+///
+/// A store written before the key existed holds no value and reads as zero:
+/// it had exactly one view.
+pub const SCHEMA_VERSION_KEY: &[u8] = b"/system/schema_version";
+
+/// The version a stored [`SCHEMA_VERSION_KEY`] value names, or zero for a key
+/// holding nothing.
+///
+/// A value that is not the eight bytes a counter merge leaves is a store the
+/// version cannot describe: reading it as the oldest version would answer a
+/// definition this key no longer vouches for, so it is reported.
+pub fn decode_schema_version(value: Option<&[u8]>) -> crate::corekv::Result<u64> {
+    let Some(value) = value else {
+        return Ok(0);
+    };
+    let invalid = || crate::corekv::Error::Other(InvalidSchemaVersion::message(value.len()));
+    let bytes = <[u8; 8]>::try_from(value).map_err(|_| invalid())?;
+    u64::try_from(i64::from_be_bytes(bytes)).map_err(|_| invalid())
+}
+
+/// A [`SCHEMA_VERSION_KEY`] value that is not a version this build wrote.
+///
+/// Not a `thiserror` type: it never leaves the crate as one, only as the
+/// message [`crate::corekv::Error::Other`] carries.
+struct InvalidSchemaVersion;
+
+impl InvalidSchemaVersion {
+    /// What a value of `length` bytes is reported as.
+    fn message(length: usize) -> String {
+        format!(
+            "the committed schema version is not an eight-byte non-negative counter \
+             ({length} bytes); the store was written by another build"
+        )
+    }
+}
+
 const ACTION_STATUS_PREFIX: &str = "/a/s";
 const ACTION_REASON_PREFIX: &str = "/a/r";
 const ACTION_PROGRESS_PREFIX: &str = "/a/p";

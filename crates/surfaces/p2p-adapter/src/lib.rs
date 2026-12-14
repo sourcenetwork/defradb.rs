@@ -52,7 +52,11 @@ mod transport_doc_pusher;
 mod transport_version_syncer;
 
 #[cfg(feature = "pinc")]
+mod compiled_query_sharing;
+#[cfg(feature = "pinc")]
 pub use bootstrap::{bootstrap_dials, BootstrapDials};
+#[cfg(feature = "pinc")]
+pub use compiled_query_sharing::spawn_compiled_query_sharing;
 pub use peer_details::PeerPushRetries;
 #[cfg(feature = "pinc")]
 pub use pinc::PincP2PAdapter;

@@ -265,3 +265,14 @@ pub fn decrypt_ecies(
 
     Ok(plaintext)
 }
+
+/// Derives a 32-byte subkey from `key` with HKDF-SHA256 (RFC 5869), bound to `info`.
+///
+/// Different `info` strings give independent keys from the same `key`.
+pub fn derive_subkey(key: &[u8; 32], info: &[u8]) -> Result<[u8; 32]> {
+    let mut out = [0u8; 32];
+    Hkdf::<Sha256>::new(None, key)
+        .expand(info, &mut out)
+        .map_err(|e| crypto_error(format!("HKDF expansion failed: {}", e)))?;
+    Ok(out)
+}

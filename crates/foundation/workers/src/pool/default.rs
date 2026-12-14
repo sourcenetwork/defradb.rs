@@ -6,9 +6,11 @@
 //! (a node's data-path pool registers itself), and otherwise a pool started
 //! on first use and kept for the life of the process: [`Workers::Auto`] on
 //! the cores no other pool holds, at the priority the process started with.
-//! A registered pool that is shutting down is passed over, so the deadline
-//! of its own [`Pool::stop`] never waits on itself. In a browser no thread
-//! can be started: the default is the registered pool or none.
+//! Native [`Pool::stop`] waits on a dedicated thread and never asks for the
+//! default. In a browser that thread cannot start, so [`Pool::stop`] times its
+//! latch with [`crate::timeout`], which asks [`default_pool`] for the pool its
+//! timer runs on; with no default to answer it returns `NotOnWorker`. A
+//! registered pool that is shutting down is passed over by [`default_pool`].
 
 use std::sync::{Arc, Weak};
 
@@ -219,6 +221,19 @@ mod tests {
         assert!(same(&slot.get(|| unreachable!()).unwrap(), &lazy));
         node.shutdown_blocking().unwrap();
         lazy.shutdown_blocking().unwrap();
+    }
+
+    #[test]
+    fn stopping_an_unregistered_pool_does_not_start_the_default() {
+        let pool = Pool::start(Config::unplaced(1)).unwrap();
+        // The process default is shared by every test in this binary. This
+        // assertion needs a fresh process; nextest provides one per test.
+        assert!(PROCESS.started.get().is_none());
+        crate::block_on(pool.stop()).unwrap().unwrap();
+        assert!(
+            PROCESS.started.get().is_none(),
+            "stopping a pool started the process default"
+        );
     }
 
     #[test]

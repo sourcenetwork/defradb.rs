@@ -511,6 +511,25 @@ where
         Some([serial, generation, writes])
     }
 
+    /// How many writes this transaction has made to the keys a collection
+    /// view is read from, while it is still active.
+    pub fn catalog_writes_for_view(&self) -> Option<u64> {
+        self.txn.as_ref().map(|txn| txn.catalog_writes())
+    }
+
+    /// The committed schema version this transaction's snapshot sees, or
+    /// `None` when its own catalog writes mean no committed version describes
+    /// the view it answers.
+    ///
+    /// A read-only transaction, and a writable one that has changed no schema,
+    /// sees exactly the committed definitions of its snapshot, so every
+    /// collection it resolves is a function of this one value. A transaction
+    /// that changed schema answers its own view instead.
+    pub async fn schema_version(&self) -> Result<Option<u64>> {
+        let txn = self.txn.as_ref().ok_or(Error::TxnNotActive)?;
+        txn.schema_version().await.map_err(Error::Datastore)
+    }
+
     /// Check if this is a read-only transaction.
     ///
     /// Returns an error if the transaction has been committed or discarded.
@@ -956,6 +975,13 @@ where
     /// Clears the running request's pin, so lookups answer the cache again.
     pub fn unpin_collection(&self) {
         self.catalog.unpin();
+    }
+
+    /// The version id of the collection version a request pinned in this
+    /// transaction, when one is pinned: the request works through that
+    /// version's fields, which no committed view describes.
+    pub fn pinned_version(&self) -> Option<String> {
+        self.catalog.pinned_version()
     }
 
     /// The collection the running request pinned, when it carries the name

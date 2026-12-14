@@ -6,7 +6,7 @@ use axum::{
 };
 use db::chunk::embed::EmbeddingStatus;
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::http_error_from_backend_message;
 use crate::identity_extractor::ExtractIdentity;
 use crate::query_context::check_node_access;
 use crate::router::{AppState, NodePermission};
@@ -18,7 +18,7 @@ pub async fn embedding_status(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Path(name): Path<String>,
-) -> Result<Json<EmbeddingStatus>, HttpError> {
+) -> crate::Result<Json<EmbeddingStatus>> {
     check_node_access(&state, &identity, NodePermission::CollectionGet).await?;
     state
         .require_schema()?

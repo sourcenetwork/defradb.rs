@@ -22,6 +22,11 @@ pub trait LocalCommitRelease: MaybeSendSync {
     /// Called in commit-receipt order from the ordered event dispatch, which
     /// must not wait, so the re-drive this triggers runs off the caller's task.
     fn committed(&self, cid: Cid, block_data: Bytes);
+
+    /// `version_id` was activated locally (patch or `SetActiveCollectionVersion`).
+    /// Composites deferred awaiting that version are released and re-driven off
+    /// the caller's task.
+    fn version_activated(&self, _version_id: String) {}
 }
 
 /// [`LocalCommitRelease`] backed by the node's merge handler, which owns the
@@ -50,6 +55,20 @@ where
         spawn_task(pool.as_ref(), "db::local_commit_redrive", async move {
             let block = Block::from_dag_cbor(&block_data).ok();
             handler.release_merged_composite(&cid, block.as_ref()).await;
+            handler.redrive_deferred().await;
+        });
+    }
+
+    fn version_activated(&self, version_id: String) {
+        let Some(handler) = self.handler.upgrade() else {
+            return;
+        };
+        if !handler.deferred.has_waiters() {
+            return;
+        }
+        let pool = handler.db.pool().cloned();
+        spawn_task(pool.as_ref(), "db::version_activated_redrive", async move {
+            handler.release_collection_version(&version_id);
             handler.redrive_deferred().await;
         });
     }

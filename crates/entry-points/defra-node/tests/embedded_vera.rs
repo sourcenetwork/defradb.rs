@@ -64,6 +64,8 @@ mod device_rebind;
 
 #[path = "embedded_vera/device_terms.rs"]
 mod device_terms;
+#[path = "embedded_vera/switch_retry.rs"]
+mod switch_retry;
 
 #[cfg(feature = "http")]
 #[path = "embedded_vera/verified_edit.rs"]

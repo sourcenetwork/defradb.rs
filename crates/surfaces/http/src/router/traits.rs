@@ -129,6 +129,16 @@ pub trait NodeAcpOperations: defra_core::thread_bounds::MaybeSendSync {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 pub trait CollectionLookup: defra_core::thread_bounds::MaybeSendSync {
+    /// Find the active collection `name` names.
+    ///
+    /// A GraphQL subscription resolves its root collection's name to its stable
+    /// collection ID once, when the stream opens, so an update from another
+    /// collection costs it no query.
+    async fn find_collection_by_name(
+        &self,
+        name: &str,
+    ) -> crate::Result<Option<schema::CollectionVersion>>;
+
     /// Find a collection by its collection ID.
     async fn find_collection_by_id(
         &self,

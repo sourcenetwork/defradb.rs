@@ -102,12 +102,50 @@ enum Wake {
     Request,
 }
 
-impl<S, D, F, T> Router<S, D, F>
+/// Opens the database the router's lanes work on.
+pub(super) trait OpensDatabase<S>: Fn() -> Option<Arc<DB<S>>>
 where
-    S: Store + 'static,
-    D: Fn() -> Option<Arc<DB<S>>> + Clone + 'static,
+    S: Store,
+{
+}
+
+impl<S, F> OpensDatabase<S> for F
+where
+    S: Store,
+    F: Fn() -> Option<Arc<DB<S>>> + ?Sized,
+{
+}
+
+/// Starts the timer the router's lanes wait on.
+pub(super) trait StartsTimer: Fn() -> Self::Timer {
+    type Timer: Timer + 'static;
+
+    /// A timer for one lane.
+    fn start(&self) -> Self::Timer;
+}
+
+impl<T, F> StartsTimer for F
+where
     F: Fn() -> T,
     T: Timer + 'static,
+{
+    type Timer = T;
+
+    fn start(&self) -> T {
+        self()
+    }
+}
+
+/// Says whether a lane's bounded run is over.
+pub(super) trait SaysOver: Fn() -> bool {}
+
+impl<F> SaysOver for F where F: Fn() -> bool + ?Sized {}
+
+impl<S, D, F> Router<S, D, F>
+where
+    S: Store + 'static,
+    D: OpensDatabase<S> + Clone + 'static,
+    F: StartsTimer,
 {
     /// Runs every lane until `db` is gone, or, where no timer can start, until
     /// each tried its target once.
@@ -127,7 +165,7 @@ where
         router.open_all(&open);
         drop(open);
         loop {
-            let Some(sweep) = (router.timer)().sleep(SWEEP) else {
+            let Some(sweep) = router.timer.start().sleep(SWEEP) else {
                 while router.running.next().await.is_some() {}
                 return;
             };
@@ -192,7 +230,7 @@ where
         let owed = self.crowd.add(target);
         let gone = Rc::new(Cell::new(false));
         let lane = Lane {
-            drain: Drain::new((self.timer)(), SWEEP, owed),
+            drain: Drain::new(self.timer.start(), SWEEP, owed),
             kinds: vec![Box::new(Only {
                 kind: Rc::clone(kind),
                 target,

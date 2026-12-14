@@ -10,6 +10,10 @@ use crate::collection::Collection;
 use crate::collection::CollectionMap;
 use kovan::Atom;
 use regolith::sync::Notify;
+use std::sync::Arc;
+
+/// Called with the map each time a swap lands.
+pub(crate) type ChangeHook = Arc<dyn Fn(&CollectionMap) + Send + Sync>;
 
 #[derive(Clone)]
 struct VersionedMap {
@@ -21,6 +25,7 @@ struct VersionedMap {
 pub(crate) struct EpochedCollections {
     map: Atom<VersionedMap>,
     changed: Notify,
+    on_change: Atom<Option<ChangeHook>>,
 }
 
 impl EpochedCollections {
@@ -28,6 +33,19 @@ impl EpochedCollections {
         Self {
             map: Atom::new(VersionedMap { map, epoch: 0 }),
             changed: Notify::new(),
+            on_change: Atom::new(None),
+        }
+    }
+
+    /// Calls `hook` with the map after every later swap, in place of an earlier hook.
+    pub(crate) fn set_on_change(&self, hook: ChangeHook) {
+        self.on_change.store(Some(hook));
+    }
+
+    fn published(&self) {
+        self.changed.notify_waiters();
+        if let Some(hook) = self.on_change.load_clone() {
+            hook(&self.load_clone());
         }
     }
 
@@ -50,7 +68,7 @@ impl EpochedCollections {
             map: f(&old.map),
             epoch: old.epoch.wrapping_add(1),
         });
-        self.changed.notify_waiters();
+        self.published();
     }
 
     /// Publish `collection`, carrying every unchanged index status from the
@@ -131,7 +149,7 @@ impl EpochedCollections {
             }
         });
         if applied {
-            self.changed.notify_waiters();
+            self.published();
         }
         applied
     }

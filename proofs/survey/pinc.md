@@ -4,11 +4,11 @@
 DefraDB's one P2P transport: `P2PTransport` over a pinc endpoint (the crates.io `pinc`
 library). It carries identity from the node's Ed25519 seed, dials by address or by a peer
 id seen before, every request service with its reply on the request's own stream, CAR
-fetches, urgency by service class, admission and revocation, the service-record pointer,
-peer exchange, and topic pubsub (gossip head hints and the raw KMS topics) through the
-hubs the node names. `PincTransport` is the `Send` facade the engine holds; one endpoint
-task owns the `!Send` endpoint on one edge thread and is reached over a bounded command
-queue. The adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapter`.
+fetches, urgency by service class, admission and revocation, peer exchange, and topic
+pubsub (gossip head hints and the raw KMS topics) through the hubs the node names.
+`PincTransport` is the `Send` facade the engine holds; one endpoint task owns the
+`!Send` endpoint on one edge thread and is reached over a bounded command queue. The
+adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapter`.
 
 ## State machines
 - **Reply bridge** (`token.rs`, `reply_table.rs`, `endpoint.rs`): an inbound request

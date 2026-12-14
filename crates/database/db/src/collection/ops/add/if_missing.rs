@@ -20,6 +20,9 @@ struct Prepared {
     /// The collections it relates to and does not define, each with the ID
     /// its relations name.
     targets: RapidHashMap<String, String>,
+    /// What a collection that already exists does: refuse the add, or keep the
+    /// stored one when it is the same.
+    if_exists: IfExists,
 }
 
 /// What an attempt committed.
@@ -31,6 +34,10 @@ struct Committed {
 /// Why an attempt ended without adding anything.
 enum Ended {
     Failed(Error),
+    /// The attempt's transaction refused the add, so a fresh one cannot change
+    /// the answer: a permission the caller lacks, or a definition that exists
+    /// and differs.
+    Refused(AddCollectionError),
     /// What it read is not what the SDL was prepared with.
     Stale(Vec<CollectionVersion>),
     /// What it creates is owed to an ACP that cannot join the transaction.
@@ -40,6 +47,15 @@ enum Ended {
 impl From<Error> for Ended {
     fn from(error: Error) -> Self {
         Self::Failed(error)
+    }
+}
+
+impl From<AddCollectionError> for Ended {
+    /// A refused permission is final: re-preparing the same SDL against the
+    /// same stored collections cannot change the answer, so it does not end
+    /// as a stale attempt.
+    fn from(refused: AddCollectionError) -> Self {
+        Self::Refused(refused)
     }
 }
 
@@ -65,7 +81,7 @@ fn targets(
 fn refused(error: Error) -> AddCollectionError {
     match error {
         Error::AddCollection(refused) => refused,
-        other => AddCollectionError::Create(other.to_string()),
+        other => AddCollectionError::wrapping(other),
     }
 }
 
@@ -84,11 +100,12 @@ where
         KeptCollections::of(&cached)
     }
 
-    async fn prepare_missing(
+    async fn prepare_beside(
         &self,
         sdl: &str,
         known: RapidHashMap<String, String>,
         kept: KeptCollections,
+        if_exists: IfExists,
     ) -> std::result::Result<Arc<Prepared>, AddCollectionError> {
         let collections = self
             .prepare_new_collections(sdl, known.clone(), kept.clone())
@@ -99,27 +116,37 @@ where
             targets: targets(known, &collections, &names),
             collections,
             names,
+            if_exists,
         }))
     }
 
-    /// Add the collections of `sdl` that are missing and answer with all of
-    /// them. A lost commit decides again against what beat it.
-    pub(super) async fn add_missing_collections(
+    /// Add the collections `sdl` defines, or the ones missing beside the stored
+    /// ones: `IfExists::Refuse` creates every collection an SDL defines and
+    /// refuses one that exists, and `IfExists::KeepSame` keeps a stored one
+    /// that is the same. Both run an attempt per engine try, so a lost commit
+    /// decides again against what beat it, whether it read a collection's
+    /// definition or a node permission.
+    pub(super) async fn add_collections_prepared(
         self: &Arc<Self>,
         context: &RequestContext,
         sdl: &str,
         creator: Option<Did>,
+        if_exists: IfExists,
     ) -> Added {
         self.ready_to_begin().await.map_err(refused)?;
+        let kept = match if_exists {
+            IfExists::Refuse => KeptCollections::default(),
+            IfExists::KeepSame => self.cached_kept(),
+        };
         let mut prepared = self
-            .prepare_missing(sdl, self.known_collections(), self.cached_kept())
+            .prepare_beside(sdl, self.known_collections(), kept, if_exists)
             .await?;
         let mut preparations_left = self.options().retry_options().max_attempts;
         let mut registered = RapidHashSet::new();
         let mut registrations_failed: Vec<(Vec<String>, Error)> = Vec::new();
         loop {
             let attempt = self
-                .attempt_missing(context, &prepared, &registered, creator.clone())
+                .attempt_beside(context, &prepared, &registered, creator.clone())
                 .await;
             match attempt {
                 Ok(committed) => {
@@ -130,15 +157,17 @@ where
                     return Ok(committed.answer);
                 }
                 Err(Ended::Failed(error)) => return Err(refused(error)),
+                Err(Ended::Refused(refused)) => return Err(refused),
                 Err(Ended::Stale(stored)) => {
                     preparations_left = preparations_left
                         .checked_sub(1)
                         .ok_or(AddCollectionError::KeptChanging)?;
                     prepared = self
-                        .prepare_missing(
+                        .prepare_beside(
                             sdl,
                             self.known_beside(&stored),
                             KeptCollections::of(&stored),
+                            if_exists,
                         )
                         .await?;
                 }
@@ -164,7 +193,7 @@ where
 
     /// One engine-retried transaction: it reads the stored collections, decides
     /// and stages, again after each lost commit.
-    async fn attempt_missing(
+    async fn attempt_beside(
         self: &Arc<Self>,
         context: &RequestContext,
         prepared: &Arc<Prepared>,
@@ -187,15 +216,27 @@ where
             );
             Box::pin(async move {
                 let stored = db.get_all_collection_versions_with_txn(txn).await?;
-                let known = db.known_beside(&stored);
-                let moved = |(name, id): (&String, &String)| known.get(name) != Some(id);
-                if KeptCollections::of(&stored).named(&prepared.names) != prepared.kept
-                    || prepared.targets.iter().any(moved)
-                {
-                    return Err(Ended::Stale(stored));
+                // What this attempt reads against what its SDL was prepared
+                // with. Only a keep has anything to be stale against: a refuse
+                // creates every definition it was given and overwrites nothing.
+                if prepared.if_exists == IfExists::KeepSame {
+                    let known = db.known_beside(&stored);
+                    let moved = |(name, id): (&String, &String)| known.get(name) != Some(id);
+                    if KeptCollections::of(&stored).named(&prepared.names) != prepared.kept
+                        || prepared.targets.iter().any(moved)
+                    {
+                        return Err(Ended::Stale(stored));
+                    }
                 }
+                // The add's permission read in this same transaction: a
+                // revoke that commits after the early check aborts the attempt,
+                // and the engine runs it again on what committed, so a revoke
+                // denies the add and a grant lets it through.
+                db.require_add_permission_in_txn(&context, txn)
+                    .await
+                    .map_err(Ended::Refused)?;
                 let mut sorted =
-                    Sorted::new(prepared.collections.clone(), &stored, IfExists::KeepSame)
+                    Sorted::new(prepared.collections.clone(), &stored, prepared.if_exists)
                         .map_err(Error::AddCollection)?;
                 let created = db
                     .stage_beside(

@@ -276,7 +276,7 @@ fn a_document_that_would_read_differently_stays_whole() {
         let (ids, _) = legacy_store(dir.path()).await;
         let store = RegolithStore::open(dir.path()).unwrap();
         let (key, value) = raw(&store, b"d/d/").await.remove(0);
-        let scratch = DB::open(RegolithStore::in_memory().unwrap()).await.unwrap();
+        let scratch = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
         scratch
             .add_collection(&defra_core::RequestContext::ambient(), SDL)
             .await

@@ -40,9 +40,9 @@ impl Op for Purge {
         let name = self.common.node();
         let node = state.node(name)?;
         if let Some(started) = node.started().cloned() {
-            let seen = started.ready_count().map_err(Failure::operation)?;
+            let seen = started.ready_count();
             self.request(state)?;
-            let url = started.wait_restarted(seen).map_err(Failure::operation)?;
+            let url = started.wait_restarted(seen)?;
             if started.binary == ProcessBinary::Rust && node.url.as_deref() != Some(&url) {
                 return Err(Failure::operation(format!(
                     "the purged node moved from {:?} to {url}",

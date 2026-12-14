@@ -76,10 +76,41 @@ where
             .await
             .map_err(Error::from)?;
 
+        // The last version of the collection goes with every relation on it,
+        // in this transaction, so a collection added again under the same ID
+        // has none. Deleting only the active version keeps them while another
+        // version remains (`defra.acp.nac_collection_scope.delete`).
+        //
+        // This scan decides whether another version remains, so it is
+        // validated: a concurrent patch that adds a version inside the range
+        // aborts this delete rather than letting it clear relations the new
+        // version still needs.
+        let version_index_key = CollectionVersionKey::new(&collection_id, &version_id);
+        let mut remaining = systemstore
+            .iterator(
+                IterOptions::new()
+                    .with_validation(true)
+                    .with_prefix(CollectionVersionKey::collection_prefix(&collection_id)),
+            )
+            .await
+            .map_err(Error::from)?;
+        let mut has_other_version = false;
+        while let Some(pair) = remaining.next().await.map_err(Error::Storage)? {
+            if pair.key != version_index_key.bytes() {
+                has_other_version = true;
+                break;
+            }
+        }
+        remaining.close().await.map_err(Error::Storage)?;
+        if !has_other_version {
+            let ids = [collection_id.clone()];
+            self.clear_collection_relations_in_txn(txn.acpstore()?, &ids)
+                .await?;
+        }
+
         crate::document_projection::project_document(&(txn.datastore()?), name, "").await?;
 
         // 3. Delete the version index entry from /collection/version/{collection_id}/{version_id}
-        let version_index_key = CollectionVersionKey::new(&collection_id, &version_id);
         systemstore
             .delete(&version_index_key.bytes())
             .await

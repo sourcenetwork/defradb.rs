@@ -11,6 +11,28 @@ use regolith::sync::HopscotchMap;
 use super::status::Tally;
 use super::{Failing, Owed, Requests, Status, Target};
 
+/// Asks a lane.s requests, so a request that meets a read is not lost.
+pub(super) trait AsksRequests: FnOnce(&Requests) {}
+
+impl<F> AsksRequests for F where F: FnOnce(&Requests) + ?Sized {}
+
+/// Runs after each place a status read looks at, so a move is not missed.
+pub(super) trait MarksPlaces: FnMut() {}
+
+impl<F> MarksPlaces for F where F: FnMut() + ?Sized {}
+
+/// Reads what a settled read returns, once no request moved meanwhile.
+pub(super) trait ReadsSettled: FnMut() -> Self::Value {
+    type Value;
+}
+
+impl<T, F> ReadsSettled for F
+where
+    F: FnMut() -> T,
+{
+    type Value = T;
+}
+
 /// What every handle of a database shares about these lanes.
 #[derive(Clone)]
 pub(crate) struct Crowd {
@@ -61,7 +83,7 @@ impl Crowd {
     /// task that runs the lanes: one that ran meanwhile could lose a request.
     pub(super) fn hand_over<F>(&self, target: Target, ask: F)
     where
-        F: FnOnce(&Requests),
+        F: AsksRequests,
     {
         self.give(target, ask);
         self.requests.take_one(target);
@@ -71,7 +93,7 @@ impl Crowd {
     /// so the number comes after the request.
     pub(super) fn give<F>(&self, target: Target, ask: F)
     where
-        F: FnOnce(&Requests),
+        F: AsksRequests,
     {
         if let Some(lane) = self.lanes.get(&target) {
             ask(&lane.owed.requests);
@@ -84,7 +106,7 @@ impl Crowd {
     /// the router with `ask`, in case the target came back.
     pub(super) fn end<F>(&self, target: Target, ask: F)
     where
-        F: FnOnce(&Requests),
+        F: AsksRequests,
     {
         self.give_back(target, ask);
         self.lanes.remove(&target);
@@ -92,7 +114,7 @@ impl Crowd {
 
     pub(super) fn give_back<F>(&self, target: Target, ask: F)
     where
-        F: FnOnce(&Requests),
+        F: AsksRequests,
     {
         if let Some(lane) = self.lanes.get(&target) {
             lane.owed.requests.take(|asked| {
@@ -112,7 +134,7 @@ impl Crowd {
     /// The status, with a call of `between` after each place it looks at.
     pub(super) fn status_at<F>(&self, mut between: F) -> Status
     where
-        F: FnMut(),
+        F: MarksPlaces,
     {
         self.settled(|| {
             let mut tally = Tally::default();
@@ -131,9 +153,9 @@ impl Crowd {
 
     /// What `read` returns, read while no request went back to the router. A
     /// lane that ended keeps no number for the read to find.
-    fn settled<T, F>(&self, mut read: F) -> T
+    fn settled<F>(&self, mut read: F) -> F::Value
     where
-        F: FnMut() -> T,
+        F: ReadsSettled,
     {
         loop {
             let returned = self.moves.returned.load(Ordering::SeqCst);

@@ -256,6 +256,14 @@ impl DeferredMerges {
             .any(|key| matches!(key, WaitKey::Document(_)))
     }
 
+    /// Whether any deferred composite awaits a linked block CID (such as a
+    /// parent commit's field block `sourceCID`).
+    pub(crate) fn awaits_blocks(&self) -> bool {
+        self.waiters
+            .keys()
+            .any(|key| matches!(key, WaitKey::Block(_)))
+    }
+
     pub(crate) fn has_ready(&self) -> bool {
         !self.ready.is_empty()
     }
@@ -429,5 +437,39 @@ mod tests {
         assert!(!index.has_waiters());
         assert_eq!(index.held.load(Ordering::Acquire), 0);
         assert!(!index.forget(&cid(1)));
+    }
+
+    /// A chunk parked on its parent's document is re-driven when the parent merges.
+    #[test]
+    fn a_chunk_parked_on_its_parent_is_released_when_the_parent_merges() {
+        let index = DeferredMerges::default();
+        index.defer(block(1), vec![WaitKey::Document("doc-1".into())]);
+        assert!(index.awaits_documents());
+        index.release([WaitKey::Document("doc-1".into())]);
+        assert_eq!(index.take_ready().map(|block| block.cid), Some(cid(1)));
+        assert!(index.take_ready().is_none(), "re-driven once, not twice");
+        assert_eq!(index.len(), 0);
+        assert_eq!(index.held.load(Ordering::Acquire), 0);
+    }
+
+    /// Only the deferral's own re-check can re-drive a chunk whose parent merged first.
+    #[test]
+    fn a_chunk_parked_after_its_parent_merged_is_re_driven_by_the_recheck() {
+        let index = DeferredMerges::default();
+        let parent = WaitKey::Document("doc-1".into());
+        // Nothing is filed under the parent yet, so this release is the lost wake-up.
+        index.release([parent.clone()]);
+        assert!(index.take_ready().is_none());
+        index.defer(block(1), vec![parent.clone()]);
+        assert_eq!(index.len(), 1);
+        assert!(
+            index.take_ready().is_none(),
+            "an arrival that found nothing filed cannot re-drive it later"
+        );
+        // What the deferral's re-check does once it sees the parent arrived.
+        index.release([parent]);
+        assert_eq!(index.take_ready().map(|block| block.cid), Some(cid(1)));
+        assert_eq!(index.len(), 0);
+        assert_eq!(index.held.load(Ordering::Acquire), 0);
     }
 }

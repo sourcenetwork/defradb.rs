@@ -14,14 +14,11 @@ fn a_node_without_links_answers_every_link_call_as_unknown() {
     let node = node_with(local_options());
     let peer = crate::test_support::cstr(&"ab".repeat(32));
     for handle in [node, 0, usize::MAX] {
-        assert_eq!(
-            unsafe { defra_link_discovered(handle, 1, peer.as_ptr()) },
-            0
-        );
-        assert_eq!(defra_link_lost(handle, 1), 0);
-        assert_eq!(defra_link_opened(handle, 1, 1, 0), 0);
-        assert_eq!(defra_link_opened(handle, 0, 1, 1), 0);
-        assert_eq!(defra_link_open_failed(handle, 1), 0);
+        unsafe { defra_link_discovered(handle, 1, peer.as_ptr()) };
+        defra_link_lost(handle, 1);
+        assert_eq!(defra_link_open_succeeded(handle, 1, 1), 0);
+        assert_eq!(defra_link_accepted(handle, 1, 1), 0);
+        defra_link_open_failed(handle, 1);
         let bytes = [1u8, 2, 3];
         assert_eq!(
             unsafe { defra_link_received(handle, 1, bytes.as_ptr(), bytes.len()) },
@@ -44,7 +41,7 @@ fn refused(options: NodeInitOptions) -> String {
 extern "C" fn ignore_open(_context: usize, _request: u64, _device: u64) {}
 
 extern "C" fn drop_send(_context: usize, _link: u64, _bytes: *const u8, _len: usize) -> c_int {
-    DEFRA_LINK_SEND_FULL
+    0
 }
 
 extern "C" fn ignore_link(_context: usize, _link: u64) {}
@@ -141,7 +138,7 @@ mod with_p2p {
     /// What the node asked of a test host, kept for the test's own loop to
     /// carry out: a host does nothing inside a callback.
     enum Call {
-        Open { request: u64, device: u64 },
+        Open { request: u64 },
         Send { link: u64, bytes: Vec<u8> },
         Close { link: u64 },
     }
@@ -156,15 +153,15 @@ mod with_p2p {
         unsafe { &*(context as *const Host) }
     }
 
-    extern "C" fn host_open(context: usize, request: u64, device: u64) {
-        host(context).calls.push(Call::Open { request, device });
+    extern "C" fn host_open(context: usize, request: u64, _device: u64) {
+        host(context).calls.push(Call::Open { request });
     }
 
     extern "C" fn host_send(context: usize, link: u64, bytes: *const u8, len: usize) -> c_int {
         // SAFETY: the node passes `len` readable bytes.
         let bytes = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
         host(context).calls.push(Call::Send { link, bytes });
-        DEFRA_LINK_SEND_QUEUED
+        1
     }
 
     extern "C" fn host_close(context: usize, link: u64) {
@@ -181,6 +178,8 @@ mod with_p2p {
         host: &'static Host,
         pairs: Vec<(u64, u64)>,
         held: VecDeque<Call>,
+        /// The last link handle this side's host gave out.
+        handles: u64,
     }
 
     impl Side {
@@ -203,6 +202,7 @@ mod with_p2p {
                 host,
                 pairs: Vec::new(),
                 held: VecDeque::new(),
+                handles: 0,
             }
         }
 
@@ -214,6 +214,12 @@ mod with_p2p {
                 .next()
                 .expect("<peer id>@<address>")
                 .to_owned()
+        }
+
+        /// A handle this side's host never gave before.
+        fn handle(&mut self) -> u64 {
+            self.handles += 1;
+            self.handles
         }
 
         fn theirs(&self, mine: u64) -> Option<u64> {
@@ -235,12 +241,15 @@ mod with_p2p {
             }
             while let Some(call) = calls.pop_front() {
                 match call {
-                    Call::Open { request, device } => {
-                        let theirs = defra_link_opened(sides[other].node, 0, 1, 1);
-                        let mine = defra_link_opened(sides[me].node, request, device, 0);
-                        assert!(theirs != 0 && mine != 0, "a link end was refused");
+                    Call::Open { request } => {
+                        // The channel can take bytes at both ends before
+                        // either node hears of it.
+                        let mine = sides[me].handle();
+                        let theirs = sides[other].handle();
                         sides[me].pairs.push((mine, theirs));
                         sides[other].pairs.push((theirs, mine));
+                        assert_eq!(defra_link_accepted(sides[other].node, 1, theirs), 1);
+                        assert_eq!(defra_link_open_succeeded(sides[me].node, request, mine), 1);
                     }
                     Call::Send { link, bytes } => {
                         let Some(theirs) = sides[me].theirs(link) else {
@@ -322,11 +331,7 @@ mod with_p2p {
         let radio = Radio::run(sides);
         for me in 0..2 {
             let other = cstr(&ids[1 - me]);
-            assert_eq!(
-                unsafe { defra_link_discovered(nodes[me], 1, other.as_ptr()) },
-                1,
-                "the node took the sighting"
-            );
+            unsafe { defra_link_discovered(nodes[me], 1, other.as_ptr()) };
         }
 
         // Each side names the link as its path to the other.

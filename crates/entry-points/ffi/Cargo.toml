@@ -16,7 +16,7 @@ bench = false
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-default = ["native", "wasmtime-runtime", "p2p"]
+default = ["native", "wasmtime-runtime", "machine-code", "p2p"]
 native = ["db/native", "defra-node/native"]
 # P2P replication over pinc.
 p2p = ["defra-node/p2p", "dep:defra-pinc"]
@@ -25,6 +25,7 @@ wasmtime-runtime = [
     "defra-node/wasmtime-runtime",
     "lens/wasmtime-runtime",
 ]
+machine-code = ["db/machine-code", "defra-node/machine-code"]
 profiling = ["dep:tracing-chrome", "dep:tracing-subscriber"]
 
 [dependencies]

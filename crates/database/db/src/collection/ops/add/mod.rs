@@ -107,14 +107,69 @@ where
         })
     }
 
+    /// Adding a collection is checked as `create-collection`, and, for
+    /// compatibility, as `patch-collection`: a caller holding either may add
+    /// one, and a caller holding neither is refused naming `patch-collection`,
+    /// the permission the add was checked against before
+    /// `defra.acp.nac_collection_scope.create`.
     pub(crate) async fn check_collection_patch(
         &self,
         context: &RequestContext,
     ) -> std::result::Result<(), AddCollectionError> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
-            .await
-            .map_err(|e| AddCollectionError::NotAuthorized(e.to_string()))
+        self.check_any_node_access_as(
+            context,
+            &[
+                acp::nac::NodePermission::CollectionCreate,
+                acp::nac::NodePermission::CollectionPatch,
+            ],
+        )
+        .await
+        .map_err(|error| AddCollectionError::Storage(error.to_string()))?
+        .then_some(())
+        .ok_or_else(refused_add)
     }
+
+    /// [`Self::check_collection_patch`] read in the transaction `txn` will
+    /// create the collections in, so a revoke that commits first aborts the
+    /// attempt and the engine runs it again on what committed. The core's
+    /// earlier check, before the transaction opens, only refuses sooner. A
+    /// node access control that cannot decide in the transaction keeps its
+    /// typed cause, as the explicit-transaction add keeps it.
+    pub(crate) async fn require_add_permission_in_txn(
+        &self,
+        context: &RequestContext,
+        txn: &crate::txn::DbTxn<S>,
+    ) -> std::result::Result<(), AddCollectionError> {
+        let view = txn
+            .acpstore()
+            .map_err(|error| AddCollectionError::Storage(error.to_string()))?;
+        self.check_any_node_permission_in_txn(
+            context,
+            view,
+            &[
+                acp::nac::NodePermission::CollectionCreate,
+                acp::nac::NodePermission::CollectionPatch,
+            ],
+        )
+        .await
+        .map_err(AddCollectionError::wrapping)?
+        .then_some(())
+        .ok_or_else(refused_add)
+    }
+}
+
+/// The refusal an add without `create-collection` or `patch-collection`
+/// carries: the patch permission, the one the add was checked against before
+/// `defra.acp.nac_collection_scope.create`.
+fn refused_add() -> AddCollectionError {
+    AddCollectionError::NotAuthorized(
+        Error::NotAuthorized {
+            permission: acp::nac::NodePermission::CollectionPatch
+                .as_str()
+                .to_owned(),
+        }
+        .to_string(),
+    )
 }
 
 impl<S> crate::database::DB<S>
@@ -123,8 +178,14 @@ where
 {
     /// Parse `sdl`, check it and create every collection it defines, or none.
     /// The one core function every edge calls.
+    ///
+    /// The permission and the creation are decided in one engine-retried
+    /// transaction: a grant or revoke on the node object that commits first
+    /// aborts the attempt, and the attempt runs again on what committed, so a
+    /// revoke denies this add and a grant lets it through instead of either
+    /// surfacing as a conflict.
     pub async fn add_collection(
-        &self,
+        self: &Arc<Self>,
         context: &RequestContext,
         sdl: &str,
     ) -> crate::Result<Vec<CollectionVersion>> {
@@ -134,19 +195,15 @@ where
     }
 
     pub(crate) async fn add_collection_checked(
-        &self,
+        self: &Arc<Self>,
         context: &RequestContext,
         sdl: &str,
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
+        // Refused early, then again in the creating transaction.
         self.check_collection_patch(context).await?;
         let creator = Self::creator_of(context)?;
-        let collections = self
-            .prepare_new_collections(sdl, self.known_collections(), KeptCollections::default())
-            .await?;
-
-        self.create_collections_atomic(context, collections, self.document_acp().cloned(), creator)
+        self.add_collections_prepared(context, sdl, creator, schema::IfExists::Refuse)
             .await
-            .map_err(|e| AddCollectionError::Create(e.to_string()))
     }
 
     /// [`Self::add_collection`], with `if_exists` deciding what a collection
@@ -160,8 +217,13 @@ where
         if if_exists == schema::IfExists::Refuse {
             return self.add_collection(context, sdl).await;
         }
+        // Refused early, then again in the creating transaction, exactly as
+        // the refuse path decides it; `add_collections_prepared` offers the
+        // retrying create transaction for the second read.
         self.check_collection_patch(context).await?;
         let creator = Self::creator_of(context)?;
-        Ok(self.add_missing_collections(context, sdl, creator).await?)
+        Ok(self
+            .add_collections_prepared(context, sdl, creator, if_exists)
+            .await?)
     }
 }

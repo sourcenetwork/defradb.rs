@@ -8,8 +8,8 @@ use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
 
 use super::chunk_forged::{
-    chunk, chunks_of, development_node_with, merge, node_with, stored, write_update, Node,
-    EMBEDDED_SDL,
+    chunks_of, development_node_with, merge, node_with, sourced_chunk, stored, write_sourced_chunk,
+    write_update, Node, EMBEDDED_SDL,
 };
 
 const TEXT: &str = "One paragraph of the story.";
@@ -30,12 +30,13 @@ fn article(node: &Node, body: Option<&str>) -> Document {
     doc
 }
 
-async fn create(node: &Node, body: Option<&str>) -> DocID {
-    db::AutoCommitMutator::new(Arc::clone(&node.db))
+async fn create(node: &Node, body: Option<&str>) -> (DocID, String) {
+    let created = db::AutoCommitMutator::new(Arc::clone(&node.db))
         .create("Article", article(node, body))
         .await
-        .unwrap()
-        .doc_id
+        .unwrap();
+    let commit = created.commit_cid.expect("a create commits").to_string();
+    (created.doc_id, commit)
 }
 
 async fn set_body(node: &Node, id: &DocID, body: &str) {
@@ -66,18 +67,12 @@ async fn owed(node: &Node) -> u64 {
 }
 
 /// A chunk of `parent` made on another node and merged here, with no vector.
-/// `source` names the commit it was cut from.
-async fn arrives(author: &Node, node: &Node, parent: &DocID, source: Option<&str>) -> (DocID, u64) {
+/// `source` names the commit it was cut from, as a node's own write does.
+async fn arrives(author: &Node, node: &Node, parent: &DocID, source: &str) -> (DocID, u64) {
     let collection = chunks_of(author);
-    let mut doc = chunk(&collection, parent, TEXT, &text_hash(TEXT));
-    if let Some(source) = source {
-        doc.set("sourceCID", NormalValue::String(source.into()))
-            .unwrap();
-    }
-    let (id, short_id, created) =
-        super::merge_handler_tests::create_doc_locally(&author.handler, &collection, &mut doc)
-            .await;
-    let outcome = merge(author, node, &collection, &created.cid, &id.to_string())
+    let mut doc = sourced_chunk(&collection, parent, TEXT, &text_hash(TEXT), source);
+    let (id, short_id, first) = write_sourced_chunk(author, &collection, &mut doc).await;
+    let outcome = merge(author, node, &collection, &first, &id.to_string())
         .await
         .unwrap();
     assert!(outcome.is_merged(), "{outcome:?}");
@@ -111,15 +106,20 @@ const ELSEWHERE: &str = "bafyreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s
 #[mantra_macros::req_test("defra.chunk.embed.deferred.kept")]
 fn an_update_owes_the_lone_chunk_it_reuses() {
     workers::block_on(async {
-        for source in [None, Some(ELSEWHERE)] {
+        for arrived in [true, false] {
             let (author, node) = nodes().await;
-            let parent = create(&node, None).await;
-            arrives(&author, &node, &parent, source).await;
+            let (parent, commit) = create(&node, None).await;
+            let source = if arrived {
+                commit
+            } else {
+                ELSEWHERE.to_string()
+            };
+            arrives(&author, &node, &parent, &source).await;
             assert_eq!(owed(&node).await, 0, "a merge owes nothing");
 
             set_body(&node, &parent, TEXT).await;
 
-            assert_eq!(owed(&node).await, 1, "source: {source:?}");
+            assert_eq!(owed(&node).await, 1, "arrived: {arrived}");
         }
     })
     .unwrap()
@@ -131,9 +131,9 @@ fn an_update_owes_every_copy_it_keeps() {
     workers::block_on(async {
         // One that could go, one whose commit is on its way: both stay.
         let (author, node) = nodes().await;
-        let parent = create(&node, None).await;
-        arrives(&author, &node, &parent, None).await;
-        arrives(&author, &node, &parent, Some(ELSEWHERE)).await;
+        let (parent, commit) = create(&node, None).await;
+        arrives(&author, &node, &parent, &commit).await;
+        arrives(&author, &node, &parent, ELSEWHERE).await;
 
         set_body(&node, &parent, TEXT).await;
 
@@ -147,8 +147,8 @@ fn an_update_owes_every_copy_it_keeps() {
 fn an_update_owes_a_kept_chunk_that_holds_its_vector_nothing() {
     workers::block_on(async {
         let (author, node) = nodes().await;
-        let parent = create(&node, None).await;
-        let (id, short_id) = arrives(&author, &node, &parent, None).await;
+        let (parent, commit) = create(&node, None).await;
+        let (id, short_id) = arrives(&author, &node, &parent, &commit).await;
         vector_arrives(&author, &node, &id, short_id).await;
 
         set_body(&node, &parent, TEXT).await;
@@ -182,7 +182,7 @@ fn a_create_owes_the_chunks_that_arrived_before_it() {
         }
         assert_eq!(owed(&node).await, 0);
 
-        assert_eq!(create(&node, Some(TEXT)).await, created.doc_id);
+        assert_eq!(create(&node, Some(TEXT)).await.0, created.doc_id);
 
         assert_eq!(owed(&node).await, 1);
     })
@@ -255,8 +255,8 @@ fn an_update_in_a_transaction_owes_the_chunk_it_reuses() {
     workers::block_on(async {
         use query::QueryExecutor;
         let (author, node) = nodes().await;
-        let parent = create(&node, None).await;
-        arrives(&author, &node, &parent, None).await;
+        let (parent, commit) = create(&node, None).await;
+        arrives(&author, &node, &parent, &commit).await;
         let runner = runner(&node);
         let txn = runner.begin_txn(false).await.unwrap();
 

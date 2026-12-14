@@ -41,6 +41,7 @@ impl BackgroundTasks {
 pub(crate) enum Background {
     Database(db::Background),
     Worker(workers::Background),
+    Edge(edge::Service),
 }
 
 impl Background {
@@ -48,6 +49,7 @@ impl Background {
         match self {
             Self::Database(task) => task.abort(),
             Self::Worker(task) => task.abort(),
+            Self::Edge(task) => task.stop(),
         }
     }
 
@@ -59,6 +61,7 @@ impl Background {
             Self::Worker(task) => {
                 let _ = task.await;
             }
+            Self::Edge(task) => task.stopped().await,
         }
     }
 }
@@ -72,6 +75,12 @@ impl From<db::Background> for Background {
 impl From<workers::Background> for Background {
     fn from(task: workers::Background) -> Self {
         Self::Worker(task)
+    }
+}
+
+impl From<edge::Service> for Background {
+    fn from(task: edge::Service) -> Self {
+        Self::Edge(task)
     }
 }
 

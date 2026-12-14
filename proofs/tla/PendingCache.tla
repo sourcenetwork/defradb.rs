@@ -82,7 +82,9 @@
 \*   3. a live vector is neither linked nor pending, so no search can ever
 \*      find it - INV_NoLostVector;
 \*   4. a search scores a vector by any entry but the newest one its
-\*      snapshot, or its own transaction, holds - INV_ScoresLatest.
+\*      snapshot, or its own transaction, holds - INV_ScoresLatest;
+\*   5. an evicted cache regains a charged copy from a completed publish, so
+\*      a dropped index keeps bytes it no longer owns - INV_EvictedStaysEmpty.
 \*
 \* Each guard has a RED configuration that removes it and fails:
 \*   MC_PendingCache_Red_NoGeneration: the cache is used whatever its
@@ -103,7 +105,9 @@
 \*     marker, even one set by an update from its future, and so loses the
 \*     entry that is newest for it;
 \*   MC_PendingCache_Red_NoGapCheck: a copy loaded from a read with an entry
-\*     missing numbers the rest one short, and searches trust it.
+\*     missing numbers the rest one short, and searches trust it;
+\*   MC_PendingCache_Red_PublishAfterEviction: a later search publishes a
+\*     copy into an evicted cache, so a dropped index keeps charged bytes.
 \*
 \* The log is regolith's commit-ordered append, the truncate is
 \* sourcenetwork/regolith#300, and the own appends are
@@ -140,13 +144,14 @@
 \*                by store/kv.rs own_pending_log (regolith
 \*                Transaction::appended)
 \*   Search       graph.rs pending_candidates and snapshot_pending: the three
-\*                rules above, the own appends, and PendingCache::publish. Rule 1's full load
-\*                is Copy::can_hold refusing the gap, or read_pending_log
+\*                rules above, the own appends, and CodeCache::publish_pending
+\*                calling PendingCache::publish_if. Rule 1's full load is
+\*                Copy::can_hold refusing the gap, or read_pending_log
 \*                finding an entry gone. A copy past the
 \*                64 MiB cap is published as an oversized marker that is
 \*                never read as cover, so it acts as no cache: the log read
 \*                of the last rule
-\*   Evict        cache.rs CodeCaches::evict and evict_collection: an index
+\*   Evict        reclamation.rs CodeCaches::evict and evict_collection: an index
 \*                or collection drop forgets the cache, at any moment, even
 \*                while searches that loaded it are still running
 EXTENDS Naturals, Integers, FiniteSets, Sequences, TLC
@@ -155,10 +160,11 @@ EXTENDS Naturals, Integers, FiniteSets, Sequences, TLC
 \* commits TLC explores. MaxOwn: how many appends a search's own
 \* transaction may make. The rest switch each guard on (TRUE) or off.
 \* Evictions lets the node forget the cache (a drop), in its own GREEN
-\* configuration, which keeps the main one small.
+\* configuration, which keeps the main one small. KeepEvictedEmpty refuses
+\* publication to an evicted cache.
 CONSTANTS Nodes, Readers, MaxCommits, MaxOwn,
           GenerationCheck, OwnAppendsRead, TruncateThroughLinked,
-          LatestOnly, HeadCut, HeadAwareMarks, GapCheck, Evictions
+          LatestOnly, HeadCut, HeadAwareMarks, GapCheck, Evictions, KeepEvictedEmpty
 
 \* db: one record per commit, the newest last; a snapshot is an index into it.
 \* cache: the published PendingCache; gen = -1 means nothing is loaded.
@@ -290,8 +296,11 @@ OwnWrite(r, n) == /\ rs[r].phase = "snap"
 Newer(next) == \/ next.gen > cache.gen
                \/ next.gen = cache.gen /\ next.pos > cache.pos
 
-\* Publishes `next` if it is newer, as PendingCache::publish's rcu does.
-Publish(next) == cache' = IF Newer(next) THEN next ELSE cache
+\* Publish a newer copy. PendingCache::publish_if takes the update and swaps
+\* the copy with compare_and_swap. The close handshake keeps evicted caches
+\* empty once updates finish, which this single step summarizes.
+Publish(next) ==
+    cache' = IF (KeepEvictedEmpty => ~evicted) /\ Newer(next) THEN next ELSE cache
 
 \* The search itself (graph.rs pending_candidates), in one step: it decides
 \* by the rules in the story, and records whether its candidates held every
@@ -393,10 +402,12 @@ Again(r) == /\ rs[r].phase = "done"
             /\ rs' = [rs EXCEPT ![r] = Idle]
             /\ UNCHANGED <<db, cache, marks, evicted>>
 
-\* The node forgets a loaded cache (CodeCaches::evict), as a drop does. A
-\* search that loaded it before keeps its copy and may publish again
-\* afterwards. Once per run: a second eviction reaches no new kind of state,
-\* only more of them. Markers are facts about the log, so they stay.
+\* The node closes and forgets a loaded cache (CodeCaches::evict), as a drop
+\* does. A search that loaded it before keeps its own copy, but a later
+\* publish is refused. PendingCacheClose.tla follows the close handshake that
+\* clears a copy an in-flight update would otherwise leave behind. Once per
+\* run: a second eviction reaches no new kind of state, only more of them.
+\* Markers are facts about the log, so they stay.
 Evict == /\ Evictions
          /\ ~evicted
          /\ cache.gen >= 0
@@ -437,4 +448,7 @@ INV_NoLostVector == \A s \in 1..Len(db): db[s].live \subseteq db[s].graph \cup P
 \* Promise 4: every finished search scored each pending vector by exactly
 \* one entry, the newest its snapshot or its own transaction holds.
 INV_ScoresLatest == \A r \in Readers: rs[r].phase = "done" => rs[r].latest
+
+\* Promise 5: once the cache is evicted, no completed publish leaves a copy.
+INV_EvictedStaysEmpty == evicted => cache = NoCache
 ====
