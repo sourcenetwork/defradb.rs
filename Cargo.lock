@@ -6304,9 +6304,9 @@ dependencies = [
 
 [[package]]
 name = "nuclei"
-version = "0.5.9"
+version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a2197db20cb0d67d92d45501ae92b7f382f36f4e54a88f4be960622ef553a44"
+checksum = "a50d138ad6ba4172035e7346b94a7a0e63d93f61e4332d7c5bd59e583fd05a61"
 dependencies = [
  "futures-core",
  "futures-io",
@@ -6321,9 +6321,9 @@ dependencies = [
 
 [[package]]
 name = "nuclei-macros"
-version = "0.5.9"
+version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d1ee2ac413a92fd8864f89640633d32c5d4c994e1423dbe48777878f43bd9d1"
+checksum = "ebc40a00526e2f63cb0d75a73514d1c2490a5476edb6a279f0d59c1470211311"
 
 [[package]]
 name = "num"
