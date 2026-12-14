@@ -140,6 +140,9 @@ where
         creator_override: Option<&str>,
     ) -> Result<BroadcastResult> {
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
+        if self.access.peer_state.stats().connected_peers() == 0 {
+            return Ok(BroadcastResult::NoSubscribers);
+        }
         let mut broadcast =
             Broadcaster::<T>::create_broadcast(cid, block, doc_id, collection_id, creator);
         // Carry and sign the publisher so a receiver authenticates the DAG

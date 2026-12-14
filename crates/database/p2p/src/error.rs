@@ -397,6 +397,15 @@ impl Error {
         matches!(self, Error::TopicPublish(message) if message == "InsufficientPeers")
     }
 
+    /// Whether pinc refused a publish because its fixed topic table is full.
+    pub fn is_topic_table_full(&self) -> bool {
+        matches!(
+            self,
+            Error::Transport(message)
+                if message.contains("tracks as many topics as it can")
+        )
+    }
+
     /// Best-effort classifier for common disconnect / teardown reasons surfaced
     /// as transport strings.
     pub fn is_connection_loss_reason(reason: &str) -> bool {
@@ -651,6 +660,15 @@ mod tests {
         assert!(!Error::TopicPublish("MessageTooLarge".into()).is_no_topic_peer());
         assert!(!Error::Transport("InsufficientPeers".into()).is_no_topic_peer());
         assert!(!Error::ChannelSend.is_no_topic_peer());
+    }
+
+    #[test]
+    fn a_full_topic_table_is_classified_from_pinc_text() {
+        assert!(Error::Transport(
+            "topic publish: the endpoint tracks as many topics as it can".into()
+        )
+        .is_topic_table_full());
+        assert!(!Error::Transport("closed".into()).is_topic_table_full());
     }
 
     #[test]

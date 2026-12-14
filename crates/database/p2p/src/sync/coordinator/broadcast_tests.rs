@@ -705,6 +705,36 @@ fn a_replicator_with_no_collections_gets_no_push_job() {
 }
 
 #[test]
+fn a_peerless_update_returns_before_touching_the_transport() {
+    use super::super::access_tests::NoopTransport;
+
+    workers::block_on(async {
+        let transport = NoopTransport::new();
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(blockstore::DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            transport.clone(),
+            blockstore,
+            crate::network::test_network(),
+            crate::sync::SyncConfig::default(),
+        )
+        .await
+        .unwrap();
+        let cid = Cid::new_v1(0x71, Code::Sha2_256.digest(b"peerless-head"));
+
+        let result = coordinator
+            .broadcast_local_update(&cid, b"block", "doc1", "collection1")
+            .await
+            .unwrap();
+
+        assert_eq!(result, BroadcastResult::NoSubscribers);
+        assert!(transport.published().is_empty());
+        coordinator.shutdown().await;
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_filtered_replicator_reads_a_merged_head_its_node_received() {
     use super::super::access_tests::NoopTransport;
     use crate::access::{AccessMode, ReplicatorRegistry};

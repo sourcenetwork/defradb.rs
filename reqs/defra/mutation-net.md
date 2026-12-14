@@ -514,6 +514,13 @@ With a peer subscribed to a branchable collection, a GraphQL mutation whose seco
 
 Two nodes that each list the other as a replicator for a collection continue to converge after one of them, as the other's target, restarts. The restart does not add the replicated collection to the target's P2P collection subscriptions. A document pushed before the restart is present on both. After the restarted target returns and reconnects, an update made on the node that did not restart reaches the restarted node.
 
+# `defra.net.gossip.peerless`: A peerless node does not create document topics
+
+- **Parents:** ["defra.net.replicator.symmetric_restart"]
+- **Scenarios:** ["p2p::sync::coordinator::broadcast_tests::a_peerless_update_returns_before_touching_the_transport"]
+
+A committed write on a node with no connected peers reports `NoSubscribers` before it signs or publishes either topic, so it creates no per-document topic entry. When peers exist, pinc counts a publish refused by its full topic table in `PublishStats::topics_full`, and a deferred write reports that refusal once as a warning instead of a fault. A partial publish still reports the topic that failed.
+
 # `defra.mutation.add.create_alias_key`: A `create_` mutation answers under the name it was asked by
 
 - **Parents:** ["go.mutation.add.basic"]

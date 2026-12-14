@@ -15,6 +15,7 @@ fn is_expected_fire_and_forget_failure(err: &str) -> bool {
     lower.contains("insufficientpeers")
         || lower.contains("channel send error")
         || lower.contains("channel receive error")
+        || lower.contains("tracks as many topics as it can")
         || p2p::error::Error::is_connection_loss_reason(&lower)
 }
 
@@ -142,25 +143,11 @@ where
         }) => BroadcastStatus::Success,
         Ok(BroadcastResult::PartialDocumentOnly {
             collection_error, ..
-        }) => {
-            tracing::warn!(
-                doc_id = %block_result.doc_id,
-                collection = %collection_name,
-                error = %collection_error,
-                "Partial broadcast: document topic succeeded, collection topic failed"
-            );
-            BroadcastStatus::Failed(format!(
-                "Partial: collection topic failed: {}",
-                collection_error
-            ))
-        }
+        }) => BroadcastStatus::Failed(format!(
+            "Partial: collection topic failed: {}",
+            collection_error
+        )),
         Ok(BroadcastResult::PartialCollectionOnly { document_error, .. }) => {
-            tracing::warn!(
-                doc_id = %block_result.doc_id,
-                collection = %collection_name,
-                error = %document_error,
-                "Partial broadcast: collection topic succeeded, document topic failed"
-            );
             BroadcastStatus::Failed(format!(
                 "Partial: document topic failed: {}",
                 document_error
@@ -176,12 +163,6 @@ where
             BroadcastStatus::Failed(format!("Unexpected broadcast result: {:?}", other))
         }
         Err(e) => {
-            tracing::warn!(
-                doc_id = %block_result.doc_id,
-                collection = %collection_name,
-                error = %e,
-                "Failed to broadcast document to P2P network - local mutation succeeded"
-            );
             if e.to_string().contains(p2p::error::BROADCAST_SLOT_ELAPSED) {
                 report_dropped(
                     bus,

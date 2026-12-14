@@ -75,6 +75,7 @@ const MAX_FANOUT: usize = 64;
 #[derive(Debug, Default)]
 pub(super) struct PublishCounters {
     oversized: AtomicU64,
+    topics_full: AtomicU64,
     failed_after_reply: AtomicU64,
 }
 
@@ -82,6 +83,7 @@ impl PublishCounters {
     pub(super) fn snapshot(&self) -> PublishStats {
         PublishStats {
             oversized: self.oversized.load(Ordering::Relaxed),
+            topics_full: self.topics_full.load(Ordering::Relaxed),
             failed_after_reply: self.failed_after_reply.load(Ordering::Relaxed),
         }
     }
@@ -93,6 +95,8 @@ pub struct PublishStats {
     /// Refused, to their caller, as larger than one topic message
     /// (`MAX_TOPIC_MESSAGE`).
     pub oversized: u64,
+    /// Refused because pinc's fixed topic table had no free entry.
+    pub topics_full: u64,
     /// Waiting publishes that failed after their caller was answered.
     pub failed_after_reply: u64,
 }
@@ -347,7 +351,13 @@ where
             Err(error) if error.kind() == pinc::ErrorKind::TimedOut => {
                 Err(Error::ConnectionTimeout(topic.to_owned()))
             }
-            Err(error) => Err(pinc_error("topic publish", error)),
+            Err(error) => {
+                let error = pinc_error("topic publish", error);
+                if error.is_topic_table_full() {
+                    self.publishes.topics_full.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(error)
+            }
         }
     }
 

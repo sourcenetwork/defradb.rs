@@ -156,6 +156,13 @@ fn classify_publishes(
                     collection_id = %broadcast.collection_id,
                     "No peer subscribed to the collection topic; announced on the document topic"
                 );
+            } else if e.is_topic_table_full() {
+                tracing::debug!(
+                    doc_id = %broadcast.doc_id,
+                    collection_id = %broadcast.collection_id,
+                    error = %e,
+                    "Collection topic refused because the topic table is full; announced on the document topic"
+                );
             } else {
                 tracing::warn!(
                     doc_id = %broadcast.doc_id,
@@ -177,6 +184,13 @@ fn classify_publishes(
                     doc_id = %broadcast.doc_id,
                     collection_id = %broadcast.collection_id,
                     "No peer subscribed to the document topic; announced on the collection topic"
+                );
+            } else if e.is_topic_table_full() {
+                tracing::debug!(
+                    doc_id = %broadcast.doc_id,
+                    collection_id = %broadcast.collection_id,
+                    error = %e,
+                    "Document topic refused because the topic table is full; announced on the collection topic"
                 );
             } else {
                 tracing::warn!(
@@ -203,7 +217,15 @@ fn classify_publishes(
             Ok(BroadcastResult::NoSubscribers)
         }
         (Err(doc_err), Err(col_err)) => {
-            if doc_err.is_connection_like() && col_err.is_connection_like() {
+            if doc_err.is_topic_table_full() || col_err.is_topic_table_full() {
+                tracing::debug!(
+                    doc_id = %broadcast.doc_id,
+                    collection_id = %broadcast.collection_id,
+                    doc_error = %doc_err,
+                    collection_error = %col_err,
+                    "Broadcast topics were refused because the topic table is full"
+                );
+            } else if doc_err.is_connection_like() && col_err.is_connection_like() {
                 tracing::warn!(
                     doc_id = %broadcast.doc_id,
                     collection_id = %broadcast.collection_id,
