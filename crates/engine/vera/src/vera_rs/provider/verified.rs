@@ -115,8 +115,19 @@ impl Pace for WallPace<'_> {
     }
 
     async fn fresh(&self, within: Duration) -> bool {
+        let start = Instant::now();
         let next = self.heads.latest_height().saturating_add(1);
-        self.heads.wait_for_height(next, within).await.is_ok()
+        let refresh = self.heads.refresh_local_home();
+        let timeout = nuclei::time::sleep(within);
+        match futures::future::select(std::pin::pin!(refresh), std::pin::pin!(timeout)).await {
+            futures::future::Either::Left((Ok(_), _)) => true,
+            futures::future::Either::Left((Err(_), _)) => self
+                .heads
+                .wait_for_height(next, within.saturating_sub(start.elapsed()))
+                .await
+                .is_ok(),
+            futures::future::Either::Right(_) => false,
+        }
     }
 }
 

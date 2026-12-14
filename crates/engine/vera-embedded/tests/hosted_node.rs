@@ -792,3 +792,80 @@ async fn a_cold_host_verifies_committee_history_before_its_first_device_change()
     assert!(lists(&host, &joining).await);
     host.stop().await.unwrap();
 }
+
+#[nuclei::test]
+async fn idle_local_home_refreshes_without_finalizing_a_block() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let mut host = config(&directory.path().join("vera"));
+    host.device = vera_embedded::HostDevice::Active {
+        record: None,
+        switching: None,
+    };
+    let open = async || {
+        let node = HostedNode::start(host.clone(), &edge)
+            .await
+            .expect("hosted node");
+        assert_eq!(node.chain_id(), DEPLOYMENT);
+
+        let tuning = AcpTuning {
+            trust_period: Duration::from_secs(15),
+            ..Default::default()
+        };
+        let transport = Arc::new(node.transport(tuning.request_timeout));
+        let keyring = keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
+            .expect("keyring");
+        let worker = NativeWorker::open(&directory.path().join("worker"), &keyring, DEPLOYMENT)
+            .expect("worker");
+        let provider = VeraRsProvider::with_transition(
+            transport.clone(),
+            transport,
+            node.home_trust().expect("home trust"),
+            std::sync::Arc::new(
+                vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+            ),
+            worker,
+            &tuning,
+            None,
+            &edge,
+        )
+        .await
+        .expect("provider");
+        (node, provider)
+    };
+    let (node, provider) = open().await;
+    let policy = provider.create_policy(POLICY, None).await.expect("policy");
+    let owner = provider.self_did().expect("actor DID");
+    let delegation = provider
+        .create_bearer_token(&owner)
+        .await
+        .expect("delegation");
+    provider
+        .register_object(&delegation, &policy, "document", "first", &[])
+        .await
+        .expect("registration");
+    assert!(provider
+        .verify_access(&policy, "document", "first", "read", &owner)
+        .await
+        .expect("permission proof"));
+
+    let height = provider.acp_light_client_status().unwrap().height;
+    edge.sleep(Duration::from_secs(17)).await;
+    assert!(provider.decision_state().is_none());
+    assert!(provider
+        .verify_access(&policy, "document", "first", "read", &owner)
+        .await
+        .unwrap());
+    assert_eq!(provider.acp_light_client_status().unwrap().height, height);
+    drop(provider);
+    node.stop().await.unwrap();
+    drop(node);
+
+    let (node, provider) = open().await;
+    assert!(provider
+        .verify_access(&policy, "document", "first", "read", &owner)
+        .await
+        .unwrap());
+    assert_eq!(provider.acp_light_client_status().unwrap().height, height);
+    node.stop().await.unwrap();
+}

@@ -674,6 +674,11 @@ impl VeraRsProvider {
                 .map_err(|error| ProviderError::Config(format!("light client: {error}")))?,
             };
             let light_client = Arc::new(light_client);
+            // An idle home can reopen with a certified head older than the
+            // trust period. Fall back to the stream during initial sync.
+            if let Err(error) = light_client.header_chain().refresh_local_home().await {
+                tracing::trace!(%error, "waiting for a fresh finalized header");
+            }
             light_client
                 .wait_for_height(1, tuning.receipt_timeout)
                 .await
