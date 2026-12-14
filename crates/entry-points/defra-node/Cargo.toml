@@ -36,7 +36,6 @@ machine-code = ["db/machine-code"]
 # Lens WASM execution. Default-on; without it set_migration fails explicitly.
 wasmtime-runtime = [
     "db/wasmtime-runtime",
-    
     "lens/wasmtime-runtime",
     "defra-p2p-adapter?/wasmtime-runtime",
 ]
@@ -99,8 +98,6 @@ mimalloc.workspace = true
 
 [dev-dependencies]
 async-tungstenite = "0.35.0"
-# The replicated blocks the embedded Vera replica test merges.
-blockstore = { path = "../../engine/blockstore" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tokio-tungstenite = "0.30.0"
 zanzibar = { path = "../../building-blocks/zanzibar" }

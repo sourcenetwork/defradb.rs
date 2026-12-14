@@ -65,15 +65,6 @@ pub trait CompositeMergeHook: MaybeSendSync {
         Ok(None)
     }
 
-    async fn on_encrypted_link(
-        &self,
-        _doc_id: &str,
-        _collection: &CollectionVersion,
-        _metadata: &BlockMetadata<'_>,
-    ) -> crate::Result<Option<MergeOutcome>> {
-        Ok(None)
-    }
-
     /// What runs after a composite of `doc_id` committed. `relationships`
     /// are those the document carries through its `@policy(relation:)`
     /// fields, as far as this composite merged their values (a genesis

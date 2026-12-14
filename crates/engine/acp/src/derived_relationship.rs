@@ -2,9 +2,9 @@
 //! fields, registered with it.
 //!
 //! A policy resource may restrict who adds objects to it (the `create` of its
-//! `collection` section). An external provider checks `create` over these
-//! relationships and stores them with the owner in one execution; the local
-//! engine ignores them.
+//! `collection` section). The create gate checks `create` over these
+//! relationships, and the transactional provider stores them with the owner
+//! in the create's transaction.
 
 use serde::{Deserialize, Serialize};
 

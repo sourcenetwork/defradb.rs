@@ -96,12 +96,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Transactional document relationships",
-        name: "genesisReader / addressed_names_only_receiver / replay_keeps_revocation / no_owner_never_answers / creatorReader / creator_addressed_names_only_address / creator_matches_addressed_receiver / registersReplica / off_never_registers / opted_in_registers / no_owner_never_registers",
+        name: "genesisReader / addressed_names_only_receiver / replay_keeps_revocation / no_owner_never_answers / registersReplica / off_never_registers / opted_in_registers / no_owner_never_registers",
         axis: Lean,
-        anchor: "crates/database/db/src/merge/merge_handler/genesis_access.rs genesis_reader, creator_reader; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document",
+        anchor: "crates/database/db/src/merge/merge_handler/genesis_access.rs genesis_reader; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document",
         model_ref: "EnrollmentGenesis (lake build)",
         tiers: &[Boundary, Contract],
-        bound_by: "crates/database/db/tests/merge/genesis_access.rs genesis_reader_matches_executed_lean_model, only_an_immutable_address_naming_this_node_selects_it, creator_reader_matches_executed_lean_model, a_creator_grants_exactly_the_address_its_document_names",
+        bound_by: "crates/database/db/tests/merge/genesis_access.rs genesis_reader_matches_executed_lean_model, only_an_immutable_address_naming_this_node_selects_it",
     },
     Property {
         family: "Transactional document relationships",

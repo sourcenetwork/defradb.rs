@@ -21,8 +21,8 @@ impl Node {
         ScopedNode::new(self, Scope::default().anonymous())
     }
 
-    /// This node presenting the bearer `token` to a remote document ACP
-    /// provider, for the identity the scope acts as; none for `None`.
+    /// This node presenting the bearer `token` for the identity the scope
+    /// acts as, to a remote signer that takes one; none for `None`.
     pub fn with_bearer<T>(&self, token: T) -> ScopedNode<'_>
     where
         T: Into<Option<String>>,

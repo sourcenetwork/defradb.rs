@@ -124,10 +124,7 @@ where
                     .insert(link_name.clone(), heads.clone());
             }
 
-            let effective = match self
-                .handle_encryption(context, &linked_block, &mut state.encrypted_policy_checked)
-                .await?
-            {
+            let effective = match self.handle_encryption(context, &linked_block).await? {
                 EffectiveLinkedDelta::Delta(delta) => *delta,
                 EffectiveLinkedDelta::Skip(outcome) => return Ok(Some(outcome)),
                 EffectiveLinkedDelta::SkipField => continue,
@@ -434,26 +431,7 @@ where
         &self,
         context: &CompositeMergeContext<'_, '_>,
         linked_block: &Block,
-        encrypted_policy_checked: &mut bool,
     ) -> std::result::Result<EffectiveLinkedDelta, MergeError> {
-        if linked_block.encryption.is_some() && !*encrypted_policy_checked {
-            *encrypted_policy_checked = true;
-            if let (Some(collection), Some(hook)) = (
-                context
-                    .collection
-                    .as_ref()
-                    .filter(|collection| !self.is_governed(collection.schema())),
-                self.composite_merge_hook(),
-            ) {
-                if let Some(outcome) = hook
-                    .on_encrypted_link(context.doc_id_str, collection.schema(), context.metadata)
-                    .await?
-                {
-                    return Ok(EffectiveLinkedDelta::Skip(outcome));
-                }
-            }
-        }
-
         let mut effective_linked_delta = linked_block.delta.clone();
         if linked_block.encryption.is_some() {
             if let Some(data) = effective_linked_delta.field_data_mut() {

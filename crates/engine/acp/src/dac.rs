@@ -42,7 +42,7 @@ pub struct ActorRelationshipObservation<'a> {
 pub trait DocumentACP: MaybeSendSync {
     /// Manage a document relation as the actual native NAC administrator.
     /// Implementations must evaluate active NAC and perform DAC writes through
-    /// this same view. This is unavailable for unbound or remote providers.
+    /// this same view. This is unavailable for unbound providers.
     async fn change_node_admin_relationship(
         &self,
         _view: datastore::NamespaceView,
@@ -63,7 +63,7 @@ pub trait DocumentACP: MaybeSendSync {
     }
 
     /// Bind local authorization and registration to the same transaction as its rows.
-    /// Remote backends return None and remain at the network boundary.
+    /// A provider that cannot join a transaction returns None.
     fn bind_transaction(
         &self,
         _view: datastore::NamespaceView,
@@ -83,8 +83,7 @@ pub trait DocumentACP: MaybeSendSync {
     /// Give one object to `new_owner` as `actor`, its owner: the provider
     /// names `new_owner` as the owner, and `actor` keeps nothing by
     /// ownership; every other relationship on the object stays. A provider
-    /// that joins the transaction makes the change in it; an external one
-    /// is sent it for an owed transfer ([`crate::OwedOp::Transfer`]). An
+    /// that joins the transaction makes the change in it. An
     /// actor that does not own the object is refused with
     /// [`Error::NotOwner`]. The default takes none.
     async fn transfer_doc_object(
@@ -110,9 +109,8 @@ pub trait DocumentACP: MaybeSendSync {
     /// * `resource_name` - The resource name from the policy
     /// * `doc_id` - The document ID being registered
     /// * `relationships` - What the document carries through its
-    ///   `@policy(relation:)` fields ([`DerivedRelationship`]): an external
-    ///   provider checks the collection's `create` over them and stores them
-    ///   with the owner; the local engine ignores them
+    ///   `@policy(relation:)` fields ([`DerivedRelationship`]), stored with
+    ///   the owner by a provider that keeps them
     async fn register_doc_object(
         &self,
         identity: &Did,
