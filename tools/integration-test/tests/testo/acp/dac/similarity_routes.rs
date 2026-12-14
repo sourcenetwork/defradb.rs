@@ -1,0 +1,393 @@
+//! A similarity query on a collection under a document policy uses its vector
+//! index and still returns exactly the rows the reader may see
+//! (`defra.query.simple.similarity.protected_vector`).
+
+use integration_test::actions::{
+    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc,
+    DeleteDACActorRelationship, Request,
+};
+use integration_test::m;
+use integration_test::scenario::{captures, Common, Text};
+use integration_test::test_case::TestCase;
+use integration_test::USER_ACP_POLICY;
+use serde_json::{json, Value};
+
+/// The owner, who reads everything it writes.
+const ALICE: u64 = 1;
+/// A reader Alice grants, who then sees only what she granted.
+const BOB: u64 = 2;
+
+/// Every query uses the dot-product direction of `[1, 0, 0]`.
+const VECTOR: &str = "[1, 0, 0]";
+
+/// The notes under a flat (exact) index, the default shape.
+fn notes() -> Vec<Actions> {
+    notes_with("flat: {metric: DOT}")
+}
+
+fn as_identity(identity: u64) -> Common {
+    Common {
+        identity_seed: Some(identity),
+        ..Default::default()
+    }
+}
+
+/// The parcel of notes: the four nearest overall Alice owns, and three further
+/// ones she grants Bob. `Note` carries an exact vector index.
+fn notes_with(algorithm: &str) -> Vec<Actions> {
+    notes_without_vector(algorithm, None)
+}
+
+/// The same parcel, with one extra note that has no vector, so the index never
+/// holds it and only the collection read can return it.
+fn notes_without_vector(algorithm: &str, absent: Option<&str>) -> Vec<Actions> {
+    let mut actions: Vec<Actions> = vec![
+        AddDACPolicy {
+            policy: USER_ACP_POLICY.into(),
+            expected_data: json!({ "policyID": m::nonempty_string() }),
+            common: Common {
+                identity_seed: Some(ALICE),
+                capture: captures([("policy", "/policyID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Note @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(format!(
+                    r#"", resource: "users") {{
+                        title: String
+                        vec: [Float32!] @index(vector: {{dimensions: 3, {algorithm}}})
+                    }}"#
+                )),
+            ]),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    // The first four are nearest to the query vector and stay Alice's; the last
+    // three are farther and Bob may read them.
+    let mut notes = vec![
+        ("a0", 10.0),
+        ("a1", 9.0),
+        ("a2", 8.0),
+        ("a3", 7.0),
+        ("b4", 4.0),
+        ("b5", 3.0),
+        ("b6", 2.0),
+    ];
+    if let Some(title) = absent {
+        notes.push((title, f64::NAN));
+    }
+    for (title, x) in notes {
+        let doc_map = if x.is_nan() {
+            json!({ "title": title })
+        } else {
+            json!({ "title": title, "vec": [x, 0, 0] })
+        };
+        actions.push(
+            AddDoc {
+                collection: "Note".into(),
+                doc_map: Some(doc_map),
+                common: Common {
+                    identity_seed: Some(ALICE),
+                    capture: captures([(title, "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions
+}
+
+/// Alice grants Bob `reader` on each of the three further notes.
+fn grant_bob() -> Vec<Actions> {
+    ["b4", "b5", "b6"]
+        .into_iter()
+        .map(|title| {
+            AddDACActorRelationship {
+                collection: "Note".into(),
+                doc_id: Text::reference(title),
+                relation: "reader".into(),
+                target_identity_seed: Some(BOB),
+                expected_data: json!({ "existedAlready": false }),
+                common: as_identity(ALICE),
+                ..Default::default()
+            }
+            .into()
+        })
+        .collect()
+}
+
+/// The page of notes a reader sees, best first, with their dot-product scores.
+fn page(titles: &[&str], scores: &[f64]) -> Value {
+    json!(titles
+        .iter()
+        .zip(scores)
+        .map(|(title, score)| json!({
+            "title": title,
+            "sim": m::similarity_score("DOT", json!([score, 0, 0]), json!([1, 0, 0])),
+        }))
+        .collect::<Vec<_>>())
+}
+
+/// No `VECTOR_INDEX_UNUSED` warning: the response carries no `extensions`, or
+/// an empty object, but never a `warnings` list.
+fn routed() -> Value {
+    m::any_of(json!([null, {}]))
+}
+
+fn similarity(limit: u64, identity: Option<u64>) -> Request {
+    similarity_page(limit, 0, identity)
+}
+
+/// The same query after skipping `offset` rows.
+fn similarity_page(limit: u64, offset: u64, identity: Option<u64>) -> Request {
+    Request {
+        request: format!(
+            "query {{ Note(limit: {limit}, offset: {offset}, order: {{_alias: {{sim: DESC}}}}) {{
+                title sim: SIMILARITY(vec: {{vector: {VECTOR}}})
+            }} }}"
+        )
+        .into(),
+        expected_extensions: routed(),
+        common: Common {
+            identity_seed: identity,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// The same query under execute explain, whose scan must name the index and
+/// report what the page protocol read to fill it.
+fn explained(limit: u64, identity: u64, scan: Value) -> Request {
+    Request {
+        request: format!(
+            "query @explain(type: execute) {{ Note(limit: {limit}, order: {{_alias: {{sim: DESC}}}}) {{
+                title sim: SIMILARITY(vec: {{vector: {VECTOR}}})
+            }} }}"
+        )
+        .into(),
+        expected_data: m::explain_target("scanNode", false, 0, scan),
+        common: as_identity(identity),
+        ..Default::default()
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn a_protected_page_is_the_readers_nearest_notes() {
+    let mut actions = notes();
+    actions.extend(grant_bob());
+    actions.extend([
+        // Alice reads everything she wrote: the four nearest overall.
+        Request {
+            expected_data: json!({ "Note": page(&["a0", "a1"], &[10.0, 9.0]) }),
+            ..similarity(2, Some(ALICE))
+        }
+        .into(),
+        // Bob reads only the three she granted, so the nearest overall are his
+        // only after the search widened past the four hidden ones.
+        Request {
+            expected_data: json!({ "Note": page(&["b4", "b5"], &[4.0, 3.0]) }),
+            ..similarity(2, Some(BOB))
+        }
+        .into(),
+        // Anonymous reads nothing: an empty page, not an error.
+        Request {
+            expected_data: json!({ "Note": [] }),
+            ..similarity(2, None)
+        }
+        .into(),
+        // Alice's page fills from the first batch: two candidates, both hers.
+        explained(
+            2,
+            ALICE,
+            json!({
+                "iterations": 3,
+                "docFetches": 2,
+                "fieldFetches": 4,
+                "indexFetches": 7,
+                "vectorIndex": "Note_vec_ASC",
+            }),
+        )
+        .into(),
+        // Bob's four nearest candidates are hidden, so the scan widens past
+        // them. Every count below is the rows that survived the read check: the
+        // hidden candidates leave no trace, so Bob learns nothing about them.
+        //
+        // `indexFetches` is redacted the same way. The index really read 2, then
+        // 4, then 8 entries as it widened, plus 7 metadata lookups; a routed
+        // scan reports only the entries for the rows that survived, which is
+        // what an unprotected routed page reports too.
+        explained(
+            2,
+            BOB,
+            json!({
+                "iterations": 4,
+                "docFetches": 3,
+                "fieldFetches": 6,
+                "indexFetches": 3,
+                "vectorIndex": "Note_vec_ASC",
+            }),
+        )
+        .into(),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn a_revoked_grant_leaves_the_page_at_the_next_query() {
+    let mut actions = notes();
+    actions.extend(grant_bob());
+    actions.extend([
+        Request {
+            expected_data: json!({ "Note": page(&["b4", "b5"], &[4.0, 3.0]) }),
+            ..similarity(2, Some(BOB))
+        }
+        .into(),
+        DeleteDACActorRelationship {
+            collection: "Note".into(),
+            doc_id: Text::reference("b4"),
+            relation: "reader".into(),
+            target_identity_seed: Some(BOB),
+            expected_data: json!({ "recordFound": true }),
+            common: as_identity(ALICE),
+            ..Default::default()
+        }
+        .into(),
+        // The next query decides at its own snapshot, so Bob's page moves down.
+        Request {
+            expected_data: json!({ "Note": page(&["b5", "b6"], &[3.0, 2.0]) }),
+            ..similarity(2, Some(BOB))
+        }
+        .into(),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn a_protected_page_after_an_offset_is_the_readers_next_rows() {
+    let mut actions = notes();
+    actions.extend(grant_bob());
+    actions.extend([
+        // Bob skips his nearest readable note and gets the two after it.
+        Request {
+            expected_data: json!({ "Note": page(&["b5", "b6"], &[3.0, 2.0]) }),
+            ..similarity_page(2, 1, Some(BOB))
+        }
+        .into(),
+        // Alice skips her nearest: the page starts at her second.
+        Request {
+            expected_data: json!({ "Note": page(&["a1", "a2"], &[9.0, 8.0]) }),
+            ..similarity_page(2, 1, Some(ALICE))
+        }
+        .into(),
+        // The offset is part of the page, so Bob's page is two past the four
+        // hidden notes he may not read.
+        Request {
+            expected_data: json!({ "Note": page(&["b4", "b5"], &[4.0, 3.0]) }),
+            ..similarity_page(2, 0, Some(BOB))
+        }
+        .into(),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn a_page_wider_than_the_readers_rows_comes_from_the_collection_read() {
+    let mut actions = notes();
+    actions.extend(grant_bob());
+    actions.extend([
+        // Bob may read three notes. Asking for four empties the index (its six
+        // candidates are hidden from him), so the collection read supplies the
+        // three, in similarity order, with no duplicate of anything the routed
+        // phase already returned.
+        Request {
+            expected_data: json!({ "Note": page(&["b4", "b5", "b6"], &[4.0, 3.0, 2.0]) }),
+            ..similarity(4, Some(BOB))
+        }
+        .into(),
+        // Alice owns everything, so the same width is answered by the index.
+        Request {
+            expected_data: json!({ "Note": page(&["a0", "a1", "a2", "a3"], &[10.0, 9.0, 8.0, 7.0]) }),
+            ..similarity(4, Some(ALICE))
+        }
+        .into(),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn an_hnsw_index_returns_the_same_page_as_the_exhaustive_scan() {
+    let mut actions = notes_with("hnsw: {metric: DOT}");
+    actions.extend(grant_bob());
+    actions.extend([
+        // Seven documents with well separated vectors: the graph search cannot
+        // lose one, so the routed page is the exact page, for each reader.
+        Request {
+            expected_data: json!({ "Note": page(&["a0", "a1"], &[10.0, 9.0]) }),
+            ..similarity(2, Some(ALICE))
+        }
+        .into(),
+        Request {
+            expected_data: json!({ "Note": page(&["b4", "b5"], &[4.0, 3.0]) }),
+            ..similarity(2, Some(BOB))
+        }
+        .into(),
+        Request {
+            expected_data: json!({ "Note": [] }),
+            ..similarity(2, None)
+        }
+        .into(),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn an_anonymous_explain_reveals_nothing_about_hidden_documents() {
+    let mut actions = notes();
+    actions.extend(grant_bob());
+    actions.extend([
+        // Anonymous reads nothing. Its explain must read every document (the
+        // scan falls back) yet name no vector index and show no index entries,
+        // so it learns neither which documents exist nor how many are near.
+        Request {
+            request: format!(
+                "query @explain(type: execute) {{ Note(limit: 2, order: {{_alias: {{sim: DESC}}}}) {{
+                    title sim: SIMILARITY(vec: {{vector: {VECTOR}}})
+                }} }}"
+            )
+            .into(),
+            // Anonymous reads nothing, so the scan's counts are redacted to
+            // nothing: the explain cannot say how many documents exist, which
+            // are near, or that a vector index was consulted at all.
+            expected_data: json!(m::explain_target(
+                "scanNode",
+                false,
+                0,
+                json!({
+                    "iterations": 1,
+                    "docFetches": 0,
+                    "fieldFetches": 0,
+                    "indexFetches": 0,
+                }),
+            )),
+            common: Common::default(),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase::from_actions(actions).execute();
+}

@@ -351,7 +351,7 @@ impl Planner {
         }
 
         // Insert ACP permission filter for the child collection (if ACP-protected).
-        child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection);
+        child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection, None);
 
         child_plan = self.add_similarity_nodes(
             child_plan,
