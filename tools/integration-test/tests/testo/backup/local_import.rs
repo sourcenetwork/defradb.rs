@@ -145,6 +145,31 @@ impl Action for LocalImportRoundTrip {
             collections(state, destination.path()).is_empty(),
             "a refused import wrote to the store"
         );
+
+        // The permission is decided before a key file is opened: the same
+        // store, refused for development mode, answers that rather than the
+        // passphrase file's absence (`defra.backup.car.access`).
+        let missing_key = local_import(
+            destination.path(),
+            &backup,
+            &ImportRun {
+                passphrase_file: Some(Path::new("/nonexistent/passphrase.txt")),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !missing_key.status.success(),
+            "a store without development mode imported"
+        );
+        let stderr = String::from_utf8_lossy(&missing_key.stderr);
+        assert!(
+            stderr.contains("operation not permitted whilst development mode is disabled"),
+            "the permission is decided before the key file is opened: {stderr}"
+        );
+        assert!(
+            !stderr.contains("failed to read the passphrase file"),
+            "a refused import opened the key file: {stderr}"
+        );
         let imported = local_import(
             destination.path(),
             &backup,
@@ -565,6 +590,9 @@ struct ImportRun<'a> {
     /// Whether the config disables the keyring, so the store holds no node
     /// identity at all.
     no_keyring: bool,
+    /// The `--passphrase-file` the run names, which may not exist
+    /// (`defra.backup.car.encrypt`).
+    passphrase_file: Option<&'a Path>,
 }
 
 /// `defradb backup import --local <file>` into the store at `store`: a root
@@ -629,6 +657,9 @@ fn run_in_root(root: &Path, file: &Path, run: &ImportRun<'_>) -> Output {
     }
     if run.no_keyring {
         command.arg("--no-keyring=true");
+    }
+    if let Some(passphrase) = run.passphrase_file {
+        command.arg("--passphrase-file").arg(passphrase);
     }
     command
         .arg(file)

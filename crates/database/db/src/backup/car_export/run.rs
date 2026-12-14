@@ -246,7 +246,14 @@ async fn write(
     write_chunk_deletes(snapshot, scope, &mut writer, output, chain.as_ref()).await?;
     write_collections(snapshot, scope, prepared.collections, &mut writer, output).await?;
     write_relationships(snapshot, scope, &mut writer, output).await?;
-    let finish = writer.finish()?;
+    // The node identity seals the trailer (`defra.backup.car.seal`): a node
+    // without one writes a file with no seal. A node whose identity is a
+    // registered remote signer seals through it, so its file is sealed like
+    // any node with an identity, and the export fails rather than writing an
+    // unsealed file the node meant to seal.
+    let claims = writer.claims()?;
+    let seal = crate::backup::seal::seal_with(database, &claims).await?;
+    let finish = writer.finish_with(seal.as_ref())?;
     output.finish(finish.chunks).await?;
     Ok(())
 }

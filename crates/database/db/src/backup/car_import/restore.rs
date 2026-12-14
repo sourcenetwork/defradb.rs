@@ -388,7 +388,13 @@ impl Restore {
         while let Some(event) = self.reader.next_event().map_err(BackupError::from)? {
             match event {
                 Event::Header(header) => self.header(header).await?,
-                Event::Trailer { cid: trailer, .. } => {
+                Event::Trailer {
+                    cid: trailer,
+                    record,
+                } => {
+                    // The seal is checked as the trailer's digest is, before
+                    // the import is recorded (`defra.backup.car.seal`).
+                    crate::backup::seal::verify(&record)?;
                     self.trailer = Some(trailer);
                     match self.recorded {
                         Some(recorded) if recorded != trailer => {

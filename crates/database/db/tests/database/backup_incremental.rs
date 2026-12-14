@@ -54,8 +54,8 @@ async fn parent(file: &[u8], name: &str) -> (tempfile::TempDir, db::backup::Chai
     let path = directory.path().join(name);
     std::fs::write(&path, file).unwrap();
     let inputs = vec![path.clone()];
-    let headers = db::backup::read_headers(&inputs).await.unwrap();
-    let sources = db::backup::file_sources(&inputs);
+    let headers = db::backup::read_headers(&inputs, None).await.unwrap();
+    let sources = db::backup::file_sources(&inputs, None);
     (directory, db::backup::ChainInput::new(headers, sources))
 }
 
@@ -531,7 +531,9 @@ async fn compact(files: &[Vec<u8>]) -> Vec<u8> {
         }
     }
     let mut memory = Memory(Vec::new());
-    db::backup::compact(&paths, &mut memory).await.unwrap();
+    db::backup::compact(&paths, None, true, &mut memory)
+        .await
+        .unwrap();
     memory.0
 }
 
@@ -999,6 +1001,92 @@ fn a_compact_refuses_an_entry_naming_a_head_the_chain_lacks() {
     .unwrap();
 }
 
+/// A compaction reads the seals a chain's files carry as `defradb backup
+/// verify` does: a file whose seal does not verify refuses it, and one with no
+/// seal is compacted as before (`defra.backup.car.compact`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.compact")]
+fn a_compaction_refuses_a_file_whose_seal_does_not_verify() {
+    workers::block_on(async {
+        let version = crate::common::schema::parsed(LEDGER).version_id;
+        let collection = collection_id(LEDGER);
+        let (genesis, genesis_bytes) = commit(&version, 1, Vec::new(), false);
+        let blocks = vec![(genesis, genesis_bytes)];
+        let (file, _) = handwritten(
+            car::BackupKind::Full,
+            Vec::new(),
+            &[(genesis, collection, vec![genesis], vec![genesis])],
+            &blocks,
+        );
+
+        // The file sealed by a node identity: its seal verifies, so the chain
+        // reads.
+        let sealed = sealed_copy(&file, false);
+        let directory = tempfile::tempdir().unwrap();
+        let good = directory.path().join("sealed.car");
+        std::fs::write(&good, &sealed).unwrap();
+        let headers = db::backup::read_headers(std::slice::from_ref(&good), None)
+            .await
+            .expect("a sealed file reads");
+        assert_eq!(headers.len(), 1);
+
+        // Its seal one bit off, every block and record as they were: the
+        // digest still checks and only the seal does not.
+        let refusal = compact_refusal(sealed_copy(&file, true)).await;
+        assert!(
+            refusal.starts_with("backup trailer seal does not verify: signed by "),
+            "a compaction refuses what verify refuses: {refusal}"
+        );
+        // And a file with no seal is compacted as before.
+        let unsealed = compact(&[file]).await;
+        assert!(!unsealed.is_empty(), "a file with no seal is compacted");
+    })
+    .unwrap();
+}
+
+/// `file` written again with its trailer sealed by a fresh node identity, its
+/// seal's signature one bit off when `tamper`.
+fn sealed_copy(file: &[u8], tamper: bool) -> Vec<u8> {
+    let identity =
+        identity::RawIdentity::from_ed25519(crypto::generate_ed25519().unwrap()).unwrap();
+    let signer = db::backup::NodeSigner::local(Arc::new(identity)).unwrap();
+    let mut writer = car::ArchiveWriter::new(car::WriterOptions::default()).unwrap();
+    let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
+    let mut out = Vec::new();
+    let mut rest = file;
+    loop {
+        let (now, later) = rest.split_at(reader.input_room().min(rest.len()));
+        if now.is_empty() {
+            reader.end();
+        } else {
+            reader.feed(now).unwrap();
+        }
+        while let Some(event) = reader.next_event().unwrap() {
+            match event {
+                Event::Header(header) => out.extend(writer.header(&header).unwrap()),
+                Event::Block { cid, bytes } => out.extend(writer.block(&cid, &bytes).unwrap()),
+                Event::Record(record) => out.extend(writer.record(&record).unwrap()),
+                Event::Trailer { .. } => {
+                    let claims = writer.claims().unwrap();
+                    let mut seal = workers::block_on(signer.seal(&claims))
+                        .unwrap()
+                        .unwrap()
+                        .expect("sealed");
+                    if tamper {
+                        *seal.value.last_mut().expect("a signature") ^= 0x01;
+                    }
+                    out.extend(writer.finish_with(Some(&seal)).unwrap().chunks);
+                }
+                Event::Unknown { .. } | Event::End => {}
+            }
+        }
+        if now.is_empty() {
+            return out.concat();
+        }
+        rest = later;
+    }
+}
+
 /// Compacts `file` into nothing, answering the refusal's text.
 async fn compact_refusal(file: Vec<u8>) -> String {
     let directory = tempfile::tempdir().unwrap();
@@ -1011,7 +1099,7 @@ async fn compact_refusal(file: Vec<u8>) -> String {
             Ok(())
         }
     }
-    match db::backup::compact(&[path], &mut Sink).await {
+    match db::backup::compact(&[path], None, true, &mut Sink).await {
         Ok(_) => panic!("a compact wrote a file the chain cannot hold"),
         Err(error) => error.to_string(),
     }

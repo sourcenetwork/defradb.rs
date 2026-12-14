@@ -46,7 +46,10 @@ use crate::test_case::State;
 /// - `cut_before_trailer`: each section a frame of its own, and the file
 ///   ended before the trailer, the section before it left out with it, so
 ///   an import reads every frame but the last and stops for want of a
-///   trailer.
+///   trailer;
+/// - `tamper_seal`: the trailer's seal kept with one bit of its signature
+///   flipped, so the seal no longer covers the file's claims and nothing
+///   else in the file changes (`defra.backup.car.seal.verify`).
 ///
 /// Then keeps only its first `keep` bytes, and flips every bit of its middle
 /// byte when `flip_middle` is set. The damaged copy is kept under `into`,
@@ -93,6 +96,8 @@ pub struct DamageBackup {
     pub forge_parent: bool,
     #[serde(default)]
     pub cut_before_trailer: bool,
+    #[serde(default)]
+    pub tamper_seal: bool,
 }
 
 impl DamageBackup {
@@ -111,6 +116,7 @@ impl DamageBackup {
             || self.forge_coll
             || self.forge_parent
             || self.cut_before_trailer
+            || self.tamper_seal
     }
 }
 
@@ -423,6 +429,19 @@ fn rewrite(
                 }
             }
             Event::Trailer { .. } if damage.cut_before_trailer => break,
+            Event::Trailer { record, .. } if damage.tamper_seal => {
+                // The trailer written again with its seal's signature one bit
+                // off: the claims are the sections' own, so only the seal
+                // fails (`defra.backup.car.seal.verify`).
+                let mut seal = record.seal.clone().ok_or_else(|| {
+                    car::Error::Seal("a file with no seal has none to tamper".to_owned())
+                })?;
+                let last = seal.value.last_mut().ok_or_else(|| {
+                    car::Error::Seal("a seal holds no signature to tamper".to_owned())
+                })?;
+                *last ^= 0x01;
+                chunks.extend(writer.finish_with(Some(&seal))?.chunks);
+            }
             Event::Trailer { .. } => {
                 if damage.late_block {
                     let (cid, bytes) = padding(64, 0x1a, false).remove(0);

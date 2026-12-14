@@ -143,4 +143,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/database/backup_batches.rs an_import_syncs_its_log_a_few_times_a_batch_not_per_document, a_batch_retries_a_head_a_governance_verdict_deferred, a_lone_head_that_defers_settles_rather_than_failing_the_import, an_import_revoked_mid_file_stops_with_its_refusal; crates/database/db/tests/database/backup_batches.rs an_import_that_refuses_every_document_merges_none_of_them, a_batch_retries_a_head_a_governance_verdict_deferred; crates/database/db/src/backup/car_import/restore.rs a_batch_never_holds_more_heads_than_the_bound, a_batch_holds_one_records_heads_together_over_the_bound, a_batch_is_bounded_before_a_head_joins_it, a_record_that_fills_a_batch_is_drained_inside_its_span; crates/database/db/src/merge/merge_handler/batch.rs a_restore_batch_whose_import_grant_is_revoked_merges_nothing; tools/integration-test/tests/testo/backup/car_import.rs an_import_whose_keys_are_missing_stops_on_its_first_document, a_cut_off_import_fails_and_the_whole_file_finishes_it",
     },
+    Property {
+        family: "CAR block backup",
+        name: "INV_SealAfterClaims / INV_TrailerAfterSections / INV_KeysBeforeFirstByte / INV_AcceptedNeedsBoth / INV_NoReleaseUnverified / INV_AcceptedIsSound: a seal is made only over claims the writer froze, its trailer published only after every section, its encryption keys prepared before the first byte is written, and a reader accepts a file only once its digest checks and its seal, where it has one, verified: an unsealed file is accepted on its digest, never on no check at all, and no file is released unverified",
+        axis: Tla,
+        anchor: "crates/building-blocks/car/src/writer.rs ArchiveWriter::claims, ArchiveWriter::finish_with; crates/database/db/src/backup/seal.rs NodeSigner, seal_with, verify, verify_as; crates/database/db/src/backup/crypt.rs Cipher::parse, Identities::load, choose; crates/database/db/src/backup/car_check/verify.rs Verifier::signed_by, VerifyFile::finish; crates/database/db/src/backup/car_import/restore.rs Restore::drain",
+        model_ref: "MC_BackupSeal_{Green,Red_SealBeforeClaims,Red_SealBeforeDigest,Red_UnsealedBeforeDigest,Red_KeysLate,Red_ReleaseBeforeVerify}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/car_crypt.rs verify_names_the_signer_and_holds_the_file_to_it, a_key_a_file_no_longer_needs_is_refused, a_chain_may_mix_encrypted_and_plaintext_files, verify_reports_an_unsealed_file_and_a_signer_needs_one, a_tampered_seal_fails_verify_and_the_import; crates/database/db/tests/database/backup_crypt.rs a_key_a_file_does_not_need_or_does_not_match_is_refused, a_seal_over_other_claims_or_by_another_key_does_not_verify, a_file_cut_anywhere_in_its_plaintext_is_truncated, a_file_whose_header_does_not_parse_is_corrupt, a_registered_remote_signer_seals_an_export_and_a_missing_one_refuses",
+    },
+    Property {
+        family: "CAR block backup",
+        name: "domain_bytes / domain_length / u64le_injective / message_length / message_drop / message_injective / seal_domain_disjoint / sealed_roundtrip / unsealed_roundtrip / unsealed_compatible / seal_signs_trailer_digest / decode_seal_shape / seal_names_claims / digest_names_one_file: a seal's message is the 22-byte domain, then the trailer's blocks and bytes little-endian, then its 32-byte digest, 70 bytes at fixed offsets, so distinct claims give distinct messages and no message can be a block's; a sealed trailer reads back as written and an unsealed one stays compatible with an older reader, and the digest commits to one file's sections",
+        axis: Lean,
+        anchor: "crates/building-blocks/car/src/trailer.rs SEAL_DOMAIN, Seal, seal_message",
+        model_ref: "BackupSeal (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];

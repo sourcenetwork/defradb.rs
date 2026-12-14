@@ -3,9 +3,10 @@
 //!
 //! The archive reader checks every frame's checksum, every block against its
 //! CID and the trailer's counts and digest. This adds that every block a
-//! block names came before it, in its file or a file before it, and, when
-//! asked, every signature. A file writes a signature before the block it
-//! signs, so a signature is held only until its block arrives.
+//! block names came before it, in its file or a file before it, the trailer's
+//! seal (`defra.backup.car.seal`), and, when asked, every signature. A file
+//! writes a signature before the block it signs, so a signature is held only
+//! until its block arrives.
 
 use car::{ArchiveReader, BackupKind, Event, HeaderRecord, ReaderOptions};
 use cid::Cid;
@@ -13,6 +14,7 @@ use defra_core::block::{Block, Signature};
 use rapidhash::{RapidHashMap, RapidHashSet};
 
 use crate::backup::links::links_of;
+use crate::backup::seal;
 use crate::backup::{BackupError, ChainCollections, ChainError, ChainOrder};
 
 /// A check of backup files, in the order a restore reads them.
@@ -30,6 +32,9 @@ pub struct Verifier {
     position: usize,
     /// The files' headers and trailers so far, in order.
     files: Vec<(HeaderRecord, Cid)>,
+    /// The signer a sealed file must have, when the caller named one
+    /// (`defra.backup.car.seal.verify`).
+    signer: Option<String>,
 }
 
 /// One file of a [`Verifier`], read as its bytes arrive.
@@ -37,6 +42,7 @@ pub struct VerifyFile<'verifier> {
     verifier: &'verifier mut Verifier,
     reader: ArchiveReader,
     trailer: Option<Cid>,
+    seal: Option<car::TrailerRecord>,
     header: Option<HeaderRecord>,
 }
 
@@ -60,12 +66,20 @@ impl Verifier {
         }
     }
 
+    /// A check that also holds every file to the signer `did`
+    /// (`defra.backup.car.seal.verify`).
+    pub fn signed_by(mut self, did: String) -> Self {
+        self.signer = Some(did);
+        self
+    }
+
     /// Starts the next file.
     pub fn file(&mut self) -> crate::Result<VerifyFile<'_>> {
         Ok(VerifyFile {
             verifier: self,
             reader: ArchiveReader::new(ReaderOptions::default()).map_err(BackupError::from)?,
             trailer: None,
+            seal: None,
             header: None,
         })
     }
@@ -119,19 +133,33 @@ impl VerifyFile<'_> {
         Ok(())
     }
 
-    /// Checks the end of the file: the CID its trailer names it by.
-    pub fn finish(mut self) -> crate::Result<Cid> {
+    /// Checks the end of the file: the CID its trailer names it by, and the
+    /// signer its seal names once the seal verifies (`defra.backup.car.seal`).
+    ///
+    /// The seal is checked before the file joins the chain, so a file of the
+    /// wrong signer is refused before the next one is read against it.
+    pub fn finish(mut self) -> crate::Result<(Cid, Option<String>)> {
         self.reader.end();
         self.drain()?;
         let trailer = self
             .trailer
             .ok_or(BackupError::Archive(car::Error::Truncated))?;
+        let seal = match &self.seal {
+            Some(record) => match &self.verifier.signer {
+                Some(expected) => seal::verify_as(record, expected)?,
+                None => seal::verify(record)?,
+            },
+            None => match &self.verifier.signer {
+                Some(expected) => return Err(BackupError::SealMissing(expected.clone()).into()),
+                None => None,
+            },
+        };
         if let Some(header) = self.header.take() {
             // The file joins the chain, the next one checked against it.
             self.verifier.files.push((header, trailer));
             self.verifier.position += 1;
         }
-        Ok(trailer)
+        Ok((trailer, seal))
     }
 
     fn drain(&mut self) -> Result<(), BackupError> {
@@ -153,7 +181,10 @@ impl VerifyFile<'_> {
                     self.verifier.check_chain(&header)?;
                     self.header = Some(header);
                 }
-                Event::Trailer { cid, .. } => self.trailer = Some(cid),
+                Event::Trailer { cid, record } => {
+                    self.trailer = Some(cid);
+                    self.seal = Some(record);
+                }
                 Event::Record(_) | Event::End => {}
             }
         }

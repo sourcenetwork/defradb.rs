@@ -17,12 +17,18 @@
 //! Memory: the chain's block index (a CID to a scratch file offset and length,
 //! no bytes), one CID a block the chain holds, and one entry a document and a
 //! collection. The blocks and the files are never held whole.
+//!
+//! The scratch file is unnamed: a compaction reads plaintext encryption keys
+//! out of an encrypted chain, and a name on disk would outlive a process that
+//! died mid-gather (`defra.backup.car.compact`). Its output is plaintext, so a
+//! chain that holds a key is refused unless the caller asks for one
+//! (`defra.backup.car.compact`).
 
 use std::path::PathBuf;
 
 use car::{ArchiveWriter, BackupKind, Event, HeaderRecord, Record, WriterOptions};
 use cid::Cid;
-use defra_core::block::{Block, CrdtDelta, DocumentStatus};
+use defra_core::block::{Block, CrdtDelta, DocumentStatus, Encryption};
 use rapidhash::{RapidHashMap, RapidHashSet};
 
 use super::chain::{self, ChainInput};
@@ -32,16 +38,28 @@ use crate::backup::BackupError;
 
 /// Compacts the chain `paths` into one full backup, written to `out` as it is
 /// produced, and returns its trailer CID.
-pub async fn compact(paths: &[PathBuf], out: &mut dyn Emit) -> crate::Result<Cid> {
-    let headers = read_headers(paths).await?;
-    let input = ChainInput::new(headers, super::file_chain::file_sources(paths));
+///
+/// `include_keys` is the caller's consent to write the chain's encryption keys
+/// into the plaintext file it makes: without it, a chain holding one is
+/// refused before the output's first byte (`defra.backup.car.compact`).
+pub async fn compact(
+    paths: &[PathBuf],
+    identities: Option<crate::backup::Identities>,
+    include_keys: bool,
+    out: &mut dyn Emit,
+) -> crate::Result<Cid> {
+    let headers = read_headers(paths, identities.as_ref()).await?;
+    let input = ChainInput::new(
+        headers,
+        super::file_chain::file_sources(paths, identities.clone()),
+    );
     let base = input
         .headers
         .first()
         .ok_or_else(|| BackupError::Corrupt("compacting an empty chain".to_owned()))?;
     chain::check(&input, &base.collections, &base.node)?;
     let mut spool = Spool::default();
-    let gathered = gather(paths, &mut spool).await?;
+    let gathered = gather(paths, identities, include_keys, &mut spool).await?;
     write(gathered, &input, &mut spool, out).await
 }
 
@@ -56,10 +74,12 @@ enum Item {
 /// The file is read and written through nuclei's handle, so no call blocks the
 /// thread it runs on: a compact runs inside an export's worker, and the house
 /// rule is that nothing blocks one.
+///
+/// The file has no name: a compaction decrypts a chain's encryption keys into
+/// it, and an unnamed file cannot be left behind by a process that died with
+/// it open (`defra.backup.car.compact`).
 #[derive(Default)]
 struct Spool {
-    /// The scratch directory, removed with the file.
-    dir: Option<tempfile::TempDir>,
     file: Option<nuclei::Handle<std::fs::File>>,
     offsets: RapidHashMap<Cid, (u64, u64)>,
     length: u64,
@@ -86,20 +106,11 @@ impl Spool {
     /// The scratch file, made when the first block is kept.
     async fn file(&mut self) -> crate::Result<&mut nuclei::Handle<std::fs::File>> {
         if self.file.is_none() {
-            let dir = tempfile::tempdir().map_err(corrupt)?;
-            let path = dir.path().join("blocks");
             // Read and write: the blocks are written as they arrive and read
             // back to order them, so the handle is opened for both
             // (`defra.backup.car.compact`).
-            let file = nuclei::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&path)
-                .await
-                .map_err(corrupt)?;
-            self.dir = Some(dir);
+            let unnamed = tempfile::tempfile().map_err(corrupt)?;
+            let file = nuclei::Handle::new(unnamed).map_err(corrupt)?;
             self.file = Some(file);
         }
         self.file
@@ -206,7 +217,12 @@ enum Holding {
 /// Reads every file of the chain, oldest first, merging its entries and
 /// spooling its blocks as they arrive: a block's bytes go to the scratch file
 /// and only its CID is held, by the entry it belongs to.
-async fn gather(paths: &[PathBuf], spool: &mut Spool) -> crate::Result<Gathered> {
+async fn gather(
+    paths: &[PathBuf],
+    identities: Option<crate::backup::Identities>,
+    include_keys: bool,
+    spool: &mut Spool,
+) -> crate::Result<Gathered> {
     let mut gathered = Gathered {
         prelude: Vec::new(),
         relationships: Vec::new(),
@@ -224,12 +240,19 @@ async fn gather(paths: &[PathBuf], spool: &mut Spool) -> crate::Result<Gathered>
     let last = paths.len().saturating_sub(1);
     for (position, path) in paths.iter().enumerate() {
         let newest = position == last;
-        let mut file = FileCursor::open(path)?;
+        let mut file = FileCursor::open(path, identities.as_ref()).await?;
         let mut holding = Holding::Prelude;
         let mut body = false;
         while let Some(event) = file.next().await? {
             let record = match event {
                 Event::Block { cid, bytes } => {
+                    // The compaction's output is plaintext, and an encryption
+                    // block is a document's key: written without the caller
+                    // asking for keys, it would put plaintext keys in an
+                    // ordinary archive (`defra.backup.car.compact`).
+                    if !include_keys && is_encryption(&bytes) {
+                        return Err(BackupError::PlaintextKeys.into());
+                    }
                     // A block naming one the chain has not written would make a
                     // file a reader refuses as unknown, which the chain's own
                     // files may do only before the compact
@@ -381,6 +404,11 @@ fn keep(gathered: &mut Gathered, holding: Holding, newest: bool, cid: Cid, bytes
             }
         }
     }
+}
+
+/// Whether the block `bytes` is an encryption block: a document's key.
+fn is_encryption(bytes: &[u8]) -> bool {
+    Block::from_dag_cbor(bytes).is_err() && Encryption::from_dag_cbor(bytes).is_ok()
 }
 
 /// Whether the block `bytes` is a composite that deletes its document.
@@ -553,10 +581,14 @@ async fn write_signed(
         .block(cid)
         .await?
         .ok_or_else(|| BackupError::Corrupt(format!("compacting a chain: no block {cid}")))?;
-    let block = Block::from_dag_cbor(&bytes).map_err(|_| BackupError::UndecodableBlock(*cid))?;
-    if let Some(signature) = block.signature {
-        if spool.holds(&signature) && written.insert(signature) {
-            write_block(spool, &signature, writer, out).await?;
+    // A block this version does not read as a `Block` has no signature field to
+    // put before it: an encryption block is a document's key, and it is written
+    // where the chain wrote it (`defra.backup.car.compact`).
+    if let Ok(block) = Block::from_dag_cbor(&bytes) {
+        if let Some(signature) = block.signature {
+            if spool.holds(&signature) && written.insert(signature) {
+                write_block(spool, &signature, writer, out).await?;
+            }
         }
     }
     write_block(spool, cid, writer, out).await

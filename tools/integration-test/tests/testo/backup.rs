@@ -1,4 +1,5 @@
 mod car_check;
+mod car_crypt;
 mod car_export;
 mod car_import;
 mod car_incremental;

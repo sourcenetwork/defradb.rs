@@ -16,7 +16,8 @@
 //! neither a panic nor the allocation. A body that stops before its end frame
 //! is refused too: a chain body cut short is never read as a shorter chain.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 
 use car::{Event, Record, RecordKind};
 use cid::Cid;
@@ -44,15 +45,23 @@ const MAX_FRAME: usize = MAX_RECORD + 1;
 
 /// Writes the parent file at `path` to `sink`: its boundary, then its entries,
 /// so a chain of them keeps each file's range apart.
-pub async fn write_file(path: &Path, sink: &mut dyn super::emit::Emit) -> crate::Result<()> {
+pub async fn write_file(
+    path: &Path,
+    identities: Option<&crate::backup::Identities>,
+    sink: &mut dyn super::emit::Emit,
+) -> crate::Result<()> {
     frame(sink, FILE, &[]).await?;
-    write_entries(path, sink).await
+    write_entries(path, identities, sink).await
 }
 
 /// Writes the entries of the parent file at `path` as frames to `sink`: what a
 /// node spools after a file's boundary.
-async fn write_entries(path: &Path, sink: &mut dyn super::emit::Emit) -> crate::Result<()> {
-    let mut file = FileCursor::open(path)?;
+async fn write_entries(
+    path: &Path,
+    identities: Option<&crate::backup::Identities>,
+    sink: &mut dyn super::emit::Emit,
+) -> crate::Result<()> {
+    let mut file = FileCursor::open(path, identities).await?;
     while let Some(event) = file.next().await? {
         match event {
             Event::Record(Record::Doc(doc)) => {
@@ -102,29 +111,21 @@ pub struct ChainRequest {
 /// A chain body as it arrives: the request frame and the parent entries,
 /// spooled to a file, so the export opens each file of it once per pass and
 /// never holds the chain.
+///
+/// The file has no name: a chain body holds its parents' plaintext entries,
+/// and one with a name would outlive a process that died holding it
+/// (`defra.backup.car.incremental`).
 pub struct ChainSpool {
-    /// The directory the spool is in, removed with it.
-    dir: tempfile::TempDir,
     file: nuclei::Handle<std::fs::File>,
-    path: PathBuf,
     offset: u64,
 }
 
 impl ChainSpool {
-    /// A spool in a temporary directory of its own, removed when it is
-    /// dropped.
+    /// A spool on an unnamed scratch file, freed when it is dropped.
     pub async fn temp() -> crate::Result<Self> {
-        let dir = tempfile::tempdir().map_err(spool_error)?;
-        let path = dir.path().join("chain");
-        let file = nuclei::Handle::<std::fs::File>::create(&path)
-            .await
-            .map_err(spool_error)?;
-        Ok(Self {
-            dir,
-            file,
-            path,
-            offset: 0,
-        })
+        let unnamed = tempfile::tempfile().map_err(spool_error)?;
+        let file = nuclei::Handle::new(unnamed).map_err(spool_error)?;
+        Ok(Self { file, offset: 0 })
     }
 
     /// Appends bytes as they arrive.
@@ -137,30 +138,32 @@ impl ChainSpool {
         Ok(())
     }
 
-    /// The spool's file.
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// The spool's file, for the caller that sends it: a chain body is sent as
+    /// it was spooled.
+    pub fn file(&self) -> &nuclei::fs::File {
+        &self.file
+    }
+
+    /// The spool's file, given to the caller that sends it: the body streams
+    /// out of it and the file goes with the stream.
+    pub fn into_file(self) -> nuclei::fs::File {
+        self.file
     }
 
     /// The request the body opens with, and the parent headers.
     pub async fn request(&self) -> crate::Result<ChainRequest> {
-        read_request(&self.path).await
+        read_request(&self.file).await
     }
 
     /// The parent files' entries, one source a file, for as long as the spool
     /// is kept: an export streams its response after the request that spooled
     /// it has answered, so the spool goes with the sources.
-    pub async fn into_sources(self) -> crate::Result<Vec<std::sync::Arc<dyn ChainSource>>> {
-        let ChainSpool {
-            dir, file, path, ..
-        } = self;
-        drop(file);
-        // The reading cursors open the file as they go; the spool's own handle
-        // only wrote it.
+    pub async fn into_sources(self) -> crate::Result<Vec<Arc<dyn ChainSource>>> {
+        // The cursors read through the one handle the spool holds, so the file
+        // is never opened again: an unnamed file has no name to open.
         SpoolSource {
-            path,
+            file: Arc::new(self.file),
             range: (0, u64::MAX),
-            _dir: Some(std::sync::Arc::new(dir)),
         }
         .split()
         .await
@@ -180,11 +183,9 @@ fn spool_error(error: std::io::Error) -> BackupError {
 
 /// A spool file's entries, one source a parent file.
 pub struct SpoolSource {
-    path: PathBuf,
+    file: Arc<nuclei::fs::File>,
     /// The frames of the one parent file this source reads.
     range: (u64, u64),
-    /// The directory the spool is in, removed with the last source.
-    _dir: Option<std::sync::Arc<tempfile::TempDir>>,
 }
 
 impl SpoolSource {
@@ -193,13 +194,11 @@ impl SpoolSource {
     /// the request frame before the first file left out, and the body must end
     /// with its end frame: one that stops before it is refused, never read as a
     /// chain with fewer entries.
-    async fn split(self) -> crate::Result<Vec<std::sync::Arc<dyn ChainSource>>> {
-        let path = self.path.clone();
-        let file = open(&path).await?;
+    async fn split(self) -> crate::Result<Vec<Arc<dyn ChainSource>>> {
         let mut offset = 0u64;
         let mut ranges: Vec<(u64, u64)> = Vec::new();
         let mut ended = false;
-        while let Some((kind, start, _end)) = skip_frame(&file, &mut offset, &path).await? {
+        while let Some((kind, start, _end)) = skip_frame(&self.file, &mut offset).await? {
             match kind {
                 FILE => {
                     // The file before ends where this one's boundary begins;
@@ -225,15 +224,13 @@ impl SpoolSource {
             )
             .into());
         }
-        let dir = self._dir;
         Ok(ranges
             .into_iter()
             .map(|(start, end)| {
-                std::sync::Arc::new(SpoolSource {
-                    path: path.clone(),
+                Arc::new(SpoolSource {
+                    file: Arc::clone(&self.file),
                     range: (start, end),
-                    _dir: dir.clone(),
-                }) as std::sync::Arc<dyn ChainSource>
+                }) as Arc<dyn ChainSource>
             })
             .collect())
     }
@@ -242,19 +239,17 @@ impl SpoolSource {
 impl ChainSource for SpoolSource {
     fn docs(&self) -> Box<dyn ChainDocs> {
         Box::new(SpoolDocs {
-            path: self.path.clone(),
-            file: None,
+            file: Arc::clone(&self.file),
             offset: self.range.0,
             end: self.range.1,
         })
     }
 }
 
-/// A spool file read a frame at a time, between `offset` and `end`, through one
-/// handle opened on the first frame.
+/// A spool file read a frame at a time, between `offset` and `end`, through the
+/// handle the spool holds.
 struct SpoolDocs {
-    path: PathBuf,
-    file: Option<nuclei::fs::File>,
+    file: Arc<nuclei::fs::File>,
     offset: u64,
     end: u64,
 }
@@ -265,14 +260,7 @@ impl ChainDocs for SpoolDocs {
         if self.offset >= self.end {
             return Ok(None);
         }
-        if self.file.is_none() {
-            self.file = Some(open(&self.path).await?);
-        }
-        let file = self
-            .file
-            .as_ref()
-            .ok_or_else(|| BackupError::Corrupt("a spool file has no handle".to_owned()))?;
-        let Some((kind, bytes)) = read_frame(file, &mut self.offset, &self.path).await? else {
+        let Some((kind, bytes)) = read_frame(&self.file, &mut self.offset).await? else {
             return Err(BackupError::Corrupt(
                 "a chain body is cut short before its end".to_owned(),
             )
@@ -315,9 +303,8 @@ impl ChainDocs for SpoolDocs {
 async fn read_frame(
     file: &nuclei::fs::File,
     offset: &mut u64,
-    path: &Path,
 ) -> crate::Result<Option<(u8, Vec<u8>)>> {
-    let Some(len) = read_len(file, *offset, path).await? else {
+    let Some(len) = read_len(file, *offset).await? else {
         return Ok(None);
     };
     *offset += 4;
@@ -327,7 +314,7 @@ async fn read_frame(
     if len > MAX_FRAME {
         return Err(too_long());
     }
-    let Some(frame) = read_exact(file, *offset, len, path).await? else {
+    let Some(frame) = read_exact(file, *offset, len).await? else {
         return Err(BackupError::Corrupt("a parent entry's frame is cut short".to_owned()).into());
     };
     *offset += len as u64;
@@ -344,16 +331,15 @@ async fn read_frame(
 async fn skip_frame(
     file: &nuclei::fs::File,
     offset: &mut u64,
-    path: &Path,
 ) -> crate::Result<Option<(u8, u64, u64)>> {
     let start = *offset;
-    let Some(len) = read_len(file, *offset, path).await? else {
+    let Some(len) = read_len(file, *offset).await? else {
         return Ok(None);
     };
     if len == 0 {
         return Err(BackupError::Corrupt("a parent entry's frame is empty".to_owned()).into());
     }
-    let Some(kind) = read_exact(file, *offset + 4, 1, path).await? else {
+    let Some(kind) = read_exact(file, *offset + 4, 1).await? else {
         return Err(BackupError::Corrupt("a parent entry's frame is cut short".to_owned()).into());
     };
     let end = *offset + 4 + len as u64;
@@ -363,12 +349,8 @@ async fn skip_frame(
 
 /// The length a frame's four-byte prefix names, refused when it is past what a
 /// frame may hold; `None` at the file's end.
-async fn read_len(
-    file: &nuclei::fs::File,
-    offset: u64,
-    path: &Path,
-) -> crate::Result<Option<usize>> {
-    let Some(prefix) = read_exact(file, offset, 4, path).await? else {
+async fn read_len(file: &nuclei::fs::File, offset: u64) -> crate::Result<Option<usize>> {
+    let Some(prefix) = read_exact(file, offset, 4).await? else {
         return Ok(None);
     };
     let len = u32::from_be_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]) as usize;
@@ -392,28 +374,16 @@ async fn read_exact(
     file: &nuclei::fs::File,
     offset: u64,
     len: usize,
-    path: &Path,
 ) -> crate::Result<Option<Vec<u8>>> {
     let (read, mut bytes) = file.read_at_owned(Vec::with_capacity(len), offset).await;
     let read = read.map_err(|error| {
-        BackupError::Corrupt(format!("failed to read {}: {error}", path.display()))
+        BackupError::Corrupt(format!("failed to read the chain body's spool: {error}"))
     })?;
     if read < len {
         return Ok(None);
     }
     bytes.truncate(len);
     Ok(Some(bytes))
-}
-
-/// The file at `path`, opened to read a spool.
-async fn open(path: &Path) -> crate::Result<nuclei::fs::File> {
-    let opened = nuclei::fs::OpenOptions::new().read(true).open(path).await;
-    match opened {
-        Ok(file) => Ok(file),
-        Err(error) => {
-            Err(BackupError::Corrupt(format!("failed to read {}: {error}", path.display())).into())
-        }
-    }
 }
 
 /// A parent file's header and trailer, as a client sends them ahead of its
@@ -502,10 +472,9 @@ impl ParentHeader {
 
 /// Reads the request frame a chain body opens with: the JSON request and the
 /// parent headers.
-pub async fn read_request(path: &Path) -> crate::Result<ChainRequest> {
-    let file = open(path).await?;
+async fn read_request(file: &nuclei::fs::File) -> crate::Result<ChainRequest> {
     let mut offset = 0u64;
-    let Some((kind, bytes)) = read_frame(&file, &mut offset, path).await? else {
+    let Some((kind, bytes)) = read_frame(file, &mut offset).await? else {
         return Err(BackupError::Corrupt("a chain body is empty".to_owned()).into());
     };
     if kind != 0 {

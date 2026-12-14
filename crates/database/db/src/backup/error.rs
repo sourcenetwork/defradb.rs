@@ -157,6 +157,75 @@ pub enum BackupError {
     /// and document.
     #[error("backup collection record for {} names head {}, which belongs to document {}", .0.0, .0.1, .0.2)]
     DocumentHeadInCollection(Box<(String, Cid, String)>),
+    /// A trailer's seal does not verify against the claims it signs
+    /// (`defra.backup.car.seal`), naming its signer.
+    #[error("backup trailer seal does not verify: signed by {0}")]
+    SealInvalid(String),
+    /// A trailer's seal names an algorithm this version cannot verify.
+    #[error("backup trailer seal names {0}, which this backup's reader cannot verify")]
+    SealUnknownType(String),
+    /// A trailer's seal cannot be read: its identity is not a public key the
+    /// algorithm names.
+    #[error("backup trailer seal names {0}, but its identity is not a public key of that type")]
+    SealUnreadable(String),
+    /// A file was expected to be sealed by `expected` but another identity
+    /// signed it (`defra.backup.car.seal.verify`).
+    #[error("backup trailer seal is signed by {signed}, not by {expected}")]
+    SealOtherSigner { signed: String, expected: String },
+    /// A file was expected to be sealed by `expected` but it has no seal.
+    #[error("backup is not sealed, and --signer names {0}")]
+    SealMissing(String),
+    /// An export named both recipients and a passphrase
+    /// (`defra.backup.car.encrypt.recipients`).
+    #[error("an encrypted backup takes age recipients or a passphrase, not both")]
+    CipherBoth,
+    /// An `age1…` recipient that does not parse.
+    #[error("invalid age recipient: {0}")]
+    InvalidRecipient(String),
+    /// A passphrase file that cannot be read (`defra.backup.car.encrypt.passphrase`).
+    #[error("failed to read the passphrase file {}: {message}", path.display())]
+    PassphraseFile {
+        path: std::path::PathBuf,
+        message: String,
+    },
+    /// An encrypted backup read with no identity and no passphrase
+    /// (`defra.backup.car.encrypt`).
+    ///
+    /// It names both spellings: `--key-identity` where a client's own
+    /// `--identity` is the ACP key, `--identity` where it is the age key, and
+    /// the FFI's identity field, which no flag names.
+    #[error("the backup is encrypted: give its identity with --identity (--key-identity for a client backup command) or the FFI identity option, or its passphrase with --passphrase-file")]
+    Encrypted,
+    /// A plaintext backup read with an identity or a passphrase
+    /// (`defra.backup.car.encrypt`).
+    #[error("this backup is not encrypted: an identity or passphrase was given for a file that has none")]
+    NotEncrypted,
+    /// An age identity file that cannot be read or does not hold identities.
+    #[error("failed to read the identity file {}: {message}", path.display())]
+    IdentityFile {
+        path: std::path::PathBuf,
+        message: String,
+    },
+    /// An encrypted file that no identity the caller gave opens.
+    #[error("the backup's identity does not decrypt it")]
+    CryptNoIdentity,
+    /// An encrypted file that the passphrase the caller gave does not open.
+    #[error("the passphrase does not decrypt the backup")]
+    CryptNoPassphrase,
+    /// An encrypted file whose age header does not parse.
+    #[error("the backup's encryption header is corrupt")]
+    CryptHeader,
+    /// An encrypted file that ends inside its plaintext.
+    #[error("the encrypted backup is truncated")]
+    CryptTruncated,
+    /// A decryption whose read was dropped while its job held the reader: the
+    /// plaintext was not read to its end, and saying it was would let a file
+    /// nobody read whole pass as whole (`defra.backup.car.encrypt`).
+    #[error("the backup's decryption was cut short before its plaintext ended")]
+    CryptInterrupted,
+    /// An encryption or decryption failure the crate named.
+    #[error("the backup's encryption failed: {0}")]
+    Crypt(String),
     /// The block store failed under the import.
     #[error(transparent)]
     Blockstore(#[from] blockstore::Error),
