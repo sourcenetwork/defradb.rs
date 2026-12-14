@@ -48,6 +48,8 @@ pub struct DefraQueryHandler {
     ddl_metadata: Atom<DdlMetadata>,
     #[cfg(test)]
     join_visits: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    join_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl DefraQueryHandler {
@@ -65,6 +67,8 @@ impl DefraQueryHandler {
             ddl_metadata: Atom::new(DdlMetadata::default()),
             #[cfg(test)]
             join_visits: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            join_reads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
