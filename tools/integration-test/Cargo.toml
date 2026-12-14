@@ -20,7 +20,7 @@ path = "tests/vera/main.rs"
 
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-commonware-codec = "=2026.10.0"
+commonware-codec = "=2026.11.0"
 defra-harness = { path = "../defra-harness" }
 crypto = { path = "../../crates/foundation/crypto" }
 document = { path = "../../crates/building-blocks/document" }
@@ -111,11 +111,11 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["embed
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a4880b4b285bd5d41294448d3b1a9599b6097f8" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f84d3bb78cc66aff7dc23743b1d9104e80cdb137" }
 mantra-macros = "0.9"
-vera-client = { version = "0.2.1", default-features = false }
-vera-domain = "0.2.1"
-vera-modules = "0.2.1"
+vera-client = { version = "0.2.2", default-features = false }
+vera-domain = "0.2.2"
+vera-modules = "0.2.2"
 alloy-sol-types.workspace = true
 libc = "0.2"
 serial_test = "4"

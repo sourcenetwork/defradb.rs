@@ -52,20 +52,20 @@ edge = { path = "../../foundation/edge" }
 # The embedded node's in-process method table. The revision is the one
 # `tools/integration-test` pins for `vera-harness`; the native consumer check
 # refuses a difference.
-vera-jsonrpc = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a4880b4b285bd5d41294448d3b1a9599b6097f8" }
+vera-jsonrpc = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f84d3bb78cc66aff7dc23743b1d9104e80cdb137" }
 
 # The node a host starts with the `node` feature, at the same revision.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a4880b4b285bd5d41294448d3b1a9599b6097f8", optional = true }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f84d3bb78cc66aff7dc23743b1d9104e80cdb137", optional = true }
 # The encoding of the node's consensus key, and of the newest block a
 # header subscription starts with.
-commonware-codec = "=2026.10.0"
+commonware-codec = "=2026.11.0"
 hex.workspace = true
 # The block and header types of that newest block.
-vera-domain = "0.2.1"
+vera-domain = "0.2.2"
 # The account key's administrative requests that change the device list, the
 # list as state holds it, and the native signer that submits them.
-vera-modules = { version = "0.2.1", optional = true }
-vera-client = { version = "0.2.1", default-features = false, optional = true }
+vera-modules = { version = "0.2.2", optional = true }
+vera-client = { version = "0.2.2", default-features = false, optional = true }
 alloy-sol-types = { workspace = true, optional = true }
 alloy-primitives = { workspace = true, optional = true }
 # The host's record of the address a backup's active device moved to.
@@ -79,15 +79,15 @@ thiserror.workspace = true
 
 [dev-dependencies]
 # The light client's freshness limit, at the version `crates/engine/vera` builds on.
-acp-light-client = { package = "vera-light-client", version = "0.2.1" }
+acp-light-client = { package = "vera-light-client", version = "0.2.2" }
 # The document ACP layer the stopped-node test asks through.
 acp = { path = "../../engine/acp" }
 identity = { path = "../../building-blocks/identity" }
 # The term certificate the takeover test approves as the deployment's operator.
-vera-client = { version = "0.2.1", default-features = false }
+vera-client = { version = "0.2.2", default-features = false }
 # The node the tests host in their own process.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a4880b4b285bd5d41294448d3b1a9599b6097f8" }
-commonware-codec = "=2026.10.0"
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f84d3bb78cc66aff7dc23743b1d9104e80cdb137" }
+commonware-codec = "=2026.11.0"
 edge = { path = "../../foundation/edge", features = ["testing"] }
 events = { path = "../../foundation/events" }
 hex.workspace = true
