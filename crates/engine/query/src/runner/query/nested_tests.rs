@@ -1,7 +1,7 @@
 use super::*;
 use acp::{DocumentACP, DocumentPermission, Identity};
 use async_trait::async_trait;
-use bm25::{Document as Bm25Document, Language, SearchEngineBuilder};
+use bm25::{Document as Bm25Document, SearchEngineBuilder};
 use document::Document;
 use identity::Did;
 use kovan::Atom;
@@ -1042,8 +1042,13 @@ fn compute_scoped_fulltext_scores_matches_bm25_crate_scores() {
             )
         })
         .collect::<Vec<_>>();
+    #[cfg(not(target_arch = "wasm32"))]
+    let tokenizer = storage::index::FullTextTokenizer::default();
+    #[cfg(target_arch = "wasm32")]
+    let tokenizer = storage::index::english_fulltext::EnglishTokenizer::default();
     let engine =
-        SearchEngineBuilder::<String>::with_documents(Language::English, documents).build();
+        SearchEngineBuilder::<String, u32, _>::with_tokenizer_and_documents(tokenizer, documents)
+            .build();
     let expected_scores = engine
         .search("cargo cargo bm25", None)
         .into_iter()
