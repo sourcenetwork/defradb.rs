@@ -174,21 +174,6 @@ A `--member` that is not a peer id fails the start, exit code 1, before an addre
 
 `open` is whether the hub runs with `--open`, `members` the number of distinct peers it lists with `--member` (ids naming one peer, repeated or in another case, count once; the `members` of its `pinc hub running` log line counts the same way), `refusals` each counted peer's refusals by peer id (`defra.cli.hub.members`), `uncounted_refusals` the refusals of the peers past `max_counted_peers`, together, and `carriers_opened` how many stream carriers its relay took, WebSocket or TCP, which is zero for a hub started without `--ws` or `--tcp` (`defra.cli.hub.ws`, `defra.cli.hub.tcp`). It is the only route: any other method on it, HEAD included, answers 405, and the hub reads no request body.
 
-# `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
-
-- **Parents:** ["go.acp.dac.p2p.remote-dac"]
-- **Scenarios:** ["acp::dac::p2p::add::acp_p2_p_add_private_document_and_sync_after_adding_relationship_remote_dac", "acp::dac::p2p::update_by_non_creator_on_peer::acp_p2_p_non_creator_updates_indexed_field_on_peer_node_succeeds", "acp::dac::remote_dac_cli::a_cli_ed25519_identity_grants_under_nac_and_reads_dac_status"]
-
-`defradb client --identity <key>` (or `--identity-name`) asks the node for `GET /api/v0/acp/status` first, carrying the identity token as its `Authorization: Bearer` credential. When the answer names a `delegation` audience, the node's document ACP is a vera.rs deployment, and the client sends, as its `Authorization: Bearer` token, a Vera delegation the identity's key signs for that audience's worker and deployment, in place of the identity token it sends any other node. The node authenticates the caller from that delegation and acts on Vera for it: a document actor relationship the identity adds through the CLI is submitted under the identity's authority instead of failing with `no authority to submit ACP changes as <did>: the request's token is not a delegation`. When the status request fails, or its answer names no audience, the client sends the identity token, as before. An Ed25519 identity can therefore read the status and use the delegation on a node with NAC enabled when its identity has `DacStatus`. A secp256k1 key (32 bytes) and an Ed25519 key (64 bytes) both sign delegations.
-
-# `defra.cli.start.vera_identity`: Vera document ACP requires a secp256k1 node identity
-
-- **Parents:** ["defra.cli.identity.vera_delegation"]
-- **Scenarios:** ["server_acp::tests::vera_requires_a_secp256k1_identity", "server_acp::tests::embedded_vera_requires_a_secp256k1_identity"]
-- **Scope:** "CLI start tests, not testo: a testo node cannot start either the remote or embedded Vera deployment these modes require"
-
-A `defradb start` node whose document ACP is `vera` or `vera-embedded` refuses an `--identity` whose key type is not secp256k1 before opening the store, with `invalid config: document ACP type <type> requires a secp256k1 node identity, got <key type>`. In particular, an ML-DSA seed is never reinterpreted as a secp256k1 key, which would make Vera use an actor DID different from the node identity's DID.
-
 # `defra.cli.query.error_code`: `client query` prints a GraphQL error's code
 
 - **Parents:** ["go.node"]

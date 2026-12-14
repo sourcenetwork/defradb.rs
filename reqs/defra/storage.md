@@ -301,13 +301,6 @@ An embedded node serving HTTP with collection management and development mode on
 
 Without development mode `POST /api/v0/purge` answers `403` with `operation not permitted whilst development mode is disabled. Operation: Purge`, Go's text, and the node keeps all its data. This holds however the purge is asked for, as Go checks it in `PurgeAndRestart` itself: `defradb start` without `--development`, and an embedded node built without `NodeBuilder::with_development`, whether through the route, the CLI client or `Node::purge_as` in process. The route asks the node whether it is in development mode rather than reading its own HTTP config: an embedded node built with `NodeBuilder::with_development(true)` accepts the purge through the route as `Node::purge_as` does.
 
-# `defra.store_purge.embedded_vera`: A purge resets the embedded Vera node's state
-
-- **Parents:** ["defra.store_purge"]
-- **Scenarios:** ["node::purge::purge_removes_the_embedded_vera_state"]
-
-`defradb start --document-acp-type verars-embedded` keeps the embedded Vera node's chain under `<rootdir>/vera` and its submission journal under `<rootdir>/vera-worker`, under `--store memory` as under `--store regolith`. A purge removes both once the Vera node has stopped, so the restarted node starts a fresh chain and lists no collection. The keyring under the root directory is never removed.
-
 # `defra.orphan_gc`: Reclaiming fetched blocks that never merged
 
 - **Parents:** ["defra"]
