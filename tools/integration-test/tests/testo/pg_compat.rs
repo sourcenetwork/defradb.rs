@@ -9,6 +9,7 @@ use serde::Serialize;
 use testo::prelude::*;
 
 mod conflict_target;
+mod join_width;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -258,10 +259,10 @@ impl Session for &[(&str, &str, Expected)] {
         let cases = self;
 
         sql(
-        &mut client,
-        "CREATE TABLE Readings (bucket TEXT, discount DOUBLE PRECISION, other DOUBLE PRECISION)",
-    )
-    .await?;
+            &mut client,
+            "CREATE TABLE Readings (bucket TEXT, discount DOUBLE PRECISION, other DOUBLE PRECISION)",
+        )
+        .await?;
         sql(
             &mut client,
             "INSERT INTO Readings (bucket, discount, other) \
@@ -283,14 +284,28 @@ impl Session for &[(&str, &str, Expected)] {
     }
 }
 
-async fn sql(client: &mut TcpStream, query: &str) -> Result<Vec<String>, WireError> {
+async fn send_query(client: &mut TcpStream, query: &str) -> Result<(), WireError> {
     client.write_all(b"Q").await?;
     client
         .write_all(&((query.len() + 5) as u32).to_be_bytes())
         .await?;
     client.write_all(query.as_bytes()).await?;
     client.write_all(b"\0").await?;
+    Ok(())
+}
+
+async fn sql(client: &mut TcpStream, query: &str) -> Result<Vec<String>, WireError> {
+    send_query(client, query).await?;
     read_rows(client).await
+}
+
+async fn read_message(client: &mut TcpStream, body: &mut Vec<u8>) -> Result<u8, WireError> {
+    let mut header = [0; 5];
+    client.read_exact(&mut header).await?;
+    let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+    body.resize(length - 4, 0);
+    client.read_exact(body).await?;
+    Ok(header[0])
 }
 
 async fn read_rows(client: &mut TcpStream) -> Result<Vec<String>, WireError> {
@@ -298,12 +313,7 @@ async fn read_rows(client: &mut TcpStream) -> Result<Vec<String>, WireError> {
     let mut body = Vec::new();
     let mut error = None;
     loop {
-        let mut header = [0; 5];
-        client.read_exact(&mut header).await?;
-        let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
-        body.resize(length - 4, 0);
-        client.read_exact(&mut body).await?;
-        match header[0] {
+        match read_message(client, &mut body).await? {
             b'Z' => return error.map_or(Ok(rows), Err),
             b'E' => error = Some(WireError::Server(std::mem::take(&mut body))),
             b'D' => {

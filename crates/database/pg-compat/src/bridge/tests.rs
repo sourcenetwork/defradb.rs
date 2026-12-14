@@ -552,3 +552,60 @@ fn update_coerces_number_to_string_for_string_field() {
         _ => panic!("expected Mutation"),
     }
 }
+
+/// The walker only matches equal keys, so an ON with another operator must be
+/// refused instead of returning rows that fail the predicate.
+#[test]
+fn join_refuses_a_non_equality_on_predicate() {
+    for sql in [
+        "SELECT * FROM A a INNER JOIN B b ON a.x <> b.y",
+        "SELECT * FROM A a LEFT JOIN B b ON a.x > b.y",
+        "SELECT * FROM A a INNER JOIN B b ON a.x >= b.y",
+        "SELECT * FROM A a INNER JOIN B b ON a.x < b.y",
+        "SELECT * FROM A a INNER JOIN B b ON a.x != b.y",
+    ] {
+        match sql_to_graphql(sql) {
+            Err(PgCompatError::UnsupportedSql(msg)) => {
+                assert_eq!(msg, "only simple ON conditions supported", "{sql}")
+            }
+            other => panic!("expected UnsupportedSql for {sql}, got {other:?}"),
+        }
+    }
+    assert!(sql_to_graphql("SELECT * FROM A a INNER JOIN B b ON a.x = b.y").is_ok());
+}
+
+/// A quoted `"*"` is an identifier, so it names its own occurrence rather than
+/// every one the bare star spans.
+#[test]
+fn a_quoted_star_qualifier_names_an_occurrence() {
+    use super::join::{join_selection, JoinOutput};
+
+    let selection = |sql: &str| {
+        let Some(sqlparser::ast::Statement::Query(query)) = first_statement(sql) else {
+            panic!("expected a query: {sql}")
+        };
+        let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref() else {
+            panic!("expected a select: {sql}")
+        };
+        join_selection(select).unwrap().output
+    };
+
+    assert_eq!(
+        selection(
+            "SELECT \"*\".name FROM People AS \"*\" LEFT JOIN Passes s ON \"*\".code = s.code"
+        ),
+        [JoinOutput::Field {
+            table: Some("*".into()),
+            field: "name".into(),
+            alias: "name".into()
+        }]
+    );
+    assert_eq!(
+        selection("SELECT \"*\".* FROM People AS \"*\" LEFT JOIN Passes s ON \"*\".code = s.code"),
+        [JoinOutput::QualifiedWildcard("*".into())]
+    );
+    assert_eq!(
+        selection("SELECT * FROM People AS \"*\" LEFT JOIN Passes s ON \"*\".code = s.code"),
+        [JoinOutput::Wildcard]
+    );
+}

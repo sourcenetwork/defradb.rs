@@ -57,9 +57,17 @@ pub fn count_params(sql: &str) -> usize {
 ///
 /// Returns the first table referenced in FROM or INTO clauses.
 pub fn extract_table_from_sql(sql: &str) -> Option<String> {
-    let dialect = PostgreSqlDialect {};
-    let statements = Parser::parse_sql(&dialect, sql).ok()?;
-    let stmt = statements.first()?;
+    extract_table_from_statement(&first_statement(sql)?)
+}
+
+pub(crate) fn first_statement(sql: &str) -> Option<Statement> {
+    Parser::parse_sql(&PostgreSqlDialect {}, sql)
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+pub(crate) fn extract_table_from_statement(stmt: &Statement) -> Option<String> {
     match stmt {
         Statement::Query(query) => extract_table_from_set_expr(query.body.as_ref()),
         Statement::Insert(insert) => match &insert.table {
