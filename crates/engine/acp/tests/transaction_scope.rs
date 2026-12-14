@@ -17,56 +17,63 @@ fn did(name: &str) -> Did {
 #[test]
 fn registrations_share_the_document_commit_and_have_one_winner() {
     workers::block_on(async {
-    for encrypted in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let opts = RegolithStoreOptions::default();
-        let opts = if encrypted {
-            opts.with_encryption_key([42; 32])
-        } else {
-            opts
-        };
-        let store = Arc::new(RegolithStore::open_with_options(dir.path(), opts).unwrap());
-        let persistent = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
-        persistent.store_policy(&ZanzibarDocumentACP::<PersistentZanzibarStore<RegolithStore>>::create_default_policy("p", "items")).await.unwrap();
-        let acp = ZanzibarDocumentACP::new(persistent);
-        let first = BasicTxn::new(store.as_ref(), 1, false).await.unwrap();
-        let second = BasicTxn::new(store.as_ref(), 2, false).await.unwrap();
-        let first_acp = acp.bind_transaction(first.acpstore()).unwrap();
-        let second_acp = acp.bind_transaction(second.acpstore()).unwrap();
-        first_acp
-            .register_doc_object(&did("alice"), "p", "items", "doc", &[])
-            .await
-            .unwrap();
-        second_acp
-            .register_doc_object(&did("bob"), "p", "items", "doc", &[])
-            .await
-            .unwrap();
-        first.datastore().set(b"document", b"body").await.unwrap();
-        assert!(!acp.is_doc_registered("p", "items", "doc").await.unwrap());
-        drop(first_acp);
-        first.commit().await.unwrap();
-        drop(second_acp);
-        assert!(second.commit().await.is_err());
-        assert_eq!(
-            acp.get_doc_owner("p", "items", "doc").await.unwrap(),
-            Some(did("alice"))
-        );
-        let retry = BasicTxn::new(store.as_ref(), 3, false).await.unwrap();
-        let retry_acp = acp.bind_transaction(retry.acpstore()).unwrap();
-        retry_acp
-            .register_doc_object(&did("alice"), "p", "items", "doc", &[])
-            .await
-            .unwrap();
-        assert!(matches!(
-            retry_acp
+        for encrypted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let opts = RegolithStoreOptions::default();
+            let opts = if encrypted {
+                opts.with_encryption_key([42; 32])
+            } else {
+                opts
+            };
+            let store = Arc::new(RegolithStore::open_with_options(dir.path(), opts).unwrap());
+            let persistent = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
+            persistent
+                .store_policy(
+                    &ZanzibarDocumentACP::<PersistentZanzibarStore>::create_default_policy(
+                        "p", "items",
+                    ),
+                )
+                .await
+                .unwrap();
+            let acp = ZanzibarDocumentACP::new(persistent);
+            let first = BasicTxn::new(store.as_ref(), 1, false).await.unwrap();
+            let second = BasicTxn::new(store.as_ref(), 2, false).await.unwrap();
+            let first_acp = acp.bind_transaction(first.acpstore()).unwrap();
+            let second_acp = acp.bind_transaction(second.acpstore()).unwrap();
+            first_acp
+                .register_doc_object(&did("alice"), "p", "items", "doc", &[])
+                .await
+                .unwrap();
+            second_acp
                 .register_doc_object(&did("bob"), "p", "items", "doc", &[])
-                .await,
-            Err(acp::Error::DocumentAlreadyRegistered(_))
-        ));
-        drop(retry_acp);
-        retry.commit().await.unwrap();
-    }
-})
+                .await
+                .unwrap();
+            first.datastore().set(b"document", b"body").await.unwrap();
+            assert!(!acp.is_doc_registered("p", "items", "doc").await.unwrap());
+            drop(first_acp);
+            first.commit().await.unwrap();
+            drop(second_acp);
+            assert!(second.commit().await.is_err());
+            assert_eq!(
+                acp.get_doc_owner("p", "items", "doc").await.unwrap(),
+                Some(did("alice"))
+            );
+            let retry = BasicTxn::new(store.as_ref(), 3, false).await.unwrap();
+            let retry_acp = acp.bind_transaction(retry.acpstore()).unwrap();
+            retry_acp
+                .register_doc_object(&did("alice"), "p", "items", "doc", &[])
+                .await
+                .unwrap();
+            assert!(matches!(
+                retry_acp
+                    .register_doc_object(&did("bob"), "p", "items", "doc", &[])
+                    .await,
+                Err(acp::Error::DocumentAlreadyRegistered(_))
+            ));
+            drop(retry_acp);
+            retry.commit().await.unwrap();
+        }
+    })
     .unwrap()
 }
 
@@ -118,15 +125,11 @@ fn policy_identity_cannot_be_overwritten() {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let persistent = PersistentZanzibarStore::from_store(store.clone());
         let policy =
-            ZanzibarDocumentACP::<PersistentZanzibarStore<RegolithStore>>::create_default_policy(
-                "p", "items",
-            );
+            ZanzibarDocumentACP::<PersistentZanzibarStore>::create_default_policy("p", "items");
         persistent.store_policy(&policy).await.unwrap();
         persistent.store_policy(&policy).await.unwrap();
         let different =
-            ZanzibarDocumentACP::<PersistentZanzibarStore<RegolithStore>>::create_default_policy(
-                "p", "other",
-            );
+            ZanzibarDocumentACP::<PersistentZanzibarStore>::create_default_policy("p", "other");
         assert!(matches!(
             persistent.store_policy(&different).await,
             Err(zanzibar::error::Error::PolicyAlreadyExists(_))
@@ -152,13 +155,13 @@ fn bound_transactions_share_one_policy_snapshot() {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let persistent = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
         persistent
-        .store_policy(
-            &ZanzibarDocumentACP::<PersistentZanzibarStore<RegolithStore>>::create_default_policy(
-                "p", "items",
-            ),
-        )
-        .await
-        .unwrap();
+            .store_policy(
+                &ZanzibarDocumentACP::<PersistentZanzibarStore>::create_default_policy(
+                    "p", "items",
+                ),
+            )
+            .await
+            .unwrap();
         let acp = ZanzibarDocumentACP::new(persistent);
         acp.register_doc_object(&did("alice"), "p", "items", "doc", &[])
             .await
@@ -230,8 +233,8 @@ fn exclusion_policy() -> zanzibar::types::Policy {
 
 async fn exclusion_fixture() -> (
     Arc<RegolithStore>,
-    Arc<PersistentZanzibarStore<RegolithStore>>,
-    ZanzibarDocumentACP<PersistentZanzibarStore<RegolithStore>>,
+    Arc<PersistentZanzibarStore>,
+    ZanzibarDocumentACP<PersistentZanzibarStore>,
 ) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let persistent = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
@@ -244,7 +247,7 @@ async fn exclusion_fixture() -> (
 }
 
 async fn may_update(
-    acp: &ZanzibarDocumentACP<PersistentZanzibarStore<RegolithStore>>,
+    acp: &ZanzibarDocumentACP<PersistentZanzibarStore>,
     txn: &BasicTxn,
     who: &str,
 ) -> bool {
@@ -336,9 +339,7 @@ fn a_grant_into_an_exclusion_invalidates_the_writer() {
     .unwrap()
 }
 
-async fn relations_left(
-    persistent: &PersistentZanzibarStore<RegolithStore>,
-) -> Vec<zanzibar::types::Subject> {
+async fn relations_left(persistent: &PersistentZanzibarStore) -> Vec<zanzibar::types::Subject> {
     let mut left = Vec::new();
     for relation in ["owner", "updater"] {
         left.extend(
@@ -432,13 +433,13 @@ fn no_snapshot_ever_shows_a_created_document_without_its_owner() {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let persistent = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
         persistent
-        .store_policy(
-            &ZanzibarDocumentACP::<PersistentZanzibarStore<RegolithStore>>::create_default_policy(
-                "p", "items",
-            ),
-        )
-        .await
-        .unwrap();
+            .store_policy(
+                &ZanzibarDocumentACP::<PersistentZanzibarStore>::create_default_policy(
+                    "p", "items",
+                ),
+            )
+            .await
+            .unwrap();
         let acp = Arc::new(ZanzibarDocumentACP::new(persistent));
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
 

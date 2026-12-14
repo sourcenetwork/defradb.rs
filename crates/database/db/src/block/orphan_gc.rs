@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use cid::Cid;
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 use storage::keys::blockstore::{BlockstoreKey, ToMergeIndexKey};
 use storage::stores::blockstore::marker_time;
 
@@ -48,10 +48,7 @@ fn cancelled() -> Error {
     Error::Other("context canceled".to_string())
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// Reclaim blocks fetched over P2P whose mark is older than
     /// `cutoff_unix` (unix seconds) and that no document owns, scanning at
     /// most `scan_limit` marks from `start_key` (the start of the marks when
@@ -222,12 +219,8 @@ fn now_unix() -> u64 {
 /// Sweep at `config.interval` until `stop` completes, the first sweep one TTL after
 /// the start, each examining at most [`MARKS_PER_SWEEP`] marks and resuming
 /// where the last one stopped.
-pub async fn run_orphan_sweep<S, F>(
-    db: Arc<crate::database::DB<S>>,
-    config: OrphanSweepConfig,
-    stop: F,
-) where
-    S: Store + 'static,
+pub async fn run_orphan_sweep<F>(db: Arc<crate::database::DB>, config: OrphanSweepConfig, stop: F)
+where
     F: std::future::Future<Output = ()>,
 {
     let mut stop = std::pin::pin!(stop);
@@ -273,14 +266,11 @@ pub async fn run_orphan_sweep<S, F>(
 /// Starts [`run_orphan_sweep`] on the database's worker pool, unless the
 /// configuration turns it off.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn start_orphan_sweep<S>(
-    db: Arc<crate::database::DB<S>>,
+pub fn start_orphan_sweep(
+    db: Arc<crate::database::DB>,
     config: OrphanSweepConfig,
     shutdown: p2p::sync::SyncShutdownHandle,
-) -> Option<crate::Background>
-where
-    S: Store + 'static,
-{
+) -> Option<crate::Background> {
     if !config.enabled {
         return None;
     }

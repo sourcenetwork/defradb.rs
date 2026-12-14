@@ -66,7 +66,7 @@ fn retry_counter_and_deadline_saturate_instead_of_overflowing() {
     assert!(info.next_retry_unix > now());
 }
 
-async fn info(peerstore: &Peerstore<RegolithStore>) -> RetryInfo {
+async fn info(peerstore: &Peerstore) -> RetryInfo {
     RetryInfo::from_bytes(&peerstore.get_retry_info("peer").await.unwrap().unwrap()).unwrap()
 }
 

@@ -31,7 +31,7 @@ pub use add::AddCollectionError;
 use datastore::NamespaceView;
 use rapidhash::HashMapExt;
 use schema::CollectionVersion;
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 use storage::keys::systemstore::{
     CollectionKey, CollectionNameKey, CollectionVersionKey, IndexIDSequenceKey,
 };
@@ -84,10 +84,7 @@ pub(super) fn extract_last_path_segment_str(key: &[u8]) -> Option<String> {
     key_str.rsplit('/').next().map(|s| s.to_string())
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Load all collections from the SystemStore into the in-memory cache.
     ///
     /// This also finalizes relations by:

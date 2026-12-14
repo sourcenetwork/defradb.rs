@@ -14,7 +14,7 @@ use serde_json::Value;
 use storage::RegolithStore;
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     queries: Arc<dyn QueryExecutor>,
 }
 

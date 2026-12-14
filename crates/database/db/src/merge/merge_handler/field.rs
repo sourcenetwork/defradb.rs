@@ -59,9 +59,8 @@ fn undeclared(name: &str, ctype: CType) -> FieldDescription {
     FieldDescription::new("", name, FieldKind::Scalar(ScalarKind::None), ctype)
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Merge one standalone field block within the caller's transaction,

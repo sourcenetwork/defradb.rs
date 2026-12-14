@@ -69,14 +69,14 @@ struct Held {
 /// has its own commit fence in place.
 #[derive(Default)]
 struct Hold {
-    database: OnceCell<Weak<db::DB<storage::RegolithStore>>>,
+    database: OnceCell<Weak<db::DB>>,
     sweep: Held,
     replication: Held,
 }
 
 /// The verdict in progress; dropped with the merge that waits on it.
 struct Pending<'hold> {
-    database: &'hold OnceCell<Weak<db::DB<storage::RegolithStore>>>,
+    database: &'hold OnceCell<Weak<db::DB>>,
     path: &'hold Held,
 }
 

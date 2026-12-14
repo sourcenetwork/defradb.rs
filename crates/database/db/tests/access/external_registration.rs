@@ -676,17 +676,16 @@ pub(super) fn mallory() -> Did {
 pub(super) fn gate(
     remote: &Arc<RemoteAcp>,
     store: Arc<RegolithStore>,
-) -> Arc<acp::ExternalDocumentAcp<RegolithStore>> {
+) -> Arc<acp::ExternalDocumentAcp> {
     Arc::new(acp::ExternalDocumentAcp::new(remote.clone(), store))
 }
 
-pub(super) type Runner =
-    QueryRunner<LensedAutoCommitFetcher<RegolithStore>, DbTransactionRegistry<RegolithStore>>;
+pub(super) type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
 
 pub(super) struct Node {
-    pub(super) db: Arc<DB<RegolithStore>>,
+    pub(super) db: Arc<DB>,
     pub(super) runner: Runner,
-    pub(super) registry: Arc<DbTransactionRegistry<RegolithStore>>,
+    pub(super) registry: Arc<DbTransactionRegistry>,
 }
 
 pub(super) async fn node(

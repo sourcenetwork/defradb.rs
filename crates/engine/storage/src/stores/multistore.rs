@@ -12,6 +12,7 @@
 /// - Encstore: Encrypted blocks (uses blockstore implementation)
 use crate::backends::RegolithStore;
 use crate::corekv::{Result, Store};
+use crate::dyn_store::DynStore;
 use crate::stores::{
     blockstore::Blockstore, datastore::Datastore, headstore::Headstore, peerstore::Peerstore,
     rootstore::RootStore, systemstore::Systemstore,
@@ -19,48 +20,46 @@ use crate::stores::{
 use std::sync::Arc;
 
 /// Multistore coordinates access to all specialized stores
-pub struct Multistore<S>
-where
-    S: Store,
-{
+pub struct Multistore {
     /// Root store (no namespace)
-    pub root: RootStore<S>,
+    pub root: RootStore,
     /// Datastore (namespace 'd')
-    pub datastore: Datastore<S>,
+    pub datastore: Datastore,
     /// Blockstore (namespace 'b')
-    pub blockstore: Blockstore<S>,
+    pub blockstore: Blockstore,
     /// Headstore (namespace 'h')
-    pub headstore: Headstore<S>,
+    pub headstore: Headstore,
     /// Systemstore (namespace 's')
-    pub systemstore: Systemstore<S>,
+    pub systemstore: Systemstore,
     /// Peerstore (namespace 'p')
-    pub peerstore: Peerstore<S>,
+    pub peerstore: Peerstore,
     /// Encstore (namespace 'e') - uses blockstore implementation
-    pub encstore: Blockstore<S>,
+    pub encstore: Blockstore,
 
     /// Underlying store reference
-    store: Arc<S>,
+    store: DynStore,
 }
 
-impl<S> Multistore<S>
-where
-    S: Store,
-{
+impl Multistore {
     /// Create a new Multistore
-    pub fn new(store: Arc<S>) -> Self {
+    pub fn new<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
+        let dyn_store = Arc::new(DynStore::from_arc(store));
         Self {
-            root: RootStore::new(store.clone()),
-            datastore: Datastore::new(store.clone()),
-            blockstore: Blockstore::new(store.clone(), false),
-            headstore: Headstore::new(store.clone()),
-            systemstore: Systemstore::new(store.clone()),
-            peerstore: Peerstore::new(store.clone()),
+            root: RootStore::new(Arc::clone(&dyn_store)),
+            datastore: Datastore::new(Arc::clone(&dyn_store)),
+            blockstore: Blockstore::new(Arc::clone(&dyn_store), false),
+            headstore: Headstore::new(Arc::clone(&dyn_store)),
+            systemstore: Systemstore::new(Arc::clone(&dyn_store)),
+            peerstore: Peerstore::new(Arc::clone(&dyn_store)),
             encstore: Blockstore::new_with_namespace(
-                store.clone(),
+                Arc::clone(&dyn_store),
                 false,
                 crate::namespace::Namespace::Encstore,
             ),
-            store,
+            store: (*dyn_store).clone(),
         }
     }
 
@@ -68,26 +67,23 @@ where
     pub async fn close(&self) -> Result<()> {
         self.store.close().await
     }
-}
 
-/// An in-memory multistore, for tests and for a node that is
-/// deliberately ephemeral.
-pub type MemoryMultistore = Multistore<RegolithStore>;
-
-impl MemoryMultistore {
     /// Open a multistore that never touches a filesystem.
     pub fn new_memory() -> Result<Self> {
         Ok(Self::new(Arc::new(RegolithStore::in_memory()?)))
     }
-}
-/// A multistore on a persistent regolith database.
-pub type PersistentMultistore = Multistore<RegolithStore>;
 
-impl PersistentMultistore {
     /// Open a multistore at `path`.
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
         Ok(Self::new(Arc::new(RegolithStore::open(path)?)))
     }
 }
+
+/// An in-memory multistore, for tests and for a node that is
+/// deliberately ephemeral.
+pub type MemoryMultistore = Multistore;
+
+/// A multistore on a persistent regolith database.
+pub type PersistentMultistore = Multistore;
 
 // Tests extracted to crates/engine/storage/tests/multistore_tests.rs

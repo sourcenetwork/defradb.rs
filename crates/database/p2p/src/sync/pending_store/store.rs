@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use storage::corekv::{IterOptions, Key, Reader, RetryOptions, Store};
 use storage::keys::systemstore::{P2PPendingDagKey, P2PQuarantinedDagKey};
 use storage::stores::Systemstore;
+use storage::DynStore;
 
 use super::view::{scope_head, PersistedView};
 use super::{
@@ -34,12 +35,9 @@ const SWEEP_KEY: &[u8] = b"/p2p/pending_dag_sweep";
 type AttemptResult<T> = datastore::Result<T>;
 
 /// `PendingDagStorage` over the systemstore keyspace.
-pub struct PendingDagStore<S>
-where
-    S: Store,
-{
-    store: Arc<S>,
-    systemstore: Systemstore<S>,
+pub struct PendingDagStore {
+    store: DynStore,
+    systemstore: Systemstore,
     retry: RetryOptions,
 }
 
@@ -61,14 +59,15 @@ struct StoredRef<'a> {
     slot: Option<u64>,
 }
 
-impl<S> PendingDagStore<S>
-where
-    S: Store,
-{
-    pub fn new(store: Arc<S>) -> Self {
+impl PendingDagStore {
+    pub fn new<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
+        let systemstore = Systemstore::new(Arc::clone(&store));
         Self {
-            systemstore: Systemstore::new(Arc::clone(&store)),
-            store,
+            systemstore,
+            store: DynStore::from_arc(store),
             retry: storage::corekv::engine_retry_options(storage::corekv::DEFAULT_MAX_TXN_RETRIES),
         }
     }
@@ -86,7 +85,7 @@ where
         T: storage::corekv::MaybeSend + 'static,
         F: TransitionCallback<T> + storage::corekv::MaybeSend + 'static,
     {
-        datastore::transact(&*self.store, self.retry, body)
+        datastore::transact(&self.store, self.retry, body)
             .await
             .map_err(|error| Error::Storage(error.to_string()))
     }
@@ -101,10 +100,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> PendingDagStorage for PendingDagStore<S>
-where
-    S: Store + 'static,
-{
+impl PendingDagStorage for PendingDagStore {
     async fn register(
         &self,
         registration: Registration<'_>,

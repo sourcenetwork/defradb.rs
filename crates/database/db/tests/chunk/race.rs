@@ -21,7 +21,7 @@ const SDL: &str = r#"
     }
 "#;
 
-type Node = Arc<DB<FailingWriteStore>>;
+type Node = Arc<DB>;
 
 trait RacingWrite: Fn(Node) + Send + Sync + 'static {}
 

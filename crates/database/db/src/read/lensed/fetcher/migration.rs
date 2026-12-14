@@ -7,7 +7,6 @@ use datastore::NamespaceView;
 use document::Document;
 use lens::{build_targeted_history, CollectionHistoryLink, LensDoc, TargetedHistoryLink};
 use schema::CollectionVersion;
-use storage::corekv::Store;
 use tracing::debug;
 
 use crate::collection::Collection;
@@ -18,10 +17,7 @@ use crate::definition::migration::helpers::{
 
 use super::{History, LensedDocFetcher, VersionFacts};
 
-impl<S> LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedDocFetcher {
     /// Check if any version in a list of collection versions has migrations registered.
     ///
     /// A collection has migrations if any version in its history has a transform

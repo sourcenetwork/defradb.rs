@@ -38,10 +38,7 @@ where
 
 type OutcomeKept<T> = fn(&T) -> bool;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// Runs `commit` once the database's commit gate, if it has one, lets it
     /// through, and tells the gate when it has its outcome.
     async fn gated<F>(&self, commit: F) -> F::Output
@@ -139,10 +136,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> TransactionRegistry for DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl TransactionRegistry for DbTransactionRegistry {
     fn abandon(&self, handle: &TransactionHandle) {
         if let (Ok(owners), Some(id)) = (self.owners(), TxnId::parse(handle)) {
             owners.abandon(id);

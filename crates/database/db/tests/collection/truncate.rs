@@ -30,10 +30,7 @@ fn age_filter(age: i64) -> Filter {
     serde_json::json!({"age": {"_eq": age}}).into()
 }
 
-async fn create_user<S>(mutator: &AutoCommitMutator<S>, name: &str, age: i64) -> DocID
-where
-    S: storage::corekv::Store + 'static,
-{
+async fn create_user(mutator: &AutoCommitMutator, name: &str, age: i64) -> DocID {
     let mut doc = Document::new(users_schema());
     doc.set("name", NormalValue::String(name.to_owned()))
         .unwrap();
@@ -41,7 +38,7 @@ where
     mutator.create("Users", doc).await.unwrap().doc_id
 }
 
-async fn set_age(db: &Arc<DB<RegolithStore>>, doc_id: &DocID, age: i64) {
+async fn set_age(db: &Arc<DB>, doc_id: &DocID, age: i64) {
     let mut doc = Document::new(users_schema());
     doc.set_id(doc_id.clone());
     doc.set("age", NormalValue::Int(age)).unwrap();
@@ -581,7 +578,7 @@ fn named_schema(name: &str) -> CollectionVersion {
     parsed(&named_schema_sdl(name))
 }
 
-async fn create_named(db: &Arc<DB<RegolithStore>>, collection: &str) {
+async fn create_named(db: &Arc<DB>, collection: &str) {
     let mut doc = Document::new(named_schema(collection));
     doc.set("name", NormalValue::String(collection.to_owned()))
         .unwrap();
@@ -591,10 +588,7 @@ async fn create_named(db: &Arc<DB<RegolithStore>>, collection: &str) {
         .unwrap();
 }
 
-async fn datastore_keys<S>(db: &Arc<DB<S>>, prefix: &[u8]) -> usize
-where
-    S: storage::corekv::Store + 'static,
-{
+async fn datastore_keys(db: &Arc<DB>, prefix: &[u8]) -> usize {
     let txn = db.new_txn(true).await.unwrap();
     let datastore = txn.datastore().unwrap();
     let mut iter = datastore
@@ -610,10 +604,7 @@ where
 }
 
 /// The entries of `collection`'s one index.
-async fn index_keys<S>(db: &Arc<DB<S>>, collection: &str) -> usize
-where
-    S: storage::corekv::Store + 'static,
-{
+async fn index_keys(db: &Arc<DB>, collection: &str) -> usize {
     let collection = db.get_collection(collection).unwrap().unwrap();
     let index = &collection.get_indexes()[0];
     datastore_keys(
@@ -761,11 +752,7 @@ fn searchable_schema() -> CollectionVersion {
     parsed(SEARCHABLE_SDL)
 }
 
-async fn create_note(
-    mutator: &AutoCommitMutator<RegolithStore>,
-    body: &str,
-    embedding: [f32; 4],
-) -> DocID {
+async fn create_note(mutator: &AutoCommitMutator, body: &str, embedding: [f32; 4]) -> DocID {
     let mut doc = Document::new(searchable_schema());
     doc.set("body", NormalValue::String(body.to_owned()))
         .unwrap();
@@ -774,10 +761,7 @@ async fn create_note(
     mutator.create("Notes", doc).await.unwrap().doc_id
 }
 
-async fn note_body_scores(
-    db: &Arc<DB<RegolithStore>>,
-    term: &str,
-) -> rapidhash::RapidHashMap<String, f64> {
+async fn note_body_scores(db: &Arc<DB>, term: &str) -> rapidhash::RapidHashMap<String, f64> {
     let txn = db.new_txn(true).await.unwrap();
     db::DbDocFetcher::new(txn)
         .search_fulltext_scored("Notes", "body", term)
@@ -785,7 +769,7 @@ async fn note_body_scores(
         .unwrap()
 }
 
-async fn note_vector_hits(db: &Arc<DB<RegolithStore>>, index_id: u32) -> Vec<u64> {
+async fn note_vector_hits(db: &Arc<DB>, index_id: u32) -> Vec<u64> {
     let txn = db.new_txn(false).await.unwrap();
     db::DbDocFetcher::new(txn)
         .vector_search("Notes", index_id, &[1.0, 0.0, 0.0, 0.0], 1, None)

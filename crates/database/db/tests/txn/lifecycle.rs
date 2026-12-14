@@ -14,7 +14,7 @@ use storage::keys::systemstore::CollectionID;
 use storage::keys::systemstore::CollectionIDSequenceKey;
 use storage::RegolithStore;
 
-fn new_explicit_txn(basic_txn: BasicTxn) -> DbTxn<RegolithStore> {
+fn new_explicit_txn(basic_txn: BasicTxn) -> DbTxn {
     DbTxn::new_explicit(basic_txn)
 }
 
@@ -294,8 +294,8 @@ fn test_persisted_collection_root_id_allocation_conflicts_instead_of_duplicating
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
 
-        let txn1 = DbTxn::<RegolithStore>::new(BasicTxn::new(&*store, 1, false).await.unwrap());
-        let txn2 = DbTxn::<RegolithStore>::new(BasicTxn::new(&*store, 2, false).await.unwrap());
+        let txn1 = DbTxn::new(BasicTxn::new(&*store, 1, false).await.unwrap());
+        let txn2 = DbTxn::new(BasicTxn::new(&*store, 2, false).await.unwrap());
 
         let short_id_1 = {
             let systemstore1 = txn1.systemstore().unwrap();
@@ -324,8 +324,7 @@ fn test_persisted_collection_root_id_allocation_conflicts_instead_of_duplicating
             "expected write-write conflict, got: {err}"
         );
 
-        let retry_txn =
-            DbTxn::<RegolithStore>::new(BasicTxn::new(&*store, 3, false).await.unwrap());
+        let retry_txn = DbTxn::new(BasicTxn::new(&*store, 3, false).await.unwrap());
         let retried_short_id = {
             let retry_systemstore = retry_txn.systemstore().unwrap();
             ensure_persisted_collection_short_id(&retry_systemstore, "collection-b")
@@ -335,7 +334,7 @@ fn test_persisted_collection_root_id_allocation_conflicts_instead_of_duplicating
         assert_eq!(retried_short_id, 2);
         retry_txn.commit().await.unwrap();
 
-        let read_txn = DbTxn::<RegolithStore>::new(BasicTxn::new(&*store, 4, true).await.unwrap());
+        let read_txn = DbTxn::new(BasicTxn::new(&*store, 4, true).await.unwrap());
         let (collection_a_short_id, collection_b_short_id, sequence_value) = {
             let read_systemstore = read_txn.systemstore().unwrap();
             let sequence_key = CollectionIDSequenceKey;

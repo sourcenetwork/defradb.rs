@@ -13,10 +13,7 @@ use storage::keys::{
 
 use super::*;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// [`Self::purge_by_doc_ids_as`] for `identity`, or for the identity
     /// acting in [`defra_core::RequestContext::ambient`] when there is none.
     pub async fn purge_by_doc_ids(
@@ -24,10 +21,7 @@ where
         name: &str,
         doc_ids: &[document::DocID],
         identity: Option<&identity::Did>,
-    ) -> Result<usize>
-    where
-        S: 'static,
-    {
+    ) -> Result<usize> {
         self.purge_by_doc_ids_as(&crate::access::nac::ambient_as(identity), name, doc_ids)
             .await
     }
@@ -47,10 +41,7 @@ where
         context: &defra_core::RequestContext,
         name: &str,
         doc_ids: &[document::DocID],
-    ) -> Result<usize>
-    where
-        S: 'static,
-    {
+    ) -> Result<usize> {
         let Some(collection) = self.get_collection(name)? else {
             self.check_node_access_as(context, acp::nac::NodePermission::CollectionTruncate)
                 .await?;
@@ -94,7 +85,7 @@ where
     /// too.
     pub(crate) async fn purge_documents(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection: &Collection,
         doc_ids: &[document::DocID],
         acp: AcpObjects,
@@ -126,7 +117,7 @@ where
 
     async fn purge_rows(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection: &Collection,
         doc_ids: &[document::DocID],
         acp: AcpObjects,

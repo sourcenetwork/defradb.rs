@@ -4,10 +4,7 @@ use super::*;
 
 const CHUNK_SIZE: usize = 1000;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Delete every document of `collection`, with its heads, blocks and
     /// index entries, keeping the collection; the number of documents.
     ///
@@ -16,10 +13,7 @@ where
         self: &Arc<Self>,
         context: &RequestContext,
         collection: &Collection,
-    ) -> Result<usize>
-    where
-        S: 'static,
-    {
+    ) -> Result<usize> {
         // `@chunk` collections go first. If a parent is written meanwhile, the worst
         // case is stray chunks no parent shows. Each chunk write still authorizes
         // against the parent collection's ID inside its write transaction.
@@ -47,10 +41,7 @@ where
         context: &RequestContext,
         auth_collection_id: &str,
         collection: &Collection,
-    ) -> Result<usize>
-    where
-        S: 'static,
-    {
+    ) -> Result<usize> {
         let doc_ids = self.collect_doc_short_ids(collection).await?;
         for chunk in doc_ids.chunks(CHUNK_SIZE) {
             self.mark_chunk_deleted(context, auth_collection_id, collection, chunk)
@@ -111,10 +102,7 @@ where
         auth_collection_id: &str,
         collection: &Collection,
         doc_short_ids: &[u64],
-    ) -> Result<()>
-    where
-        S: 'static,
-    {
+    ) -> Result<()> {
         let db = Arc::clone(self);
         let context = context.clone();
         let auth_collection_id = auth_collection_id.to_owned();
@@ -152,10 +140,7 @@ where
         self: &Arc<Self>,
         collection: &Collection,
         doc_short_ids: &[u64],
-    ) -> Result<()>
-    where
-        S: 'static,
-    {
+    ) -> Result<()> {
         let collection = collection.clone();
         let doc_short_ids = doc_short_ids.to_vec();
         self.transact_db(move |txn| {
@@ -167,7 +152,7 @@ where
     }
 
     async fn truncate_chunk_in(
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection: &Collection,
         doc_short_ids: &[u64],
     ) -> Result<()> {
@@ -229,10 +214,7 @@ where
         self: &Arc<Self>,
         auth: Option<(&RequestContext, &str)>,
         collection: &Collection,
-    ) -> Result<()>
-    where
-        S: 'static,
-    {
+    ) -> Result<()> {
         let db = Arc::clone(self);
         let auth = auth.map(|(ctx, cid)| (ctx.clone(), cid.to_owned()));
         let collection = collection.clone();
@@ -256,7 +238,7 @@ where
         .await
     }
 
-    async fn truncate_metadata_in(txn: &DbTxn<S>, collection: &Collection) -> Result<()> {
+    async fn truncate_metadata_in(txn: &DbTxn, collection: &Collection) -> Result<()> {
         use storage::index::FullTextIndex;
         use storage::keys::datastore::ViewCacheKey;
         use storage::keys::{

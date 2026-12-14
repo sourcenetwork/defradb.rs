@@ -55,9 +55,8 @@ impl FramePayload for defra_core::block::CompositeDeltaPayload {
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// The block and payload an entered frame merges, or `None` for a parent

@@ -30,7 +30,7 @@ fn marker_count(keys: &[Vec<u8>], marker: u8) -> usize {
         .count()
 }
 
-async fn index_keys(db: &db::DB<RegolithStore>, prefix: &[u8]) -> Vec<Vec<u8>> {
+async fn index_keys(db: &db::DB, prefix: &[u8]) -> Vec<Vec<u8>> {
     let txn = db.new_txn(true).await.unwrap();
     let data = txn.datastore().unwrap();
     let mut iter = data
