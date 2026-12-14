@@ -7,8 +7,8 @@ use crate::error::PgCompatError;
 
 use super::aggregate;
 use super::expr::{
-    expr_to_field_name, translate_limit_expr, translate_order, translate_projection,
-    translate_synthetic_query, translate_where, typed_graphql_value,
+    expr_to_field_name, graphql_string, translate_limit_expr, translate_order,
+    translate_projection, translate_synthetic_query, translate_where, typed_graphql_value,
 };
 use super::join;
 use super::set_ops;
@@ -330,12 +330,7 @@ pub(super) fn translate_update(
     let mut args = Vec::new();
 
     if let Some(sel) = selection {
-        if let Some(doc_id) = try_extract_docid(sel) {
-            args.push(format!("docID: \"{}\"", doc_id));
-        } else {
-            let filter = translate_where(sel)?;
-            args.push(format!("filter: {{{}}}", filter));
-        }
+        args.push(mutation_selector(sel)?);
     }
 
     args.push(format!("input: {}", input_str));
@@ -372,68 +367,45 @@ pub(super) fn translate_delete(
     }
 
     let table_name = extract_table_name(&tables[0].relation)?;
-
-    let mut args = Vec::new();
-
-    if let Some(sel) = &delete.selection {
-        if let Some(doc_id) = try_extract_docid(sel) {
-            args.push(format!("docID: \"{}\"", doc_id));
-        } else {
-            let filter = translate_where(sel)?;
-            args.push(format!("filter: {{{}}}", filter));
-        }
-    }
-
-    let return_fields = translate_returning(&delete.returning);
-    let mutation_name = format!("delete_{}", table_name);
-
-    let args_str = if args.is_empty() {
-        String::new()
-    } else {
-        format!("({})", args.join(", "))
+    let arguments = match &delete.selection {
+        Some(selection) => format!("({})", mutation_selector(selection)?),
+        None => String::new(),
     };
-
-    let graphql = format!(
-        "mutation {{ {}{} {{ {} }} }}",
-        mutation_name, args_str, return_fields
-    );
+    let return_fields = translate_returning(&delete.returning);
+    let mutation_name = format!("delete_{table_name}");
+    let graphql = format!("mutation {{ {mutation_name}{arguments} {{ {return_fields} }} }}");
 
     Ok(SqlStatement::Mutation {
         graphql,
         table_name,
         mutation_name,
-        kind: MutationKind::Delete,
+        kind: MutationKind::Delete { arguments },
     })
 }
 
-/// Check if a WHERE clause is `_docID = 'value'` and extract the value.
-fn try_extract_docid(expr: &Expr) -> Option<String> {
+fn mutation_selector(expr: &Expr) -> Result<String, PgCompatError> {
+    if let Some(doc_id) = try_extract_docid(expr) {
+        return Ok(format!("docID: {}", graphql_string(doc_id)));
+    }
+    Ok(format!("filter: {{{}}}", translate_where(expr)?))
+}
+
+fn try_extract_docid(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::BinaryOp { left, op, right } if *op == BinaryOperator::Eq => {
-            let field = expr_to_field_name(left).ok()?;
-            if field == "_docID" {
-                if let Ok(val) = extract_string_value(right) {
-                    return Some(val);
-                }
+            if expr_to_field_name(left).ok()? != "_docID" {
+                return None;
             }
-            None
+            let Expr::Value(value) = right.as_ref() else {
+                return None;
+            };
+            match &value.value {
+                Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => Some(s),
+                _ => None,
+            }
         }
         Expr::Nested(inner) => try_extract_docid(inner),
         _ => None,
-    }
-}
-
-fn extract_string_value(expr: &Expr) -> Result<String, PgCompatError> {
-    match expr {
-        Expr::Value(vws) => match &vws.value {
-            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => Ok(s.clone()),
-            _ => Err(PgCompatError::UnsupportedSql(
-                "expected string value".into(),
-            )),
-        },
-        _ => Err(PgCompatError::UnsupportedSql(
-            "expected string value".into(),
-        )),
     }
 }
 

@@ -4,7 +4,7 @@
 //! edge stops accepting finishes the message in progress, an idle one
 //! closes at once.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -243,11 +243,13 @@ fn an_idle_connection_closes_at_once_when_the_edge_starts_closing() {
 /// it. An explicit transaction it begins is `txn`; `abandoned` says it was
 /// dropped without a COMMIT or ROLLBACK. `dispatched` holds who each request
 /// acted as and when its authorization runs out, as the query runner checks
-/// it at dispatch.
+/// it at dispatch. Only the cascade conflict case sets `cascade_step`:
+/// one begin, discovery, parent delete, child delete and a refused commit.
 struct GatedExecutor {
     started: Arc<Event>,
     release: Arc<Event>,
     abandoned: AtomicBool,
+    cascade_step: Option<AtomicUsize>,
     dispatched: SegQueue<(Option<String>, Option<u64>)>,
 }
 
@@ -257,6 +259,7 @@ impl GatedExecutor {
             started,
             release,
             abandoned: AtomicBool::new(false),
+            cascade_step: None,
             dispatched: SegQueue::new(),
         }
     }
@@ -272,6 +275,10 @@ impl GatedExecutor {
 #[async_trait]
 impl QueryExecutor for GatedExecutor {
     async fn execute(&self, request: QueryRequest) -> QueryResponse {
+        assert!(
+            self.cascade_step.is_none(),
+            "cascade escaped its transaction"
+        );
         self.dispatched.push((
             request.context.identity().map(str::to_owned),
             request.context.authorization_expiration(),
@@ -284,17 +291,43 @@ impl QueryExecutor for GatedExecutor {
     async fn execute_in_txn(
         &self,
         request: QueryRequest,
-        _handle: &TransactionHandle,
+        handle: &TransactionHandle,
     ) -> QueryResponse {
+        if let Some(step) = &self.cascade_step {
+            assert_eq!(handle.as_str(), "txn");
+            let data = match step.fetch_add(1, Ordering::SeqCst) {
+                1 => {
+                    assert!(request.query.contains("Users { name }"));
+                    serde_json::json!({"Users": [{"name": "Ada"}]})
+                }
+                2 => {
+                    assert!(request.query.contains("delete_Users"));
+                    serde_json::json!({"delete_Users": [{"_docID": "parent"}]})
+                }
+                3 => {
+                    assert!(request.query.contains("delete_Posts"));
+                    assert!(request.query.contains("author: {_eq: \"Ada\"}"));
+                    serde_json::json!({"delete_Posts": [{"_docID": "child"}]})
+                }
+                _ => panic!("unexpected cascade request: {}", request.query),
+            };
+            return QueryResponse::success(data);
+        }
         self.execute(request).await
     }
 
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        if let Some(step) = &self.cascade_step {
+            assert_eq!(step.fetch_add(1, Ordering::SeqCst), 0, "cascade retried");
+        }
         Ok(TransactionHandle::new("txn".to_owned()))
     }
 
-    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
-        unreachable!("no test commits")
+    async fn commit_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
+        assert_eq!(handle.as_str(), "txn");
+        let step = self.cascade_step.as_ref().expect("unexpected commit");
+        assert_eq!(step.fetch_add(1, Ordering::SeqCst), 4);
+        Err(query::TransactionError::conflict("concurrent parent write").into())
     }
 
     async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
@@ -505,6 +538,48 @@ async fn statement_after_login(
     let (mut client, kinds, _) = login(address, did, token).await;
     assert_eq!(kinds.first(), Some(&b'R'), "the login is accepted");
     statement(&mut client, "SELECT name FROM Users").await
+}
+
+/// Drive a lost commit through the real listener without depending on the
+/// timing of a second writer. A second attempt fails the executor assertion.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.cascade.walk")]
+fn cascade_commit_conflict_is_reported_without_retry() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor {
+            cascade_step: Some(AtomicUsize::new(0)),
+            ..GatedExecutor::released()
+        });
+        let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+        let (signer, did, now) = alice();
+        let token = token_expiring_at(&signer, &address.to_string(), now + 300);
+        let (mut client, _, _) = login(address, &did, &token).await;
+        let alter =
+            "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+        assert_eq!(statement(&mut client, alter).await.0, b"CZ");
+        let (tags, error) = statement(&mut client, "DELETE FROM Users").await;
+        assert_eq!(tags, b"EZ");
+        let mut fields = error.split(|b| *b == 0);
+        assert!(fields.clone().any(|field| field == b"CXX000"));
+        assert!(fields.clone().any(|field| field == b"SERROR"));
+        assert!(fields.any(|field| field == b"Mtransaction conflict: concurrent parent write"));
+        assert_eq!(
+            executor
+                .cascade_step
+                .as_ref()
+                .unwrap()
+                .load(Ordering::SeqCst),
+            5
+        );
+        assert!(executor.abandoned.load(Ordering::SeqCst));
+        drop(client);
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
 }
 
 /// The Unix second now.
