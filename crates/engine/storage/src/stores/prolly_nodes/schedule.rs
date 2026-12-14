@@ -57,6 +57,7 @@ where
                     marked_again = page.marked_again,
                     caught_up = page.caught_up,
                     remarked = page.remarked,
+                    transactions = page.transactions,
                     deleted = page.deleted,
                     "reclaimed a page of prolly nodes"
                 );

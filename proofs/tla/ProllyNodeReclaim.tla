@@ -16,7 +16,8 @@
 \* read from one snapshot, outside any transaction: nothing validates it, so a
 \* publication never re-runs it. The sweep keeps those marks for all its
 \* pages. For each page it scans stored node keys and marks, from a fresh
-\* snapshot, what newer roots add (`Marks::catch_up`). Then, in one short
+\* snapshot, what newer roots add (`Marks::catch_up`). A page whose every key
+\* is marked is done with no transaction. Otherwise, in one short
 \* transaction, it reads the live roots, validated, marks the nodes of the
 \* roots it has not marked yet (stopping at marked nodes, whose children are
 \* marked too), deletes the page's unmarked keys, and keeps the new marks.
@@ -349,6 +350,18 @@ Scan ==
   \* Nothing else changes.
   /\ UNCHANGED <<stored, liveRoots, pending, held, written, markRoots, marks, txnRoots>>
 
+\* A page whose every key the sweep already marked runs no delete transaction
+\* (`ProllyNodes::reclaim` filters the page to its unmarked keys first).
+Skip ==
+  \* It has a page and no transaction running.
+  /\ phase = "scanned"
+  \* Every key on the page is marked, so nothing on it could be deleted.
+  /\ page \subseteq marks
+  \* The page is done without reading roots or deleting anything.
+  /\ phase' = "marked"
+  \* Nothing else changes.
+  /\ UNCHANGED <<stored, liveRoots, pending, held, written, page, markRoots, marks, txnRoots>>
+
 \* The delete transaction starts, or starts again (`ReclaimNodes::run`).
 Begin ==
   \* It has a page and no transaction running.
@@ -405,6 +418,8 @@ Next ==
   \/ EndSweep
   \* The sweep marks what newer roots add, outside any transaction.
   \/ CatchUp
+  \* The worker passes over a page with nothing unmarked on it.
+  \/ Skip
   \* The sweep's marks outgrew their bound and are marked again.
   \/ MarkAgain
   \* The worker scans a page.
