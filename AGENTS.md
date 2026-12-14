@@ -618,7 +618,9 @@ open PR ──▶ lean CI ──▶ review ────▶ "Merge when ready" �
 - **Lean CI by default:** lint, dependency checks, docs, C API, unit tests and
   in-process testo. A PR in the middle of a stack runs only the fast checks.
 - **Labels add jobs:** `ci:full` runs everything, `ci:<job>` one queue job,
-  `ci:macos` the macOS unit tests.
+  `ci:macos` the macOS unit tests. `cache:kache` compiles the PR's Linux jobs
+  through kache instead of sccache (the `COMPILER_CACHE` repository variable
+  switches every run).
 - **Every run waits for a maintainer.** On a PR from this repository, CI starts
   only once a member of `database-team` or `database-rust-team` approves its
   `ci-approval` environment ("Review deployments" on the CI run). That one click
