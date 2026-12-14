@@ -17,6 +17,9 @@ pub enum Error {
     CompiledQueryRecovery(#[source] workers::Error),
     #[error("{0}")]
     ChunkMerge(#[from] crate::chunk::guard::ChunkMergeError),
+    /// Why chunks got no vector, at the database's own boundary.
+    #[error("{0}")]
+    ChunkEmbed(#[from] crate::chunk::embed::Error),
     #[error("{0}")]
     CreateGate(#[from] crate::collection::create_gate::CreateGateError),
     #[error("Failed to read previous block {head}: {source}")]

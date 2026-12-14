@@ -35,7 +35,7 @@ pub fn check_vector_delta(
     chunks: &CollectionVersion,
     field: &str,
     value: &NormalValue,
-) -> Result<(), ChunkMergeError> {
+) -> crate::Result<()> {
     if chunks.chunk_of.is_none()
         || !chunks
             .vector_embeddings
@@ -72,7 +72,8 @@ pub fn check_vector_delta(
         _ => Err(ChunkMergeError::NotVector {
             field: field.to_string(),
             dimensions,
-        }),
+        }
+        .into()),
     }
 }
 

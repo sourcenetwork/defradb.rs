@@ -33,9 +33,14 @@ fn drains(crowd: &Crowd) {
     lane.board.publish(View::default());
 }
 
+/// What a step does to the crowd around a read.
+trait Moves: Fn() {}
+
+impl<F> Moves for F where F: Fn() {}
+
 /// What a read answers that meets one of `moves` after each place it looks
 /// at, and how many places it looked at.
-fn read_that_meets(crowd: &Crowd, moves: &[&dyn Fn()]) -> (usize, usize) {
+fn read_that_meets(crowd: &Crowd, moves: &[&dyn Moves]) -> (usize, usize) {
     let mut places = 0;
     let status = crowd.status_at(|| {
         if let Some(happen) = moves.get(places) {

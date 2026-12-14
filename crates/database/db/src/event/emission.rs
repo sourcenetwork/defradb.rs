@@ -123,6 +123,11 @@ where
     )
 }
 
+/// Registers what a commit publishes, as `on_commit` does.
+pub(crate) trait PublishesOnCommit: FnMut(OnCommit) -> Result<()> {}
+
+impl<F> PublishesOnCommit for F where F: FnMut(OnCommit) -> Result<()> + ?Sized {}
+
 /// [`register_update_event_callback`] in whatever transaction `on_commit`
 /// registers its callbacks with.
 pub(crate) fn register_publication<F>(
@@ -134,7 +139,7 @@ pub(crate) fn register_publication<F>(
     origin: Option<String>,
 ) -> Result<()>
 where
-    F: FnMut(OnCommit) -> Result<()>,
+    F: PublishesOnCommit,
 {
     if bus.is_none() && broadcaster.is_none() && release.is_none() {
         return Ok(());

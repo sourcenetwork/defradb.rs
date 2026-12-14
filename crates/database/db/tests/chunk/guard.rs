@@ -206,7 +206,7 @@ fn a_chunk_with_non_float_vector_is_refused() {
     ] {
         assert!(matches!(
             check_vector_delta(&chunks, "body_v", &bogus),
-            Err(ChunkMergeError::NotVector { field, .. }) if field == "body_v"
+            Err(db::Error::ChunkMerge(ChunkMergeError::NotVector { field, .. })) if field == "body_v"
         ));
     }
 }

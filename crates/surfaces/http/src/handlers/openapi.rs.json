@@ -2281,7 +2281,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [

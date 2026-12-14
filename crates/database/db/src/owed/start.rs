@@ -1,10 +1,13 @@
 //! Starting the one task that does every kind of owed work.
 
+// Only the pooled starter holds an `Arc`; the wasm one holds a `Weak`.
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 use storage::corekv::Store;
 
 use super::crowd::Router;
+use super::crowd::{OpensDatabase, SaysOver, StartsTimer};
 use super::task::Drain;
 use super::Timer;
 use crate::database::DB;
@@ -14,16 +17,15 @@ where
     S: Store + 'static,
 {
     /// Runs every lane, until `db` is gone or no timer can start here.
-    async fn run_lanes<D, F, T>(db: D, timer: F)
+    async fn run_lanes<D, F>(db: D, timer: F)
     where
-        D: Fn() -> Option<Arc<Self>> + Clone + 'static,
-        F: Fn() -> T,
-        T: Timer + 'static,
+        D: OpensDatabase<S> + Clone + 'static,
+        F: StartsTimer,
     {
         let Some(open) = db() else { return };
         let local = Lane {
             drain: Drain::new(
-                timer(),
+                timer.start(),
                 open.options().deferred_index_sweep(),
                 open.owed.clone(),
             ),
@@ -44,7 +46,7 @@ where
     #[cfg(target_arch = "wasm32")]
     pub async fn run_owed_work<T>(db: std::sync::Weak<Self>, sleep: T)
     where
-        T: super::PageSleep,
+        T: super::PageSleep + Clone + 'static,
     {
         Self::run_lanes(move || db.upgrade(), || super::PageTimer(sleep.clone())).await;
     }
@@ -83,8 +85,8 @@ where
     /// start here.
     pub(super) async fn run<D, O>(self, db: D, over: O)
     where
-        D: Fn() -> Option<Arc<DB<S>>>,
-        O: Fn() -> bool,
+        D: OpensDatabase<S>,
+        O: SaysOver,
     {
         let Self { mut drain, kinds } = self;
         match db() {

@@ -9,7 +9,7 @@
 //! Kinds whose pages wait on the network run in lanes of their own, one per
 //! target, each with its own requests and status, so a slow remote holds up
 //! neither local work nor another target (`proofs/tla/OwedLanes.tla`).
-//! A kind of work plugs in by implementing [`Kind`].
+//! A kind of work plugs in by implementing `Kind`.
 
 mod backoff;
 mod crowd;
