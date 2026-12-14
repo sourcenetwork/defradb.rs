@@ -60,6 +60,15 @@ assert_absent db pinc --no-default-features --features native
 assert_absent defra-node ark-bls12-381
 assert_absent defra-node ark-ff
 assert_absent defra-node ark-bls12-381 --features embedded-vera
+# TLS runs on AWS-LC everywhere; rustls never enables its ring provider, and
+# default defra-node/cli/ffi graphs stay ring-free (postgres/pgwire still pulls
+# ring via x509-certificate).
+assert_absent defra-node ring
+assert_absent defra-node ring --features embedded-vera
+assert_absent defra-node ring --no-default-features --features native
+assert_absent defra-node ring --no-default-features --features native,http,p2p
+assert_absent cli ring
+assert_absent ffi ring
 
 # Lean local-ACP + native host. No Vera, no Wasmtime, no transport. Its TLS
 # stack runs on AWS-LC, which offers the hybrid key exchange.
