@@ -51,12 +51,15 @@ pub(super) const MAX_TOPIC_MESSAGE: usize = 64 * 1024;
 /// after its handshake while the carriers that are up keep working.
 const MAX_CARRIERS: usize = 256;
 
-/// The endpoint's sizes: `connections` sessions, room for a topic per
-/// document (pinc's ceiling), and [`MAX_TOPIC_MESSAGE`].
-pub(super) fn limits(connections: usize) -> pinc::Limits {
+/// Pinc's maximum topic table size; validated `1..=4096` by pinc itself.
+pub const MAX_TOPICS: usize = 4096;
+
+/// The endpoint's sizes: `connections` sessions, `topics` tracked topics
+/// (clamped to `1..=MAX_TOPICS`), and [`MAX_TOPIC_MESSAGE`].
+pub(super) fn limits(connections: usize, topics: usize) -> pinc::Limits {
     pinc::Limits {
         connections,
-        topics: 4096,
+        topics: topics.clamp(1, MAX_TOPICS),
         topic_message: MAX_TOPIC_MESSAGE,
         ..pinc::Limits::default()
     }
@@ -324,7 +327,7 @@ pub async fn spawn_hub(
                 Ok(builder) => builder
                     .alpn(ALPN_MUX)
                     .local_addr(local)
-                    .limits(limits(pinc::Limits::default().connections))
+                    .limits(limits(pinc::Limits::default().connections, MAX_TOPICS))
                     .acp(members.clone())
                     .hub(),
                 Err(error) => {

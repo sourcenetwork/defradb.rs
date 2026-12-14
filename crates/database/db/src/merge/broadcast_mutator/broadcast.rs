@@ -1,6 +1,8 @@
 //! Broadcast helper functions for asynchronous P2P propagation.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use blockstore::Blockstore;
 use events::{Bus, Message, P2PBroadcastDroppedData};
@@ -10,11 +12,56 @@ use query::mutator::BroadcastStatus;
 
 use crate::block::builder::BlockResult;
 
+const BROADCAST_FAILURE_SUMMARY_WINDOW: Duration = Duration::from_secs(60);
+
+#[derive(Debug)]
+struct BroadcastFailureGate {
+    base: Instant,
+    next_emit_ms: AtomicU64,
+    suppressed: AtomicU64,
+}
+
+impl BroadcastFailureGate {
+    fn new() -> Self {
+        Self {
+            base: Instant::now(),
+            next_emit_ms: AtomicU64::new(0),
+            suppressed: AtomicU64::new(0),
+        }
+    }
+
+    fn admit(&self, now_ms: u64, window_ms: u64) -> Option<u64> {
+        let next = self.next_emit_ms.load(Ordering::Relaxed);
+        if now_ms >= next
+            && self
+                .next_emit_ms
+                .compare_exchange(
+                    next,
+                    now_ms.saturating_add(window_ms),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+        {
+            return Some(self.suppressed.swap(0, Ordering::Relaxed));
+        }
+        self.suppressed.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+}
+
+fn broadcast_failure_gate() -> &'static BroadcastFailureGate {
+    static GATE: OnceLock<BroadcastFailureGate> = OnceLock::new();
+    GATE.get_or_init(BroadcastFailureGate::new)
+}
+
 fn is_expected_fire_and_forget_failure(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("insufficientpeers")
         || lower.contains("channel send error")
         || lower.contains("channel receive error")
+        || lower.contains("topics full")
+        || lower.contains("tracks as many topics as it can")
         || p2p::error::Error::is_connection_loss_reason(&lower)
 }
 
@@ -75,20 +122,36 @@ fn report_dropped(
     }
 }
 
-/// Log broadcast failures for asynchronous propagation paths.
+/// Log broadcast failures for asynchronous propagation paths as one
+/// rate-limited summary per window instead of one error per document.
 pub(crate) fn log_broadcast_failure(status: &BroadcastStatus) {
-    if let BroadcastStatus::Failed(err) = status {
-        if is_expected_fire_and_forget_failure(err) {
-            tracing::warn!(
-                error = %err,
-                "Fire-and-forget broadcast could not reach peers; document committed locally but was not replicated"
-            );
-        } else {
-            tracing::error!(
-                error = %err,
-                "Fire-and-forget broadcast failed — document committed locally but NOT replicated"
-            );
-        }
+    let BroadcastStatus::Failed(err) = status else {
+        return;
+    };
+    let gate = broadcast_failure_gate();
+    let now_ms = gate.base.elapsed().as_millis() as u64;
+    let window_ms = BROADCAST_FAILURE_SUMMARY_WINDOW.as_millis() as u64;
+    let Some(suppressed) = gate.admit(now_ms, window_ms) else {
+        tracing::debug!(
+            error = %err,
+            "Fire-and-forget broadcast failed (suppressed into rate-limited summary)"
+        );
+        return;
+    };
+    if is_expected_fire_and_forget_failure(err) {
+        tracing::warn!(
+            error = %err,
+            suppressed,
+            window_secs = BROADCAST_FAILURE_SUMMARY_WINDOW.as_secs(),
+            "Fire-and-forget broadcast could not reach peers; document committed locally but was not replicated"
+        );
+    } else {
+        tracing::error!(
+            error = %err,
+            suppressed,
+            window_secs = BROADCAST_FAILURE_SUMMARY_WINDOW.as_secs(),
+            "Fire-and-forget broadcast failed — document committed locally but NOT replicated"
+        );
     }
 }
 
@@ -143,7 +206,7 @@ where
         Ok(BroadcastResult::PartialDocumentOnly {
             collection_error, ..
         }) => {
-            tracing::warn!(
+            tracing::debug!(
                 doc_id = %block_result.doc_id,
                 collection = %collection_name,
                 error = %collection_error,
@@ -155,7 +218,7 @@ where
             ))
         }
         Ok(BroadcastResult::PartialCollectionOnly { document_error, .. }) => {
-            tracing::warn!(
+            tracing::debug!(
                 doc_id = %block_result.doc_id,
                 collection = %collection_name,
                 error = %document_error,
@@ -167,7 +230,7 @@ where
             ))
         }
         Ok(other) => {
-            tracing::warn!(
+            tracing::debug!(
                 doc_id = %block_result.doc_id,
                 collection = %collection_name,
                 result = ?other,
@@ -176,23 +239,23 @@ where
             BroadcastStatus::Failed(format!("Unexpected broadcast result: {:?}", other))
         }
         Err(e) => {
-            tracing::warn!(
+            tracing::debug!(
                 doc_id = %block_result.doc_id,
                 collection = %collection_name,
                 error = %e,
                 "Failed to broadcast document to P2P network - local mutation succeeded"
             );
-            if e.to_string().contains(p2p::error::BROADCAST_SLOT_ELAPSED) {
-                report_dropped(
-                    bus,
-                    block_result.cid,
-                    block_result.doc_id.clone(),
-                    collection_id.to_string(),
-                );
-            }
             BroadcastStatus::Failed(e.to_string())
         }
     };
+    if status.is_failed() {
+        report_dropped(
+            bus,
+            block_result.cid,
+            block_result.doc_id.clone(),
+            collection_id.to_string(),
+        );
+    }
     sync.record_broadcast_outcome(status.is_failed());
     status
 }

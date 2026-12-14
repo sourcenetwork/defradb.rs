@@ -408,6 +408,7 @@ where
             shutdown: shutdown.clone(),
             dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::default()),
             filter_matcher: Arc::new(crate::replicator::EqOnlyFilterMatcher),
+            publish_document_topics: true,
         },
         manager,
         access: SyncAccessState {

@@ -7,8 +7,21 @@ use pinc::{Hosted, RecvStream, SendStream};
 
 use p2p::error::{Error, Result};
 
+/// External premise: `pinc` 0.1.0 (`pinc/src/engine/topics.rs`) translates
+/// `pinc_broadcast::Refused::TopicsFull` to `pinc::ErrorKind::Busy` with
+/// message `"the endpoint tracks as many topics as it can"`.
+fn is_topics_full(error: &pinc::Error) -> bool {
+    error.kind() == pinc::ErrorKind::Busy
+        && error
+            .to_string()
+            .contains("tracks as many topics as it can")
+}
+
 /// A pinc error, with what was being done.
 pub fn pinc_error(context: &str, error: pinc::Error) -> Error {
+    if is_topics_full(&error) {
+        return Error::TopicsFull(format!("{context}: {error}"));
+    }
     match error.kind() {
         pinc::ErrorKind::Closed { .. } | pinc::ErrorKind::Shutdown => {
             Error::Transport(format!("{context}: connection closed: {error}"))

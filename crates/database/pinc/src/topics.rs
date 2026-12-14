@@ -76,6 +76,7 @@ const MAX_FANOUT: usize = 64;
 pub(super) struct PublishCounters {
     oversized: AtomicU64,
     failed_after_reply: AtomicU64,
+    topics_full: AtomicU64,
 }
 
 impl PublishCounters {
@@ -83,6 +84,7 @@ impl PublishCounters {
         PublishStats {
             oversized: self.oversized.load(Ordering::Relaxed),
             failed_after_reply: self.failed_after_reply.load(Ordering::Relaxed),
+            topics_full: self.topics_full.load(Ordering::Relaxed),
         }
     }
 }
@@ -95,6 +97,8 @@ pub struct PublishStats {
     pub oversized: u64,
     /// Waiting publishes that failed after their caller was answered.
     pub failed_after_reply: u64,
+    /// Refused because the endpoint's topic table reached its ceiling.
+    pub topics_full: u64,
 }
 
 impl<H> Node<H>
@@ -347,7 +351,13 @@ where
             Err(error) if error.kind() == pinc::ErrorKind::TimedOut => {
                 Err(Error::ConnectionTimeout(topic.to_owned()))
             }
-            Err(error) => Err(pinc_error("topic publish", error)),
+            Err(error) => {
+                let mapped = pinc_error("topic publish", error);
+                if mapped.is_topics_full() {
+                    self.publishes.topics_full.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(mapped)
+            }
         }
     }
 

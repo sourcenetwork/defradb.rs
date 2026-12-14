@@ -255,7 +255,7 @@ async fn run(
             .map_err(|source| PincError::protocol("pinc identity", source))?
             .alpn(ALPN_MUX)
             .local_addr(local)
-            .limits(limits(config.max_connections))
+            .limits(limits(config.max_connections, config.max_topics))
             .relays(rels.clone())
             .discovery(pinc::Records::new(directory.clone()))
             .acp(PincAdmission {

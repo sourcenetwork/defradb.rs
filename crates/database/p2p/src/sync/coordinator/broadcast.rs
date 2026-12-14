@@ -126,6 +126,17 @@ where
             .await
     }
 
+    async fn has_connected_peers(&self) -> bool {
+        if self.access.peer_state.has_connected_peers() {
+            return true;
+        }
+        self.runtime
+            .transport
+            .connected_peers()
+            .await
+            .is_ok_and(|peers| !peers.is_empty())
+    }
+
     /// Broadcast a local update with an optional creator override.
     ///
     /// When `creator_override` is Some, the PushLog Creator field uses the
@@ -139,6 +150,9 @@ where
         collection_id: &str,
         creator_override: Option<&str>,
     ) -> Result<BroadcastResult> {
+        if !self.has_connected_peers().await {
+            return Ok(BroadcastResult::NoSubscribers);
+        }
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
         let mut broadcast =
             Broadcaster::<T>::create_broadcast(cid, block, doc_id, collection_id, creator);
@@ -149,6 +163,7 @@ where
         let origin_bytes = broadcast.origin_signing_bytes()?;
         broadcast.origin_signature = Some(self.runtime.transport.sign(&origin_bytes)?);
         let broadcaster = self.runtime.broadcaster.clone();
+        let publish_document_topics = self.runtime.publish_document_topics;
         // Go announces a write once, when it commits, to the peers subscribed
         // to its topics then (internal/db/p2p/p2p.go SendUpdate). With no
         // subscriber there is no one to coalesce for, and holding the write
@@ -156,13 +171,17 @@ where
         // which Go never does (#2841). A connected peer is not yet a
         // subscriber: its subscription lands 90 to 130 ms later.
         let peers = &self.access.peer_state;
-        if !peers.has_subscriber(collection_id) && !peers.has_subscriber(doc_id) {
+        let has_subscriber = peers.has_subscriber(collection_id)
+            || (publish_document_topics && !doc_id.is_empty() && peers.has_subscriber(doc_id));
+        if !has_subscriber {
             let Some(_slot) = self.publish_slot().await else {
                 return Err(crate::error::Error::TopicPublish(
                     crate::error::BROADCAST_SLOT_ELAPSED.to_string(),
                 ));
             };
-            return broadcaster.broadcast_update(&broadcast).await;
+            return broadcaster
+                .broadcast_update_with_policy(&broadcast, publish_document_topics)
+                .await;
         }
         // The slot is taken after the coalescing window, only for the publish:
         // held across the window, 32 slots capped gossip near 128/s (#2489).
@@ -173,7 +192,7 @@ where
                     return Err(crate::error::BROADCAST_SLOT_ELAPSED.to_string());
                 };
                 broadcaster
-                    .broadcast_update(&latest)
+                    .broadcast_update_with_policy(&latest, publish_document_topics)
                     .await
                     .map_err(|error| error.to_string())
             })
