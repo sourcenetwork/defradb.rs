@@ -29,7 +29,8 @@ impl<S> DbReceiveGate<S>
 where
     S: Store,
 {
-    /// A gate for `db`. `signed_only` says the node is in Vera mode. `None`
+    /// A gate for `db`. `signed_only` says the node refuses unsigned
+    /// documents of collections under a policy ([`refuses_unsigned`]). `None`
     /// when it is not and `db` has no replication filter, so there is
     /// nothing to ask and the receive path stays as it was.
     pub fn new(db: Arc<crate::database::DB<S>>, signed_only: bool) -> Option<Self> {

@@ -10,8 +10,6 @@ mod purge;
 mod run;
 mod server;
 mod server_acp;
-#[cfg(feature = "embedded-vera")]
-mod server_acp_embedded;
 mod server_http;
 mod server_p2p;
 mod server_query;
@@ -354,14 +352,6 @@ pub struct StartArgs {
     #[cfg(feature = "postgres")]
     #[arg(long)]
     pub pg_address: Option<String>,
-
-    /// ACP request timeout in seconds for vera.rs calls (default: 5)
-    #[arg(long, env = "DEFRA_ACP_REQUEST_TIMEOUT")]
-    pub acp_request_timeout: Option<u64>,
-
-    /// ACP receipt polling timeout in seconds for vera.rs transactions (default: 30)
-    #[arg(long, env = "DEFRA_ACP_RECEIPT_TIMEOUT")]
-    pub acp_receipt_timeout: Option<u64>,
 
     /// OpenAI-compatible embedding base URL (without /embeddings suffix)
     #[arg(long, env = "DEFRA_EMBEDDING_URL")]
@@ -801,12 +791,6 @@ impl StartArgs {
         if let Some(ref addr) = self.pg_address {
             config.api.pg_address = addr.clone();
         }
-        if let Some(timeout) = self.acp_request_timeout {
-            config.acp.request_timeout = timeout;
-        }
-        if let Some(timeout) = self.acp_receipt_timeout {
-            config.acp.receipt_timeout = timeout;
-        }
         if let Some(ref url) = self.embedding_url {
             config.embedding.url = url.clone();
         }
@@ -821,7 +805,6 @@ impl StartArgs {
         config.datastore.validate()?;
         config.datastore.store_options()?;
         config.retry_schedule()?;
-        config.signs_blocks()?;
         Ok(())
     }
 }

@@ -27,7 +27,6 @@ async fn page(
             &DocumentReader {
                 context: &defra_core::RequestContext::default(),
                 acp,
-                projection: None,
                 identity: &identity,
             },
         )

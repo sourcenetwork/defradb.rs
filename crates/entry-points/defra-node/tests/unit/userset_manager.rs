@@ -119,7 +119,7 @@ fn exercise_userset_manager() -> Vec<bool> {
                 node.with_identity(identity::Did::new(&root).unwrap()).add_nac_actor_relationship(permission.as_str(), subject).await.unwrap();
             }
         }
-        let policy = node.with_identity(identity::Did::new(&root).unwrap()).add_dac_policy(POLICY, None).await.unwrap();
+        let policy = node.with_identity(identity::Did::new(&root).unwrap()).add_dac_policy(POLICY).await.unwrap();
         node.with_identity(identity::Did::new(&root).unwrap()).add_collection(&format!("type ManagedNode @policy(id: \"{policy}\", resource: \"nodes\") {{name:String}}\ntype ManagedConfiguration @policy(id: \"{policy}\", resource: \"configuration\") {{name:String}}")) .await.unwrap();
         let node_doc = create(&node, &node_signer, &owner, "ManagedNode", "primary").await;
         let other_doc = create(&node, &other_signer, &other, "ManagedNode", "other").await;

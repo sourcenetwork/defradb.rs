@@ -18,7 +18,6 @@ mod query;
 mod storage;
 mod tx;
 mod validation;
-mod vera_delegation;
 pub mod view;
 
 use std::path::PathBuf;
@@ -167,20 +166,14 @@ impl ClientArgs {
         } else {
             None
         };
-        let authorized_account =
-            (!config.acp.remote_address.is_empty()).then(|| config.acp.remote_address.clone());
-
         let auth_token = if let Some(ref key_bytes) = identity_key_bytes {
             let identity_name = self.identity_name.as_deref().unwrap_or("inline identity");
-            match vera_delegation::for_node(&url, identity_name, key_bytes, &edge).await? {
-                Some(delegation) => Some(delegation),
-                None => Some(generate_auth_token_from_key_bytes(
-                    identity_name,
-                    key_bytes,
-                    &url,
-                    authorized_account.as_deref(),
-                )?),
-            }
+            Some(generate_auth_token_from_key_bytes(
+                identity_name,
+                key_bytes,
+                &url,
+                None,
+            )?)
         } else {
             None
         };
@@ -189,7 +182,7 @@ impl ClientArgs {
             url,
             auth_token,
             identity_key_bytes,
-            authorized_account,
+            authorized_account: None,
             tx_id: self.tx.map(|id| id.to_string()),
             verbose: self.verbose,
             edge,

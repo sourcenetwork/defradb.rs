@@ -6,7 +6,6 @@ use identity::Did;
 use storage::corekv::{MaybeSendSync, OnCommit, Store};
 use storage::namespace::Namespace;
 
-mod relationship_input;
 
 /// Trusted context for projecting an authorized document mutation. The
 /// provider is the node's configured document ACP, and the view belongs to
@@ -22,21 +21,11 @@ pub struct DocumentMutationContext<'a> {
     reconciling: bool,
 }
 
-impl DocumentMutationContext<'_> {
-    pub async fn registration_pending(
-        &self,
-        policy: &str,
-        resource: &str,
-        doc: &str,
-    ) -> crate::Result<bool> {
-        let view = self.view.sibling(Namespace::Acpstore);
-        acp::PendingRegistrations::new(&view)
-            .get(policy, resource, doc)
-            .await
-            .map(|registration| registration.is_some())
-            .map_err(|error| storage::corekv::Error::Other(error.to_string()).into())
-    }
+fn unbound() -> storage::corekv::Error {
+    storage::corekv::Error::Other("transaction-bound document authorization is unavailable".into())
+}
 
+impl DocumentMutationContext<'_> {
     pub async fn projected_actor_relationship(
         &self,
         policy: &str,
@@ -46,84 +35,20 @@ impl DocumentMutationContext<'_> {
         target: &Did,
     ) -> crate::Result<bool> {
         let view = self.view.sibling(Namespace::Acpstore);
-        if self.document_acp.supports_transactions() {
-            let store = acp::zanzibar::store::TransactionZanzibarStore::new(view);
-            return acp::ZanzibarStore::has_relationship(
-                &store,
-                policy,
-                resource,
-                doc,
-                relation,
-                &acp::Subject::entity(target.clone()),
-            )
-            .await
-            .map_err(|error| storage::corekv::Error::Other(error.to_string()).into());
+        if !self.document_acp.supports_transactions() {
+            return Err(unbound().into());
         }
-        if self.registration_pending(policy, resource, doc).await? {
-            return Ok(false);
-        }
-        let tuple = acp::OwedTuple {
-            policy_id: policy.to_owned(),
-            resource: resource.to_owned(),
-            object: doc.to_owned(),
-            relation: relation.to_owned(),
-            subject: acp::OwedSubject::Actor {
-                did: self.document_acp.canonical_actor(target),
-            },
-        };
-        // The answer must postdate the latest change staged on the tuple: its
-        // sequence names the input, so a later change asks again, and the
-        // edge waits for the change to settle before it asks the provider
-        // (`proofs/tla/SettleBeforeObserving.tla`). Read as a whole value, a
-        // change staged on the tuple that commits first aborts the decision.
-        let head = acp::outbox::tuple_head(&view, &tuple)
-            .await
-            .map_err(|error| storage::corekv::Error::Other(error.to_string()))?;
-        let actor = self
-            .view
-            .projection_actor()
-            .unwrap_or(self.node_did.as_str());
-        let bearer = self
-            .view
-            .projection_context()
-            .and_then(|context| context.bearer_token_for(actor));
-        let request = relationship_input::RelationshipInput {
-            actor,
+        let store = acp::zanzibar::store::TransactionZanzibarStore::new(view);
+        acp::ZanzibarStore::has_relationship(
+            &store,
             policy,
             resource,
             doc,
-            bearer,
             relation,
-            target,
-            head,
-        }
-        .request()
-        .map_err(|error| storage::corekv::Error::Other(error.to_string()))?;
-        let Some(response) = self
-            .view
-            .projection_inputs()
-            .and_then(|inputs| inputs.get(&request))
-        else {
-            return Err(storage::corekv::Error::ProjectionAcpInput(
-                storage::corekv::errors::ProjectionAcpInput::new(request),
-            )
-            .into());
-        };
-        let present: bool = serde_json::from_slice(&response).map_err(|error| {
-            storage::corekv::Error::Other(format!("invalid prepared relationship: {error}"))
-        })?;
-        // An answer the edge gave once the tuple's changes had settled; a
-        // change still owed in this view (staged by this transaction itself)
-        // keeps it stale.
-        if acp::outbox::tuple_unsettled_in(&view, &tuple)
-            .await
-            .map_err(|error| storage::corekv::Error::Other(error.to_string()))?
-        {
-            return Err(
-                storage::corekv::Error::Other("relationship change is unsettled".into()).into(),
-            );
-        }
-        Ok(present)
+            &acp::Subject::entity(target.clone()),
+        )
+        .await
+        .map_err(|error| storage::corekv::Error::Other(error.to_string()).into())
     }
 
     pub async fn projected_owner(
@@ -133,43 +58,14 @@ impl DocumentMutationContext<'_> {
         doc_id: &str,
     ) -> crate::Result<Option<Did>> {
         let view = self.view.sibling(Namespace::Acpstore);
-        if let Some(pending) = acp::PendingRegistrations::new(&view)
-            .get(policy_id, resource, doc_id)
+        let scoped = self
+            .document_acp
+            .bind_transaction(view)
+            .ok_or_else(unbound)?;
+        scoped
+            .get_doc_owner(policy_id, resource, doc_id)
             .await
-            .map_err(|error| storage::corekv::Error::Other(error.to_string()))?
-        {
-            return Ok(Some(pending.creator));
-        }
-        if let Some(scoped) = self.document_acp.bind_transaction(view) {
-            return scoped
-                .get_doc_owner(policy_id, resource, doc_id)
-                .await
-                .map_err(|error| storage::corekv::Error::Other(error.to_string()).into());
-        }
-        let actor = self
-            .view
-            .projection_actor()
-            .unwrap_or(self.node_did.as_str());
-        let bearer = self
-            .view
-            .projection_context()
-            .and_then(|context| context.bearer_token_for(actor));
-        let request = serde_json::to_vec(&(actor, "owner", policy_id, resource, doc_id, bearer))
-            .map_err(|error| storage::corekv::Error::Other(error.to_string()))?;
-        let Some(response) = self
-            .view
-            .projection_inputs()
-            .and_then(|inputs| inputs.get(&request))
-        else {
-            return Err(storage::corekv::Error::ProjectionAcpInput(
-                storage::corekv::errors::ProjectionAcpInput::new(request),
-            )
-            .into());
-        };
-        serde_json::from_slice(&response).map_err(|error| {
-            storage::corekv::Error::Other(format!("invalid prepared document owner: {error}"))
-                .into()
-        })
+            .map_err(|error| storage::corekv::Error::Other(error.to_string()).into())
     }
 
     pub async fn change_projected_relationship(
@@ -250,149 +146,10 @@ impl DocumentMutationContext<'_> {
         {
             return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
         }
-        let Some(acp) = self.document_acp.bind_transaction(acp_view.clone()) else {
-            let pending = acp::PendingRegistrations::new(&acp_view)
-                .get(&binding.id, &binding.resource_name, doc_id)
-                .await
-                .map_err(|error| storage::corekv::Error::Other(error.to_string()))?;
-            if pending.as_ref().is_some_and(|pending| {
-                self.document_acp.canonical_actor(&pending.creator)
-                    != self.document_acp.canonical_actor(&actor)
-            }) {
-                return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
-            }
-            let managers = policy
-                .get_managers_for_relation(&binding.resource_name, relation)
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            let op = if delete {
-                acp::OwedOp::Delete
-            } else {
-                acp::OwedOp::Add
-            };
-            let prepared = if pending.is_none() {
-                let bearer = self
-                    .view
-                    .projection_context()
-                    .and_then(|context| context.bearer_token_for(actor.as_str()));
-                let subject = acp::OwedSubject::try_from(target.clone())
-                    .map_err(|error| storage::corekv::Error::Other(error.to_string()))?;
-                let request = serde_json::to_vec(&(
-                    actor.as_str(),
-                    "stage",
-                    &binding.id,
-                    &binding.resource_name,
-                    doc_id,
-                    bearer,
-                    relation,
-                    subject,
-                    op,
-                    &managers,
-                ))
-                .map_err(|error| storage::corekv::Error::Other(error.to_string()))?;
-                let Some(authority) = self
-                    .view
-                    .projection_inputs()
-                    .and_then(|inputs| inputs.authority(&request))
-                else {
-                    return Err(storage::corekv::Error::ProjectionAcpInput(
-                        storage::corekv::errors::ProjectionAcpInput::new(request),
-                    )
-                    .into());
-                };
-                Some(authority)
-            } else {
-                None
-            };
-            let prepared_change = prepared.as_ref().and_then(|authority| {
-                authority
-                    .as_any()
-                    .downcast_ref::<crate::txn::ProjectionAuthority>()
-            });
-            if prepared.is_some() && prepared_change.is_none() {
-                return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
-            }
-            let provider = if let Some(prepared) = prepared_change {
-                prepared.0.outbox_provider()
-            } else {
-                match self.view.projection_context() {
-                    Some(context) => self.document_acp.bind_request(context).ok_or_else(|| {
-                        storage::corekv::Error::Other(
-                            "request-bound document authorization is unavailable".into(),
-                        )
-                    })?,
-                    None => Arc::clone(self.document_acp),
-                }
-            };
-            let staged = self.view.projection_staged().ok_or_else(|| {
-                storage::corekv::Error::Other("projection transaction outbox is unavailable".into())
-            })?;
-            let outbox = provider
-                .transaction_outbox(&acp_view, acp::StagedCount::from_shared(staged))
-                .ok_or_else(|| {
-                    storage::corekv::Error::Other(
-                        "projection transaction outbox is unavailable".into(),
-                    )
-                })?;
-            let first = outbox.staged() == 0;
-            let txn = self
-                .view
-                .projection_context()
-                .and_then(|context| context.txn())
-                .map(|id| id.route);
-            let change = acp::StageRelationship {
-                txn,
-                actor: &actor,
-                subject: target,
-                policy_id: &binding.id,
-                resource: &binding.resource_name,
-                object: doc_id,
-                relation,
-                managing_relations: &managers,
-                op,
-            };
-            match prepared_change {
-                Some(prepared) => outbox.stage_prepared(change, &prepared.0).await,
-                None => outbox.stage(change).await,
-            }
-            .map_err(|error| storage::corekv::Error::Other(error.to_string()))?;
-            if first {
-                let provider = Arc::clone(self.document_acp);
-                self.view
-                    .on_commit(OnCommit::Async(Box::new(move || {
-                        Box::pin(async move {
-                            let scope =
-                                txn.map_or(acp::OwedScope::All, acp::OwedScope::Transaction);
-                        match workers::timeout(
-                            std::time::Duration::from_secs(10),
-                            provider.settle_owed_changes(scope),
-                        )
-                        .await
-                        {
-                            Ok(Ok(_)) => {}
-                            Ok(Err(error)) => {
-                                tracing::warn!(%error, "projection relationship settlement failed");
-                            }
-                            Err(error) => {
-                                tracing::warn!(%error, "projection relationship settlement did not finish");
-                            }
-                            }
-                        })
-                    })))
-                    .await
-                    .map_err(|error| match error {
-                        datastore::Error::Engine(source) | datastore::Error::Storage(source) => {
-                            source
-                        }
-                        datastore::Error::Exhausted(conflict) => {
-                            storage::corekv::Error::TxnRetryExhausted(conflict)
-                        }
-                        other => storage::corekv::Error::Other(other.to_string()),
-                    })?;
-            }
-            return Ok(true);
-        };
+        let acp = self
+            .document_acp
+            .bind_transaction(acp_view)
+            .ok_or_else(unbound)?;
         if !acp
             .is_doc_registered(&binding.id, &binding.resource_name, doc_id)
             .await

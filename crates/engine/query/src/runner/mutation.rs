@@ -62,16 +62,13 @@ where
         if self.dac_bypassed(identity) {
             return Ok(true);
         }
-        crate::txn::check_doc_access_with_prepared_inputs(
+        crate::txn::check_doc_access(
             self.acp.as_ref(),
-            self.acp_registration_projection.as_deref(),
             identity,
             permission,
             policy_id,
             resource_name,
             doc_id,
-            false,
-            self.retry_inputs.as_ref(),
         )
         .await
         .map_err(|error| self.access_check_failure(error, |error| error))
@@ -240,11 +237,6 @@ where
         fetcher_override: Option<Arc<dyn crate::fetcher::DocFetcher>>,
         prepared: Option<&crate::prepared::PreparedMutations>,
     ) -> Result<JsonValue> {
-        // A node in Vera mode signs every block it writes, so a write that
-        // asks for none is refused before it changes anything.
-        if self.context().signing_override() == Some(false) && self.acp.vera_mode() {
-            return Err(defra_core::signing_mode::UnsignedWriteInVeraMode.into());
-        }
         if mutations
             .iter()
             .any(|mutation| mutation.mutation_type == MutationType::Truncate)
@@ -341,8 +333,6 @@ where
                                 .scoped_runner(attempt_acp)
                                 .with_attempt_dac_bypass(batch_fetcher.as_ref(), prepared.as_ref())
                                 .await?;
-                            batch_runner.acp_registration_projection =
-                                batch_mutator.acp_registration_projection();
                             batch_runner.retry_inputs = prepared.as_ref().map(|p| p.inputs.clone());
                             // Revalidate every collection this mutation batch writes or reads
                             // (including related collections returned in selection sets or filters)
@@ -456,16 +446,13 @@ where
         if self.dac_bypassed(identity) {
             return Ok(true);
         }
-        let result = crate::txn::check_doc_access_with_prepared_inputs(
+        let result = crate::txn::check_doc_access(
             self.acp.as_ref(),
-            self.acp_registration_projection.as_deref(),
             identity,
             permission,
             policy_id,
             resource_name,
             doc_id,
-            false,
-            prepared_inputs,
         )
         .await;
         match result {
@@ -883,14 +870,14 @@ where
 
         // This mutation's own encryption and, for a remote signer, the access
         // decision its creates are signed under, so neither reaches another one.
-        let mut context = self
+        let context = self
             .context()
             .into_owned()
             .with_encryption(mutation.encryption());
 
         if matches!(mutation.mutation_type, MutationType::Add) {
             match context.signing().cloned() {
-                Some(mut config)
+                Some(config)
                     if config.remote_signer.as_ref().is_some_and(|signer| {
                         signer.takes_authorization()
                             && !caller_identity
@@ -898,111 +885,10 @@ where
                                 .is_some_and(|caller| signer.uses_caller_key(caller.as_str()))
                     }) =>
                 {
-                    tracing::info!(
+                    tracing::warn!(
                         collection = %mutation.collection_name,
-                        caller_identity = ?caller_identity.as_ref().map(|d| d.to_string()),
-                        policy_id = ?collection.policy.as_ref().map(|p| p.id.clone()),
-                        resource = ?collection.policy.as_ref().map(|p| p.resource_name.clone()),
-                        "create mutation entering remote signer authorization path"
+                        "create mutation has no access decision for its remote signer"
                     );
-                    if let (Some(identity_did), Some(policy)) =
-                        (caller_identity.as_ref(), collection.policy.as_ref())
-                    {
-                        tracing::info!(
-                            actor_did = %identity_did,
-                            policy_id = %policy.id,
-                            resource = %policy.resource_name,
-                            object_id = %policy.resource_name,
-                            permission = "writer",
-                            "create mutation requesting access decision"
-                        );
-                        let request = crate::prepared::PreparedInputRequest::new(
-                            crate::prepared::PreparedInputKind::AcpDecision,
-                            serde_json::to_vec(&(
-                                identity_did.as_str(),
-                                &policy.id,
-                                &policy.resource_name,
-                                &policy.resource_name,
-                                "writer",
-                                self.acp.bearer_token_for(identity_did.as_str()),
-                            ))
-                            .map_err(|error| QueryError::execution(error.to_string()))?,
-                        );
-                        let decision_id = if let Some(bytes) = prepared_inputs
-                            .as_ref()
-                            .and_then(|inputs| inputs.get(&request))
-                        {
-                            serde_json::from_slice::<Option<String>>(&bytes).map_err(|error| {
-                                QueryError::execution(format!(
-                                    "cached create authorization response is invalid: {error}"
-                                ))
-                            })?
-                        } else {
-                            if strict_attempt {
-                                return Err(QueryError::NeedsInput(request));
-                            }
-                            let decision_id = self
-                                .acp
-                                .create_access_decision(
-                                    &Identity::from(identity_did.clone()),
-                                    &policy.id,
-                                    &policy.resource_name,
-                                    &policy.resource_name,
-                                    "writer",
-                                )
-                                .await
-                                .map_err(|e| {
-                                    QueryError::permission_denied(format!(
-                                        "create authorization failed: {}",
-                                        e
-                                    ))
-                                })?;
-                            match prepared_inputs.as_ref() {
-                                Some(inputs) => {
-                                    let response =
-                                        serde_json::to_vec(&decision_id).map_err(|error| {
-                                            QueryError::execution(error.to_string())
-                                        })?;
-                                    // Every use in the request shares the first answer.
-                                    let answer = inputs
-                                        .insert(request, std::sync::Arc::<[u8]>::from(response));
-                                    serde_json::from_slice(&answer)
-                                        .map_err(|error| QueryError::execution(error.to_string()))?
-                                }
-                                None => decision_id,
-                            }
-                        };
-
-                        tracing::info!(
-                            actor_did = %identity_did,
-                            policy_id = %policy.id,
-                            resource = %policy.resource_name,
-                            object_id = %policy.resource_name,
-                            permission = "writer",
-                            decision_id = ?decision_id,
-                            "create mutation access decision result"
-                        );
-                        if let Some(decision_id) = decision_id {
-                            config.signing_authorization =
-                                Some(defra_core::signing::SigningAuthorization::Decision {
-                                    decision_id,
-                                });
-                            context = context.with_signing(Some(config));
-                        } else {
-                            tracing::warn!(
-                                collection = %mutation.collection_name,
-                                "create mutation received no access decision for remote signer"
-                            );
-                        }
-                    } else {
-                        tracing::warn!(
-                            collection = %mutation.collection_name,
-                            has_acp = true,
-                            has_caller_identity = caller_identity.is_some(),
-                            has_policy = collection.policy.is_some(),
-                            "create mutation skipped remote signer authorization due to missing prerequisites"
-                        );
-                    }
                 }
                 Some(_) => {
                     tracing::info!(
@@ -1223,54 +1109,15 @@ where
             );
         }
 
-        // External ACP cannot join the transaction: a create owes its
-        // registration through a record written in its own transaction (see
-        // `acp::pending`), and the ordered hook settles that record once the
-        // commit is durable. A document an upsert found and updated owes
-        // nothing, so its caller never becomes its owner.
+        // A provider that cannot join the transaction registers a create's
+        // documents once the plan made them.
         if !self.acp.supports_transactions()
             && !mutator.manages_external_acp_hooks()
-            && matches!(
-                mutation.mutation_type,
-                MutationType::Add | MutationType::Upsert
-            )
+            && matches!(mutation.mutation_type, MutationType::Add)
         {
-            if let (Some(policy), Some(identity_did), Some(projection)) = (
-                collection.policy.as_ref(),
-                caller_identity.as_ref(),
-                self.acp_registration_projection.as_ref(),
-            ) {
-                for result in &results {
-                    if let Some(doc_id) = result.get("_docID").and_then(|value| value.as_str()) {
-                        let owed = projection
-                            .owed_creator(&policy.id, &policy.resource_name, doc_id)
-                            .await
-                            .map_err(|error| {
-                                QueryError::acp_registration_check_failed(doc_id, error)
-                            })?;
-                        if owed.is_none() {
-                            continue;
-                        }
-
-                        mutator
-                            .owe_acp_registration(acp::CommitRegistration::new(
-                                self.acp.clone(),
-                                identity_did.clone(),
-                                self.acp.bearer_token_for(identity_did.as_str()),
-                                policy.id.clone(),
-                                policy.resource_name.clone(),
-                                doc_id.to_string(),
-                            ))
-                            .await?;
-                    }
-                }
-            } else if let (Some(policy), Some(identity_did), MutationType::Add) = (
-                collection.policy.as_ref(),
-                caller_identity.as_ref(),
-                &mutation.mutation_type,
-            ) {
-                // A mutator with no transaction behind it records nothing owed;
-                // only a create's results are documents this request made.
+            if let (Some(policy), Some(identity_did)) =
+                (collection.policy.as_ref(), caller_identity.as_ref())
+            {
                 for result in &results {
                     if let Some(doc_id) = result.get("_docID").and_then(|value| value.as_str()) {
                         if !self
@@ -1293,71 +1140,6 @@ where
                                 .map_err(|error| {
                                     QueryError::acp_registration_failed(doc_id, error)
                                 })?;
-                        }
-                    }
-                }
-            }
-        }
-
-        // A delete keeps the document's object on a provider that reads a
-        // missing one as public: it still decides who reads the history the
-        // node retains. Elsewhere, external unregistration is a fallible
-        // ordered hook.
-        if !mutator.manages_external_acp_hooks()
-            && matches!(mutation.mutation_type, MutationType::Delete)
-            && !self.acp.unregistered_documents_are_public()
-        {
-            if let Some(policy) = collection.policy.as_ref() {
-                for result in &results {
-                    if let Some(doc_id) = result.get("_docID").and_then(|value| value.as_str()) {
-                        if self.acp.supports_transactions() {
-                            self.acp
-                                .unregister_doc_object(&policy.id, &policy.resource_name, doc_id)
-                                .await
-                                .map_err(|error| QueryError::execution(error.to_string()))?;
-                        } else if self.acp_registration_projection.is_some() {
-                            let acp = self.acp.clone();
-                            let policy_id = policy.id.clone();
-                            let resource_name = policy.resource_name.clone();
-                            let doc_id = doc_id.to_string();
-                            let identity = caller_identity.clone();
-                            let token = identity
-                                .as_ref()
-                                .and_then(|identity| self.acp.bearer_token_for(identity.as_str()));
-                            let callback: storage::corekv::CommitHook = Box::new(move || {
-                                let acp = acp.clone();
-                                let policy_id = policy_id.clone();
-                                let resource_name = resource_name.clone();
-                                let doc_id = doc_id.clone();
-                                let identity = identity.clone();
-                                let token = token.clone();
-                                Box::pin(async move {
-                                    acp::with_request_bearer(
-                                        &acp,
-                                        identity.map(|identity| identity.to_string()),
-                                        token,
-                                        |acp| async move {
-                                            acp.unregister_doc_object(
-                                                &policy_id,
-                                                &resource_name,
-                                                &doc_id,
-                                            )
-                                            .await
-                                            .map_err(|error| {
-                                                format!("failed to unregister ACP document {doc_id}: {error}")
-                                            })
-                                        },
-                                    )
-                                    .await
-                                })
-                            });
-                            mutator.register_ordered_async_hook(callback).await?;
-                        } else if let Err(error) = self
-                            .acp
-                            .unregister_doc_object(&policy.id, &policy.resource_name, doc_id)
-                            .await
-                        {
-                            tracing::warn!(%doc_id, policy_id = %policy.id, %error, "Failed to unregister deleted document from ACP - orphaned registration may remain");
                         }
                     }
                 }
@@ -1911,7 +1693,7 @@ mod tests {
             let first = runner.prepare_mutations(&request).await.unwrap().unwrap();
             assert!(!first.dac_bypass.bypassed);
             let input = crate::prepared::PreparedInputRequest::new(
-                crate::prepared::PreparedInputKind::AcpDecision,
+                crate::prepared::PreparedInputKind::WriteValidation,
                 b"resolved".as_slice(),
             );
             first.inputs.insert(input.clone(), b"ok".as_slice());

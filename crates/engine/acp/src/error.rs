@@ -15,16 +15,6 @@ pub enum Error {
     #[error("a NAC write refused with an unknown error")]
     ScopeRefusalType,
 
-    #[cfg_attr(
-        dylint_lib = "defra_code_shape",
-        expect(
-            erased_error_signature,
-            reason = "the verifier extension is implemented by crates that depend on ACP; preserve the verifier's original error as the source"
-        )
-    )]
-    #[error("{0}")]
-    Delegation(#[source] Box<dyn std::error::Error + Send + Sync>),
-
     #[error(transparent)]
     Scope(zanzibar::Error),
 
@@ -33,16 +23,6 @@ pub enum Error {
 
     #[error("{0}")]
     PolicyLookup(String),
-
-    #[cfg_attr(
-        dylint_lib = "defra_code_shape",
-        expect(
-            erased_error_signature,
-            reason = "remote policy providers depend on ACP; the generic provider boundary retains their original errors without depending on them"
-        )
-    )]
-    #[error("{0}")]
-    RemotePolicy(#[source] Box<dyn std::error::Error + Send + Sync>),
 
     #[error("invalid policy YAML: {0}")]
     PolicyYaml(#[source] serde_yaml::Error),
@@ -75,16 +55,9 @@ pub enum Error {
     #[error("unsupported subject for this backend: {0}")]
     UnsupportedSubject(String),
 
-    #[error("certified replica group membership is unsupported by this backend")]
-    UnsupportedReplicaMembership,
-
     /// The backend cannot evaluate named document permissions.
     #[error("named document permission checks are unsupported by this backend")]
     UnsupportedNamedPermission,
-
-    /// The backend archives no object for an owed change.
-    #[error("archiving an object is unsupported by this backend")]
-    UnsupportedArchive,
 
     /// The backend moves no object to another owner.
     #[error("transferring an object's ownership is unsupported by this backend")]
@@ -105,23 +78,6 @@ pub enum Error {
     #[error("not authorized to create document {doc_id} in its collection: {reason}")]
     CreateNotAuthorized { doc_id: String, reason: String },
 
-    /// A registration of a document whose signed first block states that it
-    /// has no owner. Final: such a document is public and stays so.
-    #[error("document {doc_id} was added without an owner and is public: it cannot be registered to {identity}")]
-    UnownedDocument { doc_id: String, identity: String },
-
-    #[error(transparent)]
-    Registration(#[from] Box<crate::RegistrationFailure>),
-
-    #[error("owed request was not submitted: {0:?}")]
-    OwedSubmission(crate::outbox::Submission),
-
-    #[error(transparent)]
-    AssignmentRead(#[from] crate::AssignmentReadError),
-
-    #[error("{0}")]
-    RecoveryObservation(String),
-
     /// A create in a collection whose policy gates creates was made without
     /// an identity.
     #[error("not authorized to create a document in collection {collection} without an identity: its policy restricts who may create documents")]
@@ -134,90 +90,6 @@ pub enum Error {
     /// Actor is not a manager of the relation
     #[error("cannot {operation}: actor is not a manager of relation")]
     NotManager { operation: String },
-
-    /// One transaction staged more relationship changes owed to an external
-    /// provider than [`crate::outbox::MAX_OWED_CHANGES_PER_TRANSACTION`].
-    #[error("a transaction may stage at most {limit} ACP changes owed to the provider")]
-    OwedChangesPerTransaction { limit: u32 },
-
-    /// The node already owes its external provider as many relationship
-    /// changes as it may hold unsettled; staging resumes as they settle.
-    #[error("{unsettled} ACP changes are owed to the provider, at the node's limit of {limit}")]
-    OwedChangesPerNode { unsettled: u64, limit: u64 },
-
-    /// The store holds relationship changes owed in the layout before the
-    /// owed counts were split (`/acp-owed/`), which this version neither
-    /// submits nor denies by. Nothing is served until they are settled with
-    /// the version that staged them, or the store is created again.
-    #[error(
-        "the store holds {count} relationship changes owed to the ACP provider in an earlier layout; settle them with the version that staged them, or create the store again, before starting this version"
-    )]
-    LegacyOwedChanges { count: u64 },
-
-    /// An owed relationship change does not fit its record.
-    #[error("an owed ACP change takes {size} bytes, over the limit of {limit}")]
-    OwedChangeTooLarge { size: usize, limit: usize },
-
-    /// The node cannot submit a relationship change as its acting DID: it
-    /// holds no key for that DID and the request carries no delegation the
-    /// provider takes for it.
-    #[error("no authority to submit ACP changes as {actor}: {reason}")]
-    OwedAuthorityUnavailable { actor: String, reason: String },
-
-    /// The delegation the request carries for `actor` does not hold at the
-    /// provider's time, so nothing is sent under it. The request may be made
-    /// again with a delegation issued at
-    /// [`DelegationWindow::provider_time`](crate::DelegationWindow::provider_time).
-    #[error("the delegation for {actor} is refused: {window}")]
-    DelegationOutsideWindow {
-        actor: String,
-        window: crate::DelegationWindow,
-    },
-
-    /// A write under a policy another deployment owns, made through this
-    /// node: its owner's home decides that policy, and the node submits
-    /// nothing to it. The registration of a guest's own document on the
-    /// owner's home is planned in gents-ai/gents#4249 (the step after the
-    /// live path); until then the change is made on the owner's home.
-    #[error(
-        "policy {policy} is owned by another deployment: {operation} is made on its owner's home"
-    )]
-    ForeignPolicy { policy: String, operation: String },
-
-    /// An external provider could not be reached or did not answer in time.
-    /// Nothing is known about what was asked; the same call may be made
-    /// again.
-    #[error("ACP provider unavailable: {0}")]
-    ProviderUnavailable(String),
-
-    /// A relationship delete cannot be staged while the provider cannot
-    /// confirm its acting DID's authority: an owed delete denies its subject
-    /// from the commit on, so it is never taken on an unchecked word. The
-    /// same call succeeds once the provider answers.
-    #[error(
-        "cannot check {actor}'s authority to revoke on {object} while the ACP provider is unavailable; try again"
-    )]
-    OwedCheckUnavailable { actor: String, object: String },
-
-    /// One acting DID already owes the provider as many relationship changes
-    /// as one may hold unsettled; staging resumes as they settle.
-    #[error(
-        "{unsettled} ACP changes by {actor} are owed to the provider, at the limit of {limit} for one actor"
-    )]
-    OwedChangesPerActor {
-        actor: String,
-        unsettled: u64,
-        limit: u64,
-    },
-
-    /// A relationship change made outside a transaction would reach the
-    /// provider before a change of the same relationship that a transaction
-    /// staged earlier and that is still owed. The same call succeeds once
-    /// that change is settled.
-    #[error(
-        "an earlier change of {relation} on {object} is still owed to the ACP provider; try again"
-    )]
-    OwedChangesPending { object: String, relation: String },
 
     /// Invalid policy configuration
     #[error("invalid policy: {0}")]
@@ -263,21 +135,6 @@ pub enum Error {
     /// Cycle detected in permission evaluation
     #[error("cycle detected in permission evaluation: {0}")]
     CycleDetected(String),
-
-    /// Nothing is owed under the reference its caller gave, or what is
-    /// owed there belongs to another actor.
-    #[error("no owed ACP entry {entry} for {actor}")]
-    OwedEntryNotFound { entry: String, actor: String },
-
-    /// A transaction that committed meanwhile changed what is owed on the
-    /// entry's relationship; nothing was written. The same call may be made
-    /// again.
-    #[error("owed ACP {entry} was changed by a transaction that committed meanwhile; try again")]
-    OwedEntryConflict { entry: String },
-
-    /// Only a change the provider refused may be abandoned.
-    #[error("owed ACP change {seq} is {state}, and only a refused change may be abandoned; present a fresh credential for it instead")]
-    OwedChangeNotRefused { seq: u64, state: &'static str },
 
     /// Invalid expression
     #[error("invalid expression: {0}")]

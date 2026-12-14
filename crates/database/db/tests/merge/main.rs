@@ -3,7 +3,6 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-mod acp_merge_handler;
 mod acp_protected_update;
 mod broadcast_chunk_filter;
 mod broadcast_marker_handoff;
@@ -48,7 +47,6 @@ mod merge_handler_tests;
 mod off_version_reindex;
 mod parked_encrypted;
 mod parked_errors;
-mod parked_refusals;
 mod plan_scan_race;
 mod push_docs_chunk_filter;
 mod push_docs_common;
@@ -58,11 +56,7 @@ mod push_docs_selected_isolation;
 mod push_docs_selected_stop;
 mod push_docs_selection;
 mod receive_gate;
-mod registration_lag;
 mod relation_definition_sync;
-mod replayed_archive;
-mod replica_registration;
-mod replica_support;
 mod replicated;
 mod replication;
 mod replication_filter;

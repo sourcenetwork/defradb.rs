@@ -145,30 +145,6 @@ impl DeferredMerges {
         self.hold(block, indexed);
     }
 
-    /// Park a composite the ACP gate refused under its document's `object`
-    /// and the `refused` composite, re-driven when either changes. Its
-    /// document is what releases it, so it is indexed only when filed there:
-    /// past that document's bound, or the node's, it is not indexed and takes
-    /// no slot, and the replication layer tries it again on its own retry
-    /// clock, as every retryable skip. Filed under the refused composite
-    /// alone, it would hold a slot no change of the document and no sweep
-    /// releases; when the refused composite is the parked one, only its own
-    /// merge would.
-    pub(crate) fn park(&self, block: MergeBlock, object: WaitKey, refused: Cid) {
-        let cid = block.cid;
-        self.take_entry(&cid);
-        if !self.reserve() {
-            return;
-        }
-        if !self.file(cid, &object) {
-            self.held.fetch_sub(1, Ordering::AcqRel);
-            return;
-        }
-        let refused = WaitKey::Composite(refused);
-        let behind = self.file(cid, &refused).then_some(refused);
-        self.hold(block, std::iter::once(object).chain(behind).collect());
-    }
-
     /// Reserve a slot before filing anything, so the bound holds under
     /// concurrent defers. False when the index is full.
     fn reserve(&self) -> bool {
@@ -238,73 +214,6 @@ impl DeferredMerges {
                 }
             }
         }
-    }
-
-    /// Release every composite parked under up to `objects` ACP objects, as
-    /// a change of their relationships would: the bounded sweep's entry for
-    /// refusals nothing on this node releases, such as a grant another node
-    /// made. Returns how many objects were released.
-    pub(crate) fn release_parked(&self, objects: usize) -> usize {
-        let keys: Vec<WaitKey> = self
-            .waiters
-            .keys()
-            .filter(|key| matches!(key, WaitKey::AcpObject { .. }))
-            .take(objects)
-            .collect();
-        let released = keys.len();
-        self.release(keys);
-        released
-    }
-
-    /// Release every composite parked under an object of `policy`, as a
-    /// change of each object's relationships would: the home that owns the
-    /// policy has a new state, and any of its objects may have changed.
-    /// The policy matches however its hex identifier is spelled. Returns
-    /// how many objects were released.
-    pub(crate) fn release_policy(&self, policy: &str, route_removed: &Arc<AtomicBool>) -> usize {
-        if route_removed.load(Ordering::Acquire) {
-            return 0;
-        }
-        let keys = self.parked_under(policy);
-        let released = keys.len();
-        self.release_with_route(keys, Some(route_removed));
-        released
-    }
-
-    /// Forget every composite parked under an object of `policy`, which no
-    /// longer has a home whose state could let it in. It stays unmerged, so
-    /// the replication layer tries it again on its own retry clock, as it
-    /// does every change this index does not hold. Returns how many
-    /// composites were forgotten.
-    pub(crate) fn forget_policy(&self, policy: &str) -> usize {
-        let mut forgotten = 0;
-        for key in self.parked_under(policy) {
-            let Some(waiters) = self.waiters.get(&key) else {
-                continue;
-            };
-            for (waiter, ()) in waiters.iter() {
-                if self.take_entry(&waiter).is_some() {
-                    forgotten += 1;
-                }
-            }
-            self.waiters.remove(&key);
-        }
-        forgotten
-    }
-
-    /// How many objects of `policy` hold a parked composite.
-    pub(crate) fn objects_parked_under(&self, policy: &str) -> usize {
-        self.parked_under(policy).len()
-    }
-
-    /// The ACP objects of `policy` something is parked under.
-    fn parked_under(&self, policy: &str) -> Vec<WaitKey> {
-        self.waiters
-            .keys()
-            .filter(|key| {
-                matches!(key, WaitKey::AcpObject { policy: parked, .. } if same_policy(parked, policy))
-            })
-            .collect()
     }
 
     pub(crate) fn take_ready(&self) -> Option<Ready> {
@@ -381,17 +290,6 @@ impl DeferredMerges {
     }
 }
 
-/// Whether two spellings name one policy: policy identifiers are hex, which
-/// a caller may write with a `0x` prefix and in either case.
-fn same_policy(a: &str, b: &str) -> bool {
-    fn bare(id: &str) -> &str {
-        id.strip_prefix("0x")
-            .or_else(|| id.strip_prefix("0X"))
-            .unwrap_or(id)
-    }
-    bare(a).eq_ignore_ascii_case(bare(b))
-}
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::sync::Arc;
@@ -451,132 +349,6 @@ mod tests {
         while let Some(Ready { block, .. }) = index.take_ready() {
             assert!(seen.insert(block.cid), "{} was queued twice", block.cid);
         }
-        assert_eq!(index.held.load(Ordering::Acquire), index.len());
-    }
-
-    /// A new state of a policy's home releases what is parked under that
-    /// policy's objects, and nothing parked under another policy or
-    /// deferred by governance.
-    #[test]
-    fn a_policys_new_state_releases_only_what_is_parked_under_it() {
-        let index = DeferredMerges::default();
-        index.park(block(1), WaitKey::acp_object("p", "r", "doc-1"), cid(1));
-        index.park(block(2), WaitKey::acp_object("p", "r", "doc-2"), cid(2));
-        index.park(block(3), WaitKey::acp_object("q", "r", "doc-3"), cid(3));
-        index.defer(block(4), vec![key(4)]);
-        assert_eq!(index.release_policy("p", &Arc::default()), 2);
-        assert_eq!(index.release_policy("p", &Arc::default()), 0);
-        let mut ready = Vec::new();
-        while let Some(Ready { block, .. }) = index.take_ready() {
-            ready.push(block.cid);
-        }
-        ready.sort();
-        let mut expected = vec![cid(1), cid(2)];
-        expected.sort();
-        assert_eq!(ready, expected);
-        assert_eq!(index.len(), 2);
-    }
-
-    /// A policy's new state releases what is parked under it however
-    /// either side spells its identifier.
-    #[test]
-    fn a_policys_new_state_releases_it_under_any_spelling() {
-        let index = DeferredMerges::default();
-        index.park(
-            block(1),
-            WaitKey::acp_object("0xABCD", "r", "doc-1"),
-            cid(1),
-        );
-        index.park(block(2), WaitKey::acp_object("abcd", "r", "doc-2"), cid(2));
-        assert_eq!(index.objects_parked_under("abcd"), 2);
-        assert_eq!(index.release_policy("0Xabcd", &Arc::default()), 2);
-        assert_eq!(index.objects_parked_under("ABCD"), 0);
-    }
-
-    /// Forgetting a policy drops what is parked under it, frees its slots
-    /// and releases nothing; what waits under another policy stays.
-    #[test]
-    fn forgetting_a_policy_drops_only_what_is_parked_under_it() {
-        let index = DeferredMerges::default();
-        index.park(block(1), WaitKey::acp_object("p", "r", "doc-1"), cid(1));
-        index.park(block(2), WaitKey::acp_object("P", "r", "doc-2"), cid(2));
-        index.park(block(3), WaitKey::acp_object("q", "r", "doc-3"), cid(3));
-        let removed = Arc::new(AtomicBool::new(false));
-        assert_eq!(index.release_policy("p", &removed), 2);
-        index.park(block(4), WaitKey::acp_object("p", "r", "doc-4"), cid(4));
-
-        removed.store(true, Ordering::Release);
-        assert_eq!(index.forget_policy("p"), 1);
-        assert_eq!(index.objects_parked_under("q"), 1);
-        assert_eq!(index.release_policy("q", &Arc::default()), 1);
-        assert_eq!(index.len(), 0);
-        let mut ready = Vec::new();
-        while let Some(entry) = index.take_ready() {
-            if !entry.is_cancelled() {
-                ready.push(entry.block.cid);
-            }
-        }
-        assert_eq!(ready, vec![cid(3)]);
-    }
-
-    /// The sweep releases what is parked under ACP objects, and nothing
-    /// that awaits a composite.
-    #[test]
-    fn the_sweep_releases_parked_composites_only() {
-        let index = DeferredMerges::default();
-        index.park(block(1), WaitKey::acp_object("p", "r", "doc-1"), cid(1));
-        index.park(block(2), WaitKey::acp_object("p", "r", "doc-2"), cid(2));
-        index.defer(block(3), vec![key(3)]);
-        assert_eq!(index.release_parked(1), 1);
-        assert_eq!(index.release_parked(8), 1);
-        assert_eq!(index.release_parked(8), 0);
-        let mut ready = Vec::new();
-        while let Some(Ready { block, .. }) = index.take_ready() {
-            ready.push(block.cid);
-        }
-        ready.sort();
-        let mut expected = vec![cid(1), cid(2)];
-        expected.sort();
-        assert_eq!(ready, expected);
-        assert_eq!(index.len(), 1);
-    }
-
-    /// Past its document's bound, a parked composite is not indexed: it takes
-    /// no slot and sits under no key, its own CID included, so nothing that
-    /// can never release it holds it.
-    #[test]
-    fn a_change_parked_past_its_documents_bound_is_not_indexed() {
-        let index = DeferredMerges::default();
-        let document = WaitKey::acp_object("p", "r", "doc-1");
-        for n in 0..MAX_WAITERS_PER_DEPENDENCY as u64 {
-            index.park(block(n), document.clone(), cid(n));
-        }
-        assert_eq!(index.len(), MAX_WAITERS_PER_DEPENDENCY);
-        let past = MAX_WAITERS_PER_DEPENDENCY as u64;
-        index.park(block(past), document.clone(), cid(past));
-        assert_eq!(index.len(), MAX_WAITERS_PER_DEPENDENCY);
-        assert!(!index.forget(&cid(past)));
-        assert!(index.waiters.get(&WaitKey::Composite(cid(past))).is_none());
-        assert_eq!(index.held.load(Ordering::Acquire), index.len());
-
-        // A parked change with room is filed under its document and the
-        // refused composite, and either releases it.
-        let refused = cid(past + 100);
-        index.park(
-            block(past + 1),
-            WaitKey::acp_object("p", "r", "doc-2"),
-            refused,
-        );
-        assert_eq!(index.len(), MAX_WAITERS_PER_DEPENDENCY + 1);
-        index.release([WaitKey::Composite(refused)]);
-        assert_eq!(
-            index.take_ready().map(|ready| ready.block.cid),
-            Some(cid(past + 1))
-        );
-        assert!(index
-            .waiters
-            .get(&WaitKey::acp_object("p", "r", "doc-2"))
-            .is_none());
         assert_eq!(index.held.load(Ordering::Acquire), index.len());
     }
 

@@ -157,7 +157,7 @@ async fn checks_and_transactional_grants_match_across_the_started_server() {
     let reader = node.client(&reader_token);
 
     let policy = owner
-        .acp_add_policy(POLICY, None)
+        .acp_add_policy(POLICY)
         .await
         .expect("add policy")
         .policy_id;

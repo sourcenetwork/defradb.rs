@@ -499,7 +499,8 @@ where
     }
 
     async fn commit_txn(&self, handle: &TransactionHandle) -> crate::Result<()> {
-        self.commit_confirming(&RequestContext::ambient(), handle)
+        self.registry
+            .commit_detached_as(&RequestContext::ambient(), handle)
             .await
     }
 
@@ -508,7 +509,7 @@ where
         context: &RequestContext,
         handle: &TransactionHandle,
     ) -> crate::Result<()> {
-        self.commit_confirming(context, handle).await
+        self.registry.commit_detached_as(context, handle).await
     }
 
     async fn discard_txn(&self, handle: &TransactionHandle) -> crate::Result<()> {
@@ -632,10 +633,9 @@ where
         &self,
         context: &RequestContext,
         policy: &str,
-        nonce: Option<acp::PolicyNonce>,
     ) -> crate::Result<String> {
         self.registry
-            .add_dac_policy_as(context, policy, nonce)
+            .add_dac_policy_as(context, policy)
             .await
     }
 
@@ -652,13 +652,6 @@ where
         policy_id: &str,
     ) -> crate::Result<Option<acp::Policy>> {
         self.registry.get_dac_policy_as(context, policy_id).await
-    }
-
-    async fn acp_light_client_status_as(
-        &self,
-        context: &RequestContext,
-    ) -> crate::Result<acp::LightClientStatus> {
-        self.registry.acp_light_client_status_as(context).await
     }
 
     async fn check_node_access_as(
@@ -1194,8 +1187,7 @@ where
             wave.iter().enumerate().partition(|(_, request)| {
                 matches!(
                     request.kind(),
-                    crate::prepared::PreparedInputKind::AcpDecision
-                        | crate::prepared::PreparedInputKind::WriteValidation
+                    crate::prepared::PreparedInputKind::WriteValidation
                         | crate::prepared::PreparedInputKind::ReadValidation
                         | crate::prepared::PreparedInputKind::EncryptedSearch
                 )
@@ -1203,9 +1195,6 @@ where
         let own_answers =
             futures::future::try_join_all(own.iter().map(|(_, request)| async move {
                 match request.kind() {
-                    crate::prepared::PreparedInputKind::AcpDecision => {
-                        self.resolve_acp_decision_input(request).await
-                    }
                     crate::prepared::PreparedInputKind::WriteValidation => {
                         self.resolve_write_validation_input(request).await
                     }
@@ -1297,96 +1286,6 @@ where
             })
             .await?;
         Ok(std::sync::Arc::from(b"ok".as_slice()))
-    }
-
-    pub(super) async fn resolve_acp_decision_input(
-        &self,
-        input: &crate::prepared::PreparedInputRequest,
-    ) -> Result<std::sync::Arc<[u8]>> {
-        use acp::{DocumentPermission, Identity};
-        use serde_json::Value;
-
-        let fields: Vec<Value> = serde_json::from_slice(input.exact_request())
-            .map_err(|_| crate::error::QueryError::execution("invalid prepared ACP request"))?;
-        let field = |index: usize| -> Result<&str> {
-            fields
-                .get(index)
-                .and_then(Value::as_str)
-                .ok_or_else(|| crate::error::QueryError::execution("invalid prepared ACP request"))
-        };
-        let did = if field(0)? == "anonymous" {
-            None
-        } else {
-            Some(Did::new(field(0)?).map_err(|_| {
-                crate::error::QueryError::execution("invalid identity in prepared ACP request")
-            })?)
-        };
-        let bearer = fields.get(5).and_then(Value::as_str).map(str::to_owned);
-        let bearer_did = did.as_ref().map(ToString::to_string);
-        let acp_identity = did.map(Identity::from).unwrap_or(Identity::Anonymous);
-        let response = acp::with_request_bearer(&self.acp, bearer_did, bearer, |acp| async move {
-            let response = if field(1)? == "registration" {
-                let registration = acp
-                    .document_registration(field(2)?, field(3)?, field(4)?)
-                    .await
-                    .map_err(crate::error::QueryError::from_acp)?;
-                serde_json::to_vec(&registration)
-            } else if field(1)? == "owner" {
-                let owner = acp
-                    .get_doc_owner(field(2)?, field(3)?, field(4)?)
-                    .await
-                    .map_err(crate::error::QueryError::from_acp)?;
-                serde_json::to_vec(&owner)
-            } else if field(4)? == "writer" {
-                let decision = acp
-                    .create_access_decision(
-                        &acp_identity,
-                        field(1)?,
-                        field(2)?,
-                        field(3)?,
-                        "writer",
-                    )
-                    .await
-                    .map_err(|error| {
-                        crate::error::QueryError::permission_denied(format!(
-                            "create authorization failed: {error}"
-                        ))
-                    })?;
-                serde_json::to_vec(&decision)
-            } else {
-                let permission = match field(1)? {
-                    "read" => DocumentPermission::Read,
-                    "update" => DocumentPermission::Update,
-                    "delete" => DocumentPermission::Delete,
-                    _ => {
-                        return Err(crate::error::QueryError::execution(
-                            "invalid prepared ACP permission",
-                        ))
-                    }
-                };
-                let allowed = acp
-                    .check_doc_access(&acp_identity, permission, field(2)?, field(3)?, field(4)?)
-                    .await
-                    .map_err(crate::error::QueryError::from_acp)?;
-                serde_json::to_vec(&allowed)
-            }
-            .map_err(|error| crate::error::QueryError::execution(error.to_string()))?;
-            Ok::<_, crate::error::QueryError>(response)
-        })
-        .await
-        .map_err(|error| match error {
-            // A refused create is the provider's answer, not a missing one.
-            error @ crate::error::QueryError::PermissionDenied(_) => error,
-            // A strict request names nothing about the document it could not
-            // check; any other keeps the provider's words, as before.
-            error => self.access_check_failure(error, |error| match error {
-                crate::error::QueryError::AcpProviderUnavailable(message) => {
-                    crate::error::QueryError::Execution(message)
-                }
-                other => other,
-            }),
-        })?;
-        Ok(std::sync::Arc::from(response))
     }
 }
 

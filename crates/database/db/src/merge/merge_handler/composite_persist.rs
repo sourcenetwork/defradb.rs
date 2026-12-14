@@ -1,6 +1,5 @@
 use super::composite::{CompositeMergeContext, CompositeMergeState};
 use super::*;
-use crate::merge::replica::ReplicaStep;
 
 /// Marker byte indicating a document is deleted (matches Go's DeletedObjectMarker).
 const DELETED_MARKER: u8 = 0x01;
@@ -15,62 +14,6 @@ where
     S: Store,
     B: blockstore::Blockstore,
 {
-    /// Record, in the genesis merge's transaction, what the node owes or
-    /// waits for on a replicated document it was planned to register or
-    /// adopt ([`ReplicaStep`]). Transaction-supporting providers do not
-    /// record replica steps here.
-    async fn record_replica(
-        &self,
-        systemstore: &NamespaceView,
-        context: &CompositeMergeContext<'_, '_>,
-        collection: &CollectionVersion,
-    ) -> std::result::Result<(), MergeError> {
-        let (Some(provider), Some(policy)) = (self.db.document_acp(), collection.policy.as_ref())
-        else {
-            return Ok(());
-        };
-        if provider.supports_transactions() {
-            return Ok(());
-        }
-        let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
-        let recorded = match &context.replica {
-            ReplicaStep::Register {
-                creator,
-                registrant,
-                grants,
-            } => {
-                provider
-                    .stage_replica_unit(
-                        &acpstore,
-                        &acp::ReplicaUnit {
-                            policy_id: &policy.id,
-                            resource: &policy.resource_name,
-                            doc_id: context.doc_id_str,
-                            creator,
-                            registrant,
-                            grants,
-                        },
-                    )
-                    .await
-            }
-            ReplicaStep::Adopt { creator } => {
-                provider
-                    .adopt_replica(
-                        &acpstore,
-                        &policy.id,
-                        &policy.resource_name,
-                        context.doc_id_str,
-                        creator,
-                    )
-                    .await
-            }
-            ReplicaStep::Gate | ReplicaStep::AfterGenesis => Ok(()),
-        };
-        recorded.map_err(|error| {
-            MergeError::MergeFailed(format!("replicated document registration: {error}"))
-        })
-    }
-
     pub(crate) async fn persist_merged_document(
         &self,
         datastore: &mut NamespaceView,
@@ -297,21 +240,7 @@ where
                         .await?,
                 ) {
                     let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
-                    if context.block.states_no_owner() {
-                        // The genesis says, under the signature verified
-                        // above, that the document has no owner: nobody is
-                        // registered, and a provider in Vera mode records
-                        // the statement with the block.
-                        provider
-                            .record_unowned(
-                                &acpstore,
-                                &policy.id,
-                                &policy.resource_name,
-                                context.doc_id_str,
-                            )
-                            .await
-                            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
-                    } else {
+                    if !context.block.states_no_owner() {
                         // Only a collection the host opted into genesis read
                         // access registers a replicated genesis's signer here:
                         // its addressed or public reader, and its deleted
@@ -349,8 +278,6 @@ where
                         }
                     }
                 }
-                self.record_replica(systemstore, context, collection.schema())
-                    .await?;
             }
 
             crate::event::arrivals::record(

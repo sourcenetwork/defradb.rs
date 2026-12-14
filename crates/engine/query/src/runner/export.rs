@@ -282,7 +282,6 @@ where
                     .scoped_runner(acp)
                     .with_attempt_dac_bypass(fetcher.as_ref(), Some(&prepared))
                     .await?;
-                runner.acp_registration_projection = mutator.acp_registration_projection();
                 runner.retry_inputs = Some(inputs.clone());
                 runner
                     .execute_export_mutations(

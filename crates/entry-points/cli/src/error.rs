@@ -129,9 +129,6 @@ pub enum Error {
     #[error("invalid ACP type: {0}")]
     InvalidAcpType(String),
 
-    #[error(transparent)]
-    SigningOffInVeraMode(#[from] defra_core::signing_mode::SigningOffInVeraMode),
-
     #[error("storage error: {0}")]
     Storage(#[from] storage::Error),
 

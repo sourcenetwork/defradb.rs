@@ -35,14 +35,12 @@ where
             let allowed = crate::txn::check_doc_read_access_as(
                 &self.context(),
                 self.acp.as_ref(),
-                self.acp_registration_projection.as_deref(),
                 &acp::Identity::from(caller.clone()),
                 &policy.id,
                 &policy.resource_name,
                 &collection.collection_id,
                 collection.is_branchable,
                 doc_id,
-                None,
             )
             .await?;
             if !allowed {

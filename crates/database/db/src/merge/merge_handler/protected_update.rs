@@ -7,15 +7,12 @@ use super::*;
 pub(crate) enum Refusal {
     /// The frame's outcome, as the hook gave it.
     Outcome(MergeOutcome),
-    /// A signed frame the provider refused: it waits, parked by its
-    /// document, for that document's relationships to change.
-    Parked(MergeOutcome),
 }
 
 impl Refusal {
     pub(crate) fn into_outcome(self) -> MergeOutcome {
         match self {
-            Self::Outcome(outcome) | Self::Parked(outcome) => outcome,
+            Self::Outcome(outcome) => outcome,
         }
     }
 }
@@ -84,16 +81,7 @@ where
                 },
             )
             .await?;
-        // A frame that names nobody names nobody a grant could ever cover:
-        // its refusal is final. The hook judged the same `signer`.
-        Ok(outcome.map(|outcome| match outcome {
-            MergeOutcome::Rejected { reason }
-                if signer.is_some() && hook.parks_refusals(collection) =>
-            {
-                Refusal::Parked(MergeOutcome::retryable_skip(format!("parked: {reason}")))
-            }
-            outcome => Refusal::Outcome(outcome),
-        }))
+        Ok(outcome.map(Refusal::Outcome))
     }
 }
 

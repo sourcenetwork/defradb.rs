@@ -29,9 +29,6 @@ storage = { path = "../../engine/storage" }
 blockstore = { path = "../../engine/blockstore" }
 crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity" }
-# The Vera delegation `--identity` signs for a node whose document ACP is a
-# vera.rs deployment.
-vera-delegation = { path = "../../engine/vera-delegation" }
 kms = { path = "../../database/kms" }
 p2p = { path = "../../database/p2p", features = ["kms"] }
 defra-pinc = { path = "../../database/pinc" }
@@ -48,8 +45,6 @@ lens = { path = "../../foundation/lens" }
 document = { path = "../../building-blocks/document" }
 keyring = { path = "../../foundation/keyring" }
 orbis = { path = "../../building-blocks/orbis", optional = true }
-vera = { path = "../../engine/vera", optional = true }
-vera-embedded = { path = "../../engine/vera-embedded", optional = true, features = ["node"] }
 defra-version = { path = "../../foundation/defra-version" }
 pg-compat = { path = "../../database/pg-compat", optional = true }
 telemetry = { path = "../../building-blocks/telemetry", default-features = false }
@@ -124,14 +119,8 @@ libc = "0.2"
 
 [features]
 default = []
-release-full = ["postgres", "vera", "orbis"]
+release-full = ["postgres", "orbis"]
 postgres = ["dep:pg-compat"]
-# Vera document ACP (`--document-acp-type vera`).
-vera = ["dep:vera"]
-# Run a single-validator Vera node in the `defradb` process
-# (`--document-acp-type vera-embedded`). The Vera node builds a runtime of
-# its own; see AGENTS.md.
-embedded-vera = ["vera", "dep:vera-embedded"]
 # Orbis ring threshold signing (`--signer-type orbis`).
 orbis = ["dep:orbis"]
 profiling = ["dep:tracing-chrome"]
@@ -142,14 +131,6 @@ model-trace = ["p2p/model-trace"]
 # `--no-telemetry` to disable at runtime.
 otel = ["telemetry/otlp"]
 
-[[test]]
-name = "embedded_vera"
-required-features = ["embedded-vera"]
-
-[[test]]
-name = "embedded_vera_config"
-required-features = ["embedded-vera"]
-
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
 tower = { workspace = true, features = ["util"] }
@@ -159,9 +140,6 @@ rcgen = "0.14"
 toml = "1.1"
 tempfile = "3.17"
 portpicker = "0.1"
-# Delegations a test signs as a caller of `--document-acp-type vera-embedded`.
-vera-delegation = { path = "../../engine/vera-delegation" }
-vera-crypto = { version = "0.2.1", default-features = false }
 mantra-macros = "0.9"
 
 [lints]

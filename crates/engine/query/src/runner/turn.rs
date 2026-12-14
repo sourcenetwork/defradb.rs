@@ -25,7 +25,6 @@ use crate::txn::{txn_job, TransactionRegistry, TxnJob, TxnTurn, WriteOutcome};
 
 use super::executor::{check_nac_scoped, convert_variables};
 use super::nac_scope::{checks_for_operation, CheckScope, ScopedCheck};
-use super::remote_authority::remote_write_authority;
 use super::{DocFetcher, QueryRunner};
 
 /// How one run of a request on a transaction ended.
@@ -560,28 +559,10 @@ where
             if enforcing {
                 match fetcher.transaction_acp(self.acp.clone()).await {
                     Ok(Some(acp)) => Some(acp),
-                    // A provider that cannot join the transaction is owed
-                    // what the write needs from it, with authority to send it.
                     Ok(None) => {
-                        let ParsedOperation::Mutation { mutations, .. } = &parsed else {
-                            return Ok(Turned::Done(QueryResponse::error(
-                                "transaction-bound document authorization is unavailable",
-                            )));
-                        };
-                        if let Err(error) = remote_write_authority(
-                            fetcher.as_ref(),
-                            &self.acp,
-                            txn_provider.as_ref(),
-                            &request,
-                            mutations,
-                        )
-                        .await
-                        {
-                            return Ok(Turned::Done(QueryResponse::error(
-                                QueryResponseError::from_query_error(error),
-                            )));
-                        }
-                        bound_acp
+                        return Ok(Turned::Done(QueryResponse::error(
+                            "transaction-bound document authorization is unavailable",
+                        )))
                     }
                     Err(error) => return Ok(Turned::Done(QueryResponse::error(error.to_string()))),
                 }
@@ -633,19 +614,6 @@ where
         if !txn_ctx.is_readonly() {
             scoped_runner.committed_collection_provider = Some(self.collection_provider.clone());
         }
-        if !scoped_runner.acp.supports_transactions() {
-            // Even transaction-context implementations without an ACP
-            // projection must never fall back to mutating an external
-            // provider before the storage transaction commits. The mutator's
-            // ordered hook registration will fail closed if it cannot retain
-            // hooks.
-            scoped_runner.acp_registration_projection = Some(
-                txn_ctx
-                    .acp_registration_projection()
-                    .unwrap_or_else(crate::txn::AcpRegistrationProjection::detached_shared),
-            );
-        }
-
         let execution = async {
             match parsed {
                 ParsedOperation::Export(plan) if plan.is_mutation() => {

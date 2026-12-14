@@ -36,11 +36,7 @@ where
         {
             return Vec::new();
         }
-        // Only the node's own copy: nothing remote is fetched in a merge. A
-        // policy it does not hold leaves the registration without them, which
-        // the provider refuses as a create and the node parks after a bound,
-        // clearing it once the creator's own registration lands.
-        let policy = match policies.get_local(&described.id).await {
+        let policy = match policies.get(&described.id).await {
             Ok(policy) => policy,
             Err(error) => {
                 tracing::warn!(%error, collection = %schema.name, "Policy of a replicated document is unreadable; it is registered without its derived relationships");

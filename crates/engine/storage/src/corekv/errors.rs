@@ -207,32 +207,10 @@ pub enum Error {
     #[error("{0}")]
     InvalidStoreTuning(String),
 
-    #[error("projection requires a prepared ACP observation")]
-    ProjectionAcpInput(ProjectionAcpInput),
-
     /// The engine failed, other than with an I/O error, while it made a
     /// commit durable: the commit may have landed. The text is the cause's.
     #[error("{0}")]
     CommitIndeterminate(#[source] Box<Error>),
-}
-
-#[derive(Clone, PartialEq)]
-pub struct ProjectionAcpInput(Vec<u8>);
-
-impl ProjectionAcpInput {
-    pub fn new(request: Vec<u8>) -> Self {
-        Self(request)
-    }
-
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.0
-    }
-}
-
-impl std::fmt::Debug for ProjectionAcpInput {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ProjectionAcpInput([redacted])")
-    }
 }
 
 impl Error {

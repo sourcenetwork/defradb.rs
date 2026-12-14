@@ -5,44 +5,14 @@ use std::sync::Arc;
 use tracing::info;
 
 use super::node::Node;
-#[cfg(feature = "vera")]
-use crate::config::AcpDocumentType;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use identity::Did;
 
 pub(super) struct DocumentAcpSetup {
     pub(super) document_acp: Arc<dyn acp::DocumentACP>,
-    /// The remote ACP gate whose owed changes the node's drainer submits.
-    pub(super) owed_gate: Option<Arc<acp::ExternalDocumentAcp<storage::DynStore>>>,
     /// The node's DAC policies, installed on the database.
     pub(super) dac_policies: Arc<db::DacPolicies>,
-    /// The Vera node started for document ACP; shutdown stops it.
-    #[cfg(feature = "embedded-vera")]
-    pub(super) embedded_vera: Option<vera_embedded::HostedNode>,
-}
-
-/// Vera signs its submissions with secp256k1. Refuse another identity key
-/// before its bytes can be reinterpreted as a secp256k1 private key.
-#[cfg(feature = "vera")]
-pub(super) fn require_vera_identity_key(
-    config: &Config,
-    identity: Option<&identity::RawIdentity>,
-) -> Result<()> {
-    if !config.acp.document_type.is_vera() {
-        return Ok(());
-    }
-    let Some(identity) = identity else {
-        return Ok(());
-    };
-    if identity.identity_key_type() == identity::IdentityKeyType::Secp256k1 {
-        return Ok(());
-    }
-    Err(Error::InvalidConfig(format!(
-        "document ACP type {} requires a secp256k1 node identity, got {}",
-        config.acp.document_type,
-        identity.identity_key_type()
-    )))
 }
 
 /// The node's NAC: its manager, and whether it is configured, which decides
@@ -67,78 +37,13 @@ impl NacSetup {
 }
 
 impl Node {
-    #[cfg_attr(not(feature = "vera"), allow(unused_variables))]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn setup_document_acp(
-        config: &Config,
-        identity_key_bytes: Option<&[u8]>,
-        _acp_store: Arc<dyn acp::AcpStore>,
-        store: Arc<storage::DynStore>,
-        zanzibar_store: Arc<dyn acp::ZanzibarStore>,
-        event_bus: Arc<dyn events::Bus>,
-        edge: &edge::Edge,
-    ) -> Result<DocumentAcpSetup> {
-        #[cfg(feature = "vera")]
-        if config.acp.document_type == AcpDocumentType::Vera {
-            if config.acp.vera_address.is_empty() {
-                return Err(Error::InvalidConfig(
-                    "vera_address required when document_type is vera".into(),
-                ));
-            }
-
-            let signer_key_bytes = identity_key_bytes.ok_or_else(|| {
-                Error::InvalidConfig(
-                    "node identity required for vera.rs ACP (use --identity)".into(),
-                )
-            })?;
-            let tuning = vera_tuning(config);
-            let deployment = config.acp.vera_deployment_id.ok_or_else(|| {
-                Error::InvalidConfig(
-                    "vera_deployment_id is required for native Vera submissions".into(),
-                )
-            })?;
-            let worker = open_vera_worker(config, edge, deployment).await?;
-            let provider = Arc::new(
-                vera::VeraRsProvider::new(
-                    config.acp.vera_address.clone(),
-                    &config.acp.vera_consensus_key,
-                    vera_genesis(config)?,
-                    signer_key_bytes,
-                    worker,
-                    &tuning,
-                    Some(event_bus),
-                    edge,
-                )
-                .await
-                .map_err(|e| Error::InvalidConfig(format!("vera.rs provider: {}", e)))?,
-            );
-
-            info!("Document ACP configured (vera.rs)");
-            return Ok(vera_setup(provider, &tuning, store, zanzibar_store, edge));
-        }
-
-        #[cfg(feature = "embedded-vera")]
-        if config.acp.document_type == AcpDocumentType::VeraEmbedded {
-            return super::server_acp_embedded::setup(
-                config,
-                identity_key_bytes,
-                store,
-                zanzibar_store,
-                event_bus,
-                edge,
-            )
-            .await;
-        }
-
+    pub(super) fn setup_document_acp(zanzibar_store: Arc<dyn acp::ZanzibarStore>) -> DocumentAcpSetup {
         info!("Document ACP configured (local)");
         let document_acp = Arc::new(acp::ZanzibarDocumentACP::new(zanzibar_store.clone()));
-        Ok(DocumentAcpSetup {
+        DocumentAcpSetup {
             document_acp,
-            owed_gate: None,
             dac_policies: Arc::new(db::DacPolicies::local(zanzibar_store)),
-            #[cfg(feature = "embedded-vera")]
-            embedded_vera: None,
-        })
+        }
     }
 
     /// The node's NAC manager, always built and loaded from the store, as Go
@@ -190,188 +95,6 @@ impl Node {
             manager,
             configured,
         })
-    }
-}
-
-/// Gate a Vera provider with the registrations creates still owe it. The start
-/// server redrives those registrations and runs the shared owed-change drainer
-/// once the database is ready. Until settled, such a document is readable only
-/// by its creator.
-#[cfg(feature = "vera")]
-fn gate_external_acp(
-    provider: Arc<dyn acp::DocumentACP>,
-    store: Arc<storage::DynStore>,
-) -> Arc<acp::ExternalDocumentAcp<storage::DynStore>> {
-    Arc::new(acp::ExternalDocumentAcp::new(provider, store))
-}
-
-/// The timeouts and trust period of a vera.rs provider, from the ACP configuration.
-#[cfg(feature = "vera")]
-pub(super) fn vera_tuning(config: &Config) -> vera::AcpTuning {
-    info!(
-        request_timeout_s = config.acp.request_timeout,
-        receipt_timeout_s = config.acp.receipt_timeout,
-        trust_period_s = config.acp.vera_trust_period,
-        "Resolved ACP tuning (vera.rs)"
-    );
-    vera::AcpTuning {
-        request_timeout: std::time::Duration::from_secs(config.acp.request_timeout),
-        receipt_timeout: std::time::Duration::from_secs(config.acp.receipt_timeout),
-        trust_period: std::time::Duration::from_secs(config.acp.vera_trust_period),
-        ..vera::AcpTuning::default()
-    }
-}
-
-/// Where the vera.rs provider takes its deployment's genesis identifier from:
-/// `vera_genesis_id`, hexadecimal, or nowhere. Without one the provider
-/// refuses every term above 0, so after a switch of the deployment's active
-/// device every verified read fails until it is configured.
-#[cfg(feature = "vera")]
-fn vera_genesis(config: &Config) -> Result<vera::vera_rs::GenesisSource> {
-    let configured = config.acp.vera_genesis_id.trim();
-    if configured.is_empty() {
-        return Ok(vera::vera_rs::GenesisSource::Unnamed);
-    }
-    let bytes = hex::decode(configured.strip_prefix("0x").unwrap_or(configured))
-        .map_err(|e| Error::InvalidConfig(format!("vera_genesis_id: {e}")))?;
-    let id = <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
-        Error::InvalidConfig(format!("vera_genesis_id: {} bytes, not 32", bytes.len()))
-    })?;
-    Ok(vera::vera_rs::GenesisSource::Configured(id))
-}
-
-/// The worker that journals this node's vera.rs submissions under
-/// `<rootdir>/vera-worker`, with its key in the node's keyring.
-#[cfg(feature = "vera")]
-pub(super) async fn open_vera_worker(
-    config: &Config,
-    edge: &edge::Edge,
-    deployment: u64,
-) -> Result<vera::vera_rs::NativeWorker> {
-    let worker_config = config.clone();
-    edge.spawn_blocking(move || {
-        let keyring = crate::commands::open_keyring(&worker_config)?;
-        vera::vera_rs::NativeWorker::open(
-            &worker_config.rootdir.join("vera-worker"),
-            keyring.as_ref(),
-            deployment,
-        )
-        .map_err(|e| Error::InvalidConfig(format!("Vera worker: {e}")))
-    })
-    .await
-    .map_err(|e| Error::InvalidConfig(format!("Vera worker startup: {e}")))?
-}
-
-/// Document ACP over a vera.rs provider: verified decisions without an access
-/// cache, remote policies mirrored locally, owed registrations gated.
-#[cfg(feature = "vera")]
-pub(super) fn vera_setup(
-    provider: Arc<vera::VeraRsProvider>,
-    tuning: &vera::AcpTuning,
-    store: Arc<storage::DynStore>,
-    zanzibar_store: Arc<dyn acp::ZanzibarStore>,
-    edge: &edge::Edge,
-) -> DocumentAcpSetup {
-    let document_acp = Arc::new(
-        vera::VeraDocumentACP::new(provider.clone()).on_network(edge, tuning.request_timeout),
-    );
-    let dac_policies = db::DacPolicies::remote(document_acp.clone(), zanzibar_store);
-    let gate = gate_external_acp(document_acp, store);
-    // What a switch of the deployment's active device voided is owed again
-    // through the gate's outbox.
-    let owed = Arc::downgrade(&gate);
-    let owed: std::sync::Weak<dyn acp::OweAgain> = owed;
-    vera::VeraProvider::owe_voided_to(provider.as_ref(), owed);
-    // A switch that voided more than the provider's journal keeps is rebuilt
-    // from what the gate recorded.
-    let recovery = Arc::downgrade(&gate);
-    let recovery: std::sync::Weak<dyn acp::RecoverySource> = recovery;
-    vera::VeraProvider::set_recovery_source(provider.as_ref(), recovery);
-    DocumentAcpSetup {
-        document_acp: gate.clone(),
-        owed_gate: Some(gate),
-        dac_policies: Arc::new(dac_policies),
-        #[cfg(feature = "embedded-vera")]
-        embedded_vera: None,
-    }
-}
-
-#[cfg(all(test, feature = "vera"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_configured_trust_period_reaches_the_provider_tuning() {
-        let mut config = Config::default();
-        config.acp.vera_trust_period = 45;
-        assert_eq!(
-            vera_tuning(&config).trust_period,
-            std::time::Duration::from_secs(45)
-        );
-    }
-
-    fn genesis(configured: &str) -> Result<vera::vera_rs::GenesisSource> {
-        let mut config = Config::default();
-        config.acp.vera_genesis_id = configured.into();
-        vera_genesis(&config)
-    }
-
-    #[test]
-    fn a_remote_node_without_a_genesis_identifier_refuses_terms_above_zero() {
-        assert_eq!(genesis("").unwrap(), vera::vera_rs::GenesisSource::Unnamed);
-        assert_eq!(
-            genesis(&format!("0x{}", "ab".repeat(32))).unwrap(),
-            vera::vera_rs::GenesisSource::Configured([0xab; 32])
-        );
-        assert_eq!(
-            genesis(&"01".repeat(32)).unwrap(),
-            vera::vera_rs::GenesisSource::Configured([1; 32])
-        );
-        for invalid in ["not-hex", "abcd"] {
-            assert!(matches!(
-                genesis(invalid),
-                Err(Error::InvalidConfig(message)) if message.contains("vera_genesis_id")
-            ));
-        }
-    }
-
-    #[test]
-    #[mantra_macros::req_test("defra.cli.start.vera_identity")]
-    fn vera_requires_a_secp256k1_identity() {
-        let mut config = Config::default();
-        config.acp.document_type = AcpDocumentType::Vera;
-
-        let secp256k1 =
-            identity::RawIdentity::from_private_key(crypto::generate_secp256k1().unwrap()).unwrap();
-        require_vera_identity_key(&config, Some(&secp256k1)).unwrap();
-
-        let ml_dsa = identity::RawIdentity::from_identity_key_type(
-            identity::IdentityKeyType::MlDsa65,
-            &[7; 32],
-        )
-        .unwrap();
-        let error = require_vera_identity_key(&config, Some(&ml_dsa)).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "invalid config: document ACP type vera requires a secp256k1 node identity, got mldsa65"
-        );
-    }
-
-    #[cfg(feature = "embedded-vera")]
-    #[test]
-    fn embedded_vera_requires_a_secp256k1_identity() {
-        let mut config = Config::default();
-        config.acp.document_type = AcpDocumentType::VeraEmbedded;
-        let ml_dsa = identity::RawIdentity::from_identity_key_type(
-            identity::IdentityKeyType::MlDsa65,
-            &[8; 32],
-        )
-        .unwrap();
-        let error = require_vera_identity_key(&config, Some(&ml_dsa)).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "invalid config: document ACP type vera-embedded requires a secp256k1 node identity, got mldsa65"
-        );
     }
 }
 

@@ -37,10 +37,8 @@ impl<S> DocumentRelationships<S>
 where
     S: Store + 'static,
 {
-    /// Observe a relationship as the transaction `context` names sees it. A
-    /// document ACP that joins the transaction reads its writes. An external
-    /// provider answers outside the transaction turn. The answer stands only
-    /// while the binding is unchanged and the tuple has no unsettled change.
+    /// Observe a relationship as the transaction `context` names sees it,
+    /// its own writes included.
     pub(super) async fn observe_in_txn(
         &self,
         context: &RequestContext,
@@ -50,70 +48,21 @@ where
             .txn()
             .ok_or_else(|| query::QueryError::execution("an explicit transaction is required"))?;
         let handle = TransactionHandle::new(txn.to_string());
-        let provider = acp::bound_to_request(&self.provider, context);
-        let remote = if provider.supports_transactions() {
-            None
-        } else {
-            let collection = observation.collection.clone();
-            let lookup = txn_job(move |turn| {
-                Box::pin(async move {
-                    let fetcher = turn.context()?.doc_fetcher();
-                    Self::collection_policy_in_txn(fetcher.as_ref(), &collection).await
-                })
-            });
-            let binding = self
-                .registry
-                .run_as(context, &handle, None, lookup)
-                .await??;
-            let present = provider
-                .observe_actor_relationship(observation.borrowed(&binding.1))
-                .await?;
-            Some((binding, present))
-        };
+        let provider = std::sync::Arc::clone(&self.provider);
         let job = txn_job(move |turn| {
             Box::pin(async move {
                 let fetcher = turn.context()?.doc_fetcher();
                 let binding =
                     Self::collection_policy_in_txn(fetcher.as_ref(), &observation.collection)
                         .await?;
-                let Some((observed_binding, present)) = remote else {
-                    let acp = fetcher.transaction_acp(provider).await?.ok_or_else(|| {
-                        query::QueryError::execution(
-                            "transaction-bound document authorization is unavailable",
-                        )
-                    })?;
-                    return Ok(acp
-                        .observe_actor_relationship(observation.borrowed(&binding.1))
-                        .await?);
-                };
-                if observed_binding != binding {
-                    return Err(query::QueryError::execution(
-                        "the transaction's collection policy changed during observation",
-                    )
-                    .into());
-                }
-                let outbox = fetcher.transaction_outbox(provider).await?.ok_or_else(|| {
+                let acp = fetcher.transaction_acp(provider).await?.ok_or_else(|| {
                     query::QueryError::execution(
                         "transaction-bound document authorization is unavailable",
                     )
                 })?;
-                let unsettled = outbox
-                    .relationship_unsettled(
-                        &binding.1.id,
-                        &binding.1.resource_name,
-                        &observation.document,
-                        &observation.relation,
-                        &observation.target,
-                    )
-                    .await?;
-                drop(outbox);
-                if unsettled {
-                    return Err(acp::Error::ProviderUnavailable(
-                        "relationship change is unsettled".into(),
-                    )
-                    .into());
-                }
-                Ok(present)
+                Ok(acp
+                    .observe_actor_relationship(observation.borrowed(&binding.1))
+                    .await?)
             })
         });
         self.registry.run_as(context, &handle, None, job).await?

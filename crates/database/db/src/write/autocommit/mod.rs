@@ -21,7 +21,7 @@ use cid::Cid;
 use document::{DocID, Document};
 use query::mutator::{CreateResult, DeleteResult, DocMutator, MutationBatch, UpdateResult};
 use std::sync::Arc;
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::Store;
 use tracing::warn;
 
 use crate::block::builder::{write_collection_block_with_inputs, write_delete_block_with_inputs};
@@ -38,8 +38,6 @@ use defra_core::RequestContext;
 
 pub use batch::BatchMutator;
 
-#[cfg(test)]
-mod bearer_hook_tests;
 
 /// Document mutator that auto-commits transactions for each operation.
 ///
@@ -101,101 +99,6 @@ where
         })
     }
 
-    /// [`Self::register_created_doc_with_acp_as`] in [`RequestContext::ambient`].
-    #[cfg(test)]
-    pub(super) fn register_created_doc_with_acp(
-        &self,
-        txn: &crate::txn::DbTxn<S>,
-        collection: &Collection,
-        doc_id: String,
-    ) -> query::error::Result<()> {
-        self.register_created_doc_with_acp_as(&RequestContext::ambient(), txn, collection, doc_id)
-    }
-
-    pub(super) fn register_created_doc_with_acp_as(
-        &self,
-        context: &RequestContext,
-        txn: &crate::txn::DbTxn<S>,
-        collection: &Collection,
-        doc_id: String,
-    ) -> query::error::Result<()> {
-        let Some(policy) = collection.schema().policy.as_ref() else {
-            return Ok(());
-        };
-        let Some(creator_did) = context.creator() else {
-            return Ok(());
-        };
-        let Some(acp) = self.db.document_acp().cloned() else {
-            return Ok(());
-        };
-        if acp.supports_transactions() {
-            return Ok(());
-        }
-        let creator = identity::Did::new(creator_did).map_err(|error| {
-            query::error::QueryError::execution(format!("invalid mutation creator DID: {error}"))
-        })?;
-
-        let request_bearer_token = context.bearer_token_for(creator.as_str());
-        txn.owe_acp_registration(acp::CommitRegistration::new(
-            acp,
-            creator,
-            request_bearer_token,
-            policy.id.clone(),
-            policy.resource_name.clone(),
-            doc_id,
-        ))
-        .map_err(|error| query::error::QueryError::execution(error.to_string()))
-    }
-
-    /// [`Self::register_deleted_doc_with_acp_as`] in [`RequestContext::ambient`].
-    #[cfg(test)]
-    pub(super) fn register_deleted_doc_with_acp(
-        &self,
-        txn: &crate::txn::DbTxn<S>,
-        collection: &Collection,
-        doc_id: String,
-    ) -> query::error::Result<()> {
-        self.register_deleted_doc_with_acp_as(&RequestContext::ambient(), txn, collection, doc_id)
-    }
-
-    pub(super) fn register_deleted_doc_with_acp_as(
-        &self,
-        context: &RequestContext,
-        txn: &crate::txn::DbTxn<S>,
-        collection: &Collection,
-        doc_id: String,
-    ) -> query::error::Result<()> {
-        let Some(policy) = collection.schema().policy.as_ref() else {
-            return Ok(());
-        };
-        let Some(acp) = self.db.document_acp().cloned() else {
-            return Ok(());
-        };
-        if acp.supports_transactions() || acp.unregistered_documents_are_public() {
-            return Ok(());
-        }
-
-        let policy_id = policy.id.clone();
-        let resource_name = policy.resource_name.clone();
-        let creator = context.creator().map(str::to_owned);
-        let request_bearer_token = creator
-            .as_deref()
-            .and_then(|creator| context.bearer_token_for(creator));
-        txn.on_commit(OnCommit::OrderedAsync(Box::new(move || {
-            Box::pin(async move {
-                acp::with_request_bearer(&acp, creator, request_bearer_token, |acp| async move {
-                    acp.unregister_doc_object(&policy_id, &resource_name, &doc_id)
-                        .await
-                        .map_err(|error| {
-                            format!("failed to unregister ACP document {doc_id}: {error}")
-                        })
-                })
-                .await
-            })
-        })))
-        .map_err(|error| query::error::QueryError::execution(error.to_string()))
-    }
-
     pub async fn new_batch_components(
         &self,
     ) -> crate::Result<(Arc<BatchMutator<S>>, Arc<LensedDocFetcher<S>>)> {
@@ -208,7 +111,6 @@ where
         &self,
     ) -> query::error::Result<(Arc<BatchMutator<S>>, Arc<LensedDocFetcher<S>>)> {
         let txn = Arc::new(self.new_mutation_txn().await?);
-        let acp_registration_projection = txn.acp_registration_projection();
         let fetcher = Arc::new(LensedDocFetcher::lent(
             self.db.clone(),
             &txn,
@@ -219,7 +121,6 @@ where
             self.db.clone(),
             txn,
             self.prepared_inputs.clone(),
-            acp_registration_projection,
         ));
         Ok((batch, fetcher))
     }
@@ -303,9 +204,9 @@ where
         requests: Vec<query::prepared::PreparedInputRequest>,
     ) -> query::error::Result<Vec<std::sync::Arc<[u8]>>> {
         match &self.prepared_inputs {
-            Some(inputs) => {
-                crate::write::prepare::resolve_inputs_with_projection(
-                    &self.db, context, inputs, requests,
+            Some(_inputs) => {
+                crate::write::prepare::resolve_inputs(
+                    &self.db, context, requests,
                 )
                 .await
             }

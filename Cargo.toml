@@ -26,9 +26,6 @@ members = [
     "crates/building-blocks/zanzibar",
     "crates/engine/acp",
     "crates/foundation/defra-version",
-    "crates/engine/vera",
-    "crates/engine/vera-delegation",
-    "crates/engine/vera-embedded",
     "crates/foundation/events",
     "crates/entry-points/ffi",
     "crates/foundation/lens",
@@ -153,11 +150,6 @@ aes-gcm = "0.11"
 blst = "0.3"
 hex = "0.4"
 base64 = "0.23"
-
-# EVM / Alloy (vera.rs ACP backend)
-alloy-sol-types = "1"
-alloy-primitives = { version = "1", features = ["serde"] }
-bs58 = "0.5"
 
 # IPLD
 # Use cid 0.11.3+ through the ipld-core/serde_ipld_dagcbor stack so fresh
@@ -321,16 +313,6 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package."tracing-subscriber"]
 opt-level = "z"
-
-# The Vera node crates come from git, and in git they depend on the published
-# Vera crates by path. This builds them on the crates.io releases instead, so
-# the lockfile holds one copy of each published crate the node crates use.
-[patch."https://github.com/sourcenetwork/vera.rs"]
-vera-crypto = "=0.2.1"
-vera-domain = "=0.2.1"
-vera-identity = "=0.2.1"
-vera-modules = "=0.2.1"
-vera-permission = "=0.2.1"
 
 [patch.crates-io]
 # regolith v0.2.6 carries the typed WAL-latch refusal; use crates.io once published.

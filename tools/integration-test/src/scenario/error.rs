@@ -84,20 +84,6 @@ pub enum ScenarioError {
         #[source]
         reason: crate::nodes::EventWaitError,
     },
-    #[error("the shared Vera node did not start: {0}")]
-    VeraStart(#[source] Box<crate::shared_vera::VeraStartError>),
-    #[error("the shared Vera node stopped")]
-    VeraStopped,
-    #[error("Vera worker keyring: {0}")]
-    VeraKeyring(#[source] keyring::Error),
-    #[error("{0}")]
-    VeraStatus(#[from] acp::Error),
-    #[error("the node's Vera names no delegation audience")]
-    VeraAudience,
-    #[error("{0}")]
-    VeraSigner(#[from] vera_delegation::Error),
-    #[error("{0}")]
-    VeraDelegation(#[from] vera_delegation::BearerError),
     #[error("{0}")]
     WasmBuild(#[source] std::sync::Arc<crate::wasm_lens::WasmBuildError>),
     #[error("`defra client query` printed errors but exited zero: {0}")]

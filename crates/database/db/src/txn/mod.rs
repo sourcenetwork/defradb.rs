@@ -33,65 +33,23 @@ mod version_scan_tests;
 /// before it lets other tasks on the worker run.
 const VERSION_SCAN_YIELD_EVERY: u32 = 256;
 
-pub(crate) struct ProjectionInputs(pub query::prepared::PreparedInputMemo);
-
-/// Bind the request's context and prepared inputs to `view` for the host's
-/// document projector. Without a projector the view is returned as it is: a
-/// mutation pays nothing for a projection it does not run.
-#[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+/// Bind the request's context to `view` for the host's document projector.
+/// Without a projector the view is returned as it is: a mutation pays
+/// nothing for a projection it does not run.
 pub(crate) fn bind_projection(
     view: NamespaceView,
     context: &defra_core::RequestContext,
-    inputs: Option<&query::prepared::PreparedInputMemo>,
 ) -> NamespaceView {
     if !crate::document_projection::has_document_projector(&view) {
         return view;
     }
     view.with_projection_context(context)
-        .with_projection_inputs(Arc::new(ProjectionInputs(
-            inputs.cloned().unwrap_or_default(),
-        )))
-}
-
-pub(crate) struct ProjectionAuthority(pub Arc<acp::outbox::PreparedRelationship>);
-
-impl datastore::multistore::ProjectionAuthority for ProjectionAuthority {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
-impl datastore::multistore::ProjectionAcpInputs for ProjectionInputs {
-    fn get(&self, bytes: &[u8]) -> Option<Arc<[u8]>> {
-        let request = query::prepared::PreparedInputRequest::new(
-            query::prepared::PreparedInputKind::ProjectionAcp,
-            bytes.to_vec(),
-        );
-        self.0.get(&request)
-    }
-
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    fn authority(
-        &self,
-        bytes: &[u8],
-    ) -> Option<Arc<dyn datastore::multistore::ProjectionAuthority>> {
-        let request = query::prepared::PreparedInputRequest::new(
-            query::prepared::PreparedInputKind::ProjectionAcp,
-            bytes.to_vec(),
-        );
-        self.0.relationship_authority(&request).map(|authority| {
-            Arc::new(ProjectionAuthority(authority))
-                as Arc<dyn datastore::multistore::ProjectionAuthority>
-        })
-    }
 }
 
 #[derive(Clone)]
 pub(crate) struct OwedAcpRegistration {
     acp: Arc<dyn acp::DocumentACP>,
     creator: identity::Did,
-    request_bearer_token: Option<String>,
-    shared_transport_sentinel: Option<defra_core::SharedTransportSentinel>,
     schemas: Vec<CollectionVersion>,
 }
 
@@ -106,56 +64,15 @@ impl OwedAcpRegistration {
     }
 
     pub(crate) async fn run(self) -> Result<()> {
-        let creator = self.creator;
-        let schemas = self.schemas;
-        let restoration = self.shared_transport_sentinel;
-        acp::with_request_bearer(
-            &self.acp,
-            Some(creator.to_string()),
-            self.request_bearer_token,
-            |acp| async move {
-                // Each collection is decided first, then those still owed are
-                // registered together: an external provider applies them as
-                // one list. One that two schemas name is registered once.
-                let mut owed: Vec<acp::AcpObject<'_>> = Vec::new();
-                for schema in &schemas {
-                    if let Some(query) = &restoration {
-                        let matching = schemas.len() == 1
-                            && schema.is_branchable
-                            && schema.collection_id == query.child
-                            && creator.as_str() == query.device
-                            && schema.policy.as_ref().is_some_and(|policy| {
-                                policy.id == query.policy && policy.resource_name == query.resource
-                            });
-                        if !matching || !acp.verify_transport_sentinel(query).await? {
-                            return Err(acp::Error::PermissionDenied(
-                                "shared transport sentinel evidence does not match".into(),
-                            ));
-                        }
-                        continue;
-                    }
-                    if let Some(object) = crate::collection::acp::collection_to_register_acp(
-                        acp.as_ref(),
-                        Some(&creator),
-                        schema,
-                    )
-                    .await?
-                    {
-                        if !owed.contains(&object) {
-                            owed.push(object);
-                        }
-                    }
-                }
-                acp.register_objects(&creator, &owed)
-                    .await
-                    .map_err(|error| match error {
-                        acp::Error::Registration(failure) => failure.error,
-                        other => other,
-                    })
-            },
-        )
-        .await
-        .map_err(Error::from)
+        for schema in &self.schemas {
+            crate::collection::acp::register_collection_if_needed_acp(
+                self.acp.as_ref(),
+                Some(&self.creator),
+                schema,
+            )
+            .await?;
+        }
+        Ok(())
     }
 }
 
@@ -209,18 +126,6 @@ where
     /// Where a commit that owes a deferred index asks for its drain.
     owed_requests: Option<crate::owed::Requests>,
     statement_savepoint: Option<StatementSavepoint>,
-    /// How many relationship changes owed to an external ACP provider this
-    /// transaction has staged (see [`acp::outbox`]). Made when the first one
-    /// is staged: a transaction that stages none carries nothing for it.
-    owed_staged: regolith::sync::OnceCell<acp::StagedCount>,
-    /// The owners a document ACP that cannot join this transaction told it,
-    /// for its commit to confirm (see [`query::txn::ObservedOwners`]). Made
-    /// when the first one is kept.
-    observed_owners: regolith::sync::OnceCell<Arc<query::txn::ObservedOwners>>,
-    /// The registrations this transaction's creates owe an external document
-    /// ACP, settled together by the first of their commit hooks to run. Made
-    /// when the first one is owed.
-    commit_registrations: regolith::sync::OnceCell<Arc<acp::CommitRegistrations>>,
     /// The CRDT types of the node whose store the transaction runs on, kept
     /// past the commit for the collections it hands out.
     crdts: crdt::Crdts,
@@ -237,8 +142,6 @@ where
 struct StatementSavepoint {
     catalog: catalog::Snapshot,
     schema_heads: RapidHashMap<String, (Vec<Cid>, u64)>,
-    /// The owed changes staged before the statement.
-    owed_staged: u32,
 }
 
 /// A transaction lent to the handles of one request (its fetcher, mutator and
@@ -298,9 +201,6 @@ where
             shared_collections: None,
             owed_requests: None,
             statement_savepoint: None,
-            owed_staged: regolith::sync::OnceCell::new(),
-            observed_owners: regolith::sync::OnceCell::new(),
-            commit_registrations: regolith::sync::OnceCell::new(),
             store: None,
             commit_token: Arc::new(regolith::sync::Atom::new(None)),
         }
@@ -456,7 +356,6 @@ where
         self.statement_savepoint = Some(StatementSavepoint {
             catalog: self.catalog.snapshot(),
             schema_heads: self.schema_heads.peek(|heads| heads.clone()),
-            owed_staged: self.owed_staged.get().map_or(0, acp::StagedCount::get),
         });
         Ok(())
     }
@@ -476,9 +375,6 @@ where
         }
         self.catalog.restore(savepoint.catalog);
         self.schema_heads.store(savepoint.schema_heads);
-        if let Some(staged) = self.owed_staged.get() {
-            staged.restore(savepoint.owed_staged);
-        }
         Ok(())
     }
 
@@ -562,14 +458,7 @@ where
     pub fn datastore(&self) -> Result<NamespaceView> {
         self.txn
             .as_ref()
-            .map(|t| {
-                let view = t.datastore();
-                if crate::document_projection::has_document_projector(&view) {
-                    view.with_projection_staged(self.owed_staged().shared())
-                } else {
-                    view
-                }
-            })
+            .map(|t| t.datastore())
             .ok_or(Error::TxnNotActive)
     }
 
@@ -623,47 +512,6 @@ where
             .ok_or(Error::TxnNotActive)
     }
 
-    /// The registrations this transaction's creates owe an external ACP
-    /// provider and the denials of the relationship deletes it has staged,
-    /// read through its own writes. A transaction no longer active shows
-    /// none.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub fn acp_registration_projection(&self) -> Arc<query::txn::AcpRegistrationProjection> {
-        Arc::new(match self.acpstore() {
-            Ok(view) => {
-                query::txn::AcpRegistrationProjection::new(acp::PendingRegistrations::new(&view))
-                    .with_owed_denials(acp::OwedDenials::new(&view))
-            }
-            Err(_) => query::txn::AcpRegistrationProjection::detached(),
-        })
-    }
-
-    /// This transaction's count of the relationship changes it has staged
-    /// for an external ACP provider, for every handle that stages through
-    /// it. A statement rolled back to its savepoint puts the count back.
-    pub fn owed_staged(&self) -> acp::StagedCount {
-        self.owed_staged
-            .get_or_init_racy(acp::StagedCount::new)
-            .clone()
-    }
-
-    /// The requests behind the owners a provider told this transaction, each
-    /// once; none when it was told nothing, without making the record.
-    pub fn observed_owner_requests(&self) -> Vec<query::prepared::PreparedInputRequest> {
-        self.observed_owners
-            .get()
-            .map(|observed| observed.requests())
-            .unwrap_or_default()
-    }
-
-    /// The owners a provider that cannot join this transaction told it, kept
-    /// for its commit to confirm.
-    pub fn observed_owners(&self) -> Arc<query::txn::ObservedOwners> {
-        self.observed_owners
-            .get_or_init_racy(|| Arc::new(query::txn::ObservedOwners::default()))
-            .clone()
-    }
-
     /// Get the rootstore.
     ///
     /// Returns an error if the transaction has been committed or discarded.
@@ -672,18 +520,6 @@ where
             .as_ref()
             .map(|t| t.rootstore())
             .ok_or(Error::TxnNotActive)
-    }
-
-    /// Owe `registration` at this transaction's commit: its hook settles it
-    /// with every other registration this transaction owes by then
-    /// ([`acp::CommitRegistrations`]). A statement rolled back to its
-    /// savepoint drops its hooks as it drops its records.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub fn owe_acp_registration(&self, registration: acp::CommitRegistration) -> Result<()> {
-        let owed = self
-            .commit_registrations
-            .get_or_init_racy(|| Arc::new(acp::CommitRegistrations::default()));
-        self.on_commit(OnCommit::OrderedAsync(owed.owe(registration)))
     }
 
     /// Register `callback` to run once if the transaction commits. A
@@ -1225,7 +1061,7 @@ where
     /// Stage branchable collection ACP registration to run before commit.
     pub(crate) fn stage_collection_acp_registration(
         &self,
-        context: &defra_core::RequestContext,
+        _context: &defra_core::RequestContext,
         acp: Arc<dyn acp::DocumentACP>,
         creator: identity::Did,
         schemas: Vec<CollectionVersion>,
@@ -1233,12 +1069,9 @@ where
         if schemas.is_empty() {
             return;
         }
-        let request_bearer_token = context.bearer_token_for(creator.as_str());
         self.catalog.owe(OwedAcpRegistration {
             acp,
             creator,
-            request_bearer_token,
-            shared_transport_sentinel: context.shared_transport_sentinel().cloned(),
             schemas,
         });
     }

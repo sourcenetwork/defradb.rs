@@ -85,8 +85,8 @@ pub use crate::search::{
     DenseHybridSearchRequest, DenseHybridSearchResponse,
 };
 pub use access::dac::{
-    settle_owed_changes, DacPolicies, DacPolicyCause, DacPolicyError, DocAcpError, DocRelationship,
-    DocumentRelationships, RelationshipChange, OWED_SETTLE_DEADLINE,
+    DacPolicies, DacPolicyCause, DacPolicyError, DocAcpError, DocRelationship,
+    DocumentRelationships, RelationshipChange,
 };
 pub use access::kms::{
     DbBlockDocIDResolver, DbDocCollectionLookup, DbEncBlockStore, DbNodeAcpRead,

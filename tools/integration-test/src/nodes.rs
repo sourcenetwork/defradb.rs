@@ -151,9 +151,6 @@ pub struct NodeSpec {
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.
     pub stream: Option<crate::actions::stream::StreamNodeSpec>,
-    /// The Vera node the node decides document ACP on, and the directory
-    /// its Vera worker keeps its journal and key in across restarts.
-    pub vera: Option<crate::shared_vera::NodeVera>,
     /// A Rust node in a process of its own, which a test can kill
     /// (`crate::crash`), under the HTTP and CLI clients.
     pub own_process: bool,
@@ -797,20 +794,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     // Go keeps the identity and the signing apart: a node with an identity
     // signs only when the scenario turns signing on, and its requests act as
-    // their callers either way. A node on Vera signs with its identity
-    // whatever the scenario says.
+    // their callers either way.
     if spec.node_identity.is_some() && spec.signing.is_none() {
-        builder = match spec.vera {
-            Some(_) => builder.with_requests_as_callers(),
-            None => builder.with_identity_only(),
-        };
-    }
-    if let Some((vera, home)) = &spec.vera {
-        // The node acts on Vera as its own identity, Go's `NodeIdentity(i)`,
-        // as a Go node signs its remote ACP requests with its identity.
-        let seed = spec.node_identity.or(spec.go_index).unwrap_or(u64::MAX);
-        let key = crate::scenario::identity::node_private_key(seed);
-        builder = builder.with_vera(vera.config(&key, home.path())?);
+        builder = builder.with_identity_only();
     }
     if let Some(owner) = &spec.node_acp_owner {
         builder = builder.with_node_acp_owner(owner.clone());

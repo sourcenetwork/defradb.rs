@@ -48,7 +48,6 @@ mod dac {
     }
     mod delete_with_index;
     mod deleted_history;
-    mod deleted_history_remote;
     mod index {
         mod new;
         mod query;
@@ -76,33 +75,23 @@ mod dac {
         mod reject_missing_resource_on_dri;
     }
     mod p2p {
-        mod add;
-        mod delete;
         mod incoming_genesis;
         mod public_update;
         mod replicator;
-        mod replicator_with_doc_actor_relationship;
         mod subscribe;
         mod subscribe_denied_doc;
-        mod subscribe_grant_race;
-        mod subscribe_with_doc_actor_relationship;
         mod sync_shared_field;
-        mod update;
-        mod update_by_non_creator_on_peer;
     }
     mod query {
         mod with_cid_shared_field;
     }
-    mod owed_drain_retry;
     mod query_fast_path;
     mod register_and_delete;
     mod register_and_read;
     mod register_and_update;
     mod relation_filters;
     mod relation_objects;
-    mod remote_dac_cli;
     mod similarity;
-    mod vera_revocation_visibility;
     mod relationship {
         mod doc_actor {
             mod checks;

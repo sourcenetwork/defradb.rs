@@ -197,8 +197,6 @@ pub enum QueryError {
     Rest(Box<crate::rest::RestError>),
     #[error(transparent)]
     Acp(Box<acp::Error>),
-    #[error(transparent)]
-    OwnerChanged(#[from] crate::txn::OwnerChanged),
     #[error("{0}")]
     MutationName(String),
     #[error("{0}")]
@@ -232,10 +230,6 @@ pub enum QueryError {
     /// GraphQL parse error
     #[error("parse error: {0}")]
     Parse(String),
-
-    /// A write asked for no signature on a node in Vera mode.
-    #[error(transparent)]
-    UnsignedWriteInVeraMode(#[from] defra_core::signing_mode::UnsignedWriteInVeraMode),
 
     /// A mutation names a collection that does not exist. The text is
     /// GraphQL validation's, as a parse error; the collection API reports it
@@ -325,11 +319,6 @@ pub enum QueryError {
     #[error("{0}")]
     TransactionRetryExhausted(String),
 
-    /// The document ACP provider could not be reached or did not answer in
-    /// time, after its own waits. Nothing is known about what was asked.
-    #[error("{0}")]
-    AcpProviderUnavailable(String),
-
     /// A strict read (`RequestContext::with_strict_access_reads`) met a
     /// document whose access check could not be answered, and returns no
     /// rows rather than fewer than the caller may read. It names nothing
@@ -403,20 +392,6 @@ pub enum QueryError {
     #[error("{0}")]
     AccessRefused(String),
 
-    /// A verified write was not staged: the node cannot send the document
-    /// ACP provider what the write owes it as the write's signer.
-    #[error("verified write refused: {0}")]
-    WriteAuthorityUnavailable(String),
-
-    /// A verified write was not staged: the delegation it carries does not
-    /// hold at the document ACP provider's time. Made again with a
-    /// delegation issued at the window's provider time, it is taken.
-    #[error("verified write refused: {reason}")]
-    DelegationOutsideWindow {
-        reason: String,
-        window: acp::DelegationWindow,
-    },
-
     /// ACP registration failed during document creation
     #[error("ACP registration failed for document '{doc_id}': {message}")]
     AcpRegistrationFailed { doc_id: String, message: String },
@@ -453,7 +428,6 @@ impl QueryError {
             #[cfg(target_arch = "wasm32")]
             Self::FullTextAnalyzerUnavailable(_) => true,
             Self::Parse(_)
-            | Self::UnsignedWriteInVeraMode(_)
             | Self::MutationName(_)
             | Self::UnknownMutationCollection(_)
             | Self::UnsupportedFieldType(_)
@@ -475,7 +449,6 @@ impl QueryError {
             | Self::HistoryPruned { .. }
             | Self::PermissionDenied(_)
             | Self::AccessRefused(_)
-            | Self::DelegationOutsideWindow { .. }
             | Self::Introspection(_)
             | Self::DocumentAlreadyExists(_)
             | Self::DocumentDeleted(_) => true,
@@ -491,9 +464,7 @@ impl QueryError {
             | Self::Core(_)
             | Self::CoreContext { .. }
             | Self::TransactionConflict(_)
-            | Self::OwnerChanged(_)
             | Self::TransactionRetryExhausted(_)
-            | Self::AcpProviderUnavailable(_)
             | Self::AccessCheckUnavailable { .. }
             | Self::NeedsInput(_)
             | Self::IndexOwed(_)
@@ -503,7 +474,6 @@ impl QueryError {
             | Self::VectorPendingLimit(_)
             | Self::DocumentNotFound(_)
             | Self::Internal(_)
-            | Self::WriteAuthorityUnavailable(_)
             | Self::AcpRegistrationFailed { .. }
             | Self::AcpCheckFailed { .. }
             | Self::CommitAccessCheckFailed(_)
@@ -533,9 +503,9 @@ impl QueryError {
         match self {
             Self::Transaction(source) => source.commit_outcome(),
             Self::Storage(source) => source.commit_outcome(),
-            Self::TransactionConflict(_)
-            | Self::TransactionRetryExhausted(_)
-            | Self::OwnerChanged(_) => Some(defra_core::CommitOutcome::NotCommitted),
+            Self::TransactionConflict(_) | Self::TransactionRetryExhausted(_) => {
+                Some(defra_core::CommitOutcome::NotCommitted)
+            }
             _ => None,
         }
     }
@@ -607,14 +577,9 @@ impl QueryError {
         Self::Execution(msg.into())
     }
 
-    /// A document ACP error as a query error: an unavailable provider stays
-    /// [`Self::AcpProviderUnavailable`], so a caller can tell late from
-    /// wrong; anything else is an execution error with the ACP's words.
+    /// A document ACP error as an execution error with the ACP's words.
     pub fn from_acp(error: acp::Error) -> Self {
-        match error {
-            acp::Error::ProviderUnavailable(_) => Self::AcpProviderUnavailable(error.to_string()),
-            other => Self::Execution(other.to_string()),
-        }
+        Self::Execution(error.to_string())
     }
 
     /// Create a retryable transaction conflict error.

@@ -24,9 +24,6 @@ pub(super) fn sanitized_node_options(
     let redacted_list = |values: &[String]| vec!["<redacted>"; values.len()];
     let persistent = config.datastore.store == DatastoreType::Regolith;
 
-    #[cfg(feature = "vera")]
-    let document_signer_present = _user_identity_present && config.acp.document_type.is_vera();
-    #[cfg(not(feature = "vera"))]
     let document_signer_present = false;
 
     let value = json!({

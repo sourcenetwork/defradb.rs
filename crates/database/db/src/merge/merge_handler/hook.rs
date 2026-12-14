@@ -3,7 +3,6 @@ use defra_core::merge::{BlockMetadata, MergeOutcome};
 use defra_core::thread_bounds::{MaybeSend, MaybeSendSync};
 use schema::CollectionVersion;
 
-use super::MergeError;
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -56,56 +55,6 @@ pub trait CompositeMergeHook: MaybeSendSync {
         _frame: CompositeFrame<'_>,
     ) -> crate::Result<Option<MergeOutcome>> {
         Ok(None)
-    }
-
-    /// Whether a change to `collection` whose verified signer
-    /// `on_protected_update` refuses is parked by its document and tried
-    /// again when the document's relationships change, rather than
-    /// rejected for good: the refusal depends on a remote provider's state,
-    /// which a later grant changes.
-    fn parks_refusals(&self, _collection: &CollectionVersion) -> bool {
-        false
-    }
-
-    /// Whether frames of `collection` are planned by
-    /// [`plan_replica`](Self::plan_replica): the node registers replicated
-    /// documents of it with a remote provider.
-    fn plans_replicas(&self, _collection: &CollectionVersion) -> bool {
-        false
-    }
-
-    /// What the merge does about one frame of a collection
-    /// [`plans_replicas`](Self::plans_replicas) names, before its
-    /// transaction opens. `signer` is the DID verified from a genesis
-    /// frame's own signature, and `None` for any other frame.
-    async fn plan_replica(
-        &self,
-        _doc_id: &str,
-        _collection: &CollectionVersion,
-        _is_genesis: bool,
-        _signer: Option<&str>,
-    ) -> crate::Result<crate::merge::replica::ReplicaStep> {
-        Ok(crate::merge::replica::ReplicaStep::Gate)
-    }
-
-    /// Whether a later frame of `doc_id` must let its genesis merge here
-    /// first: the provider holds no registration for the document, and only
-    /// the genesis says whether it has an owner to wait for
-    /// ([`defra_core::Block::no_owner`]). Asked only about a document this
-    /// node does not hold yet.
-    #[cfg_attr(
-        all(dylint_lib = "defra_code_shape", not(test)),
-        expect(
-            crate_result,
-            reason = "a merge decision, reported as the merge's own error"
-        )
-    )]
-    async fn awaits_genesis(
-        &self,
-        _doc_id: &str,
-        _collection: &CollectionVersion,
-    ) -> Result<bool, MergeError> {
-        Ok(false)
     }
 
     /// `no_owner` says the frame is the document's first block and states

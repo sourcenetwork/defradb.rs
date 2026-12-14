@@ -132,38 +132,6 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         self.commit_as(context, handle).await
     }
 
-    /// [`Self::commit_as`], in one step where the transaction lives, unless
-    /// a provider that cannot join the transaction told it owners
-    /// ([`ObservedOwners`](super::ObservedOwners)): then nothing is
-    /// committed, the transaction stays open, and the requests behind those
-    /// answers come back for the edge to read again and hand to
-    /// [`Self::commit_confirmed_as`]. Empty when it committed.
-    async fn commit_unless_told_as(
-        &self,
-        context: &RequestContext,
-        handle: &TransactionHandle,
-    ) -> crate::Result<Vec<crate::prepared::PreparedInputRequest>> {
-        self.commit_as(context, handle).await.map(|()| Vec::new())
-    }
-
-    /// [`Self::commit_as`] for a transaction that used provider owner
-    /// answers: it commits only when every one is confirmed as exactly itself
-    /// by `confirmations`, the provider's answers read again at the edge.
-    /// Otherwise it is rolled back and the call fails with a conflict naming
-    /// [`OwnerChanged`](super::OwnerChanged).
-    async fn commit_confirmed_as(
-        &self,
-        context: &RequestContext,
-        handle: &TransactionHandle,
-        confirmations: Vec<super::OwnerAnswer>,
-    ) -> crate::Result<()> {
-        let _ = (context, handle, confirmations);
-        Err(TransactionError::not_supported(
-            "confirming document owners at commit is not supported in this configuration",
-        )
-        .into())
-    }
-
     /// Rollback a transaction, after every request for it that arrived
     /// earlier.
     ///
@@ -405,9 +373,8 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         policy: &str,
-        nonce: Option<acp::PolicyNonce>,
     ) -> crate::Result<String> {
-        let _ = (context, policy, nonce);
+        let _ = (context, policy);
         Err(
             TransactionError::not_supported("DAC policies are not supported in this configuration")
                 .into(),
@@ -434,18 +401,6 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         policy_id: &str,
     ) -> crate::Result<Option<acp::Policy>> {
         let _ = (context, policy_id);
-        Err(
-            TransactionError::not_supported("DAC policies are not supported in this configuration")
-                .into(),
-        )
-    }
-
-    /// The remote ACP's light client status, for the caller `context` names.
-    async fn acp_light_client_status_as(
-        &self,
-        context: &RequestContext,
-    ) -> crate::Result<acp::LightClientStatus> {
-        let _ = context;
         Err(
             TransactionError::not_supported("DAC policies are not supported in this configuration")
                 .into(),

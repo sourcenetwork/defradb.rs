@@ -31,7 +31,7 @@ fn api_calls_make_no_storage_call_off_the_pool() {
 
         let policy_id = node
             .with_identity(identity::Did::new(String::from(OWNER)).unwrap())
-            .add_dac_policy(POLICY_YAML, None)
+            .add_dac_policy(POLICY_YAML)
             .await
             .unwrap();
         node.with_identity(identity::Did::new(String::from(OWNER)).unwrap())

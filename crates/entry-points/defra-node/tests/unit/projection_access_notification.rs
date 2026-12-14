@@ -100,7 +100,7 @@ fn exercise_projected_access_notifications() -> Vec<bool> {
         for permission in [acp::nac::NodePermission::DocumentRead, acp::nac::NodePermission::CollectionGet] {
             node.with_identity(identity::Did::new(user_did.clone()).unwrap()).add_nac_actor_relationship(permission.as_str(), observer_did.as_str()).await.unwrap();
         }
-        let policy = node.with_identity(identity::Did::new(user_did.clone()).unwrap()).add_dac_policy("name: Projected access\nresources:\n  - name: children\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n", None).await.unwrap();
+        let policy = node.with_identity(identity::Did::new(user_did.clone()).unwrap()).add_dac_policy("name: Projected access\nresources:\n  - name: children\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
         node.with_identity(identity::Did::new(user_did.clone()).unwrap()).add_collection(&format!("type AccessChild @policy(id: \"{policy}\", resource: \"children\") {{ name: String }}\ntype AccessParent {{ value: Boolean }}")).await.unwrap();
         let request = |query: &str| QueryRequest::new(query).with_identity(Some(user.did().unwrap()));
         let child = node.execute_request(signer.attach(request("mutation { add_AccessChild(input:{name:\"child\"}) {_docID} }"))).await;

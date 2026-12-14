@@ -235,13 +235,13 @@ where
             &collection.shared_schema(),
             context,
             inputs,
-            db.states_no_owner(collection.schema(), context),
+            false,
         )
         .await?
     };
     #[cfg(not(feature = "native"))]
     let computed: Vec<_> = {
-        let no_owner = db.states_no_owner(collection.schema(), context);
+        let no_owner = false;
         docs.into_iter()
             .map(|(doc, identity)| {
                 let blocks = compute_document_blocks_with_inputs(

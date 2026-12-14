@@ -7,14 +7,6 @@ use crate::write::create::{self as pipeline, Created};
 use crate::write::prepare::prepared_identity;
 use crate::write::WriteStores;
 
-struct AcpRegistration {
-    acp: Arc<dyn acp::DocumentACP>,
-    creator: identity::Did,
-    policy_id: String,
-    resource_name: String,
-    bearer_token: Option<String>,
-}
-
 struct CreateRetryAttempt<S>
 where
     S: Store,
@@ -24,7 +16,6 @@ where
     collection: Collection,
     docs: Vec<(Document, ComputedBlocks)>,
     context: RequestContext,
-    acp_registration: Option<AcpRegistration>,
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
 }
 
@@ -54,37 +45,6 @@ impl<S> AutoCommitMutator<S>
 where
     S: Store + 'static,
 {
-    /// The registration an external ACP is owed for a create by the request's
-    /// creator, settled once the create commits.
-    fn owed_acp_registration(
-        &self,
-        context: &RequestContext,
-        collection: &Collection,
-    ) -> query::error::Result<Option<AcpRegistration>> {
-        match (
-            collection.schema().policy.as_ref(),
-            context.creator(),
-            self.db.document_acp().cloned(),
-        ) {
-            (Some(policy), Some(creator), Some(acp)) if !acp.supports_transactions() => {
-                let creator = identity::Did::new(creator).map_err(|error| {
-                    query::error::QueryError::execution(format!(
-                        "invalid mutation creator DID: {error}"
-                    ))
-                })?;
-                let request_bearer_token = context.bearer_token_for(creator.as_str());
-                Ok(Some(AcpRegistration {
-                    acp,
-                    creator,
-                    policy_id: policy.id.clone(),
-                    resource_name: policy.resource_name.clone(),
-                    bearer_token: request_bearer_token,
-                }))
-            }
-            _ => Ok(None),
-        }
-    }
-
     pub(super) async fn create_with_resolved_inputs(
         &self,
         context: &RequestContext,
@@ -131,8 +91,8 @@ where
                 Err(query::error::QueryError::NeedsInput(request)) => {
                     inputs
                         .answer_wave(&request, |wave| {
-                            crate::write::prepare::resolve_inputs_with_projection(
-                                &self.db, context, &inputs, wave,
+                            crate::write::prepare::resolve_inputs(
+                                &self.db, context, wave,
                             )
                         })
                         .await?;
@@ -243,7 +203,7 @@ where
                 identity,
                 context,
                 self.prepared_inputs.as_ref(),
-                self.db.states_no_owner(collection.schema(), context),
+                false,
             )?;
             vec![(doc, blocks)]
         } else {
@@ -260,14 +220,12 @@ where
             .collect()
         };
 
-        let acp_registration = self.owed_acp_registration(context, &collection)?;
         let attempt = CreateRetryAttempt {
             db: Arc::clone(&self.db),
             collection_name: collection_name.to_string(),
             collection: collection.clone(),
             docs,
             context: context.clone(),
-            acp_registration,
             prepared_inputs: Some(self.prepared_inputs.clone().unwrap_or_default()),
         };
         let result = self
@@ -321,7 +279,6 @@ where
         let datastore = crate::txn::bind_projection(
             datastore,
             &attempt.context,
-            attempt.prepared_inputs.as_ref(),
         );
         let systemstore = txn.systemstore().map_err(|error| {
             query::error::QueryError::execution(format!("failed to get systemstore: {error}"))
@@ -390,17 +347,6 @@ where
             }
         };
         for created in &created {
-            if let Some(registration) = attempt.acp_registration.as_ref() {
-                txn.owe_acp_registration(acp::CommitRegistration::new(
-                    Arc::clone(&registration.acp),
-                    registration.creator.clone(),
-                    registration.bearer_token.clone(),
-                    registration.policy_id.clone(),
-                    registration.resource_name.clone(),
-                    created.doc_id.to_string(),
-                ))
-                .map_err(crate::error::commit_query_error)?;
-            }
             if let Some(bus) = self.db.event_bus().cloned() {
                 let collection_id = collection.collection_id().to_string();
                 let doc_id = created.doc_id.to_string();

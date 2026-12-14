@@ -85,7 +85,6 @@ pub struct Planner {
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
     /// Optional ACP for permission filtering in plans
     acp: Option<Arc<dyn DocumentACP>>,
-    pub(super) acp_registration_projection: Option<Arc<crate::txn::AcpRegistrationProjection>>,
     /// Identity for ACP permission checks
     identity_did: Option<Did>,
     /// The request's DAC bypass (`RequestContext::dac_bypass`); that of
@@ -141,7 +140,6 @@ impl Planner {
             chunk_cuts: None,
             lens_store: None,
             acp: None,
-            acp_registration_projection: None,
             identity_did: None,
             dac_bypass: defra_core::RequestContext::ambient().dac_bypass(),
             strict_access: false,
@@ -214,14 +212,6 @@ impl Planner {
         self
     }
 
-    pub fn with_acp_registration_projection(
-        mut self,
-        projection: Option<Arc<crate::txn::AcpRegistrationProjection>>,
-    ) -> Self {
-        self.acp_registration_projection = projection;
-        self
-    }
-
     pub fn with_read_validator(
         mut self,
         validator: Option<Arc<dyn crate::access_hooks::ReadValidator>>,
@@ -285,13 +275,7 @@ impl Planner {
         }
         let acp = self.acp_read(collection);
         let app = self.app_read(collection);
-        PermissionFilterNode::wrap_with_projection_and_inputs(
-            plan,
-            acp,
-            app,
-            self.acp_registration_projection.clone(),
-            self.retry_inputs.clone(),
-        )
+        PermissionFilterNode::wrap(plan, acp, app)
     }
 
     /// Get a collection by name or CollectionID.

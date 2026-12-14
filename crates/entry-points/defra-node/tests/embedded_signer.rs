@@ -271,7 +271,6 @@ fn selected_signer_does_not_bypass_document_acp() {
         let owner_node = node.with_identity(identity::Did::new(owner.clone()).unwrap());
         let policy = owner_node.add_dac_policy(
             "name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n",
-            None,
         ).await.unwrap();
         owner_node.add_collection(&format!("type Protected @policy(id: \"{policy}\", resource: \"rows\") {{ value: String }}")).await.unwrap();
         let signer = EmbeddedSigner::from_config(owner_key).unwrap();

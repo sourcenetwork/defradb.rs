@@ -95,8 +95,8 @@ where
                 Err(query::QueryError::Transaction(TransactionError::NeedsInput(request))) => {
                     inputs
                         .answer_wave(&request, |wave| {
-                            crate::write::prepare::resolve_inputs_with_projection(
-                                &self.db, owner, &inputs, wave,
+                            crate::write::prepare::resolve_inputs(
+                                &self.db, owner, wave,
                             )
                         })
                         .await
@@ -353,100 +353,6 @@ where
         .await
     }
 
-    async fn commit_unless_told_as(
-        &self,
-        context: &RequestContext,
-        handle: &TransactionHandle,
-    ) -> query::Result<Vec<query::prepared::PreparedInputRequest>> {
-        let id = TxnId::parse(handle).ok_or_else(|| {
-            TransactionError::not_found(format!("transaction '{handle}' not found"))
-        })?;
-        let label = handle.to_string();
-        let queued = Instant::now();
-        self.gated_unless_kept(
-            async {
-                let outcome = self
-                    .owners()
-                    .map_err(|error| unavailable(error, handle))?
-                    .outcome_status(id, &self.caller(context));
-                if let Some(outcome) = outcome.as_ref() {
-                    crate::txn::owner::Outcome::store_committing_if_open(outcome);
-                }
-                self.owners()
-                    .map_err(|error| unavailable(error, handle))?
-                    .finish_unless(id, &self.caller(context), move |owned, token| {
-                        Box::pin(async move {
-                            report_slow_phase("commit", "queue", queued);
-                            let started = Instant::now();
-                            let ending = match owned.commit_unless_told(token).await {
-                                crate::txn::owner::Ending::Ended(result) => {
-                                    let result =
-                                        result.map_err(|error| commit_error(&label, error));
-                                    if let Some(outcome) = outcome.as_ref() {
-                                        crate::txn::owner::Outcome::of(&result).store(outcome);
-                                    }
-                                    crate::txn::owner::Ending::Ended(result)
-                                }
-                                crate::txn::owner::Ending::Kept(owned, result) => {
-                                    if let Some(outcome) = outcome.as_ref() {
-                                        crate::txn::owner::Outcome::Open.store(outcome);
-                                    }
-                                    crate::txn::owner::Ending::Kept(
-                                        owned,
-                                        result.map_err(|error| commit_error(&label, error)),
-                                    )
-                                }
-                            };
-                            report_slow_phase("commit", "execute", started);
-                            ending
-                        })
-                    })
-                    .await
-                    .map_err(|error| self.commit_unavailable(context, id, error, handle))?
-            },
-            |outcome| matches!(outcome, Ok(requests) if !requests.is_empty()),
-        )
-        .await
-    }
-
-    async fn commit_confirmed_as(
-        &self,
-        context: &RequestContext,
-        handle: &TransactionHandle,
-        confirmations: Vec<query::txn::OwnerAnswer>,
-    ) -> query::Result<()> {
-        let id = TxnId::parse(handle).ok_or_else(|| {
-            TransactionError::not_found(format!("transaction '{handle}' not found"))
-        })?;
-        let label = handle.to_string();
-        self.gated(async {
-            let outcome = self
-                .owners()
-                .map_err(|error| unavailable(error, handle))?
-                .outcome_status(id, &self.caller(context));
-            if let Some(outcome) = outcome.as_ref() {
-                crate::txn::owner::Outcome::store_committing_if_open(outcome);
-            }
-            self.owners()
-                .map_err(|error| unavailable(error, handle))?
-                .finish(id, &self.caller(context), move |owned, token| {
-                    Box::pin(async move {
-                        let result = owned
-                            .commit_confirmed(token, &confirmations)
-                            .await
-                            .map_err(|error| commit_error(&label, error));
-                        if let Some(outcome) = outcome.as_ref() {
-                            crate::txn::owner::Outcome::of(&result).store(outcome);
-                        }
-                        result
-                    })
-                })
-                .await
-                .map_err(|error| self.commit_unavailable(context, id, error, handle))?
-        })
-        .await
-    }
-
     async fn add_collection_as(
         &self,
         context: &RequestContext,
@@ -651,16 +557,8 @@ where
         &self,
         context: &RequestContext,
         policy: &str,
-        nonce: Option<acp::PolicyNonce>,
     ) -> query::Result<String> {
-        let added = match nonce {
-            Some(nonce) => {
-                self.db
-                    .add_dac_policy_with_nonce_as(context, policy, nonce)
-                    .await
-            }
-            None => self.db.add_dac_policy_as(context, policy).await,
-        };
+        let added = self.db.add_dac_policy_as(context, policy).await;
         added.map_err(|error| TransactionError::operation(error.to_string()).into())
     }
 
@@ -683,18 +581,6 @@ where
     ) -> query::Result<Option<acp::Policy>> {
         self.db
             .get_dac_policy_as(context, policy_id)
-            .await
-            .map_err(|error| {
-                query::QueryError::from(TransactionError::operation(error.to_string()))
-            })
-    }
-
-    async fn acp_light_client_status_as(
-        &self,
-        context: &RequestContext,
-    ) -> query::Result<acp::LightClientStatus> {
-        self.db
-            .acp_light_client_status_as(context)
             .await
             .map_err(|error| {
                 query::QueryError::from(TransactionError::operation(error.to_string()))

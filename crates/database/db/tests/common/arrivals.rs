@@ -15,7 +15,6 @@ where
             &query::fetcher::DocumentReader {
                 context: &defra_core::RequestContext::default(),
                 acp: &acp,
-                projection: None,
                 identity: &acp::Identity::Anonymous,
             },
         )

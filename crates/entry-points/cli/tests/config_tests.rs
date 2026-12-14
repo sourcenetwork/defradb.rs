@@ -49,7 +49,6 @@ fn cli_with_defaults() -> Cli {
         development: None,
         acp_node_enable: None,
         acp_document_type: None,
-        remote_dac_address: None,
         command: Command::Version(VersionArgs {
             format: "text".to_string(),
             full: false,

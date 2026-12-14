@@ -16,7 +16,6 @@ pub(crate) async fn setup_pinc<S>(
     config: &crate::PincConfig,
     node_identity: Option<Arc<identity::RawIdentity>>,
     document_acp: Arc<dyn acp::DocumentACP>,
-    strict_replicated_doc_access: bool,
     peer_keyring: Option<&crate::PeerKeyring>,
     start_peer_key: Option<&crate::StartPeerKey>,
     scope: edge::Scope,
@@ -60,7 +59,6 @@ where
     endpoint.stream_protocols = stream_protocols;
     endpoint.links = local_links;
     let mut peer_config = PincPeerConfig::new(endpoint, document_acp, scope.edge().clone());
-    peer_config.strict_replicated_doc_access = strict_replicated_doc_access;
     peer_config.sync = config.sync.sync_config();
     peer_config.governance_sweep_interval = config.sync.governance_sweep_interval;
     peer_config.max_merge_depth = config.max_merge_depth;

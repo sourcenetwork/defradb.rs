@@ -14,7 +14,7 @@ use axum::{
 };
 
 use defra_core::RequestContext;
-use identity::auth::{authenticate, Authenticated, Caller, DelegationCheck, Rejection};
+use identity::auth::{authenticate, Authenticated, Rejection};
 use identity::Did;
 
 /// Extractor for identity from Authorization header.
@@ -101,27 +101,12 @@ impl IntoResponse for IdentityExtractionError {
 #[derive(Clone, Debug)]
 pub(crate) struct MiddlewareIdentity(pub Option<Did>);
 
-/// The node's document ACP, as the delegation check [`authenticate`] runs:
-/// a delegation it refuses keeps the ACP's typed cause.
-struct DocumentAcpDelegations<'acp>(Option<&'acp dyn db::Client>);
-
-impl DelegationCheck for DocumentAcpDelegations<'_> {
-    type Error = IdentityExtractionError;
-
-    fn caller_of_delegation(&self, token: &str) -> Option<Result<Caller, IdentityExtractionError>> {
-        let delegated = self.0?.caller_of_delegation(token)?;
-        Some(delegated.map_err(|error| IdentityExtractionError::Delegation(error.into())))
-    }
-}
-
 /// Authenticates a request by its headers. The audiences are the request's
 /// `Host`, lowercased, and `origins`, the hosts of the node's allowed
-/// origins. A delegation the node's document ACP recognises (`delegations`)
-/// is checked by it instead, against the worker and deployment it names.
+/// origins.
 pub(crate) fn authenticate_headers(
     headers: &HeaderMap,
     origins: &[String],
-    delegations: Option<&dyn db::Client>,
 ) -> Result<Authenticated, IdentityExtractionError> {
     let header = headers
         .get(AUTHORIZATION)
@@ -137,7 +122,7 @@ pub(crate) fn authenticate_headers(
         .into_iter()
         .chain(origins.iter().map(String::as_str))
         .collect();
-    authenticate(header, &audiences, &DocumentAcpDelegations(delegations))
+    Ok(authenticate(header, &audiences)?)
 }
 
 /// The audience a token must name to be accepted by a node reached at
@@ -174,7 +159,7 @@ where
         // A route served without the middleware checks against its Host,
         // and acts in the context the request already carries, if any, or
         // in one named by the client's origin header.
-        let authenticated = authenticate_headers(&parts.headers, &[], None)?;
+        let authenticated = authenticate_headers(&parts.headers, &[])?;
         let context = context.unwrap_or_else(|| {
             RequestContext::default()
                 .with_origin(crate::auth_middleware::origin_from_headers(&parts.headers))

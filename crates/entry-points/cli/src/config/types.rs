@@ -205,8 +205,6 @@ impl From<StoreProfile> for storage::StoreProfile {
 ///
 /// - `None`: No document-level access control (default)
 /// - `Local`: Local Zanzibar-based ACP
-/// - `Vera`: Vera ACP
-/// - `VeraEmbedded`: Native Vera ACP from a Vera node this process runs
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
@@ -214,25 +212,6 @@ pub enum AcpDocumentType {
     #[default]
     None,
     Local,
-    #[cfg(feature = "vera")]
-    Vera,
-    #[cfg(feature = "embedded-vera")]
-    #[serde(rename = "vera-embedded")]
-    VeraEmbedded,
-}
-
-impl AcpDocumentType {
-    /// Whether document ACP is decided by vera.rs, by a node reached over
-    /// the network or by one this process runs.
-    pub fn is_vera(self) -> bool {
-        match self {
-            #[cfg(feature = "vera")]
-            AcpDocumentType::Vera => true,
-            #[cfg(feature = "embedded-vera")]
-            AcpDocumentType::VeraEmbedded => true,
-            _ => false,
-        }
-    }
 }
 
 impl std::fmt::Display for AcpDocumentType {
@@ -240,10 +219,6 @@ impl std::fmt::Display for AcpDocumentType {
         match self {
             AcpDocumentType::None => write!(f, "none"),
             AcpDocumentType::Local => write!(f, "local"),
-            #[cfg(feature = "vera")]
-            AcpDocumentType::Vera => write!(f, "vera"),
-            #[cfg(feature = "embedded-vera")]
-            AcpDocumentType::VeraEmbedded => write!(f, "vera-embedded"),
         }
     }
 }
@@ -255,10 +230,6 @@ impl std::str::FromStr for AcpDocumentType {
         match s.to_lowercase().replace('-', "").as_str() {
             "none" | "" => Ok(AcpDocumentType::None),
             "local" => Ok(AcpDocumentType::Local),
-            #[cfg(feature = "vera")]
-            "vera" => Ok(AcpDocumentType::Vera),
-            #[cfg(feature = "embedded-vera")]
-            "veraembedded" => Ok(AcpDocumentType::VeraEmbedded),
             _ => Err(Error::InvalidAcpType(s.to_string())),
         }
     }

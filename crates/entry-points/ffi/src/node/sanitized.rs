@@ -40,11 +40,7 @@ pub(crate) unsafe fn options_json(
     let config = &setup.config;
     let persistent = matches!(setup.store, super::options::StoreLocation::Path(_));
     let p2p = P2pReport::of(transport);
-    let document_acp_type = match config.document_acp {
-        defra_node::DocumentAcpConfig::Local => "local",
-        #[allow(unreachable_patterns)]
-        _ => "remote",
-    };
+    let document_acp_type = "local";
 
     json!({
         "DisableP2P": matches!(transport, defra_node::TransportConfig::None),

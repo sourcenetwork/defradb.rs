@@ -225,17 +225,15 @@ where
                         let policy = policies.get(&collection.collection_id).cloned().flatten();
                         match policy {
                             None => true,
-                            Some(policy) => crate::txn::check_commit_read_access_as(
+                            Some(policy) => crate::txn::check_doc_read_access_as(
                                 &self.context(),
                                 self.acp.as_ref(),
-                                self.acp_registration_projection.as_deref(),
                                 &identity,
                                 &policy.id,
                                 &policy.resource_name,
                                 &collection.collection_id,
                                 collection.is_branchable,
                                 doc_id,
-                                self.retry_inputs.as_ref(),
                             )
                             .await
                             .map_err(|error| {

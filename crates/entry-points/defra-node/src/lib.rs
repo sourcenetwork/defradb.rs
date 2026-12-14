@@ -37,8 +37,6 @@
 #[cfg(feature = "p2p")]
 mod access_hooks;
 mod acp_ops;
-#[cfg(feature = "vera")]
-mod acp_provider;
 mod assemble;
 #[cfg(not(target_arch = "wasm32"))]
 mod background_tasks;
@@ -53,17 +51,7 @@ pub mod config;
 mod db_impls;
 pub mod dense_search;
 mod embedded_signer;
-#[cfg(feature = "embedded-vera")]
-mod embedded_vera;
-#[cfg(feature = "embedded-vera")]
-mod embedded_vera_config;
-#[cfg(feature = "embedded-vera")]
-mod embedded_vera_devices;
-#[cfg(feature = "embedded-vera")]
-mod embedded_vera_switch;
 mod error;
-#[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
-mod foreign_policies;
 #[cfg(feature = "managed-p2p")]
 mod managed_p2p;
 mod network;
@@ -73,8 +61,6 @@ mod node_core;
 mod node_identity;
 
 mod ops;
-#[cfg(feature = "vera")]
-mod owed_drainer;
 #[cfg(test)]
 mod storage_open_tests;
 pub use node_core::IndexListing;
@@ -94,8 +80,6 @@ mod signed_query;
 mod signer_credential;
 mod start_peer_key;
 mod transaction;
-#[cfg(feature = "vera")]
-mod vera_config;
 pub mod version;
 
 use std::sync::Arc;
@@ -108,12 +92,8 @@ pub use access_hooks::AccessHooks;
 /// Re-exported so callers can name `Arc<dyn DocumentACP>` (the type
 /// [`Node::document_acp`] returns) without depending on `acp` directly.
 pub use acp::nac::NodePermission;
-pub use acp::ReplicaGrant;
-pub use acp::{AssignmentPosition, AssignmentQuery, CertifiedAssignments};
-pub use acp::{DocumentACP, DocumentPermission, Identity as AcpIdentity, PolicyNonce};
+pub use acp::{DocumentACP, DocumentPermission, Identity as AcpIdentity};
 pub use acp_ops::transactional::RelationshipChange;
-#[cfg(feature = "vera")]
-pub use acp_provider::DocumentAcpProvider;
 #[cfg(not(target_arch = "wasm32"))]
 pub use background_tasks::BackgroundTasks;
 pub use coding_search::{
@@ -129,12 +109,11 @@ pub use config::PincConfig;
 #[cfg(feature = "p2p")]
 pub use config::SyncTuning;
 pub use config::{
-    ActionStartGateHandle, CommitGateHandle, DocumentAcpConfig, IndexBuildGateHandle, NodeConfig,
+    ActionStartGateHandle, CommitGateHandle, IndexBuildGateHandle, NodeConfig,
     NodeSigning, Persistence, ReplicationFilterHandle, SigningKey, TransportConfig,
 };
 /// The hook [`NodeBuilder::with_index_build_gate`] takes.
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
-pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
 /// The hook [`NodeBuilder::with_action_start_gate`] takes.
 pub use db::{ActionStartGate, ActionStartWait};
 pub use db::{CommitGate, CommitWait, TxnOwnership};
@@ -161,11 +140,6 @@ pub use defra_pinc;
 pub use defra_pinc::{spawn_hub as spawn_pinc_hub, HubConfig as PincHubConfig};
 pub use dense_search::{DenseHybridSearchHit, DenseHybridSearchRequest, DenseHybridSearchResponse};
 pub use embedded_signer::{EmbeddedSigner, EmbeddedSignerError};
-#[cfg(feature = "embedded-vera")]
-pub use embedded_vera_config::{
-    EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDeployment, EmbeddedVeraDevice,
-    EmbeddedVeraNode, EmbeddedVeraPolicy, EmbeddedVeraTrust,
-};
 pub use error::{Error, Result};
 pub use events::EventName;
 pub use keyring;
@@ -190,14 +164,8 @@ pub use storage::WipeTarget;
 pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
-#[cfg(feature = "vera")]
-pub use vera::ForeignHome;
-#[cfg(feature = "vera")]
-pub use vera_config::{VeraActor, VeraConfig};
 /// The embedded Vera host's types: a deployment's key material, the
 /// account's devices, term certificates and what a switch reports.
-#[cfg(feature = "embedded-vera")]
-pub use vera_embedded;
 pub use zeroize::Zeroizing;
 
 use network::NodeEdge;
@@ -208,8 +176,6 @@ pub struct Node {
     txn_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
     nac_manager: Arc<dyn db::NacManagerApi>,
     local_zanzibar_store: Option<Arc<dyn acp::ZanzibarStore>>,
-    #[cfg(feature = "vera")]
-    vera_acp: Option<Arc<vera::VeraDocumentACP>>,
     query_limits: QueryLimits,
     runner: Arc<dyn QueryExecutor>,
     #[cfg(feature = "http")]
@@ -237,15 +203,8 @@ pub struct Node {
     /// The Vera node this node runs for document ACP. Shutdown stops it; a
     /// node dropped without [`Node::shutdown`] drops it here, which tells it
     /// to stop and waits for nothing.
-    #[cfg(feature = "embedded-vera")]
-    embedded_vera: Option<vera_embedded::HostedNode>,
-    #[cfg(feature = "embedded-vera")]
-    embedded_vera_trust: Option<EmbeddedVeraTrust>,
-    #[cfg(feature = "embedded-vera")]
-    embedded_vera_rpc_addr: Option<std::net::SocketAddr>,
     /// Document ACP is a remote provider: its calls reach the network, so
     /// they stay where they are made.
-    remote_acp: bool,
     #[cfg(not(target_arch = "wasm32"))]
     transaction_stats: Option<storage::TransactionStatsHandle>,
     /// Vector index rebuild, downsample view refresh, Prolly node reclaim,
@@ -757,54 +716,19 @@ impl Node {
     }
 
     /// The Vera document ACP; `None` under local ACP.
-    #[cfg(feature = "vera")]
-    pub fn vera_acp(&self) -> Option<&Arc<vera::VeraDocumentACP>> {
-        self.vera_acp.as_ref()
-    }
 
     /// What another node of the same account needs to verify against the
     /// Vera deployment this node runs; `None` when it runs none.
-    #[cfg(feature = "embedded-vera")]
-    pub fn embedded_vera_trust(&self) -> Option<&EmbeddedVeraTrust> {
-        self.embedded_vera_trust.as_ref()
-    }
 
     /// The Vera node this node runs for document ACP, for a host that moves
     /// the deployment's active role between the account's devices
     /// ([`EmbeddedVeraDevice`]). Document ACP reaches whichever node a switch
     /// leaves running. `None` when this node runs no Vera node.
-    #[cfg(feature = "embedded-vera")]
-    pub fn embedded_vera(&self) -> Option<&EmbeddedVeraNode> {
-        self.embedded_vera.as_ref()
-    }
 
     /// The address bound at startup when the hosted Vera deployment serves JSON-RPC.
-    #[cfg(feature = "embedded-vera")]
-    pub fn embedded_vera_rpc_addr(&self) -> Option<std::net::SocketAddr> {
-        self.embedded_vera_rpc_addr
-    }
 
     /// The address the hosted Vera node's consensus listener is bound to,
     /// with the port the system chose for port 0
-    /// ([`EmbeddedVeraNode::consensus_addr`]): where the account's other
-    /// devices reach it, unless [`EmbeddedVeraConfig::dialable`] announces
-    /// another address. A switch keeps it. `None` when this node runs no
-    /// Vera node.
-    #[cfg(feature = "embedded-vera")]
-    pub fn embedded_vera_consensus_addr(&self) -> Option<std::net::SocketAddr> {
-        self.embedded_vera
-            .as_ref()
-            .map(vera_embedded::HostedNode::consensus_addr)
-    }
-
-    /// How many registrations and relationship changes this node still owes
-    /// its external document ACP provider, split between retryable and parked
-    /// entries. Returns zeros under local ACP.
-    pub async fn owed_acp_count(&self) -> Result<acp::OwedCount> {
-        let acp = self.ops().document_acp;
-        self.on_acp(move || async move { Ok(acp.owed_count().await?) })
-            .await
-    }
 
     /// The limits queries on this node run under.
     pub fn query_limits(&self) -> QueryLimits {
@@ -960,16 +884,6 @@ impl Node {
         // runtime still times the wait.
         // A failed stop is returned once the rest of the teardown has run: the
         // Vera node may still hold its directory.
-        #[cfg(feature = "embedded-vera")]
-        let vera_stopped = match &self.embedded_vera {
-            Some(vera) => vera.stop().await,
-            None => Ok(()),
-        };
-        #[cfg(feature = "embedded-vera")]
-        match &vera_stopped {
-            Ok(()) => tracing::info!("embedded Vera node stopped"),
-            Err(error) => tracing::warn!(%error, "embedded Vera node did not stop cleanly"),
-        }
 
         // Stop accepting the rest of the node's network work and drain what is
         // in flight.
@@ -1056,8 +970,6 @@ impl Node {
         self.shutdown_notify.notify_waiters();
         tracing::info!("node shutdown: complete");
         closed.map_err(Error::from)?;
-        #[cfg(feature = "embedded-vera")]
-        vera_stopped?;
         Ok(())
     }
 
@@ -1508,41 +1420,9 @@ mod administrative_relationship_tests;
 #[path = "../tests/unit/delegated_relationship.rs"]
 mod delegated_relationship_tests;
 
-#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
-#[path = "../tests/unit/staged_relationship.rs"]
-mod staged_relationship_tests;
-
-#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
-#[path = "../tests/unit/transfer_owner.rs"]
-mod transfer_owner_tests;
-
-#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
-#[path = "../tests/unit/remote_owner_observation.rs"]
-mod remote_owner_observation_tests;
-
-#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
-#[path = "../tests/unit/strict_access_reads.rs"]
-mod strict_access_reads_tests;
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/unit/verified_create.rs"]
 mod verified_create_tests;
-
-#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
-#[path = "../tests/unit/verified_remote.rs"]
-mod verified_remote_tests;
-
-#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
-#[path = "../tests/unit/verified_edit.rs"]
-mod verified_edit_tests;
-
-#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
-#[path = "../tests/unit/owed_report.rs"]
-mod owed_report_tests;
-
-#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
-#[path = "../tests/unit/vera_mode_signing.rs"]
-mod vera_mode_signing_tests;
 
 #[cfg(all(test, feature = "http"))]
 mod http_signing_tests;
@@ -1550,10 +1430,6 @@ mod http_signing_tests;
 #[cfg(all(test, feature = "http"))]
 #[path = "../tests/unit/http_acp.rs"]
 mod http_acp_tests;
-
-#[cfg(all(test, feature = "http", feature = "vera", not(target_arch = "wasm32")))]
-#[path = "../tests/unit/http_staged_relationship.rs"]
-mod http_staged_relationship_tests;
 
 #[cfg(all(test, feature = "http"))]
 mod router_transform_tests;

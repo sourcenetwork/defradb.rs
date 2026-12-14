@@ -296,14 +296,8 @@ macro_rules! standalone_ops {
 
             /// Add the YAML `policy` with the scope's identity as its creator,
             /// and return its ID. Go's `AddDACPolicy`: without an identity
-            /// there is no creator. With a `nonce` the ID is the one the
-            /// remote ACP (vera.rs) derives from the definition, the creator
-            /// and the nonce, so sending it again returns the same policy; a
-            /// node on local ACP refuses a nonce.
-            fn add_dac_policy(
-                policy: &str,
-                nonce: Option<acp::PolicyNonce>,
-            ) -> crate::Result<String>;
+            /// there is no creator.
+            fn add_dac_policy(policy: &str) -> crate::Result<String>;
 
             /// Add the YAML `policy` with the local policy ID built from
             /// `counter`, so peers that join a policy-bound collection
@@ -315,14 +309,6 @@ macro_rules! standalone_ops {
 
             /// The DAC policy `policy_id`; `None` when no ACP has it.
             fn get_dac_policy(policy_id: &str) -> crate::Result<Option<acp::Policy>>;
-
-            /// The remote ACP's light client status.
-            fn acp_light_client_status() -> crate::Result<acp::LightClientStatus>;
-
-            /// The certified assignments `query` selects.
-            fn certified_assignments(
-                query: acp::AssignmentQuery,
-            ) -> crate::Result<acp::CertifiedAssignments>;
 
             /// The node's NAC status. Go's `GetNACStatus`.
             fn nac_status() -> crate::Result<acp::nac::NacStatus>;
@@ -371,47 +357,11 @@ macro_rules! standalone_ops {
             /// its end if its caller stops waiting. Go's `BasicImport`.
             fn import_backup(data: &str) -> crate::Result<()>;
 
-            /// What `actor` still owes the remote document ACP provider, for
-            /// that actor or the node's principal.
-            fn owed_acp(actor: &str) -> crate::Result<Vec<acp::OwedEntry>>;
-
-            /// Send what `actor` owes the remote document ACP provider now,
-            /// for that actor or the node's principal, and return what it
-            /// still owes afterwards: on an embedded Vera backup, the listing
-            /// with nothing settled.
-            fn send_owed_acp(actor: &str) -> crate::Result<Vec<acp::OwedEntry>>;
-
-            /// Wait, for at most `deadline`, until what the committed
-            /// transaction `txn` owes the provider is settled or has come to
-            /// rest, and say which.
-            fn await_owed_acp(
-                txn: defra_core::TxnId,
-                deadline: std::time::Duration,
-            ) -> crate::Result<acp::OwedWait>;
-
-            /// Hand in a fresh `credential` for the owed `entry`, and say what
-            /// the provider made of it.
-            fn reauthorize_owed_acp(
-                entry: &acp::OwedRef,
-                credential: crate::SignerCredential,
-            ) -> crate::Result<acp::OwedOutcome>;
-
-            /// Abandon the refused owed change `seq` the scope's identity
-            /// staged.
-            fn abandon_owed_acp_change(seq: u64) -> crate::Result<()>;
-
             /// Load canonical signed-block material after applying document
             /// ACP for the scope's identity. The caller must independently
             /// verify both CIDs and the detached signature before trusting
             /// the returned signer.
             fn authorized_signed_block_bytes(cid: &str) -> crate::Result<(Vec<u8>, Vec<u8>)>;
-
-            /// Restore the shared transport collection `sdl` defines on the
-            /// device `selection` proves, acting as that device.
-            fn restore_shared_transport_collection(
-                sdl: &str,
-                selection: acp::TransportSentinelQuery,
-            ) -> crate::Result<Vec<schema::CollectionVersion>>;
 
             /// The node's P2P addresses; none without P2P.
             #[cfg(feature = "managed-p2p")]

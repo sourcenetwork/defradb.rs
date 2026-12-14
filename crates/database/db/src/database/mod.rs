@@ -306,7 +306,6 @@ where
     pub(crate) reindex_settlements: crate::definition::migration::Settlements,
     document_projector: regolith::sync::OnceCell<Arc<crate::document_projection::BoundProjection>>,
     /// The actor and document ACP the installed projector was bound to.
-    projection_binding: regolith::sync::OnceCell<ProjectionBinding>,
     /// Event bus for subscription notifications.
     event_bus: Option<Arc<dyn Bus>>,
     /// Lens transform store for schema migrations: `committed_lenses`, as a
@@ -369,7 +368,6 @@ where
     merge_governance: regolith::sync::OnceCell<crate::merge::governance::MergeGovernance>,
     /// Which replicated documents this node registers with a remote ACP
     /// provider. Set once, before replication starts.
-    replica_registration: regolith::sync::OnceCell<Arc<crate::merge::ReplicaRegistration>>,
     /// Told about each composite a local write commits, so composites deferred
     /// awaiting what the write created are released.
     local_commit_release:
@@ -436,7 +434,6 @@ where
             )),
             schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
             document_projector: regolith::sync::OnceCell::new(),
-            projection_binding: regolith::sync::OnceCell::new(),
             event_bus: None,
             lens_store,
             committed_lenses,
@@ -453,7 +450,6 @@ where
             node_access_writes: regolith::sync::OnceCell::new(),
             dac_policies: regolith::sync::OnceCell::new(),
             merge_governance: regolith::sync::OnceCell::new(),
-            replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
@@ -517,7 +513,6 @@ where
             )),
             schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
             document_projector: regolith::sync::OnceCell::new(),
-            projection_binding: regolith::sync::OnceCell::new(),
             event_bus: None,
             lens_store,
             committed_lenses,
@@ -534,7 +529,6 @@ where
             node_access_writes: regolith::sync::OnceCell::new(),
             dac_policies: regolith::sync::OnceCell::new(),
             merge_governance: regolith::sync::OnceCell::new(),
-            replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
@@ -697,43 +691,13 @@ where
     }
 
     /// Install the node's document authorization provider before serving
-    /// mutations. A non-transactional provider is gated by the registrations
-    /// creates owe it (see [`acp::ExternalDocumentAcp`]) unless it already is.
-    pub fn set_document_acp(&self, provider: Arc<dyn acp::DocumentACP>)
-    where
-        S: 'static,
-    {
-        let provider: Arc<dyn acp::DocumentACP> =
-            if provider.supports_transactions() || provider.settles_owed_registrations() {
-                provider
-            } else {
-                Arc::new(acp::ExternalDocumentAcp::new(
-                    provider,
-                    Arc::clone(&self.store),
-                ))
-            };
+    /// mutations.
+    pub fn set_document_acp(&self, provider: Arc<dyn acp::DocumentACP>) {
         let _ = self.document_acp.set(provider);
     }
 
     pub fn document_acp(&self) -> Option<&Arc<dyn acp::DocumentACP>> {
         self.document_acp.get()
-    }
-
-    /// Whether a document `context` creates in a collection of `schema`
-    /// states in its first block that it has no owner: the collection is
-    /// under a policy, the node is in Vera mode, the request names nobody
-    /// who would own the document, and the block is signed. The node's peers
-    /// then take the document as public instead of waiting for a
-    /// registration that never comes (`acp::unowned`).
-    pub(crate) fn states_no_owner(
-        &self,
-        schema: &schema::CollectionVersion,
-        context: &defra_core::RequestContext,
-    ) -> bool {
-        schema.policy.is_some()
-            && context.creator().is_none()
-            && context.signing().is_some()
-            && self.document_acp().is_some_and(|acp| acp.vera_mode())
     }
 
     /// Install the KMS service. First call wins (OnceCell); subsequent calls
@@ -821,18 +785,6 @@ where
 
     pub fn merge_governance(&self) -> Option<&crate::merge::governance::MergeGovernance> {
         self.merge_governance.get()
-    }
-
-    /// Register replicated documents of the listed collections with a remote
-    /// ACP provider ([`crate::merge::replica`]). First call wins; set it
-    /// before the merge handler is built.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub fn set_replica_registration(&self, registration: crate::merge::ReplicaRegistration) {
-        let _ = self.replica_registration.set(Arc::new(registration));
-    }
-
-    pub fn replica_registration(&self) -> Option<&Arc<crate::merge::ReplicaRegistration>> {
-        self.replica_registration.get()
     }
 
     /// Install the hook that releases deferred composites awaiting what a
@@ -993,7 +945,6 @@ where
     where
         S: 'static,
     {
-        let (bound_did, bound_acp) = (node_did.clone(), Arc::clone(&document_acp));
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let bound: Arc<crate::document_projection::BoundProjection> =
             Arc::new(crate::document_projection::BoundProjection::new(
@@ -1005,36 +956,7 @@ where
         self.document_projector
             .set(bound)
             .map_err(|_| Error::Other("document projector already installed".into()))?;
-        // Set once with the projector, so they cannot disagree.
-        let _ = self.projection_binding.set(ProjectionBinding {
-            node_did: bound_did,
-            document_acp: bound_acp,
-        });
         Ok(())
-    }
-
-    /// Answer a wave of the projector's remote inputs at the network edge, as
-    /// `context`'s acting identity, keeping prepared authorities in `memo`
-    /// for the next attempt.
-    pub async fn resolve_projection_inputs(
-        &self,
-        context: &defra_core::RequestContext,
-        memo: &query::prepared::PreparedInputMemo,
-        wave: Vec<query::prepared::PreparedInputRequest>,
-    ) -> Result<Vec<Arc<[u8]>>>
-    where
-        S: 'static,
-    {
-        crate::write::prepare::resolve_inputs_with_projection(self, context, memo, wave)
-            .await
-            .map_err(Error::QueryBoundary)
-    }
-
-    /// The actor and document ACP the installed projector acts with: what
-    /// its prepared inputs are resolved through, whatever the database's own
-    /// identity and document ACP are.
-    pub(crate) fn projection_binding(&self) -> Option<&ProjectionBinding> {
-        self.projection_binding.get()
     }
 
     /// Reconcile a trusted projection before exposing the node to requests.
@@ -1046,39 +968,13 @@ where
         let Some(projector) = self.document_projector.get() else {
             return Ok(());
         };
-        // Actorless: the projection and its prepared inputs act as the node
-        // the projector was bound to.
+        // Actorless: the projection acts as the node the projector was
+        // bound to.
         let context = defra_core::RequestContext::default();
-        let inputs = query::prepared::PreparedInputMemo::default();
-        loop {
-            let txn = self.new_txn(false).await?;
-            let result = {
-                let view = txn
-                    .datastore()?
-                    .with_projection_context(&context)
-                    .with_projection_inputs(Arc::new(crate::txn::ProjectionInputs(inputs.clone())));
-                projector.reconcile(&view).await
-            };
-            match result {
-                Ok(()) => return txn.commit().await,
-                Err(Error::Storage(storage::Error::ProjectionAcpInput(request))) => {
-                    txn.discard()?;
-                    let request = query::prepared::PreparedInputRequest::new(
-                        query::prepared::PreparedInputKind::ProjectionAcp,
-                        request.into_bytes(),
-                    );
-                    inputs
-                        .answer_wave(&request, |wave| {
-                            crate::write::prepare::resolve_inputs_with_projection(
-                                self, &context, &inputs, wave,
-                            )
-                        })
-                        .await
-                        .map_err(|error| Error::Other(error.to_string()))?;
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        let txn = self.new_txn(false).await?;
+        let view = txn.datastore()?.with_projection_context(&context);
+        projector.reconcile(&view).await?;
+        txn.commit().await
     }
 
     pub(crate) fn vector_codes(&self) -> &crate::index::vector::engine::diskann::CodeCaches {
@@ -1300,12 +1196,6 @@ where
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod close_tests;
-
-/// The actor and document ACP a document projector was installed with.
-pub(crate) struct ProjectionBinding {
-    pub(crate) node_did: identity::Did,
-    pub(crate) document_acp: Arc<dyn acp::DocumentACP>,
-}
 
 pub(crate) trait ReadLentCallback<S, T, Fut>: FnOnce(crate::txn::LentTxn<S>) -> Fut
 where

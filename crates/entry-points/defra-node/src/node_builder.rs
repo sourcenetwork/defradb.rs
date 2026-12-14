@@ -10,8 +10,6 @@ use crate::assemble::{assemble, Extras};
 use crate::config::{NodeConfig, NodeSigning, Persistence, SigningKey, TransportConfig};
 #[cfg(feature = "p2p")]
 use crate::AccessHooks;
-#[cfg(feature = "vera")]
-use crate::DocumentAcpConfig;
 #[cfg(feature = "http")]
 use crate::HttpConfig;
 use crate::Node;
@@ -61,7 +59,7 @@ pub struct NodeBuilder {
     crdts: Vec<crdt::Registration>,
     txn_ownership: db::TxnOwnership,
     document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
-    replica_registration: Option<db::merge::ReplicaRegistration>,
+
     #[cfg(all(test, feature = "p2p"))]
     kms_transport_wrapper: Option<crate::assemble::TestKmsTransportWrapper>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -194,10 +192,6 @@ impl NodeBuilder {
         if let Some(path) = self.data_path.as_ref() {
             owned_dirs.push(db::compiled_queries::cache_dir_in(path));
         }
-        #[cfg(feature = "embedded-vera")]
-        if let crate::DocumentAcpConfig::EmbeddedVera(vera) = &self.config.document_acp {
-            owned_dirs.extend([vera.data_dir.clone(), vera.worker_dir.clone()]);
-        }
         Ok(storage::WipeTarget {
             store,
             owned_dirs,
@@ -212,20 +206,6 @@ impl NodeBuilder {
         projector: Arc<dyn db::DocumentMutationProjector>,
     ) -> Self {
         self.document_projector = Some(projector);
-        self
-    }
-
-    /// Register replicated documents of the listed collections with the
-    /// node's remote ACP provider (Vera): a document whose creator is not one
-    /// of the deployment's own actors is registered by this node as its
-    /// provider's actor, with the grants `registration` asks for its creator,
-    /// before its genesis merges. Off by default; a local provider and an
-    /// unlisted collection are not affected.
-    pub fn with_replica_registration(
-        mut self,
-        registration: db::merge::ReplicaRegistration,
-    ) -> Self {
-        self.replica_registration = Some(registration);
         self
     }
 
@@ -376,11 +356,6 @@ impl NodeBuilder {
     /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
     ///
     /// Requires the `vera` feature (on by default).
-    #[cfg(feature = "vera")]
-    pub fn with_vera(mut self, config: crate::VeraConfig) -> Self {
-        self.config.document_acp = DocumentAcpConfig::Vera(config);
-        self
-    }
 
     /// Use a document ACP provider the host built, for example one over a
     /// Vera node it runs itself. The node wires it as it wires
@@ -393,11 +368,6 @@ impl NodeBuilder {
     /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
     ///
     /// Requires the `vera` feature (on by default).
-    #[cfg(feature = "vera")]
-    pub fn with_document_acp_provider(mut self, provider: crate::DocumentAcpProvider) -> Self {
-        self.config.document_acp = DocumentAcpConfig::Provider(provider);
-        self
-    }
 
     /// Run a single-validator Vera node in this process and use it for
     /// document ACP. The node starts before document ACP is set up and stops
@@ -409,11 +379,6 @@ impl NodeBuilder {
     /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
     ///
     /// Requires the `embedded-vera` feature.
-    #[cfg(feature = "embedded-vera")]
-    pub fn with_embedded_vera(mut self, config: crate::EmbeddedVeraConfig) -> Self {
-        self.config.document_acp = DocumentAcpConfig::EmbeddedVera(Box::new(config));
-        self
-    }
 
     /// Use an identity already registered in DefraDB's process-local signing registry.
     ///
@@ -454,12 +419,6 @@ impl NodeBuilder {
     /// node access control purge), to every caller alike. Off by default.
     pub fn with_development(mut self, development: bool) -> Self {
         self.config.development = development;
-        self
-    }
-
-    /// Set the deadline for looking up remote relationship authority.
-    pub fn with_relationship_lookup_timeout(mut self, timeout: Duration) -> Self {
-        self.config.relationship_lookup_timeout = Some(timeout);
         self
     }
 
@@ -856,7 +815,6 @@ impl NodeBuilder {
             development: self.development(),
             #[cfg(not(target_arch = "wasm32"))]
             wipe_target,
-            replica_registration: self.replica_registration.take(),
             #[cfg(all(test, feature = "p2p"))]
             kms_transport_wrapper: self.kms_transport_wrapper.take(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -959,10 +917,7 @@ impl NodeBuilder {
 
             // A local document ACP is the node's own store: its routes run on
             // the pool, as the node's own calls do.
-            let server = match node.remote_acp {
-                true => server,
-                false => server.with_local_acp(),
-            };
+            let server = server.with_local_acp();
 
             // The node's own DID, however it was configured: a registered
             // identity, or one signing generated or was given a key for.

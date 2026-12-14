@@ -86,7 +86,7 @@ impl Node {
 
         let query_limits = query_limits(config);
 
-        let signs_blocks = config.signs_blocks()?;
+        let signs_blocks = config.signs_blocks();
         let server_config = defra_http::ServerConfig {
             address: api_address,
             allowed_origins: config.api.allowed_origins.clone(),

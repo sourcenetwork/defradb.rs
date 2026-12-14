@@ -371,17 +371,6 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
-    /// Where this fetcher's transaction stages the relationship changes it
-    /// owes `provider`, for a provider that cannot join the transaction but
-    /// keeps what is owed to it. The handle is dropped before the statement
-    /// ends: a savepoint needs every view of the transaction gone.
-    async fn transaction_outbox(
-        &self,
-        _provider: std::sync::Arc<dyn acp::DocumentACP>,
-    ) -> Result<Option<acp::TransactionOutbox>> {
-        Ok(None)
-    }
-
     /// Read the schema visible to this fetcher's transaction.
     async fn transaction_collection(
         &self,
@@ -1096,8 +1085,6 @@ pub struct DocumentReader<'request> {
     /// The provider that decides document access. The fetcher binds it to
     /// the page's transaction when it can be bound.
     pub acp: &'request dyn acp::DocumentACP,
-    /// Registrations the page's transaction still owes the provider.
-    pub projection: Option<&'request crate::txn::AcpRegistrationProjection>,
     /// The caller.
     pub identity: &'request acp::Identity,
 }

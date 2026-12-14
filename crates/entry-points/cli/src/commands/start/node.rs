@@ -25,20 +25,14 @@ pub(super) struct ServerSetup {
     pub downsample_task: Option<db::Background>,
     pub vector_rebuild_task: Option<db::Background>,
     pub deferred_index_task: Option<db::Background>,
-    #[cfg(feature = "vera")]
-    pub refused_create_cleanup: Option<db::Background>,
     pub txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
-    pub owed_drainer: Option<workers::Background>,
     pub http_server: defra_http::Server,
     pub http_scope: edge::Scope,
     #[cfg(feature = "postgres")]
     pub pg_server: Option<pg_compat::PgServer>,
     #[cfg(feature = "postgres")]
     pub pg_scope: edge::Scope,
-    /// The Vera node started for document ACP.
-    #[cfg(feature = "embedded-vera")]
-    pub embedded_vera: Option<vera_embedded::HostedNode>,
 }
 
 /// DefraDB Node
@@ -54,11 +48,9 @@ pub struct Node {
     pub(super) downsample_task: Option<db::Background>,
     pub(super) vector_rebuild_task: Option<db::Background>,
     pub(super) deferred_index_task: Option<db::Background>,
-    #[cfg(feature = "vera")]
-    pub(super) refused_create_cleanup: Option<db::Background>,
     pub(super) txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
-    pub(super) owed_drainer: Option<workers::Background>,
+
     pub(super) http_server: Option<defra_http::Server>,
     /// A listener the caller bound for the HTTP server, served in place of
     /// binding the configured address.
@@ -68,10 +60,6 @@ pub struct Node {
     /// Where the PostgreSQL server's work runs, drained at shutdown.
     #[cfg(feature = "postgres")]
     pub(super) pg_scope: edge::Scope,
-    /// The Vera node this process runs for document ACP, stopped at shutdown
-    /// once nothing asks it for a decision any more.
-    #[cfg(feature = "embedded-vera")]
-    pub(super) embedded_vera: Option<vera_embedded::HostedNode>,
     #[cfg(feature = "postgres")]
     pub(super) pg_server: Option<pg_compat::PgServer>,
     /// Shutdown signal sender (for tests)
@@ -213,8 +201,6 @@ impl Node {
         edge: &edge::Edge,
     ) -> Result<ServerSetup> {
         info!("Using unified ACP store (namespace isolated in main database)");
-        let acp_store: Arc<dyn acp::AcpStore> =
-            Arc::new(acp::PersistentAcpStore::from_store(store.clone()));
         let zanzibar_store: Arc<dyn acp::ZanzibarStore> =
             Arc::new(acp::PersistentZanzibarStore::from_store(store.clone()));
         Self::init_store_and_server(
@@ -222,7 +208,6 @@ impl Node {
             config,
             peer_seed,
             user_identity,
-            acp_store,
             zanzibar_store,
             node_identity,
             se_key,
@@ -254,8 +239,6 @@ impl Node {
     ) -> Result<Self> {
         config.discover_api_certificates();
         config.api.validate()?;
-        #[cfg(feature = "vera")]
-        super::server_acp::require_vera_identity_key(&config, user_identity.as_deref())?;
         // Reject invalid TLS before starting stores or background tasks.
         let tls = if config.api.tls_enabled() {
             Some(
@@ -313,8 +296,6 @@ impl Node {
                 let backend = storage::RegolithStore::open_with_options("memory", options)?;
                 let store = storage::DynStore::new(Arc::new(backend));
                 let store = Arc::new(store);
-                let acp_store: Arc<dyn acp::AcpStore> =
-                    Arc::new(acp::PersistentAcpStore::from_store(store.clone()));
                 let zanzibar_store: Arc<dyn acp::ZanzibarStore> =
                     Arc::new(acp::PersistentZanzibarStore::from_store(store.clone()));
 
@@ -323,7 +304,6 @@ impl Node {
                     &config,
                     peer_seed,
                     user_identity.clone(),
-                    acp_store,
                     zanzibar_store,
                     node_identity.clone(),
                     se_key,
@@ -383,17 +363,12 @@ impl Node {
             downsample_task: servers.downsample_task,
             vector_rebuild_task: servers.vector_rebuild_task,
             deferred_index_task: servers.deferred_index_task,
-            #[cfg(feature = "vera")]
-            refused_create_cleanup: servers.refused_create_cleanup,
             txn_cleanup_task: servers.txn_cleanup_task,
-            owed_drainer: servers.owed_drainer,
             http_server: Some(servers.http_server),
             http_listener: None,
             http_scope: servers.http_scope,
             #[cfg(feature = "postgres")]
             pg_scope: servers.pg_scope,
-            #[cfg(feature = "embedded-vera")]
-            embedded_vera: servers.embedded_vera,
             #[cfg(feature = "postgres")]
             pg_server: servers.pg_server,
             shutdown_tx,

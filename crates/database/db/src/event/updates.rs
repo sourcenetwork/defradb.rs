@@ -110,7 +110,6 @@ where
     let reader = DocumentReader {
         context: reader.context,
         acp: bound.as_deref().unwrap_or(reader.acp),
-        projection: reader.projection,
         identity: reader.identity,
     };
     let mut gate = super::gate::Gate::new(txn, &collection, &reader)?;

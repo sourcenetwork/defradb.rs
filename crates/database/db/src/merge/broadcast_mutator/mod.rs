@@ -611,10 +611,6 @@ where
         }))
     }
 
-    fn acp_registration_projection(&self) -> Option<Arc<query::txn::AcpRegistrationProjection>> {
-        self.inner.acp_registration_projection()
-    }
-
     fn manages_external_acp_hooks(&self) -> bool {
         self.inner.manages_external_acp_hooks()
     }
@@ -628,13 +624,6 @@ where
         callback: storage::corekv::CommitHook,
     ) -> query::error::Result<()> {
         self.inner.register_ordered_async_hook(callback).await
-    }
-
-    async fn owe_acp_registration(
-        &self,
-        registration: acp::CommitRegistration,
-    ) -> query::error::Result<()> {
-        self.inner.owe_acp_registration(registration).await
     }
 
     async fn resolve_prepared_input(

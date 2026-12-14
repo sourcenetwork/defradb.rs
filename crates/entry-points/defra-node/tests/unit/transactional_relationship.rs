@@ -19,7 +19,7 @@ async fn fixture() -> (Node, String) {
     let node = Node::builder().build().await.unwrap();
     let policy = node
         .with_identity(identity::Did::new(OWNER).unwrap())
-        .add_dac_policy(POLICY, None)
+        .add_dac_policy(POLICY)
         .await
         .unwrap();
     node.with_identity(identity::Did::new(OWNER).unwrap())
@@ -318,7 +318,7 @@ fn a_transaction_checks_get_collection_as_the_autocommit_route_does() {
 fn revoking_a_manager_conflicts_with_its_pending_relationship_grant() {
     workers::block_on(async {
         let node = Node::builder().build().await.unwrap();
-        let policy = node.with_identity(identity::Did::new(OWNER).unwrap()).add_dac_policy("name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n      - name: manager\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n", None).await.unwrap();
+        let policy = node.with_identity(identity::Did::new(OWNER).unwrap()).add_dac_policy("name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n      - name: manager\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
         node.with_identity(identity::Did::new(OWNER).unwrap()).add_collection(&format!("type Record @policy(id: \"{policy}\", resource: \"rows\") {{ pending: Boolean }}")).await.unwrap();
         let result = node.execute_request(
             query::QueryRequest::new("mutation { add_Record(input: {pending: true}) { _docID } }")
@@ -438,7 +438,7 @@ fn transaction_admission_matches_executed_lean_model() {
 
     let cases = workers::block_on(async {
         let (node, doc) = fixture().await;
-        let stages_owed = node.document_acp().stages_relationship_changes();
+        let stages_owed = false;
         let owner = actor(OWNER);
         let reader = actor(READER);
         let mut results = Vec::<Value>::new();
@@ -481,7 +481,7 @@ fn transaction_admission_matches_executed_lean_model() {
         let unbound = std::sync::Arc::new(acp::LocalDocumentACP::new(std::sync::Arc::new(
             acp::MemoryAcpStore::new(),
         )));
-        let unbound_stages_owed = acp::DocumentACP::stages_relationship_changes(&*unbound);
+        let unbound_stages_owed = false;
         let ops = super::acp_ops::DbAcpOps::new(
             node.database().clone(),
             node.txn_registry.clone(),
@@ -507,8 +507,6 @@ fn transaction_admission_matches_executed_lean_model() {
         results
     })
     .unwrap();
-    #[cfg(feature = "vera")]
-    let cases = [cases, owed_staging_cases()].concat();
     let inputs: Vec<_> = cases.iter().map(|case| case["input"].clone()).collect();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../proofs/lean");
     let mut child = Command::new("lake")
@@ -576,95 +574,6 @@ fn an_observation_in_a_transaction_sees_its_own_relationship_changes() {
 /// The same call on a remote provider that cannot join the transaction and
 /// stages the change in it as owed: accepted with every guard holding, and
 /// refused by each guard as on a bound provider.
-#[cfg(feature = "vera")]
-fn owed_staging_cases() -> Vec<serde_json::Value> {
-    use crate::staged_relationship_tests::{node_identity, provision, start, Remote};
-    use serde_json::json;
-
-    workers::block_on(async {
-        let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
-        let remote = Remote::new();
-        // The node holds the reader's key too, so the reader's change is
-        // refused by the provider's document check and not for want of
-        // authority to send it.
-        remote.keys.insert(READER.to_owned(), ());
-        let node = start(&node_identity(), Some(&remote), None).await;
-        provision(&node).await;
-        let created = node
-            .execute_request(
-                query::QueryRequest::new(
-                    "mutation { add_Record(input: {name: \"owed\"}) { _docID } }",
-                )
-                .with_identity(Some(Did::new(OWNER).unwrap())),
-            )
-            .await;
-        assert!(!created.has_errors(), "{:?}", created.errors);
-        let doc = created.data.unwrap()["add_Record"][0]["_docID"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let provider = node.document_acp();
-        let bound = provider.supports_transactions();
-        let stages_owed = provider.stages_relationship_changes();
-        let owner = actor(OWNER);
-        let reader = actor(READER);
-        let mut results = Vec::new();
-        for (transaction_actor, caller, writable, expired) in [
-            (&owner, OWNER, true, false),
-            (&reader, OWNER, true, false),
-            (&owner, OWNER, false, false),
-            (&reader, READER, true, false),
-            (&owner, OWNER, true, true),
-        ] {
-            let handle = node
-                .runner()
-                .begin_txn_as(transaction_actor, !writable)
-                .await
-                .unwrap();
-            let tx = actor(caller)
-                .with_txn(Some(handle.as_str().parse().unwrap()))
-                .with_authorization_expiration(expired.then_some(0));
-            let change = node
-                .acp_ops
-                .change_dac_actor_relationship(
-                    &tx,
-                    caller,
-                    super::acp_ops::transactional::Relationship {
-                        collection: "Record",
-                        doc_id: &doc,
-                        relation: "reader",
-                        target: READER,
-                    },
-                    false,
-                )
-                .await;
-            if let Ok(change) = &change {
-                assert!(
-                    matches!(change, super::RelationshipChange::Staged { .. }),
-                    "{change:?}"
-                );
-            }
-            results.push(json!({
-                "input": {
-                    "sameOwner": transaction_actor.identity() == Some(caller),
-                    "writable": writable, "nodeAllowed": true,
-                    "documentAllowed": caller == OWNER, "boundProvider": bound,
-                    "stagesOwed": stages_owed,
-                    "authorizationFresh": !expired,
-                    "transactionBackend": true,
-                },
-                "mayStage": change.is_ok(),
-            }));
-            node.runner()
-                .discard_txn_as(transaction_actor, &handle)
-                .await
-                .unwrap();
-        }
-        node.shutdown().await.unwrap();
-        results
-    })
-    .unwrap()
-}
 
 #[test]
 fn relationship_observation_uses_the_named_transactions_schema() {
@@ -672,7 +581,7 @@ fn relationship_observation_uses_the_named_transactions_schema() {
         let node = Node::builder().build().await.unwrap();
         let owner = Did::new(OWNER).unwrap();
         let caller = node.with_identity(owner.clone());
-        let policy = caller.add_dac_policy(POLICY, None).await.unwrap();
+        let policy = caller.add_dac_policy(POLICY).await.unwrap();
         let context = actor(OWNER);
         let handle = node.runner().begin_txn_as(&context, true).await.unwrap();
         let tx = context

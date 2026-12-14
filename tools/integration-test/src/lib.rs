@@ -24,7 +24,6 @@ mod purge;
 mod refused_reads;
 mod reserved_port;
 pub mod scenario;
-pub mod shared_vera;
 mod stub_embedder;
 pub mod test_case;
 mod truncate_validator;
@@ -77,7 +76,7 @@ mod go_compat_tests {
 }
 
 pub use cross_runtime::{assert_query_equivalent, query_both};
-pub use feature_binaries::{build_cli_variant, listing_tests, vera_cli_binary, TestBuild};
+pub use feature_binaries::{build_cli_variant, listing_tests, TestBuild};
 pub use purge::purge_node;
 
 // Re-export modules from defra-harness

@@ -25,7 +25,6 @@ impl Node {
         config: &Config,
         peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
-        acp_store: Arc<dyn acp::AcpStore>,
         zanzibar_store: Arc<dyn acp::ZanzibarStore>,
         node_identity: Option<Arc<identity::RawIdentity>>,
         se_key: Option<[u8; 32]>,
@@ -44,7 +43,6 @@ impl Node {
             None => None,
         };
 
-        let identity_key_bytes = user_identity.as_ref().map(|id| id.private_key_bytes());
         let node_did = node_identity
             .as_ref()
             .map(|identity| identity.did())
@@ -151,16 +149,7 @@ impl Node {
         let deferred_index_task = Some(database.clone().start_owed_work());
         database.start_resumed_index_backfills();
 
-        let acp_setup = Self::setup_document_acp(
-            config,
-            identity_key_bytes.as_deref(),
-            acp_store,
-            store.clone(),
-            zanzibar_store.clone(),
-            event_bus.clone(),
-            edge,
-        )
-        .await?;
+        let acp_setup = Self::setup_document_acp(zanzibar_store.clone());
 
         if config.acp.document_type != AcpDocumentType::None {
             database.set_dac_policies(acp_setup.dac_policies.clone());
@@ -355,17 +344,6 @@ impl Node {
             (pg_scope, pg_server)
         };
 
-        #[cfg(feature = "vera")]
-        let refused_create_cleanup = acp_setup
-            .owed_gate
-            .clone()
-            .map(|gate| database.start_refused_create_cleanup(gate));
-        let owed_drainer = acp_setup.owed_gate.map(|gate| {
-            workers::spawn_background(Some(pool), "acp::redrive_owed", move || async move {
-                acp::drain_owed_changes(gate).await;
-            })
-        });
-
         let compiled_query_sharing =
             match (&p2p_setup.application_topics, &query_setup.compiled_queries) {
                 (Some(topics), Some(queries)) => queries.share().map(|ends| {
@@ -382,18 +360,13 @@ impl Node {
             downsample_task,
             vector_rebuild_task,
             deferred_index_task,
-            #[cfg(feature = "vera")]
-            refused_create_cleanup,
             txn_cleanup_task,
-            owed_drainer,
             http_server,
             http_scope,
             #[cfg(feature = "postgres")]
             pg_server,
             #[cfg(feature = "postgres")]
             pg_scope,
-            #[cfg(feature = "embedded-vera")]
-            embedded_vera: acp_setup.embedded_vera,
         })
     }
 }

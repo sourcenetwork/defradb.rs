@@ -136,14 +136,12 @@ where
             let allowed = crate::txn::check_doc_read_access_as(
                 &self.context(),
                 self.acp.as_ref(),
-                self.acp_registration_projection.as_deref(),
                 identity,
                 &policy.id,
                 &policy.resource_name,
                 &parent.collection_id,
                 parent.is_branchable,
                 parent_id,
-                self.retry_inputs.as_ref(),
             )
             .await?;
             if !allowed {

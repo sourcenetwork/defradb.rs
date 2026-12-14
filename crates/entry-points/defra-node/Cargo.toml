@@ -11,7 +11,7 @@ path = "src/bin/coding-session-bench.rs"
 test = false
 
 [features]
-default = ["native", "vera", "wasmtime-runtime", "machine-code"]
+default = ["native", "wasmtime-runtime", "machine-code"]
 http = ["dep:defra-http", "defra-http/server", "dep:axum"]
 # HTTP/2 on the HTTP client and optional HTTP server (pulls `h2` and `tokio-util`).
 http2 = ["defra-http?/http2", "net/http2"]
@@ -31,11 +31,6 @@ p2p = [
 system-keyring = ["keyring/system"]
 # Native host (event channel). Default-on.
 native = ["db/native", "defra-p2p-adapter?/native"]
-# Vera document ACP. Default-on; omit for local-only ACP.
-vera = ["dep:vera"]
-# Run a single-validator Vera node in this process for document ACP. Native
-# only. The Vera node builds a runtime of its own; see AGENTS.md.
-embedded-vera = ["vera", "native", "dep:vera-embedded"]
 # Compile hot queries to machine code. Default-on; without it they run vectorized.
 machine-code = ["db/machine-code"]
 # Lens WASM execution. Default-on; without it set_migration fails explicitly.
@@ -53,14 +48,6 @@ otel = ["telemetry/otlp"]
 [lib]
 bench = false
 
-[[test]]
-name = "embedded_vera"
-required-features = ["embedded-vera"]
-
-[[test]]
-name = "embedded_vera_replication"
-required-features = ["embedded-vera", "p2p"]
-
 [dependencies]
 rapidhash.workspace = true
 kovan-queue.workspace = true
@@ -75,8 +62,6 @@ storage = { path = "../../engine/storage" }
 query = { path = "../../engine/query" }
 events = { path = "../../foundation/events" }
 acp = { path = "../../engine/acp" }
-vera = { path = "../../engine/vera", optional = true }
-vera-embedded = { path = "../../engine/vera-embedded", optional = true, features = ["node"] }
 identity = { path = "../../building-blocks/identity" }
 defra-core = { path = "../../foundation/defra-core" }
 edge = { path = "../../foundation/edge" }
@@ -129,10 +114,6 @@ defra-http = { path = "../../surfaces/http" }
 defra-p2p-adapter = { path = "../../surfaces/p2p-adapter", default-features = false }
 futures.workspace = true
 mantra-macros = "0.9"
-# The term certificates the device switching test approves as the deployment's operator.
-vera-client = { version = "0.2.1", default-features = false }
-# One-shot submission fault injection for embedded Vera takeover retry tests.
-vera-embedded = { path = "../../engine/vera-embedded", features = ["node", "testing"] }
 kovan.workspace = true
 crypto = { path = "../../foundation/crypto" }
 tempfile = "3"

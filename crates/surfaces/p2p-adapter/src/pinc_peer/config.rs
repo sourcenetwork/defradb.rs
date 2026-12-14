@@ -19,7 +19,7 @@ pub struct PincPeerConfig {
     pub document_acp: Arc<dyn acp::DocumentACP>,
     /// Register replicated documents' owners, which is only right under an
     /// authoritative shared ACP.
-    pub strict_replicated_doc_access: bool,
+
     pub sync: SyncConfig,
     /// `Open` serves blocks to any peer; `Controlled` gates them on document
     /// ACP, which is right whenever a node has one.
@@ -52,7 +52,6 @@ impl PincPeerConfig {
             endpoint,
             edge,
             document_acp,
-            strict_replicated_doc_access: false,
             sync: SyncConfig::default(),
             access_mode: AccessMode::Controlled,
             rebroadcast_on_merge: false,

@@ -42,14 +42,6 @@ pub enum DacPolicyError {
         acp: &'static str,
         creator: String,
     },
-    /// A counter makes a local ACP's policy ID; the remote ACP (vera.rs)
-    /// derives its IDs from the definition, the creator and a nonce.
-    #[error("a policy counter makes a local ACP's policy ID; the remote ACP derives its IDs from a nonce")]
-    CounterNeedsLocalAcp,
-    /// A nonce makes a remote ACP's policy ID; a local ACP numbers its
-    /// policies, as Go's does.
-    #[error("a policy nonce makes a remote ACP's policy ID; the local ACP numbers its policies")]
-    NonceNeedsRemoteAcp,
     /// The policy store could not be read for policy `policy_id`.
     #[error("policy validation failed with acp: {source}. PolicyID: {policy_id}")]
     Lookup {
@@ -64,16 +56,6 @@ pub enum DacPolicyError {
     /// resource interface.
     #[error("{0}")]
     ResourceInterface(#[source] acp::Error),
-    /// The node's ACP has no light client.
-    #[error("ACP light client status is not available for this ACP backend")]
-    NoLightClient,
-    /// The light client could not report its status.
-    #[error("failed to get ACP light client status: {0}")]
-    LightClient(#[source] DacPolicyCause),
-    #[error("certified assignment discovery requires the subject's identity")]
-    AssignmentSubject,
-    #[error("failed to read certified assignments: {0}")]
-    Assignments(#[source] acp::AssignmentReadError),
     /// The caller may not run the operation.
     #[error(transparent)]
     Db(#[from] Error),

@@ -309,7 +309,10 @@ impl Op for NewNode {
             ));
         }
         if self.is_document_acp_test {
-            return self.start_shared_vera(state);
+            return Err(Failure::unsupported(format!(
+                "{} argument isDocumentAcpTest: there is no remote document ACP",
+                Self::name()
+            )));
         }
         let mut probe = self.clone();
         probe.common = Common::default();
@@ -541,7 +544,6 @@ impl Op for NewNode {
             compiled_query_cache_bytes: self.compiled_query_cache_bytes,
             max_join_rows: self.query_max_join_rows,
             max_fragment_nesting: self.query_max_fragment_nesting,
-            vera: Self::shared_vera(state)?,
             own_process: self.own_process,
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
@@ -617,9 +619,8 @@ struct CliStart {
 }
 
 /// Whether the harness's own build of the CLI cannot parse `start_args`: a
-/// flag or value only a feature build of `defradb` has
-/// (`--vera-deployment-id`, `--document-acp-type vera-embedded`), or flags
-/// `defradb start` refuses itself.
+/// flag or value only a feature build of `defradb` has, or flags `defradb
+/// start` refuses itself.
 fn harness_cannot_parse(start_args: &[&str]) -> bool {
     use clap::Parser;
     let args = ["defradb", "start"].iter().chain(start_args).copied();
@@ -732,53 +733,6 @@ impl NewNode {
             config.max_links = max;
         }
         Ok(Some(crate::nodes::NodeLinks { side, config }))
-    }
-
-    /// Starts the Vera node the test's later nodes share for document ACP,
-    /// as Go's `setupRemoteDAC` starts its Vera service. It is no DefraDB
-    /// node, so it takes no node index and no other option.
-    fn start_shared_vera(&self, state: &mut State) -> Result<Value, Failure> {
-        let alone = Self {
-            is_document_acp_test: true,
-            common: self.common.clone(),
-            ..Self::default()
-        };
-        let mut probe = self.clone();
-        probe.expected_data = Value::Null;
-        probe.expected_error = None;
-        if probe != alone {
-            let options = serde_json::to_string(self).unwrap_or_default();
-            return Err(Failure::unsupported(format!("{} {options}", Self::name())));
-        }
-        if state.client_type() == ClientType::GoHttp {
-            return Err(Failure::unsupported(format!(
-                "{} argument isDocumentAcpTest under GoHttp: Go's remote document ACP is a \
-                 SourceHub chain, which the harness does not run, and Go speaks no vera.rs",
-                Self::name()
-            )));
-        }
-        if state.vera.is_some() {
-            return Err(Failure::operation(format!(
-                "{} argument isDocumentAcpTest: the test already started its Vera node",
-                Self::name()
-            )));
-        }
-        let vera = crate::shared_vera::SharedVera::start(&crate::client_type::network_edge())?;
-        state.vera = Some(Arc::new(vera));
-        state.vera_name.clone_from(&self.common.node);
-        Ok(json!({}))
-    }
-
-    /// The test's shared Vera node, with a directory of the node's own for
-    /// its Vera worker, when the test started one.
-    fn shared_vera(state: &State) -> Result<Option<crate::shared_vera::NodeVera>, Failure> {
-        let Some(vera) = &state.vera else {
-            return Ok(None);
-        };
-        let home = tempfile::tempdir().map_err(|e| {
-            Failure::operation(format!("could not make the Vera worker's directory: {e}"))
-        })?;
-        Ok(Some((vera.clone(), Arc::new(home))))
     }
 
     /// The fault env `commitFault` asks for. It is an env in the node's

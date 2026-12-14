@@ -10,30 +10,20 @@ use crate::ops::transaction_error;
 use crate::Result;
 
 impl NodeCore<'_> {
-    /// Add the YAML `policy` with the identity acting in `context` as its
-    /// creator, and return its ID. Go's `AddDACPolicy`: without an identity
-    /// there is no creator, and the node's own identity does not stand in.
-    ///
-    /// With a `nonce`, the policy ID is the one the remote ACP (vera.rs)
-    /// derives from the definition, the creator and the nonce, so the caller
-    /// knows it beforehand (`VeraRsProvider::predict_policy_id`,
-    /// `EmbeddedVeraPolicy::id`). Sent again with the same nonce, as after an
-    /// answer that was lost, it returns the same policy and makes no second
-    /// one; a host adopts a policy its embedded deployment was seeded with
-    /// the same way. Without a nonce a caller that sends a create again makes
-    /// a second policy. A node on local ACP refuses a nonce.
+
+    /// Add the YAML `policy` as the identity acting in `context`, its
+    /// creator, and return its ID.
     pub(crate) async fn add_dac_policy(
         &self,
         context: &RequestContext,
         policy: &str,
-        nonce: Option<acp::PolicyNonce>,
     ) -> Result<String> {
         let runner = Arc::clone(self.node.runner());
         let (context, policy) = (context.clone(), policy.to_owned());
         self.node
             .on_acp(move || async move {
                 runner
-                    .add_dac_policy_as(&context, &policy, nonce)
+                    .add_dac_policy_as(&context, &policy)
                     .await
                     .map_err(transaction_error)
             })
@@ -105,29 +95,4 @@ impl NodeCore<'_> {
             .await
     }
 
-    /// The remote ACP's light client status.
-    pub(crate) async fn acp_light_client_status(
-        &self,
-        context: &RequestContext,
-    ) -> Result<acp::LightClientStatus> {
-        self.node
-            .runner()
-            .acp_light_client_status_as(&self.node.admitted_caller(context)?)
-            .await
-            .map_err(transaction_error)
-    }
-
-    pub(crate) async fn certified_assignments(
-        &self,
-        context: &RequestContext,
-        query: acp::AssignmentQuery,
-    ) -> Result<acp::CertifiedAssignments> {
-        let database = Arc::clone(self.node.database());
-        let context = self.node.admitted_caller(context)?;
-        self.node
-            .on_acp(move || async move {
-                Ok(database.certified_assignments_as(&context, &query).await?)
-            })
-            .await
-    }
 }

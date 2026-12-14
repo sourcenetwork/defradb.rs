@@ -162,8 +162,6 @@ pub(crate) fn mark_write_error_outcome(response: &mut QueryResponse, is_write: b
                 query::executor::TXN_CONFLICT_ERROR_CODE
                 | query::executor::TXN_RETRY_EXHAUSTED_ERROR_CODE
                 | query::executor::PERMISSION_DENIED_ERROR_CODE
-                | query::executor::DELEGATION_OUTSIDE_WINDOW_ERROR_CODE
-                | query::executor::WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE
                 | query::executor::SECONDARY_RELATION_ERROR_CODE
                 | query::executor::UNKNOWN_MUTATION_COLLECTION_ERROR_CODE
                 | query::executor::DOCUMENT_ALREADY_EXISTS_ERROR_CODE

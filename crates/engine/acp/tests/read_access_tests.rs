@@ -187,9 +187,8 @@ fn unregistered_private_document_requires_a_branchable_collection_grant() {
 #[test]
 fn local_unregistered_document_keeps_public_read_access() {
     workers::block_on(async {
-        use acp::{DirectChecker, DocumentACP, Identity, LocalDocumentACP, MemoryAcpStore};
+        use acp::{DirectChecker, Identity, LocalDocumentACP, MemoryAcpStore};
         let acp = LocalDocumentACP::new(Arc::new(MemoryAcpStore::new()));
-        assert!(acp.unregistered_documents_are_public());
         let checker = DirectChecker {
             acp: &acp,
             identity: &Identity::Anonymous,

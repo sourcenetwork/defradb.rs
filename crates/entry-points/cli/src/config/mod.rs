@@ -311,44 +311,6 @@ impl Config {
             self.acp.document_type = doc_type;
         }
 
-        if let Some(ref addr) = cli.remote_dac_address {
-            self.acp.remote_address = addr.clone();
-        }
-
-        // vera.rs
-        #[cfg(feature = "vera")]
-        if let Some(ref addr) = cli.vera_address {
-            self.acp.vera_address = addr.clone();
-        }
-        #[cfg(feature = "vera")]
-        if let Some(seconds) = cli.vera_trust_period {
-            self.acp.vera_trust_period = seconds;
-        }
-        #[cfg(feature = "vera")]
-        if let Some(ref key) = cli.vera_consensus_key {
-            self.acp.vera_consensus_key = key.clone();
-        }
-        #[cfg(feature = "vera")]
-        if let Some(ref id) = cli.vera_genesis_id {
-            self.acp.vera_genesis_id = id.clone();
-        }
-        #[cfg(feature = "vera")]
-        if let Some(id) = cli.vera_deployment_id {
-            self.acp.vera_deployment_id = Some(id);
-        }
-        #[cfg(feature = "embedded-vera")]
-        {
-            if !cli.vera_embedded_operators.is_empty() {
-                self.acp.vera_embedded_operators = cli.vera_embedded_operators.clone();
-            }
-            if let Some(threshold) = cli.vera_embedded_threshold {
-                self.acp.vera_embedded_threshold = Some(threshold);
-            }
-            if let Some(ref listen) = cli.vera_embedded_listen {
-                self.acp.vera_embedded_listen = listen.clone();
-            }
-        }
-
         Ok(())
     }
 

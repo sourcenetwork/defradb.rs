@@ -14,10 +14,8 @@ mod execute;
 mod index;
 mod nac;
 mod observe;
-mod owed;
 #[cfg(feature = "managed-p2p")]
 mod peer;
-mod shared_transport;
 mod transaction;
 mod view;
 

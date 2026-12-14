@@ -1,5 +1,4 @@
 use crate::Error;
-use crate::Persistence;
 use crate::Result;
 use std::sync::Arc;
 
@@ -8,177 +7,13 @@ pub(crate) struct DocumentAcpSetup {
     pub local_zanzibar_store: Option<Arc<dyn acp::ZanzibarStore>>,
     /// The node's DAC policies, installed on the database.
     pub dac_policies: Arc<db::DacPolicies>,
-    #[cfg(feature = "vera")]
-    pub vera_acp: Option<Arc<vera::VeraDocumentACP>>,
-    /// The gate used by the node’s settlement and cleanup tasks.
-    #[cfg(feature = "vera")]
-    pub redrive: Option<Arc<acp::ExternalDocumentAcp<storage::RegolithStore>>>,
-    /// The Vera node started for document ACP; the node stops it on shutdown.
-    #[cfg(feature = "embedded-vera")]
-    pub embedded_vera: Option<vera_embedded::HostedNode>,
 }
 
-pub(crate) async fn create_document_acp(
-    store: Arc<storage::RegolithStore>,
-    _persistence: Persistence,
-    config: &crate::DocumentAcpConfig,
-    #[cfg_attr(not(feature = "vera"), allow(unused_variables))] network: Option<&edge::Edge>,
-    #[cfg_attr(not(feature = "vera"), allow(unused_variables))] event_bus: Option<
-        Arc<dyn events::Bus>,
-    >,
-) -> Result<DocumentAcpSetup> {
-    #[cfg(feature = "vera")]
-    match config {
-        crate::DocumentAcpConfig::Vera(config) => {
-            vera::AcpTuning::validate_trust_period(config.tuning.trust_period)
-                .map_err(Error::VeraProvider)?;
-        }
-        #[cfg(feature = "embedded-vera")]
-        crate::DocumentAcpConfig::EmbeddedVera(config) => {
-            vera::AcpTuning::validate_trust_period(config.tuning.trust_period)
-                .map_err(Error::VeraProvider)?;
-        }
-        _ => {}
-    }
-
-    match config {
-        #[cfg(feature = "vera")]
-        crate::DocumentAcpConfig::Vera(config) => {
-            let edge = remote_edge(network)?;
-            let worker = {
-                let (directory, keyring, deployment) = (
-                    config.worker_dir.clone(),
-                    Arc::clone(&config.keyring),
-                    config.deployment_id,
-                );
-                edge.spawn_blocking(move || {
-                    vera::vera_rs::NativeWorker::open(&directory, keyring.as_ref(), deployment)
-                })
-                .await
-                .map_err(Error::EdgeRuntime)?
-                .map_err(Error::VeraProvider)?
-            };
-            let provider = match &config.actor {
-                crate::VeraActor::Secp256k1Key(key) => {
-                    vera::VeraRsProvider::new(
-                        config.rpc_address.clone(),
-                        &config.consensus_key,
-                        genesis_source(config.genesis_id),
-                        key,
-                        worker,
-                        &config.tuning,
-                        event_bus,
-                        &edge,
-                    )
-                    .await
-                }
-                crate::VeraActor::Signer(signer) => {
-                    vera::VeraRsProvider::new_with_signer(
-                        config.rpc_address.clone(),
-                        &config.consensus_key,
-                        genesis_source(config.genesis_id),
-                        Arc::clone(signer),
-                        worker,
-                        &config.tuning,
-                        event_bus,
-                        &edge,
-                    )
-                    .await
-                }
-            };
-            let provider = Arc::new(provider.map_err(Error::VeraProvider)?);
-            Ok(verified_acp_setup(
-                provider,
-                &edge,
-                config.tuning.request_timeout,
-                store,
-            ))
-        }
-        #[cfg(feature = "vera")]
-        crate::DocumentAcpConfig::Provider(host) => Ok(verified_acp_setup(
-            Arc::clone(&host.provider),
-            &remote_edge(network)?,
-            host.request_timeout,
-            store,
-        )),
-        #[cfg(feature = "embedded-vera")]
-        crate::DocumentAcpConfig::EmbeddedVera(config) => {
-            let edge = remote_edge(network)?;
-            crate::embedded_vera::start(config, event_bus, &edge, store).await
-        }
-        crate::DocumentAcpConfig::Local => {
-            // Memory and disk profiles both share the engine with document rows.
-            let zanzibar_store = Arc::new(acp::PersistentZanzibarStore::from_store(store));
-            let document_acp = Arc::new(acp::ZanzibarDocumentACP::new(zanzibar_store.clone()));
-            Ok(local_document_acp_setup(document_acp, zanzibar_store))
-        }
-    }
-}
-
-/// Where a remote Vera node's provider takes its deployment's genesis
-/// identifier from: the configuration, or nowhere (every term above 0 is
-/// then refused).
-#[cfg(feature = "vera")]
-fn genesis_source(configured: Option<[u8; 32]>) -> vera::vera_rs::GenesisSource {
-    configured.map_or(
-        vera::vera_rs::GenesisSource::Unnamed,
-        vera::vera_rs::GenesisSource::Configured,
-    )
-}
-
-/// The edge the Vera provider's connections run on: the node's, or for a
-/// node that runs no other network work, the process's on-demand one.
-#[cfg(feature = "vera")]
-fn remote_edge(network: Option<&edge::Edge>) -> Result<edge::Edge> {
-    match network {
-        Some(edge) => Ok(edge.clone()),
-        None => edge::on_demand().cloned().map_err(Error::EdgeRuntime),
-    }
-}
-
-/// Document ACP over a provider whose reads are verified: access decisions
-/// run on `edge` and are reused only with a fresh verified state key. The
-/// provider's policies are mirrored into `store`, and owed registrations
-/// are gated and redriven.
-#[cfg(feature = "vera")]
-pub(crate) fn verified_acp_setup(
-    provider: Arc<dyn vera::VeraProvider>,
-    edge: &edge::Edge,
-    request_timeout: std::time::Duration,
-    store: Arc<storage::RegolithStore>,
-) -> DocumentAcpSetup {
-    let vera_acp = Arc::new(
-        vera::VeraDocumentACP::new(Arc::clone(&provider)).on_network(edge, request_timeout),
-    );
-    let dac_policies = vera_policies(&vera_acp, &store);
-    let gate = Arc::new(acp::ExternalDocumentAcp::new(vera_acp.clone(), store));
-    // What a switch of the deployment's active device voided is owed again
-    // through the gate's outbox.
-    let owed = Arc::downgrade(&gate);
-    let owed: std::sync::Weak<dyn acp::OweAgain> = owed;
-    provider.owe_voided_to(owed);
-    let recovery = Arc::downgrade(&gate);
-    let recovery: std::sync::Weak<dyn acp::RecoverySource> = recovery;
-    provider.set_recovery_source(recovery);
-    DocumentAcpSetup {
-        document_acp: gate.clone(),
-        local_zanzibar_store: None,
-        dac_policies,
-        vera_acp: Some(vera_acp),
-        redrive: Some(gate),
-        #[cfg(feature = "embedded-vera")]
-        embedded_vera: None,
-    }
-}
-
-/// The policies Vera owns, each one the node uses copied into `store`.
-#[cfg(feature = "vera")]
-fn vera_policies<S>(vera: &Arc<vera::VeraDocumentACP>, store: &Arc<S>) -> Arc<db::DacPolicies>
-where
-    S: storage::corekv::Store + 'static,
-{
-    let mirror = Arc::new(acp::PersistentZanzibarStore::from_store(Arc::clone(store)));
-    Arc::new(db::DacPolicies::remote(vera.clone(), mirror))
+pub(crate) fn create_document_acp(store: Arc<storage::RegolithStore>) -> DocumentAcpSetup {
+    // Memory and disk profiles both share the engine with document rows.
+    let zanzibar_store = Arc::new(acp::PersistentZanzibarStore::from_store(store));
+    let document_acp = Arc::new(acp::ZanzibarDocumentACP::new(zanzibar_store.clone()));
+    local_document_acp_setup(document_acp, zanzibar_store)
 }
 
 /// The node's NAC manager. With `owner`, NAC is enabled at startup and owned
@@ -213,19 +48,12 @@ fn local_document_acp_setup(
         document_acp,
         dac_policies: Arc::new(db::DacPolicies::local(zanzibar_store.clone())),
         local_zanzibar_store: Some(zanzibar_store),
-        #[cfg(feature = "vera")]
-        vera_acp: None,
-        #[cfg(feature = "vera")]
-        redrive: None,
-        #[cfg(feature = "embedded-vera")]
-        embedded_vera: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{create_document_acp, Persistence};
-    use crate::DocumentAcpConfig;
+    use super::create_document_acp;
     use acp::{DocumentPermission, Identity, StorePolicyOptions};
     use identity::Did;
     use std::sync::Arc;
@@ -234,110 +62,12 @@ mod tests {
         Did::new(value).unwrap()
     }
 
-    #[cfg(feature = "vera")]
-    #[test]
-    fn vera_document_acp_rejects_an_invalid_trusted_key_before_connecting() {
-        edge::testing::edge()
-            .block_on(async {
-                let directory = tempfile::tempdir().unwrap();
-                let keyring: Arc<dyn keyring::Keyring> = Arc::new(
-                    keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
-                        .unwrap(),
-                );
-                let worker_dir = directory.path().join("worker");
-                let config = DocumentAcpConfig::Vera(crate::VeraConfig {
-                    // Nothing listens here; a connection attempt would fail differently.
-                    rpc_address: "http://127.0.0.1:1".into(),
-                    consensus_key: "not-a-key".into(),
-                    genesis_id: None,
-                    deployment_id: 9001,
-                    actor: crate::VeraActor::Secp256k1Key(vec![7; 32]),
-                    worker_dir: worker_dir.clone(),
-                    keyring,
-                    tuning: vera::AcpTuning::default(),
-                });
-                let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
-                let result = create_document_acp(
-                    store,
-                    Persistence::Memory,
-                    &config,
-                    Some(&edge::testing::edge()),
-                    None,
-                )
-                .await;
-                assert!(matches!(
-                    result.err(),
-                    Some(crate::Error::VeraProvider(vera::ProviderError::Config(message)))
-                        if message.contains("invalid trusted consensus key")
-                ));
-                assert!(worker_dir.exists(), "the worker journal is opened first");
-            })
-            .unwrap()
-    }
-
-    #[cfg(feature = "vera")]
-    #[test]
-    fn vera_document_acp_rejects_a_short_trust_period_before_opening() {
-        edge::testing::edge()
-            .block_on(async {
-                let directory = tempfile::tempdir().unwrap();
-                let keyring: Arc<dyn keyring::Keyring> = Arc::new(
-                    keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
-                        .unwrap(),
-                );
-                let worker_dir = directory.path().join("worker");
-                let tuning = vera::AcpTuning {
-                    trust_period: std::time::Duration::from_secs(1),
-                    ..vera::AcpTuning::default()
-                };
-                let config = DocumentAcpConfig::Vera(crate::VeraConfig {
-                    rpc_address: "http://127.0.0.1:1".into(),
-                    consensus_key: "not-a-key".into(),
-                    genesis_id: None,
-                    deployment_id: 9001,
-                    actor: crate::VeraActor::Secp256k1Key(vec![7; 32]),
-                    worker_dir: worker_dir.clone(),
-                    keyring,
-                    tuning,
-                });
-                let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
-                let result = create_document_acp(
-                    store,
-                    Persistence::Memory,
-                    &config,
-                    Some(&edge::testing::edge()),
-                    None,
-                )
-                .await;
-                assert!(matches!(
-                    result.err(),
-                    Some(crate::Error::VeraProvider(vera::ProviderError::Config(message)))
-                        if message.contains("Vera trust period must be at least 15 seconds")
-                ));
-                assert!(
-                    !worker_dir.exists(),
-                    "the trust period is checked before the worker opens"
-                );
-            })
-            .unwrap()
-    }
-
     #[test]
     fn local_document_acp_enforces_stored_custom_policy() {
         workers::block_on(async {
             let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
-            let acp_setup = create_document_acp(
-                store,
-                Persistence::Memory,
-                &DocumentAcpConfig::Local,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
+            let acp_setup = create_document_acp(store);
 
-            #[cfg(feature = "vera")]
-            assert!(acp_setup.vera_acp.is_none());
             let document_acp = acp_setup.document_acp;
             let local_store = acp_setup
                 .local_zanzibar_store

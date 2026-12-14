@@ -2,51 +2,30 @@
 
 use std::sync::Arc;
 
-use acp::{Policy, RemotePolicies, StorePolicyOptions, ZanzibarStore};
+use acp::{Policy, StorePolicyOptions, ZanzibarStore};
 use async_trait::async_trait;
 
-use super::error::{DacPolicyCause, DacPolicyError};
+use super::error::DacPolicyError;
 
-/// A node's DAC policies: its local Zanzibar store, or a remote ACP (Vera)
-/// that owns them, with each one the node uses copied into a local store so
-/// documents and collections are checked against it.
+/// A node's DAC policies, kept in its local Zanzibar store.
 #[derive(Clone)]
 pub struct DacPolicies {
     store: Arc<dyn ZanzibarStore>,
-    remote: Option<Arc<dyn RemotePolicies>>,
 }
 
 impl DacPolicies {
     /// Policies kept in the local ACP's `store`.
     pub fn local(store: Arc<dyn ZanzibarStore>) -> Self {
-        Self {
-            store,
-            remote: None,
-        }
-    }
-
-    /// Policies owned by `remote`, copied into `mirror` as the node uses them.
-    pub fn remote(remote: Arc<dyn RemotePolicies>, mirror: Arc<dyn ZanzibarStore>) -> Self {
-        Self {
-            store: mirror,
-            remote: Some(remote),
-        }
+        Self { store }
     }
 
     /// Go's name for the ACP, as its errors carry it.
     pub(super) fn kind(&self) -> &'static str {
-        match self.remote {
-            Some(_) => "Remote DAC",
-            None => "Local DAC",
-        }
+        "Local DAC"
     }
 
     pub(super) fn store(&self) -> &Arc<dyn ZanzibarStore> {
         &self.store
-    }
-
-    pub(super) fn remote_policies(&self) -> Option<&Arc<dyn RemotePolicies>> {
-        self.remote.as_ref()
     }
 
     /// Store `policy` locally, checked as a document policy must be.
@@ -60,9 +39,8 @@ impl DacPolicies {
             .map_err(|e| e.to_string())
     }
 
-    /// The policy `policy_id` as the node holds it, without asking the remote
-    /// ACP: what a transaction may read.
-    pub async fn get_local(&self, policy_id: &str) -> crate::Result<Option<Policy>> {
+    /// The policy `policy_id`; `Ok(None)` when the node holds none.
+    pub async fn get(&self, policy_id: &str) -> crate::Result<Option<Policy>> {
         self.store
             .get_policy(policy_id)
             .await
@@ -71,37 +49,6 @@ impl DacPolicies {
                 policy_id: policy_id.to_owned(),
             })
             .map_err(Into::into)
-    }
-
-    /// The policy `policy_id`: the local copy, or the remote ACP's, which is
-    /// then kept locally. `Ok(None)` when neither has it.
-    pub async fn get(&self, policy_id: &str) -> crate::Result<Option<Policy>> {
-        let lookup = |source: DacPolicyCause| DacPolicyError::Lookup {
-            source,
-            policy_id: policy_id.to_owned(),
-        };
-        if let Some(policy) = self
-            .store
-            .get_policy(policy_id)
-            .await
-            .map_err(|source| lookup(acp::Error::Scope(source).into()))?
-        {
-            return Ok(Some(policy));
-        }
-        let Some(remote) = &self.remote else {
-            return Ok(None);
-        };
-        let Some(policy) = remote
-            .get_policy(policy_id)
-            .await
-            .map_err(|source| lookup(source.into()))?
-        else {
-            return Ok(None);
-        };
-        self.keep(&policy)
-            .await
-            .map_err(|message| lookup(message.into()))?;
-        Ok(Some(policy))
     }
 
     /// Every policy the node holds locally.

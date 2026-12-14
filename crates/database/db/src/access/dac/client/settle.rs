@@ -1,17 +1,9 @@
 //! What follows a relationship change once it stands: the document-update
-//! event a grant announces, and the pass that submits what a transaction
-//! staged for a remote provider.
-
-use std::sync::Arc;
+//! event a grant announces.
 
 use storage::corekv::Store;
 
 use crate::database::DB;
-
-/// The longest a commit waits for the provider to take what its transaction
-/// staged. Past it the commit returns, and what is not settled stays owed
-/// for the next pass.
-pub const OWED_SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Announce the document's latest state so subscribers re-evaluate access.
 ///
@@ -44,37 +36,6 @@ where
             doc_id,
             %error,
             "failed to publish document update after DAC grant"
-        ),
-    }
-}
-
-/// Submit what the committed transaction `staged_by` now owes the provider:
-/// the changes on the objects it staged on, within
-/// [`OWED_SETTLE_DEADLINE`]. The commit stands whatever this comes to.
-pub async fn settle_owed_changes(acp: Arc<dyn acp::DocumentACP>, staged_by: u64) {
-    // The node's drainer takes up whatever this wait leaves.
-    acp.owed_changed();
-    let pass = acp.settle_owed_changes(acp::OwedScope::Transaction(staged_by));
-    match workers::timeout(OWED_SETTLE_DEADLINE, pass).await {
-        Ok(Ok(settlement)) if settlement.provider_unavailable => tracing::warn!(
-            settled = settlement.settled,
-            "ACP provider unavailable; owed relationship changes stay staged"
-        ),
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => tracing::warn!(
-            %error,
-            "Could not settle owed ACP relationship changes; they stay owed"
-        ),
-        // Dropping the pass leaves its submission in flight. It cannot land
-        // after a later change of its tuple, because the provider takes one
-        // signer's requests in order (`DocumentACP::submit_owed_change`).
-        Err(workers::Error::TimedOut) => tracing::warn!(
-            deadline = ?OWED_SETTLE_DEADLINE,
-            "ACP provider did not take the staged relationship changes in time; they stay owed"
-        ),
-        Err(error) => tracing::warn!(
-            %error,
-            "Could not wait for the staged relationship changes to settle; they stay owed"
         ),
     }
 }

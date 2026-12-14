@@ -321,13 +321,6 @@ impl DocFetcher for ScopedFetcher {
         self.inner.transaction_acp(provider).await
     }
 
-    async fn transaction_outbox(
-        &self,
-        provider: Arc<dyn acp::DocumentACP>,
-    ) -> Result<Option<acp::TransactionOutbox>> {
-        self.inner.transaction_outbox(provider).await
-    }
-
     async fn transaction_collection(
         &self,
         name: &str,

@@ -3,48 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use defra_core::signing_mode::{effective_block_signing, SigningChoice, SigningSettings};
 
 #[cfg(feature = "http")]
 use db::{DEFAULT_TRANSACTION_CLEANUP_INTERVAL, DEFAULT_TRANSACTION_IDLE_TIMEOUT};
-
-/// Document ACP configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum DocumentAcpConfig {
-    #[default]
-    Local,
-    /// Document ACP via a vera.rs node.
-    #[cfg(feature = "vera")]
-    Vera(crate::VeraConfig),
-    /// Document ACP via a provider the host built.
-    #[cfg(feature = "vera")]
-    Provider(crate::DocumentAcpProvider),
-    /// Document ACP via a Vera node this node runs in its own process.
-    #[cfg(feature = "embedded-vera")]
-    EmbeddedVera(Box<crate::EmbeddedVeraConfig>),
-}
-
-impl DocumentAcpConfig {
-    /// Whether document access control is Vera, which makes the node sign
-    /// every block it writes ([`NodeConfig::effective_signing`]).
-    pub fn is_vera(&self) -> bool {
-        !matches!(self, Self::Local)
-    }
-
-    /// The builder method that selects this configuration.
-    fn setting(&self) -> &'static str {
-        match self {
-            Self::Local => "the default document access control",
-            #[cfg(feature = "vera")]
-            Self::Vera(_) => "NodeBuilder::with_vera",
-            #[cfg(feature = "vera")]
-            Self::Provider(_) => "NodeBuilder::with_document_acp_provider",
-            #[cfg(feature = "embedded-vera")]
-            Self::EmbeddedVera(_) => "NodeBuilder::with_embedded_vera",
-        }
-    }
-}
 
 /// Configuration for the optional HTTP GraphQL server.
 #[cfg(feature = "http")]
@@ -426,7 +387,7 @@ pub struct NodeConfig {
     /// still signs with its identity: a request that names nobody acts as
     /// no one. `identity_only` implies it.
     pub requests_as_callers: bool,
-    pub document_acp: DocumentAcpConfig,
+
     pub query_limits: query::QueryLimits,
     /// Retries of a conflicting transaction; `None` keeps the database default.
     pub max_txn_retries: Option<u32>,
@@ -450,7 +411,7 @@ pub struct NodeConfig {
     /// Deadline of each step of a request; `None` keeps the engine default.
     pub query_timeout: Option<Duration>,
     /// Deadline for preparing remote relationship authority.
-    pub relationship_lookup_timeout: Option<Duration>,
+
     /// The introspection cache; `None` keeps it on.
     pub introspection_cache: Option<bool>,
     /// Compiled queries; `None` keeps them on.
@@ -471,34 +432,6 @@ pub struct NodeConfig {
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner.
     pub commit_gate: Option<CommitGateHandle>,
-}
-
-impl NodeConfig {
-    /// The signing the node runs with. A node whose document access control
-    /// is Vera signs every block it writes: with no signing configured it
-    /// generates an identity to sign with, which requests that name nobody
-    /// do not act as, and `identity_only` is refused.
-    pub fn effective_signing(&self) -> crate::Result<NodeSigning> {
-        let choice = if self.identity_only {
-            SigningChoice::Off
-        } else if self.signing == NodeSigning::Disabled {
-            SigningChoice::Unset
-        } else {
-            SigningChoice::On
-        };
-        let signs = effective_block_signing(
-            choice,
-            self.document_acp.is_vera(),
-            SigningSettings {
-                signing: "NodeBuilder::with_identity_only",
-                access_control: self.document_acp.setting(),
-            },
-        )?;
-        Ok(match &self.signing {
-            NodeSigning::Disabled if signs => NodeSigning::Enabled { key: None },
-            configured => configured.clone(),
-        })
-    }
 }
 
 /// An embedder's [`db::index::build_gate::IndexBuildGate`], compared by

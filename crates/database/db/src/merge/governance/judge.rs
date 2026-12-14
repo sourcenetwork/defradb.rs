@@ -303,7 +303,6 @@ where
         };
         match deferral {
             Deferral::Awaiting(awaiting) => self.deferred.defer(block, awaiting),
-            Deferral::Parked { object, refused } => self.deferred.park(block, object, refused),
         }
     }
 

@@ -309,7 +309,6 @@ impl QueryExecutor for MockQueryExecutor {
         &self,
         _context: &defra_core::RequestContext,
         _policy: &str,
-        _nonce: Option<acp::PolicyNonce>,
     ) -> query::Result<String> {
         Ok("mock-policy-id".to_owned())
     }

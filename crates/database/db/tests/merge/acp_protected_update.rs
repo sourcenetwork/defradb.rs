@@ -121,7 +121,6 @@ impl Fixture {
         assert_eq!(outcome, MergeOutcome::Merged);
         // The fixture's genesis is unsigned, which a strict node refuses:
         // the node holds it from before, and the tests judge its updates.
-        handler.set_strict_replicated_doc_access(strict);
 
         Self {
             handler,

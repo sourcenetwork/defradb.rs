@@ -327,9 +327,8 @@ impl QueryExecutor for PooledExecutor {
         &self,
         context: &RequestContext,
         policy: &str,
-        nonce: Option<acp::PolicyNonce>,
     ) -> crate::Result<String> {
-        self.inner.add_dac_policy_as(context, policy, nonce).await
+        self.inner.add_dac_policy_as(context, policy).await
     }
 
     async fn list_dac_policies_as(
@@ -345,13 +344,6 @@ impl QueryExecutor for PooledExecutor {
         policy_id: &str,
     ) -> crate::Result<Option<acp::Policy>> {
         self.inner.get_dac_policy_as(context, policy_id).await
-    }
-
-    async fn acp_light_client_status_as(
-        &self,
-        context: &RequestContext,
-    ) -> crate::Result<acp::LightClientStatus> {
-        self.inner.acp_light_client_status_as(context).await
     }
 
     async fn check_node_access_as(

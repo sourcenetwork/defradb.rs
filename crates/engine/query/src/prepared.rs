@@ -102,15 +102,6 @@ pub enum PreparedInputKind {
     KmsKey,
     Signature,
     Encryption,
-    AcpDecision,
-    ProjectionAcp,
-    RelationshipAcp,
-    /// Whether an actor may create a document in a collection whose policy
-    /// gates creates, decided on the provider's certified state.
-    CreateDecision,
-    /// A document policy a remote provider owns, fetched for a create that
-    /// reads it.
-    DacPolicy,
     WriteValidation,
     NodePermission,
     ReadValidation,
@@ -155,26 +146,17 @@ pub struct PreparedInputMemo {
 /// by many requests. A request copies only the ones it reads.
 pub type KnownInputs = Arc<rapidhash::RapidHashMap<PreparedInputRequest, Arc<[u8]>>>;
 
-/// The misses a pass recorded, and the relationship authorities prepared for
-/// the request. The map is allocated only when a relationship change uses it.
+/// The misses a pass recorded.
 struct Wanted {
     queue: SegQueue<PreparedInputRequest>,
-    relationship_authorities: regolith::sync::OnceCell<RelationshipAuthorities>,
 }
 
-type RelationshipAuthorities =
-    HopscotchMap<PreparedInputRequest, Arc<acp::outbox::PreparedRelationship>, RandomState>;
-
 impl Default for PreparedInputMemo {
-    // A prepared authority holds the document ACP, which wasm32 does not
-    // require to be `Send`; that target runs one thread.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     fn default() -> Self {
         Self {
             answers: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             wanted: Arc::new(Wanted {
                 queue: SegQueue::new(),
-                relationship_authorities: regolith::sync::OnceCell::new(),
             }),
             known: None,
         }
@@ -192,23 +174,6 @@ impl std::fmt::Debug for PreparedInputMemo {
 }
 
 impl PreparedInputMemo {
-    pub fn relationship_authority(
-        &self,
-        request: &PreparedInputRequest,
-    ) -> Option<Arc<acp::outbox::PreparedRelationship>> {
-        self.wanted.relationship_authorities.get()?.get(request)
-    }
-
-    pub fn insert_relationship_authority(
-        &self,
-        request: PreparedInputRequest,
-        authority: Arc<acp::outbox::PreparedRelationship>,
-    ) {
-        self.wanted
-            .relationship_authorities
-            .get_or_init_racy(|| HopscotchMap::with_hasher(RandomState::default()))
-            .get_or_insert(request, authority);
-    }
     pub fn get(&self, request: &PreparedInputRequest) -> Option<Arc<[u8]>> {
         if let Some(answer) = self.answers.get(request) {
             return Some(answer);
@@ -470,9 +435,6 @@ pub(crate) fn prepared_doc_id(write: &WritePreparation) -> document::DocID {
     ))
 }
 
-#[path = "prepared_create.rs"]
-mod create;
-pub use create::CreateDecisionRequest;
 
 pub trait AnswerWaveCallback<Fut>: FnOnce(Vec<PreparedInputRequest>) -> Fut
 where

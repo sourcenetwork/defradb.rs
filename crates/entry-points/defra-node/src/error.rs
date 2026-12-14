@@ -129,14 +129,8 @@ pub enum Error {
     #[error(transparent)]
     DocAcp(db::DocAcpError),
     /// The on-chain provider could not be created.
-    #[cfg(feature = "vera")]
-    #[error("failed to create Vera provider: {0}")]
-    VeraProvider(#[source] vera::ProviderError),
 
     /// The Vera node this node runs did not start or did not stop.
-    #[cfg(feature = "embedded-vera")]
-    #[error(transparent)]
-    EmbeddedVera(#[from] vera_embedded::Error),
 
     /// A call did not run on the worker pool.
     #[error("{}", .0.caller_message())]
@@ -212,10 +206,6 @@ pub enum Error {
     /// to keep.
     #[error("an identity-only node needs a node identity")]
     IdentityOnlyNeedsIdentity,
-    /// [`crate::NodeBuilder::with_identity_only`] on a node whose document
-    /// access control is Vera.
-    #[error(transparent)]
-    SigningOffInVeraMode(#[from] defra_core::signing_mode::SigningOffInVeraMode),
     /// Node ACP needs a node identity.
     #[error("can not start nac without identity")]
     NodeAcpNeedsIdentity,

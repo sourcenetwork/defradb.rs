@@ -160,7 +160,6 @@ impl Node {
                 &DocumentReader {
                     context: &defra_core::RequestContext::default(),
                     acp: self.acp.as_ref(),
-                    projection: None,
                     identity: &acp::Identity::Anonymous,
                 },
             )

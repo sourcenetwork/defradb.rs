@@ -85,15 +85,8 @@ pub struct CollectionNacRelationshipRequest {
 }
 
 impl HttpClient {
-    pub async fn acp_add_policy(
-        &self,
-        policy: &str,
-        nonce: Option<acp::PolicyNonce>,
-    ) -> Result<AcpAddPolicyResponse> {
-        let url = match nonce {
-            Some(nonce) => format!("{}?nonce={nonce}", self.acp_policy_url()),
-            None => self.acp_policy_url(),
-        };
+    pub async fn acp_add_policy(&self, policy: &str) -> Result<AcpAddPolicyResponse> {
+        let url = self.acp_policy_url();
         let response = self.post_text(&url, policy, None).await?;
         if !response.status().is_success() {
             let status = response.status();
@@ -112,19 +105,6 @@ impl HttpClient {
         }
         let result: AcpAddPolicyResponse = response.json().await?;
         Ok(result)
-    }
-
-    /// The node's remote ACP light client status, `GET /api/v0/acp/status`,
-    /// asked once: a node that cannot answer has no remote ACP to report.
-    pub async fn acp_status(&self) -> Result<acp::LightClientStatus> {
-        let url = format!("{}/api/v0/acp/status", self.base_url);
-        let response = self
-            .send_with_retries("GET", &url, None, 0, false, false)
-            .await?;
-        if !response.status().is_success() {
-            return Err(Self::extract_error(response).await);
-        }
-        response.json().await
     }
 
     pub async fn acp_get_policy(&self, policy_id: &str) -> Result<AcpPolicy> {

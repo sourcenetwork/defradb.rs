@@ -201,7 +201,7 @@ where
         else {
             return Ok(None);
         };
-        let Some(policy) = parent.schema().policy.as_ref() else {
+        let Some(_policy) = parent.schema().policy.as_ref() else {
             return Ok(None);
         };
         let Some(parent_id) = self.linked_parent(block, metadata).await? else {
@@ -232,13 +232,6 @@ where
             .await?;
         Ok(refusal.map(|refusal| match refusal {
             Refusal::Outcome(outcome) => CompositeMergePreparation::Complete(outcome),
-            Refusal::Parked(outcome) => CompositeMergePreparation::Deferred {
-                outcome,
-                awaiting: Deferral::Parked {
-                    object: WaitKey::acp_object(&policy.id, &policy.resource_name, &parent_id),
-                    refused: *cid,
-                },
-            },
         }))
     }
 

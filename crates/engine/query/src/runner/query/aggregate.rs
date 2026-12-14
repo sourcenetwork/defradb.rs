@@ -358,7 +358,6 @@ where
             .with_acp(self.acp.clone(), identity)
             .with_dac_bypass(self.context().dac_bypass())
             .with_strict_access(self.context().strict_access_reads())
-            .with_acp_registration_projection(self.acp_registration_projection.clone())
             .with_read_validator(self.read_validator.clone())
             .with_retry_inputs(self.retry_inputs.clone())
             .with_chunk_cut_cache(self.chunk_cuts.clone())

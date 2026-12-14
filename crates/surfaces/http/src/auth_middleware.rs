@@ -70,7 +70,6 @@ pub async fn auth_middleware(
             match authenticate_headers(
                 request.headers(),
                 &state.origin_audiences,
-                state.document_acp(),
             ) {
                 Ok(authenticated) => authenticated,
                 Err(err) => return err.into_response(),
@@ -112,7 +111,6 @@ pub async fn authenticate_application(
     let authenticated = match authenticate_headers(
         request.headers(),
         &state.origin_audiences,
-        state.document_acp(),
     ) {
         Ok(authenticated) => authenticated,
         Err(error) => return error.into_response(),

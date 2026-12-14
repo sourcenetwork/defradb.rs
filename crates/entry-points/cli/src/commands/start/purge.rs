@@ -88,13 +88,6 @@ pub(super) fn wipe_target(config: &Config) -> Result<storage::WipeTarget> {
         )),
     };
     let mut owned_dirs = match config.acp.document_type {
-        #[cfg(feature = "embedded-vera")]
-        crate::config::AcpDocumentType::VeraEmbedded => {
-            vec![
-                config.rootdir.join("vera"),
-                config.rootdir.join("vera-worker"),
-            ]
-        }
         _ => Vec::new(),
     };
     if matches!(config.datastore.store, DatastoreType::Regolith) {
@@ -169,24 +162,4 @@ mod tests {
         assert!(wipe_target(&config).unwrap().kept.is_empty());
     }
 
-    #[cfg(feature = "embedded-vera")]
-    #[test]
-    fn an_unused_keyring_path_in_the_vera_state_does_not_stop_the_node() {
-        use crate::config::{AcpDocumentType, KeyringBackend};
-
-        let mut config = config("vera/keys");
-        config.acp.document_type = AcpDocumentType::VeraEmbedded;
-        assert!(
-            wipe_target(&config).is_err(),
-            "a file keyring there is refused"
-        );
-        #[cfg(not(target_os = "linux"))]
-        {
-            config.keyring.backend = KeyringBackend::System;
-            assert!(wipe_target(&config).unwrap().kept.is_empty());
-        }
-        config.keyring.backend = KeyringBackend::File;
-        config.keyring.disabled = true;
-        assert!(wipe_target(&config).unwrap().kept.is_empty());
-    }
 }

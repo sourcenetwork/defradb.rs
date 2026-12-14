@@ -182,10 +182,6 @@ impl DocumentACP for RevokeAfterAttemptRead {
         }))
     }
 
-    fn unregistered_documents_are_public(&self) -> bool {
-        false
-    }
-
     async fn register_doc_object(
         &self,
         _identity: &identity::Did,
@@ -777,107 +773,6 @@ fn transactional_acp_revoke_conflicts_and_denies_batch_update() {
             .unwrap();
         assert_eq!(docs.len(), 1);
         assert_eq!(docs[0].get("x"), Some(&document::NormalValue::Int(1)));
-    })
-    .unwrap()
-}
-
-#[test]
-fn remote_acp_batch_replays_with_attempt_local_registration_projection() {
-    workers::block_on(async {
-        let inner = RegolithStore::in_memory().unwrap();
-        let store = ConflictStore {
-            inner: inner.clone(),
-            attempts: Arc::new(AtomicUsize::new(0)),
-            raced: Arc::new(AtomicBool::new(false)),
-            attempt_ids: Arc::new(Mutex::new(Vec::new())),
-            race_operation: Arc::new(Mutex::new(None)),
-            armed: Arc::new(AtomicBool::new(false)),
-        };
-        let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
-        let mut db = DB::new(store.clone()).unwrap();
-        db.set_event_bus(bus);
-        let db = Arc::new(db);
-        let owner =
-            identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
-        db.add_collection(
-            &defra_core::RequestContext::ambient(),
-            r#"type TestDoc @policy(id: "policy1", resource: "test-docs") { x: Int }"#,
-        )
-        .await
-        .unwrap();
-        // The setup add runs in its own engine-retried transaction and consumes
-        // the one-shot conflict, so arm it again for the request under test.
-        store.rearm().await;
-        let acp = Arc::new(RemoteRegistrationAcp {
-            inner: Arc::new(acp::LocalDocumentACP::new(Arc::new(
-                acp::MemoryAcpStore::new(),
-            ))),
-            registrations: AtomicUsize::new(0),
-        });
-        // A non-transactional provider is external: reads and writes go through
-        // the gate of owed registrations, as every node wires it.
-        db.set_document_acp(Arc::new(acp::ExternalDocumentAcp::new(
-            acp.clone(),
-            db.store().clone(),
-        )));
-
-        let runner = query::QueryRunner::with_provider(
-            LensedAutoCommitFetcher::new(db.clone()),
-            DbCollectionProvider::new_arc(db.clone()),
-        )
-        .with_mutator(Arc::new(db::write::autocommit::AutoCommitMutator::new(
-            db.clone(),
-        )));
-        let request = QueryRequest::new(
-            r#"mutation {
-            first: add_TestDoc(input: {x: 1}) { _docID }
-            second: add_TestDoc(input: {x: 2}) { _docID }
-        }"#,
-        )
-        .with_identity(Some(owner.clone()));
-        let response =
-            defra_core::current_identity::with_scoped_identity(Some(owner.to_string()), async {
-                defra_core::signing::scope_request_bearer_token(
-                    Some(owner.to_string()),
-                    Some("batch-request-token".to_string()),
-                    async {
-                        let prepared = runner.prepare_request(&request).await.unwrap();
-                        assert!(
-                            prepared.is_some(),
-                            "remote ACP batches are request-prepared"
-                        );
-                        defra_core::signing::scope_broadcast_creator_did(
-                            Some(owner.to_string()),
-                            runner.execute_prepared(request, prepared),
-                        )
-                        .await
-                    },
-                )
-                .await
-            })
-            .await;
-        assert!(!response.has_errors(), "{:?}", response.errors);
-        assert_eq!(store.attempts.load(Ordering::SeqCst), 2);
-        let winner_ids = {
-            let attempt_ids = store.attempt_ids.lock().await;
-            assert_eq!(attempt_ids.len(), 2);
-            assert_eq!(attempt_ids[0], attempt_ids[1]);
-            attempt_ids[1].clone()
-        };
-
-        for id in winner_ids {
-            assert!(
-                acp.is_doc_registered("policy1", "test-docs", &id)
-                    .await
-                    .unwrap(),
-                "only committed batch documents should be registered"
-            );
-        }
-        assert_eq!(
-            acp.registrations.load(Ordering::SeqCst),
-            2,
-            "only the winning commit's two registration hooks should run"
-        );
     })
     .unwrap()
 }

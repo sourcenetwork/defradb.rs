@@ -1,7 +1,7 @@
 //! Read-path coverage for cross-object (collection-level) ACP grants.
 //!
 //! The query engine gates every read — User queries (`select`, `aggregate`) and
-//! Commits queries alike — through `check_doc_access_with_projection`. That gate's
+//! Commits queries alike — through `check_doc_access`. That gate's
 //! projection only projects transaction-scoped *registration*; access resolution falls
 //! straight through to the backend's `check_doc_access`. So a cross-object grant
 //! resolved by the Zanzibar backend is honoured uniformly across both read
@@ -19,7 +19,8 @@ use acp::{
     MemoryZanzibarStore, Subject, ZanzibarDocumentACP, ZanzibarStore, READER_RELATION,
 };
 use identity::Did;
-use query::txn::{check_doc_access_with_projection, OverlayChecker};
+use acp::DirectChecker;
+use query::txn::check_doc_access;
 
 const FS_POLICY: &str = r#"
 name: filesystem
@@ -61,15 +62,13 @@ async fn gate_allows(
     resource: &str,
     doc: &str,
 ) -> bool {
-    check_doc_access_with_projection(
+    check_doc_access(
         acp,
-        None,
         &Identity::Authenticated(who.clone()),
         DocumentPermission::Read,
         policy_id,
         resource,
         doc,
-        false,
     )
     .await
     .unwrap()
@@ -149,11 +148,9 @@ fn overlay_checker_applies_branchable_collection_fallback() {
         acp.register_doc_object(&owner, "policy1", "users", "col1", &[])
             .await
             .unwrap();
-        let checker = OverlayChecker {
+        let checker = DirectChecker {
             acp: &acp,
-            projection: None,
             identity: &identity,
-            for_commit_history: false,
         };
 
         let public_doc_allowed =

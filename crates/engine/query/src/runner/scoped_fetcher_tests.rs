@@ -408,7 +408,6 @@ fn a_journal_read_is_checked_against_its_collection() {
         let reader = DocumentReader {
             context: &defra_core::RequestContext::ambient(),
             acp: &super::super::NoOpDocumentAcp,
-            projection: None,
             identity: &acp::Identity::anonymous(),
         };
 

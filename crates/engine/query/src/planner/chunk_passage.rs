@@ -20,13 +20,7 @@ impl Planner {
         let parent_acp = parent
             .as_deref()
             .and_then(|parent| self.acp_read(parent))
-            .map(|read| {
-                AcpReadCheck::from_read(
-                    read,
-                    self.acp_registration_projection.clone(),
-                    self.retry_inputs.clone(),
-                )
-            });
+            .map(AcpReadCheck::from_read);
         let parent_app = parent.as_deref().and_then(|parent| self.app_read(parent));
         let gate = ChunkGate::new(
             self.fetcher.clone(),

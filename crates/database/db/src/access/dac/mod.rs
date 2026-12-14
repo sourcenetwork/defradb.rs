@@ -11,33 +11,23 @@ use std::sync::Arc;
 
 use acp::nac::NodePermission;
 use acp::policy_yaml::{self, ParsedPolicy};
-use acp::{LightClientStatus, Policy, PolicyNonce};
+use acp::Policy;
 use defra_core::RequestContext;
 use storage::corekv::Store;
 
 use crate::database::DB;
 
-pub use client::{
-    settle_owed_changes, DocAcpError, DocRelationship, DocumentRelationships, RelationshipChange,
-    OWED_SETTLE_DEADLINE,
-};
+pub use client::{DocAcpError, DocRelationship, DocumentRelationships, RelationshipChange};
 pub use error::{DacPolicyCause, DacPolicyError};
 pub use policies::DacPolicies;
-
-/// The counter a policy is built with before a remote ACP names it: the
-/// remote ACP assigns the ID, so this value never reaches storage.
-const UNASSIGNED_ID_COUNTER: u64 = 1;
 
 /// What a caller's policy ID is made from, beyond the definition.
 #[derive(Clone, Copy)]
 enum IdSeed {
-    /// The ACP's own choice: the local store's next counter, or the remote
-    /// ACP's random nonce.
+    /// The store's next counter.
     Next,
-    /// A local ACP's counter.
+    /// A counter the caller names.
     Counter(u64),
-    /// A remote ACP's nonce.
-    Nonce(PolicyNonce),
 }
 
 impl<S> DB<S>
@@ -67,7 +57,7 @@ where
 
     /// [`Self::add_dac_policy_as`] with the local policy ID built from
     /// `counter`, so nodes with different histories derive the same ID for
-    /// the same policy. Local ACP only: a remote ACP refuses it.
+    /// the same policy.
     pub async fn add_dac_policy_with_counter_as(
         &self,
         context: &RequestContext,
@@ -79,27 +69,8 @@ where
             .await?)
     }
 
-    /// [`Self::add_dac_policy_as`] with the remote ACP's policy ID derived
-    /// from `nonce`: vera.rs names a policy by its definition, its creator
-    /// and the nonce, so the caller knows the ID before it exists. Sent again
-    /// with the same nonce, it returns the same policy and makes no second
-    /// one; that is how a host adopts a policy its deployment was seeded
-    /// with. Remote ACP only: a local ACP refuses it.
-    pub async fn add_dac_policy_with_nonce_as(
-        &self,
-        context: &RequestContext,
-        policy: &str,
-        nonce: PolicyNonce,
-    ) -> crate::Result<String> {
-        Ok(self
-            .add_policy(context, policy, IdSeed::Nonce(nonce))
-            .await?)
-    }
-
     /// Checked in Go's order: node access, an ACP, a creator, a policy;
-    /// then whether the ACP can make the ID from `seed`. A remote ACP
-    /// creates the policy and the node keeps a copy, so the collections and
-    /// documents that name it are checked locally.
+    /// then the ID from `seed`.
     async fn add_policy(
         &self,
         context: &RequestContext,
@@ -123,40 +94,17 @@ where
         };
         let parsed = parse(policy).map_err(failed)?;
 
-        let Some(remote) = policies.remote_policies() else {
-            let counter = match seed {
-                IdSeed::Counter(counter) => counter,
-                IdSeed::Next => policies
-                    .store()
-                    .next_policy_counter()
-                    .await
-                    .map_err(|e| failed(e.to_string()))?,
-                IdSeed::Nonce(_) => return Err(DacPolicyError::NonceNeedsRemoteAcp),
-            };
-            let built = build(&parsed, counter).map_err(failed)?;
-            policies.keep(&built).await.map_err(failed)?;
-            return Ok(built.id);
+        let counter = match seed {
+            IdSeed::Counter(counter) => counter,
+            IdSeed::Next => policies
+                .store()
+                .next_policy_counter()
+                .await
+                .map_err(|e| failed(e.to_string()))?,
         };
-        let remote_failed = |source: acp::Error| DacPolicyError::AddFailed {
-            source: source.into(),
-            acp: policies.kind(),
-            creator: creator.to_owned(),
-        };
-        let mut built = build(&parsed, UNASSIGNED_ID_COUNTER).map_err(failed)?;
-        built.validate().map_err(|e| failed(e.to_string()))?;
-        built.validate_dpi().map_err(|e| failed(e.to_string()))?;
-        let nonce = match seed {
-            IdSeed::Next => None,
-            IdSeed::Nonce(nonce) => Some(nonce),
-            IdSeed::Counter(_) => return Err(DacPolicyError::CounterNeedsLocalAcp),
-        };
-        let policy_id = remote
-            .add_policy(creator, policy, nonce)
-            .await
-            .map_err(remote_failed)?;
-        built.id = policy_id.clone();
+        let built = build(&parsed, counter).map_err(failed)?;
         policies.keep(&built).await.map_err(failed)?;
-        Ok(policy_id)
+        Ok(built.id)
     }
 
     /// Every policy the node holds, for a caller with `DacStatus`.
@@ -185,47 +133,6 @@ where
             .ok_or(DacPolicyError::AcpNotAvailable)?
             .get(policy_id)
             .await
-    }
-
-    /// The remote ACP's light client status, for a caller with `DacStatus`.
-    pub async fn acp_light_client_status_as(
-        &self,
-        context: &RequestContext,
-    ) -> crate::Result<LightClientStatus> {
-        self.check_node_access_as(context, NodePermission::DacStatus)
-            .await?;
-        Ok(self
-            .dac_policies()
-            .ok_or(DacPolicyError::AcpNotAvailable)?
-            .remote_policies()
-            .ok_or(DacPolicyError::NoLightClient)?
-            .light_client_status()
-            .map_err(|source| DacPolicyError::LightClient(source.into()))?)
-    }
-
-    /// Return assignments only for the authenticated subject.
-    pub async fn certified_assignments_as(
-        &self,
-        context: &RequestContext,
-        query: &acp::AssignmentQuery,
-    ) -> crate::Result<acp::CertifiedAssignments> {
-        self.check_node_access_as(context, NodePermission::DacStatus)
-            .await?;
-        if context.identity().filter(|identity| !identity.is_empty())
-            != Some(query.subject.as_str())
-        {
-            return Err(DacPolicyError::AssignmentSubject.into());
-        }
-        self.dac_policies()
-            .ok_or(DacPolicyError::AcpNotAvailable)?
-            .remote_policies()
-            .ok_or(DacPolicyError::NoLightClient)?
-            .certified_assignments(query)
-            .await
-            .map_err(|error| match error {
-                acp::Error::AssignmentRead(source) => DacPolicyError::Assignments(source).into(),
-                other => crate::Error::DocumentAcp(other),
-            })
     }
 
     /// Whether resource `resource_name` of policy `policy_id` can guard a

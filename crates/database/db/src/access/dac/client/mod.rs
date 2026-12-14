@@ -26,11 +26,9 @@ use observe::Observation;
 
 pub use change::{DocRelationship, RelationshipChange};
 pub use error::DocAcpError;
-pub use settle::{settle_owed_changes, OWED_SETTLE_DEADLINE};
 
 type Result<T> = std::result::Result<T, DocAcpError>;
 
-const DEFAULT_RELATIONSHIP_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The document relationship operations of one node, over its transaction
 /// registry and its document ACP provider.
@@ -40,7 +38,6 @@ where
 {
     registry: Arc<DbTransactionRegistry<S>>,
     provider: Arc<dyn acp::DocumentACP>,
-    relationship_lookup_timeout: std::time::Duration,
 }
 
 impl<S> Clone for DocumentRelationships<S>
@@ -51,7 +48,6 @@ where
         Self {
             registry: Arc::clone(&self.registry),
             provider: Arc::clone(&self.provider),
-            relationship_lookup_timeout: self.relationship_lookup_timeout,
         }
     }
 }
@@ -69,33 +65,12 @@ where
         Self {
             registry,
             provider,
-            relationship_lookup_timeout: DEFAULT_RELATIONSHIP_LOOKUP_TIMEOUT,
         }
     }
 
-    /// Set how long an explicit transaction waits for a remote provider to
-    /// decide a relationship change before the statement fails.
-    pub fn with_relationship_lookup_timeout(mut self, timeout: std::time::Duration) -> Self {
-        self.relationship_lookup_timeout = timeout;
-        self
-    }
-
-    /// Whether a change in a named transaction is made in it: applied there
-    /// by a provider that joins the transaction, or staged there as owed to a
-    /// remote one.
+    /// Whether a change in a named transaction is made in it.
     pub fn changes_in_transactions(&self) -> bool {
-        self.provider.supports_transactions() || self.provider.stages_relationship_changes()
-    }
-
-    /// The DID that signed `token`, when the provider takes `token` as a
-    /// delegation it may act under now.
-    pub fn caller_of_delegation(
-        &self,
-        token: &str,
-    ) -> Option<crate::Result<identity::auth::Caller>> {
-        self.provider
-            .caller_of_delegation(token)
-            .map(|caller| caller.map_err(crate::Error::DocumentAcp))
+        self.provider.supports_transactions()
     }
 
     /// Give `relationship.target` the relation, `identity` asking. Go's
@@ -245,7 +220,7 @@ where
                 .map_err(Into::into);
         }
         let (_, binding) = self.collection_policy(relationship.collection)?;
-        acp::bound_to_request(&self.provider, context)
+        std::sync::Arc::clone(&self.provider)
             .observe_actor_relationship(acp::ActorRelationshipObservation {
                 requester: &requester,
                 target: &target,
@@ -262,14 +237,14 @@ where
     /// holding a relation that manages one on that resource.
     pub async fn list_as(
         &self,
-        context: &RequestContext,
+        _context: &RequestContext,
         identity: &str,
         collection: &str,
         doc_id: &str,
     ) -> crate::Result<Vec<acp::DocumentRelationship>> {
         let requester = Did::new(identity).map_err(DocAcpError::InvalidIdentityDid)?;
         let (_, policy) = self.collection_policy(collection)?;
-        acp::bound_to_request(&self.provider, context)
+        std::sync::Arc::clone(&self.provider)
             .list_relationships(&requester, &policy.id, &policy.resource_name, doc_id)
             .await
             .map_err(|error| DocAcpError::Acp(error).into())
@@ -291,7 +266,7 @@ where
             .check_node_access_as(context, acp::nac::NodePermission::DacStatus)
             .await
             .map_err(DocAcpError::from)?;
-        acp::bound_to_request(&self.provider, context)
+        std::sync::Arc::clone(&self.provider)
             .check_doc_access(
                 &acp::Identity::Authenticated(actor.clone()),
                 permission,
@@ -334,7 +309,7 @@ where
 
         // Local ACP relationships are node-local (matches Go): a change is
         // not propagated to peers. Cross-node access control is Vera's role.
-        let provider = acp::bound_to_request(&self.provider, context);
+        let provider = std::sync::Arc::clone(&self.provider);
         if delete {
             return provider
                 .delete_relationship(

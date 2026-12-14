@@ -538,7 +538,7 @@ fn document_relationship_listing_is_owner_or_manager_only() {
         let node = Node::builder().build().await.unwrap();
         let policy = node
             .with_identity(identity::Did::new(DOC_OWNER).unwrap())
-            .add_dac_policy(LISTING_POLICY, None)
+            .add_dac_policy(LISTING_POLICY)
             .await
             .unwrap();
         node.with_identity(identity::Did::new(DOC_OWNER).unwrap())
@@ -775,7 +775,7 @@ fn http_inspection_routes_apply_the_embedded_gates() {
                     .unwrap();
             }
             let policy = node
-                .with_identity(identity::Did::new(&owner_did).unwrap()).add_dac_policy(LISTING_POLICY, None)
+                .with_identity(identity::Did::new(&owner_did).unwrap()).add_dac_policy(LISTING_POLICY)
                 .await
                 .unwrap();
             node.with_identity(identity::Did::new(&owner_did).unwrap()).add_collection(&format!(

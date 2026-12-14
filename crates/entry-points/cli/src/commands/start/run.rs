@@ -253,20 +253,8 @@ impl Node {
             let _ = timeout(std::time::Duration::from_secs(1), task).await;
         }
 
-        #[cfg(feature = "vera")]
-        if let Some(task) = self.refused_create_cleanup.take() {
-            task.abort();
-            let _ = timeout(std::time::Duration::from_secs(1), task).await;
-        }
-
         if let Some(task) = self.txn_cleanup_task.take() {
             info!("Stopping transaction idle cleanup worker...");
-            task.abort();
-            let _ = timeout(std::time::Duration::from_secs(1), task).await;
-        }
-
-        if let Some(task) = self.owed_drainer.take() {
-            info!("Stopping ACP owed-change drainer...");
             task.abort();
             let _ = timeout(std::time::Duration::from_secs(1), task).await;
         }
@@ -278,21 +266,8 @@ impl Node {
             info!("P2P background tasks stopped");
         }
 
-        // The servers and P2P have stopped, so nothing asks for an access
-        // decision any more: the Vera node stops, up to its deadline.
         // A purge wipes only after a clean stop: the first failure is kept.
         let mut teardown_failure: Option<String> = None;
-        #[cfg(feature = "embedded-vera")]
-        if let Some(vera) = self.embedded_vera.take() {
-            info!("Stopping embedded Vera node...");
-            match vera.stop().await {
-                Ok(()) => info!("Embedded Vera node stopped"),
-                Err(e) => {
-                    warn!("Embedded Vera node did not stop cleanly: {}", e);
-                    teardown_failure = Some(format!("the embedded Vera node did not stop: {e}"));
-                }
-            }
-        }
 
         // Nothing reaches the data path any more: the pool finishes what it
         // admitted and stops, then the store closes. The runtime is dropped

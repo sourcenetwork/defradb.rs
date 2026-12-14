@@ -44,7 +44,6 @@ mod json_conflicts_tests;
 mod mutation;
 mod mutation_inputs;
 mod nac_scope;
-mod owner_confirmation;
 mod owners;
 mod pinned;
 mod plan;
@@ -58,7 +57,6 @@ mod prepare_fetcher;
 mod prepare_parse_tests;
 mod query;
 mod remembered;
-mod remote_authority;
 mod scoped_fetcher;
 #[cfg(test)]
 #[path = "scoped_fetcher_install_tests.rs"]
@@ -93,7 +91,7 @@ use crate::limits::QueryLimits;
 use crate::mutator::CollectionTruncator;
 use crate::mutator::DocMutator;
 use crate::planner::Doc;
-use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, TransactionRegistry};
+use crate::txn::{NoOpTransactionRegistry, TransactionRegistry};
 
 // Re-export for backwards compatibility
 pub use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
@@ -191,8 +189,6 @@ where
     /// Defaults to a no-op ACP implementation that allows access and treats
     /// documents as unregistered, matching the "ACP not configured" behavior.
     pub(crate) acp: Arc<dyn DocumentACP>,
-    /// Explicit transaction/request projection for external ACP registrations.
-    pub(crate) acp_registration_projection: Option<Arc<AcpRegistrationProjection>>,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
     /// Query execution timeout in seconds (0 = no timeout). Default: 30.
@@ -268,7 +264,6 @@ where
             mutator: self.mutator.clone(),
             collection_truncator: self.collection_truncator.clone(),
             acp: self.acp.clone(),
-            acp_registration_projection: self.acp_registration_projection.clone(),
             lens_store: self.lens_store.clone(),
             query_timeout: self.query_timeout,
             deadline_pool: self.deadline_pool.clone(),
@@ -308,7 +303,6 @@ where
             mutator: None,
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
-            acp_registration_projection: None,
             lens_store: None,
             query_timeout: 30,
             deadline_pool: None,
@@ -343,7 +337,6 @@ where
             mutator: None,
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
-            acp_registration_projection: None,
             lens_store: None,
             query_timeout: 30,
             deadline_pool: None,
@@ -384,7 +377,6 @@ where
             mutator: None,
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
-            acp_registration_projection: None,
             lens_store: None,
             query_timeout: 30,
             deadline_pool: None,
@@ -424,7 +416,6 @@ where
             mutator: None,
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
-            acp_registration_projection: None,
             lens_store: None,
             query_timeout: 30,
             deadline_pool: None,
@@ -463,7 +454,6 @@ where
             mutator: None,
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
-            acp_registration_projection: None,
             lens_store: None,
             query_timeout: 30,
             deadline_pool: None,
@@ -506,17 +496,15 @@ where
     /// Collections with a policy will have ACP enforced; others are unaffected.
     pub(crate) fn scoped_runner(&self, acp: Arc<dyn DocumentACP>) -> Self {
         Self {
-            acp: acp::bound_to_request(&acp, &self.context()),
+            acp,
             ..self.clone()
         }
     }
 
     /// This runner serving one request: everything it runs reads `context`
-    /// for that request's own state, and its ACP acts with the credentials
-    /// the request carries.
+    /// for that request's own state.
     pub fn for_request(&self, context: RequestContext) -> Self {
         Self {
-            acp: acp::bound_to_request(&self.acp, &context),
             context: Some(context),
             ..self.clone()
         }

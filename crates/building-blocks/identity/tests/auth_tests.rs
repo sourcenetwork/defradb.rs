@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crypto::generate_ed25519;
 use identity::auth::{
-    authenticate, bearer_of, request_context, verify_bearer, Caller, DelegationCheck, NoDelegation,
+    authenticate, bearer_of, request_context, verify_bearer, Caller,
     Rejection,
 };
 use identity::{sign_claims, Identity, RawIdentity};
@@ -169,7 +169,7 @@ fn no_token_is_anonymous_and_another_scheme_is_invalid() {
         Err(identity::Error::Rejected(Rejection::InvalidToken))
     ));
 
-    let anonymous = authenticate(None, &[AUDIENCE], &NoDelegation).unwrap();
+    let anonymous = authenticate(None, &[AUDIENCE]).unwrap();
     assert!(anonymous.caller.is_none());
     assert_eq!(anonymous.context.identity(), None);
     assert_eq!(anonymous.context.authorization_expiration(), None);
@@ -182,7 +182,7 @@ fn an_authenticated_request_acts_as_its_caller_with_its_token() {
     let token = token(&identity, json!({ "exp": exp }));
     let did = identity.did().unwrap();
     let authenticated =
-        authenticate(Some(&format!("Bearer {token}")), &[AUDIENCE], &NoDelegation).unwrap();
+        authenticate(Some(&format!("Bearer {token}")), &[AUDIENCE]).unwrap();
     let context = authenticated.context;
     assert_eq!(context.identity(), Some(did.as_str()));
     assert_eq!(context.bearer_token_for(did.as_str()), Some(token.clone()));
@@ -200,55 +200,3 @@ fn an_authenticated_request_acts_as_its_caller_with_its_token() {
     );
 }
 
-/// A delegation verifier owning its error, as the HTTP surface does.
-#[derive(Debug, thiserror::Error)]
-enum Refused {
-    #[error("outside its window")]
-    Window,
-    #[error(transparent)]
-    Rejected(#[from] Rejection),
-}
-
-struct Delegations {
-    caller: Caller,
-    accept: bool,
-}
-
-impl DelegationCheck for Delegations {
-    type Error = Refused;
-
-    fn caller_of_delegation(&self, token: &str) -> Option<Result<Caller, Refused>> {
-        (token == "delegation").then(|| match self.accept {
-            true => Ok(self.caller.clone()),
-            false => Err(Refused::Window),
-        })
-    }
-}
-
-#[test]
-fn a_delegation_is_checked_by_its_verifier_not_by_audience() {
-    let identity = signer();
-    let caller = Caller {
-        did: identity.did().unwrap(),
-        expires_at: now() + 60,
-    };
-    let accepting = Delegations {
-        caller: caller.clone(),
-        accept: true,
-    };
-    let authenticated = authenticate(Some("Bearer delegation"), &[AUDIENCE], &accepting).unwrap();
-    assert_eq!(authenticated.caller, Some(caller.clone()));
-
-    let refusing = Delegations {
-        caller,
-        accept: false,
-    };
-    assert!(matches!(
-        authenticate(Some("Bearer delegation"), &[AUDIENCE], &refusing),
-        Err(Refused::Window)
-    ));
-    assert!(matches!(
-        authenticate(Some("Bearer other"), &[AUDIENCE], &refusing),
-        Err(Refused::Rejected(Rejection::InvalidToken))
-    ));
-}

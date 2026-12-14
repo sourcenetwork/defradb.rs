@@ -14,13 +14,8 @@ path = "tests/testo/main.rs"
 name = "legacy"
 path = "tests/legacy/main.rs"
 
-[[test]]
-name = "vera"
-path = "tests/vera/main.rs"
-
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-commonware-codec = "=2026.10.0"
 defra-harness = { path = "../defra-harness" }
 crypto = { path = "../../crates/foundation/crypto" }
 document = { path = "../../crates/building-blocks/document" }
@@ -29,7 +24,6 @@ edge = { path = "../../crates/foundation/edge", features = ["testing"] }
 nuclei.workspace = true
 net = { path = "../../crates/building-blocks/net" }
 serde_json = "1.0"
-bs58.workspace = true
 graphql-parser.workspace = true
 futures.workspace = true
 paste = "1.0"
@@ -78,12 +72,6 @@ ciborium = { workspace = true }
 # Holds a stopped Go node's P2P port with SO_REUSEPORT until it restarts.
 socket2 = { version = "0.6", features = ["all"] }
 identity = { path = "../../crates/building-blocks/identity", features = ["testing"] }
-# The Vera node a remote-DAC scenario's nodes share, its tuning, the keyring
-# each node's worker signs with, and the delegation audience a client
-# identity signs its Vera delegation for.
-vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node"] }
-vera = { path = "../../crates/engine/vera" }
-vera-delegation = { path = "../../crates/engine/vera-delegation" }
 keyring = { path = "../../crates/foundation/keyring" }
 acp = { path = "../../crates/engine/acp" }
 # A node in its own process writes its store through a crash-injecting env, and
@@ -107,16 +95,9 @@ required-features = ["generator"]
 cli = { path = "../../crates/entry-points/cli", features = ["postgres"] }
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }
 rustls.workspace = true
-defra-node = { path = "../../crates/entry-points/defra-node", features = ["embedded-vera"] }
-vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3a4880b4b285bd5d41294448d3b1a9599b6097f8" }
 mantra-macros = "0.9"
-vera-client = { version = "0.2.1", default-features = false }
-vera-domain = "0.2.1"
-vera-modules = "0.2.1"
-alloy-sol-types.workspace = true
 libc = "0.2"
 serial_test = "4"
 

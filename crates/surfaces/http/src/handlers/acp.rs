@@ -46,34 +46,17 @@ impl From<&acp::Policy> for PolicyInfo {
     }
 }
 
-/// The add-policy route's query: the caller's nonce, which a remote ACP
-/// (vera.rs) derives the policy ID from. Go sends none.
-#[derive(Debug, Default, Deserialize)]
-pub struct AddPolicyQuery {
-    /// 64 hexadecimal characters.
-    #[serde(default)]
-    pub nonce: Option<String>,
-}
-
-/// Add a DAC policy. Go's `acpHandler.AddDACPolicy`, with an optional
-/// `?nonce=` the remote ACP derives the ID from; sent again with the same
-/// nonce, the request returns the same policy and makes no second one.
+/// Add a DAC policy. Go's `acpHandler.AddDACPolicy`.
 ///
 /// POST /api/v1/acp/document/policy
 pub async fn add_policy(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    axum::extract::Query(query): axum::extract::Query<AddPolicyQuery>,
     body: String,
 ) -> crate::Result<Json<AddPolicyResponse>> {
-    let nonce = query
-        .nonce
-        .map(|nonce| nonce.parse::<acp::PolicyNonce>())
-        .transpose()
-        .map_err(|e| HttpError::BadRequest(e.to_string()))?;
     let policy_id = state
         .executor
-        .add_dac_policy_as(&identity.context(), &body, nonce)
+        .add_dac_policy_as(&identity.context(), &body)
         .await?;
     Ok(Json(AddPolicyResponse { policy_id }))
 }
@@ -108,20 +91,6 @@ pub async fn get_policy(
     Ok(Json(PolicyInfo::from(&policy)))
 }
 
-/// Get the remote ACP's light client status.
-///
-/// GET /api/v0/acp/status
-pub async fn get_status(
-    State(state): State<AppState>,
-    identity: ExtractIdentity,
-) -> crate::Result<Json<acp::LightClientStatus>> {
-    let status = state
-        .executor
-        .acp_light_client_status_as(&identity.context())
-        .await?;
-    Ok(Json(status))
-}
-
 /// Request body for document ACP relationship operations. Go's client sends
 /// `{"CollectionName", "DocID", "Relation", "TargetActor"}`.
 #[derive(Debug, Clone, Deserialize)]
@@ -141,39 +110,6 @@ pub struct DocRelationshipRequest {
 pub struct DocRelationshipResponse {
     #[serde(rename = "ExistedAlready")]
     pub existed_already: bool,
-    /// Present when the change was staged in the request's transaction for
-    /// a remote provider instead of applied. Go has no such answer.
-    #[serde(rename = "Staged", skip_serializing_if = "Option::is_none")]
-    pub staged: Option<StagedRelationship>,
-}
-
-/// A relationship change recorded as owed in the request's transaction: it
-/// is sent to the remote provider after the commit, and grants or revokes
-/// nothing there until the provider holds it. A staged revocation denies its
-/// subject in the transaction at once, and on this node from the commit.
-#[derive(Debug, Clone, Copy, Serialize)]
-pub struct StagedRelationship {
-    /// The change's place in the node's queue of owed changes.
-    #[serde(rename = "Seq")]
-    pub seq: u64,
-    /// Whether the acting DID's authority was checked before staging:
-    /// `false` only for an add staged while the provider could not be
-    /// asked, which the provider then decides.
-    #[serde(rename = "AuthorityChecked")]
-    pub authority_checked: bool,
-}
-
-fn staged(change: db::RelationshipChange) -> Option<StagedRelationship> {
-    match change {
-        db::RelationshipChange::Applied { .. } => None,
-        db::RelationshipChange::Staged {
-            seq,
-            authority_checked,
-        } => Some(StagedRelationship {
-            seq,
-            authority_checked,
-        }),
-    }
 }
 
 /// The client API that changes relationships for a request in `context`: in
@@ -274,9 +210,6 @@ pub async fn own_documents(
 pub struct DocRelationshipDeleteResponse {
     #[serde(rename = "RecordFound")]
     pub record_found: bool,
-    /// Present when the delete was staged, as for an add.
-    #[serde(rename = "Staged", skip_serializing_if = "Option::is_none")]
-    pub staged: Option<StagedRelationship>,
 }
 
 fn validate_add_doc_relationship(body: &DocRelationshipRequest) -> crate::Result<()> {
@@ -311,7 +244,6 @@ async fn apply_add_doc_relationship(
 
     Ok(DocRelationshipResponse {
         existed_already: change.existed_already(),
-        staged: staged(change),
     })
 }
 
@@ -540,7 +472,6 @@ pub async fn remove_doc_relationship(
 
     Ok(Json(DocRelationshipDeleteResponse {
         record_found: change.record_found(),
-        staged: staged(change),
     }))
 }
 
@@ -630,47 +561,6 @@ mod tests {
         assert_eq!(snake.policy_id, "policy");
         assert_eq!(snake.resource_name, "resource");
         assert_eq!(snake.doc_id, "doc");
-    }
-
-    /// An applied change answers as Go does; a staged one adds where it
-    /// waits and whether its actor was checked.
-    #[test]
-    fn a_staged_change_is_answered_with_its_place_and_an_applied_one_as_go() {
-        let applied = db::RelationshipChange::Applied { existed: true };
-        let add = DocRelationshipResponse {
-            existed_already: applied.existed_already(),
-            staged: staged(applied),
-        };
-        assert_eq!(
-            serde_json::to_value(&add).unwrap(),
-            serde_json::json!({"ExistedAlready": true})
-        );
-        let change = db::RelationshipChange::Staged {
-            seq: 7,
-            authority_checked: false,
-        };
-        let add = DocRelationshipResponse {
-            existed_already: change.existed_already(),
-            staged: staged(change),
-        };
-        assert_eq!(
-            serde_json::to_value(&add).unwrap(),
-            serde_json::json!({
-                "ExistedAlready": false,
-                "Staged": {"Seq": 7, "AuthorityChecked": false}
-            })
-        );
-        let delete = DocRelationshipDeleteResponse {
-            record_found: change.record_found(),
-            staged: staged(change),
-        };
-        assert_eq!(
-            serde_json::to_value(&delete).unwrap(),
-            serde_json::json!({
-                "RecordFound": true,
-                "Staged": {"Seq": 7, "AuthorityChecked": false}
-            })
-        );
     }
 
     #[test]

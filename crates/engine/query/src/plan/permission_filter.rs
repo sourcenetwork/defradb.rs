@@ -18,7 +18,6 @@ use crate::access_hooks::AppReadCheck;
 use crate::document::DocumentMapping;
 use crate::error::Result;
 use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
-use crate::txn::AcpRegistrationProjection;
 
 // Keep enough remote checks moving to hide latency without letting one query
 // exhaust the ACP provider's connection pool.
@@ -51,16 +50,10 @@ pub(crate) struct AcpReadCheck {
     resource_name: Arc<str>,
     collection_id: Arc<str>,
     is_branchable: bool,
-    retry_inputs: Option<crate::prepared::PreparedInputMemo>,
-    projection: Option<Arc<AcpRegistrationProjection>>,
 }
 
 impl AcpReadCheck {
-    pub(crate) fn from_read(
-        read: AcpRead,
-        projection: Option<Arc<AcpRegistrationProjection>>,
-        retry_inputs: Option<crate::prepared::PreparedInputMemo>,
-    ) -> Self {
+    pub(crate) fn from_read(read: AcpRead) -> Self {
         Self {
             acp: read.acp,
             identity: Arc::new(read.identity),
@@ -70,8 +63,6 @@ impl AcpReadCheck {
             resource_name: Arc::from(read.resource_name),
             collection_id: Arc::from(read.collection_id),
             is_branchable: read.is_branchable,
-            retry_inputs,
-            projection,
         }
     }
 
@@ -89,29 +80,24 @@ impl AcpReadCheck {
             return Ok(true);
         }
         let decision = if self.is_branchable {
-            crate::txn::check_doc_read_access_with_prepared_inputs(
+            crate::txn::check_doc_read_access(
                 self.acp.as_ref(),
-                self.projection.as_deref(),
                 self.identity.as_ref(),
                 self.policy_id.as_ref(),
                 self.resource_name.as_ref(),
                 self.collection_id.as_ref(),
                 true,
                 doc_id,
-                self.retry_inputs.as_ref(),
             )
             .await
         } else {
-            crate::txn::check_doc_access_with_prepared_inputs(
+            crate::txn::check_doc_access(
                 self.acp.as_ref(),
-                self.projection.as_deref(),
                 self.identity.as_ref(),
                 DocumentPermission::Read,
                 self.policy_id.as_ref(),
                 self.resource_name.as_ref(),
                 doc_id,
-                false,
-                self.retry_inputs.as_ref(),
             )
             .await
         };
@@ -128,7 +114,7 @@ impl AcpReadCheck {
                     "Permission check failed, failing the strict read"
                 );
                 Err(crate::error::QueryError::AccessCheckUnavailable {
-                    retryable: matches!(error, crate::error::QueryError::AcpProviderUnavailable(_)),
+                    retryable: false,
                 })
             }
             Err(error) => {
@@ -220,8 +206,6 @@ impl PermissionFilterNode {
                 resource_name: Arc::from(resource_name.into()),
                 collection_id: Arc::from(""),
                 is_branchable: false,
-                retry_inputs: None,
-                projection: None,
             }),
             app: None,
             chunk: None,
@@ -320,26 +304,6 @@ impl PermissionFilterNode {
         self
     }
 
-    pub(crate) fn with_projection(
-        mut self,
-        projection: Option<Arc<AcpRegistrationProjection>>,
-    ) -> Self {
-        if let Some(acp) = &mut self.acp {
-            acp.projection = projection;
-        }
-        self
-    }
-
-    pub(crate) fn with_retry_inputs(
-        mut self,
-        inputs: Option<crate::prepared::PreparedInputMemo>,
-    ) -> Self {
-        if let Some(acp) = &mut self.acp {
-            acp.retry_inputs = inputs;
-        }
-        self
-    }
-
     fn with_collection(mut self, collection_id: impl Into<Arc<str>>, is_branchable: bool) -> Self {
         if let Some(acp) = &mut self.acp {
             acp.collection_id = collection_id.into();
@@ -348,32 +312,12 @@ impl PermissionFilterNode {
         self
     }
 
-    /// Wrap `source` in whichever of the ACP and app checks apply, or return
-    /// it unchanged when neither does.
+    /// `source` behind the document ACP and application read checks a
+    /// request carries; `source` itself when it carries neither.
     pub fn wrap(
         source: Box<dyn PlanNode>,
         acp: Option<AcpRead>,
         app: Option<AppReadCheck>,
-        retry_inputs: Option<crate::prepared::PreparedInputMemo>,
-    ) -> Box<dyn PlanNode> {
-        Self::wrap_with_projection_and_inputs(source, acp, app, None, retry_inputs)
-    }
-
-    pub fn wrap_with_projection(
-        source: Box<dyn PlanNode>,
-        acp: Option<AcpRead>,
-        app: Option<AppReadCheck>,
-        projection: Option<Arc<AcpRegistrationProjection>>,
-    ) -> Box<dyn PlanNode> {
-        Self::wrap_with_projection_and_inputs(source, acp, app, projection, None)
-    }
-
-    pub fn wrap_with_projection_and_inputs(
-        source: Box<dyn PlanNode>,
-        acp: Option<AcpRead>,
-        app: Option<AppReadCheck>,
-        projection: Option<Arc<AcpRegistrationProjection>>,
-        retry_inputs: Option<crate::prepared::PreparedInputMemo>,
     ) -> Box<dyn PlanNode> {
         match (acp, app) {
             (Some(read), app) => Box::new(
@@ -387,9 +331,7 @@ impl PermissionFilterNode {
                 .with_collection(read.collection_id, read.is_branchable)
                 .with_dac_bypass(read.dac_bypass)
                 .with_strict_access(read.strict)
-                .with_app_check(app)
-                .with_projection(projection)
-                .with_retry_inputs(retry_inputs),
+                .with_app_check(app),
             ),
             (None, Some(app)) => Box::new(Self::app_only(source, app)),
             (None, None) => source,
@@ -772,9 +714,6 @@ mod tests {
             self.active.fetch_sub(1, Ordering::SeqCst);
             match doc_id {
                 "error" => Err(acp::Error::Storage("injected failure".to_string())),
-                "late" => Err(acp::Error::ProviderUnavailable(
-                    "injected delay".to_string(),
-                )),
                 "denied" => Ok(false),
                 _ => Ok(true),
             }
@@ -814,41 +753,6 @@ mod tests {
         ) -> acp::Result<()> {
             Ok(())
         }
-    }
-
-    #[test]
-    fn prepared_permission_check_exits_for_external_input_without_calling_provider() {
-        workers::block_on(async {
-            let yielded = Arc::new(AtomicUsize::new(0));
-            let acp = Arc::new(MockAcp::new(None, RapidHashMap::new()));
-            let memo = crate::prepared::PreparedInputMemo::default();
-            let node = PermissionFilterNode::new(
-                Box::new(MockSource::new(&["doc-1".to_string()], yielded)),
-                acp.clone(),
-                Identity::Anonymous,
-                "policy",
-                "User",
-            )
-            .with_retry_inputs(Some(memo.clone()));
-            let doc = Doc::default();
-            let error = node
-                .permission_check("doc-1".to_string(), doc.deep_clone())
-                .await
-                .unwrap_err();
-            let crate::error::QueryError::NeedsInput(request) = error else {
-                panic!("expected typed ACP input request");
-            };
-            assert_eq!(acp.calls.load(Ordering::SeqCst), 0);
-
-            memo.insert(request, b"true".as_slice());
-            let (_, allowed) = node
-                .permission_check("doc-1".to_string(), doc)
-                .await
-                .expect("memoized decision succeeds");
-            assert!(allowed);
-            assert_eq!(acp.calls.load(Ordering::SeqCst), 0);
-        })
-        .unwrap()
     }
 
     fn permission_filter(

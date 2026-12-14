@@ -6,7 +6,6 @@ mod field_commit;
 mod field_query;
 mod new_field;
 mod peer;
-mod peer_acp;
 mod peer_acp_branchable;
 mod peer_branchable_diverged_versions;
 mod peer_hybrid_envelope;

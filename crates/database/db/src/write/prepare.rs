@@ -14,20 +14,6 @@ use embedding_batches::resolve_embeddings;
 mod signed_creates;
 use signed_creates::attach_create_blocks;
 
-#[derive(serde::Deserialize)]
-struct PreparedProjectionStage(
-    String,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    String,
-    acp::OwedSubject,
-    acp::OwedOp,
-    Vec<String>,
-);
-
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub(crate) enum PreparedKmsOperation {
@@ -351,69 +337,6 @@ where
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
             Ok(std::sync::Arc::from(response))
         }
-        query::prepared::PreparedInputKind::ProjectionAcp => {
-            let fields: Vec<serde_json::Value> = serde_json::from_slice(request.exact_request())
-                .map_err(|_| {
-                    query::error::QueryError::execution("invalid prepared projection ACP request")
-                })?;
-            let field = |index: usize| {
-                fields
-                    .get(index)
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| {
-                        query::error::QueryError::execution(
-                            "invalid prepared projection ACP request",
-                        )
-                    })
-            };
-            let actor = field(0)?;
-            let operation = field(1)?;
-            let provider = projection_provider(
-                db,
-                context,
-                actor,
-                fields.get(5).and_then(serde_json::Value::as_str),
-            )?;
-            let response = match operation {
-                "owner" => serde_json::to_vec(
-                    &provider
-                        .get_doc_owner(field(2)?, field(3)?, field(4)?)
-                        .await
-                        .map_err(|error| query::error::QueryError::execution(error.to_string()))?,
-                ),
-                "relationship" => {
-                    let requester = identity::Did::new(actor)
-                        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-                    let target = identity::Did::new(field(7)?)
-                        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-                    let present = provider
-                        .observe_actor_relationship(acp::ActorRelationshipObservation {
-                            requester: &requester,
-                            target: &target,
-                            policy: field(2)?,
-                            resource: field(3)?,
-                            document: field(4)?,
-                            relation: field(6)?,
-                        })
-                        .await
-                        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-                    serde_json::to_vec(&present)
-                }
-                _ => {
-                    return Err(query::error::QueryError::execution(
-                        "unsupported prepared projection ACP request",
-                    ))
-                }
-            }
-            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-            Ok(Arc::from(response))
-        }
-        query::prepared::PreparedInputKind::CreateDecision => {
-            super::prepare_create::resolve_create_decision(db, context, request).await
-        }
-        query::prepared::PreparedInputKind::DacPolicy => {
-            super::prepare_create::resolve_dac_policy(db, request).await
-        }
         query::prepared::PreparedInputKind::NodePermission => {
             let (identity, collection_id, permission): (String, Option<String>, String) =
                 serde_json::from_slice(request.exact_request()).map_err(|_| {
@@ -472,117 +395,6 @@ where
             "prepared {kind:?} input resolution is not available"
         ))),
     }
-}
-
-/// The document ACP a prepared projection input is resolved through, bound to
-/// the request: the one the projector was installed with. The input names
-/// the projection's actor, which is the request's identity or, for a request
-/// without one, the node the projector acts as; it must match, bearer and
-/// all, so a request cannot resolve an input for another actor.
-fn projection_provider<S>(
-    db: &DB<S>,
-    context: &defra_core::RequestContext,
-    actor: &str,
-    bearer: Option<&str>,
-) -> query::error::Result<Arc<dyn acp::DocumentACP>>
-where
-    S: Store + 'static,
-{
-    let binding = db
-        .projection_binding()
-        .ok_or_else(|| query::error::QueryError::execution("no document projector is installed"))?;
-    let acting = context.identity().unwrap_or(binding.node_did.as_str());
-    if acting != actor || context.bearer_token_for(actor).as_deref() != bearer {
-        return Err(query::error::QueryError::permission_denied(
-            "prepared projection ACP request does not match the acting identity",
-        ));
-    }
-    binding.document_acp.bind_request(context).ok_or_else(|| {
-        query::error::QueryError::execution("request-bound document ACP is unavailable")
-    })
-}
-
-#[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-pub(crate) async fn resolve_inputs_with_projection<S>(
-    db: &DB<S>,
-    context: &defra_core::RequestContext,
-    memo: &query::prepared::PreparedInputMemo,
-    requests: Vec<query::prepared::PreparedInputRequest>,
-) -> query::error::Result<Vec<Arc<[u8]>>>
-where
-    S: Store + 'static,
-{
-    let mut answers = vec![None; requests.len()];
-    let mut ordinary = Vec::new();
-    let mut ordinary_indices = Vec::new();
-    for (index, request) in requests.into_iter().enumerate() {
-        let is_stage = request.kind() == query::prepared::PreparedInputKind::ProjectionAcp
-            && serde_json::from_slice::<Vec<serde_json::Value>>(request.exact_request())
-                .ok()
-                .and_then(|fields| {
-                    fields
-                        .get(1)
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                })
-                .as_deref()
-                == Some("stage");
-        if !is_stage {
-            ordinary_indices.push(index);
-            ordinary.push(request);
-            continue;
-        }
-        let PreparedProjectionStage(
-            actor,
-            operation,
-            policy,
-            resource,
-            object,
-            bearer,
-            relation,
-            subject,
-            op,
-            managers,
-        ) = serde_json::from_slice(request.exact_request()).map_err(|_| {
-            query::error::QueryError::execution("invalid prepared projection relationship")
-        })?;
-        if operation != "stage" {
-            return Err(query::error::QueryError::execution(
-                "invalid prepared projection relationship",
-            ));
-        }
-        let provider = projection_provider(db, context, &actor, bearer.as_deref())?;
-        let actor = identity::Did::new(actor)
-            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        let stage = acp::StageRelationship {
-            txn: None,
-            actor: &actor,
-            subject: subject.into(),
-            policy_id: &policy,
-            resource: &resource,
-            object: &object,
-            relation: &relation,
-            managing_relations: &managers,
-            op,
-        };
-        let authority = acp::outbox::prepare_relationship(provider, &stage)
-            .await
-            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        memo.insert_relationship_authority(request, Arc::new(authority));
-        answers[index] = Some(Arc::from(b"true".as_slice()));
-    }
-    let ordinary_answers = resolve_inputs(db, context, ordinary).await?;
-    for (index, answer) in ordinary_indices.into_iter().zip(ordinary_answers) {
-        answers[index] = Some(answer);
-    }
-    answers
-        .into_iter()
-        .map(|answer| {
-            answer.ok_or_else(|| {
-                query::error::QueryError::execution("prepared projection input went unanswered")
-            })
-        })
-        .collect()
 }
 
 /// Fetch a wave of external inputs at once, outside any transaction: the
@@ -731,7 +543,7 @@ where
                 context.encryption(),
                 Some(signer),
                 None,
-                self.db.states_no_owner(collection.schema(), context),
+                false,
             )
             .map_err(|error| {
                 query::error::QueryError::execution(format!(

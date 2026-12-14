@@ -78,7 +78,7 @@ resources:
                 node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_nac_actor_relationship(permission.as_str(), did).await.unwrap();
             }
         }
-        let policy = node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_dac_policy(POLICY, None).await.unwrap();
+        let policy = node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_dac_policy(POLICY).await.unwrap();
         node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_collection(&format!("type Replacement @policy(id: \"{policy}\", resource: \"records\") {{ session: String @immutable, agent: String @immutable, content: String }}\ntype Marker @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let schema = node.get_collection("Replacement").unwrap().unwrap();
         let input = json!({"session":"session-doc", "agent":"agent-doc", "content":"approved"});
@@ -192,7 +192,7 @@ fn verified_update_and_delete_use_exact_actor_and_transaction_state() {
         for permission in [acp::nac::NodePermission::DacRelationAdd, acp::nac::NodePermission::DacRelationDelete] {
             node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_nac_actor_relationship(permission.as_str(), &user_did).await.unwrap();
         }
-        let policy = node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_dac_policy(POLICY, None).await.unwrap();
+        let policy = node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_dac_policy(POLICY).await.unwrap();
         node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_collection(&format!("type VerifiedRecord @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}\ntype VerifiedMarker @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let schema = node.get_collection("VerifiedRecord").unwrap().unwrap();
         let crdts = storage::Crdts::default();

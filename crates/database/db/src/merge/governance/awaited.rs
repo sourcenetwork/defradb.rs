@@ -49,13 +49,6 @@ pub(crate) enum WaitKey {
     /// A document's first composite, by its DocID: a peer's chunk waits for
     /// its parent to arrive.
     Document(String),
-    /// The relationships of one object on a remote ACP provider: a change
-    /// whose signer the provider refused waits for them to change.
-    AcpObject {
-        policy: String,
-        resource: String,
-        object: String,
-    },
     /// A collection version becoming active locally: a peer's future-generation
     /// chunk waits until this node activates that embedding generation.
     CollectionVersion(String),
@@ -70,21 +63,9 @@ pub(crate) enum WaitKey {
 pub(crate) enum Deferral {
     /// Governance: the arrival of any of these inputs re-drives it.
     Awaiting(Vec<WaitKey>),
-    /// A refusal parked by its document (`object`): a change of the
-    /// document's relationships, or the merge of the `refused` composite,
-    /// re-drives it ([`super::DeferredMerges::park`]).
-    Parked { object: WaitKey, refused: Cid },
 }
 
 impl WaitKey {
-    pub(crate) fn acp_object(policy: &str, resource: &str, object: &str) -> Self {
-        Self::AcpObject {
-            policy: policy.to_owned(),
-            resource: resource.to_owned(),
-            object: object.to_owned(),
-        }
-    }
-
     pub(crate) fn immutable_field(
         collection: &str,
         field: &str,

@@ -1,26 +1,9 @@
-use regolith::sync::OnceCell;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static SNAPSHOT_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
-
-/// Resolve a CLI snapshot with the Vera providers enabled.
-pub fn vera_cli_binary() -> PathBuf {
-    static BINARY: OnceCell<PathBuf> = OnceCell::new();
-    // Racing first callers serialize on the build lock in `build_cli_variant`, and a repeat
-    // build is a cargo no-op, so the racy init costs a second snapshot copy at worst.
-    BINARY
-        .get_or_init_racy(|| {
-            std::env::var_os("DEFRA_VERA_BINARY")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    build_cli_variant(&crate::workspace_root(), &["vera"], "defra-vera")
-                })
-        })
-        .clone()
-}
 
 /// Where the running test binary was built: its target directory, the
 /// profile, and that profile's output directory. Cargo puts a test binary in

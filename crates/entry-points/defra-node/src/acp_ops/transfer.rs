@@ -6,12 +6,11 @@
 //! behind the document's registration and the transaction's earlier
 //! changes on it, and sent after the commit (`proofs/tla/OwnerTransfer.tla`).
 
-use std::sync::Arc;
 
 use defra_core::RequestContext;
 use identity::Did;
 use query::txn::{txn_job, TransactionHandle, TransactionRegistry};
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::Store;
 
 use super::DbAcpOps;
 use crate::{Error, Result};
@@ -62,8 +61,7 @@ where
         let handle = TransactionHandle::new(txn.to_string());
         let collection = transfer.collection.to_owned();
         let doc_id = transfer.doc_id.to_owned();
-        let provider = acp::bound_to_request(&self.document_acp, actor_context);
-        let unbound = Arc::clone(&self.document_acp);
+        let provider = std::sync::Arc::clone(&self.document_acp);
         let nac_configured = self.database.nac_manager().is_some();
         let node_did = self.database.node_did();
         let authorization = actor_context.clone();
@@ -136,46 +134,19 @@ where
                         .ok_or_else(|| {
                             db::DocAcpError::ResourceNotFound(binding.resource_name.clone())
                         })?;
-                    if let Some(acp) = fetcher.transaction_acp(provider.clone()).await? {
-                        acp.transfer_doc_object(
-                            &actor,
-                            &binding.id,
-                            &binding.resource_name,
-                            &doc_id,
-                            &new_owner,
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                    // A provider that cannot join the transaction is owed
-                    // the transfer by it.
-                    let outbox = fetcher.transaction_outbox(provider).await?.ok_or_else(|| {
+                    let acp = fetcher.transaction_acp(provider).await?.ok_or_else(|| {
                         query::QueryError::execution(
                             "transaction-bound document authorization is unavailable",
                         )
                     })?;
-                    let first = outbox.staged() == 0;
-                    let staged = outbox
-                        .stage_transfer(acp::StageTransfer {
-                            txn: Some(txn.route),
-                            actor: &actor,
-                            new_owner: &new_owner,
-                            policy_id: &binding.id,
-                            resource: &binding.resource_name,
-                            object: &doc_id,
-                        })
-                        .await?;
-                    drop(outbox);
-                    // One pass after the commit serves every change the
-                    // transaction staged, as for a relationship change.
-                    if first && staged.is_some() {
-                        let staged_by = txn.route;
-                        ctx.on_commit(OnCommit::Async(Box::new(move || {
-                            Box::pin(super::transactional::settle_owed_changes(
-                                unbound, staged_by,
-                            ))
-                        })))?;
-                    }
+                    acp.transfer_doc_object(
+                        &actor,
+                        &binding.id,
+                        &binding.resource_name,
+                        &doc_id,
+                        &new_owner,
+                    )
+                    .await?;
                     Ok(())
                 }
                 .await;

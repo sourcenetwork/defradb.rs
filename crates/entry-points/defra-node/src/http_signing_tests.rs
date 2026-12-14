@@ -222,7 +222,7 @@ resources:
             let node_did = node.node_identity_did().unwrap().to_owned();
             let policy = node
                 .with_identity(identity::Did::new(owner.clone()).unwrap())
-                .add_dac_policy(POLICY, None)
+                .add_dac_policy(POLICY)
                 .await
                 .unwrap();
             node.with_identity(identity::Did::new(owner.clone()).unwrap())
@@ -604,7 +604,7 @@ resources:
         let address = listener.local_addr().unwrap();
         let node = Node::builder().enable_signing().with_node_acp_owner(owner_did.clone())
             .with_http(HttpConfig::with_listener(listener).unwrap()).build().await.unwrap();
-        let policy = node.with_identity(identity::Did::new(owner_did.clone()).unwrap()).add_dac_policy(POLICY, None).await.unwrap();
+        let policy = node.with_identity(identity::Did::new(owner_did.clone()).unwrap()).add_dac_policy(POLICY).await.unwrap();
         node.with_identity(identity::Did::new(owner_did.clone()).unwrap()).add_collection(&format!("type ProtectedSettings @policy(id: \"{policy}\", resource: \"settings\") {{ name: String }}")).await.unwrap();
         let schema = node.get_collection("ProtectedSettings").unwrap().unwrap();
         // reading its signed block back is Go's `verify-signature`
@@ -745,7 +745,7 @@ resources:
         let address = listener.local_addr().unwrap();
         let node = Node::builder().enable_signing().with_node_acp_owner(owner_did.clone())
             .with_http(HttpConfig::with_listener(listener).unwrap()).build().await.unwrap();
-        let policy = node.with_identity(identity::Did::new(owner_did.clone()).unwrap()).add_dac_policy(POLICY, None).await.unwrap();
+        let policy = node.with_identity(identity::Did::new(owner_did.clone()).unwrap()).add_dac_policy(POLICY).await.unwrap();
         node.with_identity(identity::Did::new(owner_did.clone()).unwrap()).add_collection(&format!("type DeleteRecord @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let schema = node.get_collection("DeleteRecord").unwrap().unwrap();
         for permission in [acp::nac::NodePermission::DocumentRead, acp::nac::NodePermission::DocumentDelete, acp::nac::NodePermission::CollectionGet] {

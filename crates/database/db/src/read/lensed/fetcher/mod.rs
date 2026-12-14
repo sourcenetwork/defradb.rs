@@ -439,22 +439,16 @@ where
     async fn project_host_source_change(
         &self,
         actor: &defra_core::RequestContext,
-        inputs: &query::prepared::PreparedInputMemo,
+        _inputs: &query::prepared::PreparedInputMemo,
     ) -> query::error::Result<()> {
         let txn = &*self.shared_txn()?;
         let view = txn
             .datastore()
             .map_err(|error| query::QueryError::execution(error.to_string()))?;
-        let view = crate::txn::bind_projection(view, actor, Some(inputs));
+        let view = crate::txn::bind_projection(view, actor);
         crate::document_projection::project_host_source_change(&view)
             .await
             .map_err(|error| match error {
-                crate::Error::Storage(storage::corekv::Error::ProjectionAcpInput(request)) => {
-                    query::QueryError::NeedsInput(query::prepared::PreparedInputRequest::new(
-                        query::prepared::PreparedInputKind::ProjectionAcp,
-                        request.into_bytes(),
-                    ))
-                }
                 crate::Error::Storage(
                     source @ storage::corekv::Error::ProjectionPermissionDenied,
                 ) => query::QueryError::permission_denied(source.to_string()),
@@ -493,17 +487,6 @@ where
             .acpstore()
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
         Ok(provider.bind_transaction(view))
-    }
-
-    async fn transaction_outbox(
-        &self,
-        provider: Arc<dyn acp::DocumentACP>,
-    ) -> query::error::Result<Option<acp::TransactionOutbox>> {
-        let txn = &*self.shared_txn()?;
-        let view = txn
-            .acpstore()
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-        Ok(provider.transaction_outbox(&view, txn.owed_staged()))
     }
 
     async fn transaction_collection(

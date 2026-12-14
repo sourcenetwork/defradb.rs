@@ -38,7 +38,7 @@ where
             error if self.context().strict_access_reads() => {
                 tracing::warn!(%error, "Access check failed, failing the strict request");
                 QueryError::AccessCheckUnavailable {
-                    retryable: matches!(error, QueryError::AcpProviderUnavailable(_)),
+                    retryable: false,
                 }
             }
             error => otherwise(error),

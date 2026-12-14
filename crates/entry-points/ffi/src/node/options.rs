@@ -80,9 +80,9 @@ pub(crate) unsafe fn read(options: &NodeInitOptions) -> Result<NodeSetup, String
 
     // An owner enables node ACP, as `NodeBuilder::with_node_acp_owner` does.
     let node_acp_owner = non_empty(options.node_acp_owner);
+    document_acp(options)?;
     let config = defra_node::NodeConfig {
         signing,
-        document_acp: document_acp(options)?,
         max_txn_retries: positive_int(options.max_transaction_retries)
             .map(|retries| retries as u32),
         chunk_size: positive_int(options.chunk_size).map(|size| size as usize),
@@ -187,14 +187,15 @@ unsafe fn reject_unsupported(options: &NodeInitOptions) -> Result<(), String> {
     }
 }
 
-/// The document ACP `document_acp_type` names.
+/// Checks that `document_acp_type` names the local document ACP, the only
+/// one there is.
 ///
 /// # Safety
 ///
 /// As for [`read`].
-unsafe fn document_acp(options: &NodeInitOptions) -> Result<defra_node::DocumentAcpConfig, String> {
+unsafe fn document_acp(options: &NodeInitOptions) -> Result<(), String> {
     match go_string(options.document_acp_type).to_lowercase().as_str() {
-        "" | "local" => Ok(defra_node::DocumentAcpConfig::Local),
+        "" | "local" => Ok(()),
         "remote" => Err(format!("not supported yet: {REMOTE_DOCUMENT_ACP}")),
         "none" => Err("not supported yet: document_acp_type \"none\"".to_string()),
         other => Err(format!(

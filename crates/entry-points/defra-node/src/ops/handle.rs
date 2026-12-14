@@ -19,7 +19,6 @@ pub(crate) struct NodeOps {
     pub(crate) schema_ops: DbSchemaOps,
     pub(crate) document_acp: Arc<dyn acp::DocumentACP>,
     pool: Option<workers::Pool>,
-    remote_acp: bool,
 }
 
 impl NodeOps {
@@ -35,19 +34,14 @@ impl NodeOps {
             .map_err(Error::worker_pool_call)?
     }
 
-    /// Runs a document ACP call: on the pool when the ACP is the node's own
-    /// store, where it is made when the ACP is a remote provider.
+    /// Runs a document ACP call on the pool: the ACP is the node's own store.
     pub(crate) async fn on_acp<F, Fut, T>(&self, make: F) -> Result<T>
     where
         F: OnPoolCallback<Fut, T> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
-        if self.remote_acp {
-            make().await
-        } else {
-            self.on_pool(make).await
-        }
+        self.on_pool(make).await
     }
 }
 
@@ -61,7 +55,6 @@ impl Node {
             schema_ops: self.schema_ops.clone(),
             document_acp: Arc::clone(&self.document_acp),
             pool: self.pool.clone(),
-            remote_acp: self.remote_acp,
         }
     }
 }

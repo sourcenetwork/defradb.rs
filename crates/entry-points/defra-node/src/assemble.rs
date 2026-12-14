@@ -32,7 +32,7 @@ pub(crate) struct Extras {
     pub embedding_api_key: Option<String>,
     pub txn_ownership: db::TxnOwnership,
     pub document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
-    pub replica_registration: Option<db::merge::ReplicaRegistration>,
+
     #[cfg(all(test, feature = "p2p"))]
     pub kms_transport_wrapper: Option<TestKmsTransportWrapper>,
     /// How to start compiled queries; `None` runs without them.
@@ -92,22 +92,19 @@ where
 {
     // Everything the config can refuse is checked before anything opens, so a
     // refusal has nothing to close.
-    let signing = config.effective_signing()?;
-    // An identity the node generated only because Vera mode signs is a
-    // signature, not a principal: requests that name nobody still act as
-    // no one.
-    let signs_only =
-        config.signing == crate::NodeSigning::Disabled && signing != crate::NodeSigning::Disabled;
+    let signing = config.signing.clone();
     let NodeConfig {
         peer_keyring,
         start_peer_key,
+        #[cfg(feature = "p2p")]
         persistence,
+        #[cfg(not(feature = "p2p"))]
+        persistence: _,
         transport,
         edge: given_edge,
         signing: _,
         identity_only,
         requests_as_callers,
-        document_acp: document_acp_config,
         query_limits,
         max_txn_retries,
         deferred_index_sweep,
@@ -117,7 +114,6 @@ where
         node_acp_owner,
         development,
         query_timeout,
-        relationship_lookup_timeout,
         introspection_cache,
         compiled_queries: _,
         compiled_query_cache_bytes: _,
@@ -152,7 +148,7 @@ where
     // and so do those of a node told to run requests as their callers.
     let node_query_identity = node_did
         .clone()
-        .filter(|_| !identity_only && !signs_only && !requests_as_callers);
+        .filter(|_| !identity_only && !requests_as_callers);
 
     let nac_owner = nac_owner(
         node_acp_enabled,
@@ -177,8 +173,7 @@ where
         given_edge,
         node_identity_did.is_some()
             || serves_http
-            || runs_transport
-            || !matches!(document_acp_config, crate::DocumentAcpConfig::Local),
+            || runs_transport,
     )?;
 
     // The data path's worker pool comes before the store, which places its
@@ -244,9 +239,6 @@ where
     if let Some(hooks) = &extras.access_hooks {
         hooks.install(&database);
     }
-    if let Some(registration) = extras.replica_registration.clone() {
-        database.set_replica_registration(registration);
-    }
     let database = Arc::new(database);
 
     // Node access control: always present, off until enabled. At startup it is
@@ -267,36 +259,12 @@ where
     .await?;
     database.set_nac_manager(nac_manager.clone());
 
-    let acp_setup = close_on_error(
-        &database,
-        node_acp::create_document_acp(
-            store.clone(),
-            persistence,
-            &document_acp_config,
-            network.as_ref().map(NodeEdge::edge),
-            Some(event_bus.clone()),
-        )
-        .await,
-    )
-    .await?;
+    let acp_setup = node_acp::create_document_acp(store.clone());
     database.set_document_acp(acp_setup.document_acp.clone());
     let document_acp = database
         .document_acp()
         .expect("document ACP was just installed")
         .clone();
-    // A store that owes changes in a layout this version cannot read is
-    // refused before anything is served from it.
-    close_on_error(
-        &database,
-        document_acp.check_owed_layout().await.map_err(Error::from),
-    )
-    .await?;
-    #[cfg(feature = "vera")]
-    acp_setup
-        .document_acp
-        .watch_owed_refusals(Arc::new(crate::owed_drainer::PublishRefusals(
-            event_bus.clone(),
-        )));
     if let Some(projector) = extras.document_projector {
         // The projector is the node's own trusted actor: an identity-only
         // node still gives it the node's DID.
@@ -336,12 +304,6 @@ where
         ),
         None => None,
     };
-    #[cfg(feature = "vera")]
-    let remote_acp = acp_setup.vera_acp.is_some();
-    #[cfg(not(feature = "vera"))]
-    let remote_acp = false;
-    #[cfg(feature = "p2p")]
-    let strict_replicated_doc_access = remote_acp;
 
     // P2P setup (affects mutator choice)
     #[cfg(feature = "p2p")]
@@ -354,7 +316,6 @@ where
                 pinc,
                 node_p2p_identity.clone(),
                 document_acp.clone(),
-                strict_replicated_doc_access,
                 peer_keyring.as_ref(),
                 start_peer_key.as_ref(),
                 network.sibling(),
@@ -576,33 +537,9 @@ where
     let runner = query::pooled::PooledExecutor::wrap(query_runner, pool.as_ref());
 
     let local_zanzibar_store = acp_setup.local_zanzibar_store.clone();
-    #[cfg(feature = "vera")]
-    let vera_acp = acp_setup.vera_acp.clone();
-    #[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
-    let redrive = acp_setup.redrive;
-    #[cfg(feature = "embedded-vera")]
-    let embedded_vera_trust =
-        acp_setup
-            .embedded_vera
-            .as_ref()
-            .map(|vera| crate::EmbeddedVeraTrust {
-                chain_id: vera.chain_id(),
-                consensus_key: vera.consensus_key().to_owned(),
-            });
-    #[cfg(feature = "embedded-vera")]
-    let embedded_vera_rpc_addr = acp_setup
-        .embedded_vera
-        .as_ref()
-        .and_then(|vera| vera.rpc_addr());
-    #[cfg(feature = "embedded-vera")]
-    let embedded_vera = acp_setup.embedded_vera;
     database.set_dac_policies(acp_setup.dac_policies);
     let schema_ops = db_impls::DbSchemaOps::new(database.clone(), query_limits, registry.clone());
     let acp_ops = acp_ops::DbAcpOps::new(database.clone(), registry.clone(), document_acp.clone());
-    let acp_ops = match relationship_lookup_timeout {
-        Some(timeout) => acp_ops.with_relationship_lookup_timeout(timeout),
-        None => acp_ops,
-    };
     let acp_ops: Arc<dyn acp_ops::AcpOps> = Arc::new(acp_ops);
     // Started last: nothing after this point fails, so a failed build
     // never leaves a task holding the store open. The vector sweep rebuilds
@@ -636,15 +573,6 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(replay) = database.clone().start_parked_replay() {
         background_tasks.push(replay);
-    }
-    #[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
-    if let Some(gate) = redrive {
-        background_tasks.push(database.start_refused_create_cleanup(Arc::clone(&gate)));
-        background_tasks.push(workers::spawn_background(
-            database.pool(),
-            "acp::redrive_owed",
-            move || crate::owed_drainer::redrive(gate),
-        ));
     }
     // The sweep holds the registry, and through it the database and its
     // pool: held anywhere but the shutdown set, a node dropped without
@@ -705,8 +633,6 @@ where
         txn_registry: registry,
         nac_manager,
         local_zanzibar_store,
-        #[cfg(feature = "vera")]
-        vera_acp,
         query_limits,
         runner,
         #[cfg(feature = "http")]
@@ -723,13 +649,6 @@ where
         _signing_key_hold: signing_key_hold,
         network,
         pool,
-        #[cfg(feature = "embedded-vera")]
-        embedded_vera,
-        #[cfg(feature = "embedded-vera")]
-        embedded_vera_trust,
-        #[cfg(feature = "embedded-vera")]
-        embedded_vera_rpc_addr,
-        remote_acp,
         #[cfg(not(target_arch = "wasm32"))]
         transaction_stats,
         #[cfg(not(target_arch = "wasm32"))]

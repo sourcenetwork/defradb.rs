@@ -9,7 +9,7 @@ mod caller;
 mod rejection;
 mod verify;
 
-pub use authenticate::{authenticate, bearer_of, Authenticated, DelegationCheck, NoDelegation};
+pub use authenticate::{authenticate, bearer_of, Authenticated};
 pub use caller::{request_context, unverified_expiry, Caller};
 pub use rejection::Rejection;
 pub use verify::{verify_bearer, verify_bearer_signing_key_only};

@@ -95,16 +95,6 @@ impl BoundObserver {
 
 #[async_trait::async_trait]
 impl acp::DocumentACP for BoundObserver {
-    fn bind_request(
-        &self,
-        context: &RequestContext,
-    ) -> Option<std::sync::Arc<dyn acp::DocumentACP>> {
-        Some(std::sync::Arc::new(Self {
-            seen: std::sync::Arc::clone(&self.seen),
-            bearer: context.bearer_token_for(BEARER_DID),
-        }))
-    }
-
     async fn register_doc_object(
         &self,
         _identity: &identity::Did,
@@ -173,46 +163,4 @@ impl acp::DocumentACP for BoundObserver {
         self.record();
         Ok(())
     }
-}
-
-#[test]
-fn a_create_registers_with_the_external_acp_using_its_requests_bearer() {
-    workers::block_on(async {
-        let (db, _) = make_test_db_with_bus().await;
-        let sdl = r#"type TestDoc @policy(id: "bearer-policy", resource: "TestDoc") { x: Int }"#;
-        let schema = parsed(sdl);
-        db.add_collection(&defra_core::RequestContext::ambient(), sdl)
-            .await
-            .unwrap();
-        let observer = std::sync::Arc::new(BoundObserver::default());
-        db.set_document_acp(std::sync::Arc::new(acp::ExternalDocumentAcp::new(
-            observer.clone(),
-            db.store().clone(),
-        )));
-        let context = RequestContext::default()
-            .with_identity(Some(BEARER_DID.to_string()))
-            .with_creator(Some(BEARER_DID.to_string()))
-            .with_bearer(Some(BEARER_DID.to_string()), Some("captured".to_string()));
-
-        AutoCommitMutator::new(db)
-            .create_as(
-                &context,
-                "TestDoc",
-                Document::from_json_str(r#"{"x":1}"#, schema).unwrap(),
-            )
-            .await
-            .unwrap();
-
-        let seen: Vec<_> = std::iter::from_fn(|| observer.seen.pop()).collect();
-        assert!(
-            !seen.is_empty(),
-            "the create never reached the external ACP"
-        );
-        assert!(
-            seen.iter()
-                .all(|bearer| bearer.as_deref() == Some("captured")),
-            "the external ACP acted without the request's bearer: {seen:?}"
-        );
-    })
-    .unwrap()
 }

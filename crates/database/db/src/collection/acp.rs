@@ -203,35 +203,31 @@ pub(crate) async fn register_collection_if_needed_acp(
     identity: Option<&Did>,
     collection: &CollectionVersion,
 ) -> acp::Result<()> {
-    let (Some(did), Some(object)) = (
+    let (Some(did), Some(policy)) = (
         identity,
         collection_to_register_acp(acp, identity, collection).await?,
     ) else {
         return Ok(());
     };
-    acp.register_object(did, object.policy_id, object.resource, object.object_id)
-        .await
+    acp.register_object(
+        did,
+        &policy.id,
+        &policy.resource_name,
+        &collection.collection_id,
+    )
+    .await
 }
 
-/// The ACP object a branchable `collection` still needs registered to
-/// `identity`, as [`register_collection_if_needed`] decides it: none when
-/// the collection is not branchable, has no policy, has no identity to own
-/// it, or is registered to `identity` already; refused when another owns it.
-pub async fn collection_to_register<'a>(
-    acp: &dyn DocumentACP,
-    identity: Option<&Did>,
-    collection: &'a CollectionVersion,
-) -> crate::Result<Option<acp::AcpObject<'a>>> {
-    collection_to_register_acp(acp, identity, collection)
-        .await
-        .map_err(crate::Error::DocumentAcp)
-}
-
+/// The policy a branchable `collection` still needs its object registered
+/// under for `identity`, as [`register_collection_if_needed`] decides it:
+/// none when the collection is not branchable, has no policy, has no
+/// identity to own it, or is registered to `identity` already; refused when
+/// another owns it.
 pub(crate) async fn collection_to_register_acp<'a>(
     acp: &dyn DocumentACP,
     identity: Option<&Did>,
     collection: &'a CollectionVersion,
-) -> acp::Result<Option<acp::AcpObject<'a>>> {
+) -> acp::Result<Option<&'a schema::PolicyDescription>> {
     if !collection.is_branchable {
         return Ok(None);
     }
@@ -269,11 +265,7 @@ pub(crate) async fn collection_to_register_acp<'a>(
         )));
     }
 
-    Ok(Some(acp::AcpObject::new(
-        &policy.id,
-        &policy.resource_name,
-        &collection.collection_id,
-    )))
+    Ok(Some(policy))
 }
 
 /// Remove a document's ACP relations (owner, reader, updater, deleter) once

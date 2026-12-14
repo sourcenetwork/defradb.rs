@@ -397,10 +397,6 @@ where
         self.inner.engine_retries_batches()
     }
 
-    fn acp_registration_projection(&self) -> Option<Arc<query::txn::AcpRegistrationProjection>> {
-        self.inner.acp_registration_projection()
-    }
-
     fn requires_write_preparation(&self) -> bool {
         self.requires_write_preparation_as(&RequestContext::ambient())
     }
@@ -524,13 +520,6 @@ where
         callback: storage::corekv::CommitHook,
     ) -> query::error::Result<()> {
         self.inner.register_ordered_async_hook(callback).await
-    }
-
-    async fn owe_acp_registration(
-        &self,
-        registration: acp::CommitRegistration,
-    ) -> query::error::Result<()> {
-        self.inner.owe_acp_registration(registration).await
     }
 
     fn with_prepared_inputs(

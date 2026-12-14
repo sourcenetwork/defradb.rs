@@ -275,10 +275,6 @@ where
         self.relationships.is_some()
     }
 
-    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<identity::auth::Caller>> {
-        self.relationships.as_ref()?.caller_of_delegation(token)
-    }
-
     fn relationships_in_transactions(&self) -> bool {
         self.relationships
             .as_ref()

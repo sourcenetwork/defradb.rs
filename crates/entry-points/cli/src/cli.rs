@@ -79,56 +79,6 @@ pub struct Cli {
     #[arg(long, global = true, env = "DEFRA_NO_KEYRING", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = bool_value_parser())]
     pub no_keyring: Option<bool>,
 
-    /// vera.rs JSON-RPC endpoint (e.g., "http://localhost:8545")
-    #[cfg(feature = "vera")]
-    #[arg(long, global = true, env = "DEFRA_VERA_ADDRESS")]
-    pub vera_address: Option<String>,
-
-    /// Maximum age in seconds of a verified Vera ACP revision (default 300, minimum 15).
-    #[cfg(feature = "vera")]
-    #[arg(long, global = true, env = "DEFRA_VERA_TRUST_PERIOD")]
-    pub vera_trust_period: Option<u64>,
-
-    /// Trusted Vera consensus public key from operator configuration (hex)
-    #[cfg(feature = "vera")]
-    #[arg(long, global = true, env = "DEFRA_VERA_CONSENSUS_KEY")]
-    pub vera_consensus_key: Option<String>,
-
-    /// Identifier of the Vera deployment's genesis block from operator
-    /// configuration (hex). Without it a switch of the deployment's active
-    /// device stops every verified read.
-    #[cfg(feature = "vera")]
-    #[arg(long, global = true, env = "DEFRA_VERA_GENESIS_ID")]
-    pub vera_genesis_id: Option<String>,
-
-    /// Vera deployment identifier from operator configuration
-    #[cfg(feature = "vera")]
-    #[arg(long, global = true, env = "DEFRA_VERA_DEPLOYMENT_ID")]
-    pub vera_deployment_id: Option<u64>,
-
-    /// Operator key of the embedded Vera deployment; repeat for several.
-    /// Hex compressed secp256k1 keys, `did:key` for Ed25519 and P-256.
-    /// Default: the node identity alone
-    #[cfg(feature = "embedded-vera")]
-    #[arg(
-        long = "vera-embedded-operator",
-        global = true,
-        env = "DEFRA_VERA_EMBEDDED_OPERATORS",
-        value_delimiter = ','
-    )]
-    pub vera_embedded_operators: Vec<String>,
-
-    /// Operator approvals an administrative change of the embedded Vera
-    /// deployment needs (default: 1)
-    #[cfg(feature = "embedded-vera")]
-    #[arg(long, global = true, env = "DEFRA_VERA_EMBEDDED_THRESHOLD")]
-    pub vera_embedded_threshold: Option<u16>,
-
-    /// Consensus listener of the embedded Vera node (default: 127.0.0.1:0)
-    #[cfg(feature = "embedded-vera")]
-    #[arg(long, global = true, env = "DEFRA_VERA_EMBEDDED_LISTEN")]
-    pub vera_embedded_listen: Option<String>,
-
     /// Path to the file containing secrets. Relative paths use the working directory.
     #[arg(long, global = true, env = "DEFRA_SECRET_FILE")]
     pub secret_file: Option<String>,
@@ -148,17 +98,7 @@ pub struct Cli {
     #[arg(long = "node-acp-enable", global = true, env = "DEFRA_ACP_NODE_ENABLE", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = bool_value_parser())]
     pub acp_node_enable: Option<bool>,
 
-    /// Document ACP type. Options are none, local, or vera
-    #[cfg(feature = "vera")]
-    #[arg(
-        long = "document-acp-type",
-        global = true,
-        env = "DEFRA_ACP_DOCUMENT_TYPE"
-    )]
-    pub acp_document_type: Option<crate::config::AcpDocumentType>,
-
     /// Document ACP type. Options are none or local
-    #[cfg(not(feature = "vera"))]
     #[arg(
         long = "document-acp-type",
         global = true,
@@ -166,14 +106,6 @@ pub struct Cli {
     )]
     pub acp_document_type: Option<crate::config::AcpDocumentType>,
 
-    /// Account named as the authorized account in client auth tokens, for
-    /// nodes using remote document ACP
-    #[arg(
-        long = "remote-dac-address",
-        global = true,
-        env = "DEFRA_ACP_DOCUMENT_REMOTE_ADDRESS"
-    )]
-    pub remote_dac_address: Option<String>,
 
     #[command(subcommand)]
     pub command: Command,

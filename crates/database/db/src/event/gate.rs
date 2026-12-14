@@ -49,14 +49,12 @@ impl<'page> Gate<'page> {
             && query::txn::check_doc_read_access_as(
                 self.reader.context,
                 self.reader.acp,
-                self.reader.projection,
                 self.reader.identity,
                 &policy.id,
                 &policy.resource_name,
                 &definition.collection_id,
                 definition.is_branchable,
                 doc_id,
-                None,
             )
             .await?;
         self.decided.insert(doc_id.to_owned(), admitted);
@@ -79,9 +77,7 @@ impl<'page> Gate<'page> {
     where
         S: Store,
     {
-        if !self.reader.acp.unregistered_documents_are_public()
-            || !self.decided.values().any(|admitted| *admitted)
-        {
+        if !self.decided.values().any(|admitted| *admitted) {
             return Ok(());
         }
         let later = match db {

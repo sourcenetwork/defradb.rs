@@ -38,7 +38,7 @@ impl Op for AddDACPolicy {
                 state
                     .scope_as(None, identity)
                     .scoped(&*state.node_on(self.common.node())?)
-                    .add_dac_policy(&self.policy, None),
+                    .add_dac_policy(&self.policy),
             )
             .map(added)
             .map_err(|e| Failure::operation(e.to_string()))
@@ -65,7 +65,7 @@ impl HttpRun for AddDACPolicy {
             let policy = action.policy.clone();
             state
                 .http_as(action.common.node(), identity, |client| async move {
-                    client.acp_add_policy(&policy, None).await
+                    client.acp_add_policy(&policy).await
                 })?
                 .map(|response| added(response.policy_id))
                 .map_err(|e| Failure::operation(e.to_string()))

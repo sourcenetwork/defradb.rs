@@ -84,7 +84,6 @@ where
             endpoint,
             edge,
             document_acp,
-            strict_replicated_doc_access,
             sync,
             access_mode,
             rebroadcast_on_merge,
@@ -214,9 +213,6 @@ where
         coordinator.set_document_acp(Arc::clone(&document_acp));
         replication
             .merge_handler
-            .set_strict_replicated_doc_access(strict_replicated_doc_access);
-        replication
-            .merge_handler
             .set_document_acp(Arc::clone(&document_acp));
         doc_pusher_acp.set_document_acp(Arc::clone(&document_acp));
         replication.broadcast_mutator.set_document_acp(document_acp);
@@ -276,13 +272,9 @@ where
                 .run_pending_dag_resync(std::time::Duration::from_secs(60))
                 .await;
         });
-        // A replication filter, and Vera mode's signed-only rule, also judge
-        // pushes before their blocks are fetched; the merge keeps its own
-        // checks.
-        if let Some(gate) = db::receive_gate::DbReceiveGate::new(
-            Arc::clone(&database),
-            strict_replicated_doc_access,
-        ) {
+        // A replication filter also judges pushes before their blocks are
+        // fetched; the merge keeps its own checks.
+        if let Some(gate) = db::receive_gate::DbReceiveGate::new(Arc::clone(&database), false) {
             coordinator.set_receive_gate(Arc::new(gate));
         }
         let retry_clock_coordinator = Arc::clone(&coordinator);

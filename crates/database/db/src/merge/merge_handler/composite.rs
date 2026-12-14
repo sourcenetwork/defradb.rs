@@ -5,8 +5,7 @@ use super::batch::{
 use super::frame_source::FrameSource;
 use super::protected_update::Refusal;
 use super::*;
-use crate::merge::governance::{Deferral, GovernedFrame, Judgement, WaitKey};
-use crate::merge::replica::ReplicaStep;
+use crate::merge::governance::{Deferral, GovernedFrame, Judgement};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CompositeMergeMode {
@@ -30,9 +29,6 @@ pub struct CompositeMergeContext<'a, 'b> {
     pub(crate) doc_short_id: u64,
     pub(crate) collection: Option<Collection>,
     pub(crate) mode: CompositeMergeMode,
-    /// What the merge does about the document as a replica, decided before
-    /// the transaction opened.
-    pub(crate) replica: ReplicaStep,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -46,7 +42,6 @@ impl<'a, 'b> CompositeMergeContext<'a, 'b> {
         doc_short_id: u64,
         collection: Option<Collection>,
         mode: CompositeMergeMode,
-        replica: ReplicaStep,
     ) -> Self {
         Self {
             cid,
@@ -57,7 +52,6 @@ impl<'a, 'b> CompositeMergeContext<'a, 'b> {
             doc_short_id,
             collection,
             mode,
-            replica,
         }
     }
 
@@ -128,7 +122,7 @@ impl CompositeMergeState {
 }
 
 pub(super) enum CompositeMergePreparation {
-    Ready(Option<Box<Collection>>, ReplicaStep),
+    Ready(Option<Box<Collection>>),
     Complete(MergeOutcome),
     Deferred {
         outcome: MergeOutcome,
@@ -149,7 +143,6 @@ enum CompositeMergeFrame {
         doc_id: String,
         collection: Option<Box<Collection>>,
         is_root: bool,
-        replica: ReplicaStep,
     },
 }
 
@@ -303,7 +296,6 @@ where
             .block_collection(&payload.collection_version_id, metadata.collection_id)
             .await?;
 
-        let mut replica_step = ReplicaStep::Gate;
         if let Some(collection) = collection.as_ref() {
             // A governed collection is resolved from the block alone: were the
             // carrier's collection id honoured, a sender would pick the validator.
@@ -372,12 +364,7 @@ where
                     // (`persist_merged_document`): a block it was added to
                     // or removed from is admitted here and fails there.
                     let no_owner = collection.schema().policy.is_some() && block.states_no_owner();
-                    replica_step = self
-                        .plan_replica_frame(cid, block, doc_id, collection.schema(), no_owner)
-                        .await?;
-                    let gated =
-                        matches!(replica_step, ReplicaStep::Gate | ReplicaStep::Adopt { .. });
-                    if let Some(hook) = self.composite_merge_hook().filter(|_| gated) {
+                    if let Some(hook) = self.composite_merge_hook() {
                         if let Some(outcome) = hook
                             .on_protected_composite(doc_id, collection.schema(), metadata, no_owner)
                             .await?
@@ -386,60 +373,36 @@ where
                         }
                     }
 
-                    if gated {
-                        match self
-                            .check_protected_update(
+                    match self
+                        .check_protected_update(
+                            cid,
+                            block,
+                            payload,
+                            doc_id,
+                            collection.schema(),
+                            None,
+                        )
+                        .await?
+                    {
+                        None => {}
+                        Some(Refusal::Outcome(outcome)) => {
+                            return Ok(CompositeMergePreparation::Complete(outcome));
+                        }
+                    }
+                    if let Some(preparation) = self
+                        .prepare_chunk_merge(
+                            super::chunk_signer::ChunkFrame {
                                 cid,
                                 block,
                                 payload,
+                                metadata,
                                 doc_id,
-                                collection.schema(),
-                                None,
-                            )
-                            .await?
-                        {
-                            None => {}
-                            Some(Refusal::Outcome(outcome)) => {
-                                return Ok(CompositeMergePreparation::Complete(outcome));
-                            }
-                            Some(Refusal::Parked(outcome)) => {
-                                let policy =
-                                    collection.schema().policy.as_ref().ok_or_else(|| {
-                                        MergeError::MergeFailed(
-                                            "a parked refusal names a collection without a policy"
-                                                .into(),
-                                        )
-                                    })?;
-                                return Ok(CompositeMergePreparation::Deferred {
-                                    outcome,
-                                    // A refused ancestor's own merge releases
-                                    // what waits behind it, too.
-                                    awaiting: Deferral::Parked {
-                                        object: WaitKey::acp_object(
-                                            &policy.id,
-                                            &policy.resource_name,
-                                            doc_id,
-                                        ),
-                                        refused: *cid,
-                                    },
-                                });
-                            }
-                        }
-                        if let Some(preparation) = self
-                            .prepare_chunk_merge(
-                                super::chunk_signer::ChunkFrame {
-                                    cid,
-                                    block,
-                                    payload,
-                                    metadata,
-                                    doc_id,
-                                },
-                                collection.schema(),
-                            )
-                            .await?
-                        {
-                            return Ok(preparation);
-                        }
+                            },
+                            collection.schema(),
+                        )
+                        .await?
+                    {
+                        return Ok(preparation);
                     }
                 }
                 Judgement::Accept => {}
@@ -455,10 +418,7 @@ where
             }
         }
 
-        Ok(CompositeMergePreparation::Ready(
-            collection.map(Box::new),
-            replica_step,
-        ))
+        Ok(CompositeMergePreparation::Ready(collection.map(Box::new)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -513,7 +473,7 @@ where
                         )
                         .await?
                     {
-                        CompositeMergePreparation::Ready(collection, replica) => {
+                        CompositeMergePreparation::Ready(collection) => {
                             let heads = block.heads.clone();
                             frames.push(CompositeMergeFrame::Exit {
                                 cid,
@@ -522,7 +482,6 @@ where
                                 doc_id: doc_id_str.clone(),
                                 collection,
                                 is_root,
-                                replica,
                             });
                             if let Some(heads) = heads {
                                 if heads.len().saturating_add(frames.len()) > work_limit {
@@ -555,16 +514,12 @@ where
                     doc_id,
                     collection,
                     is_root,
-                    replica,
                 } => {
                     if self.has_merged_composite(&cid) {
                         if is_root {
                             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
                         }
                         continue;
-                    }
-                    if replica == ReplicaStep::AfterGenesis {
-                        return Ok(after_replica_genesis());
                     }
                     let outcome = self
                         .process_composite_delta_body(
@@ -576,7 +531,6 @@ where
                             is_root,
                             &doc_id,
                             collection.map(|collection| *collection),
-                            replica,
                         )
                         .await?;
                     if is_root || (!outcome.is_merged() && !outcome.is_terminal_skip()) {
@@ -602,7 +556,6 @@ where
         is_root: bool,
         doc_id_str: &str,
         collection_lookup: Option<Collection>,
-        replica: ReplicaStep,
     ) -> std::result::Result<MergeOutcome, MergeError> {
         self.with_merge_keys(block, Some(metadata))
             .await
@@ -615,7 +568,6 @@ where
                 is_root,
                 doc_id_str,
                 collection_lookup,
-                replica,
             )
             .await
     }
@@ -631,7 +583,6 @@ where
         is_root: bool,
         doc_id_str: &str,
         collection_lookup: Option<Collection>,
-        replica: ReplicaStep,
     ) -> std::result::Result<MergeOutcome, MergeError> {
         let txn = self.db.new_txn(false).await?;
         if let Some(collection) = collection_lookup.as_ref() {
@@ -779,7 +730,6 @@ where
             doc_short_id,
             collection_lookup.clone(),
             CompositeMergeMode::Standalone,
-            replica,
         );
         let mut state = CompositeMergeState::default();
 
@@ -1139,7 +1089,7 @@ where
                         )
                         .await?
                     {
-                        CompositeMergePreparation::Ready(collection, replica) => {
+                        CompositeMergePreparation::Ready(collection) => {
                             let heads = block.heads.clone();
                             frames.push(CompositeMergeFrame::Exit {
                                 cid,
@@ -1148,7 +1098,6 @@ where
                                 doc_id,
                                 collection,
                                 is_root,
-                                replica,
                             });
                             if let Some(heads) = heads {
                                 if heads.len().saturating_add(frames.len()) > work_limit {
@@ -1181,7 +1130,6 @@ where
                     doc_id,
                     collection,
                     is_root,
-                    replica,
                 } => {
                     if self.has_merged_composite(&cid)
                         || Self::has_batch_merged_composite(batch_merged, &cid)
@@ -1190,9 +1138,6 @@ where
                             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
                         }
                         continue;
-                    }
-                    if replica == ReplicaStep::AfterGenesis {
-                        return Ok(after_replica_genesis());
                     }
                     let outcome = self
                         .process_composite_delta_in_txn_body(
@@ -1212,7 +1157,6 @@ where
                             &doc_id,
                             collection.map(|collection| *collection),
                             CompositeMergeMode::Batch,
-                            replica,
                             &mut block_reads,
                         )
                         .await?;
@@ -1245,7 +1189,6 @@ where
         doc_id_str: &str,
         collection_lookup: Option<Collection>,
         mode: CompositeMergeMode,
-        replica: ReplicaStep,
         reads: &mut super::block_reads::BlockReads,
     ) -> std::result::Result<MergeOutcome, MergeError> {
         if let Some(collection) = collection_lookup.as_ref() {
@@ -1315,7 +1258,6 @@ where
             doc_short_id,
             collection_lookup.clone(),
             mode,
-            replica,
         );
         let mut state = CompositeMergeState {
             reads: std::mem::take(reads),
@@ -1508,12 +1450,4 @@ where
         *reads = state.reads;
         result
     }
-}
-
-/// A later frame of a replicated document nobody holds yet, reached before
-/// its genesis merged: tried again once the genesis and its unit commit.
-fn after_replica_genesis() -> MergeOutcome {
-    MergeOutcome::retryable_skip(
-        "replicated protected document is not yet registered; its genesis registers it first",
-    )
 }

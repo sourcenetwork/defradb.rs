@@ -161,10 +161,6 @@ where
         }
     }
 
-    pub(crate) fn with_relationship_lookup_timeout(mut self, timeout: std::time::Duration) -> Self {
-        self.relationships = self.relationships.with_relationship_lookup_timeout(timeout);
-        self
-    }
 }
 
 // Preserve the node's established relationship error categories.
@@ -224,41 +220,15 @@ where
             .into());
         }
         let handle = query::txn::TransactionHandle::new(id.to_string());
-        // A projection the edge sets off may need a remote input: its
-        // statement is undone, the input answered here, and the edge run again.
-        let inputs = query::prepared::PreparedInputMemo::default();
-        loop {
-            let job = query::txn::embedded_source_permission_job(
-                actor_context.clone(),
-                edge.clone(),
-                inputs.clone(),
-            )?;
-            match self
-                .registry
-                .run_as(transaction_context, &handle, None, job)
-                .await?
-            {
-                Err(query::QueryError::Transaction(query::TransactionError::NeedsInput(
-                    request,
-                ))) => inputs
-                    .answer_wave(&request, |wave| {
-                        let inputs = &inputs;
-                        async move {
-                            self.registry
-                                .db()
-                                .resolve_projection_inputs(actor_context, inputs, wave)
-                                .await
-                                .map_err(|error| match error {
-                                    db::Error::QueryBoundary(source) => source,
-                                    error => query::QueryError::execution(error.to_string()),
-                                })
-                        }
-                    })
-                    .await
-                    .map_err(Error::from)?,
-                done => return Ok(done?),
-            }
-        }
+        let job = query::txn::embedded_source_permission_job(
+            actor_context.clone(),
+            edge.clone(),
+            query::prepared::PreparedInputMemo::default(),
+        )?;
+        Ok(self
+            .registry
+            .run_as(transaction_context, &handle, None, job)
+            .await??)
     }
     async fn transfer_dac_owner_for_in_txn(
         &self,

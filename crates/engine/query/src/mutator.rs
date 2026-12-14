@@ -507,11 +507,6 @@ pub trait DocMutator: MaybeSendSync {
         false
     }
 
-    /// Return the active attempt's external ACP registration projection, if any.
-    fn acp_registration_projection(&self) -> Option<Arc<crate::txn::AcpRegistrationProjection>> {
-        None
-    }
-
     /// Return a request-bound mutator that can see prepared external inputs
     /// while executing this request. Implementations must return an isolated
     /// clone/context; this must not mutate shared mutator state.
@@ -700,15 +695,6 @@ pub trait DocMutator: MaybeSendSync {
         Err(crate::error::QueryError::execution(
             "ordered post-commit hooks are unsupported by this mutator",
         ))
-    }
-
-    /// Settle `registration`, owed to an external document ACP by a create
-    /// of this mutation, once its transaction commits, as an ordered hook
-    /// ([`Self::register_ordered_async_hook`]). A mutator over a transaction
-    /// settles the registrations that transaction owes together.
-    async fn owe_acp_registration(&self, registration: acp::CommitRegistration) -> Result<()> {
-        self.register_ordered_async_hook(registration.into_hook())
-            .await
     }
 
     /// Begin a request-scoped mutation batch.

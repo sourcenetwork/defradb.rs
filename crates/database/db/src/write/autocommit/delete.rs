@@ -99,8 +99,8 @@ where
                 Err(query::error::QueryError::NeedsInput(request)) => {
                     inputs
                         .answer_wave(&request, |wave| {
-                            crate::write::prepare::resolve_inputs_with_projection(
-                                &self.db, context, &inputs, wave,
+                            crate::write::prepare::resolve_inputs(
+                                &self.db, context, wave,
                             )
                         })
                         .await?;
@@ -178,8 +178,8 @@ where
                 Err(query::error::QueryError::NeedsInput(request)) => {
                     inputs
                         .answer_wave(&request, |wave| {
-                            crate::write::prepare::resolve_inputs_with_projection(
-                                &self.db, context, &inputs, wave,
+                            crate::write::prepare::resolve_inputs(
+                                &self.db, context, wave,
                             )
                         })
                         .await?;
@@ -288,7 +288,6 @@ where
         let datastore = crate::txn::bind_projection(
             datastore,
             &attempt.context,
-            attempt.prepared_inputs.as_ref(),
         );
         let systemstore = txn.systemstore().map_err(|error| {
             query::error::QueryError::execution(format!("failed to get systemstore: {error}"))
@@ -328,15 +327,6 @@ where
             if !existed {
                 return Ok((canonical_doc_id, None));
             }
-            crate::write::autocommit::helpers::archive_deleted_doc(
-                self.db.document_acp(),
-                &systemstore,
-                &collection,
-                &canonical_doc_id,
-                &attempt.context,
-                acp::StagedCount::new(),
-            )
-            .await?;
             let doc_id_string = canonical_doc_id.to_string();
             let heads = attempt.heads.for_attempt(&headstore, doc_short_id).await?;
             let block_result = write_delete_block_with_inputs(
@@ -391,12 +381,6 @@ where
             }
         };
         if let Some((cid, block, col_data)) = &artifacts {
-            self.register_deleted_doc_with_acp_as(
-                &attempt.context,
-                &txn,
-                &collection,
-                canonical_doc_id.to_string(),
-            )?;
             if let Some(bus) = self.db.event_bus().cloned() {
                 let collection = collection.clone();
                 let doc_id = canonical_doc_id.to_string();
@@ -534,7 +518,6 @@ where
         let datastore = crate::txn::bind_projection(
             datastore,
             &attempt.context,
-            attempt.prepared_inputs.as_ref(),
         );
         let systemstore = txn.systemstore().map_err(|e| {
             query::error::QueryError::execution(format!("failed to get systemstore: {e}"))
@@ -580,15 +563,6 @@ where
                     results.push((canonical_id, false, None));
                     continue;
                 }
-                crate::write::autocommit::helpers::archive_deleted_doc(
-                    self.db.document_acp(),
-                    &systemstore,
-                    &collection,
-                    &canonical_id,
-                    &attempt.context,
-                    acp::StagedCount::new(),
-                )
-                .await?;
                 let heads = attempt.heads.for_attempt(&headstore, doc_short_id).await?;
                 let block_result = write_delete_block_with_inputs(
                     &blockstore,
@@ -642,14 +616,8 @@ where
                 return Err(error);
             }
         };
-        for (doc_id, _, artifacts) in &results {
+        for (_doc_id, _, artifacts) in &results {
             if artifacts.is_some() {
-                self.register_deleted_doc_with_acp_as(
-                    &attempt.context,
-                    &txn,
-                    &collection,
-                    doc_id.to_string(),
-                )?;
             }
         }
         if let Some(bus) = self.db.event_bus().cloned() {

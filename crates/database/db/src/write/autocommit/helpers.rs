@@ -159,7 +159,7 @@ pub(crate) async fn register_created_doc(
     systemstore: &NamespaceView,
     datastore: &NamespaceView,
     collection: &Collection,
-    doc: &Document,
+    _doc: &Document,
     doc_short_id: u64,
     block_result: &BlockResult,
     gate: crate::collection::create_gate::CreateGate,
@@ -203,53 +203,15 @@ pub(crate) async fn register_created_doc(
     .await
     .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
 
-    // A document added without an identity on a node in Vera mode says so
-    // in its signed first block. The statement is recorded with the block,
-    // so the document is public here from this commit on. A block that
-    // makes the statement for a document somebody creates would tell every
-    // peer a document with an owner is public: it is never committed.
-    if let (Some(provider), Some(policy)) = (acp, collection.schema().policy.as_ref()) {
-        if provider.vera_mode()
-            && defra_core::Block::from_dag_cbor(&block_result.block)
-                .is_ok_and(|block| block.states_no_owner())
-        {
-            if let Some(creator) = context.creator() {
-                return Err(query::error::QueryError::execution(format!(
-                    "the first block of document {doc_id_str} states it has no owner, but {creator} creates it"
-                )));
-            }
-            provider
-                .record_unowned(
-                    &systemstore.sibling(storage::namespace::Namespace::Acpstore),
-                    &policy.id,
-                    &policy.resource_name,
-                    doc_id_str,
-                )
-                .await
-                .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-        }
-    }
-
-    // Registration happens only here, on the create branch. A local provider
-    // registers in this transaction; an external one cannot join it, so the
-    // registration it is owed is recorded here and settled after the commit.
+    // Registration happens only here, on the create branch, in this
+    // transaction.
     if let (Some(provider), Some(policy), Some(creator)) =
         (acp, collection.schema().policy.as_ref(), context.creator())
     {
         let creator = identity::Did::new(creator)
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-        // Under a policy another deployment owns, the owner's home is the
-        // only one that registers: nothing is owed to this node's provider.
-        if provider.is_foreign_policy(&policy.id) {
-            return Err(query::error::QueryError::from_acp(
-                acp::Error::ForeignPolicy {
-                    policy: policy.id.clone(),
-                    operation: "creating a document".into(),
-                },
-            ));
-        }
         let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
-        match provider.bind_transaction(acpstore.clone()) {
+        match provider.bind_transaction(acpstore) {
             Some(scoped) => {
                 // The local engine decides `create` in this transaction, on
                 // reads the commit validates, before it registers.
@@ -287,42 +249,12 @@ pub(crate) async fn register_created_doc(
                     .map_err(|e| query::error::QueryError::execution(e.to_string()))?
             }
             None => {
-                // What is recorded is used when no request is there: a
-                // bearer this request carries for the creator, or a key the
-                // node holds. A request that carries none records none.
-                let authority = acp::bound_to_request(provider, context).command_authority(
-                    &creator,
-                    acp::ProviderCommand::RegisterObject {
-                        policy_id: &policy.id,
-                        resource: &policy.resource_name,
-                        object: doc_id_str,
-                        relationships: &relationships,
-                    },
-                );
-                acp::PendingRegistrations::new(&acpstore)
-                    .record(
-                        &acp::PendingRegistration::new(
-                            creator.clone(),
-                            &policy.id,
-                            &policy.resource_name,
-                            doc_id_str,
-                        )
-                        .with_relationships(relationships)
-                        .gated(gate.gated)
-                        .with_local_create(doc_short_id)
-                        .with_authority(authority, context.bearer_names_request())
-                        .in_transaction(context.txn().map(|txn| txn.route)),
-                    )
-                    .await
-                    .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-                crate::write::genesis_reader::stage_genesis_reader(
-                    provider, context, datastore, collection, doc, &creator, doc_id_str,
-                )
-                .await?
+                return Err(query::error::QueryError::execution(
+                    "transaction-bound document authorization is unavailable",
+                ))
             }
         }
     }
-
     register_block_doc_id_mappings(systemstore, block_result, doc_id_str).await?;
     crate::event::arrivals::record(systemstore, collection.resolved_root_id(), doc_id_str)
         .await
@@ -654,79 +586,4 @@ where
             .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
             .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))
     }
-}
-
-/// A delete keeps the document's ACP object: its owner and relationships
-/// still decide who reads the history the node retains (`_commits`, blocks,
-/// P2P serving), as Go keeps them, and a later revocation still applies.
-/// Only purging that history removes the object; a truncate keeps it, as
-/// Go's does.
-/// A remote provider that archives a deleted document's object
-/// ([`acp::DocumentACP::stages_archive_on_delete`], vera.rs) reads a missing
-/// object as denied, and is owed the archive in this transaction, made as
-/// the object's owner whoever `context`'s identity is, so the delete and the
-/// archive commit together; the delete is refused, and nothing is deleted,
-/// when the archive cannot be staged (no identity, no owner, or the owner
-/// cannot be learned now) ([`acp::TransactionOutbox::stage_archive`],
-/// `proofs/tla/ArchiveOnDelete.tla`). Any other remote provider keeps the
-/// object too: its registration, owed or held, stays, so the delete and
-/// every earlier change replicate to nodes that wait for the provider to
-/// hold the document.
-pub(crate) async fn archive_deleted_doc(
-    provider: Option<&Arc<dyn acp::DocumentACP>>,
-    systemstore: &NamespaceView,
-    collection: &Collection,
-    doc_id: &DocID,
-    context: &defra_core::RequestContext,
-    staged: acp::StagedCount,
-) -> query::error::Result<()> {
-    let (Some(provider), Some(policy)) = (provider, collection.schema().policy.as_ref()) else {
-        return Ok(());
-    };
-    // A foreign policy's registration stays on its home deployment.
-    if !provider.stages_archive_on_delete() || provider.is_foreign_policy(&policy.id) {
-        return Ok(());
-    }
-    let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
-    if acp::UnownedDocuments::new(&acpstore)
-        .contains(&policy.id, &policy.resource_name, &doc_id.to_string())
-        .await
-        .map_err(|error| query::error::QueryError::execution(error.to_string()))?
-    {
-        return Ok(());
-    }
-    let refused =
-        |error: acp::Error| query::error::QueryError::permission_denied(error.to_string());
-    let actor = context
-        .identity()
-        .map(identity::Did::new)
-        .transpose()
-        .map_err(|error| query::error::QueryError::execution(error.to_string()))?
-        .ok_or_else(|| {
-            refused(acp::Error::NotOwner {
-                operation: "archive the deleted document's object without an identity".into(),
-            })
-        })?;
-    let bound = provider
-        .bind_request(context)
-        .unwrap_or_else(|| Arc::clone(provider));
-    let Some(outbox) = bound.transaction_outbox(&acpstore, staged) else {
-        return Ok(());
-    };
-    outbox
-        .stage_archive(acp::StageArchive {
-            txn: context.txn().map(|txn| txn.route),
-            actor: &actor,
-            policy_id: &policy.id,
-            resource: &policy.resource_name,
-            object: &doc_id.to_string(),
-        })
-        .await
-        .map_err(|error| match error {
-            acp::Error::ProviderUnavailable(_) | acp::Error::OwedCheckUnavailable { .. } => {
-                query::error::QueryError::execution(error.to_string())
-            }
-            other => refused(other),
-        })?;
-    Ok(())
 }

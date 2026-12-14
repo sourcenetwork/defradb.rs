@@ -5,7 +5,7 @@
 /// This matches Go DefraDB's internal/datastore/multi.go pattern.
 use async_trait::async_trait;
 use bytes::Bytes;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use storage::corekv::{
     Error, IterOptions, Iterator, OnCommit, QueuedCallbacks, Reader, Result, Txn, Writer,
@@ -22,15 +22,6 @@ pub enum GenesisReadAccess {
 pub trait OwnerContext: std::any::Any + storage::corekv::MaybeSendSync {}
 
 impl<Context> OwnerContext for Context where Context: std::any::Any + storage::corekv::MaybeSendSync {}
-
-pub trait ProjectionAcpInputs: storage::corekv::MaybeSendSync {
-    fn get(&self, request: &[u8]) -> Option<Arc<[u8]>>;
-    fn authority(&self, request: &[u8]) -> Option<Arc<dyn ProjectionAuthority>>;
-}
-
-pub trait ProjectionAuthority: storage::corekv::MaybeSendSync {
-    fn as_any(&self) -> &dyn std::any::Any;
-}
 
 /// What a transaction owes once it has written node access control tuples
 /// (a grant or a revocation in the node's policy, by any writer). The
@@ -559,8 +550,6 @@ pub struct WeakNamespaceView {
     txn: std::sync::Weak<SharedTxn>,
     namespace: Namespace,
     projection_context: Option<defra_core::RequestContext>,
-    projection_staged: Option<Arc<AtomicU32>>,
-    projection_inputs: Option<Arc<dyn ProjectionAcpInputs>>,
 }
 
 impl WeakNamespaceView {
@@ -571,8 +560,6 @@ impl WeakNamespaceView {
             txn,
             namespace: self.namespace,
             projection_context: self.projection_context.clone(),
-            projection_staged: self.projection_staged.clone(),
-            projection_inputs: self.projection_inputs.clone(),
         })
     }
 }
@@ -582,8 +569,6 @@ pub struct NamespaceView {
     txn: Arc<SharedTxn>,
     namespace: Namespace,
     projection_context: Option<defra_core::RequestContext>,
-    projection_staged: Option<Arc<AtomicU32>>,
-    projection_inputs: Option<Arc<dyn ProjectionAcpInputs>>,
 }
 
 impl NamespaceView {
@@ -604,23 +589,6 @@ impl NamespaceView {
         self.projection_context.as_ref()
     }
 
-    pub fn with_projection_staged(mut self, staged: Arc<AtomicU32>) -> Self {
-        self.projection_staged = Some(staged);
-        self
-    }
-
-    pub fn projection_staged(&self) -> Option<Arc<AtomicU32>> {
-        self.projection_staged.clone()
-    }
-
-    pub fn with_projection_inputs(mut self, inputs: Arc<dyn ProjectionAcpInputs>) -> Self {
-        self.projection_inputs = Some(inputs);
-        self
-    }
-
-    pub fn projection_inputs(&self) -> Option<&dyn ProjectionAcpInputs> {
-        self.projection_inputs.as_deref()
-    }
     /// This view's transaction wrote a node access control tuple: register
     /// what its [`NodeAccessWrites`] owes at commit, if it has one.
     pub fn node_access_written(&self) -> crate::Result<()> {
@@ -678,8 +646,6 @@ impl NamespaceView {
             txn,
             namespace,
             projection_context: None,
-            projection_staged: None,
-            projection_inputs: None,
         }
     }
 
@@ -709,8 +675,6 @@ impl NamespaceView {
             txn: self.txn.clone(),
             namespace,
             projection_context: self.projection_context.clone(),
-            projection_staged: self.projection_staged.clone(),
-            projection_inputs: self.projection_inputs.clone(),
         }
     }
 
@@ -721,8 +685,6 @@ impl NamespaceView {
             txn: Arc::downgrade(&self.txn),
             namespace: self.namespace,
             projection_context: self.projection_context.clone(),
-            projection_staged: self.projection_staged.clone(),
-            projection_inputs: self.projection_inputs.clone(),
         }
     }
 
@@ -773,8 +735,6 @@ impl Clone for NamespaceView {
             txn: self.txn.clone(),
             namespace: self.namespace,
             projection_context: self.projection_context.clone(),
-            projection_staged: self.projection_staged.clone(),
-            projection_inputs: self.projection_inputs.clone(),
         }
     }
 }

@@ -439,7 +439,6 @@ fn a_transaction_fetcher_pages_for_a_provider_outside_its_transaction() {
                 &DocumentReader {
                     context: &defra_core::RequestContext::default(),
                     acp: node.acp.as_ref(),
-                    projection: None,
                     identity: &acp::Identity::Authenticated(owner()),
                 },
             )

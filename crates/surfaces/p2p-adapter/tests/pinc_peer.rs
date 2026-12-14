@@ -33,33 +33,11 @@ async fn start_peer_with_bus(
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     );
     let mut config = PincPeerConfig::new(endpoint, document_acp, edge::testing::edge());
-    config.strict_replicated_doc_access = strict;
     Arc::new(
         PincPeer::start(store, database, event_bus, config)
             .await
             .expect("start peer"),
     )
-}
-
-/// The endpoint accepts before `start` returns, so a block merged or served
-/// before a caller could bind ACP would bypass it.
-#[nuclei::test]
-async fn document_acp_is_bound_before_start_returns() {
-    let peer = start_peer(Arc::new(RegolithStore::in_memory().unwrap()), true).await;
-
-    let merge_handler = &peer.replication.merge_handler;
-    let bound = (
-        merge_handler.document_acp().is_some(),
-        merge_handler.strict_replicated_doc_access(),
-        peer.coordinator.document_acp().is_some(),
-    );
-    peer.shutdown.shutdown().await;
-
-    assert_eq!(
-        bound,
-        (true, true, true),
-        "(merge ACP, strict, coordinator ACP) must be set when start returns"
-    );
 }
 
 /// A zero governance sweep interval is refused before the peer binds, so a

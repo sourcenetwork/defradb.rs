@@ -40,7 +40,7 @@ where
         mut docs: Vec<Document>,
     ) -> query::error::Result<Vec<Document>> {
         let inputs = PreparedInputMemo::default();
-        let no_owner = self.db.states_no_owner(collection.schema(), context);
+        let no_owner = false;
         // Keep completed graphs across waves, including creates with no field blocks.
         let mut pending: Vec<_> = (0..docs.len()).collect();
         while !pending.is_empty() {

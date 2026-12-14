@@ -58,7 +58,6 @@ where
                     &DocumentReader {
                         context: &context,
                         acp: self.acp.as_ref(),
-                        projection: self.acp_registration_projection.as_deref(),
                         identity: &identity,
                     },
                 )
@@ -105,7 +104,6 @@ where
                 &DocumentReader {
                     context: &context,
                     acp: self.acp.as_ref(),
-                    projection: self.acp_registration_projection.as_deref(),
                     identity: &identity,
                 },
             )

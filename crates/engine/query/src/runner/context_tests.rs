@@ -224,17 +224,6 @@ impl DocumentACP for PolicyAcp {
         })
     }
 
-    async fn create_access_decision(
-        &self,
-        _identity: &Identity,
-        _policy_id: &str,
-        _resource_name: &str,
-        _object_id: &str,
-        _permission: &str,
-    ) -> acp::Result<Option<String>> {
-        Ok(Some("decision-1".to_string()))
-    }
-
     async fn add_actor_relationship(
         &self,
         _requestor: &Did,
@@ -419,13 +408,6 @@ struct BearerAcp {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocumentACP for BearerAcp {
-    fn bind_request(&self, context: &RequestContext) -> Option<Arc<dyn DocumentACP>> {
-        Some(Arc::new(Self {
-            seen: Arc::clone(&self.seen),
-            bearer: context.bearer_token_for(CALLER),
-        }))
-    }
-
     async fn register_doc_object(
         &self,
         _identity: &Did,

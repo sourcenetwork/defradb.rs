@@ -1,14 +1,12 @@
 //! Access Control Policy (ACP) for DefraDB
 //!
 //! Document access control (DAC) and node access control (NAC). NAC and the
-//! local DAC are evaluated by the `zanzibar` engine over relationship tuples;
-//! a Vera DAC is decided by the chain.
+//! local DAC are evaluated by the `zanzibar` engine over relationship tuples.
 //!
 //! # Architecture
 //!
 //! - `DocumentACP` trait: the document-scope interface (register, check, share, revoke)
 //! - `ZanzibarDocumentACP`: the node's local DAC, with its tuples in the node's store
-//! - `ExternalDocumentAcp`: the gate around a remote provider (Vera)
 //! - `LocalDocumentACP`: a DAC over an `AcpStore` such as `MemoryAcpStore`, for tests
 //! - `nac`: the node's NAC policy and its lifecycle
 //! - `policy_yaml`: parses and checks a DAC policy before it is stored
@@ -37,29 +35,17 @@
 //!   permissions
 
 mod auth_error;
-mod commit_registrations;
 pub mod create_decision;
 mod dac;
-mod delegation_audience;
-mod delegation_window;
 mod derived_relationship;
 pub mod error;
-mod external;
 mod identity;
 mod local;
 pub mod nac;
-mod object_registration;
-pub mod outbox;
-pub mod pending;
 mod permission;
 mod policy_cache;
 mod policy_lookup;
-mod policy_nonce;
 pub mod projection;
-mod provider_command;
-pub mod recovery;
-pub mod replica;
-pub mod unowned;
 // Both persistent stores require `S: Store + Send + Sync`, which the wasm
 // LevelDB store cannot satisfy, so they are native-only.
 #[cfg(not(target_arch = "wasm32"))]
@@ -73,52 +59,22 @@ mod validation;
 pub mod zanzibar;
 
 pub use auth_error::normalize_auth_error;
-pub use commit_registrations::{CommitRegistration, CommitRegistrations};
 pub use create_decision::{authorize_create, authorize_create_through, CreateCheck};
-pub use dac::{
-    bound_to_request, with_request_bearer, ActorRelationshipObservation, DocumentACP,
-    DocumentRegistration, DocumentRelationship, ObjectChangeListener, OwedRefusalListener,
-};
-pub use delegation_audience::DelegationAudience;
-pub use delegation_window::{DelegationWindow, WindowRefusal, CLOCK_SKEW_ALLOWANCE};
+pub use dac::{ActorRelationshipObservation, DocumentACP, DocumentRelationship};
 pub use derived_relationship::DerivedRelationship;
 pub use error::{Error, Result};
-pub use external::{
-    drain_owed_changes, drain_owed_changes_with_backoff, ExternalDocumentAcp, OweAgain, OwedScope,
-    OwedSettlement, RedriveReport, VoidedEffect, MAX_CHANGES_PER_REQUEST, MAX_FAILED_SUBMISSIONS,
-    MAX_SCOPED_PASS_OBJECTS, OBSERVATION_PATIENCE,
-};
 pub use identity::Identity;
 pub use local::{LocalDocumentACP, MemoryAcpStore};
-pub use object_registration::{AcpObject, RegistrationFailure};
-pub use outbox::{
-    InFlight, NewOwedChange, OwedAuthority, OwedAuthorityKind, OwedChange, OwedChanges, OwedCount,
-    OwedDenial, OwedDenials, OwedEntry, OwedFilter, OwedHold, OwedJournal, OwedOp, OwedOutcome,
-    OwedRef, OwedState, OwedSubject, OwedTuple, OwedTupleState, OwedWait, OwedWhat,
-    PreparedRequest, RequestOutcome, StageArchive, StageRelationship, StageTransfer, Staged,
-    StagedCount, Submission, TransactionOutbox,
-};
-pub use pending::{PendingRegistration, PendingRegistrations};
 pub use permission::DocumentPermission;
 #[cfg(not(target_arch = "wasm32"))]
 pub use persistent::PersistentAcpStore;
-pub use policy_lookup::{
-    AssignmentPosition, AssignmentQuery, AssignmentReadError, CertifiedAssignments,
-    LightClientStatus, PolicyLookup, RemotePolicies, StorePolicies, TransportSentinelQuery,
-};
-pub use policy_nonce::{PolicyNonce, PolicyNonceError, POLICY_NONCE_BYTES};
-pub use provider_command::ProviderCommand;
+pub use policy_lookup::{PolicyLookup, StorePolicies};
 pub use read_access::{check_doc_read_access, DirectChecker, DocAccess, ObjectAccessChecker};
-pub use recovery::{
-    Observed, RecoveryCursor, RecoveryPage, RecoverySource, RecoveryStep, RecoveryVerifier,
-};
 pub use relation::{
     RelationTuple, DELETER_RELATION, OWNER_RELATION, READER_RELATION, UPDATER_RELATION,
 };
-pub use replica::{ReplicaGrant, ReplicaGroup, ReplicaOwed, ReplicaUnit};
 pub use store::AcpStore;
 pub use target_subject::parse_target_subject;
-pub use unowned::UnownedDocuments;
 pub use validation::{
     validate_relation_binding, validate_resource_interface, REQUIRED_DOCUMENT_PERMISSIONS,
 };

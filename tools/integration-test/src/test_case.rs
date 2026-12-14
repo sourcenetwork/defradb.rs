@@ -40,10 +40,6 @@ pub struct State {
     pub pushers: crate::actions::KeptPushers,
     /// How many nodes the test has started, Go's next node index.
     pub go_nodes_started: u64,
-    /// The Vera node the test's nodes share for document ACP, once a
-    /// `NewNode { isDocumentAcpTest }` started it.
-    pub vera: Option<Arc<crate::shared_vera::SharedVera>>,
-    pub vera_name: Option<String>,
     /// The radio the test's nodes with local links are devices on, once a
     /// `NewNode { localLinks }` made it.
     pub radio: Option<Arc<defra_node::defra_pinc::MemoryRadio>>,
@@ -428,26 +424,15 @@ impl State {
         }
     }
 
-    /// [`State::scope_as`] with the acting identity's delegation to the
-    /// named node when it uses Vera for document ACP.
+    /// [`State::scope_as`] for a call on the named node.
     pub fn scope_as_on(
         &self,
         node: &str,
         txn: Option<usize>,
         identity: Option<u64>,
     ) -> crate::node_scope::NodeScope {
-        crate::node_scope::NodeScope {
-            bearer: identity.and_then(|seed| self.vera_delegation(node, seed)),
-            ..self.scope_as(txn, identity)
-        }
-    }
-
-    /// The Vera delegation identity `seed` presents to node `name`, when the
-    /// node is a Rust node that decides document ACP on Vera.
-    pub fn vera_delegation(&self, name: &str, seed: u64) -> Option<String> {
-        let core = self.slot(name)?.node.as_ref()?.core()?;
-        crate::shared_vera::delegation(&core, seed)
-            .unwrap_or_else(|error| panic!("a Vera delegation for identity {seed}: {error}"))
+        let _ = node;
+        self.scope_as(txn, identity)
     }
 
     /// [`State::context_as`] for an in-process write to node `node`, carrying

@@ -13,7 +13,7 @@ use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSend};
 use query::fetcher::CollectionProvider;
 use query::mutator::DocMutator;
 use query::runner::DocFetcher;
-use query::txn::{AcpRegistrationProjection, TransactionContext};
+use query::txn::TransactionContext;
 use storage::corekv::Store;
 
 use crate::collection::provider::TxnCollectionProvider;
@@ -102,19 +102,6 @@ where
         Some(Arc::new(TxnCollectionProvider::new(self.db.clone(), &txn)))
     }
 
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    fn acp_registration_projection(&self) -> Option<Arc<AcpRegistrationProjection>> {
-        Some(
-            self.txn
-                .upgrade()
-                .map(|txn| txn.acp_registration_projection())
-                .unwrap_or_else(|| Arc::new(AcpRegistrationProjection::detached())),
-        )
-    }
-
-    fn observed_owners(&self) -> Option<Arc<query::txn::ObservedOwners>> {
-        Some(self.txn.upgrade()?.observed_owners())
-    }
 }
 
 impl<S> DB<S>

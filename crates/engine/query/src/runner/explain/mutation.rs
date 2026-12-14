@@ -168,8 +168,6 @@ where
                         .scoped_runner(attempt_acp)
                         .with_attempt_dac_bypass(batch_fetcher.as_ref(), prepared.as_ref())
                         .await?;
-                    batch_runner.acp_registration_projection =
-                        batch_mutator.acp_registration_projection();
                     batch_runner.retry_inputs =
                         prepared.as_ref().map(|prepared| prepared.inputs.clone());
 

@@ -45,7 +45,7 @@ fn exercise_native_admin() -> Vec<bool> {
                 node.with_identity(identity::Did::new(&admin_did).unwrap()).add_nac_actor_relationship(permission.as_str(), did).await.unwrap();
             }
         }
-        let policy = node.with_identity(identity::Did::new(&admin_did).unwrap()).add_dac_policy("name: Admin fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n", None).await.unwrap();
+        let policy = node.with_identity(identity::Did::new(&admin_did).unwrap()).add_dac_policy("name: Admin fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
         node.with_identity(identity::Did::new(&admin_did).unwrap()).add_collection(&format!("type AdminRecord @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let created = node.execute_request(EmbeddedSigner::from_config(user_signing).unwrap().attach(query::QueryRequest::new("mutation($input:AdminRecordMutationInputArg!) { create_AdminRecord(input:$input) {_docID} }")
             .with_variables(json!({"input":{"name":"foreign"}})).with_identity(Some(user.did().unwrap())))).await;

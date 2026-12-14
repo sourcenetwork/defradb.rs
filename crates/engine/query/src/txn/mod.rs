@@ -9,8 +9,6 @@ mod collections;
 mod context;
 mod guard;
 mod handle;
-mod observed_owners;
-mod read_access;
 mod registry;
 mod source_nac;
 mod turn;
@@ -20,15 +18,10 @@ mod tests;
 
 pub use collections::TxnCollections;
 pub use context::{
-    check_commit_read_access_as, check_doc_access_with_prepared_inputs,
-    check_doc_access_with_projection, check_doc_read_access_as,
-    check_doc_read_access_with_prepared_inputs, document_registration_with_prepared_inputs,
-    document_registration_with_projection, AcpRegistrationProjection, TransactionContext,
+    check_doc_access, check_doc_read_access, check_doc_read_access_as, TransactionContext,
 };
 pub use guard::TransactionGuard;
 pub use handle::TransactionHandle;
-pub use observed_owners::{ObservedOwners, OwnerAnswer, OwnerChanged};
-pub use read_access::OverlayChecker;
 pub use registry::{
     NoOpTransactionRegistry, TransactionOutcome, TransactionRegistry, WriteOutcome,
 };

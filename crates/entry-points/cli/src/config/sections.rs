@@ -690,85 +690,8 @@ pub struct AcpConfig {
     ///
     /// - `none`: No document-level access control (default)
     /// - `local`: Local Zanzibar-based access control
-    /// - `vera`: Vera access control
     pub document_type: AcpDocumentType,
 
-    /// vera.rs JSON-RPC endpoint (e.g., "http://localhost:8545")
-    #[cfg(feature = "vera")]
-    #[serde(default)]
-    pub vera_address: String,
-
-    /// Maximum age in seconds of a verified Vera ACP revision.
-    #[cfg(feature = "vera")]
-    #[serde(default = "default_vera_trust_period")]
-    pub vera_trust_period: u64,
-
-    /// Trusted Vera consensus public key from operator configuration (hex).
-    #[cfg(feature = "vera")]
-    #[serde(default)]
-    pub vera_consensus_key: String,
-
-    /// Identifier of the Vera deployment's genesis block from operator
-    /// configuration (hex). With it the node follows the deployment when
-    /// another of the account's devices becomes the active one; without it
-    /// every term above 0 is refused and, after such a switch, every verified
-    /// read fails until it is set.
-    #[cfg(feature = "vera")]
-    #[serde(default)]
-    pub vera_genesis_id: String,
-
-    /// Vera deployment identifier used to bind native submissions.
-    #[cfg(feature = "vera")]
-    #[serde(default)]
-    pub vera_deployment_id: Option<u64>,
-
-    /// Operator keys of the embedded Vera deployment: lowercase hexadecimal
-    /// compressed secp256k1 keys, and `did:key` for Ed25519 and P-256 keys.
-    /// Empty: the node identity is the only operator.
-    #[cfg(feature = "embedded-vera")]
-    #[serde(default)]
-    pub vera_embedded_operators: Vec<String>,
-
-    /// How many distinct operator approvals an administrative change of the
-    /// embedded Vera deployment needs. Unset: one.
-    #[cfg(feature = "embedded-vera")]
-    #[serde(default)]
-    pub vera_embedded_threshold: Option<u16>,
-
-    /// Consensus listener of the embedded Vera node. The default keeps it on
-    /// loopback with a port the system picks.
-    #[cfg(feature = "embedded-vera")]
-    #[serde(default = "default_vera_embedded_listen")]
-    pub vera_embedded_listen: String,
-
-    /// Account the client names as the token's authorized account when it
-    /// talks to a node using remote document ACP (Go: `--remote-dac-address`).
-    #[serde(default)]
-    pub remote_address: String,
-
-    /// Request timeout in seconds for vera.rs network calls. Default: 5.
-    #[serde(default = "default_acp_request_timeout")]
-    pub request_timeout: u64,
-
-    /// Receipt polling timeout in seconds for vera.rs transactions. Default: 30.
-    #[serde(default = "default_acp_receipt_timeout")]
-    pub receipt_timeout: u64,
-}
-
-#[cfg(feature = "vera")]
-fn default_vera_trust_period() -> u64 {
-    vera::AcpTuning::default().trust_period.as_secs()
-}
-
-fn default_acp_request_timeout() -> u64 {
-    5
-}
-fn default_acp_receipt_timeout() -> u64 {
-    30
-}
-#[cfg(feature = "embedded-vera")]
-fn default_vera_embedded_listen() -> String {
-    "127.0.0.1:0".to_string()
 }
 
 impl Default for AcpConfig {
@@ -777,25 +700,6 @@ impl Default for AcpConfig {
             node_enable: false,
             node_owner: None,
             document_type: AcpDocumentType::None,
-            #[cfg(feature = "vera")]
-            vera_address: String::new(),
-            #[cfg(feature = "vera")]
-            vera_trust_period: default_vera_trust_period(),
-            #[cfg(feature = "vera")]
-            vera_consensus_key: String::new(),
-            #[cfg(feature = "vera")]
-            vera_genesis_id: String::new(),
-            #[cfg(feature = "vera")]
-            vera_deployment_id: None,
-            #[cfg(feature = "embedded-vera")]
-            vera_embedded_operators: Vec::new(),
-            #[cfg(feature = "embedded-vera")]
-            vera_embedded_threshold: None,
-            #[cfg(feature = "embedded-vera")]
-            vera_embedded_listen: default_vera_embedded_listen(),
-            remote_address: String::new(),
-            request_timeout: default_acp_request_timeout(),
-            receipt_timeout: default_acp_receipt_timeout(),
         }
     }
 }
@@ -803,25 +707,6 @@ impl Default for AcpConfig {
 impl AcpConfig {
     /// Validate ACP tuning parameters.
     pub fn validate(&self) -> Result<()> {
-        #[cfg(feature = "vera")]
-        vera::AcpTuning::validate_trust_period(std::time::Duration::from_secs(
-            self.vera_trust_period,
-        ))
-        .map_err(|error| Error::InvalidConfig(error.to_string()))?;
-        if self.request_timeout == 0 {
-            return Err(Error::InvalidConfig(
-                "acp_request_timeout must be > 0: \
-                 a zero timeout disables the deadline and requests may hang indefinitely"
-                    .into(),
-            ));
-        }
-        if self.receipt_timeout == 0 {
-            return Err(Error::InvalidConfig(
-                "acp_receipt_timeout must be > 0: \
-                 a zero timeout means vera.rs transaction receipts are never awaited"
-                    .into(),
-            ));
-        }
         self.node_owner_did()?;
         Ok(())
     }

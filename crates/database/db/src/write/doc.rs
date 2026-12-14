@@ -297,10 +297,9 @@ where
         context: &RequestContext,
         requests: Vec<query::prepared::PreparedInputRequest>,
     ) -> query::error::Result<Vec<Arc<[u8]>>> {
-        crate::write::prepare::resolve_inputs_with_projection(
+        crate::write::prepare::resolve_inputs(
             &self.db,
             context,
-            &self.prepared_inputs,
             requests,
         )
         .await
@@ -316,15 +315,6 @@ where
     ) -> query::error::Result<()> {
         let txn = &*self.shared_txn()?;
         txn.on_commit(OnCommit::OrderedAsync(callback))
-            .map_err(|error| query::error::QueryError::execution(error.to_string()))
-    }
-
-    async fn owe_acp_registration(
-        &self,
-        registration: acp::CommitRegistration,
-    ) -> query::error::Result<()> {
-        let txn = &*self.shared_txn()?;
-        txn.owe_acp_registration(registration)
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
@@ -367,7 +357,7 @@ where
                 }
             };
         let datastore =
-            crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
+            crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,
@@ -395,7 +385,7 @@ where
             identity,
             context,
             inputs,
-            self.db.states_no_owner(collection.schema(), context),
+            false,
         )?;
 
         let created = {
@@ -509,7 +499,7 @@ where
                 }
             };
         let datastore =
-            crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
+            crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,
@@ -699,7 +689,7 @@ where
                 }
             };
         let datastore =
-            crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
+            crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,
@@ -741,22 +731,13 @@ where
             let txn = &*self.shared_txn()?;
             // What the delete records as owed names the transaction by its
             // handle, whether or not the request did.
-            let recorded_in = match (context.txn(), txn.handle_id()) {
+            let _recorded_in = match (context.txn(), txn.handle_id()) {
                 (None, Some(id)) => context.clone().with_txn(Some(defra_core::TxnId {
                     start: 0,
                     route: id,
                 })),
                 _ => context.clone(),
             };
-            crate::write::autocommit::helpers::archive_deleted_doc(
-                self.db.document_acp(),
-                &systemstore,
-                &collection,
-                &canonical_doc_id,
-                &recorded_in,
-                txn.owed_staged(),
-            )
-            .await?;
         }
 
         let (doc_cid, doc_block, col_block_data) = {

@@ -71,7 +71,6 @@ fn protected_similarity_pages_count_only_authorized_documents() {
     let policy = owner_node
         .add_dac_policy(
             "name: Notes\nresources:\n  - name: notes\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n",
-            None,
         )
         .await
         .unwrap();

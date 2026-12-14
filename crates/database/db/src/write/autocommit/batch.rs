@@ -33,7 +33,6 @@ where
     db: Arc<DB<S>>,
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
     txn: Held<S>,
-    acp_registration_projection: Arc<query::txn::AcpRegistrationProjection>,
     /// The run of its request this mutator's attempt is.
     update_run: query::update_parts::Run,
     /// Creates this attempt has made: the ordinal that names a create.s
@@ -46,8 +45,7 @@ where
     S: Store + 'static,
 {
     pub async fn new(db: Arc<DB<S>>, txn: LentTxn<S>) -> Self {
-        let projection = txn.acp_registration_projection();
-        Self::new_with_prepared_inputs(db, txn, None, projection)
+        Self::new_with_prepared_inputs(db, txn, None)
     }
 
     pub(crate) fn new_retry_controller(
@@ -58,7 +56,6 @@ where
             db,
             prepared_inputs,
             txn: Held::none(),
-            acp_registration_projection: query::txn::AcpRegistrationProjection::detached_shared(),
             update_run: query::update_parts::Run::First,
             creates: std::sync::atomic::AtomicU64::new(0),
         }
@@ -68,13 +65,11 @@ where
         db: Arc<DB<S>>,
         txn: LentTxn<S>,
         prepared_inputs: Option<query::prepared::PreparedInputMemo>,
-        acp_registration_projection: Arc<query::txn::AcpRegistrationProjection>,
     ) -> Self {
         Self {
             db,
             txn: Held::new(txn),
             prepared_inputs,
-            acp_registration_projection,
             update_run: query::update_parts::Run::First,
             creates: std::sync::atomic::AtomicU64::new(0),
         }
@@ -193,17 +188,6 @@ where
                 "not authorized for node permission {refused}"
             ))),
         }
-    }
-
-    async fn register_created_doc_with_acp(
-        &self,
-        context: &RequestContext,
-        collection: &crate::collection::Collection,
-        doc_id: String,
-    ) -> query::error::Result<()> {
-        let txn = &*self.shared_txn()?;
-        super::AutoCommitMutator::new(Arc::clone(&self.db))
-            .register_created_doc_with_acp_as(context, txn, collection, doc_id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -366,7 +350,6 @@ where
                 .map_err(storage::corekv::RetryAttemptError::Storage)?;
             let basic_txn = BasicTxn::from_retry_attempt_io(io, 0, self.db.crdts().clone());
             let txn: LentTxn<S> = Arc::new(self.db.new_db_txn(basic_txn));
-            let acp_registration_projection = txn.acp_registration_projection();
             let fetcher = Arc::new(
                 crate::LensedDocFetcher::lent(
                     self.db.clone(),
@@ -380,7 +363,6 @@ where
                 db: self.db.clone(),
                 txn: Held::new(txn),
                 prepared_inputs: self.prepared_inputs.clone(),
-                acp_registration_projection,
                 update_run: query::update_parts::Run::after(lost.as_ref()),
                 creates: std::sync::atomic::AtomicU64::new(0),
             });
@@ -440,10 +422,6 @@ where
         true
     }
 
-    fn acp_registration_projection(&self) -> Option<Arc<query::txn::AcpRegistrationProjection>> {
-        Some(self.acp_registration_projection.clone())
-    }
-
     /// Pins `version` in this attempt's transaction, so every lookup of its
     /// name answers it and its writes are recorded at it. The transaction is
     /// this attempt's own, so the pin ends with it.
@@ -460,15 +438,6 @@ where
     ) -> query::error::Result<()> {
         let txn = &*self.shared_txn()?;
         txn.on_commit(OnCommit::OrderedAsync(callback))
-            .map_err(|error| query::error::QueryError::execution(error.to_string()))
-    }
-
-    async fn owe_acp_registration(
-        &self,
-        registration: acp::CommitRegistration,
-    ) -> query::error::Result<()> {
-        let txn = &*self.shared_txn()?;
-        txn.owe_acp_registration(registration)
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
@@ -515,7 +484,7 @@ where
         )
         .await?;
         let datastore =
-            crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
+            crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,
@@ -562,7 +531,7 @@ where
             identity,
             context,
             self.prepared_inputs.as_ref(),
-            self.db.states_no_owner(collection.schema(), context),
+            false,
         )?;
 
         let created = {
@@ -585,8 +554,6 @@ where
             )
             .await?
         };
-        self.register_created_doc_with_acp(context, &collection, created.doc_id.to_string())
-            .await?;
         self.register_update_callback(
             collection_name.to_string(),
             collection.collection_id().to_string(),
@@ -653,7 +620,7 @@ where
         )
         .await?;
         let datastore =
-            crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
+            crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,
@@ -848,7 +815,7 @@ where
         )
         .await?;
         let datastore =
-            crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
+            crate::txn::bind_projection(datastore, context);
         self.db
             .check_collection_access_in_txn(
                 context,
@@ -878,15 +845,6 @@ where
         if !existed {
             return Ok(DeleteResult::new(canonical_doc_id, existed));
         }
-        crate::write::autocommit::helpers::archive_deleted_doc(
-            self.db.document_acp(),
-            &systemstore,
-            &collection,
-            &canonical_doc_id,
-            context,
-            acp::StagedCount::new(),
-        )
-        .await?;
 
         let collection_version_id = collection.version_id();
         let sign_config = context.signing();
@@ -937,16 +895,6 @@ where
 
             (composite_cid, block_result.block, col_block_data)
         };
-
-        {
-            let txn = &*self.shared_txn()?;
-            super::AutoCommitMutator::new(Arc::clone(&self.db)).register_deleted_doc_with_acp_as(
-                context,
-                txn,
-                &collection,
-                canonical_doc_id.to_string(),
-            )?;
-        }
 
         self.register_update_callback(
             collection_name.to_string(),
