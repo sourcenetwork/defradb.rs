@@ -129,9 +129,12 @@ pub use config::PincConfig;
 #[cfg(feature = "p2p")]
 pub use config::SyncTuning;
 pub use config::{
-    ActionStartGateHandle, CommitGateHandle, DocumentAcpConfig, IndexBuildGateHandle, NodeConfig,
-    NodeSigning, Persistence, ReplicationFilterHandle, SigningKey, TransportConfig,
+    ActionStartGateHandle, CommitGateHandle, CompiledQueryGateHandle, DocumentAcpConfig,
+    IndexBuildGateHandle, NodeConfig, NodeSigning, Persistence, ReplicationFilterHandle,
+    SigningKey, TransportConfig,
 };
+/// The hook [`NodeBuilder::with_compiled_query_gate`] takes, and the stop a gated round waits on.
+pub use db::compiled_queries::{CompiledQueryGate, CompiledQueryGateWait, QueryGateStop};
 /// The hook [`NodeBuilder::with_index_build_gate`] takes.
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
