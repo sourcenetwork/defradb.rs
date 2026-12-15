@@ -1,0 +1,74 @@
+# `defra.acp.policy_language`: What a document access policy must look like
+
+- **Parents:** ["defra.acp"]
+
+A DAC policy is checked when it is added, before it is stored. Besides the checks on names, references and expressions every policy already had, a policy must satisfy five constraints on how its relations are managed and on the permissions that carry finality, so that every node derives one answer from the same relationships. A policy that breaks one is refused, and nothing is stored. The refusal reads `failed to add policy with acp: invalid policy: <reason>. Type: <acp>, CreatorID: <identity>`, where the reason is the text each requirement below gives. A policy that uses none of the new permissions and whose relations form a hierarchy is accepted, with the same policy ID, as before. The node's own NAC policy is built in code and is not checked here.
+
+In the texts below a relation or permission is written `<resource>.<name>`.
+
+# `defra.acp.policy_language.hierarchy`: Management is a hierarchy
+
+- **Parents:** ["defra.acp.policy_language"]
+
+Take every relation and permission of the policy as a node, with an edge from each relation to every relation that lists it under `manages` ("is managed by"), from each relation to every `<resource>-><relation>` its `types` name ("accepts"), from each relation that declares no `types` to every relation and permission of the policy (it accepts any subject), and from each permission to every name its expression reads on its own resource, and through `<relation>-><name>` to `<name>` on every resource the relation admits ("reads"). `read` also reads `update` and `finalize` (`defra.acp.policy_language.implied_read`). Starting from any relation that manages a relation R and following edges of any kind, R must never be reached. A policy where it is reached is refused with `management is not a hierarchy: <path>`, where the path names each step from R back to R, each written `<a> is managed by <b>`, `<a> accepts <resource>-><relation>` or `<a> reads <b>`, separated by `, `. The smallest case, `group.admin` managing `group.member` and accepting `group->member`, reads `management is not a hierarchy: group.member is managed by group.admin, group.admin accepts group->member`. A relation that accepts a userset of itself on another object (nested groups) is accepted when nothing that manages it is reached that way.
+
+# `defra.acp.policy_language.revisions`: Revisions form a hierarchy together
+
+- **Parents:** ["defra.acp.policy_language"]
+
+A new revision of a policy is checked alone, and then together with every earlier revision: the graph of `defra.acp.policy_language.hierarchy` is built from the edges of all of them joined, and must satisfy the same rule; and a relation that any of them treats as an authority relation (`defra.acp.policy_language.authority`) must satisfy the authority rules over the joined `manages` and `types`. A revision may add relations and edges; it may not reverse a dependency an earlier revision had, and may not let anyone but the owner grant a relation an earlier revision trusted for finality. A revision that is a hierarchy alone but not together with the earlier ones is refused with `together with the earlier revisions of the policy: <reason>`, where the reason is that of the rule it breaks. Until policies have revisions (a policy store that keeps them), only a policy's first revision can be added, and this is checked on the policy alone.
+
+# `defra.acp.policy_language.authority`: Authority relations are owner-only
+
+- **Parents:** ["defra.acp.policy_language"]
+
+A finality permission is `finalize`, the `create` of a resource's `collection` section, or a permission that a `create` arrow reads on the linked document's resource. An authority relation is a relation a finality permission reads (the relation an arrow follows to the linked document is not one: the new document's immutable field sets it). For each authority relation:
+
+- no relation lists it under `manages`, so only the object's owner grants and revokes it. Otherwise the policy is refused with `authority relation '<relation>' (read by <reader>) must not be managed by another relation, but '<manager>' manages it`;
+- its `types` name only `actor` (or `actor:individual`) and usersets `<resource>-><relation>` of a relation that no relation manages and whose `types` are actors only. A relation without `types` is refused with `authority relation '<relation>' (read by <reader>) must accept only actors and usersets of owner-only relations, but it declares no types, so it accepts any subject`, another type with `... but it accepts '<type>'`, and a userset of an unsuitable relation with `authority relation '<relation>' (read by <reader>) accepts '<type>', but '<target>' is managed by '<manager>'` or `... but '<target>' accepts subjects other than actors`.
+
+`<reader>` is `<resource>.finalize`, `the collection create of '<resource>'`, or `<resource>.<permission>, which the collection create of '<resource>' reads`. That a userset granted an authority relation names an object of the same owner whose create is final is a property of a grant, checked when the grant is received, not when the policy is added.
+
+# `defra.acp.policy_language.plain_finality`: Finality permissions are plain
+
+- **Parents:** ["defra.acp.policy_language"]
+
+`finalize`, and a permission a `create` arrow reads, must be a union of relations of their own resource: no difference, no intersection, no arrow, no name of another permission. Otherwise the policy is refused with `permission '<resource>.<name>' must be a union of relations of '<resource>': <why>`, where the why is `it uses difference`, `it uses intersection`, `it looks through another object with '<relation>-><name>'` or `'<name>' is a permission, not a relation`.
+
+The `create` of a resource's `collection` section is absent, `"*"`, or a union or intersection, nested in any way, of terms that are each a relation of the resource (an authority relation granted on the collection) or an arrow `<relation>-><permission>`, whose relation's `types` are exactly one resource (the field the arrow follows) and whose permission is declared by that resource. Otherwise the policy is refused with `collection create of resource '<resource>' must be a union or intersection of relations and arrows: <why>`, where the why is `it uses difference`, `'<name>' is a permission, not a relation`, `'owner' cannot be named`, `arrow '<relation>-><permission>': '<relation>' is not a relation of '<resource>'`, `arrow '<relation>-><permission>': relation '<resource>.<relation>' must accept exactly one resource, the linked document's`, or `arrow '<relation>-><permission>': '<permission>' is not a permission of '<target>'`. A `create` that does not parse is refused with `collection create of resource '<resource>' is not a valid expression: <error>`. Any other permission (`read`, `update`) may use the whole expression language.
+
+# `defra.acp.policy_language.usersets_in_policy`: Usersets stay inside the policy
+
+- **Parents:** ["defra.acp.policy_language"]
+
+A relation's `types` name only `actor`, `actor:individual`, a resource of the same policy, or `<resource>-><relation>` with a resource and a relation or permission of the same policy, so every userset names an object whose relationships are in the same policy. Another type is refused, as before, with the reason `invalid policy: unknown subject type '<type>'`.
+
+# `defra.acp.policy_language.weak_create`: The `weak_create` of a collection section
+
+- **Parents:** ["defra.acp.policy_language"]
+
+A resource's `collection` section may carry `weak_create` beside `create`: who may create a document tentatively. It takes the shape `create` takes (relations, arrows, unions and intersections, no difference), and is refused with the texts of `defra.acp.policy_language.plain_finality` naming `collection weak_create` in place of `collection create`; a permission a `weak_create` arrow reads must be a union of relations, but its relations are not authority relations. Omitted, the collection has no tentative creates. An empty `weak_create` is refused with `collection weak_create of resource '<resource>' must not be empty: omit it to have no tentative creates`, and `"*"` with `collection weak_create of resource '<resource>' cannot be "*": omit create, or write "*" there, to let anyone create`. A policy with a `weak_create` gets a policy ID different from the same policy without it; a policy without it keeps the ID it had.
+
+# `defra.acp.policy_language.finalize`: `finalize` is an optional permission
+
+- **Parents:** ["defra.acp.policy_language"]
+
+A document resource may declare a `finalize` permission, a union of relations (`defra.acp.policy_language.plain_finality`) whose relations are authority relations (`defra.acp.policy_language.authority`). Without it, the document's owner is its only finalizer. A resource still declares `read`, `update` and `delete`, and no other permission is required. A permission named `create` or `weak_create` in a resource's `permissions` list is an ordinary permission: the creation permissions are those of the `collection` section.
+
+# `defra.acp.policy_language.implied_read`: `update` and `finalize` imply `read`
+
+- **Parents:** ["defra.acp.policy_language"]
+
+Whoever holds `update` or `finalize` on a document reads it: a resource's `read` is joined by union to its `update` and its `finalize`, when it declares them. An actor granted only a relation that `update` reads, or only one that `finalize` reads, gets the document from a query; an actor granted neither does not.
+
+# `defra.acp.policy_language.owner_holds_all`: The owner holds every permission
+
+- **Parents:** ["defra.acp.policy_language"]
+
+A document's owner holds every permission its resource declares, `finalize` included: each permission's expression is joined to `owner` by union, and a permission without an expression is the owner's alone. The owner of a collection has no implicit right to create documents in it: a `create` that names relations admits the owner only once the owner is granted one of them.
+
+# `defra.acp.create_gate.weak_create`: A create admitted by `weak_create`
+
+- **Parents:** ["defra.acp.create_gate"]
+
+In a gated collection (`defra.acp.create_gate`), a create is admitted when either `create` or `weak_create` admits it, each decided as `defra.acp.create_gate` decides `create`. A create neither admits is refused as before. Whether the create is final or tentative makes no difference to whether it is stored yet. A relation term of `create` or `weak_create` (a relation granted on the collection itself) admits nobody yet: the collection has no object of its own to grant it on.
