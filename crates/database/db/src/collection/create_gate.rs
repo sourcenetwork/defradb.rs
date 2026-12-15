@@ -20,7 +20,8 @@ pub struct CreateGate {
     pub gated: bool,
     /// One per bound field with a non-null value, in field order.
     pub derived: Vec<DerivedRelationship>,
-    /// The resource's `create`, decided over `derived`, when `gated`.
+    /// The resource's `create`, joined to its `weak_create` when it has one,
+    /// decided over `derived`, when `gated`.
     pub create: Option<String>,
 }
 
@@ -122,6 +123,16 @@ pub fn create_gate_of(
     Ok(CreateGate {
         gated,
         derived,
-        create: gated.then(|| resource.collection_create.clone()).flatten(),
+        create: gated.then(|| admitting(resource)).flatten(),
+    })
+}
+
+/// What admits a create: `create`, or `weak_create` beside it. Whether the
+/// create is final is not decided here.
+fn admitting(resource: &acp::Resource) -> Option<String> {
+    let create = resource.collection_create.as_deref()?;
+    Some(match resource.collection_weak_create.as_deref() {
+        Some(weak) => format!("({create}) + ({weak})"),
+        None => create.to_owned(),
     })
 }

@@ -12,6 +12,10 @@ fn policy(create: Option<&str>) -> acp::Policy {
     let collection = create
         .map(|create| format!("    collection:\n      create: {create}\n"))
         .unwrap_or_default();
+    policy_with(&collection)
+}
+
+fn policy_with(collection: &str) -> acp::Policy {
     let yaml = format!(
         r#"
 name: library
@@ -20,9 +24,13 @@ resources:
     relations:
       - name: publisher
         types: [actor]
+      - name: contributor
+        types: [actor]
     permissions:
       - name: publish
         expr: publisher
+      - name: contribute
+        expr: contributor
   - name: book
     relations:
       - name: author
@@ -134,6 +142,32 @@ fn no_policy_gates_nothing_and_another_policy_is_an_error() {
         create_gate(&other, &doc, Some(&policy)),
         Err(db::Error::CreateGate(CreateGateError::WrongPolicy { .. }))
     ));
+}
+
+#[test]
+fn a_weak_create_admits_beside_create() {
+    let policy = policy_with(
+        "    collection:\n      create: author->publish\n      weak_create: author->contribute\n",
+    );
+    let book = book(&policy.id, true);
+    let doc = doc(
+        &book,
+        &format!(r#"{{"title": "Dune", "_authorID": "{AUTHOR_ID}"}}"#),
+    );
+    let gate = create_gate(&book, &doc, Some(&policy)).unwrap();
+    assert!(gate.gated);
+    assert_eq!(
+        gate.create.as_deref(),
+        Some("(author->publish) + (author->contribute)")
+    );
+}
+
+#[test]
+fn a_weak_create_beside_an_open_create_gates_nothing() {
+    let policy = policy_with("    collection:\n      weak_create: author->contribute\n");
+    let book = book(&policy.id, true);
+    let doc = doc(&book, r#"{"title": "Dune"}"#);
+    assert!(!create_gate(&book, &doc, Some(&policy)).unwrap().gated);
 }
 
 fn book_with_other_policy(book: &CollectionVersion) -> CollectionVersion {
