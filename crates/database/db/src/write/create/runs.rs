@@ -12,9 +12,7 @@ use document::Document;
 use query::prepared::PreparedInputMemo;
 use schema::CollectionVersion;
 
-use crate::block::builder::{
-    compute_document_blocks_with_inputs, BuildError, ComputedBlocks, DocRef,
-};
+use crate::block::builder::{BuildError, ComputedBlocks, DocRef};
 
 /// Documents per run at most: a few milliseconds of compute, so a run never
 /// holds a worker near its stuck limit.
@@ -118,7 +116,7 @@ fn compute_run(
 ) -> Vec<Computed> {
     run.into_iter()
         .map(|(doc, identity)| {
-            let blocks = compute_document_blocks_with_inputs(
+            let blocks = crate::block::builder::compute_document_blocks_with_access(
                 crdts,
                 &doc,
                 schema,
@@ -126,6 +124,7 @@ fn compute_run(
                 context.encryption(),
                 context.signing(),
                 memo,
+                &crate::block::builder::BlockAccess::first(context.attested()),
             );
             (doc, blocks)
         })
@@ -181,7 +180,7 @@ mod tests {
             .collect();
         assert_eq!(computed.len(), count);
         for ((doc, blocks), (expected_doc, identity)) in computed.iter().zip(documents(count)) {
-            let expected = compute_document_blocks_with_inputs(
+            let expected = crate::block::builder::compute_document_blocks_with_inputs(
                 &crdt::Crdts::default(),
                 &expected_doc,
                 &schema,

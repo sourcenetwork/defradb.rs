@@ -8,7 +8,7 @@ use cid::Cid;
 
 use super::error::Result;
 use super::intake::{verify, OperationBlocks};
-use super::judge::{judge, Judgement};
+use super::judge::{judge, Fresh, Judgement};
 use super::store::{self, Stores};
 use super::HeldOperation;
 
@@ -26,14 +26,19 @@ pub(crate) struct Recorded {
 /// Record `operations` of `policy_id` in the transaction of `stores` and
 /// judge the log. `attesting` is the node, when it wrote them for callers
 /// whose keys it does not hold; received operations are recorded without.
+/// A stored revocation or bump owes every document of the policy a new
+/// judgement, drained through `requests`.
 pub(crate) async fn record(
     stores: &Stores,
     policy_id: &str,
     operations: &[OperationBlocks],
     attesting: Option<&str>,
+    requests: Option<&crate::owed::Requests>,
 ) -> Result<Recorded> {
+    let tips = store::heads(stores, policy_id).await?;
     let mut given = Vec::with_capacity(operations.len());
     let mut stored = Vec::new();
+    let mut fresh = Vec::new();
     let mut withdrawing = None;
     for blocks in operations {
         let verified = verify(policy_id, blocks, attesting)?;
@@ -51,6 +56,10 @@ pub(crate) async fn record(
                 }
                 store::put(stores, policy_id, &verified.cid, blocks, &held, true).await?;
                 stored.push(verified.cid);
+                fresh.push(Fresh {
+                    cid: verified.cid,
+                    held,
+                });
             }
             None => {
                 store::put_waiting(
@@ -77,14 +86,36 @@ pub(crate) async fn record(
             store::put(stores, policy_id, &cid, &blocks, &held, true).await?;
             store::release(stores, policy_id, &cid).await?;
             stored.push(cid);
+            fresh.push(Fresh { cid, held });
             released = true;
         }
         if !released {
             break;
         }
     }
+    for one in &fresh {
+        if let super::ActionBody::Create(create) = &one.held.action {
+            crate::access::documents::owed::owe_judgement(
+                &stores.systemstore,
+                policy_id,
+                &create.object,
+                requests,
+            )
+            .await
+            .map_err(|e| super::RelationshipError::Judge {
+                policy_id: policy_id.to_owned(),
+                reason: e.to_string(),
+            })?;
+        }
+    }
     if let Some(cid) = withdrawing {
         store::withdraw(stores, policy_id, &cid).await?;
+        crate::access::documents::owed::owe_judgements(&stores.systemstore, policy_id, requests)
+            .await
+            .map_err(|e| super::RelationshipError::Judge {
+                policy_id: policy_id.to_owned(),
+                reason: e.to_string(),
+            })?;
     }
     let waiting = given
         .iter()
@@ -97,7 +128,7 @@ pub(crate) async fn record(
             still.push(cid);
         }
     }
-    let judgement = judge(stores, policy_id).await?;
+    let judgement = judge(stores, policy_id, &tips, &fresh).await?;
     Ok(Recorded {
         given,
         stored,

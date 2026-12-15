@@ -27,3 +27,14 @@ pub fn index_position_key(collection_short_id: u32, index_id: u32, doc_short_id:
     key.extend_from_slice(&doc_short_id.to_be_bytes());
     key
 }
+
+/// The log of the documents of the collection `collection_short_id` owed a
+/// new judgement of their blocks under a document policy:
+/// `/acpjlog/<collShortID>/head` and `.../row/<position>`.
+pub fn document_judgement_log(collection_short_id: u32) -> AppendLog {
+    let base = format!("/acpjlog/{collection_short_id}/");
+    AppendLog::new(
+        format!("{base}head").into_bytes(),
+        format!("{base}row/").into_bytes(),
+    )
+}

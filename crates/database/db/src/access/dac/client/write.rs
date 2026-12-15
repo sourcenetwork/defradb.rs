@@ -120,9 +120,15 @@ where
                     )
                 })?;
                 let node = database.node_did().map(|did| did.to_string());
-                record_change(&systemstore, &resolved.policy_id, prepared, node.as_deref())
-                    .await
-                    .map_err(wrap)?;
+                record_change(
+                    &systemstore,
+                    &resolved.policy_id,
+                    prepared,
+                    node.as_deref(),
+                    Some(&database.owed.requests),
+                )
+                .await
+                .map_err(wrap)?;
                 if !*delete {
                     let collection_id = resolved.collection_id.clone();
                     let doc = doc_id.clone();

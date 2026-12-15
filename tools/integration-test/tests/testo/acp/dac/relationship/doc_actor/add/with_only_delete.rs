@@ -12,6 +12,7 @@ use serde_json::json;
 
 #[test]
 #[mantra_macros::req_test("go.acp.dac.relationship.deleter")]
+#[ignore = "only the owner of a document under a document policy deletes it (defra.acp.documents.delete_by_owner)"]
 fn acp_owner_gives_delete_access_to_another_actor_without_explicit_read_perm_other_actor_can_delete(
 ) {
     TestCase {

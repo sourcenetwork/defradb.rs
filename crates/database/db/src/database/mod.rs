@@ -83,6 +83,9 @@ pub struct DbOptions {
     /// a file on the node's disk, whatever the caller. A store purge is the
     /// node's, and its gate reads the same option where the node is built.
     pub development: bool,
+    /// Stamp every document this node holds finalize on whenever it
+    /// receives blocks for it: the node acts as a local authority.
+    pub auto_finalize: bool,
 }
 
 impl std::fmt::Debug for DbOptions {
@@ -113,11 +116,19 @@ impl std::fmt::Debug for DbOptions {
             .field("backfill_batch_size", &self.backfill_batch_size)
             .field("vector_memory_budget", &self.vector_memory_budget)
             .field("development", &self.development)
+            .field("auto_finalize", &self.auto_finalize)
             .finish()
     }
 }
 
 impl DbOptions {
+    /// These options with automatic stamping on or off
+    /// ([`DbOptions::auto_finalize`]).
+    pub fn with_auto_finalize(mut self, auto_finalize: bool) -> Self {
+        self.auto_finalize = auto_finalize;
+        self
+    }
+
     /// Creates new database options.
     pub fn new() -> Self {
         Self::default()
@@ -326,10 +337,6 @@ where
     /// Go's collection repository forbids these immediately, including for
     /// transactions that started before the deletion committed.
     pub(crate) forbidden_collection_ids: Arc<HopscotchMap<String, (), RandomState>>,
-    /// Policies activated by a binding whose cache publication is still in
-    /// flight. A committed binding must be visible to read authorization before
-    /// its new collection entry replaces the policy-less cached version.
-    pub(crate) binding_policies: Arc<HopscotchMap<String, schema::PolicyDescription, RandomState>>,
     /// Optional KMS service. When set, the document write path generates
     /// encrypted-field DEKs through the KMS (which persists them in its
     /// KeyStore for cross-peer serving) instead of inline-and-blockstore.
@@ -440,7 +447,6 @@ where
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             forbidden_collection_ids: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
-            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
@@ -519,7 +525,6 @@ where
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             forbidden_collection_ids: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
-            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),

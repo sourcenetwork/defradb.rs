@@ -74,7 +74,6 @@ where
                 context,
                 super::store::VersionWriteOptions {
                     is_active_explicitly_set: false,
-                    policy_bound: false,
                     lens_store,
                 },
                 None,

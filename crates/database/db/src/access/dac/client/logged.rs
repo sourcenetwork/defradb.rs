@@ -9,7 +9,8 @@ use storage::corekv::Store;
 
 use super::{DocAcpError, DocRelationship, DocumentRelationships};
 use crate::access::relationships::{
-    heads, prepare, record, ActionBody, Prepared, RelationshipError, Stores, SubjectBody, TupleBody,
+    prepare, record, writing_heads, ActionBody, Prepared, RelationshipError, Stores, SubjectBody,
+    TupleBody,
 };
 
 /// The operation a change records, or why it could not be built; reported
@@ -119,6 +120,7 @@ pub(super) async fn record_change(
     policy_id: &str,
     prepared: &Prepared,
     node: Option<&str>,
+    requests: Option<&crate::owed::Requests>,
 ) -> Result<(), DocAcpError> {
     let stores = Stores::of(systemstore);
     let recorded = record(
@@ -126,6 +128,7 @@ pub(super) async fn record_change(
         policy_id,
         std::slice::from_ref(&prepared.blocks),
         node,
+        requests,
     )
     .await
     .map_err(DocAcpError::from)?;
@@ -152,5 +155,5 @@ pub(super) async fn heads_in(
     systemstore: &datastore::NamespaceView,
     policy_id: &str,
 ) -> Result<Vec<Cid>, DocAcpError> {
-    Ok(heads(&Stores::of(systemstore), policy_id).await?)
+    Ok(writing_heads(&Stores::of(systemstore), policy_id).await?)
 }

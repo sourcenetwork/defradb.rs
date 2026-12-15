@@ -569,6 +569,39 @@ pub(crate) async fn build_document_blocks(
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
     heads: Option<DocHeadsSnapshot>,
 ) -> Result<ComputedBlocks, BuildError> {
+    build_document_blocks_with_access(
+        blockstore,
+        headstore,
+        doc,
+        schema,
+        identity,
+        modified_fields,
+        encryption_config,
+        signing_config,
+        kms,
+        prepared_inputs,
+        heads,
+        &super::BlockAccess::default(),
+    )
+    .await
+}
+
+/// [`build_document_blocks`], the composite carrying `access`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn build_document_blocks_with_access(
+    blockstore: &NamespaceView,
+    headstore: &NamespaceView,
+    doc: &Document,
+    schema: &CollectionVersion,
+    identity: DocRef,
+    modified_fields: Option<&rapidhash::RapidHashSet<String>>,
+    encryption_config: Option<&EncryptionConfig>,
+    signing_config: Option<&SigningConfig>,
+    kms: Option<&std::sync::Arc<dyn kms::KmsService>>,
+    prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
+    heads: Option<DocHeadsSnapshot>,
+    access: &super::BlockAccess,
+) -> Result<ComputedBlocks, BuildError> {
     let mut blockstore_entries: Vec<(Vec<u8>, Bytes)> = Vec::new();
     let mut headstore_entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let collection_version_id = schema.version_id.as_str();
@@ -879,6 +912,7 @@ pub(crate) async fn build_document_blocks(
         None,
         None,
     );
+    access.apply(&mut composite_block);
 
     if let Some(signer) = signing_config {
         if let Some((sig_cid, sig_cbor)) =
@@ -978,6 +1012,69 @@ pub(crate) async fn write_delete_block_with_inputs(
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
     heads: Option<DocHeadsSnapshot>,
 ) -> Result<BlockResult, BuildError> {
+    write_delete_block_with_access(
+        blockstore,
+        headstore,
+        doc_id,
+        doc_short_id,
+        collection_version_id,
+        signing_config,
+        batch_session,
+        prepared_inputs,
+        heads,
+        &super::BlockAccess::default(),
+    )
+    .await
+}
+
+/// [`write_delete_block_with_inputs`], the tombstone carrying `access`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn write_delete_block_with_access(
+    blockstore: &NamespaceView,
+    headstore: &NamespaceView,
+    doc_id: &str,
+    doc_short_id: u64,
+    collection_version_id: &str,
+    signing_config: Option<&SigningConfig>,
+    batch_session: Option<&str>,
+    prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
+    heads: Option<DocHeadsSnapshot>,
+    access: &super::BlockAccess,
+) -> Result<BlockResult, BuildError> {
+    write_composite_block(
+        blockstore,
+        headstore,
+        doc_id,
+        doc_short_id,
+        collection_version_id,
+        signing_config,
+        batch_session,
+        prepared_inputs,
+        heads,
+        access,
+        2,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+/// A composite with no field links and `status` (1 for an empty block, as
+/// a stamp is, 2 for a tombstone) on the document's heads, carrying
+/// `access`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn write_composite_block(
+    blockstore: &NamespaceView,
+    headstore: &NamespaceView,
+    doc_id: &str,
+    doc_short_id: u64,
+    collection_version_id: &str,
+    signing_config: Option<&SigningConfig>,
+    batch_session: Option<&str>,
+    prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
+    heads: Option<DocHeadsSnapshot>,
+    access: &super::BlockAccess,
+    status: u8,
+) -> Result<BlockResult, BuildError> {
     let snapshot = match heads {
         Some(heads) => heads,
         None => DocHeadsSnapshot::load(headstore, doc_short_id)
@@ -992,7 +1089,7 @@ pub(crate) async fn write_delete_block_with_inputs(
     let composite_payload = CompositeDeltaPayload {
         collection_version_id: collection_version_id.to_string(),
         priority,
-        status: 2,
+        status,
     };
 
     // A tombstone links no encryption, as Go's: only field deltas are encrypted.
@@ -1003,6 +1100,7 @@ pub(crate) async fn write_delete_block_with_inputs(
         None,
         None,
     );
+    access.apply(&mut composite_block);
 
     if let Some(signer) = signing_config {
         if let Some(sig_cid) =

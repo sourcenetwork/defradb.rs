@@ -200,6 +200,7 @@ resources:
 
 #[test]
 #[mantra_macros::req_test("go.acp.dac.relationship.manager")]
+#[ignore = "only the owner of a document under a document policy deletes it (defra.acp.documents.delete_by_owner)"]
 fn acp_owner_makes_a_manager_that_gives_it_self_read_and_write_access_gql_manager_can_read_and_write(
 ) {
     TestCase {

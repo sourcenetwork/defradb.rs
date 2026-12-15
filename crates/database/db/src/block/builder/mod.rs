@@ -7,6 +7,7 @@
 //! - `build_blocks_from_document`: For P2P broadcast (uses external blockstore)
 //! - `write_document_blocks`: For FFI/local storage (uses transaction stores)
 
+mod access;
 mod batch_signing;
 mod build;
 mod client_create;
@@ -23,6 +24,7 @@ mod verified_client_create;
 mod verified_client_mutation;
 mod write;
 
+pub(crate) use access::BlockAccess;
 pub(crate) use batch_signing::collect_on_commit;
 pub use build::build_blocks_from_document;
 pub use client_create::{ClientCreateError, ClientCreateSignatures};
@@ -32,6 +34,8 @@ pub use client_update::{ClientUpdateError, ClientUpdateSignatures};
 pub use client_update_snapshot::ClientUpdateSnapshot;
 pub use collection::write_collection_block;
 pub(crate) use collection::write_collection_block_with_inputs;
+pub(crate) use compute::compute_document_blocks_with_access;
+#[cfg(test)]
 pub(crate) use compute::compute_document_blocks_with_inputs;
 pub use compute::{compute_document_blocks, insert_computed_blocks, ComputedBlocks};
 pub use verified_client_create::{
@@ -41,7 +45,9 @@ pub use verified_client_mutation::{
     ClientMutationEvidence, VerifiedClientMutation, VerifiedMutationError,
 };
 pub(crate) use write::{
-    build_document_blocks, write_delete_block_with_inputs, write_document_blocks_with_inputs,
+    build_document_blocks, build_document_blocks_with_access, write_composite_block,
+    write_delete_block_with_access, write_delete_block_with_inputs,
+    write_document_blocks_with_inputs,
 };
 pub(crate) use write::{doc_scope_fields, encrypts_field, encrypts_field_at, fresh_nonce};
 pub use write::{field_encryption_source, DocScope, FieldEncryptionSource};

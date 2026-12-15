@@ -18,6 +18,7 @@ mod definition;
 mod definition_chunks;
 mod dispatch;
 mod doc_identity;
+mod document_access;
 mod encryption;
 pub(crate) mod error;
 mod field;

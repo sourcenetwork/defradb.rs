@@ -66,8 +66,37 @@ where
         Self { txn: None }
     }
 
-    /// Fetch all commits matching the given options
+    /// Fetch all commits matching the given options. A block of a document
+    /// under a document policy that does not count is left out: it is not
+    /// part of the document.
     pub async fn fetch_commits(&self, options: &CommitsQueryOptions) -> Result<Vec<CommitRow>> {
+        let rows = self.fetch_all_commits(options).await?;
+        let txn = self.txn.as_deref().ok_or(Error::TxnNotActive)?;
+        let systemstore = txn.systemstore()?;
+        let mut kept = Vec::with_capacity(rows.len());
+        for row in rows {
+            let doc = match (row.id(), row.get("docID")) {
+                (Some(id), _) => Some(id.to_string()),
+                (None, Some(document::NormalValue::String(id))) => Some(id.clone()),
+                _ => None,
+            };
+            let void = match (doc, row.get("cid")) {
+                (Some(doc), Some(document::NormalValue::String(cid))) => match cid.parse() {
+                    Ok(cid) => crate::access::documents::is_void(&systemstore, &doc, &cid)
+                        .await
+                        .map_err(|e| Error::Other(e.to_string()))?,
+                    Err(_) => false,
+                },
+                _ => false,
+            };
+            if !void {
+                kept.push(row);
+            }
+        }
+        Ok(kept)
+    }
+
+    async fn fetch_all_commits(&self, options: &CommitsQueryOptions) -> Result<Vec<CommitRow>> {
         let txn = self.txn.as_deref().ok_or(Error::TxnNotActive)?;
 
         if let Some(ref cid_str) = options.cid {

@@ -144,6 +144,7 @@ where
 
         let (_collection_guard, collection) =
             self.guarded_collection(context, collection_name).await?;
+        let context = &self.db.policy_context(&collection, context)?;
 
         // Embedding values affect the genesis CID. Every document's missing
         // embeddings join one wave.

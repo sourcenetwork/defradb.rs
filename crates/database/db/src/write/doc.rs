@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use storage::corekv::{OnCommit, Store};
 
-use crate::block::builder::write_delete_block_with_inputs;
 use crate::block::builder::DocRef;
 use crate::collection::loader::{
     get_collection_with_index_manager_query, get_collection_with_lazy_load_query,
@@ -373,6 +372,7 @@ where
         // it. Keys are never minted here: the builder asks the memo for them.
         let identity = self.create_identity(&collection, ordinal).await?;
         pipeline::seed_identity(&self.db, &mut doc, identity);
+        let context = &self.db.policy_context(&collection, context)?;
         let computed = pipeline::compute(&collection, &doc, identity, context, inputs)?;
 
         let created = {
@@ -736,9 +736,14 @@ where
             })?;
 
             let collection_version_id = collection.version_id();
+            let context = &self.db.policy_context(&collection, context)?;
+            let access = self
+                .db
+                .block_access(&collection, &systemstore, context)
+                .await?;
             let sign_config = context.signing();
 
-            let block_result = write_delete_block_with_inputs(
+            let block_result = crate::block::builder::write_delete_block_with_access(
                 &blockstore,
                 &headstore,
                 &canonical_doc_id.to_string(),
@@ -748,6 +753,7 @@ where
                 context.batch_session(),
                 Some(&self.prepared_inputs),
                 None,
+                &access,
             )
             .await
             .map_err(|error| {
@@ -763,6 +769,18 @@ where
             )
             .await
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+
+            self.db
+                .settle_local(
+                    &systemstore,
+                    &collection,
+                    &canonical_doc_id.to_string(),
+                    doc_short_id,
+                    block_result.cid,
+                    &block_result.block,
+                    context,
+                )
+                .await?;
 
             let col_block_data = write_branchable_collection_block(
                 &self.db,

@@ -706,6 +706,17 @@ where
             .await
     }
 
+    async fn finalize_document_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        doc_id: &str,
+    ) -> crate::Result<String> {
+        self.registry
+            .finalize_document_as(context, collection, doc_id)
+            .await
+    }
+
     async fn dac_policy_revisions_as(
         &self,
         context: &RequestContext,

@@ -36,14 +36,15 @@ resources:
       - name: delete
 "#;
 
-struct Node {
-    db: Arc<DB<RegolithStore>>,
-    acp: Arc<dyn acp::DocumentACP>,
-    policy: String,
-    collection: String,
+pub(super) struct Node {
+    pub(super) store: Arc<RegolithStore>,
+    pub(super) db: Arc<DB<RegolithStore>>,
+    pub(super) acp: Arc<dyn acp::DocumentACP>,
+    pub(super) policy: String,
+    pub(super) collection: String,
 }
 
-async fn node() -> Node {
+pub(super) async fn node() -> Node {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     let acp: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
@@ -51,7 +52,7 @@ async fn node() -> Node {
     )));
     db.set_document_acp(acp.clone());
     db.set_dac_policies(Arc::new(DacPolicies::local(Arc::new(
-        acp::PersistentZanzibarStore::from_store(store),
+        acp::PersistentZanzibarStore::from_store(store.clone()),
     ))));
     assert!(db.relationships_logged());
     let policy = db.add_dac_policy_as(&signed_by(1), POLICY).await.unwrap();
@@ -59,6 +60,7 @@ async fn node() -> Node {
     let added = db.add_collection(&signed_by(1), &sdl).await.unwrap();
     let collection = added[0].collection_id.clone();
     Node {
+        store,
         db,
         acp,
         policy,
@@ -66,12 +68,17 @@ async fn node() -> Node {
     }
 }
 
-fn did(byte: u8) -> String {
+pub(super) fn did(byte: u8) -> String {
     key(byte).1
 }
 
 /// An operation by the holder of key `byte`, having seen `parents`.
-fn op(node: &Node, byte: u8, action: ActionBody, parents: &[Cid]) -> (Cid, OperationBlocks) {
+pub(super) fn op(
+    node: &Node,
+    byte: u8,
+    action: ActionBody,
+    parents: &[Cid],
+) -> (Cid, OperationBlocks) {
     let signer = Signer::from_config(key(byte).0).unwrap();
     let body = OperationBody {
         policy: node.policy.clone(),
@@ -333,6 +340,27 @@ fn an_operation_signed_by_another_than_its_author_is_refused() {
         assert!(
             error.to_string().contains("who is not its author"),
             "{error}"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_node_does_not_build_on_an_operation_it_refused() {
+    workers::block_on(async {
+        let node = node().await;
+        let (c, created) = op(&node, 1, create(&node, "D"), &[]);
+        let (x, intruder) = op(&node, 3, ActionBody::Grant(tuple("D", "reader", 3)), &[c]);
+        let received = node
+            .db
+            .receive_relationship_operations(&node.policy, vec![created, intruder])
+            .await
+            .unwrap();
+        assert_eq!(received.refused, [x]);
+        assert_eq!(
+            node.db.relationship_heads(&node.policy).await.unwrap(),
+            [c],
+            "the refused operation is held but not built on"
         );
     })
     .unwrap()

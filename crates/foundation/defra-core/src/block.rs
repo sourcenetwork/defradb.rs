@@ -74,6 +74,20 @@ pub struct Block {
     /// Optional link to signature block
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<Cid>,
+
+    /// The relationship operations (CIDs, as text) whose causal past the
+    /// block's author held when writing it: written only on a composite block
+    /// of a collection with a document policy, where it is signed with the
+    /// block. Text, not links, so nothing that walks a block's links follows
+    /// it into the relationship log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Vec<String>>,
+
+    /// The caller a node wrote the block for, signing it with its own key
+    /// because it does not hold the caller's: written only on a composite
+    /// block of a collection with a document policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attested: Option<String>,
 }
 
 impl Block {
@@ -111,6 +125,8 @@ impl Block {
             links,
             encryption: None,
             signature: None,
+            pin: None,
+            attested: None,
         }
     }
 

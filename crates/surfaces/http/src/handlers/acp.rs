@@ -122,6 +122,29 @@ pub async fn bump_collection(
     Ok(Json(bumped))
 }
 
+/// What finalizing a document answers: the stamp's CID.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Finalized {
+    #[serde(rename = "CID")]
+    pub cid: String,
+}
+
+/// Stamp document `doc_id` of collection `name` as the caller: an empty
+/// block on its heads, by a finalizer of it.
+///
+/// POST /api/v0/acp/document/collection/:name/document/:doc_id/finalize
+pub async fn finalize_document(
+    State(state): State<AppState>,
+    identity: ExtractIdentity,
+    Path((name, doc_id)): Path<(String, String)>,
+) -> crate::Result<Json<Finalized>> {
+    let cid = state
+        .executor
+        .finalize_document_as(&identity.context(), &name, &doc_id)
+        .await?;
+    Ok(Json(Finalized { cid }))
+}
+
 /// Every revision of policy `id` the node holds.
 ///
 /// GET /api/v1/acp/document/policy/:id/revisions

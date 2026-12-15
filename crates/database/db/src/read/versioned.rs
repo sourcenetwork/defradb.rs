@@ -919,6 +919,17 @@ fn replay_deltas(
     blocks: &[(Cid, Block)],
     doc_id: &str,
 ) -> Result<Document> {
+    replay_with_priorities(crdts, collection, blocks, doc_id).map(|(document, _)| document)
+}
+
+/// The document `blocks` replay to, in the order given, and the priority
+/// each field's replayed state carries.
+pub(crate) fn replay_with_priorities(
+    crdts: &crdt::Crdts,
+    collection: &Arc<CollectionVersion>,
+    blocks: &[(Cid, Block)],
+    doc_id: &str,
+) -> Result<(Document, RapidHashMap<String, u64>)> {
     let mut fields: RapidHashMap<String, StoredField> = RapidHashMap::new();
     let mut histories: RapidHashMap<String, Vec<CausalBlock>> = RapidHashMap::new();
     let mut tagged: RapidHashMap<String, Vec<TaggedBlock>> = RapidHashMap::new();
@@ -1008,6 +1019,10 @@ fn replay_deltas(
 
     // Build document from collected field values
     let mut document = Document::new(collection.clone());
+    let priorities = fields
+        .iter()
+        .map(|(name, state)| (name.clone(), state.priority))
+        .collect();
     for (field_name, state) in fields {
         // A deleted value (a tombstone) leaves the field unset.
         if state.value.is_empty() {
@@ -1032,7 +1047,7 @@ fn replay_deltas(
         document.set_deleted(true);
     }
 
-    Ok(document)
+    Ok((document, priorities))
 }
 
 /// Add a field block to its field's history when the field is causal, and

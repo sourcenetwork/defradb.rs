@@ -107,6 +107,26 @@ impl NodeCore<'_> {
             .await
     }
 
+    /// Stamp `doc_id` of `collection` as the caller.
+    pub(crate) async fn finalize_document(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        doc_id: &str,
+    ) -> Result<String> {
+        let runner = Arc::clone(self.node.runner());
+        let (context, collection, doc_id) =
+            (context.clone(), collection.to_owned(), doc_id.to_owned());
+        self.node
+            .on_acp(move || async move {
+                runner
+                    .finalize_document_as(&context, &collection, &doc_id)
+                    .await
+                    .map_err(transaction_error)
+            })
+            .await
+    }
+
     /// Bump `collection` to `revision` of its policy, or its current one.
     pub(crate) async fn bump_collection(
         &self,

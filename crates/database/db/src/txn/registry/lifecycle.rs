@@ -593,6 +593,18 @@ where
         bumped.map_err(|error| TransactionError::operation(error.to_string()).into())
     }
 
+    async fn finalize_document_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        doc_id: &str,
+    ) -> query::Result<String> {
+        let stamped = self.db.finalize_document(context, collection, doc_id).await;
+        stamped
+            .map(|cid| cid.to_string())
+            .map_err(|error| TransactionError::operation(error.to_string()).into())
+    }
+
     async fn dac_policy_revisions_as(
         &self,
         context: &RequestContext,

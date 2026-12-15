@@ -58,7 +58,7 @@ pub(super) fn infos(judgement: &Judgement) -> Vec<RelationshipOperationInfo> {
             } else {
                 OperationState::Void
             },
-            is_final: judgement.evaluation.finals.contains(cid),
+            is_final: judgement.is_final(cid),
         })
         .collect()
 }

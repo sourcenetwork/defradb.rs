@@ -12,7 +12,7 @@ use query::update_parts::Run;
 use storage::corekv::Store;
 
 use crate::block::builder::{
-    build_document_blocks, insert_computed_blocks, DocHeadsSnapshot, DocRef,
+    build_document_blocks_with_access, insert_computed_blocks, DocHeadsSnapshot, DocRef,
 };
 use crate::collection::Collection;
 use crate::database::DB;
@@ -96,7 +96,11 @@ where
     S: Store + 'static,
 {
     let collection = target.collection;
-    let built = build_document_blocks(
+    let context = &db.policy_context(collection, context)?;
+    let access = db
+        .block_access(collection, stores.systemstore, context)
+        .await?;
+    let built = build_document_blocks_with_access(
         stores.blockstore,
         stores.headstore,
         doc,
@@ -108,6 +112,7 @@ where
         db.kms().as_ref(),
         inputs,
         Some(heads),
+        &access,
     )
     .await
     .map_err(|error| {
@@ -130,6 +135,16 @@ where
         ))
     })?;
     register_block_doc_id_mappings(stores.systemstore, &built.block_result, target.doc_id).await?;
+    db.settle_local(
+        stores.systemstore,
+        collection,
+        target.doc_id,
+        target.doc_short_id,
+        built.block_result.cid,
+        &built.block_result.block,
+        context,
+    )
+    .await?;
     crate::event::updates::record(
         stores.systemstore,
         collection.resolved_root_id(),

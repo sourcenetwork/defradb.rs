@@ -326,6 +326,11 @@ macro_rules! standalone_ops {
                 revision: Option<&str>,
             ) -> crate::Result<acp::CollectionBumpInfo>;
 
+            /// Stamp the document `doc_id` of `collection` as the scope's
+            /// identity: an empty block on its heads, by a finalizer of it.
+            /// Returns the stamp's CID.
+            fn finalize_document(collection: &str, doc_id: &str) -> crate::Result<String>;
+
             /// Every revision of `policy_id` the node holds.
             fn dac_policy_revisions(policy_id: &str) -> crate::Result<Vec<acp::PolicyRevisionInfo>>;
 

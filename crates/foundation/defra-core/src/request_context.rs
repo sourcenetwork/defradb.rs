@@ -67,6 +67,9 @@ struct Fields {
     signing_override: Option<bool>,
     batch_session: Option<String>,
     creator: Option<String>,
+    /// Under a document policy, the caller this request's blocks are written
+    /// for when the node signs them with its own key (node attestation).
+    attested: Option<String>,
     /// The DID that presented a bearer token and the token, when the request
     /// carries a bearer at all.
     bearer: Option<(Option<String>, Option<String>)>,
@@ -381,6 +384,20 @@ impl RequestContext {
     /// names the node's peer ID instead when there is none.
     pub fn creator(&self) -> Option<&str> {
         self.0.creator.as_deref()
+    }
+
+    /// The caller the node signs this request's blocks for, when it writes
+    /// them under a document policy with its own key because it does not
+    /// hold the caller's: the blocks name the caller as their author.
+    pub fn attested(&self) -> Option<&str> {
+        self.0.attested.as_deref()
+    }
+
+    /// This context attesting its blocks for `attested`.
+    #[must_use]
+    pub fn with_attested(mut self, attested: Option<String>) -> Self {
+        Arc::make_mut(&mut self.0).attested = attested;
+        self
     }
 
     /// This context with the creator set to `creator`.

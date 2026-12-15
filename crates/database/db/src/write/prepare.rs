@@ -571,6 +571,7 @@ where
         modified_fields: Option<RapidHashSet<String>>,
     ) -> query::error::Result<Document> {
         let collection = self.get_collection_or_err(collection_name)?;
+        let context = &self.db.policy_context(&collection, context)?;
         let create = modified_fields.is_none();
         let mut doc = self
             .prepare_request_document(context, &collection, doc, modified_fields)
@@ -583,7 +584,7 @@ where
                 return Ok(docs.remove(0));
             }
             let identity = prepared_identity(&doc).expect("create preparation assigns an identity");
-            let blocks = crate::block::builder::compute_document_blocks_with_inputs(
+            let blocks = crate::block::builder::compute_document_blocks_with_access(
                 collection.crdts(),
                 &doc,
                 collection.schema(),
@@ -591,6 +592,7 @@ where
                 context.encryption(),
                 Some(signer),
                 None,
+                &crate::block::builder::BlockAccess::first(context.attested()),
             )
             .map_err(|error| {
                 query::error::QueryError::execution(format!(

@@ -915,6 +915,48 @@
         "x-defra-permission": "dynamic"
       }
     },
+    "/acp/document/collection/{name}/document/{doc_id}/finalize": {
+      "post": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "post_acp_document_collection_name_document_doc_id_finalize",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "acp"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/acp/document/decide": {
       "post": {
         "description": "Served by this node. No description or request body is derived yet (#3263).",

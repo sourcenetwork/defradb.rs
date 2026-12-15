@@ -71,6 +71,11 @@ impl Signer {
         &self.did
     }
 
+    /// The key, as blocks are signed with it.
+    pub fn config(&self) -> &SigningConfig {
+        &self.config
+    }
+
     /// Whether the key signs here, with no remote signer.
     pub fn is_local(&self) -> bool {
         self.config.remote_signer.is_none() && self.config.has_local_private_key()

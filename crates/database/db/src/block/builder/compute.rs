@@ -57,6 +57,30 @@ pub(crate) fn compute_document_blocks_with_inputs(
     signing_config: Option<&SigningConfig>,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
 ) -> Result<ComputedBlocks, BuildError> {
+    compute_document_blocks_with_access(
+        crdts,
+        doc,
+        schema,
+        identity,
+        encryption_config,
+        signing_config,
+        prepared_inputs,
+        &super::BlockAccess::default(),
+    )
+}
+
+/// [`compute_document_blocks_with_inputs`], the composite carrying `access`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_document_blocks_with_access(
+    crdts: &crdt::Crdts,
+    doc: &Document,
+    schema: &CollectionVersion,
+    identity: DocRef,
+    encryption_config: Option<&EncryptionConfig>,
+    signing_config: Option<&SigningConfig>,
+    prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
+    access: &super::BlockAccess,
+) -> Result<ComputedBlocks, BuildError> {
     let collection_version_id = schema.version_id.as_str();
     let doc_ref_bytes = identity.encode();
 
@@ -283,6 +307,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
         None,
         None,
     );
+    access.apply(&mut composite_block);
 
     if let Some(signer) = signing_config {
         if let Some((sig_cid, sig_cbor)) =

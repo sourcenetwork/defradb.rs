@@ -56,12 +56,46 @@ impl TryFrom<&Ipld> for Block {
             None
         };
 
+        let pin = match map.get("pin") {
+            Some(Ipld::List(items)) => Some(
+                items
+                    .iter()
+                    .map(|item| match item {
+                        Ipld::String(text) => Ok(text.clone()),
+                        other => Err(Error::IpldError(format!(
+                            "Expected a CID string in 'pin', got {}",
+                            ipld_type_name(other)
+                        ))),
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+            Some(other) => {
+                return Err(Error::IpldError(format!(
+                    "Expected a list for 'pin', got {}",
+                    ipld_type_name(other)
+                )))
+            }
+            None => None,
+        };
+        let attested = match map.get("attested") {
+            Some(Ipld::String(text)) => Some(text.clone()),
+            Some(other) => {
+                return Err(Error::IpldError(format!(
+                    "Expected a string for 'attested', got {}",
+                    ipld_type_name(other)
+                )))
+            }
+            None => None,
+        };
+
         Ok(Block {
             delta,
             heads,
             links,
             encryption,
             signature,
+            pin,
+            attested,
         })
     }
 }

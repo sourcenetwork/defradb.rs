@@ -168,18 +168,28 @@ where
     Ok(())
 }
 
-/// The block's map, keys in canonical order: `delta`, `heads`, `links`,
-/// `signature`, `encryption`; an absent option has no entry.
+/// The block's map, keys in canonical order: `pin`, `delta`, `heads`,
+/// `links`, `attested`, `signature`, `encryption`; an absent option has no
+/// entry.
 fn write_block<S>(sink: &mut S, block: &Block, payload: Payload<'_>) -> Result<()>
 where
     S: Sink,
 {
     let entries = 1
+        + u64::from(block.pin.is_some())
+        + u64::from(block.attested.is_some())
         + u64::from(block.heads.is_some())
         + u64::from(block.links.is_some())
         + u64::from(block.signature.is_some())
         + u64::from(block.encryption.is_some());
     head(sink, MAP, entries);
+    if let Some(pin) = &block.pin {
+        text(sink, "pin");
+        head(sink, ARRAY, pin.len() as u64);
+        for each in pin {
+            text(sink, each);
+        }
+    }
     text(sink, "delta");
     delta(sink, payload);
     if let Some(heads) = &block.heads {
@@ -195,6 +205,10 @@ where
         for each in links {
             link(sink, each)?;
         }
+    }
+    if let Some(attested) = &block.attested {
+        text(sink, "attested");
+        text(sink, attested);
     }
     if let Some(signature) = &block.signature {
         text(sink, "signature");
@@ -413,6 +427,8 @@ mod tests {
                 links: links.then(Vec::new),
                 encryption: None,
                 signature: None,
+                pin: None,
+                attested: None,
             };
             prop_assert_eq!(direct(&block), serde(&block));
         }

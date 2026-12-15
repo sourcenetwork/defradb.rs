@@ -145,6 +145,18 @@ impl DocumentMutationContext<'_> {
         {
             return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
         }
+        if self.document_acp.supports_transactions() {
+            // The relationships a logged node holds are a view of its
+            // policies' relationship logs, written only by judging them: a
+            // tuple written here would be erased by the next judgement.
+            return Err(storage::corekv::Error::Other(format!(
+                "a projected relationship cannot change {relation} on document {doc_id}: \
+                 the node's relationships are a view of the relationship log of policy {}, \
+                 which records only signed operations",
+                binding.id
+            ))
+            .into());
+        }
         let acp = self
             .document_acp
             .bind_transaction(acp_view)

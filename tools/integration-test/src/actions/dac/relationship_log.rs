@@ -170,3 +170,147 @@ impl CliRun for GetRelationshipOperations {
         });
     }
 }
+
+/// The `dac.finalizeDocument` op: the acting identity stamps a document of a
+/// collection with a policy, writing an empty block on its heads. Answers
+/// `{"CID": <cid>}`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizeDocument {
+    pub collection: String,
+    #[serde(rename = "docID")]
+    pub doc_id: Text,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_error: Option<String>,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+impl Op for FinalizeDocument {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        self.expected_error.as_deref()
+    }
+
+    fn run(&self, state: &State) -> crate::Result<Value> {
+        let identity = self.common.acting_identity(Self::name(), state)?;
+        let node = self.common.node();
+        state
+            .block_on(
+                state
+                    .scope_on(node, None, identity, None)
+                    .scoped(&*state.node_on(node)?)
+                    .finalize_document(&self.collection, self.doc_id.as_str()),
+            )
+            .map(|cid| json!({ "CID": cid }))
+            .map_err(|e| Failure::operation(e.to_string()))
+    }
+}
+
+impl Action for FinalizeDocument {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}
+
+impl HttpRun for FinalizeDocument {
+    fn execute_http(&self, state: &mut State) {
+        crate::scenario::execute_with(self, state, |action, state| {
+            let identity = action.common.acting_identity(Self::name(), state)?;
+            let (collection, doc_id) =
+                (action.collection.clone(), action.doc_id.as_str().to_owned());
+            state
+                .http_as(action.common.node(), identity, |client| async move {
+                    client.acp_finalize_document(&collection, &doc_id).await
+                })?
+                .map(|cid| json!({ "CID": cid }))
+                .map_err(|e| Failure::operation(e.to_string()))
+        });
+    }
+}
+
+impl CliRun for FinalizeDocument {
+    fn execute_cli(&self, state: &mut State) {
+        crate::scenario::execute_with(self, state, |_, _| {
+            Err(Failure::unsupported(
+                "finalizing a document through the CLI: `defra client` has no command for it",
+            ))
+        });
+    }
+}
+
+/// The `dac.awaitJudgements` op: waits until the documents a revocation or a
+/// bump owed a new judgement are judged again, and the stamps owed by a node
+/// that stamps automatically are written. A node out of process is given a
+/// moment instead.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AwaitJudgements {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_error: Option<String>,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+impl Op for AwaitJudgements {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        self.expected_error.as_deref()
+    }
+
+    fn run(&self, state: &State) -> crate::Result<Value> {
+        match state.node_on(self.common.node()) {
+            Ok(node) => {
+                let db = node.database().clone();
+                state
+                    .block_on(async move {
+                        db.drain_document_judgements().await?;
+                        db.drain_auto_stamps().await
+                    })
+                    .map_err(|e| Failure::operation(e.to_string()))?;
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(500)),
+        }
+        Ok(json!({}))
+    }
+}
+
+impl Action for AwaitJudgements {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}
+
+impl HttpRun for AwaitJudgements {
+    fn execute_http(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}
+
+impl CliRun for AwaitJudgements {
+    fn execute_cli(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}

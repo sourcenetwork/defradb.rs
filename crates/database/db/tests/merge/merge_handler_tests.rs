@@ -430,6 +430,8 @@ fn make_lww_block(signature_cid: Option<Cid>) -> Block {
         links: None,
         encryption: None,
         signature: signature_cid,
+        pin: None,
+        attested: None,
     }
 }
 
@@ -680,6 +682,8 @@ fn verify_tampered_block_returns_error() {
             links: None,
             encryption: None,
             signature: Some(sig_cid),
+            pin: None,
+            attested: None,
         };
         let cid = tampered_block.generate_cid().unwrap();
         let block_data = tampered_block.to_dag_cbor().unwrap();
@@ -889,6 +893,8 @@ fn verify_forged_bls_signature_returns_error() {
             links: None,
             encryption: None,
             signature: Some(sig_cid),
+            pin: None,
+            attested: None,
         };
         let cid = tampered_block.generate_cid().unwrap();
         let block_data = tampered_block.to_dag_cbor().unwrap();
@@ -1026,6 +1032,8 @@ fn synced_collection_definition_persists_short_id_mapping() {
             links: None,
             encryption: None,
             signature: None,
+            pin: None,
+            attested: None,
         };
         let cid = block.generate_cid().unwrap();
 
@@ -1158,6 +1166,8 @@ async fn put_counter_delta_block(
         links: None,
         encryption: None,
         signature: None,
+        pin: None,
+        attested: None,
     };
     let cid = block.generate_cid().unwrap();
     let block_data = block.to_dag_cbor().unwrap();
@@ -2856,6 +2866,8 @@ fn composite_access_denial_does_not_mark_unreadable_linked_counter_merged() {
             links: None,
             encryption: Some(encryption_cid),
             signature: None,
+            pin: None,
+            attested: None,
         };
         let field_cid = field_block.generate_cid().unwrap();
         let field_block_data = field_block.to_dag_cbor().unwrap();
@@ -2872,6 +2884,8 @@ fn composite_access_denial_does_not_mark_unreadable_linked_counter_merged() {
             links: Some(vec![DAGLink::new("score", field_cid)]),
             encryption: None,
             signature: None,
+            pin: None,
+            attested: None,
         };
         let composite_cid = composite_block.generate_cid().unwrap();
         let doc_id = db::block::builder::derive_doc_id(&composite_cid);
@@ -3055,6 +3069,8 @@ fn composite_kms_unavailable_rolls_back_and_retries() {
             links: None,
             encryption: Some(encryption_cid),
             signature: None,
+            pin: None,
+            attested: None,
         };
         let field_cid = field_block.generate_cid().unwrap();
         blockstore
@@ -3073,6 +3089,8 @@ fn composite_kms_unavailable_rolls_back_and_retries() {
             links: Some(vec![DAGLink::new("name", field_cid)]),
             encryption: None,
             signature: None,
+            pin: None,
+            attested: None,
         };
         let composite_cid = composite_block.generate_cid().unwrap();
         let doc_id = db::block::builder::derive_doc_id(&composite_cid);

@@ -206,6 +206,10 @@ pub(crate) fn create_router_with_state_and_body_limits(
             "/document/collection/{name}/bump",
             post(handlers::acp::bump_collection),
         )
+        .route(
+            "/document/collection/{name}/document/{doc_id}/finalize",
+            post(handlers::acp::finalize_document),
+        )
         .route("/policy", get(handlers::acp::list_policies))
         .route("/policy/{id}", get(handlers::acp::get_policy))
         .route("/document/decide", post(handlers::acp::decide_doc_access))

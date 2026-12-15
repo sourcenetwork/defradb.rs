@@ -10,7 +10,6 @@ use std::sync::Arc;
 use storage::corekv::{OnCommit, Store};
 
 use super::helpers::{ensure_collection_is_active, write_branchable_collection_block};
-use crate::block::builder::write_delete_block_with_inputs;
 use crate::block::builder::DocRef;
 use crate::collection::loader::{
     get_collection_with_index_manager_query, get_collection_with_lazy_load_query,
@@ -499,6 +498,7 @@ where
         let chunk_plans =
             crate::chunk::sync::plan_chunks(collection.schema(), &doc, None, context.encryption())?;
 
+        let context = &self.db.policy_context(&collection, context)?;
         // No per-doc write guard for creates: the DocID is derived from the
         // genesis block inside the txn; the mapping duplicate check is the gate.
         let prepared_inputs = self.prepared_inputs.clone().unwrap_or_default();
@@ -843,12 +843,17 @@ where
         }
 
         let collection_version_id = collection.version_id();
+        let context = &self.db.policy_context(&collection, context)?;
+        let access = self
+            .db
+            .block_access(&collection, &systemstore, context)
+            .await?;
         let sign_config = context.signing();
 
         let (doc_cid, doc_block, col_block_data) = {
             let (blockstore, headstore) = self.block_and_head_stores().await?;
 
-            let block_result = write_delete_block_with_inputs(
+            let block_result = crate::block::builder::write_delete_block_with_access(
                 &blockstore,
                 &headstore,
                 &canonical_doc_id.to_string(),
@@ -858,6 +863,7 @@ where
                 context.batch_session(),
                 self.prepared_inputs.as_ref(),
                 None,
+                &access,
             )
             .await
             .map_err(|error| {
@@ -875,6 +881,17 @@ where
             )
             .await
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+            self.db
+                .settle_local(
+                    &systemstore,
+                    &collection,
+                    &canonical_doc_id.to_string(),
+                    doc_short_id,
+                    composite_cid,
+                    &block_result.block,
+                    context,
+                )
+                .await?;
 
             let col_block_data = write_branchable_collection_block(
                 &self.db,

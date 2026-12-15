@@ -88,6 +88,49 @@ pub(crate) async fn heads(stores: &Stores, policy_id: &str) -> Result<Vec<Cid>> 
     Ok(heads)
 }
 
+/// The heads an operation written now names as its parents: the log's
+/// heads, a refused operation among them replaced by its parents, since a
+/// node does not build on what it refuses. A refused operation stays held
+/// and usable as a parent by others.
+pub(crate) async fn writing_heads(stores: &Stores, policy_id: &str) -> Result<Vec<Cid>> {
+    let mut pending = heads(stores, policy_id).await?;
+    let mut chosen = std::collections::BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(cid) = pending.pop() {
+        if !seen.insert(cid) {
+            continue;
+        }
+        let refused = stores
+            .systemstore
+            .get_parts(&keys::refused(policy_id, &cid), &[])
+            .await
+            .map_err(store)?
+            .is_some();
+        if !refused {
+            chosen.insert(cid);
+            continue;
+        }
+        if let Some(held) = held_one(stores, policy_id, &cid).await? {
+            pending.extend(held.parents);
+        }
+    }
+    Ok(chosen.into_iter().collect())
+}
+
+/// The creator `object` is bound to, when it is.
+pub(super) async fn creator_of(
+    stores: &Stores,
+    policy_id: &str,
+    object: &str,
+) -> Result<Option<String>> {
+    Ok(stores
+        .systemstore
+        .get_parts(&keys::creator(policy_id, object), &[])
+        .await
+        .map_err(store)?
+        .map(|value| String::from_utf8_lossy(&value).into_owned()))
+}
+
 /// Store a held operation: its blocks, its index entry, and, unless it is
 /// refused, a head in place of its parents. Nothing here conflicts: blocks
 /// are content-addressed, the index entry is a blind put of an immutable

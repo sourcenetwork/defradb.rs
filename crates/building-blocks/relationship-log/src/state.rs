@@ -95,6 +95,21 @@ where
         self.facts().owner(object).cloned()
     }
 
+    /// The creates of `object` by `author`, in ID order: a document's first
+    /// block pins them.
+    pub fn creates_by(&self, object: &D::Object, author: &D::Actor) -> Vec<D::OpId> {
+        let mut creates: Vec<D::OpId> = self
+            .log
+            .creates_of(object)
+            .iter()
+            .map(|&at| self.log.op(at))
+            .filter(|op| &op.author == author)
+            .map(|op| op.id.clone())
+            .collect();
+        creates.sort();
+        creates
+    }
+
     pub fn holds(&self, id: &D::OpId) -> bool {
         self.log.position(id).is_some()
     }
@@ -123,6 +138,26 @@ where
     pub fn evaluation(&self) -> Result<Evaluation<D>> {
         self.evaluator()
             .evaluation_of(&all(self.log.len()), &self.valid)
+    }
+
+    /// Whether `actor` holds `permission` on `object` in the whole log: its
+    /// owner while its create counts, or as the permission's expression
+    /// says over the valid tuples.
+    pub fn holds_permission(
+        &self,
+        object: &D::Object,
+        actor: &D::Actor,
+        permission: &str,
+    ) -> Result<bool> {
+        crate::document::holds_in_whole(&self.evaluator(), &self.valid, object, actor, permission)
+    }
+
+    /// Whether some create of `object` is final.
+    pub fn create_final(&self, object: &D::Object) -> bool {
+        self.log
+            .creates_of(object)
+            .iter()
+            .any(|&at| self.core.finality.finals.contains(at))
     }
 
     /// What every block of `document` is, against the whole log.

@@ -26,22 +26,29 @@ pub struct ReceivedOperations {
 
 impl<S> DB<S>
 where
-    S: Store + 'static,
+    S: Store,
 {
     /// Whether the node's document relationships are a view of its policies'
     /// logs: its document ACP joins this database's transactions.
     pub fn relationships_logged(&self) -> bool {
-        self.dac_policies()
+        self.dac_policies
+            .get()
             .is_some_and(|policies| policies.joins_transactions())
             && self
                 .document_acp()
                 .is_some_and(|provider| provider.supports_transactions())
     }
+}
 
-    /// The heads of `policy_id`'s relationship log, as committed now.
+impl<S> DB<S>
+where
+    S: Store + 'static,
+{
+    /// The heads of `policy_id`'s relationship log an operation written now
+    /// names, as committed now: refused operations are not built on.
     pub async fn relationship_heads(&self, policy_id: &str) -> crate::Result<Vec<Cid>> {
         let txn = self.new_txn(true).await?;
-        Ok(store::heads(&Stores::of(&txn.systemstore()?), policy_id).await?)
+        Ok(store::writing_heads(&Stores::of(&txn.systemstore()?), policy_id).await?)
     }
 
     /// Take in operations of `policy_id` written elsewhere: each is checked
@@ -55,11 +62,14 @@ where
         operations: Vec<OperationBlocks>,
     ) -> crate::Result<ReceivedOperations> {
         let policy_id = policy_id.to_owned();
+        let requests = self.owed.requests.clone();
         self.transact_db(move |txn| {
             let (policy_id, operations) = (policy_id.clone(), operations.clone());
+            let requests = requests.clone();
             Box::pin(async move {
                 let stores = Stores::of(&txn.systemstore()?);
-                let recorded = record(&stores, &policy_id, &operations, None).await?;
+                let recorded =
+                    record(&stores, &policy_id, &operations, None, Some(&requests)).await?;
                 let refused = recorded
                     .given
                     .iter()

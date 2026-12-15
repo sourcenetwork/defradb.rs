@@ -14,4 +14,6 @@ pub use delete_actor_relationship::DeleteDACActorRelationship;
 
 pub use observe_access::ObserveDocumentAccess;
 pub use policy_revision::{GetDACPolicyRevisions, PublishDACPolicyRevision};
-pub use relationship_log::{BumpCollection, GetRelationshipOperations};
+pub use relationship_log::{
+    AwaitJudgements, BumpCollection, FinalizeDocument, GetRelationshipOperations,
+};

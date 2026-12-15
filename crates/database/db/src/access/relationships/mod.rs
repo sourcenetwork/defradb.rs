@@ -15,6 +15,7 @@
 mod api;
 mod body;
 mod bump;
+mod cache;
 mod create;
 mod error;
 mod held;
@@ -37,8 +38,8 @@ pub use held::HeldOperation;
 pub use intake::OperationBlocks;
 
 pub(crate) use create::{CreateOutcome, DocumentCreate};
-pub(crate) use judge::judge;
+pub(crate) use judge::{current, judge_again};
 pub(crate) use materialize::engine_policy;
 pub(crate) use prepare::{prepare, Prepared};
 pub(crate) use record::record;
-pub(crate) use store::{heads, Stores};
+pub(crate) use store::{writing_heads, Stores};

@@ -179,6 +179,8 @@ where
         vec![
             crate::index::deferred::kind(),
             crate::index::vector::pending::kind(),
+            crate::access::documents::owed::kind(),
+            crate::access::documents::auto_stamp::kind(),
         ]
     }
 

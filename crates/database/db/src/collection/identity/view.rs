@@ -1,7 +1,7 @@
 use storage::corekv::Store;
 
 use super::SignedVersion;
-use crate::access::relationships::{judge, Stores};
+use crate::access::relationships::{judge_again, Stores};
 use crate::txn::DbTxn;
 use crate::{Error, Result};
 
@@ -22,7 +22,7 @@ where
     match policies {
         None => Ok(()),
         Some(policies) if policies.joins_transactions() => {
-            judge(&Stores::of(&txn.systemstore()?), policy_id).await?;
+            judge_again(&Stores::of(&txn.systemstore()?), policy_id).await?;
             Ok(())
         }
         // A store outside the node's transactions, as a test fixture is,

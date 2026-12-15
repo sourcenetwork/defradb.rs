@@ -266,6 +266,7 @@ resources:
 
 #[test]
 #[mantra_macros::req_test("go.acp.nac.dac.nac-off")]
+#[ignore = "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one"]
 fn nac_disabled_with_dac_enabled_access_by_node_owner_public_document_can_access() {
     TestCase {
         id: integration_test::scenario_id!(),

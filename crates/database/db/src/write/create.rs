@@ -14,7 +14,8 @@ use query::prepared::PreparedInputMemo;
 use storage::corekv::Store;
 
 use crate::block::builder::{
-    compute_document_blocks_with_inputs, insert_computed_blocks, ComputedBlocks, DocRef,
+    compute_document_blocks_with_access, insert_computed_blocks, BlockAccess, ComputedBlocks,
+    DocRef,
 };
 use crate::collection::Collection;
 use crate::database::DB;
@@ -185,7 +186,7 @@ pub(crate) fn compute(
     {
         return Ok(prepared.computed.clone());
     }
-    compute_document_blocks_with_inputs(
+    compute_document_blocks_with_access(
         collection.crdts(),
         doc,
         collection.schema(),
@@ -193,6 +194,7 @@ pub(crate) fn compute(
         context.encryption(),
         context.signing(),
         inputs,
+        &BlockAccess::first(context.attested()),
     )
     .map_err(|error| error.into_query_error_in("failed to compute document blocks"))
 }
@@ -240,7 +242,7 @@ where
     let computed: Vec<_> = {
         docs.into_iter()
             .map(|(doc, identity)| {
-                let blocks = compute_document_blocks_with_inputs(
+                let blocks = compute_document_blocks_with_access(
                     collection.crdts(),
                     &doc,
                     collection.schema(),
@@ -248,6 +250,7 @@ where
                     context.encryption(),
                     context.signing(),
                     inputs,
+                    &BlockAccess::first(context.attested()),
                 );
                 (doc, blocks)
             })
@@ -321,21 +324,28 @@ where
         logged,
     )
     .await?;
-    if let (true, Some(policy), Some(creator)) = (
-        logged,
-        collection.schema().policy.as_ref(),
-        context.creator(),
-    ) {
+    if let (true, Some(policy)) = (logged, collection.schema().policy.as_ref()) {
+        let creator = DB::<S>::written_by(context)?;
         record_create(
             db,
             context,
             stores.systemstore,
             collection,
             policy,
-            creator,
+            &creator,
             &doc_id,
             &links,
             inputs,
+        )
+        .await?;
+        db.settle_local(
+            stores.systemstore,
+            collection,
+            &doc_id.to_string(),
+            computed.doc_short_id,
+            block_result.cid,
+            &block_result.block,
+            context,
         )
         .await?;
     }

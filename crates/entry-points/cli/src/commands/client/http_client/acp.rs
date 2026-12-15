@@ -184,6 +184,22 @@ impl HttpClient {
         self.request_json("POST", &url, None).await
     }
 
+    /// Stamp `doc_id` of `collection` as the caller; the stamp's CID.
+    pub async fn acp_finalize_document(&self, collection: &str, doc_id: &str) -> Result<String> {
+        let url = format!(
+            "{}/api/v0/acp/document/collection/{}/document/{}/finalize",
+            self.base_url,
+            encode(collection),
+            encode(doc_id)
+        );
+        let answer: serde_json::Value = self.request_json("POST", &url, None).await?;
+        Ok(answer
+            .get("CID")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned())
+    }
+
     pub async fn acp_get_policy(&self, policy_id: &str) -> Result<AcpPolicy> {
         let url = format!("{}/api/v0/acp/policy/{}", self.base_url, encode(policy_id));
         self.request_json("GET", &url, None).await

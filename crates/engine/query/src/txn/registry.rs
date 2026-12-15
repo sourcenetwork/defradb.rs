@@ -452,6 +452,21 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         )
     }
 
+    /// Stamp the document `doc_id` of `collection` as the caller: an empty
+    /// block on its heads by a finalizer. Returns the block's CID.
+    async fn finalize_document_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        doc_id: &str,
+    ) -> crate::Result<String> {
+        let _ = (context, collection, doc_id);
+        Err(
+            TransactionError::not_supported("DAC policies are not supported in this configuration")
+                .into(),
+        )
+    }
+
     /// Every revision of `policy_id` the node holds, for the caller `context`
     /// names.
     async fn dac_policy_revisions_as(

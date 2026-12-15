@@ -19,6 +19,7 @@ where
         collection: &Collection,
         docs: Vec<Document>,
     ) -> query::error::Result<Vec<Document>> {
+        let context = &self.db.policy_context(collection, context)?;
         let mut prepared = Vec::with_capacity(docs.len());
         for (position, doc) in docs.into_iter().enumerate() {
             if position != 0 && position.is_multiple_of(PAGE_SIZE) {
@@ -52,7 +53,7 @@ where
                 let doc = &mut docs[index];
                 let identity =
                     prepared_identity(doc).expect("create preparation assigns an identity");
-                let result = crate::block::builder::compute_document_blocks_with_inputs(
+                let result = crate::block::builder::compute_document_blocks_with_access(
                     collection.crdts(),
                     doc,
                     collection.schema(),
@@ -60,6 +61,7 @@ where
                     context.encryption(),
                     context.signing(),
                     Some(&inputs),
+                    &crate::block::builder::BlockAccess::first(context.attested()),
                 )
                 .map_err(|error| {
                     error.into_query_error_in("failed to prepare signed create blocks")

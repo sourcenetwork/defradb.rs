@@ -322,16 +322,22 @@ where
             }
             let doc_id_string = canonical_doc_id.to_string();
             let heads = attempt.heads.for_attempt(&headstore, doc_short_id).await?;
-            let block_result = write_delete_block_with_inputs(
+            let context = &self.db.policy_context(&collection, &attempt.context)?;
+            let access = self
+                .db
+                .block_access(&collection, &systemstore, context)
+                .await?;
+            let block_result = crate::block::builder::write_delete_block_with_access(
                 &blockstore,
                 &headstore,
                 &doc_id_string,
                 doc_short_id,
                 collection.version_id(),
-                attempt.context.signing(),
-                attempt.context.batch_session(),
+                context.signing(),
+                context.batch_session(),
                 attempt.prepared_inputs.as_ref(),
                 Some(heads.into_owned()),
+                &access,
             )
             .await
             .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
@@ -342,6 +348,17 @@ where
             )
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+            self.db
+                .settle_local(
+                    &systemstore,
+                    &collection,
+                    &doc_id_string,
+                    doc_short_id,
+                    block_result.cid,
+                    &block_result.block,
+                    context,
+                )
+                .await?;
             let col_data = write_branchable_collection_block(
                 &self.db,
                 &attempt.collection_name,
@@ -554,16 +571,22 @@ where
                     continue;
                 }
                 let heads = attempt.heads.for_attempt(&headstore, doc_short_id).await?;
-                let block_result = write_delete_block_with_inputs(
+                let context = &self.db.policy_context(&collection, &attempt.context)?;
+                let access = self
+                    .db
+                    .block_access(&collection, &systemstore, context)
+                    .await?;
+                let block_result = crate::block::builder::write_delete_block_with_access(
                     &blockstore,
                     &headstore,
                     &canonical_id.to_string(),
                     doc_short_id,
                     collection.version_id(),
-                    attempt.context.signing(),
-                    attempt.context.batch_session(),
+                    context.signing(),
+                    context.batch_session(),
                     attempt.prepared_inputs.as_ref(),
                     Some(heads.into_owned()),
+                    &access,
                 )
                 .await
                 .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
@@ -574,6 +597,17 @@ where
                 )
                 .await
                 .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+                self.db
+                    .settle_local(
+                        &systemstore,
+                        &collection,
+                        &canonical_id.to_string(),
+                        doc_short_id,
+                        block_result.cid,
+                        &block_result.block,
+                        context,
+                    )
+                    .await?;
                 let col_data = write_branchable_collection_block(
                     &self.db,
                     &attempt.collection_name,

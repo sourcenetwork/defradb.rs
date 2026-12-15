@@ -38,7 +38,7 @@ async fn parents(
     memo: Option<&PreparedInputMemo>,
 ) -> Result<Vec<cid::Cid>> {
     let Some(memo) = memo else {
-        return store::heads(stores, create.policy_id).await;
+        return store::writing_heads(stores, create.policy_id).await;
     };
     let request = PreparedInputRequest::new(
         PreparedInputKind::Allocation,
@@ -51,7 +51,7 @@ async fn parents(
     let encoded = match memo.get(&request) {
         Some(encoded) => encoded,
         None => {
-            let heads = store::heads(stores, create.policy_id).await?;
+            let heads = store::writing_heads(stores, create.policy_id).await?;
             let text: Vec<String> = heads.iter().map(ToString::to_string).collect();
             memo.insert(request, text.join(",").into_bytes())
         }
@@ -111,6 +111,7 @@ where
             create.policy_id,
             std::slice::from_ref(&prepared.blocks),
             node.as_deref(),
+            Some(&self.owed.requests),
         )
         .await?;
         if !recorded.judgement.valid(&prepared.cid) {

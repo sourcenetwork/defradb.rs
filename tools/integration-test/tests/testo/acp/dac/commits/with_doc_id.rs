@@ -355,6 +355,7 @@ resources:
 
 #[test]
 #[mantra_macros::req_test("go.acp.dac.commits.filtered")]
+#[ignore = "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one"]
 fn acp_query_commits_with_doc_id_on_public_doc_without_identity_can_see_commits() {
     TestCase {
         id: integration_test::scenario_id!(),

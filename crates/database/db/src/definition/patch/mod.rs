@@ -42,8 +42,6 @@ pub(crate) struct PendingPatch {
     new_schema: CollectionVersion,
     /// The patch writes `IsActive`.
     is_active_explicitly_set: bool,
-    /// The patch adds `Policy`; a replace from no policy is still a mutation.
-    policy_bound: bool,
 }
 
 impl<S> crate::database::DB<S>
@@ -215,7 +213,6 @@ where
         }
 
         let explicitly_active = explicitly_activated(&ops);
-        let explicitly_bound = explicitly_bound(&ops);
         let mut new_versions = Vec::with_capacity(patched.len());
         let mut changed = Vec::new();
         let mut added = Vec::new();
@@ -233,7 +230,6 @@ where
                     changed.push(PendingPatch {
                         is_active_explicitly_set: explicitly_active
                             .contains(old_schema.version_id.as_str()),
-                        policy_bound: explicitly_bound.contains(old_schema.version_id.as_str()),
                         old_schema,
                         new_schema,
                     });
@@ -375,7 +371,6 @@ where
                     context,
                     VersionWriteOptions {
                         is_active_explicitly_set: patched.is_active_explicitly_set,
-                        policy_bound: patched.policy_bound,
                         lens_store: lens_store.clone(),
                     },
                     migration.take(),
@@ -561,16 +556,6 @@ fn explicitly_activated(ops: &[Value]) -> RapidHashSet<&str> {
         })
         .filter_map(|op| op.get("path").and_then(Value::as_str))
         .filter_map(|path| path.strip_prefix('/')?.strip_suffix("/IsActive"))
-        .filter(|version_id| !version_id.contains('/'))
-        .collect()
-}
-
-/// The version IDs whose `Policy` an `add` operation writes.
-fn explicitly_bound(ops: &[Value]) -> RapidHashSet<&str> {
-    ops.iter()
-        .filter(|op| op.get("op").and_then(Value::as_str) == Some("add"))
-        .filter_map(|op| op.get("path").and_then(Value::as_str))
-        .filter_map(|path| path.strip_prefix('/')?.strip_suffix("/Policy"))
         .filter(|version_id| !version_id.contains('/'))
         .collect()
 }

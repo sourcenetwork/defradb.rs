@@ -321,3 +321,21 @@ where
     }
     order
 }
+
+/// Whether `actor` holds `permission` on `object` in the whole log.
+pub(crate) fn holds_in_whole<D>(
+    evaluator: &Evaluator<'_, D>,
+    whole: &BitSet,
+    object: &D::Object,
+    actor: &D::Actor,
+    permission: &str,
+) -> Result<bool>
+where
+    D: Domain,
+{
+    let judged = evaluator.judged();
+    let all = evaluator.all();
+    let mut standing = whole_standing(&judged, &all, whole);
+    let held = standing.holds(actor, object, permission);
+    held
+}

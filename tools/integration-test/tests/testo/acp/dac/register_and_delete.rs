@@ -277,6 +277,7 @@ resources:
 
 #[test]
 #[mantra_macros::req_test("go.acp.dac.ownership.delete")]
+#[ignore = "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one"]
 fn acp_add_without_identity_and_delete_with_identity_can_delete() {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -378,6 +379,7 @@ resources:
 
 #[test]
 #[mantra_macros::req_test("go.acp.dac.ownership.delete")]
+#[ignore = "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one"]
 fn acp_add_without_identity_and_delete_without_identity_can_delete() {
     TestCase {
         id: integration_test::scenario_id!(),

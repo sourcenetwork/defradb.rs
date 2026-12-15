@@ -14,7 +14,7 @@ where
     S: Store,
     B: blockstore::Blockstore,
 {
-    pub(crate) async fn persist_merged_document(
+    pub(crate) async fn persist_merged_document_unjudged(
         &self,
         datastore: &mut NamespaceView,
         systemstore: &NamespaceView,
@@ -32,9 +32,10 @@ where
             .validate_write_definition_read(datastore, false)
             .await
             .map_err(MergeError::Database)?;
-        if self
-            .composite_merge_hook()
-            .is_some_and(|hook| hook.supports_transactions())
+        if self.db.judged_policy(collection).is_none()
+            && self
+                .composite_merge_hook()
+                .is_some_and(|hook| hook.supports_transactions())
         {
             if let Some(outcome) = self
                 .check_protected_update(
@@ -232,7 +233,11 @@ where
             .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
         if old_doc.is_none() && !doc_is_tombstoned {
-            if context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
+            // On a node whose relationships are a view of the relationship
+            // log, the log alone writes them: a replicated genesis registers
+            // nothing here.
+            let registers = self.db.judged_policy(collection).is_none();
+            if registers && context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
                 if let (Some(provider), Some(policy), Some(signer)) = (
                     self.db.document_acp(),
                     collection.schema().policy.as_ref(),

@@ -970,6 +970,20 @@ pub trait QueryExecutor: MaybeSendSync {
         )
     }
 
+    /// [`TransactionRegistry::finalize_document_as`](crate::txn::TransactionRegistry::finalize_document_as).
+    async fn finalize_document_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        doc_id: &str,
+    ) -> crate::Result<String> {
+        let _ = (context, collection, doc_id);
+        Err(
+            TransactionError::not_supported("DAC policies are not supported by this executor")
+                .into(),
+        )
+    }
+
     /// [`TransactionRegistry::dac_policy_revisions_as`](crate::txn::TransactionRegistry::dac_policy_revisions_as).
     async fn dac_policy_revisions_as(
         &self,

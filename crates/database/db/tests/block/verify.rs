@@ -19,6 +19,8 @@ fn test_block() -> Block {
         links: None,
         encryption: None,
         signature: None,
+        pin: None,
+        attested: None,
     }
 }
 

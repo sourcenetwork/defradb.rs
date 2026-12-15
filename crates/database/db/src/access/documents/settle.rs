@@ -1,0 +1,136 @@
+//! One composite block of a document under a policy, judged as it is stored:
+//! the same steps on write and on merge. Its record is kept, the whole
+//! document judged, and the document rebuilt from its valid blocks unless
+//! the block simply added itself to them.
+
+use cid::Cid;
+use defra_core::block::Block;
+use relationship_log::{Outcome, Refusal};
+use storage::corekv::Store;
+
+use super::error::{DocumentError, Result};
+use super::judge::judge_document;
+use super::rebuild::{rebuild, Views};
+use super::record::{put_record, BlockRecord};
+use crate::access::relationships::Stores;
+use crate::collection::Collection;
+use crate::database::DB;
+
+/// A stored block of a document under a policy, as `settle` takes it.
+pub(crate) struct Incoming<'b> {
+    pub(crate) policy_id: &'b str,
+    pub(crate) collection: &'b Collection,
+    pub(crate) doc_id: &'b str,
+    pub(crate) doc_short_id: u64,
+    pub(crate) cid: Cid,
+    pub(crate) block: &'b Block,
+    pub(crate) author: String,
+    /// Written on this node: a block it would judge void is not written.
+    pub(crate) local: bool,
+    /// Whether the block's data was already merged into the stored state.
+    pub(crate) merged: bool,
+    pub(crate) se_key: Option<&'b [u8]>,
+}
+
+fn reason(refusal: &Refusal<crate::collection::identity::AcpDomain>) -> String {
+    match refusal {
+        Refusal::PinShrinks { parent } => {
+            format!("it pins less of the relationship log than its parent {parent} did")
+        }
+        Refusal::NoStanding => {
+            "its author may neither write nor finalize the document in what the block pins"
+                .to_owned()
+        }
+        Refusal::DeleteByOther => "only the document's owner deletes it".to_owned(),
+    }
+}
+
+impl<S> DB<S>
+where
+    S: Store,
+{
+    /// Keep the record of `incoming`, judge its document, and make the
+    /// document's state the merge of its valid blocks; whether it was
+    /// rebuilt from them.
+    pub(crate) async fn settle_block(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        incoming: Incoming<'_>,
+    ) -> Result<bool> {
+        settle(systemstore, incoming, Some(&self.owed.requests)).await
+    }
+}
+
+/// [`DB::settle_block`], draining deferred indexes through `requests`.
+pub(crate) async fn settle(
+    systemstore: &datastore::NamespaceView,
+    incoming: Incoming<'_>,
+    requests: Option<&crate::owed::Requests>,
+) -> Result<bool> {
+    {
+        let stores = Stores::of(systemstore);
+        let record = BlockRecord::of(
+            incoming.doc_id,
+            &incoming.cid,
+            incoming.block,
+            incoming.author.clone(),
+        )?;
+        put_record(
+            &stores,
+            incoming.policy_id,
+            incoming.doc_id,
+            (
+                incoming.collection.resolved_root_id(),
+                incoming.doc_short_id,
+            ),
+            &incoming.cid,
+            &record,
+        )
+        .await?;
+        let judged = judge_document(&stores, incoming.policy_id, incoming.doc_id).await?;
+        let refused = |reason: String| DocumentError::Refused {
+            doc_id: incoming.doc_id.to_owned(),
+            cid: incoming.cid.to_string(),
+            reason,
+        };
+        match judged.outcome(&incoming.cid) {
+            Some(Outcome::Refused(refusal)) => return Err(refused(reason(refusal))),
+            Some(Outcome::Waiting(_)) if incoming.local => {
+                return Err(refused(
+                    "what it pins or builds on is not held by this node".to_owned(),
+                ))
+            }
+            Some(Outcome::Stored(verdict))
+                if incoming.local && !verdict.valid && !verdict.stamp =>
+            {
+                return Err(DocumentError::Void {
+                    doc_id: incoming.doc_id.to_owned(),
+                    author: incoming.author.clone(),
+                    reason: if judged.judgement.exists {
+                        "its author does not write the document in the relationship log".to_owned()
+                    } else {
+                        "the document's create does not count".to_owned()
+                    },
+                })
+            }
+            _ => {}
+        }
+        let mut others = judged.after.clone();
+        let counts = others.remove(&incoming.cid);
+        let rebuilt = others != judged.before || (incoming.merged && !counts);
+        if rebuilt {
+            rebuild(
+                &Views::of(systemstore),
+                requests,
+                incoming.collection,
+                incoming.doc_id,
+                incoming.doc_short_id,
+                &judged.after,
+                judged.judgement.exists,
+                incoming.se_key,
+            )
+            .await?;
+        }
+        Ok(rebuilt)
+    }
+}

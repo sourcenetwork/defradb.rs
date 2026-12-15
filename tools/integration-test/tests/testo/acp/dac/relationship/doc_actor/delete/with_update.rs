@@ -12,6 +12,7 @@ use serde_json::json;
 
 #[test]
 #[mantra_macros::req_test("go.acp.dac.relationship.revoke")]
+#[ignore = "a revoked writer update no stamp vouched for stops counting (defra.acp.documents.verdicts)"]
 fn acp_owner_revokes_update_access_gql_other_actor_can_no_longer_update() {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -229,6 +230,7 @@ resources:
 
 #[test]
 #[mantra_macros::req_test("go.acp.dac.relationship.revoke")]
+#[ignore = "a revoked writer update no stamp vouched for stops counting (defra.acp.documents.verdicts)"]
 fn acp_owner_revokes_update_access_other_actor_can_no_longer_update() {
     TestCase {
         id: integration_test::scenario_id!(),

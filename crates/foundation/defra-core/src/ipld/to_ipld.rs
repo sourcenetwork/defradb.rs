@@ -46,6 +46,17 @@ impl TryFrom<&Block> for Ipld {
             map.insert("signature".to_string(), Ipld::Link(*sig));
         }
 
+        if let Some(ref pin) = block.pin {
+            map.insert(
+                "pin".to_string(),
+                Ipld::List(pin.iter().cloned().map(Ipld::String).collect()),
+            );
+        }
+
+        if let Some(ref attested) = block.attested {
+            map.insert("attested".to_string(), Ipld::String(attested.clone()));
+        }
+
         Ok(Ipld::Map(map))
     }
 }

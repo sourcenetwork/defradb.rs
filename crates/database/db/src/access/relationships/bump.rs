@@ -15,7 +15,7 @@ use storage::corekv::Store;
 use super::body::{ActionBody, BumpBody};
 use super::error::RelationshipError;
 use super::judge::evaluate;
-use super::materialize::in_force;
+use super::materialize::in_force_of;
 use super::prepare::prepare;
 use super::record::record;
 use super::store::{self, Stores};
@@ -52,7 +52,7 @@ where
         let txn = self.new_txn(true).await?;
         let stores = Stores::of(&txn.systemstore()?);
         let judgement = evaluate(&stores, &policy_id).await?;
-        let heads = store::heads(&stores, &policy_id).await?;
+        let heads = store::writing_heads(&stores, &policy_id).await?;
         drop(txn);
         let lookup = &judgement.lookup;
         let owner = lookup
@@ -94,7 +94,7 @@ where
             }
             .into());
         };
-        let current = in_force(&judgement)
+        let current = in_force_of(&judgement)
             .remove(&collection_id)
             .ok_or(DocAcpError::CollectionWithoutPolicy)?;
         if chain
@@ -144,6 +144,7 @@ where
         )?;
         let operation_cid = operation.cid;
         let stored_policy = policy_id.clone();
+        let requests = self.owed.requests.clone();
         self.transact_db(move |txn| {
             let (version, version_bytes, operation, policy_id) = (
                 version.clone(),
@@ -151,6 +152,7 @@ where
                 operation.clone(),
                 stored_policy.clone(),
             );
+            let requests = requests.clone();
             Box::pin(async move {
                 let stores = Stores::of(&txn.systemstore()?);
                 put_version(
@@ -161,7 +163,14 @@ where
                     &version_bytes,
                 )
                 .await?;
-                let recorded = record(&stores, &policy_id, &[operation.blocks], None).await?;
+                let recorded = record(
+                    &stores,
+                    &policy_id,
+                    &[operation.blocks],
+                    None,
+                    Some(&requests),
+                )
+                .await?;
                 if !recorded.judgement.valid(&operation.cid) {
                     return Err(RelationshipError::Refused {
                         policy_id,

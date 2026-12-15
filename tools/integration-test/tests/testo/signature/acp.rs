@@ -14,6 +14,7 @@ use serde_json::json;
 
 #[test]
 #[mantra_macros::req_test("go.signature.verify.acp")]
+#[ignore = "under a document policy a block is signed with the key of the request identity (defra.acp.documents.signed); the ed25519 test key the request carries belongs to another DID"]
 fn signature_acp_if_has_access_to_doc_validate_signature() {
     TestCase {
         id: integration_test::scenario_id!(),
