@@ -40,7 +40,7 @@ mod dac {
     mod count;
     mod create_gate {
         mod binding;
-        mod common;
+        pub(super) mod common;
         mod immutable_relation;
         mod local_gate;
         mod not_encrypted;
@@ -81,6 +81,12 @@ mod dac {
         mod subscribe;
         mod subscribe_denied_doc;
         mod sync_shared_field;
+    }
+    mod policy_language {
+        mod common;
+        mod constraints;
+        mod permissions;
+        mod weak_create;
     }
     mod query {
         mod with_cid_shared_field;
