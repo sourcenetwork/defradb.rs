@@ -28,9 +28,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "CRDT merge laws",
         name: "PCounterGuard: the positive counter's op accepts only non-negative values, so its value never decreases under any run of accepted or refused writes whose sum stays inside i64 (an i64 sum wraps, as in Go)",
         axis: Lean,
-        anchor: "crates/building-blocks/crdt/src/field/counter.rs CounterField::op; crates/building-blocks/crdt/tests/field_contract.rs only_the_positive_counter_refuses_a_negative_value",
+        anchor: "crates/building-blocks/crdt/src/field/counter.rs CounterField::op; crates/building-blocks/crdt/tests/integration/field_contract.rs only_the_positive_counter_refuses_a_negative_value",
         model_ref: "DefraConvergence.PCounterGuard.run_ge (lake build)",
         tiers: &[Contract],
-        bound_by: "crates/building-blocks/crdt/tests/field_contract.rs only_the_positive_counter_refuses_a_negative_value",
+        bound_by: "crates/building-blocks/crdt/tests/integration/field_contract.rs only_the_positive_counter_refuses_a_negative_value",
     },
 ];
