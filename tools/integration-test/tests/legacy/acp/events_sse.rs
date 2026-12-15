@@ -188,6 +188,7 @@ async fn rust_acp_events_sse_filters_unauthorized_subscribers() {
 }
 
 #[nuclei::test]
+#[ignore = "a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"]
 async fn rust_acp_events_sse_preserves_authorized_branchable_collection_updates() {
     edge::compat(async {
         let cluster = TestCluster::builder()

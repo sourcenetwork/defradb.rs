@@ -76,8 +76,11 @@ impl TestClusterBuilder {
             None
         };
 
-        // NAC requires an identity at startup.
-        if self.nac_enabled && self.node_identity.is_none() {
+        // Every node has an identity, as Go's harness gives every node one:
+        // NAC requires one at startup, and the node signs the policy
+        // revisions and collection versions of callers whose key it does not
+        // hold.
+        if self.node_identity.is_none() {
             let binary = if let Some(ref p) = go_binary_path {
                 p.clone()
             } else if let Some(ref p) = rust_binary_path {
@@ -86,7 +89,7 @@ impl TestClusterBuilder {
                 crate::error::bail!("no binary available for identity generation");
             };
             let id = crate::identity::generate_identity(&binary)
-                .wrap_err("auto-generating identity for NAC")?;
+                .wrap_err("auto-generating a node identity")?;
             self.node_identity = Some(id.private_key_hex);
         }
 
