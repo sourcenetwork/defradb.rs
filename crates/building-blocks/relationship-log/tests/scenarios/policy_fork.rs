@@ -1,13 +1,16 @@
-//! The instances of `alloy/policy_fork.als` that show a behaviour. Settling a
-//! fork is the caller's (stage 7): the library takes the revisions in force
-//! as one chain, and a version on a losing side is not in it. Each test
-//! evaluates one log twice: with the revisions a peer held before the winning
-//! side arrived (`K1` in the model), and with all of them.
+//! The instances of `alloy/policy_fork.als` that show a behaviour. The
+//! revisions in force come from the fork rule ([`Chain`]) over the revisions
+//! held, and a version is in the context only when the revision it commits
+//! to is in force. Each test evaluates one log twice: with the revisions a
+//! peer held before the winning side arrived (`K1` in the model), and with
+//! all of them. A version is named after the revision it commits to.
 //!
 //! The model's relations have no objects; here they are relations of the one
 //! collection the operations touch, owned by the model's `Owner`.
 
-use relationship_log::{Collection, Context, RelationRules, ResourceRules, Revision};
+use std::collections::BTreeMap;
+
+use relationship_log::{Chain, Collection, Context, RelationRules, ResourceRules, Revision};
 
 use crate::common::{bump, check, evaluate, grant, tuple, Expect, T};
 
@@ -25,8 +28,26 @@ fn revision(manages: &[(&str, &str)]) -> Revision {
     Revision::new().resource("res", rules)
 }
 
-fn context(chain: Vec<Revision>, versions: &[(&str, usize)]) -> Context<T> {
-    let mut context = Context::new(chain)
+type Held<'h> = &'h [(&'h str, Option<&'h str>, &'h [(&'h str, &'h str)])];
+
+/// The context of the revisions `held` (name, the revision it follows, what
+/// it manages) as the fork rule settles them from `genesis`.
+fn settled(genesis: &str, held: Held<'_>) -> Context<T> {
+    let chain = Chain::settle(
+        &genesis.to_owned(),
+        held.iter()
+            .map(|(name, follows, _)| ((*name).to_owned(), follows.map(str::to_owned))),
+    );
+    let manages: BTreeMap<&str, &[(&str, &str)]> = held
+        .iter()
+        .map(|(name, _, manages)| (*name, *manages))
+        .collect();
+    let revisions = chain
+        .in_force()
+        .iter()
+        .map(|name| revision(manages[name.as_str()]))
+        .collect();
+    let mut context = Context::new(revisions)
         .with_collection(
             "C".to_owned(),
             Collection {
@@ -36,10 +57,8 @@ fn context(chain: Vec<Revision>, versions: &[(&str, usize)]) -> Context<T> {
             },
         )
         .expect("collection");
-    for (version, at) in versions {
-        context = context
-            .with_version((*version).to_owned(), *at)
-            .expect("version");
+    for (at, name) in chain.in_force().iter().enumerate() {
+        context = context.with_version(name.clone(), at).expect("version");
     }
     context
 }
@@ -58,7 +77,10 @@ fn pf5_winner_arrives_bump_undone() {
         grant("G3", "User0", &["G0"], tuple("C", "rel0", "User0")),
     ];
     let manages = [("rel2", "rel0")];
-    let held = context(vec![revision(&[]), revision(&manages)], &[("rev2", 1)]);
+    let rev1 = ("rev1", None, &[][..]);
+    let rev0 = ("rev0", Some("rev1"), &manages[..]);
+    let rev2 = ("rev2", Some("rev1"), &manages[..]);
+    let held = settled("rev1", &[rev1, rev2]);
     check(
         &evaluate(&ops, &held),
         Expect {
@@ -68,7 +90,7 @@ fn pf5_winner_arrives_bump_undone() {
             tuples: vec![tuple("C", "rel2", "User0"), tuple("C", "rel0", "User0")],
         },
     );
-    let all = context(vec![revision(&[]), revision(&manages)], &[("rev0", 1)]);
+    let all = settled("rev1", &[rev1, rev0, rev2]);
     check(
         &evaluate(&ops, &all),
         Expect {
@@ -91,7 +113,10 @@ fn pf6_refused_then_valid() {
         grant("G1", "User0", &["G0", "B0"], tuple("C", "rel0", "User0")),
     ];
     let genesis = [("rel1", "rel0")];
-    let held = context(vec![revision(&genesis), revision(&[])], &[("rev1", 1)]);
+    let rev2 = ("rev2", None, &genesis[..]);
+    let rev0 = ("rev0", Some("rev2"), &[][..]);
+    let rev1 = ("rev1", Some("rev2"), &[][..]);
+    let held = settled("rev2", &[rev2, rev1]);
     check(
         &evaluate(&ops, &held),
         Expect {
@@ -101,7 +126,7 @@ fn pf6_refused_then_valid() {
             tuples: vec![tuple("C", "rel1", "User0")],
         },
     );
-    let all = context(vec![revision(&genesis), revision(&[])], &[("rev0", 1)]);
+    let all = settled("rev2", &[rev2, rev0, rev1]);
     check(
         &evaluate(&ops, &all),
         Expect {

@@ -15,8 +15,12 @@
 //!
 //! The result is a function of the set of operations alone: operations are
 //! numbered in the order of their IDs and every result is an ordered set.
+//!
+//! [`Chain`] is the fork rule that picks the revisions in force, and a
+//! collection's versions in force, from those a node holds.
 
 mod bitset;
+mod chain;
 mod context;
 mod create_rule;
 mod creates;
@@ -32,6 +36,7 @@ mod revision;
 mod view;
 mod well_formed;
 
+pub use chain::Chain;
 pub use context::{Collection, Context};
 pub use create_rule::{CreateExpr, CreateRule};
 pub use domain::{Domain, Key};

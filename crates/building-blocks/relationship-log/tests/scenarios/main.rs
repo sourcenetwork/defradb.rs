@@ -1,3 +1,4 @@
+mod chain;
 mod common;
 mod design;
 mod linked_create;
