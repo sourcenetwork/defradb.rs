@@ -1,4 +1,6 @@
 # Tests that fail under DEFRA_CLIENT=go-http because defradb.rs deliberately behaves differently from Go.
+# Rust canonicalizes arithmetic NaN bits; Go's default Wasmtime engine retains the input payload.
+testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_a_registered_lens
 # Enforced by .github/scripts/testo-report.ts on the go-http job only:
 # - each entry is `<binary> <test>`, with a `#` comment on the line above saying why it diverges; no issue is needed;
 # - a listed test that passes fails the job ("converged: remove from the list"), so the list only shrinks;
