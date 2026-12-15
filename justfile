@@ -831,10 +831,8 @@ lint-wasm:
     cargo clippy -p defra-wasm --target wasm32-unknown-unknown --no-default-features --all-targets -- -D warnings
 
 # Docs must build without warnings; a broken intra-doc link fails CI.
-# rustdoc's own landing page (--enable-index-page) is nightly-only, so the
-# recipe writes target/doc/index.html itself, one link per workspace crate,
-# from cargo metadata so dependency pages an earlier plain `cargo doc` left in
-# target/doc stay out of it.
+# rustdoc's own landing page is nightly-only, so the recipe writes
+# target/doc/index.html with rustdoc's generated stylesheet and layout.
 [doc("Build docs with warnings denied (broken links fail CI), plus an index.")]
 [group('check')]
 doc:
@@ -842,9 +840,35 @@ doc:
     set -euo pipefail
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --keep-going
     dir="${CARGO_TARGET_DIR:-{{ root }}/target}/doc"
+    normalize=$(basename "$(find "$dir/static.files" -maxdepth 1 -name 'normalize-*.css' -print -quit)")
+    rustdoc=$(basename "$(find "$dir/static.files" -maxdepth 1 -name 'rustdoc-*.css' -print -quit)")
+    noscript=$(basename "$(find "$dir/static.files" -maxdepth 1 -name 'noscript-*.css' -print -quit)")
+    for stylesheet in "$normalize" "$rustdoc" "$noscript"; do
+        if [ -z "$stylesheet" ] || [ ! -f "$dir/static.files/$stylesheet" ]; then
+            echo "error: required rustdoc stylesheets not found under $dir/static.files" >&2
+            exit 1
+        fi
+    done
     {
-        echo '<!doctype html><meta charset="utf-8"><title>defradb.rs crates</title>'
-        echo '<h1>defradb.rs crates</h1><ul>'
+        echo '<!DOCTYPE html>'
+        echo '<html lang="en"><head><meta charset="utf-8">'
+        echo '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
+        echo '<meta name="generator" content="rustdoc">'
+        echo '<title>DefraDB crates - Rust</title>'
+        echo "<link rel=\"stylesheet\" href=\"static.files/$normalize\">"
+        echo "<link rel=\"stylesheet\" href=\"static.files/$rustdoc\">"
+        echo "<link rel=\"stylesheet\" href=\"static.files/$noscript\">"
+        echo '</head><body class="rustdoc mod crate">'
+        echo '<a class="skip-main-content" href="#main-content">Skip to main content</a>'
+        echo '<rustdoc-topbar><h2><a href="#">DefraDB crates</a></h2></rustdoc-topbar>'
+        echo '<nav class="sidebar"><div class="sidebar-crate"><h2><a href="#">DefraDB</a>'
+        echo '<span class="version">workspace</span></h2></div>'
+        echo '<div class="sidebar-elems"><ul class="block"><li><a href="index.html">Crates</a></li></ul></div></nav>'
+        echo '<div class="sidebar-resizer" title="Drag to resize sidebar"></div>'
+        echo '<main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1">'
+        echo '<div class="main-heading"><h1>DefraDB crates</h1></div>'
+        echo '<p>API documentation for the DefraDB Rust workspace.</p>'
+        echo '<h2 class="section-header">Workspace crates</h2><ul class="all-items">'
         cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[].targets[] | select(.kind | any(. != "test" and . != "bench" and . != "example" and . != "custom-build")) | .name | gsub("-"; "_")' \
             | sort -u \
@@ -853,7 +877,7 @@ doc:
                     echo "<li><a href=\"$name/index.html\">$name</a></li>"
                 fi
             done
-        echo '</ul>'
+        echo '</ul></section></div></main></body></html>'
     } > "$dir/index.html"
     echo "docs: $dir/index.html"
 
