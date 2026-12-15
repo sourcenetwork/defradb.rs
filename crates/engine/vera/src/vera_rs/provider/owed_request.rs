@@ -60,12 +60,15 @@ impl VeraRsProvider {
     /// admitted only while no switch of the deployment's active device is
     /// unchecked and nothing it voided waits to be owed again, checked
     /// again once the worker is held: a term check holds it while it runs.
-    async fn locked_worker(&self) -> Result<OwnedMutexGuard<NativeWorker>, ProviderError> {
+    pub(super) async fn locked_worker(
+        &self,
+    ) -> Result<OwnedMutexGuard<NativeWorker>, ProviderError> {
         self.admitted().await?;
         let worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
             .await
             .map_err(|_| unavailable("worker is busy"))?;
         self.follower.admit()?;
+        worker.require_journal(self.view_journal_id)?;
         Ok(worker)
     }
 
@@ -80,6 +83,9 @@ impl VeraRsProvider {
     /// its caller may know it by its digest alone.
     pub(super) async fn journal_owed(&self, request: &[u8]) -> Result<String, ProviderError> {
         let mut worker = self.locked_worker().await?;
+        if worker.pending_is_bound() {
+            return Err(unavailable("the pending request belongs to a view attempt"));
+        }
         let data = Bytes::copy_from_slice(request);
         if let Some(wire) = worker.pending().map(<[u8]>::to_vec) {
             let pending = NativeTx::decode_wire(&wire).map_err(unavailable)?;
@@ -91,14 +97,7 @@ impl VeraRsProvider {
                 .await?;
             worker = recovered;
         }
-        let wire = self
-            .edge
-            .spawn_blocking(move || {
-                let wire = worker.prepare(ACP_ADDRESS, data)?.to_vec();
-                Ok::<_, ProviderError>(wire)
-            })
-            .await
-            .map_err(unavailable)??;
+        let (_, wire) = self.journal_native(worker, data).await?;
         let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
         Ok(format!("{:#x}", tx.tx_id().0))
     }
@@ -117,6 +116,9 @@ impl VeraRsProvider {
             .map(|tx| tx.parse::<B256>().map_err(unavailable))
             .transpose()?;
         let worker = self.locked_worker().await?;
+        if worker.pending_is_bound() {
+            return Err(unavailable("the pending request belongs to a view attempt"));
+        }
         if let Some(wire) = worker.pending().map(<[u8]>::to_vec) {
             let pending = NativeTx::decode_wire(&wire).map_err(unavailable)?;
             let same_bytes =

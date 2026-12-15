@@ -1,5 +1,5 @@
 use crate::vera_rs::client::ClientError;
-use alloy_primitives::Bytes;
+use alloy_primitives::{Bytes, B256};
 use regolith::sync::OwnedMutexGuard;
 use vera_domain::{ExecutionReceipt, NativeTx};
 use vera_modules::acp::types::PolicyCmd;
@@ -8,6 +8,7 @@ use super::{policy_cmd, NativeWorker, ProviderError, VeraRsProvider, ACP_ADDRESS
 use crate::provider::owed_request_digest;
 use crate::vera_rs::outcome_note::Noted;
 use crate::vera_rs::receipt_wait::{until_receipt, Start};
+use crate::vera_rs::worker::BoundPreparation;
 
 /// Whether resolving a journaled request notes its outcome.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,11 +17,14 @@ pub(super) enum Note {
     Keep,
     /// Its caller journaled it and learns the outcome itself.
     Skip,
+    /// A view binding is settled only on the currently admitted term.
+    Bound(BoundPreparation),
 }
 
 pub(super) struct ConfirmedSubmission {
     pub receipt: ExecutionReceipt,
     pub revision: u64,
+    pub execution_block: B256,
     pub sequence: u64,
 }
 
@@ -58,6 +62,10 @@ impl VeraRsProvider {
             return Ok(());
         }
         let worker = self.worker.clone().lock_owned().await;
+        worker.ready()?;
+        if worker.pending_is_bound() {
+            return Ok(());
+        }
         if let Some(wire) = worker.pending().map(<[u8]>::to_vec) {
             let (_, confirmed) = self
                 .resolve_pending(worker, wire, Note::Keep, Start::Ask)
@@ -103,6 +111,20 @@ impl VeraRsProvider {
     /// Submits `data` and returns its verified receipt, a refusal included,
     /// for a caller that answers a refusal itself.
     pub(super) async fn confirm_tx(&self, data: Bytes) -> crate::Result<ConfirmedSubmission> {
+        self.confirm_submission(data, true).await
+    }
+
+    /// A creation receipt must come from a new execution, not an identical
+    /// request that was pending before this caller acquired the worker.
+    pub(super) async fn confirm_fresh_tx(&self, data: Bytes) -> crate::Result<ConfirmedSubmission> {
+        successful(self.confirm_submission(data, false).await?)
+    }
+
+    async fn confirm_submission(
+        &self,
+        data: Bytes,
+        adopt_identical: bool,
+    ) -> crate::Result<ConfirmedSubmission> {
         self.admitted().await?;
         let mut worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
             .await
@@ -111,6 +133,10 @@ impl VeraRsProvider {
         // this call waited for it may have left the provider closed or with
         // changes still to owe again.
         self.follower.admit()?;
+        worker.ready()?;
+        if worker.pending_is_bound() {
+            return Err(unavailable("the pending request belongs to a view attempt"));
+        }
         if let Some(wire) = worker.pending().map(<[u8]>::to_vec) {
             let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
             let retry = tx.target == ACP_ADDRESS && tx.calldata == data;
@@ -120,22 +146,30 @@ impl VeraRsProvider {
                 .resolve_pending(worker, wire, Note::Keep, Start::Ask)
                 .await?;
             worker = recovered;
-            if retry {
+            if adopt_identical && retry {
                 return Ok(confirmed);
             }
         }
-        let (worker, wire) = self
-            .edge
-            .spawn_blocking(move || {
-                let wire = worker.prepare(ACP_ADDRESS, data)?.to_vec();
-                Ok::<_, ProviderError>((worker, wire))
-            })
-            .await
-            .map_err(unavailable)??;
+        let (worker, wire) = self.journal_native(worker, data).await?;
         let (_, confirmed) = self
             .resolve_pending(worker, wire, Note::Skip, Start::Send)
             .await?;
         Ok(confirmed)
+    }
+
+    /// Persist the exact signed request in the worker's existing journal.
+    pub(super) async fn journal_native(
+        &self,
+        mut worker: OwnedMutexGuard<NativeWorker>,
+        data: Bytes,
+    ) -> crate::Result<(OwnedMutexGuard<NativeWorker>, Vec<u8>)> {
+        self.edge
+            .spawn_blocking(move || {
+                let wire = worker.prepare(ACP_ADDRESS, data)?.to_vec();
+                Ok((worker, wire))
+            })
+            .await
+            .map_err(unavailable)?
     }
 
     /// Drives the journaled request `wire` to its acknowledged receipt,
@@ -153,8 +187,24 @@ impl VeraRsProvider {
         note: Note,
         start: Start,
     ) -> crate::Result<(OwnedMutexGuard<NativeWorker>, ConfirmedSubmission)> {
+        worker.ready()?;
         let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
         let hash = tx.tx_id().0;
+        let bound = match note {
+            Note::Bound(prepared) => {
+                worker.validate_bound_send(&prepared)?;
+                if prepared.submission != hash {
+                    return Err(unavailable(
+                        "the pending wire does not match the prepared attempt",
+                    ));
+                }
+                true
+            }
+            _ if worker.pending_is_bound() => {
+                return Err(unavailable("the pending request belongs to another caller"));
+            }
+            _ => false,
+        };
         let (client, trusted, wire) = (&self.client, &self.trusted, &wire);
         let response = nuclei::time::timeout(
             self.sync_timeout,
@@ -164,6 +214,11 @@ impl VeraRsProvider {
                 start,
                 move || async move {
                     match client.receipt(hash, trusted).await {
+                        Ok(Some(response))
+                            if bound && !self.follower.chain.admitted(&response)? =>
+                        {
+                            Ok(None)
+                        }
                         Ok(found) => Ok(found),
                         Err(error) if error.client_error().is_some_and(ClientError::retryable) => {
                             Ok(None)
@@ -195,12 +250,20 @@ impl VeraRsProvider {
             ))
         })??;
         let revision = response.revision.height;
+        let execution_block = response
+            .revision
+            .block_hash
+            .parse::<B256>()
+            .map_err(unavailable)?;
         edge::compat(
             self.light_client
                 .wait_for_height(revision, self.sync_timeout),
         )
         .await
         .map_err(unavailable)?;
+        if bound && !self.follower.chain.admitted(&response)? {
+            return Err(unavailable("the certified term voided this view receipt"));
+        }
         let trusted = self.trusted;
         self.edge
             .spawn_blocking(move || {
@@ -220,6 +283,7 @@ impl VeraRsProvider {
                     ConfirmedSubmission {
                         receipt,
                         revision,
+                        execution_block,
                         sequence: tx.nonce,
                     },
                 ))

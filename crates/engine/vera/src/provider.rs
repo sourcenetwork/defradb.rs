@@ -424,6 +424,64 @@ pub trait VeraProvider: MaybeSendSync {
         ))
     }
 
+    /// Register a view batch and return fresh, attributable creation evidence.
+    /// Older providers still execute the same registration without attribution.
+    async fn register_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+    ) -> crate::Result<Option<acp::VeraRegistrationReceipt>> {
+        if let [object] = objects {
+            self.register_object(
+                token,
+                object.policy_id,
+                object.resource,
+                object.object_id,
+                object.relationships,
+            )
+            .await?;
+        } else {
+            self.register_objects(token, objects).await?;
+        }
+        Ok(None)
+    }
+
+    fn binds_view_registrations(&self) -> bool {
+        false
+    }
+
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        None
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        _token: &str,
+        _objects: &[acp::AcpObject<'_>],
+        _permit: acp::ViewRegistrationPermit,
+    ) -> (crate::Result<()>, Option<acp::ViewRegistrationHandoff>) {
+        (
+            Err(ProviderError::Unsupported("bound view registration".into())),
+            None,
+        )
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        _id: acp::AppAttemptId,
+    ) -> crate::Result<acp::ViewRegistrationLookup> {
+        Ok(acp::ViewRegistrationLookup::Pending)
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        _handoff: acp::ViewRegistrationHandoff,
+    ) -> crate::Result<()> {
+        Err(ProviderError::Unsupported(
+            "bound view registration handoff".into(),
+        ))
+    }
+
     async fn archive_object(
         &self,
         bearer_token: &str,

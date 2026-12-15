@@ -30,6 +30,8 @@ mod projection;
 
 #[path = "embedded_vera/archive.rs"]
 mod archive;
+#[path = "embedded_vera/bound_registration.rs"]
+mod bound_registration;
 #[path = "embedded_vera/registration_batch.rs"]
 mod registration_batch;
 #[path = "embedded_vera/transfer.rs"]

@@ -84,6 +84,7 @@ impl InvalidSchemaVersion {
 const ACTION_STATUS_PREFIX: &str = "/a/s";
 const ACTION_REASON_PREFIX: &str = "/a/r";
 const ACTION_PROGRESS_PREFIX: &str = "/a/p";
+const VIEW_ACP_REGISTRATION_PREFIX: &str = "/view/acp";
 
 fn action_key(prefix: &str, collection_id: &str, action: Action, subject: &str) -> Vec<u8> {
     if subject.is_empty() {
@@ -227,6 +228,40 @@ impl Key for ActionProgressKey {
             self.action,
             &self.subject,
         )
+    }
+}
+
+/// The ACP cleanup claim for a branchable view collection.
+///
+/// The key is written in the same transaction that defines or abandons the
+/// view. A cleanup that intends to unregister the collection's ACP object
+/// changes it first, so an AddView that commits between the catalog read and
+/// the provider call conflicts and retries after cleanup. Finishing cleanup
+/// leaves a tombstone at this key, so the retry checks the provider again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewAcpRegistrationKey {
+    collection_id: String,
+}
+
+impl ViewAcpRegistrationKey {
+    pub fn new(collection_id: impl Into<String>) -> Self {
+        Self {
+            collection_id: collection_id.into(),
+        }
+    }
+
+    pub fn prefix() -> Vec<u8> {
+        format!("{VIEW_ACP_REGISTRATION_PREFIX}/").into_bytes()
+    }
+}
+
+impl Key for ViewAcpRegistrationKey {
+    fn bytes(&self) -> Vec<u8> {
+        format!("{VIEW_ACP_REGISTRATION_PREFIX}/{}", self.collection_id).into_bytes()
+    }
+
+    fn to_string(&self) -> String {
+        format!("{VIEW_ACP_REGISTRATION_PREFIX}/{}", self.collection_id)
     }
 }
 
@@ -867,6 +902,12 @@ mod tests {
         for key in document_keys {
             assert!(!is_catalog_key(&key), "{}", String::from_utf8_lossy(&key));
         }
+    }
+
+    #[test]
+    fn view_acp_claims_do_not_move_the_collection_catalog_stamp() {
+        let key = ViewAcpRegistrationKey::new("users").bytes();
+        assert!(!is_catalog_key(&key));
     }
 
     #[test]

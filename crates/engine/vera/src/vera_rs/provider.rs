@@ -41,6 +41,7 @@ use super::worker::NativeWorker;
 mod assignments;
 #[cfg(test)]
 mod audience_tests;
+mod bound_registration;
 mod create_policy;
 mod exact_relationship;
 mod foreign;
@@ -73,6 +74,7 @@ pub struct VeraRsProvider {
     /// Where the provider stands with the deployment's terms.
     follower: Arc<Follower>,
     worker_did: String,
+    view_journal_id: acp::ViewJournalId,
     actor_did: String,
     deployment: u64,
     /// The deployment's genesis identity: configured, given by the hosted
@@ -366,6 +368,7 @@ impl VeraRsProvider {
         admission::actor_key(signer.as_ref())?;
         let actor_did = did_spelling::defra(signer.did()).into_owned();
         let worker_did = worker.did().to_owned();
+        let view_journal_id = worker.journal_id();
         let deployment = worker.deployment_id();
         let mut worker = worker;
         let follow = Follow::from_journal(worker.confirmed());
@@ -408,6 +411,7 @@ impl VeraRsProvider {
             worker,
             follower,
             worker_did,
+            view_journal_id,
             actor_did,
             deployment,
             genesis_id,
@@ -779,6 +783,63 @@ impl VeraProvider for VeraRsProvider {
             "vera.rs register_objects send_tx completed"
         );
         Ok(())
+    }
+
+    async fn register_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+    ) -> crate::Result<Option<acp::VeraRegistrationReceipt>> {
+        let calldata = if let [object] = objects {
+            let command = policy_cmd::typed(&crate::PolicyCommand {
+                policy_id: object.policy_id,
+                resource: object.resource,
+                object_id: object.object_id,
+                action: crate::PolicyAction::register(object.relationships),
+            })?;
+            policy_cmd::calldata(token, object.policy_id, &command)?
+        } else {
+            registration_list::calldata(token, objects)?
+        };
+        let confirmed = self.confirm_fresh_tx(calldata).await?;
+        Ok(Some(acp::VeraRegistrationReceipt {
+            deployment: self.deployment,
+            submission: confirmed.receipt.tx_hash.0,
+            revision: confirmed.revision,
+            execution_block: Some(confirmed.execution_block.0),
+            sequence: confirmed.sequence,
+        }))
+    }
+
+    fn binds_view_registrations(&self) -> bool {
+        true
+    }
+
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        Some(self.view_journal_id)
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+        permit: acp::ViewRegistrationPermit,
+    ) -> (crate::Result<()>, Option<acp::ViewRegistrationHandoff>) {
+        self.send_bound_registration(token, objects, permit).await
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        id: acp::AppAttemptId,
+    ) -> crate::Result<acp::ViewRegistrationLookup> {
+        self.bound_registration_outcome(id).await
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        handoff: acp::ViewRegistrationHandoff,
+    ) -> crate::Result<()> {
+        self.acknowledge_bound_registration(handoff).await
     }
 
     async fn archive_object(

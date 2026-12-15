@@ -1,0 +1,13 @@
+use super::{Axis::*, Property, Tier::*};
+
+pub(super) const CRATES: &str = "db";
+
+pub(super) const PROPERTIES: &[Property] = &[Property {
+    family: "Durable view action outcome recovery",
+    name: "INV_NoLeaseSteal / INV_NoOverwrite / INV_LandedNotFailed / INV_VisibleBeforeEvent / INV_AckAfterEvent / LIVE_RecoveredWhenHealthy",
+    axis: Tla,
+    anchor: "crates/database/db/src/database/action/view_recovery.rs DB::stage_view_action_batch, DB::checkpoint_view_action_attempt, DB::recover_view_action_batch, DB::acknowledge_view_action_batch; crates/database/db/src/database/action/view_outcome.rs DB::reconcile_view_action_batch; crates/database/db/src/owed/task.rs DB::owed_kinds",
+    model_ref: "MC_ViewOutcomeRecovery_{Green,Green_Healthy,Red_*}.cfg",
+    tiers: &[Boundary],
+    bound_by: "crates/database/db/tests/access/external_view_outcome.rs an_unlanded_add_view_recovers_after_both_outcome_paths_fail, an_unlanded_refresh_recovers_after_both_outcome_paths_fail, a_landed_add_view_recovers_after_both_outcome_paths_fail, a_landed_refresh_recovers_after_both_outcome_paths_fail, view_maintenance_leaves_a_live_action_batch_alone",
+}];

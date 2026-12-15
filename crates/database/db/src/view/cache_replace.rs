@@ -1,53 +1,35 @@
-use datastore::BasicTxn;
-use storage::corekv::{
-    IterOptions, Key, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryTxn,
-};
+use datastore::NamespaceView;
+use storage::corekv::{IterOptions, Key};
 use storage::keys::datastore::ViewCacheKey;
 
-pub(super) struct ReplaceViewCache {
-    pub collection_id: u32,
-    pub rows: Vec<Vec<u8>>,
-    pub crdts: storage::Crdts,
-}
-
-impl RetryAttemptFn for ReplaceViewCache {
-    fn run<'attempt>(
-        &'attempt mut self,
-        retry: &'attempt mut dyn RetryTxn,
-    ) -> RetryAttemptFuture<'attempt> {
-        Box::pin(async move {
-            let retry_io_error = |error| crate::error::retry_io_error(crate::Error::from(error));
-            let io = retry.begin_attempt_io()?;
-            let txn = BasicTxn::from_retry_attempt_io(io, 0, self.crdts.clone());
-            {
-                let datastore = txn.datastore();
-                let prefix = ViewCacheKey::collection_prefix(self.collection_id);
-                let opts = IterOptions::new()
-                    .with_prefix(prefix)
-                    .with_keys_only(true)
-                    .with_validation(true);
-                let mut iter = datastore.iterator(opts).await.map_err(retry_io_error)?;
-                let mut old_keys = Vec::new();
-                while let Some(pair) = iter.next().await? {
-                    old_keys.push(pair.key.to_vec());
-                }
-                iter.close().await?;
-                for key in old_keys {
-                    datastore.delete(&key).await.map_err(retry_io_error)?;
-                }
-                for (index, row) in self.rows.iter().enumerate() {
-                    let key = ViewCacheKey::new(self.collection_id, index as u64);
-                    datastore
-                        .set(&key.bytes(), row)
-                        .await
-                        .map_err(retry_io_error)?;
-                }
-            }
-            let (io, callbacks) = txn.into_retry_attempt().map_err(retry_io_error)?;
-            retry.finish_attempt_io(io, callbacks)?;
-            Ok(Box::new(()) as RetryAttemptValue)
-        })
+/// Replaces the cached rows of the view `collection_id` with `rows` in the
+/// transaction behind `datastore`. The old key range is read with
+/// validation, so a row another transaction adds after the scan makes this
+/// one conflict at commit instead of surviving the replacement.
+pub(super) async fn replace_cache_rows(
+    datastore: &NamespaceView,
+    collection_id: u32,
+    rows: &[Vec<u8>],
+) -> datastore::Result<()> {
+    let prefix = ViewCacheKey::collection_prefix(collection_id);
+    let opts = IterOptions::new()
+        .with_prefix(prefix)
+        .with_keys_only(true)
+        .with_validation(true);
+    let mut iter = datastore.iterator(opts).await?;
+    let mut old_keys = Vec::new();
+    while let Some(pair) = iter.next().await? {
+        old_keys.push(pair.key.to_vec());
     }
+    iter.close().await?;
+    for key in old_keys {
+        datastore.delete(&key).await?;
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let key = ViewCacheKey::new(collection_id, index as u64);
+        datastore.set(&key.bytes(), row).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
