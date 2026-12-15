@@ -89,30 +89,41 @@ jobs:
               // A label that qualifies nothing starts a run of its own that has no
               // approval gate, and that run becomes the newest one: the run still
               // waiting for approval is then an older run of the same head, so walk
-              // back through them instead of giving up on the newest.
+              // back through them instead of giving up on the newest. A run whose
+              // gate already passed was approved: nothing older needs starting, so
+              // the walk stops there, even while that run is still going.
               let unfinished = null;
               const waiting = async (candidate) => {
                 let run = candidate;
-                // Only a finished run can be re-run; its approval check ends within seconds.
-                while (run.status !== 'completed' && Date.now() < deadline) {
+                for (;;) {
+                  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 });
+                  const gate = jobs.find((j) => j.name.startsWith('Wait for CI approval'));
+                  // The gate's check ends within seconds of the run starting; a skipped gate is a run that has none.
+                  if (gate?.status === 'completed' && gate.conclusion !== 'skipped') {
+                    const notes = await github.paginate(github.rest.checks.listAnnotations, { ...context.repo, check_run_id: gate.id });
+                    if (!notes.some((a) => a.title === 'Waiting for CI approval')) return 'approved';
+                    // Only a finished run can be re-run.
+                    if (run.status === 'completed') return run;
+                  } else if (run.status === 'completed') {
+                    return null;
+                  }
+                  if (Date.now() >= deadline) {
+                    unfinished = unfinished ?? run.id;
+                    return null;
+                  }
                   await sleep(10000);
                   run = (await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: run.id })).data;
                 }
-                if (run.status !== 'completed') {
-                  unfinished = unfinished ?? run.id;
-                  return null;
-                }
-                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 });
-                const gate = jobs.find((j) => j.name.startsWith('Wait for CI approval'));
-                if (!gate) return null;
-                const notes = await github.paginate(github.rest.checks.listAnnotations, { ...context.repo, check_run_id: gate.id });
-                return notes.some((a) => a.title === 'Waiting for CI approval') ? run : null;
               };
               const runs = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: workflow, head_sha: sha, event: 'pull_request', per_page: 20 })).data.workflow_runs;
               let found = null;
               for (const candidate of runs) {
                 found = await waiting(candidate);
                 if (found || Date.now() >= deadline) break;
+              }
+              if (found === 'approved') {
+                core.info(`${workflow}: a run of this head was already approved`);
+                continue;
               }
               if (!found && unfinished) core.warning(`${workflow} run ${unfinished} did not finish; re-run it by hand`);
               if (!found) continue;

@@ -15,7 +15,7 @@ const waiting = "Waiting for CI approval";
 type Run = { id: number; workflow: string; status: string; names: string[]; notices: string[] };
 
 // The runs of every workflow, newest first, that `start-waiting` re-runs.
-async function start(list: Run[]): Promise<number[]> {
+async function start(list: Run[], warnings: string[] = []): Promise<number[]> {
   const run = (id: number) => list.find((candidate) => candidate.id === id)!;
   const rerun: number[] = [];
   let clock = 0;
@@ -29,7 +29,7 @@ async function start(list: Run[]): Promise<number[]> {
           }),
           getWorkflowRun: async ({ run_id }: { run_id: number }) => ({ data: run(run_id) }),
           listJobsForWorkflowRun: async ({ run_id }: { run_id: number }) => ({
-            data: run(run_id).names.map((name) => ({ name, id: run_id })),
+            data: run(run_id).names.map((name) => ({ name, id: run_id, status: "completed", conclusion: "success" })),
           }),
           reRunWorkflow: async ({ run_id }: { run_id: number }) => { rerun.push(run_id); },
         },
@@ -42,7 +42,7 @@ async function start(list: Run[]): Promise<number[]> {
       paginate: async (list: (...args: unknown[]) => Promise<{ data: unknown }>, ...args: unknown[]) =>
         (await list(...args)).data,
     },
-    { info: () => {}, warning: () => {} },
+    { info: () => {}, warning: (message: string) => { warnings.push(message); } },
     (resolve: () => void) => resolve(),
     // Each read moves the clock, so a run that never finishes still ends its wait.
     Object.assign(Object.create(Date), { now: () => (clock += 60_000) }),
@@ -69,4 +69,17 @@ test("the newest waiting run is the one re-run", async () => {
     { id: 20, workflow, status: "completed", names: [gateJob, providerJob], notices: [waiting] },
   ]);
   expect(rerun).toEqual([21]);
+});
+
+test("an approved run still going ends the walk without a warning", async () => {
+  // A label that qualifies nothing, added while the approved run X is still
+  // running: the walk must not poll X until the deadline and report it unfinished.
+  const warnings: string[] = [];
+  const rerun = await start([
+    { id: 32, workflow, status: "completed", names: [scopeJob], notices: [] },
+    { id: 31, workflow, status: "in_progress", names: [gateJob, providerJob], notices: [] },
+    { id: 30, workflow, status: "completed", names: [gateJob, providerJob], notices: [waiting] },
+  ], warnings);
+  expect(rerun).toEqual([]);
+  expect(warnings).toEqual([]);
 });
