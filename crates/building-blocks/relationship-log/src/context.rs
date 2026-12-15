@@ -31,6 +31,7 @@ where
     revisions: Vec<Revision>,
     versions: RapidHashMap<D::Version, usize>,
     collections: RapidHashMap<D::Object, Collection<D>>,
+    creators: RapidHashMap<D::Object, D::Actor>,
 }
 
 impl<D> Context<D>
@@ -42,6 +43,7 @@ where
             revisions,
             versions: RapidHashMap::new(),
             collections: RapidHashMap::new(),
+            creators: RapidHashMap::new(),
         }
     }
 
@@ -56,6 +58,14 @@ where
         self.check(collection.start)?;
         self.collections.insert(id, collection);
         Ok(self)
+    }
+
+    /// `object` is bound to `creator`: its first block names or is signed by
+    /// them, so a create of it by anyone else is refused. Without a creator
+    /// given, an object's creates bind it when they agree on their author.
+    pub fn with_creator(mut self, object: D::Object, creator: D::Actor) -> Self {
+        self.creators.insert(object, creator);
+        self
     }
 
     fn check(&self, index: usize) -> Result<()> {
@@ -79,6 +89,10 @@ where
 
     pub(crate) fn collection(&self, id: &D::Object) -> Option<&Collection<D>> {
         self.collections.get(id)
+    }
+
+    pub(crate) fn creator(&self, object: &D::Object) -> Option<&D::Actor> {
+        self.creators.get(object)
     }
 
     pub(crate) fn collections(&self) -> impl Iterator<Item = (&D::Object, &Collection<D>)> {

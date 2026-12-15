@@ -5,7 +5,7 @@ use crate::{Action, Domain, Result, Subject};
 
 /// What an operation must be to count at all, whoever wrote it: about a known
 /// collection or object, naming a relation the revision in force declares, to
-/// a subject that relation accepts. A grant of an authority relation to a
+/// a subject that relation accepts. A create must be by the object's creator. A grant of an authority relation to a
 /// userset must name an object of the same owner whose create is final.
 pub(crate) fn well_formed<D>(facts: &Facts<'_, D>, finals: &BitSet, at: usize) -> Result<bool>
 where
@@ -15,9 +15,9 @@ where
     let tuple = match &op.action {
         Action::Bump(bump) => return Ok(facts.is_collection(&bump.collection)),
         Action::Create(create) => {
-            return Ok(
-                !facts.is_collection(&create.object) && facts.is_collection(&create.collection)
-            )
+            return Ok(facts.bound(at)
+                && !facts.is_collection(&create.object)
+                && facts.is_collection(&create.collection))
         }
         Action::Grant(tuple) | Action::Revoke(tuple) => tuple,
     };

@@ -1,12 +1,12 @@
 //! Which create of an object counts, for an operation that relies on it.
 //!
-//! An object's ID binds its author, collection and links, so every create of
-//! one object agrees on them (`Log::new` refuses one that does not). What the
-//! design leaves open is one author signing two creates of an object with
-//! different causal pasts. The rules read here are the only ones that keep a
-//! final create from becoming void: the object exists for an operation when
-//! any create of it in that operation's causal past counts, so the object is
-//! valid if either create is and final if either is.
+//! An object is bound to its creator (`binding`), and a create its binding
+//! does not admit is refused, so it never counts. The creator may sign two
+//! creates of one object with different causal pasts; they count as one: the
+//! object exists for an operation when any create of it in that operation's
+//! causal past counts, so the object is valid if either create is and final
+//! if either is. This is the only reading that keeps a final create from
+//! becoming void.
 
 use crate::{Domain, Log, Result};
 

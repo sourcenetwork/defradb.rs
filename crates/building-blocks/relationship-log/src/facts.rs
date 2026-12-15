@@ -1,3 +1,4 @@
+use crate::binding::Bindings;
 use crate::{Action, Context, Domain, Log, Revision};
 
 /// What is fixed by the operations and the context alone, before anything is
@@ -9,6 +10,7 @@ where
 {
     pub(crate) log: &'a Log<D>,
     pub(crate) context: &'a Context<D>,
+    bindings: Bindings<D>,
     bump_targets: Vec<Option<usize>>,
     revisions: Vec<Option<usize>>,
 }
@@ -21,6 +23,7 @@ where
         let mut facts = Self {
             log,
             context,
+            bindings: Bindings::new(log, context),
             bump_targets: Vec::with_capacity(log.len()),
             revisions: Vec::with_capacity(log.len()),
         };
@@ -34,24 +37,31 @@ where
     }
 
     /// The collection `object` is stored in: itself for a collection, the one
-    /// its create names for a document.
+    /// its bound creates name for a document.
     pub(crate) fn home<'o>(&'o self, object: &'o D::Object) -> Option<&'o D::Object> {
         if self.is_collection(object) {
             return Some(object);
         }
-        let first = *self.log.creates_of(object).first()?;
+        let first = self.bindings.canonical(object)?;
         let collection = &self.log.create(first)?.collection;
         self.is_collection(collection).then_some(collection)
     }
 
-    /// The owner of `object`: given for a collection, the author of its
-    /// create for a document. Whether that create counts is judged apart.
+    /// The owner of `object`: given for a collection, its creator for a
+    /// document. Whether a create of it counts is judged apart.
     pub(crate) fn owner(&self, object: &D::Object) -> Option<&D::Actor> {
         if let Some(collection) = self.context.collection(object) {
             return Some(&collection.owner);
         }
-        let first = *self.log.creates_of(object).first()?;
+        let first = self.bindings.canonical(object)?;
         Some(&self.log.op(first).author)
+    }
+
+    /// Whether the binding of its object admits the create at `at`: written
+    /// by the object's creator, and agreeing with the creator's other
+    /// creates of it.
+    pub(crate) fn bound(&self, at: usize) -> bool {
+        self.bindings.admits(at)
     }
 
     pub(crate) fn resource(&self, object: &D::Object) -> Option<&str> {

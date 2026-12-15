@@ -19,6 +19,7 @@
 //! [`Chain`] is the fork rule that picks the revisions in force, and a
 //! collection's versions in force, from those a node holds.
 
+mod binding;
 mod bitset;
 mod chain;
 mod context;

@@ -12,9 +12,6 @@ pub enum Error {
     #[error("operation {0} is its own ancestor")]
     Cycle(String),
 
-    #[error("creates of object {0} disagree on author, collection or links")]
-    ConflictingCreates(String),
-
     #[error("revision {index} is not among the {count} revisions in force")]
     UnknownRevision { index: usize, count: usize },
 

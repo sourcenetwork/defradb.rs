@@ -29,8 +29,8 @@ where
     D: Domain,
 {
     /// Indexes `ops`. Every parent must be among them, and no operation may be
-    /// its own ancestor. Creates of one object must agree on author,
-    /// collection and links: the object's ID binds all three.
+    /// its own ancestor. Creates of one object that disagree are not an input
+    /// fault: the ones its binding does not admit are refused when judged.
     pub fn new<I>(ops: I) -> Result<Self>
     where
         I: IntoIterator<Item = Operation<D>>,
@@ -64,11 +64,11 @@ where
             creates: RapidHashMap::new(),
             bumps: RapidHashMap::new(),
         };
-        log.build_indexes()?;
+        log.build_indexes();
         Ok(log)
     }
 
-    fn build_indexes(&mut self) -> Result<()> {
+    fn build_indexes(&mut self) {
         for (at, op) in self.ops.iter().enumerate() {
             match &op.action {
                 Action::Grant(tuple) => self
@@ -91,17 +91,6 @@ where
                     .push(at),
             }
         }
-        for (object, creates) in &self.creates {
-            let first = &self.ops[creates[0]];
-            let agree = creates.iter().all(|&at| {
-                let op = &self.ops[at];
-                op.author == first.author && self.create(at) == self.create(creates[0])
-            });
-            if !agree {
-                return Err(Error::ConflictingCreates(format!("{object:?}")));
-            }
-        }
-        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -158,6 +147,13 @@ where
 
     pub(crate) fn creates_of(&self, object: &D::Object) -> &[usize] {
         self.creates.get(object).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every object some operation creates, with its creates in ID order.
+    pub(crate) fn created(&self) -> impl Iterator<Item = (&D::Object, &[usize])> {
+        self.creates
+            .iter()
+            .map(|(object, creates)| (object, creates.as_slice()))
     }
 
     pub(crate) fn bumps_of(&self, collection: &D::Object) -> &[usize] {

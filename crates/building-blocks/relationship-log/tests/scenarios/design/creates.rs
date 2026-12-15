@@ -1,7 +1,7 @@
 //! Ownership from creates, strong and weak creates, `create` absent, and the
 //! reading this library takes of two creates of one object.
 
-use relationship_log::{Error, Log};
+use relationship_log::Log;
 
 use super::policy::{context, DOCS, GROUPS, OWNER};
 use crate::common::{check, create, evaluate, grant, revoke, tuple, view, Expect};
@@ -96,14 +96,68 @@ fn two_creates_of_one_object_count_through_either() {
     assert!(peer.valid.contains("C1") && peer.valid.contains("X1"));
 }
 
+/// Decision 11: a document is bound to its creator. A create of it by anyone
+/// else is refused, and the log stays readable.
 #[test]
-fn creates_of_one_object_by_two_authors_are_refused_as_input() {
+fn a_create_by_anyone_but_the_creator_is_refused() {
     let ops = [
         create("C1", "u", &[], "G", GROUPS),
         create("C2", "v", &[], "G", GROUPS),
+        grant("M", "v", &["C2"], tuple("G", "member", "v")),
+        grant("N", "u", &["C1", "C2"], tuple("G", "member", "w")),
     ];
-    assert_eq!(
-        Log::new(ops).err(),
-        Some(Error::ConflictingCreates("\"G\"".to_owned()))
+    let bound = context().with_creator("G".to_owned(), "u".to_owned());
+    let evaluation = evaluate(&ops, &bound);
+    check(
+        &evaluation,
+        Expect {
+            valid: &["C1", "N"],
+            finals: &["C1", "N"],
+            refused: &["C2", "M"],
+            tuples: vec![tuple("G", "member", "w")],
+        },
+    );
+    assert_eq!(evaluation.owners.get("G").map(String::as_str), Some("u"));
+}
+
+/// Without a creator given, creates that disagree on their author bind no
+/// one: every one of them is refused, and nothing on the object counts.
+#[test]
+fn creates_by_two_authors_with_no_creator_given_are_all_refused() {
+    let ops = [
+        create("C1", "u", &[], "G", GROUPS),
+        create("C2", "v", &[], "G", GROUPS),
+        grant("M", "u", &["C1"], tuple("G", "member", "w")),
+    ];
+    let log = Log::new(ops.clone()).expect("the log is readable");
+    assert_eq!(log.len(), 3);
+    check(
+        &evaluate(&ops, &context()),
+        Expect {
+            valid: &[],
+            finals: &[],
+            refused: &["C1", "C2", "M"],
+            tuples: vec![],
+        },
+    );
+}
+
+/// The creator signs two creates of one object naming different
+/// collections: the first block fixes one, so neither is admitted.
+#[test]
+fn a_creators_contradictory_creates_are_all_refused() {
+    let ops = [
+        create("C1", "u", &[], "G", GROUPS),
+        create("C2", "u", &[], "G", DOCS),
+    ];
+    let bound = context().with_creator("G".to_owned(), "u".to_owned());
+    check(
+        &evaluate(&ops, &bound),
+        Expect {
+            valid: &[],
+            finals: &[],
+            refused: &["C1", "C2"],
+            tuples: vec![],
+        },
     );
 }
