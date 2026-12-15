@@ -61,6 +61,44 @@ pub async fn add_policy(
     Ok(Json(AddPolicyResponse { policy_id }))
 }
 
+/// Where a new revision attaches: the revision it follows, or the current one.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RevisionQuery {
+    pub follows: Option<String>,
+}
+
+/// Publish the raw policy text in the body as a revision of policy `id`.
+///
+/// POST /api/v1/acp/document/policy/:id/revision
+pub async fn publish_policy_revision(
+    State(state): State<AppState>,
+    identity: ExtractIdentity,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<RevisionQuery>,
+    body: String,
+) -> crate::Result<Json<acp::PolicyRevisionInfo>> {
+    let revision = state
+        .executor
+        .publish_dac_policy_revision_as(&identity.context(), &id, query.follows.as_deref(), &body)
+        .await?;
+    Ok(Json(revision))
+}
+
+/// Every revision of policy `id` the node holds.
+///
+/// GET /api/v1/acp/document/policy/:id/revisions
+pub async fn policy_revisions(
+    State(state): State<AppState>,
+    identity: ExtractIdentity,
+    Path(id): Path<String>,
+) -> crate::Result<Json<Vec<acp::PolicyRevisionInfo>>> {
+    let revisions = state
+        .executor
+        .dac_policy_revisions_as(&identity.context(), &id)
+        .await?;
+    Ok(Json(revisions))
+}
+
 /// List every DAC policy the node holds.
 ///
 /// GET /api/v0/acp/policy

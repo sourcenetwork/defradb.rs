@@ -416,7 +416,3 @@ mod schema_reuse_tests;
 #[cfg(test)]
 #[path = "provider_view_stamp_tests.rs"]
 mod view_stamp_tests;
-
-#[cfg(test)]
-#[path = "provider_policy_snapshot_tests.rs"]
-mod policy_snapshot_tests;

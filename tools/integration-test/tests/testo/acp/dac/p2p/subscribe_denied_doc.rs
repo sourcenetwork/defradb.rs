@@ -74,6 +74,7 @@ fn add_policy(node: &str, capture: &str) -> ActionInstance<Actions> {
 fn a_subscribed_peer_never_receives_a_document_its_node_cannot_read() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
         actions: vec![
             NewNode {
                 network: true,

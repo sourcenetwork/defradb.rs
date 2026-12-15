@@ -557,6 +557,29 @@ where
             })
     }
 
+    async fn publish_dac_policy_revision_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+        follows: Option<&str>,
+        policy: &str,
+    ) -> query::Result<acp::PolicyRevisionInfo> {
+        let published = self
+            .db
+            .publish_dac_policy_revision_as(context, policy_id, follows, policy)
+            .await;
+        published.map_err(|error| TransactionError::operation(error.to_string()).into())
+    }
+
+    async fn dac_policy_revisions_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> query::Result<Vec<acp::PolicyRevisionInfo>> {
+        let revisions = self.db.dac_policy_revisions_as(context, policy_id).await;
+        revisions.map_err(|error| TransactionError::operation(error.to_string()).into())
+    }
+
     async fn get_dac_policy_as(
         &self,
         context: &RequestContext,

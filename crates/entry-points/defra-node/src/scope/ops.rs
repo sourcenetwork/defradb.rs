@@ -304,6 +304,18 @@ macro_rules! standalone_ops {
             /// reproduce the creator's ID. Local ACP only.
             fn add_dac_policy_with_counter(policy: &str, counter: u64) -> crate::Result<String>;
 
+            /// Publish the YAML `policy` as a revision of `policy_id`
+            /// following `follows`, or the current revision, signed by the
+            /// policy's owner.
+            fn publish_dac_policy_revision(
+                policy_id: &str,
+                follows: Option<&str>,
+                policy: &str,
+            ) -> crate::Result<acp::PolicyRevisionInfo>;
+
+            /// Every revision of `policy_id` the node holds.
+            fn dac_policy_revisions(policy_id: &str) -> crate::Result<Vec<acp::PolicyRevisionInfo>>;
+
             /// Every DAC policy the node holds.
             fn list_dac_policies() -> crate::Result<Vec<acp::Policy>>;
 

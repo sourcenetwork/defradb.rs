@@ -193,6 +193,8 @@ where
 
         // Update new schema with version info
         new_schema.version_id = new_version_id.clone();
+        self.record_later_version(txn, context, &new_schema, old_schema)
+            .await?;
 
         // Check if a placeholder version exists with this ID (from pre-registered migration).
         // When set_migration is called before patch_collection, it creates a placeholder

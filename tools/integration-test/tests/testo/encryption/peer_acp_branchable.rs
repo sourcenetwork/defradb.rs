@@ -15,6 +15,7 @@ use serde_json::json;
 fn doc_encryption_acp_branchable_collection_authorized_peer_can_fetch() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             NewNode {
                 network: true,

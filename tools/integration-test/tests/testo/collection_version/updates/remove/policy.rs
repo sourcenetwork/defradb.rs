@@ -1,7 +1,7 @@
 //! Generated from the conformance scenarios of tests/integration/collection_version/updates/remove/policy_test.go at defradb 137dc624052b.
 //! License: AGPL-3.0-only OR LicenseRef-BSL-tests. Copyright 2026 Democratized Data Foundation.
 
-use integration_test::actions::{AddCollection, AddDACPolicy, PatchCollection};
+use integration_test::actions::{AddCollection, AddDACPolicy, GetCollections, PatchCollection};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -66,16 +66,23 @@ fn col_version_update_remove_policy_errors() {
                 ..Default::default()
             }
             .into(),
+            // The version ID commits to the policy's owner and revision, so it is
+            // read rather than written in.
+            GetCollections {
+                collection_name: Some("Users".into()),
+                common: Common {
+                    capture: captures([("version", "/collections/0/VersionID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
             PatchCollection {
-                patch: r#"
-					[
-						{
-							"op": "remove",
-							"path": "/bafyreihsneodeja4lfer5puptim3lkwvketyckrmkhfpgxm67ch5wenjwq/Policy"
-						}
-					]
-				"#
-                .into(),
+                patch: Text::concat([
+                    Text::from(r#"[{"op": "remove", "path": "/"#),
+                    Text::reference("version"),
+                    Text::from(r#"/Policy"}]"#),
+                ]),
                 expected_error: Some("collection policy cannot be mutated.".into()),
                 ..Default::default()
             }

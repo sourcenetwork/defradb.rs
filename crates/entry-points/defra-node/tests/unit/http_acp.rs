@@ -246,6 +246,8 @@ async fn exercise_transactional_http_relationships() -> Vec<Value> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let node = Node::builder()
+        .enable_signing()
+        .with_identity_only()
         .with_http(HttpConfig::with_listener(listener).unwrap())
         .build()
         .await
@@ -688,6 +690,8 @@ fn http_cannot_use_the_embedder_only_transaction_registry() {
     edge::testing::edge()
         .block_on(async {
             let local = Node::builder()
+                .enable_signing()
+                .with_identity_only()
                 .with_txn_ownership(db::TxnOwnership::Embedder)
                 .build()
                 .await

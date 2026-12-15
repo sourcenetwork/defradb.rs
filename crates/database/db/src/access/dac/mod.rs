@@ -6,6 +6,8 @@
 mod client;
 mod error;
 mod policies;
+mod publish;
+pub mod revision;
 
 use std::sync::Arc;
 
@@ -48,7 +50,7 @@ where
     /// Add the YAML `policy` as the identity acting in `context`, its
     /// creator, and return its ID. Go's `AddDACPolicy`.
     pub async fn add_dac_policy_as(
-        &self,
+        self: &Arc<Self>,
         context: &RequestContext,
         policy: &str,
     ) -> crate::Result<String> {
@@ -59,7 +61,7 @@ where
     /// `counter`, so nodes with different histories derive the same ID for
     /// the same policy.
     pub async fn add_dac_policy_with_counter_as(
-        &self,
+        self: &Arc<Self>,
         context: &RequestContext,
         policy: &str,
         counter: u64,
@@ -70,9 +72,10 @@ where
     }
 
     /// Checked in Go's order: node access, an ACP, a creator, a policy;
-    /// then the ID from `seed`.
+    /// then published as the genesis revision, with the counter from `seed`
+    /// as its nonce. The ID is derived from the signed genesis and the nonce.
     async fn add_policy(
-        &self,
+        self: &Arc<Self>,
         context: &RequestContext,
         policy: &str,
         seed: IdSeed,
@@ -103,8 +106,61 @@ where
                 .map_err(|e| failed(e.to_string()))?,
         };
         let built = build(&parsed, counter).map_err(failed)?;
-        policies.keep(&built).await.map_err(failed)?;
-        Ok(built.id)
+        self.publish_genesis(context, policy, &counter.to_string(), built)
+            .await
+    }
+
+    /// Publish `policy` as a revision of `policy_id` following the revision
+    /// `follows`, or the current one, signed by the policy's owner. Checked as
+    /// a policy is when added, and against every revision it follows.
+    pub async fn publish_dac_policy_revision_as(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        policy_id: &str,
+        follows: Option<&str>,
+        policy: &str,
+    ) -> crate::Result<acp::PolicyRevisionInfo> {
+        self.check_node_access_as(context, NodePermission::DacPolicyAdd)
+            .await?;
+        self.dac_policies().ok_or(DacPolicyError::AcpNotAvailable)?;
+        if policy.is_empty() {
+            return Err(DacPolicyError::DataEmpty.into());
+        }
+        let parsed = parse(policy)
+            .and_then(|parsed| build(&parsed, 0).map(|_| parsed))
+            .map_err(|reason| DacPolicyError::RevisionRefused {
+                policy_id: policy_id.to_owned(),
+                reason,
+            })?;
+        let cid = self
+            .publish_revision(context, policy_id, follows, policy, &parsed)
+            .await?;
+        let chain = self
+            .policy_chain(policy_id)
+            .await?
+            .ok_or_else(|| DacPolicyError::PolicyNotHeld(policy_id.to_owned()))?;
+        let info = chain
+            .info()
+            .into_iter()
+            .find(|info| info.cid == cid.to_string())
+            .ok_or_else(|| DacPolicyError::PolicyNotHeld(policy_id.to_owned()))?;
+        Ok(info)
+    }
+
+    /// Every revision of `policy_id` the node holds, in force first, for a
+    /// caller with `DacStatus`.
+    pub async fn dac_policy_revisions_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<Vec<acp::PolicyRevisionInfo>> {
+        self.check_node_access_as(context, NodePermission::DacStatus)
+            .await?;
+        let chain = self
+            .policy_chain(policy_id)
+            .await?
+            .ok_or_else(|| DacPolicyError::PolicyNotHeld(policy_id.to_owned()))?;
+        Ok(chain.info())
     }
 
     /// Every policy the node holds, for a caller with `DacStatus`.
@@ -156,7 +212,7 @@ where
 }
 
 /// `policy` parsed and checked as Go's ACP checks it before storing it.
-fn parse(policy: &str) -> Result<ParsedPolicy, String> {
+pub(crate) fn parse(policy: &str) -> Result<ParsedPolicy, String> {
     policy_yaml::check_duplicate_yaml_keys(policy).map_err(|error| error.to_string())?;
     let parsed = policy_yaml::parse_policy_yaml(policy).map_err(|error| error.to_string())?;
     if parsed.name.is_empty() {

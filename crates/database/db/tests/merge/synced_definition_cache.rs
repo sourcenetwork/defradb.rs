@@ -25,10 +25,7 @@ const STRING_KIND: u8 = 11;
 type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
 
 fn policy() -> PolicyDescription {
-    PolicyDescription {
-        id: "policy-agents".to_string(),
-        resource_name: "agents".to_string(),
-    }
+    PolicyDescription::new("policy-agents", "agents")
 }
 
 const AGENT_SDL: &str =

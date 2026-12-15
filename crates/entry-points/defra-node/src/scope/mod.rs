@@ -42,7 +42,7 @@ pub(crate) struct Scope {
     origin: Option<String>,
     /// The collection version the call works through, possibly inactive: its
     /// queries read that version's fields and are authorized as the
-    /// collection's active version is (`defra.acp.bind_existing`).
+    /// collection's active version is.
     collection_version: Option<String>,
 }
 

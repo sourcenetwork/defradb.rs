@@ -441,6 +441,7 @@ impl TryFrom<&Ipld> for CollectionDefinitionDeltaPayload {
             governance_root: parse_optional_string(map, "governance")?,
             is_branchable: parse_flag(map, "branchable")?,
             policy_cid: parse_optional_cid(map, "policy")?,
+            policy_identity: parse_optional_cid(map, "policyIdentity")?,
             chunked_fields: match map.get("chunked") {
                 Some(Ipld::List(list)) => list
                     .iter()

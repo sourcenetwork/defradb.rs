@@ -18,9 +18,12 @@ mod dac {
     }
     mod authoritative_absence;
     mod avg;
-    mod bind_existing;
-    mod bind_existing_deactivate;
-    mod bind_existing_pinned;
+    mod collection_identity {
+        mod common;
+        mod not_branchable;
+        mod owner;
+        mod start_revision;
+    }
     mod bls_identity;
     mod branchable {
         mod collection_commits;
@@ -87,6 +90,12 @@ mod dac {
         mod constraints;
         mod permissions;
         mod weak_create;
+    }
+    pub(crate) mod policy_store {
+        pub(crate) mod common;
+        mod fork;
+        mod genesis;
+        mod publish;
     }
     mod query {
         mod with_cid_shared_field;

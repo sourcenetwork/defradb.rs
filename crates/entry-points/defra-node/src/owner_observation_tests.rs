@@ -7,7 +7,12 @@ const B: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
 const POLICY: &str = "name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n";
 
 async fn fixture() -> (Node, String, String) {
-    let node = Node::builder().build().await.unwrap();
+    let node = Node::builder()
+        .enable_signing()
+        .with_identity_only()
+        .build()
+        .await
+        .unwrap();
     let owner_context = defra_core::RequestContext::ambient().with_identity(Some(String::from(A)));
     let policy = node
         .core()
@@ -679,7 +684,7 @@ fn unified_named_access_follows_parent_and_conflicts_on_parent_revoke() {
         ],
     );
     workers::block_on(async {
-        let node = Node::builder().build().await.unwrap();
+        let node = Node::builder().enable_signing().with_identity_only().build().await.unwrap();
         let owner_context = actor(A);
         let policy = node.core().add_dac_policy(&owner_context, r#"
 name: filesystem

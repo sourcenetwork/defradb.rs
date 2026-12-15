@@ -8,6 +8,9 @@ use schema::{FieldKind, IfExists, KeptCollections};
 
 use super::existing::Sorted;
 use super::*;
+use crate::collection::identity::{
+    pin_engine_revision, put_version, PolicyIdentity, SignedVersion,
+};
 use crate::txn::OwedAcpRegistration;
 
 type Added = std::result::Result<Vec<CollectionVersion>, AddCollectionError>;
@@ -23,6 +26,8 @@ struct Prepared {
     /// What a collection that already exists does: refuse the add, or keep the
     /// stored one when it is the same.
     if_exists: IfExists,
+    /// The signed first version of each collection with a policy.
+    versions: Vec<SignedVersion>,
 }
 
 /// What an attempt committed.
@@ -106,12 +111,15 @@ where
         known: RapidHashMap<String, String>,
         kept: KeptCollections,
         if_exists: IfExists,
+        identity: &PolicyIdentity,
     ) -> std::result::Result<Arc<Prepared>, AddCollectionError> {
         let collections = self
-            .prepare_new_collections(sdl, known.clone(), kept.clone())
+            .prepare_new_collections(sdl, known.clone(), kept.clone(), identity)
             .await?;
+        let versions = identity.sign_first_versions(&collections)?;
         let names: Vec<_> = collections.iter().map(|c| c.name.clone()).collect();
         Ok(Arc::new(Prepared {
+            versions,
             kept: kept.named(&names),
             targets: targets(known, &collections, &names),
             collections,
@@ -138,8 +146,12 @@ where
             IfExists::Refuse => KeptCollections::default(),
             IfExists::KeepSame => self.cached_kept(),
         };
+        let identity = self
+            .policy_identity(context)
+            .await
+            .map_err(AddCollectionError::wrapping)?;
         let mut prepared = self
-            .prepare_beside(sdl, self.known_collections(), kept, if_exists)
+            .prepare_beside(sdl, self.known_collections(), kept, if_exists, &identity)
             .await?;
         let mut preparations_left = self.options().retry_options().max_attempts;
         let mut registered = RapidHashSet::new();
@@ -168,6 +180,7 @@ where
                             self.known_beside(&stored),
                             KeptCollections::of(&stored),
                             if_exists,
+                            &identity,
                         )
                         .await?;
                 }
@@ -247,6 +260,28 @@ where
                         creator,
                     )
                     .await?;
+                for signed in &prepared.versions {
+                    if !created
+                        .iter()
+                        .any(|c| c.collection_id == signed.record.body.collection)
+                    {
+                        continue;
+                    }
+                    put_version(
+                        &txn.systemstore()?,
+                        &txn.blockstore()?,
+                        &signed.record,
+                        &signed.cid,
+                        &signed.bytes,
+                    )
+                    .await?;
+                    pin_engine_revision(txn, signed, db.dac_policies().map(|p| p.as_ref()))
+                        .await
+                        .map_err(|error| match error {
+                            Error::AddCollection(refused) => Ended::Refused(refused),
+                            other => Ended::Failed(other),
+                        })?;
+                }
                 let mut owed = txn.join_collection_acp_registrations().await?;
                 owed.retain(|owed| owed.object_ids().iter().any(|id| !registered.contains(id)));
                 if !owed.is_empty() {

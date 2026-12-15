@@ -57,6 +57,8 @@ fn refused(result: crate::Result<bool>) -> bool {
 /// the operations.
 async fn delegating_node() -> Node {
     let node = Node::builder()
+        .enable_signing()
+        .with_identity_only()
         .with_node_acp_owner(OWNER)
         .build()
         .await
@@ -537,7 +539,12 @@ const STRANGER: &str = "did:key:z6MkjchhfUsD6mmvni8mCdXHw216Xrm9bQe2mBH1P5RDjVJG
 #[test]
 fn document_relationship_listing_is_owner_or_manager_only() {
     workers::block_on(async {
-        let node = Node::builder().build().await.unwrap();
+        let node = Node::builder()
+            .enable_signing()
+            .with_identity_only()
+            .build()
+            .await
+            .unwrap();
         let policy = node
             .with_identity(identity::Did::new(DOC_OWNER).unwrap())
             .add_dac_policy(LISTING_POLICY)

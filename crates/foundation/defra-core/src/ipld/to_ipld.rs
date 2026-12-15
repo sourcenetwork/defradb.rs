@@ -343,6 +343,9 @@ impl TryFrom<&CollectionDefinitionDeltaPayload> for Ipld {
         if payload.is_branchable {
             map.insert("branchable".to_string(), Ipld::Bool(true));
         }
+        if let Some(ref identity) = payload.policy_identity {
+            map.insert("policyIdentity".to_string(), Ipld::Link(*identity));
+        }
         if let Some(ref policy_cid) = payload.policy_cid {
             map.insert("policy".to_string(), Ipld::Link(*policy_cid));
         }

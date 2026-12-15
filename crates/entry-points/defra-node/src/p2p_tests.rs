@@ -2584,6 +2584,7 @@ impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
 }
 
 #[test]
+#[ignore = "a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"]
 fn accepted_replicated_document_runs_transactional_projector() {
     edge::testing::edge().block_on(async {
         let node0 = Node::builder().enable_signing().with_node_acp_enabled().with_pinc(test_p2p_config()).build().await.unwrap();

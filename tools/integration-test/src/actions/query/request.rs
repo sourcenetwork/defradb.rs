@@ -29,7 +29,7 @@ pub struct Request {
     /// The collection version the request works through, when it names one
     /// (possibly inactive): its queries read that version's fields and are
     /// authorized as the collection's active version is
-    /// (`defra.acp.bind_existing`). Only the in-process client can pin a
+    ///. Only the in-process client can pin a
     /// version: Go's pinned path is its C bindings, and neither HTTP nor the
     /// CLI carries a version on a query.
     #[serde(default, skip_serializing_if = "Option::is_none")]

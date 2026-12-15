@@ -246,6 +246,7 @@ fn a_granted_peer_obtains_the_key() {
     ]);
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: actions.into_iter().map(Into::into).collect(),
         without_db: true,
         ..Default::default()
@@ -278,6 +279,7 @@ fn an_ungranted_peer_receives_the_blocks_but_not_the_key() {
     ]);
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: actions.into_iter().map(Into::into).collect(),
         without_db: true,
         ..Default::default()

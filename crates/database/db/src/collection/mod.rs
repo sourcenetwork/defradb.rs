@@ -29,6 +29,7 @@ pub mod create_gate;
 mod crud;
 mod encrypted_index;
 pub(crate) mod epoch;
+pub mod identity;
 mod index;
 pub(crate) mod index_status;
 pub mod loader;

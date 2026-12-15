@@ -6,3 +6,4 @@ pub mod kms;
 pub(crate) mod nac;
 pub mod nac_ops;
 pub mod node;
+pub mod signed;

@@ -15,6 +15,7 @@ use serde_json::json;
 fn acp_p2_p_branchable_collection_not_synced_without_node_collection_access_local_acp() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             NewNode {
                 network: true,
@@ -265,6 +266,7 @@ resources:
 fn acp_p2_p_branchable_collection_shared_reader_can_read_on_peer_local_acp() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             NewNode {
                 network: true,
@@ -616,6 +618,7 @@ resources:
 fn acp_p2_p_branchable_collection_synced_with_node_collection_access_local_acp() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             NewNode {
                 network: true,

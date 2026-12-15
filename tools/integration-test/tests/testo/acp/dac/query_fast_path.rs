@@ -4,8 +4,8 @@
 //! `defra.node_options.compiled_queries.uncommitted_schema`).
 
 use integration_test::actions::{
-    AddCollection, AddDACPolicy, AddDoc, CompiledQueryReport, NewNode, PatchCollection, Request,
-    TxnBegin, TxnDiscard,
+    AddCollection, AddDACPolicy, AddDoc, CompiledQueryReport, NewNode, Request, TxnBegin,
+    TxnDiscard,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -40,7 +40,7 @@ fn query(
 
 #[test]
 #[mantra_macros::req_test("defra.acp.query_fast_path")]
-fn a_policy_bound_after_a_query_was_planned_protects_the_next_read() {
+fn a_collection_under_a_policy_is_answered_with_its_access_decision() {
     let actions = vec![
         NewNode {
             compiled_queries: Some(true),
@@ -68,7 +68,11 @@ resources:
         }
         .into(),
         AddCollection {
-            sdl: r#"type Users @governed(root: "users-root") { name: String }"#.into(),
+            sdl: Text::concat([
+                Text::from(r#"type Users @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
             ..Default::default()
         }
         .into(),
@@ -76,7 +80,7 @@ resources:
             collection: "Users".into(),
             doc_map: Some(json!({ "name": "Alice" })),
             common: Common {
-                identity_seed: Some(2),
+                identity_seed: Some(1),
                 retry: true,
                 capture: captures([("doc", "/docID")]),
                 ..Default::default()
@@ -84,27 +88,9 @@ resources:
             ..Default::default()
         }
         .into(),
-        // The first read is on a policy-less collection, so it may be compiled.
-        query(
-            "query { Users { name } }",
-            2,
-            json!({ "Users": [{ "name": "Alice" }] }),
-        ),
-        PatchCollection {
-            patch: Text::concat([
-                Text::from(r#"[{"op":"add","path":"/Users/Policy","value":{"ID":""#),
-                Text::reference("policy"),
-                Text::from(r#"","ResourceName":"users"}}]"#),
-            ]),
-            common: Common {
-                identity_seed: Some(1),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .into(),
-        // After the policy is bound, a caller it does not admit reads nothing, and
-        // the node answers nothing from a compiled or remembered plan.
+        // A caller the policy does not admit reads nothing, twice: the node
+        // answers nothing from a compiled or remembered plan.
+        query("query { Users { name } }", 3, json!({ "Users": [] })),
         query("query { Users { name } }", 3, json!({ "Users": [] })),
         Request {
             request: Text::concat([
@@ -120,8 +106,8 @@ resources:
             ..Default::default()
         }
         .into(),
-        compiled(json!({ "enabled": true, "answered": 1 })),
-        // The owner still reads the document through the ordinary path.
+        compiled(json!({ "enabled": true })),
+        // The owner reads the document through the ordinary path.
         query(
             "query { Users { name } }",
             1,

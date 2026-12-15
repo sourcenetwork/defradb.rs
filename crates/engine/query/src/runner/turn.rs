@@ -530,8 +530,7 @@ where
                     match txn_provider.get_collection(&mutation.collection_name).await {
                         // The governing policy, not the record's own: a
                         // mutation through a policy-less version of a bound
-                        // collection is still gated, as its read is
-                        // (`defra.acp.bind_existing`).
+                        // collection is still gated, as its read is.
                         Ok(Some(collection)) => {
                             enforcing |= match txn_provider
                                 .effective_policy_for_version(&collection)

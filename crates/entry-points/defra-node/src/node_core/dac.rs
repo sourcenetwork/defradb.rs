@@ -57,6 +57,56 @@ impl NodeCore<'_> {
             .await
     }
 
+    /// Publish the YAML `policy` as a revision of `policy_id` following
+    /// `follows`, or the current revision, signed by the policy's owner.
+    pub(crate) async fn publish_dac_policy_revision(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+        follows: Option<&str>,
+        policy: &str,
+    ) -> Result<acp::PolicyRevisionInfo> {
+        let runner = Arc::clone(self.node.runner());
+        let (context, policy_id, follows, policy) = (
+            context.clone(),
+            policy_id.to_owned(),
+            follows.map(str::to_owned),
+            policy.to_owned(),
+        );
+        self.node
+            .on_acp(move || async move {
+                runner
+                    .publish_dac_policy_revision_as(
+                        &context,
+                        &policy_id,
+                        follows.as_deref(),
+                        &policy,
+                    )
+                    .await
+                    .map_err(transaction_error)
+            })
+            .await
+    }
+
+    /// Every revision of `policy_id` the node holds.
+    pub(crate) async fn dac_policy_revisions(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> Result<Vec<acp::PolicyRevisionInfo>> {
+        let runner = Arc::clone(self.node.runner());
+        let context = self.node.admitted_caller(context)?;
+        let policy_id = policy_id.to_owned();
+        self.node
+            .on_acp(move || async move {
+                runner
+                    .dac_policy_revisions_as(&context, &policy_id)
+                    .await
+                    .map_err(transaction_error)
+            })
+            .await
+    }
+
     /// Every DAC policy the node holds.
     pub(crate) async fn list_dac_policies(
         &self,

@@ -33,11 +33,12 @@ impl Op for AddDACPolicy {
 
     fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.acting_identity(Self::name(), state)?;
+        let node = self.common.node();
         state
             .block_on(
                 state
-                    .scope_as(None, identity)
-                    .scoped(&*state.node_on(self.common.node())?)
+                    .scope_on(node, None, identity, None)
+                    .scoped(&*state.node_on(node)?)
                     .add_dac_policy(&self.policy),
             )
             .map(added)

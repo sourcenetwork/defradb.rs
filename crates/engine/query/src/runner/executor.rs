@@ -673,6 +673,28 @@ where
         self.registry.get_dac_policy_as(context, policy_id).await
     }
 
+    async fn publish_dac_policy_revision_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+        follows: Option<&str>,
+        policy: &str,
+    ) -> crate::Result<acp::PolicyRevisionInfo> {
+        self.registry
+            .publish_dac_policy_revision_as(context, policy_id, follows, policy)
+            .await
+    }
+
+    async fn dac_policy_revisions_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<Vec<acp::PolicyRevisionInfo>> {
+        self.registry
+            .dac_policy_revisions_as(context, policy_id)
+            .await
+    }
+
     async fn check_node_access_as(
         &self,
         context: &RequestContext,

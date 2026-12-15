@@ -19,6 +19,19 @@ pub struct PolicyDescription {
     /// Name of the corresponding resource within the policy.
     #[serde(rename = "ResourceName", default)]
     pub resource_name: String,
+
+    /// The CID of the policy revision this collection version is on.
+    #[serde(rename = "Revision", default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+
+    /// The DID of the collection's owner, who signed its first version. The
+    /// collection ID commits to it.
+    #[serde(rename = "Owner", default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+
+    /// The owner's nonce, which the collection ID commits to.
+    #[serde(rename = "Nonce", default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
 }
 
 impl PolicyDescription {
@@ -27,6 +40,18 @@ impl PolicyDescription {
         Self {
             id: id.into(),
             resource_name: resource_name.into(),
+            revision: None,
+            owner: None,
+            nonce: None,
+        }
+    }
+
+    /// What the collection's identity commits to: the policy, the resource,
+    /// the owner and the nonce, without the revision a version is on.
+    pub fn identity(&self) -> Self {
+        Self {
+            revision: None,
+            ..self.clone()
         }
     }
 

@@ -210,6 +210,7 @@ fn a_registered_identity_peer_fetches_an_encrypted_doc_from_a_node_with_no_ident
     ]);
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions,
         without_db: true,
         ..Default::default()

@@ -107,6 +107,54 @@ impl HttpClient {
         Ok(result)
     }
 
+    /// Publish `policy` as a revision of `policy_id` following `follows`, or
+    /// the current revision.
+    pub async fn acp_publish_policy_revision(
+        &self,
+        policy_id: &str,
+        follows: Option<&str>,
+        policy: &str,
+    ) -> Result<acp::PolicyRevisionInfo> {
+        let mut url = format!(
+            "{}/api/v0/acp/document/policy/{}/revision",
+            self.base_url,
+            encode(policy_id)
+        );
+        if let Some(follows) = follows {
+            url.push_str(&format!("?follows={}", encode(follows)));
+        }
+        let response = self.post_text(&url, policy, None).await?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body_text = response
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("[failed to read body: {}]", e));
+            if let Ok(err) = serde_json::from_str::<super::types::ErrorResponse>(&body_text) {
+                return Err(crate::error::Error::Server(err.error));
+            }
+            return Err(crate::error::Error::Server(format!(
+                "HTTP {}: {}",
+                status,
+                body_text.trim()
+            )));
+        }
+        Ok(response.json().await?)
+    }
+
+    /// Every revision of `policy_id` the node holds.
+    pub async fn acp_policy_revisions(
+        &self,
+        policy_id: &str,
+    ) -> Result<Vec<acp::PolicyRevisionInfo>> {
+        let url = format!(
+            "{}/api/v0/acp/document/policy/{}/revisions",
+            self.base_url,
+            encode(policy_id)
+        );
+        self.request_json("GET", &url, None).await
+    }
+
     pub async fn acp_get_policy(&self, policy_id: &str) -> Result<AcpPolicy> {
         let url = format!("{}/api/v0/acp/policy/{}", self.base_url, encode(policy_id));
         self.request_json("GET", &url, None).await

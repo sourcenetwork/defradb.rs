@@ -190,6 +190,14 @@ pub(crate) fn create_router_with_state_and_body_limits(
     // ACP routes
     let acp_routes = Router::new()
         .route("/document/policy", post(handlers::acp::add_policy))
+        .route(
+            "/document/policy/{id}/revision",
+            post(handlers::acp::publish_policy_revision),
+        )
+        .route(
+            "/document/policy/{id}/revisions",
+            get(handlers::acp::policy_revisions),
+        )
         .route("/policy", get(handlers::acp::list_policies))
         .route("/policy/{id}", get(handlers::acp::get_policy))
         .route("/document/decide", post(handlers::acp::decide_doc_access))

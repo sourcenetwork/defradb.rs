@@ -3,7 +3,7 @@
 
 use integration_test::actions::{AddCollection, AddDACPolicy, AddView, PatchCollection};
 use integration_test::m;
-use integration_test::scenario::{captures, Common};
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
@@ -55,15 +55,11 @@ fn col_version_update_replace_is_materialized_given_policy_on_non_m_aterialized_
             }
             .into(),
             AddView {
-                sdl: r#"
-                    type UserView @policy(
-                        id: "62cff38630eb2732c5f5e763ab31478a4bac7077ed66c9ad0c061c86a5b498c9",
-                        resource: "userView"
-                    ) @materialized(if: false) {
-                        name: String
-                    }
-                "#
-                .into(),
+                sdl: Text::concat([
+                    Text::from("\n                    type UserView @policy(\n                        id: \""),
+                    Text::reference("policy"),
+                    Text::from("\",\n                        resource: \"userView\"\n                    ) @materialized(if: false) {\n                        name: String\n                    }\n                "),
+                ]),
                 query: r#"
                     User {
                         name

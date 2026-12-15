@@ -1,7 +1,7 @@
 //! Generated from the conformance scenarios of tests/integration/acp/nac/nac_start_test.go at defradb 137dc624052b.
 //! License: AGPL-3.0-only OR LicenseRef-BSL-tests. Copyright 2026 Democratized Data Foundation.
 
-use integration_test::actions::{Close, GetNACStatus, Start};
+use integration_test::actions::{Close, GetNACStatus, NewNode, Start};
 use integration_test::scenario::Common;
 use integration_test::test_case::TestCase;
 use serde_json::json;
@@ -12,6 +12,13 @@ fn nac_start_node_no_identity_with_nac_enable_true_error_as_identity_is_needed()
     TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![
+            // The default node has an identity, so the node without one is
+            // started explicitly.
+            NewNode {
+                without_node_identity: true,
+                ..Default::default()
+            }
+            .into(),
             GetNACStatus {
                 expected_data: json!({ "status": "not configured" }),
                 ..Default::default()
@@ -29,6 +36,11 @@ fn nac_start_node_no_identity_with_nac_enable_true_error_as_identity_is_needed()
             }
             .into(),
         ],
+        client_types: Some(&[
+            integration_test::ClientType::InProcess,
+            integration_test::ClientType::RustHttp,
+            integration_test::ClientType::Cli,
+        ]),
         ..Default::default()
     }
     .execute();

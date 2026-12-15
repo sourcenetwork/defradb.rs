@@ -16,7 +16,12 @@ fn actor(did: &str) -> RequestContext {
 }
 
 async fn fixture() -> (Node, String) {
-    let node = Node::builder().build().await.unwrap();
+    let node = Node::builder()
+        .enable_signing()
+        .with_identity_only()
+        .build()
+        .await
+        .unwrap();
     let policy = node
         .with_identity(identity::Did::new(OWNER).unwrap())
         .add_dac_policy(POLICY)
@@ -317,7 +322,7 @@ fn a_transaction_checks_get_collection_as_the_autocommit_route_does() {
 #[test]
 fn revoking_a_manager_conflicts_with_its_pending_relationship_grant() {
     workers::block_on(async {
-        let node = Node::builder().build().await.unwrap();
+        let node = Node::builder().enable_signing().with_identity_only().build().await.unwrap();
         let policy = node.with_identity(identity::Did::new(OWNER).unwrap()).add_dac_policy("name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n        types: [actor]\n      - name: manager\n        types: [actor]\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
         node.with_identity(identity::Did::new(OWNER).unwrap()).add_collection(&format!("type Record @policy(id: \"{policy}\", resource: \"rows\") {{ pending: Boolean }}")).await.unwrap();
         let result = node.execute_request(
@@ -574,7 +579,12 @@ fn an_observation_in_a_transaction_sees_its_own_relationship_changes() {
 #[test]
 fn relationship_observation_uses_the_named_transactions_schema() {
     workers::block_on(async {
-        let node = Node::builder().build().await.unwrap();
+        let node = Node::builder()
+            .enable_signing()
+            .with_identity_only()
+            .build()
+            .await
+            .unwrap();
         let owner = Did::new(OWNER).unwrap();
         let caller = node.with_identity(owner.clone());
         let policy = caller.add_dac_policy(POLICY).await.unwrap();

@@ -26,7 +26,7 @@ resources:
 "#
                 .into(),
                 expected_data: json!({
-                    "policyID": "1239a04400966b311339f62db50044b1bde70cece2ce9897d69c1bafa5cfab81",
+                    "policyID": m::unique("policy"),
                 }),
                 common: Common {
                     identity_seed: Some(1),
@@ -48,7 +48,7 @@ resources:
 "#
                 .into(),
                 expected_data: json!({
-                    "policyID": "166758b3b8f5edd06f46e9079b30b701aadcf3e59e64afe1c46d4242924bd850",
+                    "policyID": m::unique("policy"),
                 }),
                 common: Common {
                     identity_seed: Some(2),
@@ -144,7 +144,7 @@ resources:
 "#
                 .into(),
                 expected_data: json!({
-                    "policyID": "1239a04400966b311339f62db50044b1bde70cece2ce9897d69c1bafa5cfab81",
+                    "policyID": m::unique("policy"),
                 }),
                 common: Common {
                     identity_seed: Some(1),
@@ -166,7 +166,7 @@ resources:
 "#
                 .into(),
                 expected_data: json!({
-                    "policyID": "166758b3b8f5edd06f46e9079b30b701aadcf3e59e64afe1c46d4242924bd850",
+                    "policyID": m::unique("policy"),
                 }),
                 common: Common {
                     identity_seed: Some(1),
@@ -200,7 +200,7 @@ resources:
 "#
                 .into(),
                 expected_data: json!({
-                    "policyID": "1239a04400966b311339f62db50044b1bde70cece2ce9897d69c1bafa5cfab81",
+                    "policyID": m::unique("policy"),
                 }),
                 common: Common {
                     identity_seed: Some(1),
@@ -222,7 +222,7 @@ resources:
 "#
                 .into(),
                 expected_data: json!({
-                    "policyID": "166758b3b8f5edd06f46e9079b30b701aadcf3e59e64afe1c46d4242924bd850",
+                    "policyID": m::unique("policy"),
                 }),
                 common: Common {
                     identity_seed: Some(1),

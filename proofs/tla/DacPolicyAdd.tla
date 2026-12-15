@@ -28,7 +28,10 @@
 \*                           the same, with the caller's counter
 \*   DB::add_policy          checks 1 to 5 in Go's order, then the store
 \*   parse, build            check 5: the policy's shape and expressions
-\*   DacPolicies::keep       the local store (policies.rs)
+\*   DB::publish_genesis     the store (publish.rs): it signs the policy's
+\*                           first revision and stores it with the policy;
+\*                           a node with no key to sign it fails there, as
+\*                           a failing store does (keepFails)
 EXTENDS Naturals, Sequences   \* Seq and indexing, for the checks in Go's order
 
 CONSTANTS

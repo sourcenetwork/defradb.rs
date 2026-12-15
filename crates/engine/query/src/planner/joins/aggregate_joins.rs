@@ -518,7 +518,8 @@ impl Planner {
                             return false;
                         }
                         if let Some(rel_id) = f.kind.relation_collection_id() {
-                            rel_id == parent_collection.version_id
+                            rel_id == parent_collection.collection_id
+                                || rel_id == parent_collection.version_id
                                 || rel_id == parent_collection.name
                         } else {
                             false

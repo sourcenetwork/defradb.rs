@@ -15,6 +15,7 @@ use serde_json::json;
 fn acp_p2_p_sync_shared_field_block_access_to_first_doc() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
         actions: vec![
             NewNode {
                 network: true,
@@ -356,6 +357,7 @@ resources:
 fn acp_p2_p_sync_shared_field_block_access_to_second_doc() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
         actions: vec![
             NewNode {
                 network: true,

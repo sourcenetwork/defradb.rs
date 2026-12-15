@@ -417,6 +417,16 @@ pub struct CollectionDefinitionDeltaPayload {
     #[serde(rename = "policy", default, skip_serializing_if = "Option::is_none")]
     pub policy_cid: Option<Cid>,
 
+    /// The collection's owner, policy, resource and nonce, as a CID over
+    /// them: what the collection ID of a collection with a policy commits
+    /// to. Present in the deltas of every version of such a collection.
+    #[serde(
+        rename = "policyIdentity",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub policy_identity: Option<Cid>,
+
     /// The `@chunk` fields' settings. They decide how text is cut, so two
     /// nodes must not hold one version with different settings.
     #[serde(rename = "chunked", default, skip_serializing_if = "Vec::is_empty")]
@@ -541,6 +551,7 @@ impl CollectionDefinitionDeltaPayload {
             governance_root: None,
             is_branchable: false,
             policy_cid: None,
+            policy_identity: None,
             chunked_fields: Vec::new(),
             chunk_of: None,
             embedding_generation: None,
@@ -582,6 +593,12 @@ impl CollectionDefinitionDeltaPayload {
     /// Set the CID over the collection's policy reference.
     pub fn with_policy_cid(mut self, policy_cid: Cid) -> Self {
         self.policy_cid = Some(policy_cid);
+        self
+    }
+
+    /// Set what a collection with a policy commits its identity to.
+    pub fn with_policy_identity(mut self, identity: Cid) -> Self {
+        self.policy_identity = Some(identity);
         self
     }
 

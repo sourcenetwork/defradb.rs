@@ -266,7 +266,21 @@ pub(super) fn parse_policy_directive(directive: &Directive<'_, String>) -> Resul
     Ok(PolicyConfig {
         id: id.unwrap(),
         resource: resource.unwrap(),
+        revision: string_arg(directive, "revision")?,
+        nonce: string_arg(directive, "nonce")?,
     })
+}
+
+/// The string value of the optional argument `name`.
+fn string_arg(directive: &Directive<'_, String>, name: &str) -> Result<Option<String>> {
+    match get_directive_arg(directive, name) {
+        None => Ok(None),
+        Some(graphql_parser::schema::Value::String(text)) => Ok(Some(text.clone())),
+        Some(other) => Err(QueryError::parse(format!(
+            "Argument \"{name}\" has invalid value {}",
+            format_graphql_value(other)
+        ))),
+    }
 }
 
 /// Format a GraphQL value for error messages (matches Go's graphql-go formatting).

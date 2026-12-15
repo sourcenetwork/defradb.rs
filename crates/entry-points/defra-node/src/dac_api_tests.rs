@@ -21,7 +21,12 @@ const DID_A: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 const DID_B: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
 
 async fn node_with_protected_users() -> (Node, String) {
-    let node = Node::builder().build().await.unwrap();
+    let node = Node::builder()
+        .enable_signing()
+        .with_identity_only()
+        .build()
+        .await
+        .unwrap();
     let policy_id = node
         .with_identity(identity::Did::new(String::from(DID_A)).unwrap())
         .add_dac_policy(POLICY_YAML)
@@ -174,7 +179,7 @@ fn an_autocommit_explained_mutation_runs_with_its_dac_bypass() {
 #[test]
 fn add_dac_policy_returns_id_and_validates_policy() {
     workers::block_on(async {
-    let node = Node::builder().build().await.unwrap();
+    let node = Node::builder().enable_signing().with_identity_only().build().await.unwrap();
     let policy_id = node.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(POLICY_YAML).await.unwrap();
     assert!(!policy_id.is_empty());
     let bad = "name: Bad\nresources:\n  - name: users\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: undeclared\n";
@@ -187,7 +192,12 @@ fn add_dac_policy_returns_id_and_validates_policy() {
 #[test]
 fn add_collection_rejects_unregistered_policy_id() {
     workers::block_on(async {
-        let node = Node::builder().build().await.unwrap();
+        let node = Node::builder()
+            .enable_signing()
+            .with_identity_only()
+            .build()
+            .await
+            .unwrap();
         let err = node
             .add_collection(
                 "type Users @policy(id: \"deadbeef\", resource: \"users\") { name: String }",
@@ -211,7 +221,12 @@ fn add_collection_rejects_unregistered_policy_id() {
 #[test]
 fn add_view_rejects_unregistered_policy_id() {
     workers::block_on(async {
-        let node = Node::builder().build().await.unwrap();
+        let node = Node::builder()
+            .enable_signing()
+            .with_identity_only()
+            .build()
+            .await
+            .unwrap();
         node.add_collection("type Plain { name: String }")
             .await
             .unwrap();
@@ -339,7 +354,12 @@ fn dac_wildcard_grant_opens_document_to_every_actor() {
 #[test]
 fn dac_relationship_requires_a_collection_policy() {
     workers::block_on(async {
-        let node = Node::builder().build().await.unwrap();
+        let node = Node::builder()
+            .enable_signing()
+            .with_identity_only()
+            .build()
+            .await
+            .unwrap();
         node.add_collection("type Plain { name: String }")
             .await
             .unwrap();
@@ -370,7 +390,12 @@ fn dac_relationship_requires_a_collection_policy() {
 #[test]
 fn document_acp_handle_registers_and_checks_a_document() {
     workers::block_on(async {
-        let node = Node::builder().build().await.unwrap();
+        let node = Node::builder()
+            .enable_signing()
+            .with_identity_only()
+            .build()
+            .await
+            .unwrap();
         let policy_id = node
             .with_identity(identity::Did::new(String::from(DID_A)).unwrap())
             .add_dac_policy(POLICY_YAML)
@@ -582,16 +607,17 @@ fn signed_block_material_needs_verify_signature() {
     .unwrap()
 }
 
-/// Local ACP policy ids are salted with a per-process counter, so a peer
-/// whose node has already registered other policies cannot reproduce a
-/// creator's policy id through add_dac_policy — and a policy-bound SDL
-/// (which embeds the id) would then derive a different collection id. The
-/// explicit-counter variant makes the id reproducible and idempotent.
+/// A policy ID is derived from its signed genesis and the nonce, the node's
+/// counter, so the same owner on a node that has already registered other
+/// policies cannot reproduce it through add_dac_policy. The explicit-counter
+/// variant makes the ID reproducible and idempotent for the same owner.
 #[test]
 fn policy_id_reproducible_with_explicit_counter() {
     workers::block_on(async {
-    let creator = Node::builder().build().await.unwrap();
-    let follower = Node::builder().build().await.unwrap();
+    // Both nodes sign as one owner, whose genesis with one nonce is one policy.
+    let owner = || crate::SigningKey::Secp256k1(vec![0x5a; 32]);
+    let creator = Node::builder().with_signing_key(owner()).with_identity_only().build().await.unwrap();
+    let follower = Node::builder().with_signing_key(owner()).with_identity_only().build().await.unwrap();
     let id = creator.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(POLICY_YAML).await.unwrap();
 
     let unrelated = "name: unrelated\nresources:\n  - name: users\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n";
@@ -634,8 +660,15 @@ fn concurrent_identical_policy_adds_get_distinct_ids_across_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let mut ids = Vec::new();
         {
-            let node =
-                std::sync::Arc::new(Node::builder().data_path(dir.path()).build().await.unwrap());
+            let node = std::sync::Arc::new(
+                Node::builder()
+                    .enable_signing()
+                    .with_identity_only()
+                    .data_path(dir.path())
+                    .build()
+                    .await
+                    .unwrap(),
+            );
             let adds: Vec<_> = (0..ADDS)
                 .map(|_| {
                     let node = std::sync::Arc::clone(&node);
@@ -652,7 +685,13 @@ fn concurrent_identical_policy_adds_get_distinct_ids_across_a_restart() {
             }
             node.shutdown().await.unwrap();
         }
-        let node = Node::builder().data_path(dir.path()).build().await.unwrap();
+        let node = Node::builder()
+            .enable_signing()
+            .with_identity_only()
+            .data_path(dir.path())
+            .build()
+            .await
+            .unwrap();
         ids.push(
             node.with_identity(identity::Did::new(String::from(DID_A)).unwrap())
                 .add_dac_policy(POLICY_YAML)

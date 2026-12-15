@@ -1,0 +1,190 @@
+use cid::Cid;
+use defra_core::RequestContext;
+use rapidhash::{HashMapExt as _, RapidHashMap};
+use schema::CollectionVersion;
+use storage::corekv::Store;
+
+use super::{CollectionVersionRecord, VersionBody};
+use crate::access::dac::revision::{held_chain, held_policies, PolicyChain};
+use crate::access::signed::Signer;
+use crate::collection::ops::add::AddCollectionError;
+use crate::database::DB;
+
+/// What defining collections with a policy needs before the SDL is parsed:
+/// who signs them, and every policy the node holds with its revisions.
+pub(crate) struct PolicyIdentity {
+    /// The node runs document ACP; without it a policy binds nothing.
+    enabled: bool,
+    signer: Option<Signer>,
+    chains: RapidHashMap<String, PolicyChain>,
+}
+
+/// The signed first version of a collection with a policy, ready to store.
+pub(crate) struct SignedVersion {
+    pub(crate) name: String,
+    pub(crate) record: CollectionVersionRecord,
+    pub(crate) cid: Cid,
+    pub(crate) bytes: Vec<u8>,
+    /// The policy's genesis, whose definition the engine holds until a
+    /// collection of the policy pins another.
+    pub(crate) genesis: Cid,
+    /// The definition of the revision the version is on.
+    pub(crate) definition: String,
+}
+
+impl<S> DB<S>
+where
+    S: Store + 'static,
+{
+    /// The signer and the policies collections defined in `context` are
+    /// bound to; empty without document ACP, where a policy binds nothing.
+    pub(crate) async fn policy_identity(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<PolicyIdentity> {
+        let mut chains = RapidHashMap::new();
+        if self.dac_policies().is_none() {
+            return Ok(PolicyIdentity {
+                enabled: false,
+                signer: None,
+                chains,
+            });
+        }
+        let txn = self.new_txn(true).await?;
+        let (systemstore, blockstore) = (txn.systemstore()?, txn.blockstore()?);
+        for policy_id in held_policies(&systemstore).await? {
+            if let Some(chain) = held_chain(&systemstore, &blockstore, &policy_id).await? {
+                chains.insert(policy_id, chain);
+            }
+        }
+        let signer = self.record_signer(context).ok();
+        Ok(PolicyIdentity {
+            enabled: true,
+            signer,
+            chains,
+        })
+    }
+}
+
+impl PolicyIdentity {
+    /// The DID that owns the collections with a policy defined now.
+    pub(crate) fn owner(&self) -> Option<String> {
+        self.signer.as_ref().map(|signer| signer.did().to_owned())
+    }
+
+    /// The current revision of each policy, by ID.
+    pub(crate) fn current_revisions(&self) -> RapidHashMap<String, String> {
+        self.chains
+            .iter()
+            .map(|(id, chain)| (id.clone(), chain.current().to_string()))
+            .collect()
+    }
+
+    /// The policy the engine reads for `policy_id` at `revision`, built from
+    /// that revision's definition.
+    pub(crate) fn revision_policy(
+        &self,
+        policy_id: &str,
+        revision: &Cid,
+    ) -> Result<acp::Policy, AddCollectionError> {
+        let held = self
+            .chains
+            .get(policy_id)
+            .and_then(|chain| chain.revisions.get(revision))
+            .ok_or_else(|| {
+                AddCollectionError::Policy(format!(
+                    "policy {policy_id} has no revision {revision} on this node"
+                ))
+            })?;
+        let parsed =
+            crate::access::dac::parse(&held.body.definition).map_err(AddCollectionError::Policy)?;
+        let mut policy = acp::policy_yaml::build_policy(&parsed, 0)
+            .map_err(|e| AddCollectionError::Policy(format!("invalid policy: {e}")))?;
+        policy.id = policy_id.to_owned();
+        Ok(policy)
+    }
+
+    /// Check every collection with a policy in `collections`, and sign its
+    /// first version as its owner.
+    pub(crate) fn sign_first_versions(
+        &self,
+        collections: &[CollectionVersion],
+    ) -> Result<Vec<SignedVersion>, AddCollectionError> {
+        let mut signed = Vec::new();
+        if !self.enabled {
+            return Ok(signed);
+        }
+        for collection in collections {
+            let Some(policy) = &collection.policy else {
+                continue;
+            };
+            if collection.is_branchable {
+                return Err(AddCollectionError::Policy(format!(
+                    "a branchable collection cannot have a policy for now. Collection: {}",
+                    collection.name
+                )));
+            }
+            let Some(chain) = self.chains.get(&policy.id) else {
+                return Err(AddCollectionError::Policy(format!(
+                    "policyID specified does not exist with acp. PolicyID: {}",
+                    policy.id
+                )));
+            };
+            let Some(signer) = &self.signer else {
+                return Err(AddCollectionError::Policy(format!(
+                    "a collection with a policy must be signed by its owner, but the node holds no key for the caller and has no identity of its own. Collection: {}",
+                    collection.name
+                )));
+            };
+            let text = policy.revision.clone().unwrap_or_default();
+            let revision: Cid = text.parse().map_err(|e| {
+                AddCollectionError::Policy(format!(
+                    "invalid policy revision '{text}' of collection {}: {e}",
+                    collection.name
+                ))
+            })?;
+            if chain.chain.position(&revision).is_none() {
+                let why = if chain.chain.void().contains(&revision) {
+                    "which lost a fork"
+                } else {
+                    "which this node does not hold"
+                };
+                return Err(AddCollectionError::Policy(format!(
+                    "collection {} starts on revision {revision} of policy {}, {why}",
+                    collection.name, policy.id
+                )));
+            }
+            if revision != chain.genesis {
+                acp::validate_resource_interface(
+                    &policy.id,
+                    &policy.resource_name,
+                    Some(&self.revision_policy(&policy.id, &revision)?),
+                )
+                .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
+            }
+            let body = VersionBody {
+                collection: collection.collection_id.clone(),
+                version: collection.version_id.clone(),
+                policy: policy.id.clone(),
+                resource: policy.resource_name.clone(),
+                revision,
+                follows: None,
+                owner: signer.did().to_owned(),
+            };
+            let record = CollectionVersionRecord::sign(body, signer)
+                .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
+            let (cid, bytes) = record
+                .block()
+                .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
+            signed.push(SignedVersion {
+                name: collection.name.clone(),
+                definition: chain.revisions[&revision].body.definition.clone(),
+                genesis: chain.genesis,
+                record,
+                cid,
+                bytes,
+            });
+        }
+        Ok(signed)
+    }
+}

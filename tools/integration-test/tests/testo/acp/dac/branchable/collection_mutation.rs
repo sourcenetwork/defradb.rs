@@ -15,6 +15,7 @@ use serde_json::json;
 fn acp_branchable_collection_non_owner_cannot_share_collection() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             AddDACPolicy {
                 policy: r#"
@@ -111,6 +112,7 @@ resources:
 fn acp_branchable_collection_stranger_cannot_delete_doc() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             AddDACPolicy {
                 policy: r#"
@@ -226,6 +228,7 @@ resources:
 fn acp_branchable_collection_stranger_cannot_update_doc() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             AddDACPolicy {
                 policy: r#"

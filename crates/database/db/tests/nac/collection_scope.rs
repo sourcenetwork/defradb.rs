@@ -109,7 +109,12 @@ struct ScopedHarness {
 
 async fn harness() -> ScopedHarness {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+    // The node signs the policy records of callers whose key it does not hold.
+    let node = identity::RawIdentity::from_bytes(crypto::KeyType::Secp256k1, &[9; 32]).unwrap();
+    let db = Arc::new(
+        DB::from_arc_with_options(store.clone(), db::DbOptions::new().with_node_identity(node))
+            .unwrap(),
+    );
     let zstore = Arc::new(PersistentZanzibarStore::from_store(store));
     let nac = Arc::new(NacManager::new_bound(
         zstore.clone(),
@@ -239,6 +244,24 @@ impl ScopedHarness {
             .await
             .unwrap()
     }
+}
+
+/// A request that carries its own signing key, so the policy it adds has a
+/// signed genesis.
+fn publisher() -> RequestContext {
+    let private = crypto::Secp256k1PrivateKey::from_bytes(&[7; 32]).unwrap();
+    let public = crypto::PrivateKey::public_key(&private);
+    let config = defra_core::signing::SigningConfig {
+        key_type: defra_core::signing::SigningKeyType::Secp256k1,
+        private_key_bytes: vec![7; 32],
+        public_key_hex: crypto::Key::to_hex_string(public),
+        public_key_bytes: crypto::Key::raw(public).to_vec(),
+        remote_signer: None,
+        signing_authorization: None,
+    };
+    RequestContext::ambient()
+        .with_identity(Some(crypto::PublicKey::did(public).unwrap()))
+        .with_signing(Some(config))
 }
 
 #[test]
@@ -1591,9 +1614,12 @@ resources:
       - name: update
       - name: delete
 "#;
+        let publisher = publisher();
+        h.grant_node(publisher.identity().unwrap(), NodePermission::DacPolicyAdd)
+            .await;
         let policy_id = h
             .db
-            .add_dac_policy_as(&acting(OWNER), policy_yaml)
+            .add_dac_policy_as(&publisher, policy_yaml)
             .await
             .unwrap();
 

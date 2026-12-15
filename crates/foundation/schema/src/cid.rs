@@ -53,6 +53,11 @@ pub struct Commitments<'a> {
     /// which collection it is. Like the rest, it reaches the delta only for a
     /// governed collection.
     pub policy_cid: Option<Cid>,
+    /// The owner, policy, resource and nonce of a collection with a policy
+    /// ([`policy_identity_commitment`]). Unlike the rest it reaches the delta
+    /// governed or not, and with it the version's `policy_cid`: a collection
+    /// with a policy is bound to its owner and policy.
+    pub policy_identity: Option<Cid>,
     /// The `@chunk` settings. They reach the delta governed or not, because
     /// they decide how every node cuts the text.
     pub chunked_fields: &'a [crate::ChunkedField],
@@ -106,6 +111,14 @@ pub fn policy_commitment(policy: Option<&crate::PolicyDescription>) -> Option<Ci
     policy.and_then(|policy| generate_policy_cid(policy).ok())
 }
 
+/// What the identity of a collection with a policy commits to: its owner,
+/// policy, resource and nonce. `None` for a policy with no owner, which only a
+/// record from before collections were bound to their owner has.
+pub fn policy_identity_commitment(policy: Option<&crate::PolicyDescription>) -> Option<Cid> {
+    let policy = policy.filter(|policy| policy.owner.is_some())?;
+    generate_policy_cid(&policy.identity()).ok()
+}
+
 /// A CID over a policy reference, for the version ID.
 ///
 /// It commits to the reference — the policy's ID and resource name — and not
@@ -128,6 +141,7 @@ impl<'a> Commitments<'a> {
             governance_root: version.governance_root.as_deref(),
             is_branchable: version.is_branchable,
             policy_cid: policy_commitment(version.policy.as_ref()),
+            policy_identity: policy_identity_commitment(version.policy.as_ref()),
             chunked_fields: &version.chunked_fields,
             chunk_of: version.chunk_of.as_ref(),
             embedding_generation: switched
@@ -329,6 +343,12 @@ fn build_collection_delta(
     if let Some(root) = commitments.governance_root {
         delta = delta.with_governance_root(root);
         delta = delta.with_branchable(commitments.is_branchable);
+        if let Some(policy) = commitments.policy_cid {
+            delta = delta.with_policy_cid(policy);
+        }
+    }
+    if let Some(identity) = commitments.policy_identity {
+        delta = delta.with_policy_identity(identity);
         if let Some(policy) = commitments.policy_cid {
             delta = delta.with_policy_cid(policy);
         }

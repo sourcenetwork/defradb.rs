@@ -15,6 +15,7 @@ use serde_json::json;
 fn acp_branchable_collection_commits_collection_reader_still_gated_by_private_doc() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             AddDACPolicy {
                 policy: r#"
@@ -150,6 +151,7 @@ resources:
 fn acp_branchable_collection_commits_no_identity_cannot_see_any_commit() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             AddDACPolicy {
                 policy: r#"
@@ -265,6 +267,7 @@ resources:
 fn acp_branchable_collection_commits_owner_can_see_all_commits() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             AddDACPolicy {
                 policy: r#"
@@ -392,6 +395,7 @@ resources:
 fn acp_branchable_collection_commits_public_collection_is_visible_to_all() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             AddDACPolicy {
                 policy: r#"
@@ -514,6 +518,7 @@ resources:
 fn acp_branchable_collection_commits_shared_collection_reader_can_see_all_commits() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             AddDACPolicy {
                 policy: r#"
@@ -670,6 +675,7 @@ resources:
 fn acp_branchable_collection_commits_stranger_cannot_see_any_commit() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             AddDACPolicy {
                 policy: r#"

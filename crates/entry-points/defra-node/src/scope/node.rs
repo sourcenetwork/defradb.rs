@@ -57,7 +57,7 @@ impl Node {
     /// This node's queries working through collection version `version`,
     /// possibly inactive, or the active version for `None`: they read that
     /// version's fields and are authorized as the collection's active version
-    /// is (`defra.acp.bind_existing`).
+    /// is.
     pub fn with_collection_version<O>(&self, version: O) -> ScopedNode<'_>
     where
         O: Into<Option<String>>,

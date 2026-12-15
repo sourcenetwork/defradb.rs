@@ -64,7 +64,7 @@ fn doc_id_restrictions_fill_vector_pages_after_offset() {
 #[test]
 fn protected_similarity_pages_count_only_authorized_documents() {
     workers::block_on(async {
-    let node = Node::builder().build().await.unwrap();
+    let node = Node::builder().enable_signing().with_identity_only().build().await.unwrap();
     let owner = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
     let reader = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
     let owner_node = node.with_identity(identity::Did::new(owner.to_owned()).unwrap());

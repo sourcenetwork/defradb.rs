@@ -27,7 +27,12 @@ fn off_pool_calls(node: &Node) -> u64 {
 #[test]
 fn api_calls_make_no_storage_call_off_the_pool() {
     workers::block_on(async {
-        let node = Node::builder().build().await.unwrap();
+        let node = Node::builder()
+            .enable_signing()
+            .with_identity_only()
+            .build()
+            .await
+            .unwrap();
         let before = off_pool_calls(&node);
 
         let policy_id = node

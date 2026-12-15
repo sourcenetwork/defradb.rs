@@ -64,6 +64,24 @@ fn stranger_did() -> Did {
     Did::new("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR").unwrap()
 }
 
+/// A request that carries its own signing key, so the policy it adds has a
+/// signed genesis.
+fn publisher() -> RequestContext {
+    let private = crypto::Secp256k1PrivateKey::from_bytes(&[7; 32]).unwrap();
+    let public = crypto::PrivateKey::public_key(&private);
+    let config = defra_core::signing::SigningConfig {
+        key_type: defra_core::signing::SigningKeyType::Secp256k1,
+        private_key_bytes: vec![7; 32],
+        public_key_hex: crypto::Key::to_hex_string(public),
+        public_key_bytes: crypto::Key::raw(public).to_vec(),
+        remote_signer: None,
+        signing_authorization: None,
+    };
+    RequestContext::ambient()
+        .with_identity(Some(crypto::PublicKey::did(public).unwrap()))
+        .with_signing(Some(config))
+}
+
 async fn open_db_with_acp() -> (
     Arc<DB<RegolithStore>>,
     Arc<ZanzibarDocumentACP<PersistentZanzibarStore<RegolithStore>>>,
@@ -76,191 +94,10 @@ async fn open_db_with_acp() -> (
     let acp = Arc::new(ZanzibarDocumentACP::new(zanzibar));
     db.set_document_acp(acp.clone());
     let policy_id = db
-        .add_dac_policy_as(
-            &RequestContext::ambient().with_identity(Some(owner_did().to_string())),
-            POLICY_YAML,
-        )
+        .add_dac_policy_as(&publisher(), POLICY_YAML)
         .await
         .unwrap();
     (db, acp, policy_id)
-}
-
-#[test]
-fn pinned_version_and_toctou_cannot_bypass_acp_via_sagax() {
-    workers::block_on(async {
-        let (db, acp, policy_id) = open_db_with_acp().await;
-        let v1 = db
-            .add_collection(
-                &RequestContext::ambient(),
-                r#"type Secret @governed(root: "secret-root") @index(name: "tag_idx", includes: [{field: "tag"}]) { tag: String note: String }"#,
-            )
-            .await
-            .unwrap()
-            .remove(0);
-        assert!(v1.policy.is_none());
-
-        // Patch collection to v2 with an ACP policy attached.
-        let patch = serde_json::json!([{
-            "op": "add",
-            "path": "/Secret/Policy",
-            "value": { "ID": policy_id, "ResourceName": "secrets" }
-        }])
-        .to_string();
-        db.patch_collection(
-            &RequestContext::ambient().with_identity(Some(owner_did().to_string())),
-            &patch,
-            None,
-        )
-        .await
-        .unwrap();
-        let v2 = db.get_collection("Secret").unwrap().unwrap();
-        assert_ne!(v1.version_id, v2.version_id());
-        assert!(v2.schema().policy.is_some());
-
-        // Create a private document owned by `owner_did`.
-        let registry = Arc::new(DbTransactionRegistry::new(db.clone()));
-        let writer = QueryRunner::with_arc_registry_and_provider(
-            LensedAutoCommitFetcher::new(db.clone()),
-            DbCollectionProvider::new_arc(db.clone()),
-            registry.clone(),
-        )
-        .with_mutator(Arc::new(AutoCommitMutator::new(db.clone())))
-        .with_acp(acp.clone());
-        let mut create_req = QueryRequest::new(
-            r#"mutation { create_Secret(input: {tag: "top", note: "classified"}) { _docID } }"#,
-        );
-        create_req.identity = Some(owner_did());
-        let created = writer.execute(create_req).await;
-        assert!(!created.has_errors(), "{:?}", created.errors);
-
-        let index_params = IndexScanParams {
-            index_name: "tag_idx".to_owned(),
-            scan_type: IndexScanType::ExactMatch {
-                values: vec![NormalValue::String("top".to_owned())],
-            },
-            limit: None,
-            offset: 0,
-            value_filter: None,
-            cursor_seek: None,
-        };
-
-        // 1. Direct fetcher boundary checks: stale v1 AND active policy-protected v2
-        // must both be declined (`Ok(None)`) across all four raw-stream fetchers.
-        let lensed_auto = LensedAutoCommitFetcher::new(db.clone());
-        let plain_auto = AutoCommitFetcher::new(db.clone());
-        for expected in [v1.version_id.as_str(), v2.version_id()] {
-            assert!(
-                lensed_auto
-                    .open_raw_collection_stream("Secret", expected, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "LensedAutoCommitFetcher must decline collection stream for {expected}"
-            );
-            assert!(
-                lensed_auto
-                    .open_raw_index_stream("Secret", expected, &index_params, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "LensedAutoCommitFetcher must decline index stream for {expected}"
-            );
-            assert!(
-                plain_auto
-                    .open_raw_collection_stream("Secret", expected, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "AutoCommitFetcher must decline collection stream for {expected}"
-            );
-            assert!(
-                plain_auto
-                    .open_raw_index_stream("Secret", expected, &index_params, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "AutoCommitFetcher must decline index stream for {expected}"
-            );
-        }
-
-        let ro_txn = db.new_txn(true).await.unwrap();
-        let lensed_txn = LensedDocFetcher::new(db.clone(), ro_txn, db.lens_store().clone());
-        for expected in [v1.version_id.as_str(), v2.version_id()] {
-            assert!(
-                lensed_txn
-                    .open_raw_collection_stream("Secret", expected, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(
-                lensed_txn
-                    .open_raw_index_stream("Secret", expected, &index_params, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-        }
-        drop(lensed_txn);
-
-        let ro_txn = db.new_txn(true).await.unwrap();
-        let plain_txn = DbDocFetcher::new(ro_txn);
-        for expected in [v1.version_id.as_str(), v2.version_id()] {
-            assert!(
-                plain_txn
-                    .open_raw_collection_stream("Secret", expected, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(
-                plain_txn
-                    .open_raw_index_stream("Secret", expected, &index_params, false, false, None)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-        }
-        drop(plain_txn);
-
-        // 2. Embedded runner with pinned v1 (no policy) must NOT answer via sagax.
-        let rt_pinned = Arc::new(SagaxRuntime::new(SagaxConfig::default()).unwrap());
-        let embedded = QueryRunner::with_provider(
-            LensedAutoCommitFetcher::new(db.clone()),
-            DbCollectionProvider::new_arc(db.clone()),
-        )
-        .with_acp(acp.clone())
-        .with_sagax(rt_pinned.clone());
-
-        let mut pinned_req = QueryRequest::new("query { Secret { tag note } }");
-        pinned_req.identity = Some(stranger_did());
-        pinned_req.context =
-            RequestContext::ambient().with_collection_version(Some(v1.version_id.clone()));
-        let _ = embedded.execute(pinned_req).await;
-        assert_eq!(
-            rt_pinned.stats().answered,
-            0,
-            "pinned version must never execute on sagax fast path"
-        );
-
-        // 3. Simulated TOCTOU: runner holds stale v1 (policy=None) in its provider while
-        // DB has already moved active Secret to v2 (with policy). sagax must decline!
-        let rt_toctou = Arc::new(SagaxRuntime::new(SagaxConfig::default()).unwrap());
-        let stale_runner =
-            QueryRunner::new(LensedAutoCommitFetcher::new(db.clone()), vec![v1.clone()])
-                .with_acp(acp)
-                .with_sagax(rt_toctou.clone());
-        let mut stale_req =
-            QueryRequest::new(r#"query { Secret(filter: {tag: {_eq: "top"}}) { tag note } }"#);
-        stale_req.identity = Some(stranger_did());
-        let _ = stale_runner.execute(stale_req).await;
-        assert_eq!(
-            rt_toctou.stats().answered,
-            0,
-            "stale TOCTOU collection schema must be declined by raw stream version/policy check"
-        );
-    })
-    .unwrap();
 }
 
 #[test]
@@ -418,78 +255,6 @@ fn a_stale_version_never_answers_on_sagax_and_a_current_one_does() {
                 "a transaction fetcher must open the current version of an eligible collection"
             );
         }
-    })
-    .unwrap();
-}
-
-#[test]
-fn pinned_version_on_the_registry_runner_never_answers_on_sagax() {
-    workers::block_on(async {
-        let (db, acp, policy_id) = open_db_with_acp().await;
-        let v1 = db
-            .add_collection(
-                &RequestContext::ambient(),
-                r#"type Secret @governed(root: "secret-root") { tag: String note: String }"#,
-            )
-            .await
-            .unwrap()
-            .remove(0);
-        assert!(v1.policy.is_none());
-        let patch = serde_json::json!([{
-            "op": "add",
-            "path": "/Secret/Policy",
-            "value": { "ID": policy_id, "ResourceName": "secrets" }
-        }])
-        .to_string();
-        db.patch_collection(
-            &RequestContext::ambient().with_identity(Some(owner_did().to_string())),
-            &patch,
-            None,
-        )
-        .await
-        .unwrap();
-        let v2 = db.get_collection("Secret").unwrap().unwrap();
-        assert!(v2.schema().policy.is_some());
-
-        let registry = Arc::new(DbTransactionRegistry::new(db.clone()));
-        let runner = QueryRunner::with_arc_registry_and_provider(
-            LensedAutoCommitFetcher::new(db.clone()),
-            DbCollectionProvider::new_arc(db.clone()),
-            registry,
-        )
-        .with_mutator(Arc::new(AutoCommitMutator::new(db.clone())))
-        .with_acp(acp.clone());
-        let mut create_req = QueryRequest::new(
-            r#"mutation { create_Secret(input: {tag: "top", note: "classified"}) { _docID } }"#,
-        );
-        create_req.identity = Some(owner_did());
-        let created = runner.execute(create_req).await;
-        assert!(!created.has_errors(), "{:?}", created.errors);
-
-        // A registry-backed runner pins the requested version into its turn's
-        // transaction, so the raw stream would load exactly that version and its
-        // own version check would pass. Only the select's pinned-version gate
-        // keeps this request off the fused path.
-        let rt = Arc::new(SagaxRuntime::new(SagaxConfig::default()).unwrap());
-        let runner = QueryRunner::with_arc_registry_and_provider(
-            LensedAutoCommitFetcher::new(db.clone()),
-            DbCollectionProvider::new_arc(db.clone()),
-            Arc::new(DbTransactionRegistry::new(db.clone())),
-        )
-        .with_sagax(rt.clone())
-        .with_acp(acp);
-        let mut pinned =
-            QueryRequest::new(r#"query { Secret(filter: {tag: {_eq: "top"}}) { tag note } }"#);
-        pinned.identity = Some(stranger_did());
-        pinned.context =
-            RequestContext::ambient().with_collection_version(Some(v1.version_id.clone()));
-        let response = runner.execute(pinned).await;
-        assert!(!response.has_errors(), "{:?}", response.errors);
-        assert_eq!(
-            rt.stats().answered,
-            0,
-            "a request pinned to the policy-less version must never answer on sagax"
-        );
     })
     .unwrap();
 }
@@ -1337,10 +1102,7 @@ fn p2p_compiled_query_catalog_excludes_protected_view_chunk_and_embedded_collect
             r#"type PrivateItem @policy(id: "{policy_id}", resource: "secrets") {{ name: String }}"#
         );
         let private = db
-            .add_collection(
-                &RequestContext::ambient().with_identity(Some(owner_did().to_string())),
-                &private_sdl,
-            )
+            .add_collection(&publisher(), &private_sdl)
             .await
             .unwrap()
             .remove(0);

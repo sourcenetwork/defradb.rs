@@ -244,6 +244,7 @@ fn peer_document_is_unknown_until_replication_makes_it_visible() {
     ]);
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
         client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         actions,

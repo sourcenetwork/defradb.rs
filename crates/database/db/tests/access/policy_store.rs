@@ -1,0 +1,290 @@
+//! The policy store: a policy as a chain of signed revisions, the fork rule
+//! over them, and collections bound to their owner and policy.
+
+use std::sync::Arc;
+
+use acp::MemoryZanzibarStore;
+use cid::Cid;
+use crypto::PrivateKey as _;
+use db::access::dac::revision::{policy_id, PolicyRevision, RevisionBody};
+use db::access::signed::Signer;
+use db::{DacPolicies, DB};
+use defra_core::signing::{SigningConfig, SigningKeyType};
+use defra_core::RequestContext;
+use storage::RegolithStore;
+
+const FIRST: &str = r#"
+name: shared
+resources:
+  - name: doc
+    relations:
+      - name: admin
+        types: [actor]
+    permissions:
+      - name: read
+        expr: admin
+      - name: update
+      - name: delete
+  - name: group
+    relations:
+      - name: admin
+        types: [actor, doc->admin]
+        manages: [member]
+      - name: member
+        types: [actor]
+    permissions:
+      - name: read
+      - name: update
+      - name: delete
+"#;
+
+fn grown() -> String {
+    FIRST.replace(
+        "      - name: admin\n        types: [actor]\n    permissions:\n      - name: read\n        expr: admin\n",
+        "      - name: admin\n        types: [actor]\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: admin + reader\n",
+    )
+}
+
+fn reversed() -> String {
+    FIRST
+        .replace(
+            "      - name: admin\n        types: [actor]\n    permissions:",
+            "      - name: admin\n        types: [actor, group->member]\n    permissions:",
+        )
+        .replace("types: [actor, doc->admin]", "types: [actor]")
+}
+
+/// A secp256k1 key from `byte`, and the DID it signs as.
+pub(crate) fn key(byte: u8) -> (SigningConfig, String) {
+    let private = crypto::Secp256k1PrivateKey::from_bytes(&[byte; 32]).unwrap();
+    let public = private.public_key();
+    let config = SigningConfig {
+        key_type: SigningKeyType::Secp256k1,
+        private_key_bytes: vec![byte; 32],
+        public_key_hex: public.to_hex_string(),
+        public_key_bytes: public.raw().to_vec(),
+        remote_signer: None,
+        signing_authorization: None,
+    };
+    let did = public.did().unwrap();
+    (config, did)
+}
+
+/// A request by the holder of key `byte`, carrying the key.
+pub(crate) fn signed_by(byte: u8) -> RequestContext {
+    let (config, did) = key(byte);
+    RequestContext::default()
+        .with_identity(Some(did))
+        .with_signing(Some(config))
+}
+
+fn local_db() -> Arc<DB<RegolithStore>> {
+    let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+    db.set_dac_policies(Arc::new(DacPolicies::local(Arc::new(
+        MemoryZanzibarStore::new(),
+    ))));
+    Arc::new(db)
+}
+
+#[test]
+fn a_policy_needs_a_key_to_sign_its_genesis() {
+    workers::block_on(async {
+        let db = local_db();
+        let (_, did) = key(1);
+        let error = db
+            .add_dac_policy_as(&RequestContext::default().with_identity(Some(did.clone())), FIRST)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("a policy revision must be signed by its owner, but the node holds no key for {did} and has no identity of its own")
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_policy_id_is_derived_from_the_signed_genesis_and_its_nonce() {
+    workers::block_on(async {
+        let db = local_db();
+        let id = db
+            .add_dac_policy_with_counter_as(&signed_by(1), FIRST, 7)
+            .await
+            .unwrap();
+        let chain = db.policy_chain(&id).await.unwrap().unwrap();
+        assert_eq!(chain.owner(), key(1).1);
+        assert_eq!(policy_id(&chain.genesis, "7"), id);
+        assert_eq!(chain.chain.in_force(), [chain.genesis]);
+        assert!(db
+            .get_dac_policy_as(&signed_by(1), &id)
+            .await
+            .unwrap()
+            .is_some());
+
+        let again = local_db();
+        let same = again
+            .add_dac_policy_with_counter_as(&signed_by(1), FIRST, 7)
+            .await
+            .unwrap();
+        assert_eq!(same, id);
+        let other = again
+            .add_dac_policy_with_counter_as(&signed_by(2), FIRST, 7)
+            .await
+            .unwrap();
+        assert_ne!(other, id);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_revision_is_signed_by_the_owner_and_checked_against_its_history() {
+    workers::block_on(async {
+        let db = local_db();
+        let id = db.add_dac_policy_as(&signed_by(1), FIRST).await.unwrap();
+        let genesis = db
+            .policy_chain(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .genesis
+            .to_string();
+
+        let stranger = db
+            .publish_dac_policy_revision_as(&signed_by(2), &id, None, &grown())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            stranger.starts_with(&format!(
+                "only the owner of policy {id} publishes its revisions"
+            )),
+            "{stranger}"
+        );
+
+        let reversing = db
+            .publish_dac_policy_revision_as(&signed_by(1), &id, None, &reversed())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reversing.contains(
+                "together with the earlier revisions of the policy: management is not a hierarchy"
+            ),
+            "{reversing}"
+        );
+
+        let second = db
+            .publish_dac_policy_revision_as(&signed_by(1), &id, None, &grown())
+            .await
+            .unwrap();
+        assert_eq!(second.follows.as_deref(), Some(genesis.as_str()));
+        assert_eq!(second.state, acp::RevisionState::Current);
+
+        let unknown = db
+            .publish_dac_policy_revision_as(&signed_by(1), "nope", None, &grown())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(unknown, "policy nope is not held");
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_fork_keeps_both_sides_and_the_lowest_cid_is_in_force() {
+    workers::block_on(async {
+        let db = local_db();
+        let id = db.add_dac_policy_as(&signed_by(1), FIRST).await.unwrap();
+        let genesis = db
+            .policy_chain(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .genesis
+            .to_string();
+        let viewer = grown()
+            .replace("name: reader", "name: viewer")
+            .replace("+ reader", "+ viewer");
+        let a = db
+            .publish_dac_policy_revision_as(&signed_by(1), &id, Some(&genesis), &grown())
+            .await
+            .unwrap();
+        let b = db
+            .publish_dac_policy_revision_as(&signed_by(1), &id, Some(&genesis), &viewer)
+            .await
+            .unwrap();
+        let (a, b): (Cid, Cid) = (a.cid.parse().unwrap(), b.cid.parse().unwrap());
+        let chain = db.policy_chain(&id).await.unwrap().unwrap();
+        let (winner, loser) = if a < b { (a, b) } else { (b, a) };
+        assert_eq!(chain.chain.current(), Some(&winner));
+        assert!(chain.chain.void().contains(&loser));
+        assert_eq!(chain.revisions.len(), 3);
+        let after_loser = db
+            .publish_dac_policy_revision_as(&signed_by(1), &id, Some(&loser.to_string()), &grown())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            after_loser.ends_with("lost a fork, and no revision may follow it"),
+            "{after_loser}"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_tampered_revision_does_not_verify() {
+    let (config, did) = key(3);
+    let signer = Signer::from_config(config).unwrap();
+    let revision = PolicyRevision::sign(RevisionBody::genesis(&did, "1", FIRST), &signer).unwrap();
+    assert_eq!(revision.signer().unwrap(), did);
+    let decoded = PolicyRevision::decode(&revision.encode().unwrap()).unwrap();
+    assert_eq!(decoded, revision);
+    let mut tampered = revision.clone();
+    tampered.body.definition = grown();
+    assert!(tampered.signer().is_err());
+    assert!(RevisionBody::genesis(&did, "1", FIRST).is_well_formed());
+}
+
+#[test]
+fn a_collection_is_bound_to_its_owner_and_its_versions_chain() {
+    workers::block_on(async {
+        let db = local_db();
+        let owner = signed_by(1);
+        let id = db.add_dac_policy_as(&owner, FIRST).await.unwrap();
+        let sdl = format!(r#"type Users @policy(id: "{id}", resource: "doc") {{ name: String }}"#);
+        let added = db.add_collection(&owner, &sdl).await.unwrap();
+        let policy = added[0].policy.clone().unwrap();
+        assert_eq!(policy.owner.as_deref(), Some(key(1).1.as_str()));
+        let genesis = db.policy_chain(&id).await.unwrap().unwrap().genesis;
+        assert_eq!(policy.revision, Some(genesis.to_string()));
+
+        let lookup = db.policy_lookup(&id).await.unwrap().unwrap();
+        let collection = &lookup.collections[&added[0].collection_id];
+        assert_eq!(collection.owner, key(1).1);
+        assert_eq!(collection.resource, "doc");
+        assert_eq!(collection.start, 0);
+        assert_eq!(lookup.versions.values().copied().collect::<Vec<_>>(), [0]);
+        lookup.context().unwrap();
+
+        let other = local_db();
+        let other_id = other.add_dac_policy_as(&owner, FIRST).await.unwrap();
+        assert_eq!(other_id, id);
+        let by_another = other.add_collection(&signed_by(2), &sdl).await.unwrap();
+        assert_ne!(by_another[0].collection_id, added[0].collection_id);
+
+        let branchable = format!(
+            r#"type Things @branchable @policy(id: "{id}", resource: "doc") {{ name: String }}"#
+        );
+        let refused = db
+            .add_collection(&owner, &branchable)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("a branchable collection cannot have a policy for now"),
+            "{refused}"
+        );
+    })
+    .unwrap()
+}

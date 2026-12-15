@@ -28,14 +28,26 @@ impl DacPolicies {
         &self.store
     }
 
-    /// Store `policy` locally, checked as a document policy must be.
-    pub(super) async fn keep(&self, policy: &Policy) -> Result<(), String> {
-        let options = StorePolicyOptions::new()
-            .with_validation()
-            .with_dpi_enforcement();
+    /// Whether the store is the node's own, written in its transactions.
+    pub(crate) fn joins_transactions(&self) -> bool {
+        self.store.supports_transactions()
+    }
+
+    /// Store `policy` outside any transaction, checked as a document policy
+    /// must be: for a store that cannot join one.
+    pub(crate) async fn keep(&self, policy: &Policy) -> Result<(), String> {
         self.store
-            .store_policy_with_options(policy, &options)
+            .store_policy_with_options(policy, &engine_options())
             .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Replace the body of `policy` outside any transaction.
+    pub(crate) async fn replace(&self, policy: &Policy) -> Result<(), String> {
+        self.store
+            .replace_policy(policy)
+            .await
+            .map(|_| ())
             .map_err(|e| e.to_string())
     }
 
@@ -59,6 +71,13 @@ impl DacPolicies {
             .await
             .map_err(|e| DacPolicyError::List(e.to_string()))?)
     }
+}
+
+/// The checks a document policy is stored with.
+pub(crate) fn engine_options() -> StorePolicyOptions {
+    StorePolicyOptions::new()
+        .with_validation()
+        .with_dpi_enforcement()
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]

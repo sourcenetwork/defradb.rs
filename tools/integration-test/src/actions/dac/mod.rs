@@ -3,6 +3,7 @@ mod add_policy;
 mod bls_bearer;
 mod delete_actor_relationship;
 mod observe_access;
+mod policy_revision;
 mod relationship;
 
 pub use add_actor_relationship::AddDACActorRelationship;
@@ -11,3 +12,4 @@ pub use bls_bearer::BlsBearer;
 pub use delete_actor_relationship::DeleteDACActorRelationship;
 
 pub use observe_access::ObserveDocumentAccess;
+pub use policy_revision::{GetDACPolicyRevisions, PublishDACPolicyRevision};

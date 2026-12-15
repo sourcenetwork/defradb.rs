@@ -281,10 +281,10 @@ where
             .collect();
         tracing::Span::current().record("collection", names.join(",").as_str());
 
+        // A collection's ID commits to its policy, so a policy is given when
+        // the collection is defined and never attached later.
         if changed.iter().any(|patched| {
-            !patched.policy_bound
-                && patched.old_schema.policy.is_none()
-                && patched.new_schema.policy.is_some()
+            patched.old_schema.policy.is_none() && patched.new_schema.policy.is_some()
         }) {
             return Err(Error::InvalidPatch(
                 crate::collection::acp::POLICY_IMMUTABLE.to_string(),

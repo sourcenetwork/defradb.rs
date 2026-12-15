@@ -17,7 +17,7 @@ use crate::error::Result;
 /// through the active version, as `inner` resolves it, and never the pinned
 /// record's own: a request pinned to a version older than a later `@policy`
 /// binding must be authorized as the active version is
-/// (`defra.acp.bind_existing`), so a retained, policy-less record can never
+///, so a retained, policy-less record can never
 /// reach a plan as public.
 pub(crate) struct PinnedProvider {
     inner: Arc<dyn CollectionProvider>,

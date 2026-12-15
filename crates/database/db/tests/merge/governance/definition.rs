@@ -85,10 +85,7 @@ impl Definition {
 }
 
 fn governed_policy() -> PolicyDescription {
-    PolicyDescription {
-        id: "policy-grants".to_string(),
-        resource_name: "grants".to_string(),
-    }
+    PolicyDescription::new("policy-grants", "grants")
 }
 
 impl Node {
@@ -485,11 +482,8 @@ fn a_synced_version_bound_to_a_policy_this_node_does_not_hold_cannot_be_activate
 fn an_ungoverned_policy_link_does_not_move_the_collection_id() {
     workers::block_on(async {
         let node = Node::bare().await;
-        let policy_cid = schema::generate_policy_cid(&PolicyDescription {
-            id: "p1".to_string(),
-            resource_name: "ledgers".to_string(),
-        })
-        .unwrap();
+        let policy_cid =
+            schema::generate_policy_cid(&PolicyDescription::new("p1", "ledgers")).unwrap();
         let block = Block::new(
             CrdtDelta::CollectionDefinition(Box::new(
                 CollectionDefinitionDeltaPayload::new(1)

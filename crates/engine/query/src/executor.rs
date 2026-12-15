@@ -928,6 +928,34 @@ pub trait QueryExecutor: MaybeSendSync {
         )
     }
 
+    /// [`TransactionRegistry::publish_dac_policy_revision_as`](crate::txn::TransactionRegistry::publish_dac_policy_revision_as).
+    async fn publish_dac_policy_revision_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+        follows: Option<&str>,
+        policy: &str,
+    ) -> crate::Result<acp::PolicyRevisionInfo> {
+        let _ = (context, policy_id, follows, policy);
+        Err(
+            TransactionError::not_supported("DAC policies are not supported by this executor")
+                .into(),
+        )
+    }
+
+    /// [`TransactionRegistry::dac_policy_revisions_as`](crate::txn::TransactionRegistry::dac_policy_revisions_as).
+    async fn dac_policy_revisions_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<Vec<acp::PolicyRevisionInfo>> {
+        let _ = (context, policy_id);
+        Err(
+            TransactionError::not_supported("DAC policies are not supported by this executor")
+                .into(),
+        )
+    }
+
     /// [`TransactionRegistry::check_node_access_as`](crate::txn::TransactionRegistry::check_node_access_as):
     /// the core's node access decision, for a client operation a surface
     /// composes from several core calls (a subscription it opens, a

@@ -55,7 +55,7 @@ pub fn known_directive_arguments(directive_name: &str) -> &'static [&'static str
         "materialized" => &["if"],
         "downsample" => &["interval", "timeField", "retention"],
         "branchable" => &["if"],
-        "policy" => &["id", "resource", "relation"],
+        "policy" => &["id", "resource", "relation", "revision", "nonce"],
         "governed" => &["root"],
         "retention" => &["maxDepth"],
         "embedding" => &[

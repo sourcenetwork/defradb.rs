@@ -35,6 +35,8 @@ fn denied(did: &str) -> RequestContext {
 /// document only the NAC owner may read under document access control.
 async fn fixture() -> (Node, String, String) {
     let node = Node::builder()
+        .enable_signing()
+        .with_identity_only()
         .with_node_acp_owner(NAC_OWNER)
         .build()
         .await

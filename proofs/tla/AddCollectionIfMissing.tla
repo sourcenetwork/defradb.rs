@@ -63,7 +63,11 @@
 \*     (create, keep, or DefinitionDiffers)
 \*   crates/foundation/schema/src/same_definition.rs  same_definition, the compare
 \*   crates/database/db/src/collection/ops/create.rs  DB::stage_beside stages the new
-\*     collections; DB::create_collections_atomic, the old way, commits once
+\*     collections; DB::create_collections_atomic, the old way, commits once.
+\*     A created collection with a policy also stages its signed first version
+\*     and the engine's revision (collection/identity/pin.rs); a revision that
+\*     differs from the one already fixed refuses the attempt, as a definition
+\*     that differs does
 \*   crates/database/db/src/txn/mod.rs  DbTxn::join_collection_acp_registrations, which
 \*     returns the registrations that cannot join the transaction
 \*   crates/database/db/src/txn/registry/schemas.rs  DbTransactionRegistry::add_collection,

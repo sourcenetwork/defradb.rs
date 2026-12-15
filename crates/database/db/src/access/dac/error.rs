@@ -56,6 +56,37 @@ pub enum DacPolicyError {
     /// resource interface.
     #[error("{0}")]
     ResourceInterface(#[source] acp::Error),
+    /// Neither the acting identity's key nor the node's is held, so the
+    /// revision cannot be signed.
+    #[error("a policy revision must be signed by its owner, but the node holds no key for {0} and has no identity of its own")]
+    NoSigner(String),
+    /// The node holds no genesis of the policy.
+    #[error("policy {0} is not held")]
+    PolicyNotHeld(String),
+    /// A revision text is not a CID.
+    #[error("invalid revision CID '{text}': {reason}")]
+    InvalidRevisionCid { text: String, reason: String },
+    /// The revision to follow is not one of the policy's held revisions.
+    #[error("revision {revision} of policy {policy_id} is not held")]
+    RevisionNotHeld { policy_id: String, revision: String },
+    /// The revision to follow lost a fork.
+    #[error(
+        "revision {revision} of policy {policy_id} lost a fork, and no revision may follow it"
+    )]
+    FollowsVoid { policy_id: String, revision: String },
+    /// Someone other than the policy's owner would sign the revision.
+    #[error("only the owner of policy {policy_id} publishes its revisions: the owner is {owner}, but this revision would be signed by {signer}")]
+    NotPolicyOwner {
+        policy_id: String,
+        owner: String,
+        signer: String,
+    },
+    /// The revision breaks a rule on its own or with the revisions it follows.
+    #[error("failed to publish a revision of policy {policy_id}: {reason}")]
+    RevisionRefused { policy_id: String, reason: String },
+    /// A signed record could not be made or read.
+    #[error(transparent)]
+    Signed(#[from] crate::access::signed::SignedError),
     /// The caller may not run the operation.
     #[error(transparent)]
     Db(#[from] Error),

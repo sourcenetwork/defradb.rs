@@ -135,10 +135,12 @@ where
     ) -> Result<Vec<schema::CollectionVersion>> {
         let to_error = Error::AddCollection;
         let creator = DB::<S>::creator_of(context).map_err(to_error)?;
+        let identity = Arc::new(self.db.policy_identity(context).await?);
         let db = self.db.clone();
         let request = context.clone();
         let sdl = sdl.to_owned();
         self.in_txn(context, txn_id, move |owned| {
+            let identity = Arc::clone(&identity);
             Box::pin(async move {
                 let txn = owned.alone()?;
                 let allowed = db
@@ -166,8 +168,11 @@ where
                     schema::IfExists::KeepSame => schema::KeptCollections::of(&existing),
                 };
                 let collections = db
-                    .prepare_new_collections(&sdl, known_collections, kept)
+                    .prepare_new_collections(&sdl, known_collections, kept, &identity)
                     .await
+                    .map_err(to_error)?;
+                let versions = identity
+                    .sign_first_versions(&collections)
                     .map_err(to_error)?;
                 let mut sorted = crate::collection::ops::add::existing::Sorted::new(
                     collections,
@@ -188,6 +193,28 @@ where
                 for collection in collections {
                     let schema = db.create_collection_with_txn(txn, collection).await?;
                     finalized.push(schema);
+                }
+                for signed in &versions {
+                    if !finalized
+                        .iter()
+                        .any(|c| c.collection_id == signed.record.body.collection)
+                    {
+                        continue;
+                    }
+                    crate::collection::identity::put_version(
+                        &txn.systemstore()?,
+                        &txn.blockstore()?,
+                        &signed.record,
+                        &signed.cid,
+                        &signed.bytes,
+                    )
+                    .await?;
+                    crate::collection::identity::pin_engine_revision(
+                        txn,
+                        signed,
+                        db.dac_policies().map(|p| p.as_ref()),
+                    )
+                    .await?;
                 }
 
                 if let (Some(document_acp), Some(registration_creator)) =

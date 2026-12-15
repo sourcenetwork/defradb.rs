@@ -407,6 +407,36 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         )
     }
 
+    /// Publish the YAML `policy` as a revision of `policy_id` following the
+    /// revision `follows`, or the current one; the revision as stored.
+    async fn publish_dac_policy_revision_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+        follows: Option<&str>,
+        policy: &str,
+    ) -> crate::Result<acp::PolicyRevisionInfo> {
+        let _ = (context, policy_id, follows, policy);
+        Err(
+            TransactionError::not_supported("DAC policies are not supported in this configuration")
+                .into(),
+        )
+    }
+
+    /// Every revision of `policy_id` the node holds, for the caller `context`
+    /// names.
+    async fn dac_policy_revisions_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<Vec<acp::PolicyRevisionInfo>> {
+        let _ = (context, policy_id);
+        Err(
+            TransactionError::not_supported("DAC policies are not supported in this configuration")
+                .into(),
+        )
+    }
+
     /// The node's NAC status, for the caller `context` names. Go's
     /// `GetNACStatus`.
     async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {

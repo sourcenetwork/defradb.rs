@@ -33,6 +33,11 @@ pub struct SdlParser<'a> {
     /// The stored collections the SDL keeps when it defines them. Relations
     /// to one commit to the ID it has.
     pub(super) kept_collections: KeptCollections,
+    /// The DID that publishes the collections with a policy, their owner.
+    pub(super) policy_owner: Option<String>,
+    /// The current revision of each policy the node holds, by policy ID: a
+    /// collection that names no revision starts on it.
+    pub(super) policy_revisions: RapidHashMap<String, String>,
     /// Accumulated errors from parsing (for multi-error reporting)
     pub(super) errors: Vec<String>,
 }
@@ -89,6 +94,10 @@ impl Default for ParsedTypeDirectives {
 pub(super) struct PolicyConfig {
     pub(super) id: String,
     pub(super) resource: String,
+    /// The policy revision the collection starts on, when it names one.
+    pub(super) revision: Option<String>,
+    /// The owner's nonce for the collection ID.
+    pub(super) nonce: Option<String>,
 }
 
 #[derive(Debug)]
@@ -123,6 +132,8 @@ impl<'a> SdlParser<'a> {
             current_type: None,
             known_collections: RapidHashMap::new(),
             kept_collections: KeptCollections::default(),
+            policy_owner: None,
+            policy_revisions: RapidHashMap::new(),
             errors: Vec::new(),
         }
     }
@@ -138,6 +149,20 @@ impl<'a> SdlParser<'a> {
     /// relates to them is hashed with the IDs they have.
     pub fn with_kept_collections(mut self, collections: KeptCollections) -> Self {
         self.kept_collections = collections;
+        self
+    }
+
+    /// Set the owner of the collections with a policy the SDL defines, and
+    /// the current revision of each policy, by ID. A collection with a policy
+    /// commits its ID to its owner, policy, resource and nonce, and its version
+    /// to the revision it starts on.
+    pub fn with_policy_identity(
+        mut self,
+        owner: Option<String>,
+        revisions: RapidHashMap<String, String>,
+    ) -> Self {
+        self.policy_owner = owner;
+        self.policy_revisions = revisions;
         self
     }
 

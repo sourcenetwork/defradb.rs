@@ -15,6 +15,7 @@ resources:
   - name: users
     relations:
       - name: reader
+        types: [actor]
     permissions:
       - name: read
         expr: reader
@@ -28,8 +29,8 @@ fn acting(did: &str) -> RequestContext {
     RequestContext::default().with_identity(Some(did.to_owned()))
 }
 
-fn local_db() -> (DB<RegolithStore>, Arc<MemoryZanzibarStore>) {
-    let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+fn local_db() -> (Arc<DB<RegolithStore>>, Arc<MemoryZanzibarStore>) {
+    let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     let store = Arc::new(MemoryZanzibarStore::new());
     db.set_dac_policies(Arc::new(DacPolicies::local(store.clone())));
     (db, store)
@@ -38,7 +39,7 @@ fn local_db() -> (DB<RegolithStore>, Arc<MemoryZanzibarStore>) {
 #[test]
 fn a_node_without_acp_refuses_with_gos_text() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let err = db
             .add_dac_policy_as(&acting(OWNER_DID), POLICY)
             .await
@@ -78,8 +79,9 @@ fn node_access_is_checked_before_the_creator() {
             Arc::new(MemoryZanzibarStore::new()),
             NacConfig::new().with_enabled().with_dev_mode(),
         ));
+        let owner = super::policy_store::key(1).1;
         manager
-            .initialize(Some(&Did::new(OWNER_DID).unwrap()))
+            .initialize(Some(&Did::new(&owner).unwrap()))
             .await
             .unwrap();
         db.set_nac_manager(manager);
@@ -88,7 +90,7 @@ fn node_access_is_checked_before_the_creator() {
             let err = db.add_dac_policy_as(&context, POLICY).await.unwrap_err();
             assert!(matches!(err, db::Error::NotAuthorized { .. }), "{err}");
         }
-        db.add_dac_policy_as(&acting(OWNER_DID), POLICY)
+        db.add_dac_policy_as(&super::policy_store::signed_by(1), POLICY)
             .await
             .expect("the owner may add policies");
     })
@@ -99,7 +101,7 @@ fn node_access_is_checked_before_the_creator() {
 fn an_added_policy_is_read_back_and_guards_a_collection() {
     workers::block_on(async {
         let (db, _) = local_db();
-        let context = acting(OWNER_DID);
+        let context = super::policy_store::signed_by(1);
         let id = db.add_dac_policy_as(&context, POLICY).await.unwrap();
 
         let stored = db.get_dac_policy_as(&context, &id).await.unwrap().unwrap();

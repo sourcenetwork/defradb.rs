@@ -843,11 +843,27 @@ impl<'a> SdlParser<'a> {
 
         // Generate collection ID from type name and fields (like Go, includes field CIDs as links)
         // The headstore simulates Go's prefix collision behavior for deterministic CIDs
+        // A collection with a policy is bound to its owner and its policy: its
+        // ID commits to the owner, policy, resource and nonce, and its version
+        // to the policy revision it starts on, the policy's current one unless
+        // it names another.
+        let policy = type_def.directives.policy.as_ref().map(|policy_config| {
+            let mut policy =
+                schema::PolicyDescription::new(&policy_config.id, &policy_config.resource);
+            policy.owner = self.policy_owner.clone();
+            policy.nonce = policy_config.nonce.clone();
+            policy.revision = policy_config
+                .revision
+                .clone()
+                .or_else(|| self.policy_revisions.get(&policy_config.id).cloned());
+            policy
+        });
         let commitments = schema::Commitments {
             governance_root: type_def.directives.governance_root.as_deref(),
             is_branchable: type_def.directives.is_branchable,
-            // The collection ID never carries the policy: see below.
+            // The collection ID never carries the policy's revision: see below.
             policy_cid: None,
+            policy_identity: schema::policy_identity_commitment(policy.as_ref()),
             chunked_fields: &type_def.directives.chunked_fields,
             chunk_of: type_def.directives.chunk_of.as_ref(),
             embedding_generation: None,
@@ -857,18 +873,14 @@ impl<'a> SdlParser<'a> {
         let collection_id = generate_collection_id(&type_def.name, &fields, headstore, commitments);
 
         // Version ID equals collection ID for new schemas (Go behavior), unless
-        // a governed collection has a policy attached: that reaches the version
-        // and not the collection, so attaching or amending one mints a new
-        // version of the same collection rather than a different collection.
-        // An ungoverned collection commits to no policy at all, and keeps the
-        // version ID it has today.
-        let policy = type_def.directives.policy.as_ref().map(|policy_config| {
-            schema::PolicyDescription::new(&policy_config.id, &policy_config.resource)
-        });
-        let policy_commitment = commitments
-            .is_governed()
-            .then(|| schema::policy_commitment(policy.as_ref()))
-            .flatten();
+        // the version commits to a policy: a collection bound to its owner, or
+        // a governed one with a policy attached. The policy reaches the version
+        // and not the collection, so a later revision mints a new version of
+        // the same collection rather than a different collection.
+        let policy_commitment = (commitments.is_governed()
+            || commitments.policy_identity.is_some())
+        .then(|| schema::policy_commitment(policy.as_ref()))
+        .flatten();
         let version_id = match policy_commitment {
             None => collection_id.clone(),
             Some(policy_cid) => generate_collection_id(

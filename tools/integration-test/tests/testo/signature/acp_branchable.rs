@@ -17,6 +17,7 @@ use serde_json::json;
 fn signature_acp_with_branchable_collection_if_has_collection_access_validate_signature() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             NewNode {
                 enable_signing: true,
@@ -142,6 +143,7 @@ resources:
 fn signature_acp_with_branchable_collection_if_has_no_collection_access_should_error() {
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a branchable collection cannot have a policy for now (defra.acp.collection_identity.not_branchable)"),
         actions: vec![
             NewNode {
                 enable_signing: true,
