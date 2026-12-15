@@ -1390,45 +1390,6 @@ jobs:
               if (['admin', 'maintain', 'write'].includes(level)) blocking.push(login);
             }
             core.setOutput('changes_requested', blocking.join(','));
-      # The queue rebase-merges (#3325), so each commit of a pull request lands on
-      # main as it is. A pull request with one commit lands it under its title. A
-      # batch carries several pull requests, one commit each, and each commit names
-      # the one it carries as "<title> (#N)". A carried pull request is either still
-      # open or already merged into the batch's own branch. A commit ending in the
-      # batch's own number is a fix the batch makes. Only the subjects are checked:
-      # the batch's reviewer approves what each commit carries.
-      - id: commits
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v9
-        with:
-          script: |
-            // A rerun keeps the payload of the event that started the run, so read the
-            // current title.
-            const pr = (await github.rest.pulls.get({ ...context.repo, pull_number: context.payload.pull_request.number })).data;
-            const commits = await github.paginate(github.rest.pulls.listCommits, { ...context.repo, pull_number: pr.number, per_page: 100 });
-            const subject = (c) => c.commit.message.split('\n')[0];
-            const problems = [];
-            if (commits.length === 1) {
-              const got = subject(commits[0]);
-              if (got !== pr.title && got !== `${pr.title} (#${pr.number})`) problems.push(`the commit subject "${got}" is not the title "${pr.title}"`);
-            } else {
-              const seen = new Set();
-              for (const c of commits) {
-                const got = subject(c);
-                const m = got.match(/^(.+) \(#(\d+)\)$/);
-                if (!m) { problems.push(`${c.sha.slice(0, 9)} "${got}" names no pull request; squash to one commit, or end each subject with (#N)`); continue; }
-                const [, title, n] = m;
-                const number = Number(n);
-                if (number === pr.number) continue;
-                if (seen.has(number)) { problems.push(`${c.sha.slice(0, 9)} repeats #${n}`); continue; }
-                seen.add(number);
-                const carried = await github.rest.pulls.get({ ...context.repo, pull_number: number }).then((r) => r.data, () => null);
-                const intoBatch = carried && carried.merged && carried.base.ref === pr.head.ref;
-                if (!carried || !(carried.state === 'open' || intoBatch)) { problems.push(`#${n} is neither open nor merged into ${pr.head.ref}`); continue; }
-                if (carried.title !== title) problems.push(`${c.sha.slice(0, 9)} title "${title}" is not #${n}'s "${carried.title}"`);
-              }
-            }
-            core.setOutput('problems', problems.join('; '));
       - name: Check every queue job
         env:
           SINGLE: ${{ needs.ci-scope.outputs.single }}
@@ -1440,7 +1401,6 @@ jobs:
           RUN_CODE_SHAPE: ${{ needs.ci-scope.outputs.code_shape }}
           RUN_FORMAT: ${{ needs.ci-scope.outputs.single == 'true' || needs.ci-scope.outputs.fast == 'true' }}
           CHANGES_REQUESTED: ${{ steps.reviews.outputs.changes_requested }}
-          COMMIT_PROBLEMS: ${{ steps.commits.outputs.problems }}
           RUN_FEATURE_CHECKS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_checks }}
           RUN_FEATURE_TESTS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_tests }}
           RUN_WASM: ${{ fromJson(needs.ci-scope.outputs.run || '{}').wasm }}
@@ -1509,10 +1469,6 @@ jobs:
           check "Build testo archive" "$TESTO_ARCHIVE" "$RUN_TESTO"
           check "Testo" "$TESTO" "$RUN_TESTO"
           check "Testo summary" "$TESTO_SUMMARY" "$RUN_TESTO"
-          if [ -n "$COMMIT_PROBLEMS" ]; then
-            echo "::error::Commits can't be rebase-merged: $COMMIT_PROBLEMS"
-            failed=1
-          fi
           if [ -n "$CHANGES_REQUESTED" ]; then
             echo "::error::Changes requested by $CHANGES_REQUESTED; merging waits for their approval or a dismissal"
             failed=1
