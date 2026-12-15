@@ -212,7 +212,7 @@ pub enum TransportConfig {
 }
 
 /// The pinc transport's configuration: direct connections, and topics through
-/// the hubs it names.
+/// the hubs it names or directly over those connections when it names none.
 #[cfg(feature = "p2p")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PincConfig {
@@ -241,7 +241,7 @@ pub struct PincConfig {
     pub block_sync_timeout: std::time::Duration,
     /// The pinc hubs topics run through, as `<peer id>@<udp address>`, or
     /// with one stream carrier address (`tcp://`, `ws://`, `wss://`). With
-    /// none, gossip and the KMS key exchange reach no one.
+    /// none, gossip and the KMS key exchange go directly to connected peers.
     pub hubs: Vec<String>,
     /// The certificate the node trusts besides the system's roots when it
     /// dials a `wss://` hub carrier, as a PEM path.

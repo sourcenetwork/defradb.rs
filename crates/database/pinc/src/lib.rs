@@ -6,7 +6,8 @@
 //! on the request's own stream, CAR sync, urgency by service class, admission
 //! and revocation, path info, `network_change`, peer exchange (peers of a peer
 //! connect), and topic pubsub (gossip head hints and the raw topics KMS uses)
-//! through the hubs the node names.
+//! through the hubs the node names, or directly between connected peers when
+//! it names none.
 //!
 //! # Shape
 //!
@@ -20,8 +21,9 @@
 //!   id the endpoint maps to the request's `!Send` send stream. The bridge is
 //!   modeled in `proofs/tla/PincReplyBridge.tla` and its table proved in
 //!   `proofs/lean/PincReplyTable`.
-//! - Topics run through pinc hubs ([`spawn_hub`] runs one); what reaches the
-//!   engine is modeled in `proofs/tla/PincTopicDelivery.tla`.
+//! - Topics run through pinc hubs ([`spawn_hub`] runs one) or directly between
+//!   connected peers; what reaches the engine is modeled in
+//!   `proofs/tla/PincTopicDelivery.tla`.
 
 #![cfg(not(target_arch = "wasm32"))]
 

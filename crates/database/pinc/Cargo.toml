@@ -38,6 +38,7 @@ regolith = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
+serde_bytes = { workspace = true }
 bytes = { workspace = true }
 cid = { workspace = true }
 multihash-codetable = { workspace = true }
