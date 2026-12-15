@@ -12,6 +12,12 @@ In the texts below a relation or permission is written `<resource>.<name>`.
 
 Every relation a document policy declares, in a resource or in its `actor` section, names the subjects it accepts in `types`: `actor`, a resource of the policy, or `<resource>-><relation>`. A relation with no `types` is refused, before the constraints below are checked, with `relation '<resource>.<relation>' declares no types: every relation of a document policy must name the subjects it accepts (actor, a resource, or resource->relation)`. The node's NAC policy is built in code and is not checked here.
 
+# `defra.acp.policy_language.permission_userset`: A userset names a relation
+
+- **Parents:** ["defra.acp.policy_language"]
+
+A `<resource>-><name>` in a relation's `types` must name a relation `<resource>` declares, or `owner`. Naming one of its permissions instead is refused, before the constraints below are checked, with `relation '<resource>.<relation>' accepts '<resource>-><name>', a userset of a permission, which the relationship log cannot follow`: the relationship log decides membership from grants, and a permission has none.
+
 # `defra.acp.policy_language.hierarchy`: Management is a hierarchy
 
 - **Parents:** ["defra.acp.policy_language"]

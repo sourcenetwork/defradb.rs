@@ -135,3 +135,12 @@ fn a_relation_without_types_is_refused() {
         "relation 'group.member' declares no types: every relation of a document policy must name the subjects it accepts (actor, a resource, or resource->relation)",
     )]);
 }
+
+#[test]
+#[mantra_macros::req_test("defra.acp.policy_language.permission_userset")]
+fn a_userset_of_a_permission_is_refused() {
+    run(vec![refused(
+        &GROUPS.replace("    - group->member\n    manages:", "    - group->read\n    manages:"),
+        "relation 'group.admin' accepts 'group->read', a userset of a permission, which the relationship log cannot follow",
+    )]);
+}

@@ -71,6 +71,9 @@ pub fn management_revision(policy: &ParsedPolicy) -> Result<Revision, ShapeError
             }
             rules.relations.insert(declared.name.clone(), relation);
         }
+        for (permission, expr) in super::permissions::permission_exprs(resource) {
+            rules.expressions.insert(permission, expr);
+        }
         for (target, permission) in &arrow_permissions {
             if *target == resource.name {
                 rules
