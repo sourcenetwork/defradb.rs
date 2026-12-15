@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-087cefb5.js";
+            window.path_to_searchindex_js = "../searchindex-a6af9490.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -277,7 +277,7 @@ wakes nobody (<code>Red_CounterNoWake</code>).</p>
 <tr><th>Question</th><th>Answer</th><th>Evidence</th></tr>
 </thead>
 <tbody>
-<tr><td>Delivery</td><td>At most once, with the loss signalled: an overflow ends the stream before any result queued behind it.</td><td><code>crates/surfaces/http/tests/graphql_sse_recovery.rs</code> <code>overflow_ends_the_graphql_stream_before_a_queued_result</code>; <code>SseDelivery</code> <code>INV_DetectedLossEnds</code></td></tr>
+<tr><td>Delivery</td><td>At most once, with the loss signalled: an overflow ends the stream before any result queued behind it.</td><td><code>crates/surfaces/http/tests/integration/graphql_sse_recovery.rs</code> <code>overflow_ends_the_graphql_stream_before_a_queued_result</code>; <code>SseDelivery</code> <code>INV_DetectedLossEnds</code></td></tr>
 <tr><td>Duplicates</td><td>TBD, as for the event bus it is built on.</td><td>none yet</td></tr>
 <tr><td>Order within a collection</td><td>Commit-receipt order, as the event bus.</td><td><code>EventOrder.tla</code> <code>Ordered</code>, <code>INV_CommitOrder</code></td></tr>
 <tr><td>Order across collections</td><td>Not stated.</td><td>none</td></tr>
@@ -340,13 +340,13 @@ plain <code>Select</code>, views included (<code>#4909</code>), and fails the su
 <tr><th>Question</th><th>Answer</th><th>Evidence</th></tr>
 </thead>
 <tbody>
-<tr><td>Delivery</td><td>A lossless invalidation, not a revision stream: the changed documents’ state is written first, then the reader is woken. Revisions of one document coalesce into one pending entry.</td><td><code>crates/foundation/events/tests/document_changes.rs</code> <code>history_revisions_coalesce_without_changing_raw_events</code>, <code>publishing_races_with_draining_without_losing_a_wake</code></td></tr>
-<tr><td>Duplicates</td><td>Each published update is counted in exactly one batch; a document is reported again only for a later update.</td><td><code>crates/foundation/events/tests/document_changes.rs</code> <code>publishing_races_with_draining_without_losing_a_wake</code> (10 000 published, 10 000 counted), <code>distinct_document_overflow_is_one_bounded_resync_then_recovers</code></td></tr>
+<tr><td>Delivery</td><td>A lossless invalidation, not a revision stream: the changed documents’ state is written first, then the reader is woken. Revisions of one document coalesce into one pending entry.</td><td><code>crates/foundation/events/tests/integration/document_changes.rs</code> <code>history_revisions_coalesce_without_changing_raw_events</code>, <code>publishing_races_with_draining_without_losing_a_wake</code></td></tr>
+<tr><td>Duplicates</td><td>Each published update is counted in exactly one batch; a document is reported again only for a later update.</td><td><code>crates/foundation/events/tests/integration/document_changes.rs</code> <code>publishing_races_with_draining_without_losing_a_wake</code> (10 000 published, 10 000 counted), <code>distinct_document_overflow_is_one_bounded_resync_then_recovers</code></td></tr>
 <tr><td>Order within a collection</td><td>Not a sequence: a wake-up names documents, not an order.</td><td>none</td></tr>
 <tr><td>Order across collections</td><td>Not stated.</td><td>none</td></tr>
 <tr><td>Restart</td><td>Nothing survives.</td><td><code>proofs/survey/events.md</code> (live-only)</td></tr>
-<tr><td>Resubscription</td><td>Subscribe, then read; a subscription filtered to collections is woken only by them.</td><td><code>crates/foundation/events/tests/document_changes.rs</code> <code>collection_scope_ignores_other_collections</code>; <code>ChangeDelivery.tla</code> <code>Red_ReadBeforeSubscribe</code></td></tr>
-<tr><td>Gap detection</td><td>Too many distinct pending documents clear the set and set <code>resync_required</code>, once, with a wake-up.</td><td><code>crates/foundation/events/tests/document_changes.rs</code> <code>distinct_document_overflow_is_one_bounded_resync_then_recovers</code></td></tr>
+<tr><td>Resubscription</td><td>Subscribe, then read; a subscription filtered to collections is woken only by them.</td><td><code>crates/foundation/events/tests/integration/document_changes.rs</code> <code>collection_scope_ignores_other_collections</code>; <code>ChangeDelivery.tla</code> <code>Red_ReadBeforeSubscribe</code></td></tr>
+<tr><td>Gap detection</td><td>Too many distinct pending documents clear the set and set <code>resync_required</code>, once, with a wake-up.</td><td><code>crates/foundation/events/tests/integration/document_changes.rs</code> <code>distinct_document_overflow_is_one_bounded_resync_then_recovers</code></td></tr>
 <tr><td>Combination</td><td>Supported: the recommended wake-up source for the pattern above. P2P merges feed it through the same <code>Update</code> event as local writes (<code>Message::as_update</code>); a test through a merge is TBD.</td><td><code>ChangeDelivery.tla</code> <code>MC_ChangeDelivery_Green_Coalescing.cfg</code>, <code>Red_WakeBeforeState</code></td></tr>
 </tbody>
 </table>
