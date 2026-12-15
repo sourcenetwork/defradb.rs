@@ -86,23 +86,30 @@ fn a_revision_that_breaks_a_rule_alone_is_refused() {
     run(actions, CLIENTS);
 }
 
+/// In process the caller signs with its own key; over HTTP the node signs
+/// for it. Either way the policy is its caller's, and nobody else revises it.
 #[test]
 #[mantra_macros::req_test("defra.acp.policy_store.publish_revision")]
+#[mantra_macros::req_test("defra.acp.policy_store.owner")]
 fn only_the_owner_publishes_a_revision() {
     let mut actions = vec![signing_node()];
     actions.extend(add(FIRST, "p", 1));
-    actions.push(publish(
-        "p",
-        None,
-        &grown(),
-        2,
-        Err(&format!(
-            "but this revision would be signed by {}",
-            integration_test::scenario::identity::did(2)
-        )),
-        None,
-    ));
-    run(actions, &[ClientType::InProcess]);
+    actions.extend([
+        publish(
+            "p",
+            None,
+            &grown(),
+            2,
+            Err(&format!(
+                "publishes its revisions: the owner is {}, but this revision is published by {}",
+                integration_test::scenario::identity::did(1),
+                integration_test::scenario::identity::did(2)
+            )),
+            None,
+        ),
+        publish("p", None, &grown(), 1, Ok(m::nonempty()), None),
+    ]);
+    run(actions, CLIENTS);
 }
 
 #[test]

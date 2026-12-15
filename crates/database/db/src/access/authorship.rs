@@ -11,6 +11,12 @@
 //! - reading: a block's author is its verified signer, or the caller it
 //!   attests when it was signed by this node itself. An attestation by any
 //!   other key is not accepted.
+//!
+//! A signed record (a policy revision, a collection version, a bump) follows
+//! the same rule with its owner in the author's place: the owner is the
+//! authenticated caller, and the node owns a record only for a request with
+//! no identity. A record the node signs for its caller is attested: its
+//! signer is not its owner.
 
 use defra_core::RequestContext;
 use storage::corekv::Store;
@@ -76,6 +82,34 @@ where
         Ok(Authorship {
             signer: node,
             attested,
+        })
+    }
+}
+
+/// Who publishes a signed record (a policy revision, a collection version, a
+/// bump): its owner, the authenticated caller, and the key that signs it, the
+/// caller's own or the node's. The node owns a record only when the request
+/// has no identity. A record whose signer is not its owner is attested by the
+/// node, and only the attesting node accepts it.
+#[derive(Clone)]
+pub(crate) struct Publisher {
+    pub(crate) signer: Signer,
+    pub(crate) owner: String,
+}
+
+impl<S> DB<S>
+where
+    S: Store,
+{
+    /// The publisher of a record a request in `context` publishes.
+    pub(crate) fn publisher(&self, context: &RequestContext) -> Result<Publisher, NoAuthor> {
+        let authorship = self.authorship(context)?;
+        let owner = authorship
+            .attested
+            .unwrap_or_else(|| authorship.signer.did().to_owned());
+        Ok(Publisher {
+            signer: authorship.signer,
+            owner,
         })
     }
 }

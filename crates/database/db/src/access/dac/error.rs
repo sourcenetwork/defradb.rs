@@ -74,12 +74,12 @@ pub enum DacPolicyError {
         "revision {revision} of policy {policy_id} lost a fork, and no revision may follow it"
     )]
     FollowsVoid { policy_id: String, revision: String },
-    /// Someone other than the policy's owner would sign the revision.
-    #[error("only the owner of policy {policy_id} publishes its revisions: the owner is {owner}, but this revision would be signed by {signer}")]
+    /// Someone other than the policy's owner publishes the revision.
+    #[error("only the owner of policy {policy_id} publishes its revisions: the owner is {owner}, but this revision is published by {caller}")]
     NotPolicyOwner {
         policy_id: String,
         owner: String,
-        signer: String,
+        caller: String,
     },
     /// The revision breaks a rule on its own or with the revisions it follows.
     #[error("failed to publish a revision of policy {policy_id}: {reason}")]

@@ -38,10 +38,10 @@ A collection with a policy is an object of its resource, owned by the collection
 
 - **Parents:** ["defra.acp.relationship_collection"]
 
-The owner of a collection with a policy bumps it to a revision of its policy: in process, and over HTTP with `POST /api/v0/acp/document/collection/{name}/bump` and `?revision=<cid>`; without a revision, to the policy's current revision. It needs `dac-policy-add`. It records a new version of the collection on that revision, signed by the owner and following the version in force, and a bump operation naming it, and answers `{"Collection": <name>, "Version": <cid>, "Revision": <cid>, "Operation": <cid>}`. From then on permission checks on the collection's documents read that revision, and tentative operations on it that the bump had not seen stop counting. Nothing is written when it is refused:
+The owner of a collection with a policy bumps it to a revision of its policy: in process, and over HTTP with `POST /api/v0/acp/document/collection/{name}/bump` and `?revision=<cid>`; without a revision, to the policy's current revision. It needs `dac-policy-add`. It records a new version of the collection on that revision, owned by the owner (`defra.acp.policy_store.owner`) and following the version in force, and a bump operation naming it, and answers `{"Collection": <name>, "Version": <cid>, "Revision": <cid>, "Operation": <cid>}`. From then on permission checks on the collection's documents read that revision, and tentative operations on it that the bump had not seen stop counting. Nothing is written when it is refused:
 
 - the collection does not exist: `collection '<name>' does not exist`; has no policy: `operation requires ACP, but collection has no policy`;
-- it would be signed by anyone but the owner: `only the owner of collection <name> bumps it: the owner is <owner>, but this bump would be signed by <signer>`;
+- its caller is not the owner: `only the owner of collection <name> bumps it: the owner is <owner>, but this bump is made by <caller>`;
 - the revision is not a CID: `invalid revision CID '<text>': <reason>`; not held: `revision <cid> of policy <id> is not held`; lost a fork: `collection <name> cannot move to revision <cid> of policy <id>, which lost a fork`;
 - the revision is not further along the policy's chain than the one in force: `collection <name> is on revision <cid> of policy <id>, and a bump moves a collection only to a later revision`.
 

@@ -16,6 +16,7 @@ use super::error::DacPolicyError;
 use super::revision::{
     held_chain, policy_id, put_revision, PolicyChain, PolicyRevision, RevisionBody,
 };
+use crate::access::authorship::Publisher;
 use crate::access::signed::Signer;
 use crate::database::DB;
 use crate::Error;
@@ -24,17 +25,16 @@ impl<S> DB<S>
 where
     S: Store,
 {
-    /// The key the revision a request in `context` publishes is signed with.
-    pub(crate) fn record_signer(&self, context: &RequestContext) -> Result<Signer, DacPolicyError> {
-        let node = self.node_did().map(|did| did.to_string());
-        Signer::resolve(context, node.as_deref())
-            .or_else(|| {
-                self.node_identity()
-                    .and_then(|identity| Signer::from_identity(&identity))
-            })
-            .ok_or_else(|| {
-                DacPolicyError::NoSigner(context.identity().unwrap_or("the caller").to_owned())
-            })
+    /// Who publishes a record a request in `context` publishes: the caller
+    /// owns it, signing with its own key or attested by the node's
+    /// ([`crate::access::authorship`]).
+    pub(crate) fn record_publisher(
+        &self,
+        context: &RequestContext,
+    ) -> Result<Publisher, DacPolicyError> {
+        self.publisher(context).map_err(|_| {
+            DacPolicyError::NoSigner(context.identity().unwrap_or("the caller").to_owned())
+        })
     }
 
     /// The key a relationship operation written in `context` is signed with:
@@ -74,10 +74,10 @@ where
         nonce: &str,
         mut built: Policy,
     ) -> Result<String, DacPolicyError> {
-        let signer = self.record_signer(context)?;
+        let publisher = self.record_publisher(context)?;
         let genesis = PolicyRevision::sign(
-            RevisionBody::genesis(signer.did(), nonce, definition),
-            &signer,
+            RevisionBody::genesis(&publisher.owner, nonce, definition),
+            &publisher.signer,
         )?;
         let (cid, bytes) = genesis.block()?;
         built.id = policy_id(&cid, nonce);
@@ -141,12 +141,12 @@ where
             .policy_chain(policy_id)
             .await?
             .ok_or_else(|| DacPolicyError::PolicyNotHeld(policy_id.to_owned()))?;
-        let signer = self.record_signer(context)?;
-        if signer.did() != chain.owner() {
+        let publisher = self.record_publisher(context)?;
+        if publisher.owner != chain.owner() {
             return Err(DacPolicyError::NotPolicyOwner {
                 policy_id: policy_id.to_owned(),
                 owner: chain.owner().to_owned(),
-                signer: signer.did().to_owned(),
+                caller: publisher.owner,
             });
         }
         let follows = match follows {
@@ -172,8 +172,8 @@ where
         }
         check_against(policy_id, &history, parsed)?;
         let revision = PolicyRevision::sign(
-            RevisionBody::following(policy_id, follows, signer.did(), definition),
-            &signer,
+            RevisionBody::following(policy_id, follows, &publisher.owner, definition),
+            &publisher.signer,
         )?;
         let (cid, bytes) = revision.block()?;
         let policy_id = policy_id.to_owned();

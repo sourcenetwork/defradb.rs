@@ -323,3 +323,46 @@ fn a_later_version_is_signed_by_the_owner_and_follows_the_first() {
     })
     .unwrap()
 }
+
+/// A node that holds no key of its caller signs the caller's genesis with
+/// its own: the caller owns the policy, the record shows the node signed it,
+/// and only the caller publishes the next revision.
+#[test]
+fn the_node_attests_a_policy_for_a_caller_whose_key_it_does_not_hold() {
+    workers::block_on(async {
+        let node = identity::RawIdentity::from_bytes(crypto::KeyType::Secp256k1, &[9; 32]).unwrap();
+        let db = DB::with_options(
+            RegolithStore::in_memory().unwrap(),
+            db::DbOptions::default().with_node_identity(node),
+        )
+        .unwrap();
+        db.set_dac_policies(Arc::new(DacPolicies::local(Arc::new(
+            MemoryZanzibarStore::new(),
+        ))));
+        let db = Arc::new(db);
+        let caller = |byte: u8| RequestContext::default().with_identity(Some(key(byte).1));
+        let id = db.add_dac_policy_as(&caller(1), FIRST).await.unwrap();
+        let chain = db.policy_chain(&id).await.unwrap().unwrap();
+        assert_eq!(chain.owner(), key(1).1);
+        let genesis = &chain.revisions[&chain.genesis];
+        assert_eq!(genesis.signer().unwrap(), key(9).1, "the node signed it");
+        assert_ne!(genesis.signer().unwrap(), genesis.body.owner);
+
+        let refused = db
+            .publish_dac_policy_revision_as(&caller(2), &id, None, &grown())
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains(&format!(
+                "the owner is {}, but this revision is published by {}",
+                key(1).1,
+                key(2).1
+            )),
+            "{refused}"
+        );
+        db.publish_dac_policy_revision_as(&caller(1), &id, None, &grown())
+            .await
+            .unwrap();
+    })
+    .unwrap()
+}

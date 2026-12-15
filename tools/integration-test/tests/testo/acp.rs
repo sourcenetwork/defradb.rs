@@ -20,6 +20,7 @@ mod dac {
     mod avg;
     mod collection_identity {
         mod common;
+        mod later_version;
         mod not_branchable;
         mod owner;
         mod start_revision;

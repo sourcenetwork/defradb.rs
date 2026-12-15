@@ -46,12 +46,12 @@ pub enum RelationshipError {
 
     /// A bump signed by anyone but the collection's owner.
     #[error(
-        "only the owner of collection {collection} bumps it: the owner is {owner}, but this bump would be signed by {signer}"
+        "only the owner of collection {collection} bumps it: the owner is {owner}, but this bump is made by {caller}"
     )]
     NotCollectionOwner {
         collection: String,
         owner: String,
-        signer: String,
+        caller: String,
     },
 
     /// A bump to a revision that lost a fork.

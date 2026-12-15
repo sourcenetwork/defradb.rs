@@ -40,16 +40,16 @@ where
                 message,
             ))
         };
-        let signer = self
-            .record_signer(context)
+        let publisher = self
+            .record_publisher(context)
             .map_err(|e| refused(e.to_string()))?;
-        if signer.did() != owner {
+        if publisher.owner != owner {
             return Err(refused(format!(
-                "only the owner of collection {} publishes its versions: the owner is {owner}, but this version would be signed by {}",
-                version.name,
-                signer.did()
+                "only the owner of collection {} publishes its versions: the owner is {owner}, but this version is published by {}",
+                version.name, publisher.owner
             )));
         }
+        let signer = publisher.signer;
         let revision = policy
             .revision
             .as_deref()

@@ -8,7 +8,13 @@ A DAC policy has one owner and a history of revisions. Each revision is a signed
 
 - **Parents:** ["defra.acp.policy_store"]
 
-Adding a DAC policy publishes its genesis, after the checks a policy is added with. It is signed by the acting identity when the request carries that identity's signing key (an in-process request on a node that signs) or the process holds it (an FFI identity), as a block is signed, and by the node otherwise; the signer is the policy's owner. With neither key the add is refused with `a policy revision must be signed by its owner, but the node holds no key for <identity> and has no identity of its own`. The nonce is the node's next policy counter, or the counter the caller names. The policy ID is the lowercase hex SHA-256 of `defra.acp.policy`, a zero byte, the genesis's CID, a zero byte and the nonce: the same text added by the same owner with the same nonce gets the same ID, and the same text added by another owner another ID.
+Adding a DAC policy publishes its genesis, after the checks a policy is added with. Its owner is the authenticated caller (`defra.acp.policy_store.owner`). With neither the caller's key nor one of its own the add is refused with `a policy revision must be signed by its owner, but the node holds no key for <identity> and has no identity of its own`. The nonce is the node's next policy counter, or the counter the caller names. The policy ID is the lowercase hex SHA-256 of `defra.acp.policy`, a zero byte, the genesis's CID, a zero byte and the nonce: the same text added by the same owner with the same nonce gets the same ID, and the same text added by another owner another ID.
+
+# `defra.acp.policy_store.owner`: The caller owns what it publishes, signed by it or attested by the node
+
+- **Parents:** ["defra.acp.policy_store"]
+
+A policy revision, a collection version (`defra.acp.collection_identity.owner`) and a bump (`defra.acp.relationship_collection.bump`) name their owner, and only the owner publishes them. The owner is the authenticated caller, whether or not the node holds the caller's key; the node owns what it publishes only for a request with no identity. When the request carries the caller's signing key or the process holds it (an in-process request on a node that signs, an FFI identity), the caller signs the record. Otherwise the node signs it with its own key and the record still names the caller as its owner: the node attests the caller. What is stored tells the two apart, since an attested record's signer is not its owner; a peer accepts only records signed by their owner, so attested records do not leave this node. The answer of a publish names the caller as `Owner` either way.
 
 # `defra.acp.policy_store.publish_revision`: The owner publishes a later revision
 
@@ -17,7 +23,7 @@ Adding a DAC policy publishes its genesis, after the checks a policy is added wi
 A policy's owner publishes a new revision of it, naming the revision it follows or, when it names none, following the current revision (`defra.acp.policy_store.fork_rule`). It is checked as a policy is when added, and against every revision it follows (`defra.acp.policy_language.revisions`). The answer is the stored revision, `{"PolicyID": <id>, "CID": <cid>, "Follows": <cid>, "Owner": <did>, "State": <state>}`. Over HTTP it is `POST /api/v0/acp/document/policy/{id}/revision`, with the policy text as the body and `?follows=<cid>` to name the revision it follows; the CLI has no command for it yet. It needs the node permission `dac-policy-add`. Nothing is stored when it is refused:
 
 - the node holds no genesis of the policy: `policy <id> is not held`;
-- it would be signed by anyone but the owner: `only the owner of policy <id> publishes its revisions: the owner is <owner>, but this revision would be signed by <signer>`;
+- its caller is not the owner: `only the owner of policy <id> publishes its revisions: the owner is <owner>, but this revision is published by <caller>`, where a request with no identity is published by the node;
 - the revision it names is not a CID: `invalid revision CID '<text>': <reason>`; is not a held revision of the policy: `revision <cid> of policy <id> is not held`; or lost a fork: `revision <cid> of policy <id> lost a fork, and no revision may follow it`;
 - the text breaks a rule alone or with the revisions it follows: `failed to publish a revision of policy <id>: <reason>`, where the reason is the one the policy language gives (`invalid policy: ...`).
 

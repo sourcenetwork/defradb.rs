@@ -66,6 +66,7 @@ fn the_policy_id_commits_to_its_owner() {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.policy_store.genesis")]
+#[mantra_macros::req_test("defra.acp.policy_store.owner")]
 fn an_added_policy_holds_one_revision_its_owner_signed() {
     let mut actions = vec![super::common::signing_node()];
     actions.extend(add(FIRST, "p", 1));
@@ -81,25 +82,41 @@ fn an_added_policy_holds_one_revision_its_owner_signed() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions,
-        client_types: Some(&[ClientType::InProcess]),
+        client_types: Some(CLIENTS),
         ..Default::default()
     }
     .execute();
 }
 
+/// A node that signs nothing holds no key of its callers: it signs the
+/// genesis for its caller, who owns the policy all the same.
 #[test]
 #[mantra_macros::req_test("defra.acp.policy_store.genesis")]
-fn the_node_signs_for_a_caller_whose_key_it_does_not_hold() {
+#[mantra_macros::req_test("defra.acp.policy_store.owner")]
+fn the_caller_owns_a_policy_the_node_signs_for_it() {
     let mut actions = add(FIRST, "p", 1);
-    actions.push(revisions(
-        "p",
-        json!([{
-            "PolicyID": m::r("p"),
-            "CID": m::r("p_genesis"),
-            "Owner": m::not(json!(integration_test::scenario::identity::did(1))),
-            "State": "current",
-        }]),
-    ));
+    actions.extend([
+        revisions(
+            "p",
+            json!([{
+                "PolicyID": m::r("p"),
+                "CID": m::r("p_genesis"),
+                "Owner": integration_test::scenario::identity::did(1),
+                "State": "current",
+            }]),
+        ),
+        super::common::publish(
+            "p",
+            None,
+            &super::common::grown(),
+            2,
+            Err(&format!(
+                "but this revision is published by {}",
+                integration_test::scenario::identity::did(2)
+            )),
+            None,
+        ),
+    ]);
     TestCase {
         id: integration_test::scenario_id!(),
         actions,

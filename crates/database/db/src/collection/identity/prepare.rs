@@ -7,8 +7,8 @@ use storage::corekv::Store;
 use query::prepared::{PreparedInputMemo, PreparedInputRequest};
 
 use super::{CollectionVersionRecord, VersionBody};
+use crate::access::authorship::Publisher;
 use crate::access::dac::revision::{held_chain, held_policies, PolicyChain};
-use crate::access::signed::Signer;
 use crate::collection::ops::add::AddCollectionError;
 use crate::database::DB;
 
@@ -17,7 +17,7 @@ use crate::database::DB;
 pub(crate) struct PolicyIdentity {
     /// The node runs document ACP; without it a policy binds nothing.
     enabled: bool,
-    signer: Option<Signer>,
+    publisher: Option<Publisher>,
     chains: RapidHashMap<String, PolicyChain>,
 }
 
@@ -37,7 +37,7 @@ impl<S> DB<S>
 where
     S: Store + 'static,
 {
-    /// The signer and the policies collections defined in `context` are
+    /// The publisher and the policies collections defined in `context` are
     /// bound to; empty without document ACP, where a policy binds nothing.
     pub(crate) async fn policy_identity(
         &self,
@@ -47,7 +47,7 @@ where
         if self.dac_policies().is_none() {
             return Ok(PolicyIdentity {
                 enabled: false,
-                signer: None,
+                publisher: None,
                 chains,
             });
         }
@@ -58,19 +58,22 @@ where
                 chains.insert(policy_id, chain);
             }
         }
-        let signer = self.record_signer(context).ok();
+        let publisher = self.record_publisher(context).ok();
         Ok(PolicyIdentity {
             enabled: true,
-            signer,
+            publisher,
             chains,
         })
     }
 }
 
 impl PolicyIdentity {
-    /// The DID that owns the collections with a policy defined now.
+    /// The DID that owns the collections with a policy defined now: the
+    /// caller, or the node for a request with no identity.
     pub(crate) fn owner(&self) -> Option<String> {
-        self.signer.as_ref().map(|signer| signer.did().to_owned())
+        self.publisher
+            .as_ref()
+            .map(|publisher| publisher.owner.clone())
     }
 
     /// The current revision of each policy, by ID.
@@ -152,7 +155,7 @@ impl PolicyIdentity {
                     policy.id
                 )));
             };
-            let Some(signer) = &self.signer else {
+            let Some(publisher) = &self.publisher else {
                 return Err(AddCollectionError::Policy(format!(
                     "a collection with a policy must be signed by its owner, but the node holds no key for the caller and has no identity of its own. Collection: {}",
                     collection.name
@@ -191,11 +194,11 @@ impl PolicyIdentity {
                 resource: policy.resource_name.clone(),
                 revision,
                 follows: None,
-                owner: signer.did().to_owned(),
+                owner: publisher.owner.clone(),
             };
             let record = match memo {
                 Some(memo) => {
-                    match CollectionVersionRecord::sign_prepared(body, signer, memo)
+                    match CollectionVersionRecord::sign_prepared(body, &publisher.signer, memo)
                         .map_err(|e| AddCollectionError::Policy(e.to_string()))?
                     {
                         Ok(record) => record,
@@ -205,7 +208,7 @@ impl PolicyIdentity {
                         }
                     }
                 }
-                None => CollectionVersionRecord::sign(body, signer)
+                None => CollectionVersionRecord::sign(body, &publisher.signer)
                     .map_err(|e| AddCollectionError::Policy(e.to_string()))?,
             };
             let (cid, bytes) = record

@@ -60,15 +60,16 @@ where
             .get(&collection_id)
             .map(|held| held.owner.clone())
             .ok_or(DocAcpError::CollectionWithoutPolicy)?;
-        let signer = self.record_signer(context)?;
-        if signer.did() != owner {
+        let publisher = self.record_publisher(context)?;
+        if publisher.owner != owner {
             return Err(RelationshipError::NotCollectionOwner {
                 collection: collection.to_owned(),
                 owner,
-                signer: signer.did().to_owned(),
+                caller: publisher.owner,
             }
             .into());
         }
+        let signer = publisher.signer;
         let chain = &lookup.policy;
         let target = match revision {
             Some(text) => text
@@ -144,13 +145,15 @@ where
         )?;
         let operation_cid = operation.cid;
         let stored_policy = policy_id.clone();
+        let node = self.node_did().map(|did| did.to_string());
         let requests = self.owed.requests.clone();
         self.transact_db(move |txn| {
-            let (version, version_bytes, operation, policy_id) = (
+            let (version, version_bytes, operation, policy_id, node) = (
                 version.clone(),
                 version_bytes.clone(),
                 operation.clone(),
                 stored_policy.clone(),
+                node.clone(),
             );
             let requests = requests.clone();
             Box::pin(async move {
@@ -167,7 +170,7 @@ where
                     &stores,
                     &policy_id,
                     &[operation.blocks],
-                    None,
+                    node.as_deref(),
                     Some(&requests),
                 )
                 .await?;

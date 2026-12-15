@@ -22,8 +22,8 @@ fn run(actions: Vec<Action>, clients: &'static [ClientType]) {
     .execute();
 }
 
-/// A signing node in process, where the collection is its caller's; over
-/// HTTP the node signs and owns it, and the caller bumps through it.
+/// A signing node in process, where the caller signs; over HTTP the node
+/// signs for its caller. Either way the collection is its caller's.
 fn start(signing: bool) -> Vec<Action> {
     let mut actions = Vec::new();
     if signing {
@@ -82,7 +82,8 @@ fn the_owner_bumps_a_collection_to_a_later_revision() {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.relationship_collection.bump")]
-fn a_bump_over_http_moves_a_node_owned_collection() {
+#[mantra_macros::req_test("defra.acp.policy_store.owner")]
+fn a_bump_the_node_signs_for_the_owner_moves_its_collection() {
     bumps_to_a_later_revision(false, &[ClientType::RustHttp]);
 }
 
@@ -96,13 +97,13 @@ fn only_the_owner_bumps_a_collection() {
             2,
             None,
             Err(&format!(
-                "only the owner of collection Notes bumps it: the owner is {}, but this bump would be signed by {}",
+                "only the owner of collection Notes bumps it: the owner is {}, but this bump is made by {}",
                 integration_test::scenario::identity::did(1),
                 integration_test::scenario::identity::did(2)
             )),
         ),
     ]);
-    run(actions, &[ClientType::InProcess]);
+    run(actions, &[ClientType::InProcess, ClientType::RustHttp]);
 }
 
 #[test]
