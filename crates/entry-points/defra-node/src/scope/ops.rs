@@ -357,9 +357,14 @@ macro_rules! standalone_ops {
             /// Every action the node runs or has run, such as index builds.
             fn list_actions() -> crate::Result<Vec<defra_core::ActionExecution>>;
 
-            /// The documents of `collections` (every collection when empty)
-            /// as the JSON a backup file holds. Go's `BasicExport`.
-            fn export_backup(collections: &[String], pretty: bool) -> crate::Result<String>;
+            /// A block backup of `options.collections` (every collection
+            /// when empty), read a chunk at a time as it is written
+            /// (`defra.backup.car.export`). Every refusal comes here,
+            /// before the file's first byte.
+            #[cfg(not(target_arch = "wasm32"))]
+            fn export_backup(
+                options: db::backup::ExportOptions,
+            ) -> crate::Result<db::backup::BackupStream>;
 
             /// Every key of the node's store, one line each naming its
             /// namespace, the key and its value's size. Go's `PrintDump`, with

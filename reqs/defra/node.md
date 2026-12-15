@@ -95,14 +95,14 @@ A node in development mode lists its store's keys on `dump` (`GET /api/v0/debug/
 
 This is an intentional divergence from Go, whose `PrintDump` is served on any node: Go only writes the store to its own log, while this dump hands the store's keys to the caller. testo cannot show it under go-http, because a Go node's dump returns no lines to the caller (`debug.dump` is an unsupported op on a Go node), so it is recorded here rather than in `.github/testo/divergences.txt`.
 
-# `defra.node_options.development.backup`: Only a development node exports or imports a backup
+# `defra.node_options.development.backup`: Only a development node imports a backup
 
 - **Parents:** ["defra.node_options.development"]
-- **Scenarios:** ["node::development::a_development_node_exports_and_imports_a_backup", "node::development::a_node_out_of_development_mode_refuses_a_backup_export", "node::development::a_node_out_of_development_mode_refuses_a_backup_import"]
+- **Scenarios:** ["node::development::a_development_node_exports_and_imports_a_backup", "node::development::a_node_out_of_development_mode_refuses_a_backup_import"]
 
-A node in development mode exports its documents and imports a backup file. A node out of development mode refuses both on every client with `operation not permitted whilst development mode is disabled` (HTTP status 403) before it checks node access control, and an import it refuses writes no document.
+A node in development mode imports a backup file. A node out of development mode refuses an import on every client with `operation not permitted whilst development mode is disabled` (HTTP status 403), and an import it refuses writes no document. Who may export a backup, development mode included, is `defra.backup.car.access`'s to say.
 
-The refusal is the core's, so it comes after everything the surface checks first. Over HTTP the body is checked before the route calls the core: a malformed import body (not JSON, an empty object, a Go `filepath` request) is a 400 whatever the node's mode. With node access control on, a caller the node does not admit is refused with `not authorized to perform operation. Permission: read-document` for an export and `. Permission: update-document` for an import; the core checks development mode before that, so a node out of development mode answers 403 with the development refusal instead. An embedded node and the CLI call the core directly and meet the same order.
+The refusal is the core's, so it comes after everything the surface checks first. Over HTTP the body is checked before the route calls the core: a malformed import body (not JSON, an empty object, a Go `filepath` request) is a 400 whatever the node's mode. With node access control on, an import still needs development mode first and then the `update-document` permission, so a node out of development mode answers it 403 with the development refusal. An embedded node and the CLI call the core directly and meet the same order.
 
 # `defra.node_options.development.purge`: Only a development node purges its database
 

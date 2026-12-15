@@ -53,6 +53,7 @@ tracing.workspace = true
 # IPLD
 cid.workspace = true
 serde_ipld_dagcbor.workspace = true
+ipld-core.workspace = true
 multihash.workspace = true
 
 # Hashing
@@ -100,6 +101,13 @@ telemetry = { path = "../../building-blocks/telemetry" }
 
 p2p = { path = "../../database/p2p", default-features = false }
 
+# Block backups: the archive codec, whose zstd framing is native-only, and
+# the relationship records a backup reads out of the ACP store; also the
+# store wrappers the NAC tests race a decision against another commit with.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+car = { path = "../../building-blocks/car" }
+zanzibar = { path = "../../building-blocks/zanzibar" }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # A transaction's actor on the page's executor when the page is not driving
 # the pool.
@@ -118,8 +126,6 @@ blst.workspace = true
 getrandom = "0.2"
 tempfile = "3"
 mantra-macros = "0.9"
-# Store wrappers that race a NAC decision against another commit.
-zanzibar = { path = "../../building-blocks/zanzibar" }
 
 [lints]
 workspace = true

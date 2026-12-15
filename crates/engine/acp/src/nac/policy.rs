@@ -336,17 +336,42 @@ fn stored_node_policy_refusal(policy: &Policy) -> Result<(), String> {
     if policy.get_resource(COLLECTION_RESOURCE_NAME).is_some() {
         validate_collection_resource(policy)
             .map_err(|error| format!("stored NAC policy: {error}"))?;
-        // Only this build writes the `collection` resource, so a body that has
-        // one is this build's body or none at all: an older `node` resource
-        // beside it, or a `create` rule on it, is no body a build wrote.
-        if *policy != create_node_policy() {
+        // Only builds since the `collection` resource write it, each this
+        // build's body less the node permissions added after it. A body with
+        // the resource is one of those or none at all: an older `node`
+        // resource beside it, or a `create` rule on it, is no body a build
+        // wrote. `upgrade_policy` rewrites an older one of them.
+        let written = (0..=ADDED_SINCE_COLLECTION_RESOURCE.len())
+            .any(|kept| *policy == node_policy_without(&ADDED_SINCE_COLLECTION_RESOURCE[kept..]));
+        if !written {
             return Err(format!(
                 "stored NAC policy declares the '{COLLECTION_RESOURCE_NAME}' resource but is \
-                 not the body this build writes"
+                 not the body this build or an older one with it writes"
             ));
         }
     }
     Ok(())
+}
+
+/// The node permissions added after the `collection` resource, oldest first:
+/// a build that had the resource wrote [`create_node_policy`] less a newest
+/// run of them. Add each new node permission here.
+const ADDED_SINCE_COLLECTION_RESOURCE: &[NodePermission] = &[NodePermission::BackupExport];
+
+/// [`create_node_policy`] without the node permissions in `dropped`.
+fn node_policy_without(dropped: &[NodePermission]) -> Policy {
+    let mut policy = create_node_policy();
+    let kept = |name: &str| !dropped.iter().any(|permission| permission.as_str() == name);
+    for resource in &mut policy.resources {
+        if resource.name != NODE_RESOURCE_NAME {
+            continue;
+        }
+        resource.relations.retain(|relation| kept(&relation.name));
+        for relation in &mut resource.relations {
+            relation.manages.retain(|managed| kept(managed));
+        }
+    }
+    policy
 }
 
 /// Whether `expression` is one a build gave a node permission: `owner +
@@ -1196,12 +1221,19 @@ mod tests {
         }
     }
 
-    /// Only this build writes the `collection` resource, so a body that has
-    /// one must be exactly this build's: an older `node` resource beside it,
-    /// a node permission in the older expression form, or a `create` rule on
-    /// the collection resource is refused, not replaced.
+    /// Only builds since the `collection` resource write it, so a body that
+    /// has one must be this build's, less a newest run of the permissions
+    /// added since: the body from before `backup-export` passes, while an
+    /// older `node` resource beside it, a node permission in the older
+    /// expression form, or a `create` rule on the collection resource is
+    /// refused, not replaced.
     #[test]
-    fn a_stored_body_with_the_collection_resource_is_refused_unless_it_is_this_builds() {
+    fn a_stored_body_with_the_collection_resource_is_refused_unless_a_build_with_it_wrote_it() {
+        assert!(
+            validate_stored_node_policy(&node_policy_without(&[NodePermission::BackupExport]))
+                .is_ok(),
+            "the body from before backup-export is upgradeable"
+        );
         let mut no_node_patch = create_node_policy();
         for resource in &mut no_node_patch.resources {
             if resource.name != NODE_RESOURCE_NAME {
@@ -1239,7 +1271,7 @@ mod tests {
         ] {
             let error = validate_stored_node_policy(&body).unwrap_err().to_string();
             assert!(
-                error.contains("not the body this build writes"),
+                error.contains("not the body this build or an older one with it writes"),
                 "{case}: {error}"
             );
         }

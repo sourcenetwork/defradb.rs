@@ -68,6 +68,9 @@ pub struct DbOptions {
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
     /// Optional hook after a collection action's start record commits.
     pub action_start_gate: Option<Arc<dyn action::ActionStartGate>>,
+    /// The gate a backup export passes before it checks each document, and
+    /// tells when its task ends. `None` lets every check run.
+    pub backup_export_gate: Option<Arc<dyn crate::backup::ExportGate>>,
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner. `None` lets every commit run.
     pub commit_gate: Option<Arc<dyn crate::txn::commit_gate::CommitGate>>,
@@ -108,6 +111,7 @@ impl std::fmt::Debug for DbOptions {
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
+            .field("backup_export_gate", &self.backup_export_gate.is_some())
             .field("action_start_gate", &self.action_start_gate.is_some())
             .field("commit_gate", &self.commit_gate.is_some())
             .field("backfill_batch_size", &self.backfill_batch_size)
@@ -193,6 +197,13 @@ impl DbOptions {
         gate: Arc<dyn crate::index::build_gate::IndexBuildGate>,
     ) -> Self {
         self.index_build_gate = Some(gate);
+        self
+    }
+
+    /// Holds every backup export's check at `gate` before each document, and
+    /// tells it when each export's task ends.
+    pub fn with_backup_export_gate(mut self, gate: Arc<dyn crate::backup::ExportGate>) -> Self {
+        self.backup_export_gate = Some(gate);
         self
     }
 
@@ -379,6 +390,9 @@ where
     /// merge-path late chunk replacements) broadcast their commits to peers.
     txn_broadcaster:
         regolith::sync::OnceCell<std::sync::Weak<dyn crate::event::emission::TxnBroadcaster>>,
+    /// This node's P2P peer ID, which a backup's header names; unset on a
+    /// node without P2P.
+    peer_id: regolith::sync::OnceCell<String>,
     /// Process-local document short-ID range allocator.
     doc_short_id_allocator: crate::docid::map::DocShortIdAllocator<S>,
     /// Process-local claims for collection-wide actions.
@@ -456,6 +470,7 @@ where
             replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),
+            peer_id: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             replication_runtime: Arc::default(),
         })
@@ -537,6 +552,7 @@ where
             replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),
+            peer_id: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             replication_runtime: Arc::default(),
         })
@@ -857,6 +873,16 @@ where
         broadcaster: &Arc<dyn crate::event::emission::TxnBroadcaster>,
     ) {
         let _ = self.txn_broadcaster.set(Arc::downgrade(broadcaster));
+    }
+
+    /// Record this node's P2P peer ID; the first one set is kept.
+    pub fn set_peer_id(&self, peer_id: String) {
+        let _ = self.peer_id.set(peer_id);
+    }
+
+    /// This node's P2P peer ID, empty on a node without P2P.
+    pub fn peer_id(&self) -> &str {
+        self.peer_id.get().map(String::as_str).unwrap_or_default()
     }
 
     /// Upgrade the installed transaction broadcaster, if replication is active.

@@ -442,14 +442,14 @@ Adding a replicator for `Article__body_chunk` with a filter fails with `a replic
 
 - **Parents:** ["defra.chunk"]
 
-A backup holds the parent's text. It holds the chunks only when they carry vectors (`defra.chunk.embed.backup`), so a restore doesn't embed them again.
+A block backup (`defra.backup.car`) holds a collection's chunk collection along with it, with the chunks' vectors, as blocks like any other document's.
 
-# `defra.chunk.backup.round_trip`: A backup round trip rebuilds the chunks
+# `defra.chunk.backup.export`: A backup brings the chunk collection along
 
 - **Parents:** ["defra.chunk.backup"]
-- **Scenarios:** ["chunk::backup_round_trip::a_backup_round_trip_rebuilds_the_chunks"]
+- **Scenarios:** ["chunk::backup_export::a_backup_of_an_article_brings_its_chunk_collection"]
 
-Exporting a database with one article gives exactly `{"Article":[{"_docID":"<id>","_docIDNew":"<id>","body":"<text>","title":"t"}]}`: no chunk collection. Importing that content into an empty node with the same schema gives exactly the same chunks. Their `sourceCID` is the new node's own `body` commit, since the backup holds no chunk.
+Exporting only `Article`, which has a `@chunk` field, gives a backup that also holds `Article__body_chunk` with every chunk document: an article cut into five chunks gives one `Article` document and five `Article__body_chunk` documents.
 
 # `defra.chunk.access`: Access to chunks follows the parent
 
@@ -722,9 +722,9 @@ While the model answers every request with 500, adding an article fails with `em
 # `defra.chunk.embed.backup`: A backup keeps the chunk vectors
 
 - **Parents:** ["defra.chunk.embed"]
-- **Scenarios:** ["chunk::embed_backup::importing_a_backup_keeps_the_chunk_vectors", "chunk::embed_backup::importing_an_edited_articles_backup_keeps_its_chunk_ids"]
+- **Scenarios:** ["chunk::embed_backup::a_backup_of_an_article_holds_its_chunks"]
 
-A backup of `Article` also holds `Article__body_chunk`: each current chunk's `_sourceID`, `sourceCID` and `text` once, with its `body_v`. Importing it into a second node while that node's model answers every request with 500 succeeds and asks the model for nothing. Every chunk there holds the vector and `sourceCID` from the backup, under the same `_docID` it has on the first node, also when the body was changed away and back before the export, so its chunks name the commit that changed it back.
+A block backup of `Article` also holds `Article__body_chunk`: every chunk document of the article with its whole history, `body_v` included, so the vectors come back with the blocks and an import needs no model (#4114).
 
 # `defra.chunk.embed.backup_reembeds`: A backup without chunk vectors embeds the chunks again
 

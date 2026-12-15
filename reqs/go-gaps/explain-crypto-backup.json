@@ -928,38 +928,42 @@
   },
   {
     "id": "go.backup.export.content",
-    "verdict": "partial",
+    "verdict": "diverges",
     "rust_tests": [
-      "crates/entry-points/ffi/src/backup/export.rs::test_basic_export_and_import",
-      "tools/integration-test/tests/legacy/backup/restore.rs::backup_restore_test"
+      "tools/integration-test/tests/testo/backup/car_export.rs::an_export_holds_every_collection_and_document",
+      "tools/integration-test/tests/testo/backup/car_export.rs::an_export_holds_a_documents_whole_history"
     ],
-    "evidence": "export.rs:136-145 asserts the export has a User array of 2 docs each with _docID, _docIDNew, name, age; restore.rs:55-62 asserts the file contains Alice and Hello World",
-    "note": "Not asserted: _docIDNew == _docID (also after updates), sorted collection keys and key order, relation foreign keys as _<field>ID, empty-doc export, self-reference and double relations, latest values after updates."
+    "evidence": "car_export.rs an_export_holds_every_collection_and_document exports every collection and inspects the file (each collection with its document count) and verifies it; an_export_holds_a_documents_whole_history checks an updated document's file holds every block its update names",
+    "note": "Diverges by design (#4113): the export writes a block backup, a zstd-compressed CAR of each document's whole history (defra.backup.car.export), instead of Go's JSON of each document's latest values, so Go's JSON content (_docIDNew, key order, relation foreign keys, latest values) has no counterpart. A JSON request over HTTP or FFI is refused with `unsupported export format: json`."
   },
   {
     "id": "go.backup.export.collections",
-    "verdict": "partial",
+    "verdict": "diverges",
     "rust_tests": [
-      "crates/entry-points/ffi/src/backup/export.rs::test_basic_export_single_collection"
+      "tools/integration-test/tests/testo/backup/car_export.rs::an_export_of_chosen_collections_holds_only_those",
+      "tools/integration-test/tests/testo/chunk/backup_export.rs::a_backup_of_an_article_brings_its_chunk_collection",
+      "crates/entry-points/ffi/src/backup/tests.rs::an_export_of_named_collections_holds_only_those"
     ],
-    "evidence": "export.rs:256-257 asserts an export with collections [Address] has the Address key and no User key",
-    "note": "Only unrelated collections; not asserted when the exported collection's related collections hold documents (Go's one_to_many/one_to_one/self_reference variants). restore.rs's partial export only checks the file contains Alice, not that Post is absent."
+    "evidence": "car_export.rs an_export_of_chosen_collections_holds_only_those inspects an export of [Book] holding only Book; chunk/backup_export.rs an export of [Article] holds its chunk collection too; ffi backup/tests.rs an export of [Address] holds only Address",
+    "note": "Diverges by design (#4113): the chosen collections are written as a block backup (CAR) rather than Go's JSON (defra.backup.car.export.collections); the choice itself matches Go's, with each chosen collection's chunk collections added."
   },
   {
     "id": "go.backup.export.errors",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "Searched tools/integration-test/tests/backup/*, crates/entry-points/ffi/src/backup/export.rs, crates/entry-points/cli/src/commands/client/backup.rs tests, crates/surfaces/http/src/server_tests.rs (only size limits and dev-mode gating). No test exports to a non-existent parent directory ('failed to create file') or names an unknown collection on export ('collection not found. Name: Invalid')."
+    "verdict": "covered",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/backup/car_export.rs::an_export_of_an_unknown_collection_fails_and_writes_nothing",
+      "tools/integration-test/tests/testo/backup/car_export.rs::an_export_that_cannot_write_its_file_leaves_none"
+    ],
+    "evidence": "car_export.rs an export naming Invalid fails with 'failed to get collection: collection not found. Name: Invalid' and writes no file; an export to a file under a missing directory fails with 'failed to create file' and leaves none",
+    "note": ""
   },
   {
     "id": "go.backup.import.documents",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/backup/restore.rs::backup_restore_test",
-      "crates/entry-points/ffi/src/backup/export.rs::test_basic_export_and_import"
+      "tools/integration-test/tests/legacy/backup/restore.rs::backup_restore_test"
     ],
-    "evidence": "restore.rs:105-115 asserts User and Post docs (with _docID keys, two collections) are queryable with their values after import; export.rs:175-176 asserts Alice and Bob are queryable on a fresh node after import",
+    "evidence": "restore.rs:105-115 asserts User and Post docs (with _docID keys, two collections) are queryable with their values after import",
     "note": "Not asserted: import of docs without _docID keys, of an empty object (doc with null fields), or no-key docs across several collections. Note Rust may reassign _docID on import and keeps the original as an alias (restore.rs:144-159)."
   },
   {
@@ -973,10 +977,10 @@
     "id": "go.backup.import.errors",
     "verdict": "partial",
     "rust_tests": [
-      "crates/entry-points/ffi/src/backup/import.rs::test_basic_import_invalid_filepath",
-      "crates/entry-points/ffi/src/backup/import.rs::test_basic_import_invalid_collection"
+      "crates/entry-points/ffi/src/backup/tests.rs::an_import_refuses_a_missing_file",
+      "crates/entry-points/ffi/src/backup/tests.rs::an_import_refuses_a_collection_the_node_does_not_have"
     ],
-    "evidence": "import.rs:101 asserts a missing file fails (status 1); import.rs:116 asserts an unknown collection fails (status 1)",
-    "note": "Error messages ('failed to open file', 'collection not found. Name: Invalid') not checked; untested: doc ID or alias already exists ('a document with the given ID already exists'), unknown field ('the given field does not exist. Name: INVALID') committing none of the file's docs, and unique one-to-one violation."
+    "evidence": "ffi backup/tests.rs an_import_refuses_a_missing_file asserts 'failed to open file'; an_import_refuses_a_collection_the_node_does_not_have asserts an unknown collection fails",
+    "note": "The unknown collection's message ('collection not found. Name: Invalid') is not checked; untested: doc ID or alias already exists ('a document with the given ID already exists'), unknown field ('the given field does not exist. Name: INVALID') committing none of the file's docs, and unique one-to-one violation."
   }
 ]

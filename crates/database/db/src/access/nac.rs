@@ -517,7 +517,7 @@ where
 }
 
 /// `decided` as the access it allows: refused names the permission missing.
-fn authorized(decided: NodeDecision) -> Result<()> {
+pub(crate) fn authorized(decided: NodeDecision) -> Result<()> {
     match decided {
         NodeDecision::Granted => Ok(()),
         NodeDecision::Refused(permission) => Err(Error::NotAuthorized {

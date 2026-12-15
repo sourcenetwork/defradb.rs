@@ -93,9 +93,12 @@ cid.workspace = true
 sha2 = { workspace = true, features = ["asm"] }
 
 [dev-dependencies]
+# BackupStream::cut_after: an export that fails after its first byte.
+db = { path = "../../database/db", default-features = false, features = ["testing"] }
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 futures-lite.workspace = true
 mantra-macros = "0.9"
+nuclei.workspace = true
 tempfile = "3.17"
 
 [lints]

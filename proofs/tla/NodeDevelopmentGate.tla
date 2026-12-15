@@ -6,9 +6,12 @@
 \* `enable_development`, `NodeBuilder::with_development`), with or without a
 \* purge handler registered (`NodeBuilder::with_purge_handler`). Callers then
 \* ask the node for the operations only a development node serves: a dump, a
-\* store purge, a backup export, a backup import, a lens whose module is read
-\* from a file on the node's disk, and a purge of node access control. They
-\* also add lenses whose modules come as inline bytes, which any node takes.
+\* store purge, a backup import, a lens whose module is read from a file on
+\* the node's disk, and a purge of node access control. They also add lenses
+\* whose modules come as inline bytes, which any node takes. A backup export
+\* is not among them: with node access control it needs the `backup-export`
+\* permission and not development mode, and only without it does it need
+\* development mode; BackupExportAccess.tla models that gate.
 \* A caller comes in by one of four ways: the embedded node, the HTTP API,
 \* the CLI (which calls the HTTP API, and may carry its own `--development`
 \* flag) and FFI.
@@ -37,7 +40,6 @@
 \*     node's development option and its registered handler, and
 \*     crates/entry-points/defra-node/src/node_builder.rs
 \*     NodeBuilder::with_purge_handler;
-\*   crates/database/db/src/backup/export.rs export_database_as;
 \*   crates/database/db/src/backup/import.rs import_database_as;
 \*   crates/database/db/src/definition/migration/committed_lenses.rs
 \*     DB::prepare_lens, which checks only when a module names a path;
@@ -46,9 +48,10 @@
 \*     create_nac_manager and crates/entry-points/cli/src/commands/start/server_acp.rs
 \*     Node::setup_nac_manager set from the same node option.
 \*
-\* Out of the model: who may ask (node access control, checked by Nac.tla
-\* and BackupExportAccess.tla), and `defradb server-dump`, which reads a
-\* data directory no node serves and so has nobody to refuse.
+\* Out of the model: who may ask (node access control, checked by Nac.tla),
+\* the backup export's gate (BackupExportAccess.tla), and `defradb
+\* server-dump`, which reads a data directory no node serves and so has
+\* nobody to refuse.
 
 EXTENDS Naturals, FiniteSets  \* comparing and counting the answers one operation got
 
@@ -66,7 +69,7 @@ ASSUME Mode \in Modes
 Edges == {"node", "http", "cli", "ffi"}
 
 \* The operations only a development node serves.
-Gated == {"dump", "purge", "export", "import", "lensPath", "nacPurge"}
+Gated == {"dump", "purge", "import", "lensPath", "nacPurge"}
 
 \* A lens whose modules all come as inline bytes: any node takes it.
 Ops == Gated \cup {"lensBytes"}

@@ -9,21 +9,17 @@ use crate::ops::NodeHost;
 use crate::Result;
 
 impl NodeCore<'_> {
-    /// The documents of `collections` (every collection when empty) as the
-    /// JSON a backup file holds, read as `context`'s identity.
+    /// A block backup of `options.collections` (every collection when
+    /// empty), exported as `context`'s identity.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn export_backup(
         &self,
         context: &RequestContext,
-        collections: &[String],
-        pretty: bool,
-    ) -> Result<String> {
+        options: db::backup::ExportOptions,
+    ) -> Result<db::backup::BackupStream> {
         self.node
             .ops()
-            .export_backup(
-                self.node.admitted_caller(context)?,
-                collections.to_vec(),
-                pretty,
-            )
+            .export_backup(self.node.admitted_caller(context)?, options)
             .await
     }
 

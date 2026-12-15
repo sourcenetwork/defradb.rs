@@ -1,7 +1,10 @@
 //! HTTP server configuration and startup.
 
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::extract::DefaultBodyLimit;
@@ -110,6 +113,38 @@ fn is_commit_request(request: &axum::extract::Request) -> bool {
             ["", "tx", _]
         )
     })
+}
+
+/// Whether `path` is the backup export route, under any API prefix, with or
+/// without a trailing slash.
+fn streams_a_backup(path: &str) -> bool {
+    crate::go_paths::API_PREFIXES.iter().any(|prefix| {
+        path.strip_prefix(prefix)
+            .is_some_and(|rest| rest.trim_end_matches('/') == "/backup/export")
+    })
+}
+
+/// A request's task, stopped when its waiter goes away before it finished if
+/// `abort` is set.
+struct AbortIfLeft<T> {
+    task: Pin<Box<edge::Task<T>>>,
+    abort: bool,
+}
+
+impl<T> Future for AbortIfLeft<T> {
+    type Output = edge::Result<T>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.get_mut().task.as_mut().poll(cx)
+    }
+}
+
+impl<T> Drop for AbortIfLeft<T> {
+    fn drop(&mut self) {
+        if self.abort && !self.task.is_finished() {
+            self.task.abort();
+        }
+    }
 }
 
 /// HTTP server for DefraDB.
@@ -504,7 +539,10 @@ impl Server {
         // deadline of its own and inside the request timeout: a client that
         // goes away mid-request, or a request that times out, drops only its
         // wait, while the handler, and the pool work it started, run to their
-        // end inside the drain. Accepted connections outlive the accept loop.
+        // end inside the drain. The backup export, which commits nothing, is
+        // the exception: a client that goes away stops its handler, and the
+        // export with it at its next document. Accepted connections outlive
+        // the accept loop.
         let edge = self.edge.clone();
         let admitted = axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
@@ -512,7 +550,11 @@ impl Server {
                 // runs has no commit to describe. A GraphQL GET runs no
                 // mutation (`defra.http.graphql_get_read_only`).
                 let commits = !request.method().is_safe();
-                let handled = edge.spawn(next.run(request)).within(Duration::MAX);
+                let abort_if_left = streams_a_backup(request.uri().path());
+                let handled = AbortIfLeft {
+                    task: Box::pin(edge.spawn(next.run(request)).within(Duration::MAX)),
+                    abort: abort_if_left,
+                };
                 async move {
                     match handled.await {
                         Ok(response) => response,
@@ -593,11 +635,17 @@ impl Server {
             ));
         }
 
-        // Apply request timeout (0 = no timeout)
+        // Apply request timeout (0 = no timeout). A backup export answers
+        // once its documents are checked, which grows with the node, and then
+        // streams for as long as the file takes: no whole-request limit fits
+        // it, so its route is left out.
         if self.config.request_timeout > 0 {
             let limit = Duration::from_secs(self.config.request_timeout);
             router = router.layer(axum::middleware::from_fn(
                 move |request: axum::extract::Request, next: axum::middleware::Next| async move {
+                    if streams_a_backup(request.uri().path()) {
+                        return next.run(request).await;
+                    }
                     nuclei::time::timeout(limit, next.run(request))
                         .await
                         .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())

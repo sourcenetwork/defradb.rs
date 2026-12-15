@@ -84,10 +84,10 @@ table, `offsets` being the running sum this model's `prefixOffset` is, and
 count and a digest.
 `ArchiveWriter` in `crates/building-blocks/car/src/writer.rs` and
 `ArchiveReader` in `crates/building-blocks/car/src/reader.rs` are the two ends
-those frames join. The existing JSON backup export and import are
-`crates/database/db/src/backup/export.rs` and
-`crates/database/db/src/backup/import.rs`, which the export planned (#4113)
-replaces. The resume rule, that a frame whose blocks are all merged is skipped,
+those frames join. The export (#4113) writes its file through that writer,
+in `export` in `crates/database/db/src/backup/car_export/run.rs`. The JSON
+import, which the planned restore replaces, is
+`crates/database/db/src/backup/import.rs`. The resume rule, that a frame whose blocks are all merged is skipped,
 is the restore side of the same design.
 -/
 
