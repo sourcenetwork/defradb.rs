@@ -336,6 +336,5 @@ where
     let judged = evaluator.judged();
     let all = evaluator.all();
     let mut standing = whole_standing(&judged, &all, whole);
-    let held = standing.holds(actor, object, permission);
-    held
+    standing.holds(actor, object, permission)
 }

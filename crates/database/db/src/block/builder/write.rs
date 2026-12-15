@@ -1057,7 +1057,6 @@ pub(crate) async fn write_delete_block_with_access(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 /// A composite with no field links and `status` (1 for an empty block, as
 /// a stamp is, 2 for a tombstone) on the document's heads, carrying
 /// `access`.
