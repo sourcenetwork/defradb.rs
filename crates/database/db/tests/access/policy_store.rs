@@ -288,3 +288,38 @@ fn a_collection_is_bound_to_its_owner_and_its_versions_chain() {
     })
     .unwrap()
 }
+
+#[test]
+fn a_later_version_is_signed_by_the_owner_and_follows_the_first() {
+    workers::block_on(async {
+        let db = local_db();
+        let owner = signed_by(1);
+        let id = db.add_dac_policy_as(&owner, FIRST).await.unwrap();
+        db.add_collection(
+            &owner,
+            &format!(r#"type Users @policy(id: "{id}", resource: "doc") {{ name: String }}"#),
+        )
+        .await
+        .unwrap();
+        let patch =
+            r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"age","Kind":"Int"}}]"#;
+        let refused = db
+            .patch_collection(&signed_by(2), patch, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("only the owner of collection Users publishes its versions"),
+            "{refused}"
+        );
+        db.patch_collection(&owner, patch, None).await.unwrap();
+        let lookup = db.policy_lookup(&id).await.unwrap().unwrap();
+        let chain = lookup.version_chains.values().next().unwrap();
+        assert_eq!(chain.in_force().len(), 2);
+        assert_eq!(
+            lookup.versions.values().copied().collect::<Vec<_>>(),
+            [0, 0]
+        );
+    })
+    .unwrap()
+}

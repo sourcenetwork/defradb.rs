@@ -139,7 +139,8 @@ impl HttpClient {
                 body_text.trim()
             )));
         }
-        Ok(response.json().await?)
+        let revision: acp::PolicyRevisionInfo = response.json().await?;
+        Ok(revision)
     }
 
     /// Every revision of `policy_id` the node holds.

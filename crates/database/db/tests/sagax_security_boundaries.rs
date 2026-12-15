@@ -24,7 +24,6 @@ use db::{
 };
 use defra_core::RequestContext;
 use document::{Document, NormalValue};
-use identity::Did;
 use query::doc_stream::DocStream;
 use query::error::{QueryError, Result as QueryResult, TransactionError};
 use query::fetcher::{DocFetcher, FetchByIdsResult, RawDocEntry, RawDocStream};
@@ -55,14 +54,6 @@ resources:
       - name: delete
         expr: reader
 "#;
-
-fn owner_did() -> Did {
-    Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap()
-}
-
-fn stranger_did() -> Did {
-    Did::new("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR").unwrap()
-}
 
 /// A request that carries its own signing key, so the policy it adds has a
 /// signed genesis.

@@ -47,11 +47,10 @@ impl RevisionBody {
     /// A genesis names no policy and follows nothing; every other revision
     /// names both and carries no nonce.
     pub fn is_well_formed(&self) -> bool {
-        match (&self.policy, &self.follows, &self.nonce) {
-            (None, None, Some(_)) => true,
-            (Some(_), Some(_), None) => true,
-            _ => false,
-        }
+        matches!(
+            (&self.policy, &self.follows, &self.nonce),
+            (None, None, Some(_)) | (Some(_), Some(_), None)
+        )
     }
 }
 
