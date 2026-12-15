@@ -6158,6 +6158,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "relationship-log"
+version = "0.5.0"
+dependencies = [
+ "proptest",
+ "rapidhash",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "replication-filter"
 version = "0.5.0"
 dependencies = [

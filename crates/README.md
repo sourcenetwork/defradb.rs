@@ -16,7 +16,7 @@ flowchart TB
     surfaces["<b>Surfaces</b><br/>http · wasm · p2p-adapter"]
     database["<b>Database</b><br/>db · replication-filter · pinc · p2p · kms · pg-compat"]
     engine["<b>Engine</b><br/>query · acp · datastore · blockstore · storage"]
-    blocks["<b>Building blocks</b><br/>crdt · inputs · orbis · telemetry · zanzibar · document · identity · net · chunk-split · car"]
+    blocks["<b>Building blocks</b><br/>crdt · inputs · orbis · telemetry · zanzibar · document · identity · net · chunk-split · car · relationship-log"]
     foundation["<b>Foundation</b><br/>edge · events · schema · crypto · defra-core · lens · workers · keyring · cursor · defra-version · prolly"]
 
     entry --> surfaces --> database --> engine --> blocks --> foundation
@@ -30,7 +30,7 @@ flowchart TB
 | [Surfaces](surfaces/README.md) | [http](surfaces/http) · [wasm](surfaces/wasm) · [p2p-adapter](surfaces/p2p-adapter) |
 | [Database](database/README.md) | [db](database/db) · [replication-filter](database/replication-filter) · [pinc](database/pinc) · [p2p](database/p2p) · [kms](database/kms) · [pg-compat](database/pg-compat) |
 | [Engine](engine/README.md) | [query](engine/query) · [acp](engine/acp) · [datastore](engine/datastore) · [blockstore](engine/blockstore) · [storage](engine/storage) |
-| [Building blocks](building-blocks/README.md) | [crdt](building-blocks/crdt) · [inputs](building-blocks/inputs) · [orbis](building-blocks/orbis) · [telemetry](building-blocks/telemetry) · [zanzibar](building-blocks/zanzibar) · [document](building-blocks/document) · [identity](building-blocks/identity) · [net](building-blocks/net) · [chunk-split](building-blocks/chunk-split) · [car](building-blocks/car) |
+| [Building blocks](building-blocks/README.md) | [crdt](building-blocks/crdt) · [inputs](building-blocks/inputs) · [orbis](building-blocks/orbis) · [telemetry](building-blocks/telemetry) · [zanzibar](building-blocks/zanzibar) · [document](building-blocks/document) · [identity](building-blocks/identity) · [net](building-blocks/net) · [chunk-split](building-blocks/chunk-split) · [car](building-blocks/car) · [relationship-log](building-blocks/relationship-log) |
 | [Foundation](foundation/README.md) | [edge](foundation/edge) · [events](foundation/events) · [schema](foundation/schema) · [crypto](foundation/crypto) · [defra-core](foundation/defra-core) · [lens](foundation/lens) · [workers](foundation/workers) · [keyring](foundation/keyring) · [cursor](foundation/cursor) · [defra-version](foundation/defra-version) · [prolly](foundation/prolly) |
 
 ### Find a crate
@@ -68,6 +68,7 @@ flowchart TB
 | [pinc](database/pinc) | Database |
 | [prolly](foundation/prolly) | Foundation |
 | [query](engine/query) | Engine |
+| [relationship-log](building-blocks/relationship-log) | Building blocks |
 | [replication-filter](database/replication-filter) | Database |
 | [schema](foundation/schema) | Foundation |
 | [storage](engine/storage) | Engine |

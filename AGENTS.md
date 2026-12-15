@@ -95,7 +95,8 @@ crates/
 │   ├── identity/           # Identity and JWT management
 │   ├── net/                # HTTP, TLS and gRPC on nuclei sockets: server loop, HTTP client, gRPC channel
 │   ├── chunk-split/        # @chunk splitter
-│   └── car/                # Backup archives: zstd-framed CARv1, records, seek table
+│   ├── car/                # Backup archives: zstd-framed CARv1, records, seek table
+│   └── relationship-log/   # The valid set of a policy's relationship log: tiers, withdrawal, tuples
 └── foundation/
     ├── edge/               # The network runtime behind a narrow handle
     ├── events/             # Pub/sub event bus (subscriptions)

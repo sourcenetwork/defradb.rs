@@ -8,6 +8,7 @@ members = [
     "crates/foundation/schema",
     "crates/building-blocks/chunk-split",
     "crates/building-blocks/car",
+    "crates/building-blocks/relationship-log",
     "crates/foundation/prolly",
     "crates/engine/query",
     "crates/building-blocks/document",

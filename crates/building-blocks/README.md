@@ -16,3 +16,4 @@ or its engine.
 | [net](net) | HTTP, TLS and gRPC on nuclei sockets |
 | [chunk-split](chunk-split) | `@chunk` splitter |
 | [car](car) | Backup archives: zstd-framed CARv1, records, seek table |
+| [relationship-log](relationship-log) | The valid set of a policy's relationship log: which operations count, which are final, the tuples |
