@@ -20,6 +20,7 @@ mod ddl_under_writes;
 mod delete;
 mod dynamic_fulltext;
 mod failed_backfill;
+mod foreign_key_prefix;
 mod get;
 mod group_order;
 mod index_offset_limit;

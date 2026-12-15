@@ -361,6 +361,13 @@ An aggregate over two array fields (`total: SUM(testScores: {}, pageRatings: {})
 
 Array fields can be selected inside `GROUP` of a `groupBy: [name]` query, and `groupBy: [favouriteIntegers]` groups docs whose arrays are element-wise equal.
 
+# `defra.query.join.composite_fk`: Relations work with composite foreign-key indexes
+
+- **Parents:** ["go.query.one_to_many.join", "go.query.one_to_one.join"]
+- **Scenarios:** ["index::foreign_key_prefix::a_single_parent_uses_its_composite_fk_index", "index::foreign_key_prefix::a_secondary_one_to_one_uses_its_composite_fk_index", "index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans"]
+
+A relation query returns the same matching documents when the child foreign key is the first field of a composite index as it does with a single-field index. This includes a single selected parent, reverse one-to-one lookups and exhaustive joins that include documents without a matching relation. Unrelated foreign keys do not contribute rows, and the lookup does not fail because the remaining index fields were not supplied.
+
 # `go.query.one_to_many.join`: Resolving the relation in both directions
 
 - **Parents:** ["go.query.one_to_many"]
