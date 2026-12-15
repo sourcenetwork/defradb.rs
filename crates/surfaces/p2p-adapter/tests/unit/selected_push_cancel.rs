@@ -16,7 +16,7 @@ const SELECTED: usize = 200;
 type Fixture = (
     workers::Pool,
     edge::Edge,
-    Arc<db::DB<storage::RegolithStore>>,
+    Arc<db::DB>,
     Vec<(String, String)>,
 );
 

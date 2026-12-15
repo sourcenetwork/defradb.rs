@@ -292,13 +292,10 @@ fn a_node_reports_the_queries_it_compiled() {
     ];
     actions.extend(documents("db"));
     actions.extend([shape_request(), shape_request(), shape_request()]);
-    actions.push(
-        CompiledQueryReport {
-            expected_data: m::object(json!({ "enabled": true, "answered": 3, "prepared": 1 })),
-            ..Default::default()
-        }
-        .into(),
-    );
+    actions.push(report(
+        "db",
+        json!({ "enabled": true, "answered": 3, "prepared": 1 }),
+    ));
     actions.push(
         CompiledQueryReport {
             expected_data: json!({ "enabled": false }),
@@ -561,6 +558,30 @@ fn a_node_on_disk_keeps_its_compiled_queries_across_a_restart() {
         "db",
         json!({ "loaded": m::at_least(1), "prepared": 0 }),
     ));
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: actions.into_iter().map(Into::into).collect(),
+        client_types: Some(&[ClientType::InProcess]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// Each restart closes the node, maybe with a compiled-query round still running on a blocking
+/// thread, and opens it again at once on the same store (#4109).
+#[test]
+#[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+fn a_node_reopened_on_its_store_at_once_finds_its_compiled_queries_free() {
+    let mut actions: Vec<Actions> = vec![on_disk().into()];
+    actions.extend(readings("db"));
+    for _ in 0..20 {
+        actions.extend([
+            compiling_request("db"),
+            compiling_request("db"),
+            Restart::default().into(),
+        ]);
+    }
+    actions.push(compiling_request("db"));
     TestCase {
         id: integration_test::scenario_id!(),
         actions: actions.into_iter().map(Into::into).collect(),

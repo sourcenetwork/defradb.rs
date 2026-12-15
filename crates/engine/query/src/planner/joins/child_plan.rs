@@ -70,7 +70,24 @@ impl Planner {
             // Self-reference: target is the same collection as parent
             Arc::new(parent_collection.clone())
         } else {
-            self.get_collection(target_collection_id)
+            let by_collection_set = match &relation_field.kind {
+                schema::FieldKind::SelfRef { relative_id, .. } => {
+                    parent_collection.collection_set.as_ref().and_then(|p_set| {
+                        self.collections.values().find_map(|coll| {
+                            coll.collection_set
+                                .as_ref()
+                                .is_some_and(|set| {
+                                    set.collection_set_id == p_set.collection_set_id
+                                        && set.relative_id.to_string() == *relative_id
+                                })
+                                .then(|| coll.clone())
+                        })
+                    })
+                }
+                _ => None,
+            };
+            by_collection_set
+                .or_else(|| self.get_collection(target_collection_id))
                 .or_else(|| {
                     // CID lookup failed - try to find target by matching relation_name.
                     // Handles CID mismatch from circular schema set-based versioning.

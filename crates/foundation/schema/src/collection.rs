@@ -217,6 +217,17 @@ pub struct CollectionVersion {
     #[serde(rename = "ChunkOf", default, skip_serializing_if = "Option::is_none")]
     pub chunk_of: Option<ChunkSource>,
 
+    /// Deterministic generation token for a switched chunk collection version.
+    ///
+    /// Absent on the initial version (generation 0) and on every non-chunk
+    /// collection, so their serialized definitions and CIDs stay unchanged.
+    #[serde(
+        rename = "EmbeddingGeneration",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub embedding_generation: Option<String>,
+
     /// Sequential short ID for storage prefixes (matches Go's monotonic counter).
     ///
     /// Not serialized — stored separately in system store at /collection/shortID/{collection_id}.
@@ -276,6 +287,7 @@ impl CollectionVersion {
             vector_embeddings: Vec::new(),
             chunked_fields: Vec::new(),
             chunk_of: None,
+            embedding_generation: None,
             root_id: 0,
         }
     }

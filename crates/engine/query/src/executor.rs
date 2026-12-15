@@ -1018,6 +1018,32 @@ pub trait QueryExecutor: MaybeSendSync {
         Ok(())
     }
 
+    /// [`Self::check_node_access_as`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        _collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        self.check_node_access_as(context, permission).await
+    }
+
+    /// The core's access check for opening a GraphQL subscription: checks
+    /// `get-collection` on every collection the subscription reads (root,
+    /// relations, joins and filters), falling back to `node#get-collection`
+    /// when the subscription names no single collection (e.g. `_commits`).
+    async fn check_subscription_access_as(
+        &self,
+        context: &RequestContext,
+        _query: &str,
+        _variables: Option<&serde_json::Value>,
+        _operation_name: Option<&str>,
+    ) -> crate::Result<()> {
+        self.check_node_access_as(context, acp::nac::NodePermission::CollectionGet)
+            .await
+    }
+
     /// [`TransactionRegistry::nac_status_as`](crate::txn::TransactionRegistry::nac_status_as).
     async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         let _ = context;
@@ -1093,6 +1119,36 @@ pub trait QueryExecutor: MaybeSendSync {
         target_actor: &str,
     ) -> crate::Result<bool> {
         let _ = (context, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported by this executor",
+        )
+        .into())
+    }
+
+    /// [`TransactionRegistry::add_nac_collection_relationship_as`](crate::txn::TransactionRegistry::add_nac_collection_relationship_as).
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported by this executor",
+        )
+        .into())
+    }
+
+    /// [`TransactionRegistry::delete_nac_collection_relationship_as`](crate::txn::TransactionRegistry::delete_nac_collection_relationship_as).
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
         Err(TransactionError::not_supported(
             "node access control is not supported by this executor",
         )

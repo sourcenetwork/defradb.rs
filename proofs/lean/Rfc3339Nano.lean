@@ -16,7 +16,7 @@ Rust owner: crates/building-blocks/document/src/encoding.rs `trim_rfc3339_traili
 (the trim of the digits between the dot and the zone) and
 `format_time_rfc3339_nano` (which skips the fraction when the nanoseconds
 are zero). Mutation responses use it since c41d3bf82; the tests are
-crates/building-blocks/document/tests/encoding_tests.rs and the mutation DateTime scenarios.
+crates/building-blocks/document/tests/integration/encoding_tests.rs and the mutation DateTime scenarios.
 The model works on the fraction digits as a list of characters: it proves the
 trim, not how the Rust code finds the dot and the zone in the string.
 -/

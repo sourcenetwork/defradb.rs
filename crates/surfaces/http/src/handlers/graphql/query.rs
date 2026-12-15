@@ -38,7 +38,7 @@ use crate::identity_extractor::ExtractIdentity;
 use crate::query_context::{
     execute_in_txn_with_context, execute_with_context, execute_with_resolved_context,
 };
-use crate::router::{AppState, NodePermission};
+use crate::router::AppState;
 
 use super::streamed::json_response;
 use super::TX_HEADER_NAME;
@@ -353,7 +353,12 @@ pub async fn graphql_transactional(
     if subscription && wants_sse(&headers) {
         state
             .executor
-            .check_node_access_as(&identity.context(), NodePermission::CollectionGet)
+            .check_subscription_access_as(
+                &identity.context(),
+                &request.query,
+                request.variables.as_ref(),
+                request.operation_name.as_deref(),
+            )
             .await
             .map_err(|error| http_error_from_backend_message(error.to_string()))?;
         // Validate before opening the stream. The per-event path enforces the

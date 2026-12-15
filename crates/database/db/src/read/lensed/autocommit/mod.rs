@@ -20,36 +20,34 @@ use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
 use query::runner::{DocFetcher, FetchByIdsResult};
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 
 use crate::database::DB;
 
-use migration_cache::MigrationCache;
+use migration_cache::{MigrationCache, MigrationsPresent};
 
 /// Document fetcher that auto-commits and applies lens migrations.
 ///
 /// Combines the auto-commit behavior of AutoCommitFetcher with lens
 /// migration support from LensedDocFetcher.
-pub struct LensedAutoCommitFetcher<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+pub struct LensedAutoCommitFetcher {
+    db: Arc<DB>,
     /// Migration contexts keyed by `"{collection_id}:{version_id}"`, as one
     /// snapshot per committed migration-graph generation.
     migration_cache: MigrationCache,
+    /// Whether a collection has any lens migration, keyed by
+    /// `"{collection_id}:{version_id}"`, as one snapshot per committed schema
+    /// version: the check a raw stream makes on its own snapshot.
+    migrations_present: MigrationsPresent,
     index_dedup_limit: usize,
 }
 
-impl<S> LensedAutoCommitFetcher<S>
-where
-    S: Store,
-{
+impl LensedAutoCommitFetcher {
     /// Create a new lensed auto-committing fetcher.
-    pub fn new(db: Arc<DB<S>>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         Self {
             db,
             migration_cache: MigrationCache::default(),
+            migrations_present: MigrationsPresent::default(),
             index_dedup_limit: crate::read::sagax_raw::MAX_INDEX_DEDUP_IDS,
         }
     }
@@ -69,6 +67,7 @@ where
         Self {
             db: self.db.clone(),
             migration_cache: MigrationCache::default(),
+            migrations_present: MigrationsPresent::default(),
             index_dedup_limit: self.index_dedup_limit,
         }
     }
@@ -76,10 +75,11 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocFetcher for LensedAutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl DocFetcher for LensedAutoCommitFetcher {
+    fn nac_enabled(&self) -> bool {
+        self.db.nac_manager().is_some()
+    }
+
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,
@@ -366,53 +366,7 @@ where
         let txn = self.db.new_txn(true).await.map_err(|e| {
             query::error::QueryError::execution(format!("failed to create txn: {}", e))
         })?;
-        let (collection, datastore, _) =
-            crate::collection::loader::get_collection_with_lazy_load_query(&txn, collection_name)
-                .await?;
-
-        let short_id = collection.resolved_root_id();
-        let index_manager = crate::index::IndexManager::from_indexes(
-            short_id,
-            collection.schema(),
-            collection.write_indexes(),
-            collection.crdts(),
-        )
-        .map_err(|e| {
-            query::error::QueryError::execution(format!("failed to create index manager: {}", e))
-        })?;
-
-        let idx_name = collection.fulltext_index_for_query(field_name)?;
-        let ft_index = index_manager
-            .get_index(&idx_name)
-            .and_then(|idx| idx.as_fulltext())
-            .ok_or_else(|| {
-                query::error::QueryError::execution(format!(
-                    "fulltext index for field '{}' not found on collection '{}'",
-                    field_name, collection_name
-                ))
-            })?;
-
-        let result = match ft_index.search_scored(&datastore, query).await {
-            Ok(scores) => match txn.systemstore() {
-                Ok(systemstore) => crate::docid::map::resolve_doc_id_scores(&systemstore, scores)
-                    .await
-                    .map_err(|e| {
-                        query::error::QueryError::execution(format!(
-                            "doc ID resolution error: {}",
-                            e
-                        ))
-                    }),
-                Err(e) => Err(query::error::QueryError::execution(format!(
-                    "failed to get systemstore: {}",
-                    e
-                ))),
-            },
-            Err(e) => Err(query::error::QueryError::execution(format!(
-                "fulltext search error: {}",
-                e
-            ))),
-        };
-
+        let result = crate::read::fulltext::search(&txn, collection_name, field_name, query).await;
         let _ = txn.discard();
         result
     }
@@ -441,15 +395,40 @@ where
     async fn open_raw_collection_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
     ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
-        let scope =
-            crate::read::sagax_raw::AutocommitScope::begin(&self.db, collection_name).await?;
-        if self.load_migration_context(scope.collection()).await?.1 {
-            scope.discard();
+        let Some(scope) = crate::read::sagax_raw::AutocommitScope::begin(
+            &self.db,
+            collection_name,
+            expected_version_id,
+        )
+        .await?
+        else {
             return Ok(None);
+        };
+        let schema_version = match scope.schema_version().await {
+            Ok(version) => version,
+            Err(err) => {
+                scope.discard();
+                return Err(err);
+            }
+        };
+        match self
+            .has_migrations_in_systemstore(scope.systemstore(), scope.collection(), schema_version)
+            .await
+        {
+            Ok(false) => {}
+            Ok(true) => {
+                scope.discard();
+                return Ok(None);
+            }
+            Err(err) => {
+                scope.discard();
+                return Err(err);
+            }
         }
         scope
             .collection_stream(show_deleted, need_doc_id, limit_hint)
@@ -459,16 +438,41 @@ where
     async fn open_raw_index_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         params: &IndexScanParams,
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
     ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
-        let scope =
-            crate::read::sagax_raw::AutocommitScope::begin(&self.db, collection_name).await?;
-        if self.load_migration_context(scope.collection()).await?.1 {
-            scope.discard();
+        let Some(scope) = crate::read::sagax_raw::AutocommitScope::begin(
+            &self.db,
+            collection_name,
+            expected_version_id,
+        )
+        .await?
+        else {
             return Ok(None);
+        };
+        let schema_version = match scope.schema_version().await {
+            Ok(version) => version,
+            Err(err) => {
+                scope.discard();
+                return Err(err);
+            }
+        };
+        match self
+            .has_migrations_in_systemstore(scope.systemstore(), scope.collection(), schema_version)
+            .await
+        {
+            Ok(false) => {}
+            Ok(true) => {
+                scope.discard();
+                return Ok(None);
+            }
+            Err(err) => {
+                scope.discard();
+                return Err(err);
+            }
         }
         scope
             .index_stream(

@@ -19,7 +19,7 @@ fn acting(did: Option<&str>) -> RequestContext {
 
 /// Whether a request in `context` reaches transaction `handle`.
 async fn reaches(
-    registry: &DbTransactionRegistry<RegolithStore>,
+    registry: &DbTransactionRegistry,
     context: &RequestContext,
     handle: &TransactionHandle,
 ) -> bool {

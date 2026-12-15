@@ -24,7 +24,7 @@ fn make_payload(size: usize, seed: u8) -> Vec<u8> {
         .collect()
 }
 
-fn make_blockstore() -> DefraBlockstore<RegolithStore> {
+fn make_blockstore() -> DefraBlockstore {
     DefraBlockstore::new(Arc::new(RegolithStore::in_memory().unwrap()), false)
 }
 

@@ -42,10 +42,7 @@ impl AccessHooks {
         self
     }
 
-    pub(crate) fn install<S>(&self, database: &db::DB<S>)
-    where
-        S: storage::corekv::Store,
-    {
+    pub(crate) fn install(&self, database: &db::DB) {
         let governance = MergeGovernance::new(self.governed.iter().cloned());
         database.set_merge_governance(match &self.merge {
             Some(validator) => governance.with_validator(validator.clone()),

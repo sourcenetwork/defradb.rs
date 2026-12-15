@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use datastore::NamespaceView;
 use schema::CollectionVersion;
-use storage::corekv::{Key, Store};
+use storage::corekv::Key;
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
 use tracing::{error, warn};
 
@@ -50,6 +50,7 @@ pub(crate) fn same_schema_except_indexes(
         vector_embeddings: left_vector_embeddings,
         chunked_fields: left_chunked_fields,
         chunk_of: left_chunk_of,
+        embedding_generation: left_embedding_generation,
         root_id: left_root_id,
     } = left;
     let CollectionVersion {
@@ -79,6 +80,7 @@ pub(crate) fn same_schema_except_indexes(
         vector_embeddings: right_vector_embeddings,
         chunked_fields: right_chunked_fields,
         chunk_of: right_chunk_of,
+        embedding_generation: right_embedding_generation,
         root_id: right_root_id,
     } = right;
 
@@ -107,6 +109,7 @@ pub(crate) fn same_schema_except_indexes(
         && left_vector_embeddings == right_vector_embeddings
         && left_chunked_fields == right_chunked_fields
         && left_chunk_of == right_chunk_of
+        && left_embedding_generation == right_embedding_generation
         && left_root_id == right_root_id
 }
 
@@ -336,8 +339,35 @@ async fn load_collection_from_systemstore_impl(
         None => return Ok(None),
     };
 
-    // Step 2: Get full schema from /collection/id/{version_id}
-    let collection_key = CollectionKey::new(&version_id);
+    load_collection_by_version_id(systemstore, name, &version_id, expected).await
+}
+
+/// A pin carries the planner's schema, which omits dynamic full-text indexes.
+/// A transaction's other cached handles may also lack index statuses. Read
+/// the full definition and statuses at the snapshot that holds the postings.
+pub(crate) async fn load_collection_for_fulltext(
+    txn: &DbTxn,
+    systemstore: &NamespaceView,
+    name: &str,
+) -> query::error::Result<Collection> {
+    let collection = if let Some(pin) = txn.pinned_collection(name) {
+        let expected = txn.shared_collection_by_version_id(pin.version_id());
+        load_collection_by_version_id(systemstore, name, pin.version_id(), expected.as_ref())
+            .await?
+    } else {
+        let expected = txn.shared_collection(name);
+        load_collection_from_systemstore_impl(systemstore, name, expected.as_ref()).await?
+    };
+    collection.ok_or_else(|| query::error::QueryError::collection_not_found(name))
+}
+
+async fn load_collection_by_version_id(
+    systemstore: &NamespaceView,
+    name: &str,
+    version_id: &str,
+    expected: Option<&Collection>,
+) -> query::error::Result<Option<Collection>> {
+    let collection_key = CollectionKey::new(version_id);
 
     match systemstore
         .get(&collection_key.bytes())
@@ -353,7 +383,7 @@ async fn load_collection_from_systemstore_impl(
         })? {
         Some(data) => {
             if let Some(expected) = expected {
-                if wire_matches_expected(expected, &version_id, &data) {
+                if wire_matches_expected(expected, version_id, &data) {
                     let root_id = crate::collection::load_persisted_collection_short_id(
                         systemstore,
                         &expected.schema().collection_id,
@@ -417,11 +447,10 @@ async fn load_collection_from_systemstore_impl(
             )))
         }
         None => {
-            // version_id found but schema missing - inconsistent state
             warn!(
                 collection_name = %name,
                 version_id = %version_id,
-                "Collection name mapping exists but schema definition not found"
+                "Collection schema definition not found"
             );
             Ok(None)
         }
@@ -451,24 +480,18 @@ pub(crate) fn exact_schema_wire_matches(
 ///
 /// Returns the collection, datastore, and systemstore (for DocID <-> short-ID
 /// resolution) for document operations.
-pub async fn get_collection_with_lazy_load<S>(
-    txn: &DbTxn<S>,
+pub async fn get_collection_with_lazy_load(
+    txn: &DbTxn,
     collection_name: &str,
-) -> crate::Result<(Collection, NamespaceView, NamespaceView)>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<(Collection, NamespaceView, NamespaceView)> {
     get_collection_with_lazy_load_query(txn, collection_name)
         .await
         .map_err(crate::Error::QueryBoundary)
 }
-pub(crate) async fn get_collection_with_lazy_load_query<S>(
-    txn: &DbTxn<S>,
+pub(crate) async fn get_collection_with_lazy_load_query(
+    txn: &DbTxn,
     collection_name: &str,
-) -> query::error::Result<(Collection, NamespaceView, NamespaceView)>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<(Collection, NamespaceView, NamespaceView)> {
     let systemstore = txn.systemstore().map_err(|e| {
         query::error::QueryError::execution(format!(
             "failed to get systemstore for collection '{}': {}",
@@ -487,14 +510,11 @@ where
     Ok((collection, datastore, systemstore))
 }
 
-pub(crate) async fn query_collection<S>(
-    txn: &DbTxn<S>,
+pub(crate) async fn query_collection(
+    txn: &DbTxn,
     systemstore: &NamespaceView,
     collection_name: &str,
-) -> query::error::Result<Option<Collection>>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Option<Collection>> {
     if let Some(collection) = txn.cached_collection(collection_name) {
         return Ok(Some(collection));
     }
@@ -523,24 +543,18 @@ where
 ///
 /// Returns the collection, datastore, systemstore, and IndexManager for
 /// document operations.
-pub async fn get_collection_with_index_manager<S>(
-    txn: &DbTxn<S>,
+pub async fn get_collection_with_index_manager(
+    txn: &DbTxn,
     collection_name: &str,
-) -> crate::Result<(Collection, NamespaceView, NamespaceView, IndexManager)>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<(Collection, NamespaceView, NamespaceView, IndexManager)> {
     get_collection_with_index_manager_query(txn, collection_name)
         .await
         .map_err(crate::Error::QueryBoundary)
 }
-pub(crate) async fn get_collection_with_index_manager_query<S>(
-    txn: &DbTxn<S>,
+pub(crate) async fn get_collection_with_index_manager_query(
+    txn: &DbTxn,
     collection_name: &str,
-) -> query::error::Result<(Collection, NamespaceView, NamespaceView, IndexManager)>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<(Collection, NamespaceView, NamespaceView, IndexManager)> {
     let (collection, datastore, systemstore) =
         get_collection_with_lazy_load_query(txn, collection_name).await?;
 
@@ -567,6 +581,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{exact_schema_wire_matches, same_schema_except_indexes};
     use crate::collection::Collection;
     use schema::{CollectionVersion, IndexDescription};
@@ -629,7 +645,7 @@ mod tests {
     #[test]
     fn a_loaded_index_manager_shares_the_database_vector_caches() {
         workers::block_on(async {
-            let db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+            let db = Arc::new(crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
             db.add_collection(
                 &defra_core::RequestContext::ambient(),
                 r#"type Embeddings {

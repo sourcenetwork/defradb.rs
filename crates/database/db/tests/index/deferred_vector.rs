@@ -29,7 +29,7 @@ fn sdl(maintenance: &str) -> String {
 }
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     queries: Arc<dyn QueryExecutor>,
 }
 
@@ -283,7 +283,7 @@ fn a_write_past_the_pending_limit_updates_the_graph_itself() {
 fn concurrent_deferred_writers_do_not_conflict() {
     workers::block_on(async {
         let node = Node::deferred().await;
-        let stats = |db: &DB<RegolithStore>| {
+        let stats = |db: &DB| {
             db.store()
                 .transaction_stats_handle()
                 .expect("regolith reports its transaction statistics")

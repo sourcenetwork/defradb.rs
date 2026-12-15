@@ -390,6 +390,41 @@ fn merging_from_any_critical_block_matches_a_full_replay() {
     assert!(checked > 100, "only {checked} merges had a critical block");
 }
 
+#[test]
+fn a_base_span_checks_the_signed_index_width() {
+    let limit = isize::MAX as usize;
+    assert_eq!(BaseSpan::checked(0).map(|span| span.0), Some(0));
+    assert_eq!(BaseSpan::checked(limit).map(|span| span.0), Some(limit));
+    assert!(BaseSpan::checked(limit + 1).is_none());
+}
+
+#[test]
+fn a_base_too_wide_to_be_a_span_asks_for_a_full_replay() {
+    let after = [block(2, &[1], vec![ins(0, "x")])];
+    assert_eq!(merge_text("", usize::MAX, &after, &[2]).unwrap(), None);
+}
+
+/// The signed span accepts its exact limit; one more still fits usize but
+/// requires full replay. Deleting the placeholder keeps the competing
+/// insertion observable even without overflow checks.
+#[test]
+fn a_base_past_the_signed_span_asks_for_a_full_replay() {
+    let after = [
+        block(2, &[1], vec![del(0, u64::MAX)]),
+        block(3, &[1], vec![ins(0, "x")]),
+    ];
+    assert_eq!(
+        merge_text("", isize::MAX as usize, &after, &[3])
+            .unwrap()
+            .as_deref(),
+        Some("x")
+    );
+    assert_eq!(
+        merge_text("", isize::MAX as usize + 1, &after, &[3]).unwrap(),
+        None
+    );
+}
+
 /// A stored text that is not what the blocks leave, or a block that already
 /// builds on the one merged, sends the caller to a full replay.
 #[test]
@@ -442,7 +477,7 @@ fn a_merge_over_a_long_text_splits_its_span_only_where_edits_land() {
         block(2, &[1], vec![ins(500_000, "x"), del(10, 5)]),
         block(3, &[1], vec![ins(999_999, "y"), del(0, 1)]),
     ];
-    let (tree, _) = build(&after, Some(base)).unwrap();
+    let (tree, _) = build(&after, BaseSpan::checked(base)).unwrap();
     assert!(tree.nodes.len() <= 12, "{} nodes", tree.nodes.len());
 
     let mut current = String::new();

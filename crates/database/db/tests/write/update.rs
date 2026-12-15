@@ -484,3 +484,66 @@ fn update_reads_fresh_values_in_the_transaction_that_writes_them() {
     })
     .unwrap()
 }
+
+/// A document holding DateTime arrays reads back from storage in the schema's
+/// vocabulary, so updating an unrelated field does not have to restate them and
+/// leaves them unchanged.
+#[test]
+fn updating_an_unrelated_field_preserves_stored_datetime_arrays() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).expect("create db"));
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            r#"type Event { name: String at: [DateTime!] maybe: [DateTime] }"#,
+        )
+        .await
+        .expect("schema");
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+
+        let at = chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z").unwrap();
+        let maybe = chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00.1Z").unwrap();
+        let mut doc = Document::new(parsed(
+            r#"type Event { name: String at: [DateTime!] maybe: [DateTime] }"#,
+        ));
+        doc.set("name", NormalValue::String("before".to_string()))
+            .unwrap();
+        doc.set("at", NormalValue::TimeArray(vec![at])).unwrap();
+        doc.set(
+            "maybe",
+            NormalValue::NillableTimeElementArray(vec![None, Some(maybe)]),
+        )
+        .unwrap();
+        let created = mutator.create("Event", doc).await.expect("create");
+
+        let mut read = mutator
+            .get_for_update("Event", &created.doc_id)
+            .await
+            .expect("read")
+            .expect("document");
+        read.set("name", NormalValue::String("after".to_string()))
+            .unwrap();
+        mutator
+            .update("Event", read, RapidHashSet::from_iter(["name".to_string()]))
+            .await
+            .expect("updating an unrelated field");
+
+        let final_doc = mutator
+            .get_for_update("Event", &created.doc_id)
+            .await
+            .expect("reread")
+            .expect("document");
+        assert_eq!(final_doc.get("at"), Some(&NormalValue::TimeArray(vec![at])));
+        assert_eq!(
+            final_doc.get("maybe"),
+            Some(&NormalValue::NillableTimeElementArray(vec![
+                None,
+                Some(maybe)
+            ]))
+        );
+        assert_eq!(
+            final_doc.get("name"),
+            Some(&NormalValue::String("after".to_string()))
+        );
+    })
+    .unwrap()
+}

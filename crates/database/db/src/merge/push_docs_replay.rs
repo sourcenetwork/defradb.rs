@@ -64,14 +64,11 @@ pub struct OwnedReplayDocumentFailure {
 }
 
 /// Persist the receiver hint before crossing the legacy string error boundary.
-pub async fn persist_retry_after<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+pub async fn persist_retry_after(
+    peerstore: &storage::stores::Peerstore,
     peer_id: &PeerId,
     reply: &PushLogReply,
-) -> crate::Result<()>
-where
-    S: storage::corekv::Store + 'static,
-{
+) -> crate::Result<()> {
     let Some(delay) = reply.retry_after() else {
         return Ok(());
     };
@@ -83,13 +80,10 @@ where
         .map_err(|error| format!("failed to persist receiver retry-after: {error}"))?)
 }
 
-pub async fn remaining_retry_after<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+pub async fn remaining_retry_after(
+    peerstore: &storage::stores::Peerstore,
     peer_id: &PeerId,
-) -> crate::Result<Option<Duration>>
-where
-    S: storage::corekv::Store + 'static,
-{
+) -> crate::Result<Option<Duration>> {
     let peer = peer_id.as_str().to_owned();
     let Some(bytes) = peerstore
         .run(move |peerstore| async move { peerstore.get_retry_info(&peer).await })
@@ -107,24 +101,18 @@ where
         .filter(|delay| !delay.is_zero()))
 }
 
-pub async fn check_retry_admission<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+pub async fn check_retry_admission(
+    peerstore: &storage::stores::Peerstore,
     peer_id: &PeerId,
-) -> crate::Result<()>
-where
-    S: storage::corekv::Store + 'static,
-{
+) -> crate::Result<()> {
     check_retry_admission_merge(peerstore, peer_id)
         .await
         .map_err(crate::Error::from)
 }
-pub(crate) async fn check_retry_admission_merge<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+pub(crate) async fn check_retry_admission_merge(
+    peerstore: &storage::stores::Peerstore,
     peer_id: &PeerId,
-) -> Result<(), ReplayPushSendError>
-where
-    S: storage::corekv::Store + 'static,
-{
+) -> Result<(), ReplayPushSendError> {
     match remaining_retry_after(peerstore, peer_id)
         .await
         .map_err(|error| ReplayPushSendError::Persistence(error.to_string()))?
@@ -140,15 +128,12 @@ where
 /// before the replay notices that its attempted heads are stale. Refreshing
 /// the replay generation then finds no marker to own and leaves the document
 /// to the live push instead of recreating a delayed retry.
-pub async fn persist_owned_replay_failures<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+pub async fn persist_owned_replay_failures(
+    peerstore: &storage::stores::Peerstore,
     peer_id: &PeerId,
     install_incarnation: u64,
     failures: &[OwnedReplayDocumentFailure],
-) -> crate::Result<()>
-where
-    S: storage::corekv::Store,
-{
+) -> crate::Result<()> {
     if failures.is_empty() {
         return Ok(());
     }

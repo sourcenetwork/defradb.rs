@@ -28,7 +28,7 @@ enum Other {
 
 #[derive(Default)]
 struct Script {
-    db: OnceCell<std::sync::Weak<DB<RacingStore>>>,
+    db: OnceCell<std::sync::Weak<DB>>,
     /// Committed together while an add stages what it creates.
     while_staging: SegQueue<Vec<Other>>,
     /// Committed together just before an add's engine transaction begins.
@@ -119,7 +119,7 @@ impl Store for RacingStore {
     }
 }
 
-fn racing_with(options: db::DbOptions) -> (Arc<DB<RacingStore>>, Arc<Script>) {
+fn racing_with(options: db::DbOptions) -> (Arc<DB>, Arc<Script>) {
     let script = Arc::new(Script::default());
     let store = RacingStore {
         inner: RegolithStore::in_memory().unwrap(),
@@ -130,7 +130,7 @@ fn racing_with(options: db::DbOptions) -> (Arc<DB<RacingStore>>, Arc<Script>) {
     (db, script)
 }
 
-fn racing() -> (Arc<DB<RacingStore>>, Arc<Script>) {
+fn racing() -> (Arc<DB>, Arc<Script>) {
     racing_with(db::DbOptions::default())
 }
 
@@ -313,9 +313,13 @@ fn an_add_whose_kept_collections_keep_changing_stops() {
     .unwrap()
 }
 
+/// The plain add re-runs its attempt on a lost commit, so it answers the
+/// refusal a fresh caller would get instead of passing the engine's conflict
+/// text on: the same definition added beside it is refused as existing, and
+/// the caller never sees "transaction conflict".
 #[test]
 #[mantra_macros::req_test("defra.collection_version.define.if_missing.concurrent")]
-fn without_the_option_a_lost_commit_is_a_conflict() {
+fn without_the_option_a_lost_commit_reruns_and_refuses_the_existing_collection() {
     workers::block_on(async {
         let (db, script) = racing();
         script.while_staging.push(vec![Other::Add(USERS)]);
@@ -332,11 +336,14 @@ fn without_the_option_a_lost_commit_is_a_conflict() {
             ),
             "{error:?}"
         );
+        assert_eq!(error.to_string(), "collection already exists. Name: Users");
         assert!(
-            error.to_string().contains("transaction conflict"),
+            !error.to_string().contains("transaction conflict"),
             "{error}"
         );
-        assert_eq!(script.transactions.load(Ordering::SeqCst), 0);
+        // One engine-retried transaction: the outer call, whose second attempt
+        // is the one that refuses.
+        assert_eq!(script.transactions.load(Ordering::SeqCst), 1);
     })
     .unwrap()
 }
@@ -530,7 +537,7 @@ impl DocumentACP for OutsideAcp {
     }
 }
 
-fn outside_acp(db: &DB<RacingStore>, script: &Arc<Script>) -> Arc<OutsideAcp> {
+fn outside_acp(db: &DB, script: &Arc<Script>) -> Arc<OutsideAcp> {
     let acp = Arc::new(OutsideAcp {
         inner: acp::LocalDocumentACP::new(Arc::new(acp::MemoryAcpStore::new())),
         script: Arc::clone(script),

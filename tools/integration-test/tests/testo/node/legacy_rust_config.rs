@@ -78,9 +78,17 @@ fn a_legacy_rust_config_starts_on_pinc() {
     ]);
     let config = cli::config::Config::load(&args).unwrap();
     assert_eq!(config.ignored_keys.len(), 23);
-    for key in ["p2p_addresses", "transport", "iroh_allowed_peers"] {
-        assert!(config.ignored_keys.contains(&format!(
-            "net.{key} is ignored: libp2p and iroh were removed; configure pinc using net.pinc_* settings"
-        )));
+    for warning in [
+        "net.p2p_addresses is ignored: set net.pinc_bind_addr and net.pinc_bind_port instead",
+        "net.transport is ignored: pinc is the only transport",
+        "net.max_msg_size is ignored: pinc has no equivalent setting",
+        "net.iroh_allowed_peers is empty and ignored; net.pinc_allowed_peers is unchanged",
+        "net.iroh_bind_addr is null and ignored; net.pinc_bind_addr is unchanged",
+        "net.iroh_bind_port is null and ignored; net.pinc_bind_port is unchanged",
+    ] {
+        assert!(
+            config.ignored_keys.iter().any(|actual| actual == warning),
+            "{warning}"
+        );
     }
 }

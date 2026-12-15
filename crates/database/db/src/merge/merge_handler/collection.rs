@@ -17,9 +17,8 @@ enum CollectionMergeFrame {
     },
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     fn has_merged_collection(&self, cid: &Cid) -> bool {
@@ -52,6 +51,41 @@ where
     }
 
     pub(crate) async fn process_collection_delta_merge(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        payload: &defra_core::block::CollectionDeltaPayload,
+        metadata: &BlockMetadata<'_>,
+        depth: usize,
+    ) -> std::result::Result<MergeOutcome, MergeError> {
+        if self.retry_inputs().is_some() {
+            return self
+                .process_collection_delta_once(cid, block, payload, metadata, depth)
+                .await;
+        }
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
+        let context = defra_core::RequestContext::default();
+        loop {
+            let handler = self.with_retry_inputs(Arc::clone(&retry_inputs));
+            match handler
+                .process_collection_delta_once(cid, block, payload, metadata, depth)
+                .await
+            {
+                Err(MergeError::NeedsInput(request)) => {
+                    retry_inputs
+                        .answer_wave(&request, |wave| {
+                            crate::write::prepare::resolve_inputs(&self.db, &context, wave)
+                        })
+                        .await
+                        .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn process_collection_delta_once(
         &self,
         cid: &Cid,
         block: &Block,
@@ -142,7 +176,9 @@ where
                         .await
                     {
                         Ok(outcome) => outcome,
-                        Err(error @ MergeError::HistoryRequired) => return Err(error),
+                        Err(error @ (MergeError::HistoryRequired | MergeError::NeedsInput(_))) => {
+                            return Err(error);
+                        }
                         Err(error) if !is_root => {
                             tracing::debug!(parent_cid = %cid, %error, "Parent collection merge failed");
                             continue;
@@ -276,6 +312,7 @@ where
                                     MergeError::HistoryRequired
                                         | MergeError::HistoryAborted(_)
                                         | MergeError::NeedsDecryptionKey(_)
+                                        | MergeError::NeedsInput(_)
                                         | MergeError::DepthExceeded { .. }
                                 ) {
                                     return Err(e);
@@ -504,7 +541,9 @@ where
                         .await
                     {
                         Ok(outcome) => outcome,
-                        Err(error @ MergeError::HistoryRequired) => return Err(error),
+                        Err(error @ (MergeError::HistoryRequired | MergeError::NeedsInput(_))) => {
+                            return Err(error);
+                        }
                         Err(error) if !is_root => {
                             tracing::debug!(parent_cid = %cid, %error, "Parent collection merge failed in batch");
                             continue;
@@ -653,6 +692,7 @@ where
                                 MergeError::HistoryRequired
                                     | MergeError::HistoryAborted(_)
                                     | MergeError::NeedsDecryptionKey(_)
+                                    | MergeError::NeedsInput(_)
                                     | MergeError::DepthExceeded { .. }
                             ) {
                                 return Err(e);

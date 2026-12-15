@@ -39,7 +39,9 @@ pub use embedding::*;
 pub use encrypted_index::*;
 pub use graphql_get::GraphqlGet;
 pub use http_auth::HttpAuth;
-pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub, WaitForCliHubRefusal};
+pub use hub::{
+    CliHub, HubSignal, StartCliHub, StopCliHub, WaitForCliHubCarriers, WaitForCliHubRefusal,
+};
 pub use index::*;
 pub use lens::*;
 pub use link::{
@@ -144,6 +146,7 @@ client_actions! {
         AddDocumentSubscription,
         AddLens,
         AddNACActorRelationship,
+        AddNACCollectionRelationship,
         AddReplicator,
         AddView,
         ChangeNACSourcePermission,
@@ -157,6 +160,7 @@ client_actions! {
         DeleteEncryptedIndex,
         DeleteIndex,
         DeleteNACActorRelationship,
+        DeleteNACCollectionRelationship,
         DeleteReplicator,
         DeleteWithFilter,
         DisableNAC,
@@ -165,6 +169,7 @@ client_actions! {
         ExportBackup,
         GetCollections,
         GetNACStatus,
+        GetNodeIdentity,
         HttpAuth,
         ImportBackup,
         IntrospectionRequest,
@@ -203,6 +208,7 @@ client_actions! {
     shared: [
         ParkedChunkReplay,
         LensFile,
+        CorruptCollectionDefinition,
         StartCliHub,
         StopCliHub,
         WaitForCliHubRefusal,
@@ -213,6 +219,7 @@ client_actions! {
         LinkOutOfRange,
         LinkReportedAgain,
         PeerPath,
+        WaitForCliHubCarriers,
         ArmCommitFault,
         StorageStats,
         CompiledQueryFiles,
@@ -237,7 +244,6 @@ client_actions! {
         Close,
         CrashCommit,
         EmbeddingModel,
-        GetNodeIdentity,
         ListAllEncryptedIndexes,
         NewNode,
         NodeVersion,

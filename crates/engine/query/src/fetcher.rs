@@ -281,6 +281,48 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// [`Self::check_verified_node_permissions`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_verified_collection_permissions(
+        &self,
+        _collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
+        self.check_verified_node_permissions(identity, permissions)
+            .await
+    }
+
+    /// Whether node access control is currently enabled on the backing node.
+    /// Defaults to `true` so fetchers that do not know remain fail-closed.
+    fn nac_enabled(&self) -> bool {
+        true
+    }
+
+    /// [`Self::check_node_permissions`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_collection_permissions(
+        &self,
+        _collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
+        self.check_node_permissions(identity, permissions).await
+    }
+
+    /// [`Self::check_bound_node_permissions`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_bound_collection_permissions(
+        &self,
+        _collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+        require_active: bool,
+    ) -> Result<Option<acp::nac::NodeDecision>> {
+        self.check_bound_node_permissions(identity, permissions, require_active)
+            .await
+    }
+
     /// Stage a source-scoped node grant in this transaction, when supported.
     async fn change_source_node_permission(
         &self,
@@ -844,25 +886,37 @@ pub trait DocFetcher: MaybeSendSync {
 
     /// Open a pull-based bounded raw collection stream without hydrating `Document` objects.
     ///
-    /// Returns `Ok(None)` when the fetcher does not expose raw storage bytes.
+    /// Implementations MUST verify on the snapshot-loaded collection that its
+    /// `version_id` equals `expected_version_id` and that it is eligible for raw
+    /// execution (`is_sagax_eligible_collection`); returning `Ok(None)` otherwise.
     async fn open_raw_collection_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
     ) -> Result<Option<Box<dyn RawDocStream>>> {
-        let _ = (collection_name, show_deleted, need_doc_id, limit_hint);
+        let _ = (
+            collection_name,
+            expected_version_id,
+            show_deleted,
+            need_doc_id,
+            limit_hint,
+        );
         Ok(None)
     }
 
     /// Open a pull-based bounded raw index stream (matching index entries joined with raw
     /// storage blobs and late `_docID` resolution inside one snapshot).
     ///
-    /// Returns `Ok(None)` when the fetcher does not expose raw index streaming.
+    /// Implementations MUST verify on the snapshot-loaded collection that its
+    /// `version_id` equals `expected_version_id` and that it is eligible for raw
+    /// execution (`is_sagax_eligible_collection`); returning `Ok(None)` otherwise.
     async fn open_raw_index_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         params: &IndexScanParams,
         show_deleted: bool,
         need_doc_id: bool,
@@ -870,6 +924,7 @@ pub trait DocFetcher: MaybeSendSync {
     ) -> Result<Option<Box<dyn RawDocStream>>> {
         let _ = (
             collection_name,
+            expected_version_id,
             params,
             show_deleted,
             need_doc_id,

@@ -2,10 +2,7 @@ use super::*;
 use rapidhash::HashMapExt;
 use storage::corekv::OnCommit;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Create a collection within an existing transaction.
     ///
     /// This method validates the collection schema, assigns a unique short ID,
@@ -28,7 +25,7 @@ where
     #[instrument(skip(self, txn, schema), fields(collection = %schema.name), name = "db.create_collection")]
     pub(crate) async fn create_collection_with_txn(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         mut schema: CollectionVersion,
     ) -> Result<CollectionVersion> {
         // Validate collection name
@@ -149,6 +146,18 @@ where
 
         // 1. Store full schema at /collection/id/{version_id}
         let collection_key = CollectionKey::new(version_id.as_str());
+        if let Some(existing) =
+            crate::definition::loader::get_collection_by_version_id(&systemstore, version_id)
+                .await?
+                .filter(|existing| {
+                    existing.is_placeholder && existing.collection_id != *collection_id
+                })
+        {
+            systemstore
+                .delete(&CollectionVersionKey::new(&existing.collection_id, version_id).bytes())
+                .await
+                .map_err(Error::from)?;
+        }
         let data = serde_json::to_vec(&schema).map_err(|e| {
             Error::collection_schema_json(
                 format!("failed to serialize schema for collection '{}'", name),
@@ -309,7 +318,7 @@ where
     /// (`commit_synced_lens`).
     async fn require_view_transforms(
         &self,
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
         schemas: &[CollectionVersion],
     ) -> Result<()> {
         let transforms = schemas
@@ -356,7 +365,7 @@ where
     /// commits, and then lifts any forbidden collection IDs.
     pub(crate) async fn stage_new_collections(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &defra_core::RequestContext,
         schemas: Vec<CollectionVersion>,
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
@@ -371,7 +380,7 @@ where
     /// sees.
     pub(crate) async fn stage_beside(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &defra_core::RequestContext,
         schemas: Vec<CollectionVersion>,
         existing: &[CollectionVersion],
@@ -462,13 +471,28 @@ where
             }
         }
 
-        if let (Some(document_acp), Some(creator)) = (document_acp, creator) {
+        if let (Some(document_acp), Some(registration_creator)) = (document_acp, creator.clone()) {
             txn.stage_collection_acp_registration(
                 context,
                 document_acp,
-                creator,
+                registration_creator,
                 finalized_schemas.clone(),
             );
+        }
+
+        // The creator owns what it adds, written in the same transaction as the
+        // collection definition: a DID that is not the node's identity and not
+        // anonymous, while NAC is enabled. A P2P definition merge does not call
+        // this, so a collection that arrives from a peer has no owner.
+        if let Some(creator) = &creator {
+            if self.node_did().as_ref() != Some(creator) && !creator.is_wildcard() {
+                let ids: Vec<String> = finalized_schemas
+                    .iter()
+                    .map(|schema| schema.collection_id.clone())
+                    .collect();
+                self.record_collection_owners_in_txn(txn.acpstore()?, &ids, creator)
+                    .await?;
+            }
         }
 
         let mut collections = Vec::with_capacity(finalized_schemas.len());
@@ -490,7 +514,9 @@ mod tests {
     #[test]
     fn schema_head_is_not_published_when_collection_transaction_is_discarded() {
         workers::block_on(async {
-            let db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+            let db = std::sync::Arc::new(
+                crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap(),
+            );
             let schema = query::parse_sdl("type HeadPublicationProbe { value: String }")
                 .unwrap()
                 .remove(0);

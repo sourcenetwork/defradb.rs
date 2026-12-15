@@ -36,10 +36,7 @@ trait SelectedCarStore: MaybeSendSync {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> SelectedCarStore for storage::stores::Peerstore<S>
-where
-    S: storage::corekv::Store + 'static,
-{
+impl SelectedCarStore for storage::stores::Peerstore {
     async fn allows(&self, peer: &PeerId, root: &Cid) -> storage::corekv::Result<bool> {
         let peer = peer.as_str().to_owned();
         let root = root.to_bytes();
@@ -258,10 +255,8 @@ impl HeadHintCarAuthority {
     /// Bind the coordinator to its database's durable selected-transfer authority.
     /// The first binding owns this capability for its lifetime, including before
     /// the first send after reopening the node.
-    pub fn bind_peerstore<S>(&self, store: storage::stores::Peerstore<S>)
-    where
-        S: storage::corekv::Store + 'static,
-    {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub fn bind_peerstore(&self, store: storage::stores::Peerstore) {
         self.access.durable.get_or_init_racy(|| Arc::new(store));
     }
 

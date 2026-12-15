@@ -11,7 +11,6 @@ use cid::Cid;
 use defra_core::RequestContext;
 use document::{DocID, Document};
 use query::prepared::PreparedInputMemo;
-use storage::corekv::Store;
 
 use crate::block::builder::{
     compute_document_blocks_with_inputs, insert_computed_blocks, ComputedBlocks, DocRef,
@@ -44,15 +43,12 @@ pub(crate) struct Created {
 
 /// Generate the document's embeddings: from `inputs` when the caller keeps a
 /// memo of prepared inputs (a miss is a `NeedsInput`), fetched otherwise.
-pub(crate) async fn embed<S>(
-    db: &DB<S>,
+pub(crate) async fn embed(
+    db: &DB,
     collection: &Collection,
     doc: &mut Document,
     inputs: Option<&PreparedInputMemo>,
-) -> query::error::Result<()>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<()> {
     let config = db.options().embedding_config();
     let embeddings = &collection.schema().vector_embeddings;
     match inputs {
@@ -81,10 +77,7 @@ where
 
 /// Give the document its storage identity without minting any key: with a
 /// KMS configured, the block builder then asks the memo for each key.
-pub(crate) fn seed_identity<S>(db: &DB<S>, doc: &mut Document, identity: DocRef)
-where
-    S: Store + 'static,
-{
+pub(crate) fn seed_identity(db: &DB, doc: &mut Document, identity: DocRef) {
     if doc.write_preparation().is_some() {
         return;
     }
@@ -96,14 +89,11 @@ where
 
 /// The document's identity: the one its preparation names, else a fresh short
 /// ID in `collection`.
-pub(crate) async fn identity<S>(
-    db: &DB<S>,
+pub(crate) async fn identity(
+    db: &DB,
     collection: &Collection,
     doc: &Document,
-) -> query::error::Result<DocRef>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<DocRef> {
     if let Some(identity) = prepared_identity(doc) {
         return Ok(identity);
     }
@@ -118,15 +108,12 @@ where
 /// drawn once and kept in the memo, so every later run of the same statement
 /// or attempt gives that create the same ID, and the KMS keys asked for under
 /// it are found.
-pub(crate) async fn memo_identity<S>(
-    db: &DB<S>,
+pub(crate) async fn memo_identity(
+    db: &DB,
     collection: &Collection,
     memo: &PreparedInputMemo,
     ordinal: u64,
-) -> query::error::Result<DocRef>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<DocRef> {
     let request = query::prepared::PreparedInputRequest::new(
         query::prepared::PreparedInputKind::Allocation,
         [b"doc-short-id-v1".as_slice(), &ordinal.to_be_bytes()].concat(),
@@ -149,15 +136,12 @@ where
 
 /// Mint the document's encryption keys through the KMS, unless a preparation
 /// already carries them (or names the memo as their source).
-pub(crate) async fn prepare_keys<S>(
-    db: &DB<S>,
+pub(crate) async fn prepare_keys(
+    db: &DB,
     doc: &mut Document,
     identity: DocRef,
     context: &RequestContext,
-) -> query::error::Result<()>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<()> {
     if prepared_identity(doc).is_some() {
         return Ok(());
     }
@@ -203,16 +187,13 @@ pub(crate) fn compute(
 /// task on native, sequential on WASM. Every document's missing inputs join
 /// one wave; any other failure aborts the batch, since without blocks there is
 /// no derived DocID.
-pub(crate) async fn compute_many<S>(
-    db: &DB<S>,
+pub(crate) async fn compute_many(
+    db: &DB,
     collection: &Collection,
     docs: Vec<(Document, DocRef)>,
     context: &RequestContext,
     inputs: Option<&PreparedInputMemo>,
-) -> query::error::Result<Vec<(Document, DocRef, ComputedBlocks)>>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Vec<(Document, DocRef, ComputedBlocks)>> {
     let identities: Vec<_> = docs.iter().map(|(_, identity)| *identity).collect();
     #[cfg(feature = "native")]
     let computed = {
@@ -281,8 +262,8 @@ where
 /// insert its blocks and heads, map its DocID, write its local document and
 /// indexes, and append the branchable collection block.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn persist<S>(
-    db: &DB<S>,
+pub(crate) async fn persist(
+    db: &DB,
     stores: &WriteStores<'_>,
     collection_name: &str,
     collection: &Collection,
@@ -291,10 +272,7 @@ pub(crate) async fn persist<S>(
     computed: &ComputedBlocks,
     context: &RequestContext,
     inputs: Option<&PreparedInputMemo>,
-) -> query::error::Result<Created>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Created> {
     db.validate_downsample_write(stores.datastore, stores.systemstore, collection, doc, None)
         .await
         .map_err(|error| query::error::QueryError::execution(error.to_string()))?;

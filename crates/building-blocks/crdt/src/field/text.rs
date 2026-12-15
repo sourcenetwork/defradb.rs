@@ -264,6 +264,7 @@ impl CausalCrdt for TextField {
         )))
     }
 
+    // Edit replay, including stored history, does not use the recorded count.
     fn block_op(&self, field: &FieldDescription, data: &[u8]) -> crate::Result<FieldOp> {
         if data == NIL {
             return Ok(FieldOp::Set(NormalValue::Null));
@@ -307,6 +308,12 @@ impl CausalCrdt for TextField {
         value: &NormalValue,
     ) -> crate::Result<()> {
         let recorded = decode_edits(field, data)?.len;
+        if recorded > i64::MAX as u64 {
+            return Err(FieldCrdtError::Version {
+                field: field.name.clone(),
+                message: format!("{recorded} characters cannot fit in a text value"),
+            });
+        }
         let len = text_of(Some(value)).chars().count() as u64;
         if recorded == len {
             return Ok(());

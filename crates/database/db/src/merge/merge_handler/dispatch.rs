@@ -12,12 +12,11 @@ use crate::merge::governance::{RedrivenMerge, REDRIVE_BUDGET};
 use kovan_queue::seg_queue::SegQueue;
 use std::sync::Arc;
 
-struct MergeRetryAttempt<S, B>
+struct MergeRetryAttempt<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
-    handler: DbMergeHandler<S, B>,
+    handler: DbMergeHandler<B>,
     cid: Cid,
     block_data: Vec<u8>,
     doc_id: Option<String>,
@@ -31,9 +30,8 @@ where
     history_rejection: Option<Box<super::HistoryRejection>>,
 }
 
-impl<S, B> storage::corekv::RetryAttemptFn for MergeRetryAttempt<S, B>
+impl<B> storage::corekv::RetryAttemptFn for MergeRetryAttempt<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     fn run<'a>(
@@ -49,9 +47,8 @@ where
     }
 }
 
-impl<S, B> MergeRetryAttempt<S, B>
+impl<B> MergeRetryAttempt<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     async fn run_attempt(
@@ -133,10 +130,7 @@ where
         while let Some(event) = pending_events.pop() {
             events.push(event.message);
         }
-        let mut actions = Vec::new();
-        while let Some(action) = pending_post_commit_actions.pop() {
-            actions.push(action.action);
-        }
+        let actions = super::drain_post_commit_actions(&txn, &pending_post_commit_actions)?;
         let mut field_cids = Vec::new();
         while let Some(finalization) = pending_field_block_finalizations.pop() {
             field_cids.extend(finalization.cids);
@@ -191,9 +185,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B> MergeHandler for DbMergeHandler<S, B>
+impl<B> MergeHandler for DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     type Error = MergeError;
@@ -240,9 +233,8 @@ where
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     async fn merge_with_retries(
@@ -269,6 +261,8 @@ where
             .map(str::to_owned)
             .or_else(|| recovered.as_ref().map(|value| value.creator.clone()));
         let mut retry_deks = super::retry_decryption_keys();
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
         let mut history_mode = false;
         let mut prepare_history_keys = false;
         let mut history_rejection = None;
@@ -299,10 +293,12 @@ where
                 }
                 prepare_history_keys = false;
             }
-            let mut handler = self.with_retry_decryption_context(
-                Arc::clone(&retry_deks),
-                Arc::clone(&prefetch_requested),
-            );
+            let mut handler = self
+                .with_retry_decryption_context(
+                    Arc::clone(&retry_deks),
+                    Arc::clone(&prefetch_requested),
+                )
+                .with_retry_inputs(Arc::clone(&retry_inputs));
             handler.history_mode = history_mode;
             let attempt = MergeRetryAttempt {
                 handler,
@@ -375,6 +371,17 @@ where
                             Err(error) => break Err(MergeError::Kms(error)),
                         }
                     }
+                    Ok(MergeError::NeedsInput(request)) => {
+                        let context = defra_core::RequestContext::default();
+                        if let Err(error) = retry_inputs
+                            .answer_wave(&request, |wave| {
+                                crate::write::prepare::resolve_inputs(&self.db, &context, wave)
+                            })
+                            .await
+                        {
+                            break Err(MergeError::MergeFailed(error.to_string()));
+                        }
+                    }
                     Ok(error) => break Err(error),
                     Err(error) => {
                         break Err(MergeError::Database(crate::error::Error::Storage(
@@ -413,10 +420,14 @@ where
     pub async fn redrive_deferred(&self) {
         let mut budget = REDRIVE_BUDGET;
         while budget > 0 {
-            let Some(entry) = self.deferred.take_ready() else {
+            let Some(ready) = self.deferred.take_ready() else {
                 return;
             };
+            if ready.is_cancelled() {
+                continue;
+            }
             budget -= 1;
+            let entry = &ready.block;
             let data = match self.blockstore.get(&entry.cid).await {
                 Ok(Some(data)) => data,
                 Ok(None) => continue,
@@ -438,6 +449,9 @@ where
             metadata.doc_id = metadata.doc_id.filter(|id| !id.is_empty());
             metadata.collection_id = metadata.collection_id.filter(|id| !id.is_empty());
             metadata.creator = metadata.creator.filter(|creator| !creator.is_empty());
+            if ready.is_cancelled() {
+                continue;
+            }
             let outcome = self.merge_with_retries(&entry.cid, &data, metadata).await;
             tracing::debug!(cid = %entry.cid, ?outcome, "Re-drove deferred composite");
             let forward = match &outcome {
@@ -453,7 +467,7 @@ where
             };
             if forward {
                 if let Some(sink) = self.redriven_merge_sink() {
-                    sink.forward(RedrivenMerge::new(&entry, data)).await;
+                    sink.forward(RedrivenMerge::new(entry, data)).await;
                 }
             }
         }

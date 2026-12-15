@@ -437,7 +437,7 @@ fn build_field_infos(fields: &[(String, Type)]) -> Vec<FieldInfo> {
         .collect()
 }
 
-fn encode_value(
+pub(crate) fn encode_value(
     encoder: &mut DataRowEncoder,
     value: Option<&JsonValue>,
     pg_type: &Type,

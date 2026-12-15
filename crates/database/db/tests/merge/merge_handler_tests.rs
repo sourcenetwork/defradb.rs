@@ -124,7 +124,7 @@ where
 }
 
 async fn register_test_block_owner(
-    handler: &DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    handler: &DbMergeHandler<DefraBlockstore>,
     collection_short_id: u32,
     doc_id: &str,
     cid: &Cid,
@@ -147,7 +147,7 @@ async fn register_test_block_owner(
 /// Create a document locally through the genesis-CID identity flow:
 /// blocks first (derives the DocID), then mappings, then the blob.
 pub(super) async fn create_doc_locally(
-    handler: &DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    handler: &DbMergeHandler<DefraBlockstore>,
     collection: &Collection,
     doc: &mut Document,
 ) -> (DocID, u64, db::block::builder::BlockResult) {
@@ -208,10 +208,7 @@ pub(super) async fn create_doc_locally(
     output
 }
 
-fn make_handler() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+fn make_handler() -> (DbMergeHandler<DefraBlockstore>, Arc<DefraBlockstore>) {
     let store = RegolithStore::in_memory().unwrap();
     let store_arc = Arc::new(store);
     let db = Arc::new(DB::from_arc(store_arc.clone()).unwrap());
@@ -287,8 +284,8 @@ fn agentdocs_collection_id() -> &'static str {
 }
 
 pub(super) async fn make_handler_with_schema_and_bus() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
+    DbMergeHandler<DefraBlockstore>,
+    Arc<DefraBlockstore>,
     Arc<ChannelBus>,
 ) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -308,9 +305,9 @@ pub(super) async fn make_handler_with_schema_and_bus() -> (
 }
 
 async fn make_counting_handler_with_schema() -> (
-    DbMergeHandler<RegolithStore, CountingBlockstore<DefraBlockstore<RegolithStore>>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-    Arc<CountingBlockstore<DefraBlockstore<RegolithStore>>>,
+    DbMergeHandler<CountingBlockstore<DefraBlockstore>>,
+    Arc<DefraBlockstore>,
+    Arc<CountingBlockstore<DefraBlockstore>>,
 ) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
@@ -324,10 +321,8 @@ async fn make_counting_handler_with_schema() -> (
     (handler, inner, blockstore)
 }
 
-async fn make_handler_with_counter_schema() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+async fn make_handler_with_counter_schema(
+) -> (DbMergeHandler<DefraBlockstore>, Arc<DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
 
@@ -372,7 +367,7 @@ impl CompositeMergeHook for FailingCompositeHook {
 }
 
 pub(super) async fn build_merge_block(
-    blockstore: &Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: &Arc<DefraBlockstore>,
     name: &str,
     age: i64,
 ) -> MergeBlock {
@@ -470,7 +465,7 @@ fn verify_unsigned_block_returns_none() {
 /// Returns (private_key, hex_pubkey, did).
 async fn sign_block_ed25519(
     block: &mut Block,
-    blockstore: &DefraBlockstore<RegolithStore>,
+    blockstore: &DefraBlockstore,
 ) -> (crypto::Ed25519PrivateKey, String, String) {
     let private_key = crypto::generate_ed25519().unwrap();
     let public_key = private_key.public_key();
@@ -807,13 +802,9 @@ fn verify_signature_rejects_non_utf8_identity() {
 
 /// Helper: sign a block with a BLS12-381 key (using blst directly), store signature in blockstore.
 /// Returns (hex_pubkey, did).
-async fn sign_block_bls(
-    block: &mut Block,
-    blockstore: &DefraBlockstore<RegolithStore>,
-) -> (String, String) {
+async fn sign_block_bls(block: &mut Block, blockstore: &DefraBlockstore) -> (String, String) {
     // Generate a BLS secret key from random bytes
-    let mut ikm = [0u8; 32];
-    getrandom::getrandom(&mut ikm).unwrap();
+    let ikm: [u8; 32] = rand::random();
     let sk = blst::min_pk::SecretKey::key_gen(&ikm, &[]).unwrap();
     let pk = sk.sk_to_pk();
 
@@ -1024,7 +1015,7 @@ fn synced_collection_definition_persists_short_id_mapping() {
 
         let payload = CollectionDefinitionDeltaPayload::new(1).with_name("Users");
         let block = Block {
-            delta: CrdtDelta::CollectionDefinition(payload.clone()),
+            delta: CrdtDelta::CollectionDefinition(Box::new(payload.clone())),
             heads: None,
             links: None,
             encryption: None,
@@ -1120,7 +1111,7 @@ fn counter_merge_marks_cid_merged() {
 
 /// A counter's committed value: its part of the document value, the counter's
 /// only stored copy, read through a fresh read txn on `db`.
-async fn read_counter_value(db: &Arc<DB<RegolithStore>>, doc_id: &str, field: &str) -> i64 {
+async fn read_counter_value(db: &Arc<DB>, doc_id: &str, field: &str) -> i64 {
     let collection = db.get_collection("Counters").unwrap().unwrap();
     let txn = db.new_txn(true).await.expect("read txn");
     let doc = collection
@@ -1141,7 +1132,7 @@ async fn read_counter_value(db: &Arc<DB<RegolithStore>>, doc_id: &str, field: &s
 /// given integer increment, returning its CID and the metadata to merge it.
 /// The block is persisted in the blockstore.
 async fn put_counter_delta_block(
-    blockstore: &Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: &Arc<DefraBlockstore>,
     _doc_id: &str,
     increment: i64,
     priority: u64,
@@ -1684,17 +1675,15 @@ fn composite_merge_skips_locally_merged_counter_parent() {
     .unwrap()
 }
 
-async fn make_handler_with_immutable_schema() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+async fn make_handler_with_immutable_schema(
+) -> (DbMergeHandler<DefraBlockstore>, Arc<DefraBlockstore>) {
     let (handler, blockstore, _) = make_handler_with_immutable_schema_and_bus().await;
     (handler, blockstore)
 }
 
 async fn make_handler_with_immutable_schema_and_bus() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
+    DbMergeHandler<DefraBlockstore>,
+    Arc<DefraBlockstore>,
     Arc<ChannelBus>,
 ) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -3421,17 +3410,15 @@ fn decrypt_block_data_no_kms_no_cid_passthrough() {
     .unwrap()
 }
 
-async fn make_handler_with_unique_index_schema() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+async fn make_handler_with_unique_index_schema(
+) -> (DbMergeHandler<DefraBlockstore>, Arc<DefraBlockstore>) {
     let (handler, blockstore, _) = make_handler_with_unique_index_schema_and_bus().await;
     (handler, blockstore)
 }
 
 async fn make_handler_with_unique_index_schema_and_bus() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
+    DbMergeHandler<DefraBlockstore>,
+    Arc<DefraBlockstore>,
     Arc<dyn events::Bus>,
 ) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -3717,7 +3704,7 @@ fn remote_composite_merge_with_corrupted_unique_index_entry_is_rejected() {
 // `non_storage_index_error_is_not_classified`).
 
 async fn build_session_merge_block(
-    blockstore: &Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: &Arc<DefraBlockstore>,
     name: &str,
     session_id: &str,
 ) -> (MergeBlock, DocID) {
@@ -3750,7 +3737,7 @@ async fn build_session_merge_block(
 }
 
 async fn read_session_doc(
-    handler: &DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    handler: &DbMergeHandler<DefraBlockstore>,
     collection: &Collection,
     doc_id: &DocID,
 ) -> Option<Document> {
@@ -3778,7 +3765,7 @@ async fn read_session_doc(
 /// `MergeOutcome::Rejected`, rather than the live-twin case #1126 now
 /// resolves deterministically.
 async fn corrupt_unique_index_entry(
-    handler: &DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    handler: &DbMergeHandler<DefraBlockstore>,
     collection: &Collection,
     session_id: &str,
 ) {

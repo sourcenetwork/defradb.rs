@@ -162,10 +162,10 @@ impl NoopTransport {
 struct PollFetchTransport {
     peer_id: PeerId,
     pubkey: Vec<u8>,
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
     child_cid: Cid,
     child_data: Vec<u8>,
-    source_blockstore: Option<Arc<DefraBlockstore<RegolithStore>>>,
+    source_blockstore: Option<Arc<DefraBlockstore>>,
     car_request_calls: Arc<AtomicUsize>,
     car_requested_cids: Arc<AtomicUsize>,
     car_present_blocks: Arc<AtomicUsize>,
@@ -182,11 +182,7 @@ struct PollFetchTransport {
 }
 
 impl PollFetchTransport {
-    fn new(
-        blockstore: Arc<DefraBlockstore<RegolithStore>>,
-        child_cid: Cid,
-        child_data: Vec<u8>,
-    ) -> Self {
+    fn new(blockstore: Arc<DefraBlockstore>, child_cid: Cid, child_data: Vec<u8>) -> Self {
         Self {
             peer_id: PeerId::new("local-peer".to_string()),
             pubkey: vec![1, 2, 3],
@@ -211,8 +207,8 @@ impl PollFetchTransport {
     }
 
     fn with_car_source(
-        blockstore: Arc<DefraBlockstore<RegolithStore>>,
-        source_blockstore: Arc<DefraBlockstore<RegolithStore>>,
+        blockstore: Arc<DefraBlockstore>,
+        source_blockstore: Arc<DefraBlockstore>,
     ) -> Self {
         Self {
             peer_id: PeerId::new("local-peer".to_string()),
@@ -1247,11 +1243,11 @@ async fn test_retryable_skip_remains_unmerged_until_replayed() {
 /// installed and a live registration for `cid`, mirroring a push-driven
 /// registration awaiting merge.
 async fn coordinator_with_live_pending_dag(
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
     cid: Cid,
 ) -> (
-    crate::sync::coordinator::SyncCoordinator<DefraBlockstore<RegolithStore>, NoopTransport>,
-    Arc<crate::sync::pending_store::PendingDagStore<RegolithStore>>,
+    crate::sync::coordinator::SyncCoordinator<DefraBlockstore, NoopTransport>,
+    Arc<crate::sync::pending_store::PendingDagStore>,
 ) {
     use crate::sync::pending_store::PendingDagStorage;
 
@@ -3101,7 +3097,7 @@ async fn test_default_batch_mixed_skip_and_merge() {
 
 async fn coordinator_with_block(
     cid: Cid,
-) -> crate::sync::coordinator::SyncCoordinator<DefraBlockstore<RegolithStore>, NoopTransport> {
+) -> crate::sync::coordinator::SyncCoordinator<DefraBlockstore, NoopTransport> {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let blockstore = Arc::new(DefraBlockstore::new(store, true));
     blockstore.put(&cid, b"test data").await.unwrap();

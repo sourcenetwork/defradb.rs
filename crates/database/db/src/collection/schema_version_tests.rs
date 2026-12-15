@@ -27,7 +27,7 @@ use storage::RegolithStore;
 
 const SDL: &str = "type Users { name: String @index age: Int }";
 
-async fn db() -> Arc<DB<RegolithStore>> {
+async fn db() -> Arc<DB> {
     let db = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
     db.add_collection(&RequestContext::ambient(), SDL)
         .await
@@ -40,8 +40,8 @@ fn empty_module() -> LensModule {
 }
 
 /// The collections a transaction opened now answers, through its own provider.
-async fn view(db: &Arc<DB<RegolithStore>>) -> Vec<Arc<CollectionVersion>> {
-    let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+async fn view(db: &Arc<DB>) -> Vec<Arc<CollectionVersion>> {
+    let txn: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
     let collections = view_through(db, &txn).await;
     reclaim(txn).unwrap().discard().unwrap();
     collections
@@ -49,10 +49,7 @@ async fn view(db: &Arc<DB<RegolithStore>>) -> Vec<Arc<CollectionVersion>> {
 
 /// The collections `txn` answers, through the provider a request on it would
 /// be given.
-async fn view_through(
-    db: &Arc<DB<RegolithStore>>,
-    txn: &LentTxn<RegolithStore>,
-) -> Vec<Arc<CollectionVersion>> {
+async fn view_through(db: &Arc<DB>, txn: &LentTxn) -> Vec<Arc<CollectionVersion>> {
     let provider = TxnCollectionProvider::new(Arc::clone(db), txn);
     let mut names = provider.list_collections().await.unwrap();
     names.sort_unstable();
@@ -160,7 +157,7 @@ fn a_staged_migration_advances_the_committed_version() {
     workers::block_on(async {
         let db = db().await;
         let before = {
-            let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+            let txn: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
             let version = txn.schema_version().await.unwrap().unwrap();
             reclaim(txn).unwrap().discard().unwrap();
             version
@@ -174,7 +171,7 @@ fn a_staged_migration_advances_the_committed_version() {
         .await
         .unwrap();
 
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
         let after = txn.schema_version().await.unwrap().unwrap();
         reclaim(txn).unwrap().discard().unwrap();
         assert!(after > before, "the migration did not advance {before}");
@@ -254,7 +251,7 @@ fn a_schema_write_after_a_rollback_still_advances_the_version() {
     workers::block_on(async {
         let db = db().await;
         let before = {
-            let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+            let txn: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
             let version = txn.schema_version().await.unwrap().unwrap();
             reclaim(txn).unwrap().discard().unwrap();
             version
@@ -277,7 +274,7 @@ fn a_schema_write_after_a_rollback_still_advances_the_version() {
         txn.force_commit().await.unwrap();
 
         let after = {
-            let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+            let txn: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
             let version = txn.schema_version().await.unwrap().unwrap();
             reclaim(txn).unwrap().discard().unwrap();
             version
@@ -301,7 +298,7 @@ fn a_build_for_an_older_version_does_not_replace_a_newer_one() {
         let builds = db.schema_views.build_count();
 
         // Hold a read-only transaction at the current version, then move it.
-        let old: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+        let old: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
         db.add_collection(&RequestContext::ambient(), "type Books { title: String }")
             .await
             .unwrap();
@@ -335,7 +332,7 @@ fn a_build_for_an_older_version_does_not_replace_a_newer_one() {
 fn a_transaction_that_started_before_a_change_keeps_its_view() {
     workers::block_on(async {
         let db = db().await;
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
         let provider = TxnCollectionProvider::new(Arc::clone(&db), &txn);
         let before = provider.get_collection("Users").await.unwrap().unwrap();
         assert!(!has_field(&before, "nickname"));
@@ -405,7 +402,7 @@ fn a_writable_transaction_is_not_served_from_the_shared_view() {
         let db = db().await;
         let builds = || db.schema_views.build_count();
         let committed = db.query_schema("Users").unwrap();
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(false).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());
         let provider = TxnCollectionProvider::new(Arc::clone(&db), &txn);
         let answered = provider.get_collection("Users").await.unwrap().unwrap();
         assert!(Arc::ptr_eq(&answered, &committed));
@@ -429,9 +426,7 @@ fn a_writable_transaction_is_not_served_from_the_shared_view() {
 }
 
 /// The runner over a node, which is what a GraphQL client reaches.
-fn runner(
-    db: &Arc<DB<RegolithStore>>,
-) -> QueryRunner<LensedAutoCommitFetcher<RegolithStore>, DbTransactionRegistry<RegolithStore>> {
+fn runner(db: &Arc<DB>) -> QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry> {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),
@@ -561,7 +556,7 @@ fn a_renamed_collection_is_answered_by_its_registered_name() {
         let renamed = db.get_collection("Users").unwrap().expect("registered");
         assert_eq!(renamed.name(), "Actors");
 
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
         let provider = TxnCollectionProvider::new(Arc::clone(&db), &txn);
         let names = provider.list_collections().await.unwrap();
         assert_eq!(
@@ -614,7 +609,7 @@ fn a_definition_named_like_another_key_does_not_answer_it() {
         assert_eq!(db.get_collection("A").unwrap().unwrap().name(), "Z");
         assert_eq!(db.get_collection("Z").unwrap().unwrap().name(), "Y");
 
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
         let provider = TxnCollectionProvider::new(Arc::clone(&db), &txn);
         let names = provider.list_collections().await.unwrap();
         assert_eq!(names, vec!["A".to_string(), "Z".to_string()]);

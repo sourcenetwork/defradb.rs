@@ -10,9 +10,8 @@ fn build_deleted_key(collection_id: &str, doc_short_id: u64) -> Vec<u8> {
     storage::keys::deleted_doc_key(collection_id, doc_short_id)
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Record, in the genesis merge's transaction, what the node owes or
@@ -189,7 +188,49 @@ where
             let first_block = context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
             crate::chunk::guard::check_chunk_merge(old_doc.as_ref(), &doc, encrypted, first_block)
                 .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
-            if old_doc.is_none() {
+            if !encrypted && first_block && context.block.signature.is_none() {
+                let has_id_parts = [
+                    schema::CHUNK_SOURCE_ID_FIELD,
+                    schema::CHUNK_SOURCE_CID_FIELD,
+                    schema::CHUNK_HASH_FIELD,
+                ]
+                .iter()
+                .all(|field| matches!(doc.get(field), Some(NormalValue::String(_))));
+                if !has_id_parts && !collection.schema().vector_embeddings.is_empty() {
+                    return Err(MergeError::ChunkRejected(
+                        "a chunk with embeddings must carry _sourceID, sourceCID, and hash".into(),
+                    ));
+                }
+                if has_id_parts {
+                    let exact_version =
+                        if context.payload.collection_version_id == collection.version_id() {
+                            collection.schema().clone()
+                        } else {
+                            self.exact_collection_version(
+                                &context.payload.collection_version_id,
+                                Some(systemstore),
+                            )
+                            .await?
+                            .filter(|version| !version.is_placeholder)
+                            .ok_or_else(|| {
+                                MergeError::MissingMetadata(format!(
+                                    "collection version {} for chunk genesis is not stored locally",
+                                    context.payload.collection_version_id
+                                ))
+                            })?
+                        };
+                    let expected = crate::chunk::id::of_document(&exact_version, &doc)
+                        .map_err(|error| MergeError::ChunkRejected(error.to_string()))?
+                        .to_string();
+                    if context.doc_id_str != expected {
+                        return Err(MergeError::ChunkRejected(format!(
+                            "chunk DocID '{}' does not match expected '{expected}'",
+                            context.doc_id_str
+                        )));
+                    }
+                }
+            }
+            if old_doc.is_none() || first_block {
                 self.check_chunk_signer(datastore, systemstore, context, collection, &doc)
                     .await?;
             }

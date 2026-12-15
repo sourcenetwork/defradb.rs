@@ -24,7 +24,7 @@ struct Shape {
 }
 
 async fn shapes(calls: &[&str]) -> BTreeMap<String, Shape> {
-    let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+    let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     let context = RequestContext::default();
     let mut created = Vec::new();
     for sdl in calls {
@@ -148,7 +148,7 @@ fn a_governed_collection_relating_to_a_stored_one() {
 fn an_array_relation_to_a_stored_collection_is_refused_as_in_a_batch() {
     workers::block_on(async {
         let context = RequestContext::default();
-        let together = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let together = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let in_one_call = together
             .add_collection(
                 &context,
@@ -157,7 +157,7 @@ fn an_array_relation_to_a_stored_collection_is_refused_as_in_a_batch() {
             .await
             .unwrap_err();
 
-        let apart = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let apart = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         apart
             .add_collection(&context, "type Author { name: String }")
             .await
@@ -240,7 +240,7 @@ fn a_governed_collection_with_a_bound_relation_to_a_stored_one() {
 #[test]
 fn a_bound_relation_added_alone_passes_the_binding_checks_as_a_relation() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let context = RequestContext::default();
         db.add_collection(&context, POLICIED_AUTHOR).await.unwrap();
         db.add_collection(&context, &bound_book()).await.unwrap();

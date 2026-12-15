@@ -167,39 +167,11 @@ pub(crate) fn non_finite(f: f64) -> QueryError {
 }
 
 fn float64_to_json(f: f64) -> Result<JsonValue> {
-    if !f.is_finite() {
-        return Err(non_finite(f));
-    }
-    // Match Go's json.Marshal behavior: whole-number floats serialize
-    // without a decimal point (e.g., float64(21.0) → "21").
-    if f.fract() == 0.0
-        && !(f == 0.0 && f.is_sign_negative())
-        && f >= i64::MIN as f64
-        && f <= i64::MAX as f64
-    {
-        return Ok(JsonValue::Number(serde_json::Number::from(f as i64)));
-    }
-    serde_json::Number::from_f64(f)
-        .map(JsonValue::Number)
-        .ok_or_else(|| non_finite(f))
+    document::encoding::float64_to_json(f).map_err(|err| QueryError::execution(err.to_string()))
 }
 
 fn float32_to_json(f: f32) -> Result<JsonValue> {
-    let f64_val = document::encoding::widen_f32(f);
-    if !f64_val.is_finite() {
-        return Err(non_finite(f64_val));
-    }
-    // Match Go's json.Marshal behavior for whole-number floats
-    if f64_val.fract() == 0.0
-        && !(f64_val == 0.0 && f64_val.is_sign_negative())
-        && f64_val >= i64::MIN as f64
-        && f64_val <= i64::MAX as f64
-    {
-        return Ok(JsonValue::Number(serde_json::Number::from(f64_val as i64)));
-    }
-    serde_json::Number::from_f64(f64_val)
-        .map(JsonValue::Number)
-        .ok_or_else(|| non_finite(f64_val))
+    float64_to_json(document::encoding::widen_f32(f))
 }
 
 fn nillable_float64_to_json(opt: Option<f64>) -> Result<JsonValue> {
@@ -309,6 +281,13 @@ mod tests {
         assert_eq!(float64_to_json(-42.5).unwrap(), serde_json::json!(-42.5));
         assert_eq!(float64_to_json(21.0).unwrap(), serde_json::json!(21));
         assert_eq!(float64_to_json(21.5).unwrap(), serde_json::json!(21.5));
+    }
+
+    #[test]
+    fn query_float64_boundary_is_an_exact_json_integer() {
+        let two_pow_63 = (1_u64 << 63) as f64;
+        let json = normal_value_to_json(&NormalValue::Float64(two_pow_63)).unwrap();
+        assert_eq!(json.as_u64(), Some(1_u64 << 63));
     }
 
     #[test]

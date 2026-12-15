@@ -28,8 +28,8 @@ fn is_version_key(key: &[u8]) -> bool {
 #[test]
 fn an_update_at_the_same_version_does_not_rewrite_the_version_key() {
     workers::block_on(async {
-        let db =
-            Arc::new(DB::new(CountingStore::new(RegolithStore::in_memory().unwrap())).unwrap());
+        let store = Arc::new(CountingStore::new(RegolithStore::in_memory().unwrap()));
+        let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
         db.add_collection(&defra_core::RequestContext::ambient(), COLLECTION_SDL)
             .await
             .unwrap();
@@ -44,7 +44,7 @@ fn an_update_at_the_same_version_does_not_rewrite_the_version_key() {
             .unwrap();
         creator.take_txn().await.unwrap().commit().await.unwrap();
         assert!(
-            db.store()
+            store
                 .take_written_keys()
                 .iter()
                 .any(|key| is_version_key(key)),
@@ -68,7 +68,7 @@ fn an_update_at_the_same_version_does_not_rewrite_the_version_key() {
             .unwrap();
         updater.take_txn().await.unwrap().commit().await.unwrap();
 
-        let written = db.store().take_written_keys();
+        let written = store.take_written_keys();
         assert!(!written.is_empty(), "the update wrote its document");
         assert!(
             !written.iter().any(|key| is_version_key(key)),

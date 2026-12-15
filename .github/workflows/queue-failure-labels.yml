@@ -35,6 +35,7 @@ jobs:
               [/^Feature checks /, 'ci:feature-checks'],
               [/^Feature tests( |$)/, 'ci:feature-tests'],
               [/^WASM Build Check$/, 'ci:wasm'],
+              [/^CAR format check$/, 'ci:car-format'],
               [/^Lean Conformance$/, 'ci:lean'],
               [/^Conformance/, 'ci:conformance'],
               [/^Integration \(/, 'ci:integration'],
