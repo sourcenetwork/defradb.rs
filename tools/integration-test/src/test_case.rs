@@ -410,7 +410,7 @@ impl State {
                 .context_on(node, txn, identity, enable_signing)
                 .signing()
                 .cloned(),
-            ..self.scope_as_on(node, txn, identity)
+            ..self.scope_as(txn, identity)
         }
     }
 
@@ -422,17 +422,6 @@ impl State {
             Some(seed) => context.with_identity(Some(crate::scenario::identity::did(seed))),
             None => context,
         }
-    }
-
-    /// [`State::scope_as`] for a call on the named node.
-    pub fn scope_as_on(
-        &self,
-        node: &str,
-        txn: Option<usize>,
-        identity: Option<u64>,
-    ) -> crate::node_scope::NodeScope {
-        let _ = node;
-        self.scope_as(txn, identity)
     }
 
     /// [`State::context_as`] for an in-process write to node `node`, carrying

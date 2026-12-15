@@ -58,7 +58,7 @@ impl Op for DeleteNACCollectionRelationship {
         let identity = self.common.client_identity(Self::name())?;
         let target = self.target(state)?;
         let node = state.node_on(self.common.node())?;
-        let scope = state.scope_as_on(self.common.node(), self.txn, identity);
+        let scope = state.scope_as(self.txn, identity);
         state
             .block_on(async {
                 scope

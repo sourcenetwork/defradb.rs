@@ -72,7 +72,7 @@ impl Op for AddCollection {
         let identity = self.common.acting_identity(Self::name(), state)?;
         let (node, scope) = (
             state.node_on(self.common.node())?,
-            state.scope_as_on(self.common.node(), self.txn, identity),
+            state.scope_as(self.txn, identity),
         );
         let sdl = self.sdl.as_str();
         state
