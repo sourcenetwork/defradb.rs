@@ -543,9 +543,18 @@ A subscription that selects `includePending: false` on such an index is refused 
 # `defra.query.simple.similarity.graph_only.chunk`: A graph-only chunk similarity follows the same rules
 
 - **Parents:** ["defra.query.simple.similarity.graph_only"]
-- **Scenarios:** ["chunk::rank_graph_only::a_graph_only_chunk_page_keeps_the_parents_it_found", "chunk::rank_graph_only::an_untrained_graph_only_chunk_page_reads_the_collection", "chunk::rank_graph_only::a_graph_only_doc_id_query_on_a_chunk_index_is_refused", "chunk::rank_graph_only::a_nested_graph_only_query_on_a_chunk_index_is_refused", "chunk::rank_graph_only::a_graph_only_grouped_chunk_query_is_refused", "chunk::rank_graph_only::a_graph_only_grouped_query_on_a_chunk_embedding_is_refused"]
+- **Scenarios:** ["chunk::rank_graph_only::a_graph_only_chunk_page_keeps_the_parents_it_found", "chunk::rank_graph_only::an_untrained_graph_only_chunk_page_reads_the_collection"]
 
-A `@chunk` parent's similarity follows the same rules through the chunk vector index the query routes to: a graph-only search that runs out and left pending writes out returns the parents it found, scored by the chunks the index returned, and does not read the collection; an untrained synchronous chunk index leaves nothing out and is still topped up as above. A `@chunk` parent's `docID` query is included, and so is a chunk collection grouped by `_sourceID` (`defra.chunk.rank.grouped`), which ranks every chunk. A similarity inside `GROUP` reads the same chunk index its parent's own would, since a group's members are the parent's documents, so a parent grouped by a field of its own with the graph-only similarity inside `GROUP` is refused the same way.
+A `@chunk` parent's similarity follows the same rules through the chunk vector index the query routes to: a graph-only search that runs out and left pending writes out returns the parents it found, scored by the chunks the index returned, and does not read the collection; an untrained synchronous chunk index leaves nothing out and is still topped up as above. A similarity inside `GROUP` reads the same chunk index its parent's own would, since a group's members are the parent's documents, so a parent grouped by a field of its own with the graph-only similarity inside `GROUP` is refused the same way.
+
+The pending chunk's part is checked by the query unit test `chunk_similarity::search::tests::a_graph_only_search_leaves_out_a_pending_chunk`: a write to a deferred chunk index asks for a drain as it commits, and only a DISKANN index trained on 1024 chunks keeps one pending without a drain to answer, so neither is a shape a client scenario stages cheaply.
+
+# `defra.query.simple.similarity.graph_only.chunk.refused_by_the_index`: A graph-only chunk shape the index does not answer is refused
+
+- **Parents:** ["defra.query.simple.similarity.graph_only.chunk"]
+- **Scenarios:** ["chunk::rank_graph_only::a_graph_only_doc_id_query_on_a_chunk_index_is_refused", "chunk::rank_graph_only::a_nested_graph_only_query_on_a_chunk_index_is_refused", "chunk::rank_graph_only::a_graph_only_grouped_chunk_query_is_refused", "chunk::rank_graph_only::a_graph_only_grouped_query_on_a_chunk_embedding_is_refused"]
+
+A `@chunk` parent's `docID` query is not answered by the chunk vector index, and neither is a chunk collection grouped by `_sourceID` (`defra.chunk.rank.grouped`), which ranks every chunk: both score every chunk exactly, pending writes included. A one-to-many child whose similarity field is a `@chunk` field is refused as well, because the child does not route through the chunk index. A similarity inside `GROUP` on the parent is refused for the same reason. Each is refused with the refusal every unrouted shape gets, since the option would otherwise be dropped silently.
 
 # `defra.query.simple.similarity.hnsw_repeated_vectors`: HNSW keeps routes beyond the search breadth
 

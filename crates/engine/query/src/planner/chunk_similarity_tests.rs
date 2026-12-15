@@ -166,3 +166,29 @@ fn a_graph_only_similarity_inside_a_group_is_refused() {
         "{error}"
     );
 }
+
+/// A parent's index and a chunk's index may share a name, since each collection
+/// checks only its own: the chunk index still refuses a graph-only docID query.
+const SHARED_NAME_SDL: &str = r#"type Article {
+    title: String @index(name: "shared")
+    body: String @chunk(maxChars: 64)
+    body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m")
+        @index(name: "shared", vector: {dimensions: 3, diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}})
+}"#;
+
+#[test]
+fn a_chunk_index_named_like_its_parents_still_refuses_a_graph_only_query() {
+    let planner = Planner::new(crate::parse_sdl(SHARED_NAME_SDL).unwrap())
+        .with_fetcher(Arc::new(VectorFetcher));
+    let query = r#"query { Article(docID: "bae-1", order: {_alias: {sim: DESC}}, limit: 2) {
+        sim: SIMILARITY(body_v: {vector: [1, 0, 0], includePending: false})
+    } }"#;
+    let select = &crate::parse_query(query).unwrap()[0];
+    let Err(error) = planner.plan_with_index_info(select) else {
+        panic!("the chunk index refuses a graph-only docID query");
+    };
+    assert!(
+        error.to_string().contains("includePending: false"),
+        "{error}"
+    );
+}

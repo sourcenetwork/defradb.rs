@@ -36,6 +36,8 @@ struct IndexedChunk {
     honest: bool,
     /// Whether the vector index returns it; an approximate index can miss one.
     indexed: bool,
+    /// Whether it is still pending: a graph-only search leaves it out.
+    pending: bool,
     /// Its vector: its similarity to the query vector `[1, 0]`.
     nearness: f64,
 }
@@ -48,7 +50,15 @@ fn chunk(parent: &'static str, nearness: f64) -> IndexedChunk {
         listed: true,
         honest: true,
         indexed: true,
+        pending: false,
         nearness,
+    }
+}
+
+fn pending(parent: &'static str, nearness: f64) -> IndexedChunk {
+    IndexedChunk {
+        pending: true,
+        ..chunk(parent, nearness)
     }
 }
 
@@ -354,7 +364,10 @@ impl DocFetcher for Index {
         self.searches.fetch_add(1, Ordering::Relaxed);
         self.widest.fetch_max(k, Ordering::Relaxed);
         let short_ids: Vec<u64> = (0..self.chunks.len() as u64)
-            .filter(|id| self.chunks[*id as usize].indexed)
+            .filter(|id| {
+                let chunk = &self.chunks[*id as usize];
+                chunk.indexed && (include_pending || !chunk.pending)
+            })
             .take(k)
             .collect();
         Ok(VectorCandidates {
@@ -584,6 +597,40 @@ fn a_routed_parent_reads_only_the_chunks_the_index_returned() {
         assert_eq!((reads.docs, reads.index_lookups), (2, 0));
         assert_eq!(index.searches.load(Ordering::Relaxed), 1);
     }
+}
+
+/// A pending chunk is left out of a graph-only search and kept by a default
+/// one, and a page it cannot fill gives up rather than read the collection,
+/// which would score the pending chunk exactly.
+#[test]
+fn a_graph_only_search_leaves_out_a_pending_chunk() {
+    let index = Index::new(vec![pending("A", 0.95), chunk("B", 0.6)]);
+    assert_eq!(
+        run_on(&index, &target(index.lookup), 1, &AnyParent)
+            .0
+            .unwrap(),
+        vec![("A", 0.95)],
+        "a default search keeps the pending chunk, the nearest of the two"
+    );
+    let graph_only = ChunkTarget {
+        include_pending: false,
+        ..target(index.lookup)
+    };
+    assert_eq!(
+        run_on(&index, &graph_only, 1, &AnyParent).0.unwrap(),
+        vec![("B", 0.6)],
+        "a graph-only search never returns the pending chunk"
+    );
+    assert_eq!(
+        run_on(&index, &graph_only, 2, &AnyParent).0,
+        None,
+        "a page the index cannot fill gives up instead of ranking the pending chunk"
+    );
+    assert_eq!(
+        index.full_reads.load(Ordering::Relaxed),
+        0,
+        "the collection fallback that would have scored it is never built"
+    );
 }
 
 /// The chunk the index missed stands for one still pending: a graph-only

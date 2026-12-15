@@ -393,6 +393,29 @@ fn a_graph_only_doc_id_query_on_a_vector_index_is_refused() {
     run(integration_test::scenario_id!(), actions);
 }
 
+/// A `_version` selection is fetched alongside the documents rather than planned, so
+/// the similarity beside it must still be refused rather than scored exactly.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.answered_by_the_index")]
+fn a_graph_only_doc_id_query_asking_for_a_version_is_refused() {
+    let mut actions = indexed_with_a_pending_write();
+    actions.push(
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { User(docID: ""#),
+                Text::reference("pendingNear"),
+                Text::from(
+                    r#"", order: {_alias: {sim: DESC}}, limit: 1) { name _version { cid } sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }"#,
+                ),
+            ]),
+            expected_error: Some(UNROUTED_ERROR.into()),
+            ..Default::default()
+        }
+        .into(),
+    );
+    run(integration_test::scenario_id!(), actions);
+}
+
 /// An index that keeps no pending writes has nothing to skip, so the option
 /// changes nothing, routed or not, the collection fallback included.
 #[test]

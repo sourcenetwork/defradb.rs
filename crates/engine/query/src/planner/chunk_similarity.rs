@@ -67,6 +67,9 @@ impl Planner {
         collection: &CollectionVersion,
     ) -> Vec<IndexDescription> {
         let mut indexes = collection.indexes.clone();
+        // Each collection validates only its own index names, so a parent's index may share
+        // a chunk index's name, and a GROUP child may name that chunk index again.
+        let mut held: Vec<(&str, u32)> = Vec::new();
         let candidates = self.chunk_collections(collection);
         for similarity in crate::planner::vector_routing::similarities(select) {
             let Some(chunks) = collection
@@ -74,7 +77,6 @@ impl Planner {
             else {
                 continue;
             };
-            // A GROUP child may name an index already held; twice would read as ambiguous.
             for index in chunks.indexes.iter().filter(|index| {
                 index.vector().is_some()
                     && index
@@ -82,7 +84,11 @@ impl Planner {
                         .first()
                         .is_some_and(|field| field.name == similarity.target_field)
             }) {
-                if !indexes.iter().any(|held| held.name == index.name) {
+                if !held
+                    .iter()
+                    .any(|(name, id)| *name == chunks.name && *id == index.id)
+                {
+                    held.push((&chunks.name, index.id));
                     indexes.push(index.clone());
                 }
             }

@@ -20,9 +20,12 @@
 \* index keeps its backlog before training too, so its graph-only page reads
 \* the staging set and stays short. An update not merged
 \* yet leaves a document both in the graph and pending; a graph-only search
-\* finds it by its graph entry. An index that keeps no pending writes has
-\* nothing to skip, so there the option must change nothing, the collection
-\* scan included.
+\* finds it by its graph entry. A drain stages an untrained deferred write and
+\* drops its pending entry, and a later update pends that document again
+\* without touching the staged vector: a document may be both staged and
+\* pending, and a graph-only search finds it by its staging entry. An index
+\* that keeps no pending writes has nothing to skip, so there the option must
+\* change nothing, the collection scan included.
 \*
 \* What must never happen: a graph-only query returns a document only the
 \* pending set holds; a graph-only query on an untrained index misses a
@@ -92,15 +95,17 @@ Pick(source, want) ==
   {r \in SUBSET source : Cardinality(r) = Min(want, Cardinality(source))}
 
 \* The documents' places: each document is in one, except that an update not
-\* merged yet keeps a document both in the graph and pending; an untrained
+\* merged yet keeps a document both in the graph and pending, and a staged
+\* vector outlives an update that pends the document again; an untrained
 \* index has only a staging set, a trained one none, and an index that keeps
 \* no pending writes never has any.
 Placed ==
   \* Every document has a place.
   /\ graph \cup pending \cup staged \cup unindexed = Docs
-  \* No document has two places, but the graph and pending may share one.
+  \* No document has two places, but the graph and pending may share one, and
+  \* so may staging and pending.
   /\ graph \cap staged = {} /\ graph \cap unindexed = {}
-  /\ pending \cap staged = {} /\ pending \cap unindexed = {} /\ staged \cap unindexed = {}
+  /\ pending \cap unindexed = {} /\ staged \cap unindexed = {}
   \* A trained index has no staging set left.
   /\ trained => staged = {}
   \* An untrained index has no graph. A deferred one may still hold a backlog.
@@ -203,8 +208,9 @@ TypeOK == result \subseteq Docs /\ (refused => result = {})
 \* Promise: a graph-only query never returns a document only the pending set
 \* holds.
 INV_GraphOnlyAddsNoPending ==
-  \* Whatever it returned holds no document that is pending and not in the graph.
-  mode = "graphOnly" => result \cap (pending \ graph) = {}
+  \* Whatever it returned holds no document that is pending and in neither the
+  \* graph nor the staging set.
+  mode = "graphOnly" => result \cap (pending \ (graph \cup staged)) = {}
 
 \* Promise: a graph-only query on a synchronous untrained index misses no
 \* document a full page covers, as the default does.

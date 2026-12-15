@@ -17,7 +17,10 @@ its backlog, so its page stays short. A query the index does not answer scores
 every document, so a graph-only query of that shape is refused. An index without
 pending writes treats every query as including them. An update not merged
 yet leaves a document both in the graph and pending; a graph-only answer may
-hold it, found by its graph entry.
+hold it, found by its graph entry. A drain stages an untrained deferred write
+and drops its pending entry, and a later update pends that document again
+without touching the staged vector, so a document may be both staged and
+pending; a graph-only answer may hold it, found by its staging entry.
 
 What must never happen: a graph-only answer holds a document only the pending
 set holds; a graph-only query on a synchronous untrained index misses a
@@ -125,18 +128,16 @@ def answer (i : Index) (inc routed : Bool) (k : Nat) : Option (List Nat) :=
 -- Promise: on an index that keeps pending writes, a graph-only answer holds no
 -- document only the pending set holds, whatever the page and the query's
 -- shape. A pending update of a document still in the graph may be found by
--- its graph entry.
+-- its graph entry, and one still staged by its staging entry.
 theorem graph_only_no_pending (i : Index) (routed : Bool) (k : Nat) (r : List Nat)
-    -- Staging and pending hold different writes.
-    (hseparate : ∀ x, x ∈ i.staged → x ∉ i.pending)
     -- A synchronous untrained index has nothing pending.
     (huntrained : i.trained = false → i.deferred = false → i.pending = [])
     -- An index with neither pending set nor deferred backlog keeps nothing pending.
     (hnone : i.keepsPending = false → i.deferred = false → i.pending = [])
     -- The graph-only query answered `r`.
     (h : answer i false routed k = some r) :
-    -- Every pending document in `r` is in the graph too.
-    ∀ x ∈ r, x ∈ i.pending → x ∈ i.graph := by
+    -- Every pending document in `r` is in the graph or the staging set too.
+    ∀ x ∈ r, x ∈ i.pending → x ∈ i.graph ∨ x ∈ i.staged := by
   -- Take a document of the answer that is pending.
   intro x hx hp
   -- A deferred Pending Write is either refused or searched without its backlog.
@@ -157,7 +158,7 @@ theorem graph_only_no_pending (i : Index) (routed : Bool) (k : Nat) (r : List Na
           simp only [routedAnswer, leftOut, engine, heff, hk, hdef, ht] at hx
           simpa using hx
         have hsrc := List.mem_of_mem_take hmem
-        simpa [engineSource, heff, ht] using hsrc
+        exact Or.inl (by simpa [engineSource, heff, ht] using hsrc)
   · -- With a deferred backlog, the search never reads pending writes.
     cases routed <;> simp [answer, Index.keepsWritesApart, hdef] at h
     subst h
@@ -168,12 +169,12 @@ theorem graph_only_no_pending (i : Index) (routed : Bool) (k : Nat) (r : List Na
         simpa [engineSource, effective, ht, hdef] using hx
       have hsrc := List.mem_of_mem_take hmem
       simp [engineSource, effective, ht, hdef] at hsrc
-      exact False.elim (hseparate x hsrc hp)
+      exact Or.inr hsrc
     · have hmem : x ∈ (engineSource i false).take k := by
         simp [routedAnswer, leftOut, engine, engineSource, effective, ht, hdef] at hx
         simpa [engineSource, effective, ht, hdef] using hx
       have hsrc := List.mem_of_mem_take hmem
-      simpa [engineSource, effective, ht, hdef] using hsrc
+      exact Or.inl (by simpa [engineSource, effective, ht, hdef] using hsrc)
 
 -- Promise: a routed graph-only query on an untrained index without pending
 -- writes, with a page as wide as the collection, misses no document: the
