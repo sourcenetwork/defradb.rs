@@ -37,7 +37,7 @@ async fn node(sdl: &str) -> (Arc<DB<RegolithStore>>, Arc<dyn QueryExecutor>) {
 }
 
 /// [`node`] opened with `options`, with the store it runs on.
-async fn node_in(
+pub(super) async fn node_in(
     sdl: &str,
     options: db::DbOptions,
 ) -> (
@@ -67,19 +67,19 @@ async fn node_in(
     (store, database, runner)
 }
 
-async fn users() -> (Arc<DB<RegolithStore>>, Arc<dyn QueryExecutor>) {
+pub(super) async fn users() -> (Arc<DB<RegolithStore>>, Arc<dyn QueryExecutor>) {
     node("type User { name: String }").await
 }
 
 /// Runs `request`, which must not fail, and answers its data.
-async fn run(runner: &Arc<dyn QueryExecutor>, request: String) -> Value {
+pub(super) async fn run(runner: &Arc<dyn QueryExecutor>, request: String) -> Value {
     let response = runner.execute(QueryRequest::new(request)).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     response.data.unwrap_or_default()
 }
 
 /// Adds a user and answers its DocID.
-async fn add_user(runner: &Arc<dyn QueryExecutor>, name: &str) -> String {
+pub(super) async fn add_user(runner: &Arc<dyn QueryExecutor>, name: &str) -> String {
     let data = run(
         runner,
         format!(r#"mutation {{ add_User(input: {{name: "{name}"}}) {{ _docID }} }}"#),
@@ -141,7 +141,10 @@ async fn block(database: &DB<RegolithStore>, cid: &Cid) -> Block {
     Block::from_dag_cbor(&bytes).unwrap()
 }
 
-async fn export(database: &Arc<DB<RegolithStore>>, include_keys: bool) -> db::Result<Vec<u8>> {
+pub(super) async fn export(
+    database: &Arc<DB<RegolithStore>>,
+    include_keys: bool,
+) -> db::Result<Vec<u8>> {
     let options = ExportOptions {
         collections: Vec::new(),
         include_keys,

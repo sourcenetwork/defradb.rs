@@ -13,7 +13,7 @@ pub enum DevelopmentOperation {
     Dump,
     /// A block backup export, when node access control is off.
     BackupExport,
-    /// A backup import (Go's `BasicImport`).
+    /// A block backup import, when node access control is off.
     BackupImport,
     /// A lens module read from a file on the node's disk.
     LensFilePath,

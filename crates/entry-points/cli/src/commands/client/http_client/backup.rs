@@ -1,11 +1,26 @@
 //! Backup HTTP client methods
 
 use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use bytes::Bytes;
+use futures::future::{select, Either};
+use futures::stream::{self, Stream};
 use serde::Serialize;
 
-use super::HttpClient;
+use super::{Answer, HttpClient};
 use crate::error::{Error, Result};
+
+/// How many bytes of the file one piece of an import's upload holds.
+const IMPORT_CHUNK: usize = 1 << 20;
+
+/// How long an import's upload may go without the server taking the next
+/// piece of the file, or answering once it took the last, before the CLI
+/// gives up on it.
+const IMPORT_IDLE_SECS: u64 = 120;
 
 /// Export request body.
 #[derive(Serialize)]
@@ -63,10 +78,127 @@ impl HttpClient {
         renamed
     }
 
-    pub async fn backup_import(&self, data: &str) -> Result<()> {
-        let url = format!("{}/api/v0/backup/import", self.base_url);
-        self.request_void("POST", &url, Some(data)).await
+    /// Imports the block backup in `file`, streaming it as the request body
+    /// a piece at a time with its length declared, so a server with a
+    /// `max_backup_size` refuses a larger one before it restores anything.
+    ///
+    /// An import takes as long as the backup is big, so no whole-request
+    /// limit holds it past the connect timeout. It fails once the server
+    /// takes nothing for two minutes: a server that stops reading the file
+    /// is stuck, and TCP keepalive would not notice. An import is sent once:
+    /// it is never retried, since the file is not held to send again.
+    pub async fn backup_import(&self, file: &Path) -> Result<()> {
+        self.backup_import_within(file, Duration::from_secs(IMPORT_IDLE_SECS))
+            .await
     }
+
+    /// [`Self::backup_import`], given up after `idle` without progress.
+    async fn backup_import_within(&self, file: &Path, idle: Duration) -> Result<()> {
+        let url = format!("{}/api/v0/backup/import", self.base_url);
+        let open = |source| Error::OpenFile {
+            path: file.to_path_buf(),
+            source,
+        };
+        let handle = nuclei::Handle::<std::fs::File>::open(file)
+            .await
+            .map_err(open)?;
+        let length = handle.metadata().await.map_err(open)?.len();
+        if self.verbose {
+            eprintln!(">>> POST {url}");
+            eprintln!(">>> Body: {} ({length} bytes)", file.display());
+        }
+
+        let progress = Arc::new(Progress::new());
+        let request = self
+            .add_auth_header(self.streaming.post(&url))
+            .header("Content-Type", "application/vnd.ipld.car+zstd")
+            .header("Content-Length", length.to_string())
+            .body_stream(pieces(handle, file.to_path_buf(), progress.clone()));
+        let sent = match select(pin!(request.send()), pin!(progress.stalled(idle))).await {
+            Either::Left((sent, _)) => sent,
+            Either::Right(((), _)) => {
+                return Err(Error::ImportStalled {
+                    seconds: idle.as_secs(),
+                })
+            }
+        };
+        let response = sent.map_err(|error| Self::send_error(true, error))?;
+        if self.verbose {
+            eprintln!("<<< HTTP {}", response.status());
+        }
+        if !response.status().is_success() {
+            return Err(Self::extract_error(Answer {
+                response,
+                commits: true,
+            })
+            .await);
+        }
+        Ok(())
+    }
+}
+
+/// When an upload last moved: the server took a piece of it.
+struct Progress {
+    start: Instant,
+    /// Milliseconds from `start` to the last move.
+    last: AtomicU64,
+}
+
+impl Progress {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            last: AtomicU64::new(0),
+        }
+    }
+
+    fn moved(&self) {
+        let now = self.start.elapsed().as_millis() as u64;
+        self.last.store(now, Ordering::Relaxed);
+    }
+
+    /// Ends once the upload has not moved for `idle`.
+    async fn stalled(&self, idle: Duration) {
+        loop {
+            let last = Duration::from_millis(self.last.load(Ordering::Relaxed));
+            let still = self.start.elapsed().saturating_sub(last);
+            if still >= idle {
+                return;
+            }
+            nuclei::time::sleep(idle - still).await;
+        }
+    }
+}
+
+/// `file` a piece at a time, as the request body asks for the next one;
+/// each ask is a move of `progress`.
+fn pieces(
+    file: nuclei::Handle<std::fs::File>,
+    path: PathBuf,
+    progress: Arc<Progress>,
+) -> impl Stream<Item = std::io::Result<Bytes>> + Send + 'static {
+    stream::unfold(Some((file, 0u64)), move |state| {
+        let progress = progress.clone();
+        let path = path.clone();
+        async move {
+            let (file, offset) = state?;
+            progress.moved();
+            let (read, piece) = file
+                .read_at_owned(Vec::with_capacity(IMPORT_CHUNK), offset)
+                .await;
+            match read {
+                Ok(0) => None,
+                Ok(read) => Some((Ok(Bytes::from(piece)), Some((file, offset + read as u64)))),
+                Err(error) => Some((
+                    Err(std::io::Error::new(
+                        error.kind(),
+                        format!("failed to read file {}: {error}", path.display()),
+                    )),
+                    None,
+                )),
+            }
+        }
+    })
 }
 
 /// `<file>.temp`.
@@ -100,7 +232,7 @@ mod tests {
     use std::time::Duration;
 
     use axum::body::{Body, Bytes};
-    use axum::http::StatusCode;
+    use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use axum::Router;
@@ -138,12 +270,18 @@ mod tests {
     }
 
     async fn server(export: Export) -> (String, nuclei::Task<()>) {
-        let router = Router::new()
-            .route("/api/v0/version", get(|| async { "{}" }))
-            .route(
-                "/api/v0/backup/export",
-                post(move || answer(export.clone())),
-            );
+        serve(
+            Router::new()
+                .route("/api/v0/version", get(|| async { "{}" }))
+                .route(
+                    "/api/v0/backup/export",
+                    post(move || answer(export.clone())),
+                ),
+        )
+        .await
+    }
+
+    async fn serve(router: Router) -> (String, nuclei::Task<()>) {
         let listener = nuclei::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.get_ref().local_addr().unwrap());
         let task = nuclei::spawn(async move {
@@ -152,6 +290,109 @@ mod tests {
                 .unwrap();
         });
         (base_url, task)
+    }
+
+    /// How the test server's import answers.
+    #[derive(Clone)]
+    enum Import {
+        /// Reads the whole body, keeping the length it declared and the
+        /// bytes that came.
+        Read {
+            declared: Arc<AtomicUsize>,
+            received: Arc<AtomicUsize>,
+        },
+        /// A 503, which any other request would retry, counting each.
+        Unavailable(Arc<AtomicUsize>),
+        /// Never reads the body nor answers.
+        Hang,
+    }
+
+    async fn take(import: Import, headers: HeaderMap, body: Body) -> axum::response::Response {
+        match import {
+            Import::Read { declared, received } => {
+                let length = headers
+                    .get("content-length")
+                    .and_then(|value| value.to_str().ok()?.parse().ok())
+                    .unwrap_or(usize::MAX);
+                declared.store(length, Ordering::SeqCst);
+                let mut pieces = body.into_data_stream();
+                while let Some(piece) = pieces.next().await {
+                    received.fetch_add(piece.unwrap().len(), Ordering::SeqCst);
+                }
+                StatusCode::OK.into_response()
+            }
+            Import::Unavailable(asked) => {
+                asked.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::SERVICE_UNAVAILABLE, "try later").into_response()
+            }
+            Import::Hang => futures::future::pending().await,
+        }
+    }
+
+    async fn import_server(import: Import) -> (String, nuclei::Task<()>) {
+        serve(Router::new().route(
+            "/api/v0/backup/import",
+            post(move |headers: HeaderMap, body: Body| take(import.clone(), headers, body)),
+        ))
+        .await
+    }
+
+    /// A file of `len` bytes in a fresh temporary directory.
+    fn backup_file(len: usize) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("backup.car");
+        std::fs::write(&file, vec![7u8; len]).unwrap();
+        (dir, file)
+    }
+
+    /// An import streams a file of several pieces whole, its length
+    /// declared, past the whole-request limit every other request is held
+    /// to.
+    #[nuclei::test]
+    async fn an_import_streams_its_file_past_the_whole_request_limit() {
+        let declared = Arc::new(AtomicUsize::new(0));
+        let received = Arc::new(AtomicUsize::new(0));
+        let (base_url, _server) = import_server(Import::Read {
+            declared: declared.clone(),
+            received: received.clone(),
+        })
+        .await;
+        let client = client(&base_url, Duration::ZERO);
+        let len = 2 * IMPORT_CHUNK + 5;
+        let (_dir, file) = backup_file(len);
+
+        client.backup_import(&file).await.unwrap();
+        assert_eq!(declared.load(Ordering::SeqCst), len);
+        assert_eq!(received.load(Ordering::SeqCst), len);
+    }
+
+    /// An import is sent once, even on an answer any other request retries.
+    #[nuclei::test]
+    async fn an_import_is_never_retried() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (base_url, _server) = import_server(Import::Unavailable(asked.clone())).await;
+        let client = client(&base_url, Duration::from_secs(30));
+        let (_dir, file) = backup_file(16);
+
+        assert!(client.backup_import(&file).await.is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// A server that takes nothing more and does not answer ends the import
+    /// once it has been idle for the limit.
+    #[nuclei::test]
+    async fn an_import_the_server_stops_taking_stalls() {
+        let (base_url, _server) = import_server(Import::Hang).await;
+        let client = client(&base_url, Duration::from_secs(30));
+        let (_dir, file) = backup_file(16);
+
+        let outcome = client
+            .backup_import_within(&file, Duration::from_millis(200))
+            .await;
+        assert!(
+            matches!(outcome, Err(Error::ImportStalled { .. })),
+            "{outcome:?}"
+        );
     }
 
     fn client(base_url: &str, limit: Duration) -> HttpClient {

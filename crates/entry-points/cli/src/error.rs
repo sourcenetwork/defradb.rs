@@ -274,6 +274,11 @@ pub enum Error {
     #[error("failed to initialize HTTP client: {0}")]
     HttpClientInit(String),
 
+    /// A backup import whose upload went `seconds` without the server taking
+    /// the next piece of the file, or answering once it had them all.
+    #[error("the backup import stalled: the server took nothing for {seconds} s")]
+    ImportStalled { seconds: u64 },
+
     #[error("invalid URL '{0}': {1}")]
     InvalidUrl(String, String),
 

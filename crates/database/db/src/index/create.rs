@@ -50,6 +50,9 @@ where
     fields: Vec<IndexedFieldDescription>,
     kind: IndexKind,
     context: Option<RequestContext>,
+    /// A backup's index restored on a generated chunk collection, which a user
+    /// may not add one to: the version the import restores carries it.
+    restore: bool,
 }
 
 impl<S> RetryAttemptFn for DefineIndexAttempt<S>
@@ -123,6 +126,7 @@ where
                         fields: self.fields.clone(),
                         kind: self.kind.clone(),
                     },
+                    self.restore,
                 )
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
@@ -216,7 +220,28 @@ where
         S: 'static,
     {
         let (index, lease, plan) = self
-            .define_index_inner(Some(context), collection_name, name, fields, kind)
+            .define_index_inner(Some(context), collection_name, name, fields, kind, false)
+            .await?;
+        self.backfill_defined_index(index, lease, plan).await
+    }
+
+    /// [`Self::create_index_with_context`] for an import: an index a backup
+    /// restores on a generated chunk collection, which a user's index creation
+    /// refuses (`defra.backup.car.import.faithful`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn restore_index_with_context(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        collection_name: &str,
+        name: Option<&str>,
+        fields: Vec<IndexedFieldDescription>,
+        kind: IndexKind,
+    ) -> Result<IndexDescription>
+    where
+        S: 'static,
+    {
+        let (index, lease, plan) = self
+            .define_index_inner(Some(context), collection_name, name, fields, kind, true)
             .await?;
         self.backfill_defined_index(index, lease, plan).await
     }
@@ -233,7 +258,7 @@ where
         S: 'static,
     {
         let (index, lease, plan) = self
-            .define_index_inner(Some(context), collection_name, name, fields, kind)
+            .define_index_inner(Some(context), collection_name, name, fields, kind, false)
             .await?;
         let db = Arc::clone(self);
         let collection = collection_name.to_owned();
@@ -380,7 +405,7 @@ where
     where
         S: 'static,
     {
-        self.define_index_inner(None, collection_name, name, fields, kind)
+        self.define_index_inner(None, collection_name, name, fields, kind, false)
             .await
     }
 
@@ -391,6 +416,7 @@ where
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
+        restore: bool,
     ) -> Result<(IndexDescription, ActionExecutionLease, BackfillPlan)>
     where
         S: 'static,
@@ -408,6 +434,7 @@ where
             fields,
             kind,
             context: context.cloned(),
+            restore,
         };
         let (index, collection_id) = match self
             .store()
@@ -442,8 +469,11 @@ where
         collection: &Collection,
         collection_name: &str,
         creation: IndexCreation<'_>,
+        restore: bool,
     ) -> Result<IndexDescription> {
-        crate::chunk::ensure_admin_changeable(collection.schema())?;
+        if !restore {
+            crate::chunk::ensure_admin_changeable(collection.schema())?;
+        }
         if let IndexKind::FullText(fulltext) = &creation.kind {
             let field = collection
                 .schema()
@@ -616,6 +646,7 @@ where
                         fields,
                         kind,
                     },
+                    false,
                 )
                 .await?;
             return Ok((IndexDefinition::Defined(index), collection_id));

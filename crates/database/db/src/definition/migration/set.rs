@@ -64,43 +64,57 @@ where
             .await;
         let _ = check_txn.discard();
         precheck?;
-        let lens = self.prepare_lens(config).await?;
         let txn = self.new_txn(false).await?;
-        let outcome = async {
-            self.check_migration_access_in_txn(
-                context,
-                &txn,
-                &lens.config.source_collection_version_id,
-                &lens.config.destination_collection_version_id,
-            )
-            .await?;
-            self.stage_migration(&txn, self.lens_store().as_ref(), lens)
-                .await
-        }
-        .await;
-        let SetMigrationInTxnOutcome {
-            transform_id,
-            updated_destination: dst_col,
-            ..
-        } = match outcome {
-            Ok(outcome) => outcome,
+        let staged = self.stage_migration_in_txn_as(context, &txn, config).await;
+        let transform_id = match staged {
+            Ok(transform_id) => transform_id,
             Err(error) => {
                 let _ = txn.discard();
                 return Err(error);
             }
         };
+        txn.commit().await?;
+        self.bump_migration_generation();
+        self.settle_owed_reindexes_after_commit().await;
+
+        Ok(transform_id)
+    }
+
+    /// [`Self::set_migration_as`]'s check and write, both in `txn`, so they
+    /// commit together: `set-migration` is decided in the transaction that
+    /// writes the migration, and the caller adds its own check to the same
+    /// transaction (`crate::backup::car_import`). The caller commits, then
+    /// bumps the migration generation and settles what is owed, as
+    /// [`Self::set_migration_as`] does.
+    pub(crate) async fn stage_migration_in_txn_as(
+        &self,
+        context: &defra_core::RequestContext,
+        txn: &DbTxn<S>,
+        config: LensConfig,
+    ) -> Result<TransformId> {
+        self.check_migration_access_in_txn(
+            context,
+            txn,
+            &config.source_collection_version_id,
+            &config.destination_collection_version_id,
+        )
+        .await?;
+        let lens = self.prepare_lens(config).await?;
+        let SetMigrationInTxnOutcome {
+            transform_id,
+            updated_destination: dst_col,
+            ..
+        } = self
+            .stage_migration(txn, self.lens_store().as_ref(), lens)
+            .await?;
         let collection_name = dst_col.name.clone();
         let dest_version_id = dst_col.version_id.clone();
 
         if !collection_name.is_empty() {
-            let cached_collection = crate::collection::Collection::load_index_actions(
-                dst_col.clone(),
-                &txn.systemstore()?,
-            )
-            .await?;
+            let cached_collection =
+                crate::collection::Collection::load_index_actions(dst_col, &txn.systemstore()?)
+                    .await?;
             let collections = std::sync::Arc::clone(&self.collections);
-            let collection_name = collection_name.clone();
-            let dest_version_id = dest_version_id.clone();
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                 collections.rcu(|old| {
                     let mut cache = old.clone();
@@ -120,10 +134,6 @@ where
                 });
             })))?;
         }
-        txn.commit().await?;
-        self.bump_migration_generation();
-        self.settle_owed_reindexes_after_commit().await;
-
         Ok(transform_id)
     }
 

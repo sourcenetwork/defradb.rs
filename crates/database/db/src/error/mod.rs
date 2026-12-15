@@ -519,6 +519,7 @@ impl Error {
             Self::Storage(source)
             | Self::SeArtifactStorage(source)
             | Self::Datastore(datastore::Error::Storage(source)) => source.is_storage_full(),
+            Self::Backup(error) => error.is_storage_full(),
             _ => self
                 .transaction_storage()
                 .is_some_and(storage::Error::is_storage_full),

@@ -61,10 +61,12 @@ pub struct ApiConfig {
     /// Max schema request body size in bytes (0 = unlimited). Default: 0 (no limit).
     #[serde(default)]
     pub max_schema_size: u64,
-    /// Max backup import body size in bytes (0 = unlimited). Default: 100 MiB.
+    /// Max bytes a backup import may upload over HTTP, counted as it streams
+    /// (0 = unlimited). Default: 0.
     #[serde(default)]
     pub max_backup_size: u64,
     /// Request timeout in seconds (0 = no timeout). Default: 300 (5 minutes).
+    /// A backup import's upload is refused when it sends nothing for this long.
     #[serde(default = "default_request_timeout")]
     pub request_timeout: u64,
     /// Bound on waiting for a transaction commit in milliseconds (0 = no
@@ -191,7 +193,7 @@ impl Default for ApiConfig {
             privkey_path: String::new(),
             max_body_size: 0,
             max_schema_size: 0,
-            max_backup_size: defra_http::DEFAULT_MAX_BACKUP_SIZE,
+            max_backup_size: 0,
             request_timeout: default_request_timeout(),
             commit_timeout_ms: default_commit_timeout_ms(),
             max_concurrent_requests: default_max_concurrent(),

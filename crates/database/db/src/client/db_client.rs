@@ -10,7 +10,6 @@ use schema::{CollectionSelector, CollectionVersion};
 use storage::corekv::Store;
 
 use super::Client;
-use crate::backup::{ImportHost, ImportStats};
 use crate::block::BlockError;
 use crate::{
     DbTransactionRegistry, DocAcpError, DocRelationship, DocumentRelationships, RelationshipChange,
@@ -136,13 +135,12 @@ where
         crate::backup::export_backup_as(context, self.registry.db(), options).await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn import_backup(
         &self,
         context: &RequestContext,
-        host: &dyn ImportHost,
-        data: &str,
-    ) -> crate::Result<ImportStats> {
-        crate::backup::import_database_as(context, self.registry.db(), host, data).await
+    ) -> crate::Result<crate::backup::BackupUpload> {
+        crate::backup::import_backup_as(context, self.registry.db()).await
     }
 
     async fn print_dump(&self, context: &RequestContext) -> crate::Result<Vec<String>> {

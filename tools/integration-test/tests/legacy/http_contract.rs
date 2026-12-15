@@ -181,7 +181,8 @@ async fn go_rust_http_contract() {
         // verbatim, plus the routes this node adds (fts, vector, events, ...).
         // So the two are compared by containment rather than equality, and Go's
         // operations must come out of Rust's document unchanged (#3263), except
-        // `POST /backup/export`, which writes a block backup here (#4113).
+        // `POST /backup/export` and `POST /backup/import`, which write and read
+        // a block backup here (#4113, #4114).
         let rust_openapi = send_json(&client, Method::GET, rust_url, "/openapi.json", None).await;
         let go_openapi = send_json(&client, Method::GET, go_url, "/openapi.json", None).await;
         assert_eq!(
@@ -203,7 +204,13 @@ async fn go_rust_http_contract() {
         for (path, item) in go_openapi.body["paths"].as_object().expect("Go paths") {
             for method in ["get", "post", "put", "patch", "delete"] {
                 if let Some(operation) = item.get(method) {
-                    if (method, path.as_str()) == ("post", "/backup/export") {
+                    // A block backup's routes answer the same shape, not Go's
+                    // document: an export is the response body, an import reads
+                    // the request body (#4113, #4114).
+                    if matches!(
+                        (method, path.as_str()),
+                        ("post", "/backup/export") | ("post", "/backup/import")
+                    ) {
                         continue;
                     }
                     assert_eq!(

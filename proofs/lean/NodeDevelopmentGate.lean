@@ -1,11 +1,11 @@
 /-!
 The story: a node is started in development mode or not, with or without a
 purge handler registered, and callers ask it for the operations only a
-development node serves: a dump, a store purge, a backup import, a lens
-whose module is read from a file on the node's disk, and a purge of node
-access control (NAC); and a backup export on a node with NAC off (with NAC
-on, the export needs the `backup-export` permission instead, and the core
-does not ask for development mode: `BackupExportAccess.tla`). They come in through the embedded node, the HTTP
+development node serves: a dump, a store purge, a lens whose module is read
+from a file on the node's disk, and a purge of node access control (NAC); and
+a backup export or import on a node with NAC off (with NAC on, they need the
+`backup-export` or `backup-import` permission instead, and the core does not
+ask for development mode: `BackupAccess.tla`). They come in through the embedded node, the HTTP
 API, the CLI (which may carry a `--development` flag of its own) or FFI.
 Each way in forwards the request to the database, which makes one check
 against the node's own option; a purge also needs the handler.
@@ -19,7 +19,7 @@ Forbidden; a purge is served without a handler; node access control is
 purged on a node out of development mode.
 
 Out of scope: who may ask (node access control, `Nac.tla`,
-`BackupExportAccess.tla`), and the order of requests, which cannot change a
+`BackupAccess.tla`), and the order of requests, which cannot change a
 check that reads one fixed option (`NodeDevelopmentGate.tla`).
 
 Rust owners:

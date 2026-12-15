@@ -362,6 +362,7 @@ where
                     context,
                     generation,
                     reason: error.to_string(),
+                    refusal: error.is_restore_refusal().then(|| Box::new(error)),
                 }))
             } else {
                 error

@@ -216,7 +216,9 @@ where
         // The embedder's filter decides before anything of the commit is
         // stored. A refusal is final, so the head is not merged again. A
         // branchable collection's head commits many documents at once, so
-        // its documents are not filtered one by one.
+        // its documents are not filtered one by one. A restored commit is
+        // not replication, and the filter drops none of it
+        // (`defra.backup.car.import.local`).
         let branchable = context
             .collection
             .as_ref()
@@ -226,7 +228,7 @@ where
             .options()
             .replication_filter
             .as_ref()
-            .filter(|_| !branchable)
+            .filter(|_| !branchable && !context.metadata.is_restore)
         {
             let found;
             let collection = match context.collection.as_ref() {
@@ -483,7 +485,10 @@ where
                     {
                         return Err(error)
                     }
-                    Err(MergeError::Storage(_))
+                    Err(error) if context.metadata.is_restore => {
+                        return Err(restore_decrypt_failure(error, context.doc_id_str));
+                    }
+                    Err(MergeError::Storage(_) | MergeError::EncryptionBlockNotFound(_))
                         if matches!(
                             context.mode,
                             super::composite::CompositeMergeMode::History
@@ -507,5 +512,42 @@ where
         Ok(EffectiveLinkedDelta::Delta(Box::new(
             effective_linked_delta,
         )))
+    }
+}
+
+/// Why a restore stops on a field it cannot decrypt. A restore has every key
+/// the backup holds stored before the heads that need it merge, and fetches
+/// none: a key the node does not hold is one the backup did not deliver in
+/// time, and the restore stops on it instead of skipping the field
+/// (`defra.backup.car.import.missing_key`). Any other failure, a key that
+/// does not decrypt or a store that cannot be read, keeps its own text.
+fn restore_decrypt_failure(error: MergeError, doc_id: &str) -> MergeError {
+    match error {
+        MergeError::EncryptionBlockNotFound(_) => MergeError::RestoreKeyMissing {
+            doc_id: doc_id.to_owned(),
+        },
+        error => error,
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[test]
+    fn a_restore_reports_only_a_key_the_node_does_not_hold_as_missing() {
+        let cid = defra_core::block::generate_cid_from_bytes(b"a key").unwrap();
+        assert!(matches!(
+            restore_decrypt_failure(MergeError::EncryptionBlockNotFound(cid), "bae-1"),
+            MergeError::RestoreKeyMissing { doc_id } if doc_id == "bae-1"
+        ));
+        for error in [
+            MergeError::MergeFailed("Decryption failed: aead::Error".into()),
+            MergeError::Storage("the store is closed".into()),
+            MergeError::BlockDecode("Failed to decode encryption block".into()),
+        ] {
+            let text = error.to_string();
+            assert_eq!(restore_decrypt_failure(error, "bae-1").to_string(), text);
+        }
     }
 }

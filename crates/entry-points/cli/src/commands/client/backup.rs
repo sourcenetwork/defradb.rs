@@ -6,7 +6,7 @@ use clap::{Args, Subcommand};
 
 use super::http_client::HttpClient;
 use super::{validate_identifier, ClientContext};
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// Manage database backups
 #[derive(Args, Debug)]
@@ -21,7 +21,7 @@ pub struct BackupArgs {
 pub enum BackupCommand {
     /// Export database to a file
     Export(BackupExportArgs),
-    /// Import database from a file
+    /// Import a block backup from a file
     Import(BackupImportArgs),
 }
 
@@ -51,6 +51,14 @@ pub struct BackupExportArgs {
 }
 
 /// Arguments for backup import command
+///
+/// Restores a block backup written by `defradb backup export`: its
+/// collections, policies, documents with their whole history, and
+/// relationships. The file streams to the node as it is read, with no time
+/// limit on the whole import; it fails if the node takes nothing for two
+/// minutes. A damaged file fails at its first bad block, leaving what came
+/// before it imported; importing the file again finishes it. A node with a
+/// `max_backup_size` refuses a larger file before it restores anything.
 #[derive(Args, Debug)]
 pub struct BackupImportArgs {
     /// Input file path for the backup to restore
@@ -92,18 +100,11 @@ impl BackupExportArgs {
 impl BackupImportArgs {
     /// Execute the backup import command
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
-        let data = nuclei::fs::read_to_string(&self.file)
-            .await
-            .map_err(|e| Error::OpenFile {
-                path: self.file.clone(),
-                source: e,
-            })?;
-
         let client = HttpClient::new(&ctx.url, &ctx.edge)?
             .with_auth_token(ctx.auth_token.clone())
             .with_verbose(ctx.verbose);
 
-        client.backup_import(&data).await?;
+        client.backup_import(&self.file).await?;
 
         println!("Backup imported from: {}", self.file.display());
         Ok(())

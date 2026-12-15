@@ -22,6 +22,7 @@ use crate::test_support::{
     add_collection, close, cstr, development_node, development_options, err, node, node_with, ok,
     ok_json, query, query_as, take,
 };
+use crate::types::NodeInitOptions;
 
 fn size_of_val<T>(_: &T) -> u32 {
     size_of::<T>() as u32
@@ -336,23 +337,50 @@ fn a_backup_export_reads_the_options_an_older_caller_sends() {
     close(node);
 }
 
+/// The import is decided for the caller its options name, and the
+/// documents it restores keep their owner: `other`, who may not import, is
+/// refused; `owner` imports and reads the document, and with node access
+/// control off `other` still does not, the document's own policy holding.
 #[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
 fn a_backup_import_runs_as_the_caller() {
     let owner = new_identity();
     let other = new_identity();
     let directory = tempfile::tempdir().unwrap();
-    let file = directory.path().join("backup.json");
-    std::fs::write(&file, r#"{"User": [{"name": "Ada"}]}"#).unwrap();
-    let target = node_with_owned_users(owner);
-    let path = cstr(&file.to_string_lossy());
-    let opts = DefraBackupImportOptions { identity: owner };
-    ok(unsafe { defra_backup_import_sized(target, path.as_ptr(), &opts, size_of_val(&opts)) });
+    let file = directory.path().join("backup.car");
+    let source = node_with_owned_users(owner);
+    query_as(
+        source,
+        r#"mutation { add_User(input: {name: "Ada"}) { _docID } }"#,
+        owner,
+    );
+    export_sized(
+        source,
+        &file,
+        &zeroed::<DefraBackupExportOptions>(),
+        size_of::<DefraBackupExportOptions>() as u32,
+    );
+    close(source);
 
-    // The import created the document as `owner`, who reads it; a document
-    // imported with no identity would have no owner, and `other` would read
-    // it too.
+    let target = node_with(NodeInitOptions {
+        identity_ptr: owner,
+        enable_node_acp: 1,
+        ..development_options()
+    });
+    let path = cstr(&file.to_string_lossy());
+    let import_as = |identity| {
+        let opts = DefraBackupImportOptions { identity };
+        unsafe { defra_backup_import_sized(target, path.as_ptr(), &opts, size_of_val(&opts)) }
+    };
+    assert_eq!(
+        err(import_as(other)),
+        "not authorized to perform operation. Permission: backup-import"
+    );
+    ok(import_as(owner));
+
     let read = |who| query_as(target, "{ User { name } }", who)["data"]["User"].clone();
     assert_eq!(read(owner), serde_json::json!([{"name": "Ada"}]));
+    ok(crate::acp::defra_acp_nac_disable(target, owner));
     assert_eq!(read(other), serde_json::json!([]));
 
     close(target);
