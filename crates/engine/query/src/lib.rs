@@ -34,6 +34,7 @@ pub mod mapper;
 
 pub mod query_parse;
 pub mod schema_gen;
+mod schema_targets;
 pub mod sdl_parse;
 pub mod select_convert;
 

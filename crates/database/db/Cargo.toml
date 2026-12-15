@@ -12,11 +12,12 @@ description = "DefraDB database and collection management"
 ignored = ["bytes", "multihash", "rand", "serde", "serde_bytes", "serde_cbor", "zeroize"]
 
 [features]
-default = ["native", "wasmtime-runtime", "machine-code"]
-native = ["acp/native"]
+default = ["native", "wasmtime-runtime", "machine-code", "graphql-introspection"]
+native = ["acp/native", "graphql-introspection"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
 # Compile hot queries to machine code. Default-on; without it they run vectorized.
 machine-code = ["query/machine-code"]
+graphql-introspection = ["query/introspection"]
 testing = []
 
 [lib]
@@ -80,7 +81,7 @@ datastore = { path = "../../engine/datastore" }
 schema = { path = "../../foundation/schema" }
 chunk-split = { path = "../../building-blocks/chunk-split" }
 document = { path = "../../building-blocks/document" }
-query = { path = "../../engine/query" }
+query = { path = "../../engine/query", default-features = false }
 blockstore = { path = "../../engine/blockstore" }
 crypto = { path = "../../foundation/crypto" }
 defra-core = { path = "../../foundation/defra-core" }

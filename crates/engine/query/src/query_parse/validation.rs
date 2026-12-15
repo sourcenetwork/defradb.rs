@@ -119,7 +119,9 @@ async fn check_filter_shapes(
         }
         if select.collection_name == "_commits" {
             filter_shape::check(&mut found, root, None, provider).await?;
-        } else if !is_internal_collection(&select.collection_name) {
+        } else if matches!(op, ParsedOperation::Subscription { .. })
+            || !is_internal_collection(&select.collection_name)
+        {
             if let Some(collection) = provider.get_collection(&select.collection_name).await? {
                 filter_shape::check(&mut found, root, Some(&collection), provider).await?;
             }
@@ -139,7 +141,7 @@ async fn validate_select_collection(
 ) -> Result<()> {
     let name = &select.collection_name;
 
-    if is_internal_collection(name) {
+    if name == "_commits" || (root_type != "Subscription" && is_internal_collection(name)) {
         return Ok(());
     }
 
@@ -149,7 +151,11 @@ async fn validate_select_collection(
         if let Some(suggested) = suggestion {
             msg.push_str(&format!(" Did you mean \"{}\"?", suggested));
         }
-        return Err(QueryError::parse(msg));
+        return Err(if root_type == "Subscription" {
+            QueryError::unknown_field(msg)
+        } else {
+            QueryError::parse(msg)
+        });
     };
 
     validate_similarity(&select.fields, &collection, provider).await
@@ -572,6 +578,8 @@ mod tests {
             let provider = make_provider(&[]);
             let op = ParsedOperation::Introspection {
                 query: "{ __schema { types { name } } }".to_string(),
+                variables: None,
+                operation_name: None,
             };
             assert!(validate_parsed_operation(&op, &provider).await.is_ok());
         })

@@ -1,9 +1,9 @@
 use async_graphql::dynamic::*;
 use async_graphql::Value as GqlValue;
-use rapidhash::RapidHashMap;
 use schema::{CollectionVersion, FieldDescription, FieldKind, ScalarArrayKind, ScalarKind};
 
 use super::descriptions as d;
+use crate::schema_targets::RelationNames;
 
 const SIMILARITY_DESCRIPTION: &str = "\nReturns how similar the given vector is to the specified field's value. The metric is\n whichever one the field's vector index was created with, defaulting to cosine similarity\n when the field has no vector index. Higher values are more similar for every metric.\n";
 
@@ -14,7 +14,7 @@ const SIMILARITY_DESCRIPTION: &str = "\nReturns how similar the given vector is 
 /// selector input types, matching Go's schema generation.
 pub(super) fn build_collection_type(
     collection: &CollectionVersion,
-    id_to_name: &RapidHashMap<String, String>,
+    relation_names: &RelationNames<'_>,
     similarity_targets: &[&FieldDescription],
 ) -> Object {
     let mut obj = Object::new(&collection.name);
@@ -87,7 +87,7 @@ pub(super) fn build_collection_type(
             ));
         }
         for field in &collection.fields {
-            let selector = match relation_target(&field.kind, id_to_name, coll_name) {
+            let selector = match relation_target(&field.kind, relation_names, collection) {
                 Some((target, true)) => format!("{target}__CountSelector"),
                 _ if matches!(field.kind, FieldKind::ScalarArray(_)) => {
                     format!("{}__{}__CountSelector", coll_name, field.name)
@@ -126,7 +126,7 @@ pub(super) fn build_collection_type(
             ),
         ));
         for field in &collection.fields {
-            if let Some((target, true)) = relation_target(&field.kind, id_to_name, coll_name) {
+            if let Some((target, true)) = relation_target(&field.kind, relation_names, collection) {
                 agg_args.push((
                     field.name.clone(),
                     InputValue::new(
@@ -222,13 +222,13 @@ pub(super) fn build_collection_type(
         if field.name == "_docID" {
             continue;
         }
-        let type_ref = field_kind_to_type_ref(&field.kind, id_to_name, &collection.name);
+        let type_ref = field_kind_to_type_ref(&field.kind, relation_names, collection);
         let mut gql_field = Field::new(&field.name, type_ref, |_| {
             FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
         });
-        if let Some((target, is_array)) = relation_target(&field.kind, id_to_name, coll_name) {
+        if let Some((target, is_array)) = relation_target(&field.kind, relation_names, collection) {
             gql_field = if is_array {
-                list_join_args(gql_field, &target)
+                list_join_args(gql_field, target)
             } else {
                 gql_field.argument(
                     InputValue::new("filter", TypeRef::named(format!("{target}FilterArg")))
@@ -274,36 +274,15 @@ fn list_join_args(field: Field, target: &str) -> Field {
 }
 
 /// The collection a relation field joins, and whether it joins a list.
-fn relation_target(
-    kind: &FieldKind,
-    id_to_name: &RapidHashMap<String, String>,
-    current_name: &str,
-) -> Option<(String, bool)> {
+fn relation_target<'collection>(
+    kind: &'collection FieldKind,
+    relation_names: &'collection RelationNames<'_>,
+    collection: &'collection CollectionVersion,
+) -> Option<(&'collection str, bool)> {
     match kind {
-        FieldKind::Relation {
-            collection_id,
-            is_array,
-        } => Some((
-            id_to_name
-                .get(collection_id)
-                .cloned()
-                .unwrap_or_else(|| collection_id.clone()),
-            *is_array,
-        )),
-        FieldKind::SelfRef {
-            relative_id,
-            is_array,
-        } if relative_id.is_empty() => Some((current_name.to_string(), *is_array)),
-        FieldKind::SelfRef {
-            relative_id,
-            is_array,
-        } => Some((
-            id_to_name
-                .get(relative_id)
-                .cloned()
-                .unwrap_or_else(|| relative_id.clone()),
-            *is_array,
-        )),
+        FieldKind::Relation { .. } | FieldKind::SelfRef { .. } => {
+            relation_names.target(collection, kind)
+        }
         _ => None,
     }
 }
@@ -403,11 +382,10 @@ pub(super) fn build_commit_type() -> Object {
 }
 
 /// Convert field kind to async-graphql TypeRef.
-/// `current_name` is the name of the collection being built (for self-reference resolution).
 pub(super) fn field_kind_to_type_ref(
     kind: &FieldKind,
-    id_to_name: &RapidHashMap<String, String>,
-    current_name: &str,
+    relation_names: &RelationNames<'_>,
+    collection: &CollectionVersion,
 ) -> TypeRef {
     match kind {
         FieldKind::Scalar(scalar) => {
@@ -426,51 +404,11 @@ pub(super) fn field_kind_to_type_ref(
                 TypeRef::named_nn_list(element_type)
             }
         }
-        FieldKind::Relation {
-            collection_id,
-            is_array,
-        } => {
-            let type_name = id_to_name
-                .get(collection_id)
-                .cloned()
-                .unwrap_or_else(|| collection_id.clone());
-            if *is_array {
-                TypeRef::named_list(type_name)
-            } else {
-                TypeRef::named(type_name)
-            }
-        }
-        FieldKind::SelfRef {
-            relative_id,
-            is_array,
-        } => {
-            // Empty relative_id means self-reference within the same collection
-            let type_name = if relative_id.is_empty() {
-                current_name.to_string()
-            } else {
-                id_to_name
-                    .get(relative_id)
-                    .cloned()
-                    .unwrap_or_else(|| relative_id.clone())
-            };
-            if *is_array {
-                TypeRef::named_list(type_name)
-            } else {
-                TypeRef::named(type_name)
-            }
-        }
-        FieldKind::Named { name, is_array } => {
-            let type_name = id_to_name
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| name.clone());
-            if *is_array {
-                TypeRef::named_list(type_name)
-            } else {
-                TypeRef::named(type_name)
-            }
-        }
-        _ => TypeRef::named("String"),
+        _ => match relation_names.target(collection, kind) {
+            Some((name, true)) => TypeRef::named_list(name),
+            Some((name, false)) => TypeRef::named(name),
+            None => TypeRef::named("String"),
+        },
     }
 }
 

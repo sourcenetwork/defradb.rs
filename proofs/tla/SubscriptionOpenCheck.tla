@@ -6,8 +6,9 @@
 \* that, so nothing the client can see happens between its request and the
 \* registration, and an update committed in that gap is no more promised than
 \* one committed before the request. So the server first subscribes to the
-\* update events, and only then runs the request once through the plain path,
-\* which checks the filter. A bad filter sends one error result and completes
+\* update events, and only then checks the root and runs a supported request
+\* once through the plain path, which checks the filter. Root checking and
+\* its error frame are detailed in SubscriptionRootOpen.tla. A bad filter sends one error result and completes
 \* the stream. A good one keeps streaming every update. The check can also
 \* fail for a reason that passes (a store read fails, a provider answers
 \* late): that says nothing about the request, so the stream is kept, and the
