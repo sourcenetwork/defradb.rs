@@ -14,6 +14,10 @@
             // Testo sees the counter's value; the database lifecycle fixture
             // also checks that cleanup keeps the exact original pending keys.
             { path: "crates/database/db/src/index/deferred/", source: "content", pattern: "*.rs" },
+            // These DB tests cover arrival retention, marking and visibility.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
+            { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },
