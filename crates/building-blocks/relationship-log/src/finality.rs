@@ -8,6 +8,7 @@ use crate::facts::Facts;
 use crate::well_formed::well_formed;
 use crate::{Action, Create, CreateExpr, CreateRule, Domain, Result, Subject, Tuple, OWNER};
 
+#[derive(Clone, Debug)]
 pub(crate) struct Finality {
     pub(crate) well_formed: BitSet,
     pub(crate) finals: BitSet,
@@ -23,14 +24,23 @@ where
         finals: BitSet::new(len),
     };
     for &at in facts.log.topological() {
-        if well_formed(facts, &tier.finals, at)? {
-            tier.well_formed.insert(at);
-            if is_final(facts, &tier.finals, at)? {
-                tier.finals.insert(at);
-            }
-        }
+        decide(facts, &mut tier, at)?;
     }
     Ok(tier)
+}
+
+/// Decide the operation at `at`, every operation in its causal past decided.
+pub(crate) fn decide<D>(facts: &Facts<'_, D>, tier: &mut Finality, at: usize) -> Result<()>
+where
+    D: Domain,
+{
+    if well_formed(facts, &tier.finals, at)? {
+        tier.well_formed.insert(at);
+        if is_final(facts, &tier.finals, at)? {
+            tier.finals.insert(at);
+        }
+    }
+    Ok(())
 }
 
 fn is_final<D>(facts: &Facts<'_, D>, finals: &BitSet, at: usize) -> Result<bool>

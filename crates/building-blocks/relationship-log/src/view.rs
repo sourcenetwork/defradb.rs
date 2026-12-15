@@ -32,6 +32,8 @@ where
     intake: &'v [Option<bool>],
     members: &'v BitSet,
     memo: RapidHashMap<usize, State>,
+    /// The validity of every member but one, known beforehand.
+    known: Option<(&'v BitSet, usize)>,
 }
 
 impl<'v, 'a, D> View<'v, 'a, D>
@@ -48,6 +50,23 @@ where
             intake,
             members,
             memo: RapidHashMap::new(),
+            known: None,
+        }
+    }
+
+    /// A view whose members' validity is `known`, but for `fresh`'s: the
+    /// whole log with one more operation that withdraws nothing, so takes
+    /// nothing from any other.
+    pub(crate) fn seeded(
+        judged: &'v Judged<'a, D>,
+        intake: &'v [Option<bool>],
+        members: &'v BitSet,
+        known: &'v BitSet,
+        fresh: usize,
+    ) -> Self {
+        Self {
+            known: Some((known, fresh)),
+            ..Self::new(judged, intake, members)
         }
     }
 
@@ -55,6 +74,11 @@ where
     pub(crate) fn valid(&mut self, at: usize) -> Result<bool> {
         if !self.members.contains(at) {
             return Ok(false);
+        }
+        if let Some((known, fresh)) = self.known {
+            if at != fresh {
+                return Ok(known.contains(at));
+            }
         }
         match self.memo.get(&at) {
             Some(State::Done(valid)) => return Ok(*valid),

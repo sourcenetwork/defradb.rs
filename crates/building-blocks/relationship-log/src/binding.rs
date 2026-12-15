@@ -15,6 +15,7 @@ use rapidhash::{HashMapExt as _, RapidHashMap};
 use crate::bitset::BitSet;
 use crate::{Context, Domain, Log};
 
+#[derive(Clone, Debug)]
 pub(crate) struct Bindings<D>
 where
     D: Domain,
@@ -36,33 +37,48 @@ where
             bound: BitSet::new(log.len()),
         };
         for (object, creates) in log.created() {
-            let creator = match context.creator(object) {
-                Some(creator) => creator,
-                None => {
-                    let first = &log.op(creates[0]).author;
-                    if creates.iter().any(|&at| &log.op(at).author != first) {
-                        continue;
-                    }
-                    first
-                }
-            };
-            let mine: Vec<usize> = creates
-                .iter()
-                .copied()
-                .filter(|&at| &log.op(at).author == creator)
-                .collect();
-            let Some(&first) = mine.first() else {
-                continue;
-            };
-            if mine.iter().any(|&at| log.create(at) != log.create(first)) {
-                continue;
-            }
-            for &at in &mine {
-                bindings.bound.insert(at);
-            }
-            bindings.canonical.insert(object.clone(), first);
+            bindings.bind(log, context, object, creates);
         }
         bindings
+    }
+
+    /// Settle `object`'s binding again, after a create of it was added.
+    pub(crate) fn refresh(&mut self, log: &Log<D>, context: &Context<D>, object: &D::Object) {
+        self.bound.grow(log.len());
+        for &at in log.creates_of(object) {
+            self.bound.remove(at);
+        }
+        self.canonical.remove(object);
+        self.bind(log, context, object, log.creates_of(object));
+    }
+
+    fn bind(&mut self, log: &Log<D>, context: &Context<D>, object: &D::Object, creates: &[usize]) {
+        let creator = match context.creator(object) {
+            Some(creator) => creator,
+            None => {
+                let first = &log.op(creates[0]).author;
+                if creates.iter().any(|&at| &log.op(at).author != first) {
+                    return;
+                }
+                first
+            }
+        };
+        let mut mine: Vec<usize> = creates
+            .iter()
+            .copied()
+            .filter(|&at| &log.op(at).author == creator)
+            .collect();
+        mine.sort_by(|&a, &b| log.op(a).id.cmp(&log.op(b).id));
+        let Some(&first) = mine.first() else {
+            return;
+        };
+        if mine.iter().any(|&at| log.create(at) != log.create(first)) {
+            return;
+        }
+        for &at in &mine {
+            self.bound.insert(at);
+        }
+        self.canonical.insert(object.clone(), first);
     }
 
     /// The create that stands for `object`'s binding, when one is admitted.

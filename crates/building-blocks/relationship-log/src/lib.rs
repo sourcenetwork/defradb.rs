@@ -25,6 +25,7 @@ mod chain;
 mod context;
 mod create_rule;
 mod creates;
+mod document;
 mod domain;
 mod error;
 mod evaluation;
@@ -33,20 +34,25 @@ mod facts;
 mod finality;
 mod log;
 mod operation;
+mod permission_expr;
 mod revision;
+mod state;
 mod view;
 mod well_formed;
 
 pub use chain::Chain;
 pub use context::{Collection, Context};
 pub use create_rule::{CreateExpr, CreateRule};
+pub use document::{DocBlock, Document, DocumentJudgement, Outcome, Refusal, Verdict, Wait};
 pub use domain::{Domain, Key};
 pub use error::{Error, Result};
 pub use evaluation::Evaluation;
 pub use evaluator::{evaluate, Evaluator};
 pub use log::Log;
 pub use operation::{Action, Bump, Create, Link, Operation, Subject, Tuple};
+pub use permission_expr::{PermissionExpr, FINALIZE, WRITE};
 pub use revision::{RelationRules, ResourceRules, Revision};
+pub use state::{Added, LogState};
 
 /// The relation every object has: its owner, the author of its counting
 /// create, or a collection's given owner. A userset of it (`group->owner`)

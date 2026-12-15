@@ -19,6 +19,7 @@ impl Domain for AcpDomain {
     type Actor = String;
     type Object = String;
     type Version = Cid;
+    type BlockId = Cid;
 }
 
 /// What judging a policy's relationship log reads besides the log: the

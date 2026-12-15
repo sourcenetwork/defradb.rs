@@ -68,8 +68,45 @@ where
         Ok(log)
     }
 
+    /// Take in one more operation, whose parents the log holds, numbered
+    /// after every operation it holds. Nothing derived from the log depends
+    /// on the numbering, so a log grown one operation at a time judges as one
+    /// built from the same operations at once.
+    pub fn extend(&mut self, op: Operation<D>) -> Result<usize> {
+        if self.index.contains_key(&op.id) {
+            return Err(Error::DuplicateOperation(format!("{:?}", op.id)));
+        }
+        let at = self.ops.len();
+        let mut mine = BitSet::new(at + 1);
+        for parent in &op.parents {
+            let parent = self
+                .index
+                .get(parent)
+                .copied()
+                .ok_or_else(|| Error::MissingParent {
+                    op: format!("{:?}", op.id),
+                    parent: format!("{parent:?}"),
+                })?;
+            mine.insert(parent);
+            mine.union_with(&self.past[parent]);
+        }
+        self.index.insert(op.id.clone(), at);
+        self.ops.push(op);
+        self.past.push(mine);
+        self.topo.push(at);
+        self.index_op(at);
+        Ok(at)
+    }
+
     fn build_indexes(&mut self) {
-        for (at, op) in self.ops.iter().enumerate() {
+        for at in 0..self.ops.len() {
+            self.index_op(at);
+        }
+    }
+
+    fn index_op(&mut self, at: usize) {
+        let op = &self.ops[at];
+        {
             match &op.action {
                 Action::Grant(tuple) => self
                     .grants
@@ -91,6 +128,13 @@ where
                     .push(at),
             }
         }
+    }
+
+    /// Every operation in the causal past of `at`, and `at`.
+    pub(crate) fn closure(&self, at: usize) -> BitSet {
+        let mut mine = self.past[at].clone();
+        mine.insert(at);
+        mine
     }
 
     pub fn len(&self) -> usize {

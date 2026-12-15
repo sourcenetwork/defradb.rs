@@ -123,6 +123,7 @@ fn the_owner_of_an_author_creates_a_book_through_it() {
         type Actor = &'static str;
         type Object = &'static str;
         type Version = &'static str;
+        type BlockId = &'static str;
     }
     let create = |id, author, parents: Vec<&'static str>, object, collection, links| Operation::<D> {
         id,

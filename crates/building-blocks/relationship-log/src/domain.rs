@@ -22,4 +22,6 @@ pub trait Domain: Clone + Debug + Eq + Ord + Hash {
     type Object: Key;
     /// What a bump names: a collection version.
     type Version: Key;
+    /// Identifies one block of a document: later its CID.
+    type BlockId: Key;
 }

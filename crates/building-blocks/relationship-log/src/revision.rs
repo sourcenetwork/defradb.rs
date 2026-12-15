@@ -1,6 +1,6 @@
 use rapidhash::{HashMapExt as _, RapidHashMap};
 
-use crate::{CreateExpr, CreateRule};
+use crate::{CreateExpr, CreateRule, PermissionExpr};
 
 /// What one policy revision says about one relation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -60,6 +60,10 @@ pub struct ResourceRules {
     pub create: CreateRule,
     /// Who may create a document tentatively. Absent: nobody.
     pub weak_create: Option<CreateExpr>,
+    /// Every permission of the resource as a document's blocks are judged
+    /// by it: `update` makes a writer, `finalize` a finalizer. A permission
+    /// absent here is the owner's alone.
+    pub expressions: RapidHashMap<String, PermissionExpr>,
 }
 
 impl ResourceRules {
@@ -85,6 +89,11 @@ impl ResourceRules {
 
     pub fn weak_create(mut self, expr: CreateExpr) -> Self {
         self.weak_create = Some(expr);
+        self
+    }
+
+    pub fn expression(mut self, permission: impl Into<String>, expr: PermissionExpr) -> Self {
+        self.expressions.insert(permission.into(), expr);
         self
     }
 }

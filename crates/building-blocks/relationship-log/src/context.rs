@@ -66,8 +66,13 @@ where
     /// them, so a create of it by anyone else is refused. Without a creator
     /// given, an object's creates bind it when they agree on their author.
     pub fn with_creator(mut self, object: D::Object, creator: D::Actor) -> Self {
-        self.creators.insert(object, creator);
+        self.bind(object, creator);
         self
+    }
+
+    /// Bind `object` to `creator`, as [`Context::with_creator`] does.
+    pub fn bind(&mut self, object: D::Object, creator: D::Actor) {
+        self.creators.insert(object, creator);
     }
 
     /// A grant to `everyone` (the `*` actor) gives the relation to every

@@ -15,6 +15,7 @@ impl Domain for T {
     type Actor = String;
     type Object = String;
     type Version = String;
+    type BlockId = String;
 }
 
 fn op(id: &str, author: &str, parents: &[&str], action: Action<T>) -> Operation<T> {

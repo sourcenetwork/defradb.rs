@@ -11,8 +11,31 @@ impl BitSet {
         }
     }
 
+    /// Room for indices below `len`; growing never drops a member.
+    pub(crate) fn grow(&mut self, len: usize) {
+        let words = len.div_ceil(64);
+        if words > self.words.len() {
+            self.words.resize(words, 0);
+        }
+    }
+
     pub(crate) fn insert(&mut self, index: usize) {
+        self.grow(index + 1);
         self.words[index / 64] |= 1 << (index % 64);
+    }
+
+    pub(crate) fn remove(&mut self, index: usize) {
+        if let Some(word) = self.words.get_mut(index / 64) {
+            *word &= !(1 << (index % 64));
+        }
+    }
+
+    /// Whether every member of `self` is a member of `other`.
+    pub(crate) fn is_subset(&self, other: &BitSet) -> bool {
+        self.words.iter().enumerate().all(|(at, word)| {
+            let theirs = other.words.get(at).copied().unwrap_or(0);
+            word & !theirs == 0
+        })
     }
 
     pub(crate) fn contains(&self, index: usize) -> bool {
@@ -22,6 +45,9 @@ impl BitSet {
     }
 
     pub(crate) fn union_with(&mut self, other: &BitSet) {
+        if other.words.len() > self.words.len() {
+            self.words.resize(other.words.len(), 0);
+        }
         for (word, theirs) in self.words.iter_mut().zip(&other.words) {
             *word |= theirs;
         }

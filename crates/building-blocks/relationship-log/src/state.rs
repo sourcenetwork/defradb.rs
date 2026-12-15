@@ -1,0 +1,189 @@
+//! A log kept with its judgement, grown one operation at a time.
+//!
+//! An operation that withdraws nothing (a grant, or the first create of an
+//! object) takes nothing from any operation already held: an operation's
+//! validity reads grants and creates in its own causal past, which a new
+//! operation is not in, and revocations and bumps anywhere, which a grant or
+//! a create is not. So the valid set of the log with it is the valid set
+//! before, with the new operation judged against it: its intake in its own
+//! causal past, and its standing in the whole log with every other
+//! operation's validity known. A revocation, a bump, or a create that changes
+//! an object's binding is judged again from the start.
+
+use crate::bitset::BitSet;
+use crate::evaluator::{Core, Evaluator};
+use crate::finality::decide;
+use crate::view::View;
+use crate::{
+    Action, Context, Document, DocumentJudgement, Domain, Evaluation, Log, Operation, Result, Tuple,
+};
+
+/// What adding one operation did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Added<D>
+where
+    D: Domain,
+{
+    /// The log was judged again from the start: anything may have changed.
+    Again,
+    /// Only the new operation was judged.
+    One {
+        /// Authorized in its own causal past.
+        admitted: bool,
+        valid: bool,
+        is_final: bool,
+        /// The tuple a valid grant gives, when no revocation cancels it.
+        tuple: Option<Tuple<D>>,
+        /// The object and owner a valid create gives.
+        owner: Option<(D::Object, D::Actor)>,
+    },
+}
+
+/// A log, its context, and the whole log's valid set.
+#[derive(Clone, Debug)]
+pub struct LogState<D>
+where
+    D: Domain,
+{
+    log: Log<D>,
+    context: Context<D>,
+    core: Core<D>,
+    valid: BitSet,
+}
+
+impl<D> LogState<D>
+where
+    D: Domain,
+{
+    pub fn new(log: Log<D>, context: Context<D>) -> Result<Self> {
+        let core = Core::new(&log, &context)?;
+        let valid = Evaluator::borrowed(&log, &context, &core).valid_in(&all(log.len()))?;
+        Ok(Self {
+            log,
+            context,
+            core,
+            valid,
+        })
+    }
+
+    pub fn log(&self) -> &Log<D> {
+        &self.log
+    }
+
+    pub fn context(&self) -> &Context<D> {
+        &self.context
+    }
+
+    /// An evaluator of this log, sharing what the state already decided.
+    pub fn evaluator(&self) -> Evaluator<'_, D> {
+        Evaluator::borrowed(&self.log, &self.context, &self.core)
+    }
+
+    fn facts(&self) -> crate::facts::Facts<'_, D> {
+        crate::facts::Facts::new(&self.log, &self.context, &self.core.derived)
+    }
+
+    /// The collection `object` is in: itself for a collection, the one its
+    /// bound creates name for a document.
+    pub fn home(&self, object: &D::Object) -> Option<D::Object> {
+        self.facts().home(object).cloned()
+    }
+
+    /// The actor `object` is bound to: a collection's owner, or the creator
+    /// of a document, whether or not its create counts.
+    pub fn owner(&self, object: &D::Object) -> Option<D::Actor> {
+        self.facts().owner(object).cloned()
+    }
+
+    pub fn holds(&self, id: &D::OpId) -> bool {
+        self.log.position(id).is_some()
+    }
+
+    /// Whether the operation counts in the whole log.
+    pub fn valid(&self, id: &D::OpId) -> bool {
+        self.log
+            .position(id)
+            .is_some_and(|at| self.valid.contains(at))
+    }
+
+    /// Whether the operation is not authorized in its own causal past.
+    pub fn refused(&self, id: &D::OpId) -> bool {
+        self.log
+            .position(id)
+            .is_some_and(|at| self.core.intake[at] == Some(false))
+    }
+
+    pub fn is_final(&self, id: &D::OpId) -> bool {
+        self.log
+            .position(id)
+            .is_some_and(|at| self.core.finality.finals.contains(at))
+    }
+
+    /// What the whole log says.
+    pub fn evaluation(&self) -> Result<Evaluation<D>> {
+        self.evaluator()
+            .evaluation_of(&all(self.log.len()), &self.valid)
+    }
+
+    /// What every block of `document` is, against the whole log.
+    pub fn judge_document(&self, document: &Document<D>) -> Result<DocumentJudgement<D>> {
+        crate::document::judge(&self.evaluator(), &self.valid, document)
+    }
+
+    /// Take in `op`, whose parents the log holds. `creator` binds the object
+    /// a create names to its creator, as the document's first block does.
+    pub fn add(&mut self, op: Operation<D>, creator: Option<D::Actor>) -> Result<Added<D>> {
+        let again = match &op.action {
+            Action::Revoke(_) | Action::Bump(_) => true,
+            Action::Create(create) => !self.log.creates_of(&create.object).is_empty(),
+            Action::Grant(_) => false,
+        };
+        if let (Action::Create(create), Some(creator)) = (&op.action, creator) {
+            self.context.bind(create.object.clone(), creator);
+        }
+        let at = self.log.extend(op)?;
+        if again {
+            let log = std::mem::replace(&mut self.log, Log::new(Vec::new())?);
+            let context = std::mem::replace(&mut self.context, Context::new(Vec::new()));
+            *self = Self::new(log, context)?;
+            return Ok(Added::Again);
+        }
+        self.core.derived.extend(&self.log, &self.context, at);
+        let facts = crate::facts::Facts::new(&self.log, &self.context, &self.core.derived);
+        decide(&facts, &mut self.core.finality, at)?;
+        self.core.intake.push(None);
+        let admitted = self.core.judge_intake(&self.log, &self.context, at)?;
+        self.core.intake[at] = Some(admitted);
+        let all = all(self.log.len());
+        let judged = self.core.judged(&self.log, &self.context);
+        let valid = View::seeded(&judged, &self.core.intake, &all, &self.valid, at).valid(at)?;
+        if valid {
+            self.valid.insert(at);
+        }
+        let evaluator = self.evaluator();
+        let op = self.log.op(at);
+        let tuple = match &op.action {
+            Action::Grant(tuple) if valid && !evaluator.cancelled(&all, at) => Some(tuple.clone()),
+            _ => None,
+        };
+        let owner = match &op.action {
+            Action::Create(create) if valid => Some((create.object.clone(), op.author.clone())),
+            _ => None,
+        };
+        Ok(Added::One {
+            admitted,
+            valid,
+            is_final: self.core.finality.finals.contains(at),
+            tuple,
+            owner,
+        })
+    }
+}
+
+fn all(len: usize) -> BitSet {
+    let mut all = BitSet::new(len);
+    for at in 0..len {
+        all.insert(at);
+    }
+    all
+}
