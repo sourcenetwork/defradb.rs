@@ -150,3 +150,56 @@ fn the_creator_owns_a_document_and_another_identity_reads_nothing() {
     ]);
     run(actions);
 }
+
+/// A create in an explicit transaction runs its attempt again once the
+/// create operation's signatures are prepared outside the transaction, on
+/// every client: the transaction keeps one create, and its commit records it.
+#[test]
+#[mantra_macros::req_test("defra.acp.relationship_collection.create")]
+fn a_create_in_an_explicit_transaction_is_recorded_when_it_commits() {
+    use integration_test::actions::{AddDoc, TxnBegin, TxnCommit};
+    use integration_test::scenario::{captures, Common};
+
+    let in_txn = |seed: u64| Common {
+        identity_seed: Some(seed),
+        ..Default::default()
+    };
+    let mut actions = add(POLICY, "p", 1);
+    actions.extend([
+        notes("p", 1),
+        TxnBegin {
+            common: in_txn(1),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            txn: Some(0),
+            collection: "Notes".into(),
+            doc_map: Some(json!({ "text": "staged" })),
+            common: Common {
+                identity_seed: Some(1),
+                capture: captures([("n", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        reads(1, &[]),
+        TxnCommit {
+            txn: 0,
+            common: in_txn(1),
+            ..Default::default()
+        }
+        .into(),
+        reads(1, &["staged"]),
+        reads(2, &[]),
+        operations(
+            "p",
+            json!([operation(
+                1,
+                m::object(json!({ "Create": m::object(json!({ "Object": m::r("n") })) }))
+            )]),
+        ),
+    ]);
+    run(actions);
+}
