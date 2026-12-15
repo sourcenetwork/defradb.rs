@@ -488,6 +488,94 @@ fn an_import_restores_owners_and_relationships() {
     run(actions);
 }
 
+/// A backup holding more relationships than an import holds before it
+/// stores them: the documents they are granted on merge in one batch, and
+/// each relationship is stored after the mark that this import created its
+/// document is written, not before it.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_import_restores_more_relationships_than_it_holds() {
+    const DOCUMENTS: usize = 65;
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut actions: Vec<Actions> = vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for n in 0..DOCUMENTS {
+        let mut common = as_seed("db0", 1);
+        common.capture = captures([(&format!("doc{n}"), "/docID")]);
+        actions.push(
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": format!("Ada {n}") })),
+                common,
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    for n in 0..DOCUMENTS {
+        actions.push(
+            AddDACActorRelationship {
+                target_identity_seed: Some(2),
+                collection: "Users".into(),
+                doc_id: Text::reference(&format!("doc{n}")),
+                relation: "reader".into(),
+                expected_data: json!({ "existedAlready": false }),
+                common: as_seed("db0", 1),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    let names: Vec<Value> = (0..DOCUMENTS)
+        .map(|n| json!({ "name": format!("Ada {n}") }))
+        .collect();
+    actions.extend([
+        export("db0", ""),
+        node("db1"),
+        import("db1", ""),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": m::unordered(Value::Array(names)) }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"query { Users(filter: {name: {_eq: "Ada 64"}}) { name } }"#.into(),
+            expected_data: json!({ "Users": [{ "name": "Ada 64" }] }),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"query { Users(filter: {name: {_eq: "Ada 64"}}) { name } }"#.into(),
+            expected_data: json!({ "Users": [] }),
+            common: as_seed("db1", 3),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    run(actions);
+}
+
 /// A node on remote document ACP (a shared Vera node) cannot hold the
 /// backup's policy and relationship, so it refuses the backup before it
 /// writes anything, rather than restore the document without them.
@@ -558,13 +646,14 @@ fn an_import_reads_an_encrypted_document_back_with_its_key() {
     ]);
 }
 
-/// A file written again with each document's key moved past the next
-/// document's record, so the first document's blocks come before its key:
-/// the import stops on that document rather than restore it without its
-/// encrypted field, and no document reads back.
+/// A file written again without its keys: both documents' blocks merge in
+/// one batch with no key to open their encrypted field. The import stops on
+/// the first of them in the file, with that document's own error, rather
+/// than restore either without its field, and no document reads back.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.missing_key")]
-fn an_import_whose_key_comes_after_its_document_is_refused() {
+#[mantra_macros::req_test("defra.backup.car.import.batched")]
+fn an_import_whose_keys_are_missing_stops_on_its_first_document() {
     let encrypted = |name: &str| -> Actions {
         let mut common = on("db0");
         common.capture = captures([(name, "/docID")]);
@@ -589,7 +678,7 @@ fn an_import_whose_key_comes_after_its_document_is_refused() {
         }
         .into(),
         DamageBackup {
-            keys_late: true,
+            keys_dropped: true,
             ..Default::default()
         }
         .into(),

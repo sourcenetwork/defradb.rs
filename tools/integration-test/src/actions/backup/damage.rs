@@ -12,8 +12,8 @@ use crate::test_case::State;
 /// Damages a backup the test wrote, as a cut-off copy, a bad disk or a
 /// careless or hostile tool would. First writes it again, a valid file,
 /// with every rewrite asked for:
-/// - `keys_late`: each encryption block moved to just after the next record,
-///   so the blocks whose fields it opens come before it;
+/// - `keys_dropped`: every encryption block left out, so no block whose
+///   fields it opens finds its key;
 /// - `prelude_padding`: that many bytes of blocks no node reads, right after
 ///   the header, before the definitions end;
 /// - `stray_signatures`: that many signatures no block names, after the
@@ -64,7 +64,7 @@ pub struct DamageBackup {
     #[serde(default)]
     pub flip_middle: bool,
     #[serde(default)]
-    pub keys_late: bool,
+    pub keys_dropped: bool,
     #[serde(default)]
     pub prelude_padding: usize,
     #[serde(default)]
@@ -97,7 +97,7 @@ pub struct DamageBackup {
 
 impl DamageBackup {
     fn rewrites(&self) -> bool {
-        self.keys_late
+        self.keys_dropped
             || self.prelude_padding > 0
             || self.stray_signatures > 0
             || self.unsigned
@@ -315,7 +315,6 @@ fn rewrite(
     };
     let mut writer = ArchiveWriter::new(options)?;
     let mut out = Vec::new();
-    let mut held: Vec<(Cid, Vec<u8>)> = Vec::new();
     let mut late_policies: Vec<Record> = Vec::new();
     let mut first_doc = true;
     let all = events(bytes)?;
@@ -344,7 +343,6 @@ fn rewrite(
     }
     for event in all {
         let mut chunks = Vec::new();
-        let mut release = false;
         match event {
             Event::Header(header) => {
                 chunks.extend(writer.header(&header)?);
@@ -352,10 +350,7 @@ fn rewrite(
                     chunks.extend(writer.block(&cid, &bytes)?);
                 }
             }
-            Event::Block { cid, bytes } if damage.keys_late && is_encryption(&bytes) => {
-                held.push((cid, bytes));
-                continue;
-            }
+            Event::Block { bytes, .. } if damage.keys_dropped && is_encryption(&bytes) => continue,
             Event::Block { bytes, .. } if damage.unsigned && is_signature(&bytes) => continue,
             Event::Block { cid, bytes } => {
                 if damage.unsigned
@@ -374,7 +369,6 @@ fn rewrite(
             {
                 let coll = car::record::CollRecord::new(doc.collection_id, doc.heads.clone());
                 chunks.extend(writer.record(&Record::Coll(coll))?);
-                release = true;
             }
             Event::Record(Record::State(StateRecord::Policy(policy))) if damage.policy_late => {
                 late_policies.push(Record::State(StateRecord::Policy(policy)));
@@ -427,13 +421,9 @@ fn rewrite(
                         chunks.extend(writer.record(&record)?);
                     }
                 }
-                release = true;
             }
             Event::Trailer { .. } if damage.cut_before_trailer => break,
             Event::Trailer { .. } => {
-                for (cid, bytes) in held.drain(..) {
-                    chunks.extend(writer.block(&cid, &bytes)?);
-                }
                 if damage.late_block {
                     let (cid, bytes) = padding(64, 0x1a, false).remove(0);
                     captured.push(("lateBlock", cid));
@@ -445,11 +435,6 @@ fn rewrite(
                 chunks.extend(writer.finish()?.chunks);
             }
             Event::Unknown { .. } | Event::End => continue,
-        }
-        if release {
-            for (cid, bytes) in held.drain(..) {
-                chunks.extend(writer.block(&cid, &bytes)?);
-            }
         }
         out.extend(chunks.concat());
     }

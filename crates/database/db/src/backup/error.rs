@@ -38,6 +38,11 @@ pub enum BackupError {
     /// A stored block does not decode as the block its link says it is.
     #[error("block {0} does not decode")]
     UndecodableBlock(Cid),
+    /// A block whose links break the order the export writes in, or one that
+    /// no longer decodes, where the export's first read of the same history
+    /// found it in order: the two reads disagree.
+    #[error("backup cannot re-read block {0} in the order its first read found it: the export's two reads of that history disagree")]
+    BrokenOrder(Cid),
     /// A stored value the export reads, or a value of the backup the import
     /// restores, does not decode.
     #[error("{0}")]

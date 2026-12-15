@@ -81,7 +81,7 @@ where
 /// checks it again, so a `backup-import` revoked while the import runs
 /// stops it at its next write, and a revocation that commits while a write
 /// is under way aborts that write.
-pub(super) async fn allowed_in<S>(
+pub(crate) async fn allowed_in<S>(
     context: &RequestContext,
     database: &DB<S>,
     txn: &DbTxn<S>,

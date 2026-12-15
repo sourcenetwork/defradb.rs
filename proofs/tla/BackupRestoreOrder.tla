@@ -197,21 +197,26 @@
 \*     unmerged) and mark_as_merged (the completion mark).
 \* The restore driver that replays this stream is
 \* crates/database/db/src/backup/car_import/restore.rs Restore: Restore::block
-\* holds each block for its stage, Restore::span writes a document's
-\* encryption blocks (the keys) and then its blocks, and then merges the
-\* document's heads through the merge handler in file order, and
+\* holds each block for its stage, Restore::flush writes the encryption
+\* blocks (the keys) and then the blocks held, and Restore::merge_pending
+\* (restore/batch.rs) then merges a batch of documents' heads through the
+\* merge handler (BackupRestoreBatch), and
 \* Restore::merge stops the import on any outcome but a merge or a skip of a
 \* block the node already holds. It installs the keys before any head that
 \* needs them, so the export's key-first order holds, and a file whose key
-\* comes after the document that needs it stops the import: the merge
-\* handler's retry loop (dispatch.rs merge_with_retries) hands
+\* has not come when the document that needs it merges stops the import:
+\* the merge handler's retry loop (dispatch.rs merge_with_retries) hands
 \* MergeError::RestoreKeyMissing back as itself rather than as a rejection,
 \* and Restore::merge reports it as the backup's own error, `backup is
 \* missing the encryption key for document <docID>`. The code is
-\* RestoreRejectsMissingKey = TRUE. A head the file holds only after its
+\* RestoreRejectsMissingKey = TRUE. A document merges when its batch
+\* settles, at or after this model's take of its blocks, so what the model
+\* finds in place at a take is in place for the code's merge too; a key late
+\* by less than a batch is found there instead of stopping the import. A
+\* head the file holds only after its
 \* document's span ended (a chunk's delete, written after every document)
-\* is merged as it arrives, and Restore::merge_awaited first ends the span
-\* still open, merging that last document's heads: so when a chunk's delete
+\* is merged as it arrives, and Restore::merge_awaited first settles the
+\* documents still pending, merging their heads: so when a chunk's delete
 \* is taken its parent's commit has merged, as this model's take of a block
 \* only after the one before it is done assumes. The export that writes this
 \* order is #4113's.

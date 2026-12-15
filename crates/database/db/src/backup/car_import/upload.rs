@@ -21,8 +21,9 @@ use regolith::sync::{bounded, BoundedReceiver, BoundedSender, Event};
 
 use crate::backup::BackupError;
 
-/// How many chunks wait for the import task at most.
-const CHUNKS: usize = 4;
+/// How many chunks wait for the import task at most: the frames in flight an
+/// import allows.
+pub const CHUNKS: usize = 4;
 
 /// What the caller sends.
 pub(super) enum Upload {

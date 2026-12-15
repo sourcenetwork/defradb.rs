@@ -4,6 +4,7 @@
 mod common;
 
 mod action;
+mod backup_batches;
 mod backup_export;
 mod backup_import;
 mod client_block;
