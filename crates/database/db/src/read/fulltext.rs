@@ -2,20 +2,16 @@
 
 use query::error::{QueryError, Result};
 use rapidhash::RapidHashMap;
-use storage::corekv::Store;
 
 use crate::collection::loader::load_collection_for_fulltext;
 use crate::txn::DbTxn;
 
-pub(super) async fn search<S>(
-    txn: &DbTxn<S>,
+pub(super) async fn search(
+    txn: &DbTxn,
     collection_name: &str,
     field_name: &str,
     query: &str,
-) -> Result<RapidHashMap<String, f64>>
-where
-    S: Store + 'static,
-{
+) -> Result<RapidHashMap<String, f64>> {
     let systemstore = txn
         .systemstore()
         .map_err(|e| QueryError::execution(format!("failed to get systemstore: {e}")))?;

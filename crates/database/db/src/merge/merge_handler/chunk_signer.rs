@@ -20,9 +20,8 @@ pub(super) struct ChunkFrame<'a, 'b> {
     pub(super) doc_id: &'a str,
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Refuses, in the merge's transaction, a peer's new chunk whose parent is

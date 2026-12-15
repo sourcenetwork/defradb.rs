@@ -18,11 +18,11 @@ use std::sync::Arc;
 use storage::RegolithStore;
 
 fn wrapped_stream(
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     collection: Collection,
     inner: Box<dyn DocStream>,
     closed: Arc<AtomicBool>,
-) -> LensedAutoCommitDocStream<RegolithStore> {
+) -> LensedAutoCommitDocStream {
     LensedAutoCommitDocStream::new(
         Box::new(RecordingStream { inner, closed }),
         None,
@@ -142,7 +142,7 @@ fn next_with_budget_reaches_the_collection_stream() {
 
 const INDEXED_USERS_SDL: &str = "type Users { name: String @index(name: \"by_name\") }";
 
-async fn indexed_users() -> (Arc<DB<RegolithStore>>, Vec<u64>, Vec<DocID>) {
+async fn indexed_users() -> (Arc<DB>, Vec<u64>, Vec<DocID>) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&RequestContext::ambient(), INDEXED_USERS_SDL)
         .await

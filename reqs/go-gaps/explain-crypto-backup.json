@@ -23,14 +23,14 @@
       "tools/integration-test/tests/testo/explain/simple/basic.rs::simple_explain_request"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test asserts the selectTopNode>selectNode{docID,filter}>scanNode{collectionName,collectionID,prefixes} shape for a plain or aliased select, default or simple."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test asserts the selectTopNode>selectNode{docID,filter}>scanNode{collectionName,collectionID,prefixes} shape for a plain or aliased select, default or simple."
   },
   {
     "id": "go.explain.default.mutation.add_upsert",
     "verdict": "missing",
     "rust_tests": [],
     "evidence": "",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test runs an explained add_/upsert_ and checks addNode{input}/upsertNode{filter,update} or that no document is created (node names only appear in crates/engine/query/src/runner/explain/mutation.rs:102-105, not in tests)."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test runs an explained add_/upsert_ and checks addNode{input}/upsertNode{filter,update} or that no document is created (node names only appear in crates/engine/query/src/runner/explain/mutation.rs:102-105, not in tests)."
   },
   {
     "id": "go.explain.default.mutation.delete",
@@ -44,7 +44,7 @@
       "tools/integration-test/tests/testo/explain/default/delete.rs::default_explain_mutation_request_with_delete_using_no_ids"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of deleteNode{filter,docID} or the docID: [] case (Go-Bug-Suspect untested in Rust)."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of deleteNode{filter,docID} or the docID: [] case (Go-Bug-Suspect untested in Rust)."
   },
   {
     "id": "go.explain.default.mutation.update",
@@ -56,7 +56,7 @@
       "tools/integration-test/tests/testo/explain/default/update.rs::default_explain_mutation_request_with_update_using_ids_and_filter"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of updateNode{filter,docID,input} through @explain. plan/mutation/update.rs tests (update_node_accepts_matched_plain_and_keyed_targets etc.) test execution, not explain."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of updateNode{filter,docID,input} through @explain. plan/mutation/update.rs tests (update_node_accepts_matched_plain_and_keyed_targets etc.) test execution, not explain."
   },
   {
     "id": "go.explain.default.dagscan",
@@ -66,7 +66,7 @@
       "tools/integration-test/tests/testo/explain/default/dagscan.rs::default_explain_commits_dag_scan_query_op_without_field"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of _commits under default explain (dagScanNode cid/prefixes)."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of _commits under default explain (dagScanNode cid/prefixes)."
   },
   {
     "id": "go.explain.default.filter",
@@ -127,7 +127,7 @@
       "tools/integration-test/tests/testo/explain/default/group_with_filter_child.rs::default_explain_request_with_filter_on_parent_group_by_and_inner_group_selection"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test asserts groupNode{groupByFields, childSelects} or filter/docID placement (crates/engine/query/src/plan/groupby has no explain test)."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test asserts groupNode{groupByFields, childSelects} or filter/docID placement (crates/engine/query/src/plan/groupby has no explain test)."
   },
   {
     "id": "go.explain.default.group.limit",
@@ -139,7 +139,7 @@
       "tools/integration-test/tests/testo/explain/default/group_with_limit_child.rs::default_explain_request_with_limit_and_offset_on_multiple_inner_group_selections"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of limitNode above groupNode or limit/offset in childSelects."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of limitNode above groupNode or limit/offset in childSelects."
   },
   {
     "id": "go.explain.default.group.order",
@@ -153,7 +153,7 @@
       "tools/integration-test/tests/testo/explain/default/group_with_order_child.rs::default_explain_request_with_order_on_nested_parent_group_by_and_on_nested_parents_inner_group_selection"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of orderNode on grouped parent or orderBy in childSelects."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of orderNode on grouped parent or orderBy in childSelects."
   },
   {
     "id": "go.explain.default.group.average",
@@ -165,7 +165,7 @@
       "tools/integration-test/tests/testo/explain/default/group_with_average.rs::default_explain_request_with_group_by_with_average_on_an_inner_field"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of averageNode>countNode>sumNode>groupNode with sources."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of averageNode>countNode>sumNode>groupNode with sources."
   },
   {
     "id": "go.explain.default.aggregate.top_level",
@@ -183,7 +183,7 @@
       "tools/integration-test/tests/testo/explain/default/top_with_sum.rs::default_explain_top_level_sum_request_with_filter"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of top-level COUNT/SUM/AVG/MIN/MAX explain nodes or sources (crates/engine/query/tests/query_parse_explain_tests.rs::test_parse_top_level_aggregate only checks parsing)."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of top-level COUNT/SUM/AVG/MIN/MAX explain nodes or sources (crates/engine/query/tests/integration/query_parse_explain_tests.rs::test_parse_top_level_aggregate only checks parsing)."
   },
   {
     "id": "go.explain.default.aggregate.inline_array",
@@ -196,7 +196,7 @@
       "tools/integration-test/tests/testo/explain/default/with_sum.rs::default_explain_request_with_sum_on_inline_array_field_child_field_will_be_empty"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of aggregate sources {fieldName, childFieldName: nil, filter: nil} on inline arrays."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of aggregate sources {fieldName, childFieldName: nil, filter: nil} on inline arrays."
   },
   {
     "id": "go.explain.default.aggregate.join",
@@ -217,7 +217,7 @@
       "tools/integration-test/tests/testo/explain/default/with_sum_join.rs::default_explain_request_with_sum_on_one_to_many_joined_field_with_many_sources"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of aggregate over typeIndexJoin/typeJoinMany, sources filters, or parallelNode for several sources."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of aggregate over typeIndexJoin/typeJoinMany, sources filters, or parallelNode for several sources."
   },
   {
     "id": "go.explain.default.aggregate.shared_join",
@@ -228,7 +228,7 @@
       "tools/integration-test/tests/testo/explain/default/with_count_join.rs::default_explain_request_one_to_many_with_count_with_filter_and_child_filter_shares_join_field"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test checks join sharing between an aggregate and a filtered child selection in the plan."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test checks join sharing between an aggregate and a filtered child selection in the plan."
   },
   {
     "id": "go.explain.default.join.structure",
@@ -240,7 +240,7 @@
       "tools/integration-test/tests/testo/explain/default/type_join_one.rs::default_explain_request_with_two_level_deep_nested_joins"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of default-explain typeIndexJoin{joinType, rootName, subTypeName} attributes (only execute-type join shape in tools/integration-test/tests/legacy/query/explain_nested.rs, and debug in relation_rendering_1597.rs, both outside this leaf). planner/builder/tests.rs one/many relation tests only check plan.kind() == selectNode."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of default-explain typeIndexJoin{joinType, rootName, subTypeName} attributes (only execute-type join shape in tools/integration-test/tests/legacy/query/explain_nested.rs, and debug in relation_rendering_1597.rs, both outside this leaf). planner/builder/tests.rs one/many relation tests only check plan.kind() == selectNode."
   },
   {
     "id": "go.explain.default.join.related_filter",
@@ -252,7 +252,7 @@
       "tools/integration-test/tests/testo/explain/default/type_join_with_filter_doc_id.rs::default_explain_request_with_related_and_regular_filter_and_doc_i_ds"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of whole filter on selectNode vs own-field part on scanNode with typeIndexJoin per related field. planner/builder/tests.rs::test_plan_nested_filter_with_parent_filter checks only plan.kind(), not explain output."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of whole filter on selectNode vs own-field part on scanNode with typeIndexJoin per related field. planner/builder/tests.rs::test_plan_nested_filter_with_parent_filter checks only plan.kind(), not explain output."
   },
   {
     "id": "go.explain.default.limit.parent",
@@ -263,7 +263,7 @@
       "tools/integration-test/tests/testo/explain/default/with_limit.rs::default_explain_request_with_only_offset"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of limitNode{limit, offset} in explain output. planner/builder/tests.rs::test_plan_with_limit only asserts the internal plan.kind() == limitNode (not explain JSON, no limit/offset attributes)."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of limitNode{limit, offset} in explain output. planner/builder/tests.rs::test_plan_with_limit only asserts the internal plan.kind() == limitNode (not explain JSON, no limit/offset attributes)."
   },
   {
     "id": "go.explain.default.limit.child",
@@ -277,7 +277,7 @@
       "tools/integration-test/tests/testo/explain/default/with_limit_join.rs::default_explain_request_with_only_offset_on_related_child"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of limitNode in the join subType or with COUNT parallelNode. planner/builder/tests.rs::test_plan_relation_with_limit checks only internal plan kinds."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of limitNode in the join subType or with COUNT parallelNode. planner/builder/tests.rs::test_plan_relation_with_limit checks only internal plan kinds."
   },
   {
     "id": "go.explain.default.order",
@@ -289,7 +289,7 @@
       "tools/integration-test/tests/testo/explain/default/with_order_join.rs::default_explain_request_with_order_field_on_related_child"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2383).",
-    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of orderNode{orderings:[{direction, fields}]} on parent or child in default explain."
+    "note": "Searched rg for '@explain' across --type rust (only execute/debug/index-honesty uses outside crates/engine/query/tests/integration/query_parse_explain_tests.rs, which only checks ExplainType parsing) and for the node/attribute names in test code; no test of orderNode{orderings:[{direction, fields}]} on parent or child in default explain."
   },
   {
     "id": "go.explain.debug.scan",
@@ -542,7 +542,7 @@
       "tools/integration-test/tests/testo/explain/execute/upsert.rs::execute_explain_mutation_request_with_upsert_and_no_matching_filter_succeeds"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2357).",
-    "note": "Searched all Rust tests for '@explain(type: execute)' (explain_nested.rs, cross_runtime_indexes.rs, vector.rs, crates/entry-points/defra-node/tests/{ordinary_indexes,point_read_query_path,vector_*}.rs, crates/database/db/tests/read/limit_pushdown.rs); none assert anything about an explained add_/delete_/update_/upsert_ mutation (not even that it runs)."
+    "note": "Searched all Rust tests for '@explain(type: execute)' (explain_nested.rs, cross_runtime_indexes.rs, vector.rs, crates/entry-points/defra-node/tests/integration/{ordinary_indexes,point_read_query_path,vector_*}.rs, crates/database/db/tests/read/limit_pushdown.rs); none assert anything about an explained add_/delete_/update_/upsert_ mutation (not even that it runs)."
   },
   {
     "id": "go.explain.execute.dagscan",
@@ -551,7 +551,7 @@
       "tools/integration-test/tests/testo/explain/execute/dagscan.rs::execute_explain_commits_dag_scan"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2357).",
-    "note": "Searched all Rust tests for '@explain(type: execute)' (explain_nested.rs, cross_runtime_indexes.rs, vector.rs, crates/entry-points/defra-node/tests/{ordinary_indexes,point_read_query_path,vector_*}.rs, crates/database/db/tests/read/limit_pushdown.rs); none assert dagScanNode counters; no execute explain of _commits."
+    "note": "Searched all Rust tests for '@explain(type: execute)' (explain_nested.rs, cross_runtime_indexes.rs, vector.rs, crates/entry-points/defra-node/tests/integration/{ordinary_indexes,point_read_query_path,vector_*}.rs, crates/database/db/tests/read/limit_pushdown.rs); none assert dagScanNode counters; no execute explain of _commits."
   },
   {
     "id": "go.explain.execute.shaping",
@@ -588,7 +588,7 @@
       "tools/integration-test/tests/testo/explain/execute/with_sum.rs::execute_explain_request_with_sum_of_inline_array_field"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2357).",
-    "note": "Searched all Rust tests for '@explain(type: execute)' (explain_nested.rs, cross_runtime_indexes.rs, vector.rs, crates/entry-points/defra-node/tests/{ordinary_indexes,point_read_query_path,vector_*}.rs, crates/database/db/tests/read/limit_pushdown.rs); none assert aggregate node counters; no execute explain of COUNT/SUM/AVG/MIN/MAX."
+    "note": "Searched all Rust tests for '@explain(type: execute)' (explain_nested.rs, cross_runtime_indexes.rs, vector.rs, crates/entry-points/defra-node/tests/integration/{ordinary_indexes,point_read_query_path,vector_*}.rs, crates/database/db/tests/read/limit_pushdown.rs); none assert aggregate node counters; no execute explain of COUNT/SUM/AVG/MIN/MAX."
   },
   {
     "id": "go.explain.execute.join",
@@ -622,7 +622,7 @@
       "tools/integration-test/tests/testo/explain/execute/with_orphan.rs::execute_explain_with_orphan_node_with_secondary_parent_reports_metrics"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2357).",
-    "note": "Searched all Rust tests for '@explain(type: execute)' (explain_nested.rs, cross_runtime_indexes.rs, vector.rs, crates/entry-points/defra-node/tests/{ordinary_indexes,point_read_query_path,vector_*}.rs, crates/database/db/tests/read/limit_pushdown.rs); none assert orphanNode counters. relation_order_panic_1594.rs::exhaustive_execution_test checks @exhaustive result order, not explain counters."
+    "note": "Searched all Rust tests for '@explain(type: execute)' (explain_nested.rs, cross_runtime_indexes.rs, vector.rs, crates/entry-points/defra-node/tests/integration/{ordinary_indexes,point_read_query_path,vector_*}.rs, crates/database/db/tests/read/limit_pushdown.rs); none assert orphanNode counters. relation_order_panic_1594.rs::exhaustive_execution_test checks @exhaustive result order, not explain counters."
   },
   {
     "id": "go.explain.execute.similarity",
@@ -631,7 +631,7 @@
       "tools/integration-test/tests/testo/explain/execute/with_similarity.rs::execute_explain_request_with_similarity"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2357).",
-    "note": "Searched all Rust tests for '@explain(type: execute)' (explain_nested.rs, cross_runtime_indexes.rs, vector.rs, crates/entry-points/defra-node/tests/{ordinary_indexes,point_read_query_path,vector_*}.rs, crates/database/db/tests/read/limit_pushdown.rs); none assert similarityNode iterations; vector tests (tools/integration-test/tests/legacy/vector.rs::assert_page, crates/entry-points/defra-node/tests/vector_index_query_path.rs) only check routed scan indexFetches/docFetches on an indexed vector field."
+    "note": "Searched all Rust tests for '@explain(type: execute)' (explain_nested.rs, cross_runtime_indexes.rs, vector.rs, crates/entry-points/defra-node/tests/integration/{ordinary_indexes,point_read_query_path,vector_*}.rs, crates/database/db/tests/read/limit_pushdown.rs); none assert similarityNode iterations; vector tests (tools/integration-test/tests/legacy/vector.rs::assert_page, crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs) only check routed scan indexFetches/docFetches on an indexed vector field."
   },
   {
     "id": "go.encryption.doc.commits",
@@ -771,8 +771,8 @@
     "verdict": "partial",
     "rust_tests": [
       "tools/integration-test/tests/legacy/encryption/index.rs::encrypted_index_test",
-      "crates/foundation/schema/tests/collection_tests.rs::test_validate_encrypted_index_field_exists",
-      "crates/foundation/schema/tests/collection_tests.rs::test_validate_encrypted_index_field_is_unique",
+      "crates/foundation/schema/tests/integration/collection_tests.rs::test_validate_encrypted_index_field_exists",
+      "crates/foundation/schema/tests/integration/collection_tests.rs::test_validate_encrypted_index_field_is_unique",
       "crates/entry-points/ffi/src/encrypted_index/create.rs::test_add_encrypted_index_nonexistent_field",
       "crates/entry-points/ffi/src/encrypted_index/create.rs::test_create_duplicate_encrypted_index"
     ],
@@ -848,7 +848,7 @@
     "verdict": "covered",
     "rust_tests": [
       "crates/entry-points/defra-node/tests/transaction_signing_test.rs::embedded_transaction_mutation_uses_node_signer",
-      "crates/entry-points/cli/tests/node_identity_tests.rs::generated_identity_signs_commits_unless_signing_is_disabled",
+      "crates/entry-points/cli/tests/integration/node_identity_tests.rs::generated_identity_signs_commits_unless_signing_is_disabled",
       "tools/integration-test/tests/testo/signature/commit.rs::signature_with_commit_query_should_be_hex_encoded",
       "tools/integration-test/tests/testo/signature/commit.rs::signature_with_commit_query_should_include_signature_data",
       "tools/integration-test/tests/testo/signature/commit.rs::signature_with_ed25519_key_type_should_include_signature_data",

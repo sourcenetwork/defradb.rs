@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use datastore::NamespaceView;
 use schema::CollectionVersion;
-use storage::corekv::{Key, Store};
+use storage::corekv::Key;
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
 use tracing::{error, warn};
 
@@ -345,14 +345,11 @@ async fn load_collection_from_systemstore_impl(
 /// A pin carries the planner's schema, which omits dynamic full-text indexes.
 /// A transaction's other cached handles may also lack index statuses. Read
 /// the full definition and statuses at the snapshot that holds the postings.
-pub(crate) async fn load_collection_for_fulltext<S>(
-    txn: &DbTxn<S>,
+pub(crate) async fn load_collection_for_fulltext(
+    txn: &DbTxn,
     systemstore: &NamespaceView,
     name: &str,
-) -> query::error::Result<Collection>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Collection> {
     let collection = if let Some(pin) = txn.pinned_collection(name) {
         let expected = txn.shared_collection_by_version_id(pin.version_id());
         load_collection_by_version_id(systemstore, name, pin.version_id(), expected.as_ref())
@@ -483,24 +480,18 @@ pub(crate) fn exact_schema_wire_matches(
 ///
 /// Returns the collection, datastore, and systemstore (for DocID <-> short-ID
 /// resolution) for document operations.
-pub async fn get_collection_with_lazy_load<S>(
-    txn: &DbTxn<S>,
+pub async fn get_collection_with_lazy_load(
+    txn: &DbTxn,
     collection_name: &str,
-) -> crate::Result<(Collection, NamespaceView, NamespaceView)>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<(Collection, NamespaceView, NamespaceView)> {
     get_collection_with_lazy_load_query(txn, collection_name)
         .await
         .map_err(crate::Error::QueryBoundary)
 }
-pub(crate) async fn get_collection_with_lazy_load_query<S>(
-    txn: &DbTxn<S>,
+pub(crate) async fn get_collection_with_lazy_load_query(
+    txn: &DbTxn,
     collection_name: &str,
-) -> query::error::Result<(Collection, NamespaceView, NamespaceView)>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<(Collection, NamespaceView, NamespaceView)> {
     let systemstore = txn.systemstore().map_err(|e| {
         query::error::QueryError::execution(format!(
             "failed to get systemstore for collection '{}': {}",
@@ -519,14 +510,11 @@ where
     Ok((collection, datastore, systemstore))
 }
 
-pub(crate) async fn query_collection<S>(
-    txn: &DbTxn<S>,
+pub(crate) async fn query_collection(
+    txn: &DbTxn,
     systemstore: &NamespaceView,
     collection_name: &str,
-) -> query::error::Result<Option<Collection>>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Option<Collection>> {
     if let Some(collection) = txn.cached_collection(collection_name) {
         return Ok(Some(collection));
     }
@@ -555,24 +543,18 @@ where
 ///
 /// Returns the collection, datastore, systemstore, and IndexManager for
 /// document operations.
-pub async fn get_collection_with_index_manager<S>(
-    txn: &DbTxn<S>,
+pub async fn get_collection_with_index_manager(
+    txn: &DbTxn,
     collection_name: &str,
-) -> crate::Result<(Collection, NamespaceView, NamespaceView, IndexManager)>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<(Collection, NamespaceView, NamespaceView, IndexManager)> {
     get_collection_with_index_manager_query(txn, collection_name)
         .await
         .map_err(crate::Error::QueryBoundary)
 }
-pub(crate) async fn get_collection_with_index_manager_query<S>(
-    txn: &DbTxn<S>,
+pub(crate) async fn get_collection_with_index_manager_query(
+    txn: &DbTxn,
     collection_name: &str,
-) -> query::error::Result<(Collection, NamespaceView, NamespaceView, IndexManager)>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<(Collection, NamespaceView, NamespaceView, IndexManager)> {
     let (collection, datastore, systemstore) =
         get_collection_with_lazy_load_query(txn, collection_name).await?;
 

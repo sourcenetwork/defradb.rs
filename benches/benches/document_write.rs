@@ -74,7 +74,7 @@ fn document(field_count: usize, seq: usize, schema: &schema::CollectionVersion) 
     doc
 }
 
-type Mutator = db::write::autocommit::AutoCommitMutator<RegolithStore>;
+type Mutator = db::write::autocommit::AutoCommitMutator;
 
 /// The collection the fixture's warm-up write goes to.
 const WARMUP: &str = "Warmup";
@@ -402,7 +402,7 @@ fn create_branchable(c: &mut Criterion) {
 const BACKFILL_DOCS: [usize; 2] = [1_000, 10_000];
 
 /// A database holding `docs` documents of four fields and no index yet.
-async fn populated(docs: usize, version: &schema::CollectionVersion) -> Arc<DB<RegolithStore>> {
+async fn populated(docs: usize, version: &schema::CollectionVersion) -> Arc<DB> {
     let store = Arc::new(RegolithStore::in_memory().expect("an in-memory store"));
     let db = Arc::new(DB::from_arc(store).expect("a database over it"));
     db.add_collection(&defra_core::RequestContext::ambient(), &collection_sdl(4))

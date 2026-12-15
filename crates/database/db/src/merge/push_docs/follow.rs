@@ -6,7 +6,7 @@ use p2p::replicator::ReplicationFilterMatcher;
 use p2p::{Admission, ReplicatorInfo};
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::CHUNK_SOURCE_ID_FIELD;
-use storage::corekv::{Reader, Store};
+use storage::corekv::Reader;
 
 use crate::collection::Collection;
 use crate::database::DB;
@@ -60,10 +60,7 @@ pub(super) struct Deciding {
 }
 
 impl Deciding {
-    pub(super) fn of<S>(db: &DB<S>, collection: &Collection) -> Result<Self, FollowError>
-    where
-        S: Store,
-    {
+    pub(super) fn of(db: &DB, collection: &Collection) -> Result<Self, FollowError> {
         let parent =
             crate::chunk::access::parent_collection(db, collection.schema()).map_err(|source| {
                 FollowError::ParentCollection {

@@ -11,7 +11,7 @@ use crate::p2p_runtime::{tee_se_key, P2PSetup};
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn setup_pinc<S>(
     store: Arc<S>,
-    database: Arc<db::DB<S>>,
+    database: Arc<db::DB>,
     event_bus: Arc<dyn events::Bus>,
     config: &crate::PincConfig,
     node_identity: Option<Arc<identity::RawIdentity>>,

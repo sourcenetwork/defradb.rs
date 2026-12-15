@@ -4,7 +4,7 @@ use crate::error::{Error, Result};
 use datastore::NamespaceView;
 use query::fetcher::{DocumentReader, DocumentUpdate, DocumentUpdateOptions, DocumentUpdatePage};
 use serde::{Deserialize, Serialize};
-use storage::corekv::{AppendLog, IterOptions, Store};
+use storage::corekv::{AppendLog, IterOptions};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Update {
@@ -82,15 +82,12 @@ pub(crate) async fn record(
 /// that cannot be bound decides outside `txn`, on live state; what it admits
 /// is then confirmed alive in a snapshot taken after it decided, of `db` or
 /// of the store `txn` was begun on.
-pub(crate) async fn read<S>(
-    db: Option<&crate::database::DB<S>>,
-    txn: &crate::txn::DbTxn<S>,
+pub(crate) async fn read(
+    db: Option<&crate::database::DB>,
+    txn: &crate::txn::DbTxn,
     options: &DocumentUpdateOptions,
     reader: &DocumentReader<'_>,
-) -> Result<DocumentUpdatePage>
-where
-    S: Store,
-{
+) -> Result<DocumentUpdatePage> {
     let collection = txn
         .get_collection(&options.collection)
         .await?

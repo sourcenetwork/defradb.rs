@@ -3,10 +3,7 @@
 
 use super::*;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// [`DB::purge_by_doc_ids_as`], run in the transaction `context` carries
     /// when it carries one: nothing is removed until that transaction
     /// commits, and nothing at all if it is discarded. The node permission is

@@ -10,7 +10,7 @@ use crate::{txn::registry::DbTransactionRegistry, txn::DbTxn, DB};
 
 const SDL: &str = "type Users { name: String }";
 
-async fn patch(db: &DB<RegolithStore>, txn: &mut DbTxn<RegolithStore>, ops: Value) {
+async fn patch(db: &DB, txn: &mut DbTxn, ops: Value) {
     let raw = crate::definition::patch::validate_operations(&ops.to_string()).unwrap();
     db.patch_collection_with_txn(
         txn,
@@ -24,7 +24,7 @@ async fn patch(db: &DB<RegolithStore>, txn: &mut DbTxn<RegolithStore>, ops: Valu
     .unwrap();
 }
 
-async fn version_with_field(db: &DB<RegolithStore>, field: &str) -> String {
+async fn version_with_field(db: &DB, field: &str) -> String {
     db.get_all_collection_versions()
         .await
         .unwrap()

@@ -6,11 +6,8 @@ use crate::write::update as pipeline;
 use crate::write::WriteStores;
 use query::runner::DocFetcher;
 
-struct UpdateRetryAttempt<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+struct UpdateRetryAttempt {
+    db: Arc<DB>,
     collection_name: String,
     collection: Collection,
     expected: Option<Document>,
@@ -24,10 +21,7 @@ where
     heads: super::base_heads::BaseHeads,
 }
 
-impl<S> storage::corekv::RetryAttemptFn for UpdateRetryAttempt<S>
-where
-    S: Store + 'static,
-{
+impl storage::corekv::RetryAttemptFn for UpdateRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -47,10 +41,7 @@ where
 }
 
 #[allow(clippy::type_complexity)]
-impl<S> AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitMutator {
     pub(super) async fn update_with_resolved_inputs(
         &self,
         context: &RequestContext,
@@ -212,7 +203,7 @@ where
     async fn run_update_attempt(
         &self,
         retry: &mut dyn storage::corekv::RetryTxn,
-        attempt: &UpdateRetryAttempt<S>,
+        attempt: &UpdateRetryAttempt,
     ) -> query::error::Result<UpdateAttemptOutput> {
         // A compare-and-set that finds the document changed lost a race the
         // caller asked for: report it with the reason the engine gave.

@@ -30,7 +30,7 @@ where
 
 /// A database whose `Notes` is active at version `v1`, owned by collection
 /// `notes`, beside `others` version keys of other collections.
-fn db_with_version_keys(others: u32) -> crate::DB<storage::RegolithStore> {
+fn db_with_version_keys(others: u32) -> crate::DB {
     workers::block_on(async {
         let db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
         let txn = db.new_txn(false).await.unwrap();

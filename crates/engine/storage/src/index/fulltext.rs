@@ -10,8 +10,6 @@
 
 use async_trait::async_trait;
 use bm25::Tokenizer;
-#[cfg(not(target_arch = "wasm32"))]
-use bm25::{DefaultTokenizer as FullTextTokenizer, Language};
 use bytes::Bytes;
 use document::NormalValue;
 use rapidhash::{HashMapExt, RapidHashMap};
@@ -19,6 +17,8 @@ use schema::{FullTextIndexDescription, IndexDescription};
 
 #[cfg(target_arch = "wasm32")]
 use super::english_fulltext::EnglishTokenizer as FullTextTokenizer;
+#[cfg(not(target_arch = "wasm32"))]
+use super::fulltext_tokenizer::{FullTextTokenizer, Language};
 use super::validate_doc_short_id;
 use super::CollectionIndex;
 use crate::corekv::{IterOptions, MaybeSend, Reader, Result, Writer};

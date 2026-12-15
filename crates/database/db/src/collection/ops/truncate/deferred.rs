@@ -8,19 +8,13 @@ use async_trait::async_trait;
 use super::*;
 use crate::index::pages::{Page, PAGE_ITEMS};
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Removes the position records and the pending log of every index
     /// `collection` ever declared, one page per transaction.
     pub(super) async fn truncate_deferred_indexes(
         self: &Arc<Self>,
         collection: &Collection,
-    ) -> Result<()>
-    where
-        S: 'static,
-    {
+    ) -> Result<()> {
         let short_id = collection.resolved_root_id();
         // The truncated collection's cached definition holds only the indexes
         // it takes writes for: a retained version can declare an index the

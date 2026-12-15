@@ -11,7 +11,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_FloatJsonBoundary_{Green,Red_SaturatingCast,Red_UnsignedZero,Red_OmitLowerBound,Red_OmitUpperBound}.cfg",
         tiers: &[Behavioral],
         // Only the projection request in the native fixture binds this property.
-        bound_by: "tools/integration-test/tests/testo/query/float_json_boundary.rs float_json_boundary_preserves_value_and_zero_sign; crates/building-blocks/document/tests/encoding_tests.rs to_map_preserves_whole_float_boundaries_and_signed_zero, to_map_keeps_the_float_just_below_two_pow_63_an_integer, cbor_json_object_preserves_float_boundary_and_signed_zero; crates/engine/query/src/sagax_bridge/exec.rs streaming_float64_boundary_is_an_exact_json_integer",
+        bound_by: "tools/integration-test/tests/testo/query/float_json_boundary.rs float_json_boundary_preserves_value_and_zero_sign; crates/building-blocks/document/tests/integration/encoding_tests.rs to_map_preserves_whole_float_boundaries_and_signed_zero, to_map_keeps_the_float_just_below_two_pow_63_an_integer, cbor_json_object_preserves_float_boundary_and_signed_zero; crates/engine/query/src/sagax_bridge/exec.rs streaming_float64_boundary_is_an_exact_json_integer",
     },
     Property {
         family: "Float JSON boundary",

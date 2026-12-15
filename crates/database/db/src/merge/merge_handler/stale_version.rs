@@ -51,9 +51,8 @@ where
     })
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Owes `collection`'s collection a reindex, in the merge's transaction,

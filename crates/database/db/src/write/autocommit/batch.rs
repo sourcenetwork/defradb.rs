@@ -26,13 +26,10 @@ use crate::write::WriteStores;
 use datastore::BasicTxn;
 use defra_core::RequestContext;
 
-pub struct BatchMutator<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+pub struct BatchMutator {
+    db: Arc<DB>,
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
-    txn: Held<S>,
+    txn: Held,
     acp_registration_projection: Arc<query::txn::AcpRegistrationProjection>,
     /// The run of its request this mutator's attempt is.
     update_run: query::update_parts::Run,
@@ -41,17 +38,14 @@ where
     creates: std::sync::atomic::AtomicU64,
 }
 
-impl<S> BatchMutator<S>
-where
-    S: Store + 'static,
-{
-    pub async fn new(db: Arc<DB<S>>, txn: LentTxn<S>) -> Self {
+impl BatchMutator {
+    pub async fn new(db: Arc<DB>, txn: LentTxn) -> Self {
         let projection = txn.acp_registration_projection();
         Self::new_with_prepared_inputs(db, txn, None, projection)
     }
 
     pub(crate) fn new_retry_controller(
-        db: Arc<DB<S>>,
+        db: Arc<DB>,
         prepared_inputs: Option<query::prepared::PreparedInputMemo>,
     ) -> Self {
         Self {
@@ -65,8 +59,8 @@ where
     }
 
     pub(crate) fn new_with_prepared_inputs(
-        db: Arc<DB<S>>,
-        txn: LentTxn<S>,
+        db: Arc<DB>,
+        txn: LentTxn,
         prepared_inputs: Option<query::prepared::PreparedInputMemo>,
         acp_registration_projection: Arc<query::txn::AcpRegistrationProjection>,
     ) -> Self {
@@ -105,9 +99,9 @@ where
 
     fn chunk_writes<'a>(
         &'a self,
-        txn: &'a DbTxn<S>,
+        txn: &'a DbTxn,
         context: &'a RequestContext,
-    ) -> crate::chunk::sync::ChunkWrites<'a, S> {
+    ) -> crate::chunk::sync::ChunkWrites<'a> {
         crate::chunk::sync::ChunkWrites {
             db: &self.db,
             txn,
@@ -119,20 +113,20 @@ where
         }
     }
 
-    pub async fn take_txn(&self) -> crate::Result<DbTxn<S>> {
+    pub async fn take_txn(&self) -> crate::Result<DbTxn> {
         self.take_txn_query()
             .await
             .map_err(crate::Error::QueryBoundary)
     }
 
-    pub(crate) async fn take_txn_query(&self) -> query::error::Result<DbTxn<S>> {
+    pub(crate) async fn take_txn_query(&self) -> query::error::Result<DbTxn> {
         self.txn.take().ok_or_else(|| {
             query::error::QueryError::execution("mutation batch transaction is no longer active")
         })
     }
 
     /// The transaction, for one operation.
-    fn shared_txn(&self) -> query::error::Result<LentTxn<S>> {
+    fn shared_txn(&self) -> query::error::Result<LentTxn> {
         self.txn.get().ok_or_else(|| {
             query::error::QueryError::execution("mutation batch transaction is no longer active")
         })
@@ -149,10 +143,7 @@ where
     }
 }
 
-impl<S> BatchMutator<S>
-where
-    S: Store + 'static,
-{
+impl BatchMutator {
     async fn check_attempt_node_access(
         &self,
         context: &RequestContext,
@@ -247,10 +238,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> MutationBatchController for BatchMutator<S>
-where
-    S: Store + 'static,
-{
+impl MutationBatchController for BatchMutator {
     async fn run(
         &self,
         operation: query::mutator::MutationBatchOperation,
@@ -300,14 +288,11 @@ where
 
 /// One batch attempt. It may run several times, so it must build everything
 /// it returns from scratch each time.
-pub(crate) trait AttemptWork<S>: defra_core::thread_bounds::MaybeSend
-where
-    S: Store + 'static,
-{
+pub(crate) trait AttemptWork: defra_core::thread_bounds::MaybeSend {
     /// `lost` is why the previous attempt conflicted, if it did.
     fn run(
         &self,
-        mutator: Arc<BatchMutator<S>>,
+        mutator: Arc<BatchMutator>,
         fetcher: Arc<dyn query::fetcher::DocFetcher>,
         lost: Option<storage::corekv::TransactionConflict>,
     ) -> defra_core::thread_bounds::MaybeBoxFuture<
@@ -319,13 +304,10 @@ where
 /// A whole implicit mutation request.
 struct RequestWork(query::mutator::MutationBatchOperation);
 
-impl<S> AttemptWork<S> for RequestWork
-where
-    S: Store + 'static,
-{
+impl AttemptWork for RequestWork {
     fn run(
         &self,
-        mutator: Arc<BatchMutator<S>>,
+        mutator: Arc<BatchMutator>,
         fetcher: Arc<dyn query::fetcher::DocFetcher>,
         _lost: Option<storage::corekv::TransactionConflict>,
     ) -> defra_core::thread_bounds::MaybeBoxFuture<
@@ -341,19 +323,15 @@ where
     }
 }
 
-pub(crate) struct BatchRetryAttempt<S, W>
-where
-    S: Store,
-{
-    pub(crate) db: Arc<DB<S>>,
+pub(crate) struct BatchRetryAttempt<W> {
+    pub(crate) db: Arc<DB>,
     pub(crate) prepared_inputs: Option<query::prepared::PreparedInputMemo>,
     pub(crate) work: W,
 }
 
-impl<S, W> storage::corekv::RetryAttemptFn for BatchRetryAttempt<S, W>
+impl<W> storage::corekv::RetryAttemptFn for BatchRetryAttempt<W>
 where
-    S: Store + 'static,
-    W: AttemptWork<S>,
+    W: AttemptWork,
 {
     fn run<'a>(
         &'a mut self,
@@ -365,7 +343,7 @@ where
                 .begin_attempt_io()
                 .map_err(storage::corekv::RetryAttemptError::Storage)?;
             let basic_txn = BasicTxn::from_retry_attempt_io(io, 0, self.db.crdts().clone());
-            let txn: LentTxn<S> = Arc::new(self.db.new_db_txn(basic_txn));
+            let txn: LentTxn = Arc::new(self.db.new_db_txn(basic_txn));
             let acp_registration_projection = txn.acp_registration_projection();
             let fetcher = Arc::new(
                 crate::LensedDocFetcher::lent(
@@ -416,10 +394,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocMutator for BatchMutator<S>
-where
-    S: Store + 'static,
-{
+impl DocMutator for BatchMutator {
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }

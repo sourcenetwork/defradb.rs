@@ -9,11 +9,7 @@ use crate::sync::manager::links::{
 
 /// A root linking `held` stored, unmerged children and `absent` children that
 /// are not stored. Returns the root's bytes and the absent CIDs.
-async fn wide_dag(
-    blockstore: &DefraBlockstore<RegolithStore>,
-    held: usize,
-    absent: usize,
-) -> (Vec<u8>, Vec<Cid>) {
+async fn wide_dag(blockstore: &DefraBlockstore, held: usize, absent: usize) -> (Vec<u8>, Vec<Cid>) {
     let mut links = Vec::with_capacity(held + absent);
     for i in 0..held {
         let data = encode_ipld(ipld!({ "held": i as u64 }));
@@ -33,7 +29,7 @@ async fn wide_dag(
     (root_data, missing)
 }
 
-fn store() -> DefraBlockstore<RegolithStore> {
+fn store() -> DefraBlockstore {
     DefraBlockstore::new(Arc::new(RegolithStore::in_memory().unwrap()), true)
 }
 

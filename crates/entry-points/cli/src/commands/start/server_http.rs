@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use identity::Did;
 
 pub(super) struct HttpServerArgs<'a> {
-    pub(super) database: Arc<db::DB<storage::DynStore>>,
+    pub(super) database: Arc<db::DB>,
     pub(super) config: &'a Config,
     pub(super) event_bus: Arc<dyn events::Bus>,
     pub(super) query_setup: &'a QueryRunnerSetup,

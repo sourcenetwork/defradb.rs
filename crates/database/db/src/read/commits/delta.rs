@@ -2,16 +2,12 @@
 
 use cid::Cid;
 use defra_core::block::CrdtDelta;
-use storage::corekv::Store;
 
 use crate::txn::DbTxn;
 
 use super::CommitsFetcher;
 
-impl<S> CommitsFetcher<S>
-where
-    S: Store,
-{
+impl CommitsFetcher {
     /// Get field name from delta
     pub(super) fn get_field_name(&self, delta: &CrdtDelta) -> Option<String> {
         if let Some(field) = delta.field() {
@@ -32,7 +28,7 @@ where
     /// multiple documents now that their payloads no longer embed identity.
     pub(super) async fn get_doc_ids(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         cid: &Cid,
         block: &defra_core::Block,
     ) -> crate::Result<Option<Vec<String>>> {
@@ -42,7 +38,7 @@ where
 
     pub(super) async fn canonical_doc_id(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         doc_id: &str,
     ) -> crate::Result<String> {
         let systemstore = txn.systemstore()?;
