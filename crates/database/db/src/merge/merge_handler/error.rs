@@ -32,6 +32,14 @@ pub enum MergeError {
     #[error("invalid explicit replay authorization: {0}")]
     InvalidReplayAuthorization(String),
 
+    /// The durable replicator configuration could not be decoded.
+    #[error("replicator grant: {0}")]
+    ReplicatorGrant(#[source] p2p::Error),
+
+    /// The complete ACP hook input could not be encoded for memoization.
+    #[error("ACP fallback input: {0}")]
+    GrantInputEncode(#[source] serde_json::Error),
+
     /// CRDT merge failed.
     #[error("merge failed: {0}")]
     MergeFailed(String),
@@ -100,6 +108,10 @@ pub enum MergeError {
     /// driver resolves it outside the engine attempt and starts a fresh attempt.
     #[error("merge requires prepared input")]
     NeedsInput(query::prepared::PreparedInputRequest),
+
+    /// The current transaction ends before remote ACP fallback is fetched.
+    #[error("merge requires prepared ACP fallback")]
+    NeedsGrantInput(Box<super::grant_input::GrantInput>),
 
     /// Block signature verification failed — block MUST be rejected.
     #[error("block signature verification failed for cid={cid}: {reason}")]
@@ -190,12 +202,15 @@ impl MergeError {
             | Self::DroppedChunk(_)
             | Self::MergeFailed(_)
             | Self::SignedGenesisRegistration(_)
+            | Self::ReplicatorGrant(_)
+            | Self::GrantInputEncode(_)
             | Self::Database(_)
             | Self::Storage(_)
             | Self::Kms(_)
             | Self::NeedsDecryptionKey(_)
             | Self::NeedsBatchDecryptionKey { .. }
             | Self::NeedsInput(_)
+            | Self::NeedsGrantInput(_)
             | Self::HistoryRequired
             | Self::HistoryAborted(_)
             | Self::AdmissionTimedOut => MergeErrorDisposition::Retryable,

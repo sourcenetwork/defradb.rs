@@ -3,6 +3,9 @@
 //! Verifies that DocSync and BranchableSync handlers enforce access checks
 //! in Controlled mode before processing requests.
 
+#[path = "../../../tests/unit/replicator_ingress_grant.rs"]
+mod replicator_ingress_grant;
+
 #[path = "../../../tests/unit/arrival_refusal.rs"]
 mod arrival_refusal;
 

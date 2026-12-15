@@ -49,6 +49,11 @@ pub trait CompositeMergeHook: MaybeSendSync {
         false
     }
 
+    /// Whether this hook lets current explicit replicators bypass its read gate.
+    fn uses_replicator_bypass(&self) -> bool {
+        false
+    }
+
     async fn on_protected_update(
         &self,
         _doc_id: &str,

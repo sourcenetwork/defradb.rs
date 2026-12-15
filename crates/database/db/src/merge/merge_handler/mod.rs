@@ -27,6 +27,7 @@ mod field_state;
 mod field_tagged;
 mod frame_source;
 pub mod genesis_access;
+mod grant_input;
 mod history;
 pub mod hook;
 mod merge_keys;
@@ -36,6 +37,7 @@ mod policy_redrives;
 mod protected_update;
 mod recovery;
 mod replica_plan;
+mod replicator_grant;
 pub mod se_merge;
 mod signature;
 mod stale_version;
@@ -155,6 +157,7 @@ where
     /// Request-scoped prepared external inputs (e.g. replacement embeddings for
     /// late old-generation chunks), resolved outside regolith retry attempts.
     retry_inputs: Option<Arc<query::prepared::PreparedInputMemo>>,
+    grant_inputs: Option<grant_input::GrantInputs>,
     /// Keys fetched before this merge's own transaction (see
     /// `merge_keys`): consulted before any request to the KMS.
     prepared_keys: Option<merge_keys::PreparedMergeKeys>,
@@ -202,6 +205,7 @@ where
             retry_decryption_keys: self.retry_decryption_keys.clone(),
             retry_prefetch_requested: self.retry_prefetch_requested.clone(),
             retry_inputs: self.retry_inputs.clone(),
+            grant_inputs: self.grant_inputs.clone(),
             prepared_keys: self.prepared_keys.clone(),
             local_keys_only: self.local_keys_only,
             prefetched_dek_cids: Arc::clone(&self.prefetched_dek_cids),
@@ -348,6 +352,7 @@ where
             se_repusher: Arc::new(regolith::sync::OnceCell::new()),
             kms: Arc::new(regolith::sync::OnceCell::new()),
             retry_decryption_keys: None,
+            grant_inputs: None,
             retry_prefetch_requested: None,
             retry_inputs: None,
             prepared_keys: None,

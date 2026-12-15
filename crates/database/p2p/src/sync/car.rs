@@ -116,7 +116,6 @@ impl CarCollectOutcome {
 /// Encode blocks as a CARv1 byte stream.
 ///
 /// Format: varint-prefixed DAG-CBOR header, then varint-prefixed (CID + data) sections.
-#[cfg(test)]
 pub fn encode_car(roots: &[Cid], blocks: &[(&Cid, &[u8])]) -> Result<Vec<u8>> {
     encode_car_response(roots, blocks, &[])
 }
