@@ -1,0 +1,18 @@
+[
+  {
+    "CollectionID": "bafyreid3tq64ts7uqtc7olsm4ougff5amyw7mn7g32cm6f3mj4yxjjwiqa",
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "Dog",
+    "VersionID": "bafyreid3tq64ts7uqtc7olsm4ougff5amyw7mn7g32cm6f3mj4yxjjwiqa"
+  },
+  {
+    "CollectionID": "bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu",
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "User",
+    "VersionID": "bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu"
+  }
+]

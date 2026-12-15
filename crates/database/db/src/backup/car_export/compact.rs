@@ -64,6 +64,12 @@ pub async fn compact(
 }
 
 /// One item of a file's prelude or of its relationships, in its order.
+///
+/// A record is much the larger variant, since the format gives a version's
+/// state record a whole collection's fields, and a compaction spools one item
+/// per section it reads: boxing the record would allocate once per section for
+/// what this enum already holds by value.
+#[allow(clippy::large_enum_variant)]
 enum Item {
     Record(Record),
     Block(Cid),

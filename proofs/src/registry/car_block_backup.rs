@@ -161,4 +161,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        family: "CAR block backup",
+        name: "encode_set_only_for_a_member / encode_relations_only_when_present / decodeVersion_encode / decodeSet_null / decodeRelation_null_shape / decodeRelations_null / decodeSetBody_refuses_a_short_body / customOf_refuses_a_non_text_name / decodeUncarried_refuses_a_null_name / encode_order_only_with_relations / lookup_field_order_after_relations: a version's record writes `collectionSet` only for a set member and `relations` only for a version that has one, so a version with neither is the bytes it was before these keys existed; every value written reads back as itself — a target, an uncarried field with or without a custom CRDT name, a relation with or without a shape, a list of them and a set body — so a version's set and its relations round-trip; and an explicit `null`, which names no set and no field, is refused rather than read as absent, as is a custom CRDT name that is not text, since with no name the field's code would be read as a native CRDT's",
+        axis: Lean,
+        anchor: "crates/building-blocks/car/src/record/state.rs VersionState, RelationField, UncarriedField, CollectionSetRef, FieldTarget; crates/database/db/src/backup/car_export/state.rs versions, relations, carried_by_a_block, target; crates/database/db/src/backup/car_import/state.rs relate, relate_field, order_fields, place",
+        model_ref: "BackupVersionState (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/relations.rs a_circular_pair_is_described_the_same_after_an_empty_node_import, a_one_to_many_is_described_the_same_after_an_empty_node_import, a_patched_one_to_many_is_described_the_same_after_an_empty_node_import, a_patched_self_reference_is_described_the_same_after_an_empty_node_import, an_import_into_a_node_that_declared_the_sdl_leaves_it_as_it_served; crates/building-blocks/car/tests/version.rs a_collection_set_and_a_versions_relations_round_trip_and_read_absent, a_targets_and_uncarried_fields_inner_keys_are_lower_camel_case; crates/database/db/src/backup/car_import/state.rs a_relation_field_no_block_carries_is_refused_by_name, a_carried_field_is_restored_in_the_stated_order",
+    },
 ];

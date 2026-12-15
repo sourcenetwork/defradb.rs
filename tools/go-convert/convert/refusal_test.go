@@ -1,11 +1,13 @@
 package convert_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ipfs/go-cid"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/immutable"
 
@@ -67,34 +69,68 @@ func TestAPlaceholderStoreIsRefused(t *testing.T) {
 	}
 }
 
-// TestARelationSetStoreIsRefused requires a store holding a collection in a
-// relation set to be refused by name, with the set and the collection, since
-// the Rust backup format does not carry one yet (#4214).
-func TestARelationSetStoreIsRefused(t *testing.T) {
+// TestARelationSetConverts requires a store holding a collection in a relation
+// set to convert (#4214): the set and every relation field are carried in the
+// version's record, which convert/relations_test.go checks field by field.
+func TestARelationSetConverts(t *testing.T) {
 	dir := filepath.Join("..", "fixtures", "plain")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
 
-	set := plainVersion(t, root)
-	set.CollectionSet = immutable.Some(client.CollectionSetDescription{
-		CollectionSetID: set.CollectionID,
-		RelativeID:      0,
+	version := plainVersion(t, root)
+	version.CollectionSet = immutable.Some(client.CollectionSetDescription{
+		CollectionSetID: version.CollectionID,
+		RelativeID:      1,
 	})
-	writeVersion(t, root, set)
+	writeVersion(t, root, version)
 
 	s, err := store.Open(root)
 	if err != nil {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{})
-	if err == nil {
-		t.Fatal("a store holding a collection in a relation set converted")
+	var out bytes.Buffer
+	report, err := convert.Run(s, &out, convert.Options{})
+	if err != nil {
+		t.Fatalf("a store holding a relation set was refused: %v", err)
 	}
-	for _, want := range []string{"relation set", set.CollectionSet.Value().CollectionSetID, "#4214"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal does not say %q: %v", want, err)
+	if report.Blocks == 0 || out.Len() == 0 {
+		t.Fatalf("the conversion wrote nothing: %+v", report)
+	}
+	// The record must carry the set: dropping it converts the store and leaves
+	// the restored node's collection with no place in its set, so the version
+	// it serves describes a collection set the source's does not (#4214).
+	var state map[string]any
+	for _, record := range stateRecords(t, out.Bytes()) {
+		if record["$dbk"] != "state" || record["kind"] == nil {
+			continue
 		}
+		if _, ok := record["collectionSet"]; ok {
+			state = record
+			break
+		}
+	}
+	if state == nil {
+		t.Fatalf("no record carries a collection set: %v", stateRecords(t, out.Bytes()))
+	}
+	set, ok := state["collectionSet"].(map[string]any)
+	if !ok {
+		t.Fatalf("the record carries no collection set: %v", state)
+	}
+	// The set's ID is written as the CID's bytes, as every CID in the format is.
+	id, ok := set["id"].([]byte)
+	if !ok || len(id) == 0 {
+		t.Fatalf("the record's collection set names no set: %v", set)
+	}
+	if relative, ok := set["relativeId"].(uint64); !ok || relative != 1 {
+		t.Fatalf("the record's collection set is %v, not this version at relative 1", set)
+	}
+	want, err := cid.Decode(version.CollectionID)
+	if err != nil {
+		t.Fatalf("%s is not a CID: %v", version.CollectionID, err)
+	}
+	if !bytes.Equal(id, want.Bytes()) {
+		t.Fatalf("the record's collection set is %v, not %s", id, version.CollectionID)
 	}
 }
 

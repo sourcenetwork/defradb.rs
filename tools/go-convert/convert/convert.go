@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 
 	"github.com/ipfs/go-cid"
 	"github.com/sourcenetwork/defradb/client"
@@ -184,13 +185,6 @@ func groupVersions(versions []client.CollectionVersion) ([]collection, error) {
 				"collection %s is under policy %s, whose body this converter does not "+
 					"carry yet (issue #4198): convert a store without a policied collection",
 				version.Name, policy.ID)
-		}
-		if set := version.CollectionSet.Value(); set.CollectionSetID != "" {
-			return nil, fmt.Errorf(
-				"collection %s is in the relation set %s (collection %s), which defradb.rs's "+
-					"backup format does not carry yet (see issue #4214): convert a store "+
-					"without one",
-				version.Name, set.CollectionSetID, id)
 		}
 		byID[id] = append(byID[id], version)
 	}
@@ -397,6 +391,10 @@ func writeVersionState(archive *car.Archive, collectionID string, version client
 	for _, index := range version.EncryptedIndexes {
 		encrypted = append(encrypted, index.FieldName)
 	}
+	relations, err := relationFields(version)
+	if err != nil {
+		return err
+	}
 	state := car.VersionState{
 		CollectionID:     collectionID,
 		VersionID:        version.VersionID,
@@ -404,11 +402,145 @@ func writeVersionState(archive *car.Archive, collectionID string, version client
 		Indexes:          indexes,
 		EncryptedIndexes: encrypted,
 		Branchable:       version.IsBranchable,
+		CollectionSet:    collectionSet(version),
+		Relations:        relations,
+	}
+	// The order is written with the relations, and only then: a collection
+	// with no relation needs none.
+	if len(relations) > 0 {
+		state.FieldOrder = fieldOrder(version)
 	}
 	if err := archive.Version(state); err != nil {
 		return fmt.Errorf("collection %s at version %s: %w", version.Name, version.VersionID, err)
 	}
 	return nil
+}
+
+// fieldOrder is the order the version keeps its fields in, as its definition
+// states it: a patch appends the fields it adds, so neither the blocks nor the
+// names say where a field belongs.
+func fieldOrder(version client.CollectionVersion) []string {
+	order := make([]string, 0, len(version.Fields))
+	for _, field := range version.Fields {
+		order = append(order, field.Name)
+	}
+	return order
+}
+
+// collectionSet is the version's place in a collection set, when it is in one:
+// a set member's ID is in no definition block, so the record is where a reader
+// learns which member a version is.
+func collectionSet(version client.CollectionVersion) *car.CollectionSetRef {
+	set := version.CollectionSet.Value()
+	if set.CollectionSetID == "" {
+		return nil
+	}
+	return &car.CollectionSetRef{ID: set.CollectionSetID, RelativeID: set.RelativeID}
+}
+
+// relationFields is the version's relation fields, both sides of each relation,
+// with the shape of every field no definition block carries.
+//
+// A relation's secondary side and the ID field beside a single-object relation
+// are local-only: Go writes no field block for them (its `Delta` skips a field
+// with a relation name that is not primary, and the ID field beside such a
+// relation has an empty `FieldID`), so a reader rebuilding the version from
+// blocks alone has neither. Their whole shape goes in the record, as it does in
+// the Rust exporter's.
+func relationFields(version client.CollectionVersion) ([]car.RelationField, error) {
+	relations := make([]car.RelationField, 0, len(version.Fields))
+	for _, field := range version.Fields {
+		relationName := field.RelationName.Value()
+		if relationName == "" {
+			// A field in no relation: its definition block states it.
+			continue
+		}
+		relation := car.RelationField{
+			Name:         field.Name,
+			RelationName: relationName,
+			Primary:      field.IsPrimary,
+		}
+		if !carriedByABlock(field) {
+			// No block carries it, so the record carries its shape.
+			target, err := fieldTarget(version, field)
+			if err != nil {
+				return nil, err
+			}
+			relation.Uncarried = &car.UncarriedField{
+				ID:     field.FieldID,
+				Target: target,
+				Crdt:   uint8(field.Typ),
+				// Go's custom CRDTs are not carried: its `CType` has no custom
+				// code, so a field's CRDT is always one of the native six.
+			}
+		}
+		relations = append(relations, relation)
+	}
+	return relations, nil
+}
+
+// carriedByABlock is whether a definition block states the field's kind and
+// CRDT.
+//
+// A relation's secondary side holds no value, so no block states it; a
+// self-reference that names no relative is this collection's own ID, and
+// `Delta` leaves it out of the blocks too. A patch writes a block for the
+// second of them, holding no kind at all, never for the first. So a field a
+// block states is one whose FieldID is that block's CID: an empty ID is a field
+// nothing numbered, and a numeric one is a field a patch numbered without a
+// block to go with it. The Rust exporter decides the same way.
+func carriedByABlock(field client.CollectionFieldDescription) bool {
+	if _, err := cid.Parse(field.FieldID); err != nil {
+		return false
+	}
+	if field.RelationName.HasValue() && !field.IsPrimary {
+		return false
+	}
+	if kind, ok := field.Kind.(*client.SelfKind); ok && kind.RelativeID == "" {
+		return false
+	}
+	return true
+}
+
+// fieldTarget is what a field no definition block carries holds, as the record
+// states it.
+func fieldTarget(
+	version client.CollectionVersion,
+	field client.CollectionFieldDescription,
+) (car.Target, error) {
+	switch kind := field.Kind.(type) {
+	case client.ScalarKind:
+		return car.Target{Variant: car.TargetKind, Kind: uint8(kind)}, nil
+	case client.ScalarArrayKind:
+		return car.Target{Variant: car.TargetKind, Kind: uint8(kind)}, nil
+	case *client.CollectionKind:
+		return car.Target{
+			Variant:    car.TargetCollection,
+			Collection: kind.CollectionID,
+			Array:      kind.Array,
+		}, nil
+	case *client.SelfKind:
+		if kind.RelativeID == "" {
+			// A relation to this collection itself.
+			return car.Target{Variant: car.TargetThis, Array: kind.Array}, nil
+		}
+		relative, err := strconv.Atoi(kind.RelativeID)
+		if err != nil {
+			return car.Target{}, fmt.Errorf(
+				"collection %s field %s names relative %q in its set, which is not a number",
+				version.Name, field.Name, kind.RelativeID)
+		}
+		return car.Target{Variant: car.TargetRelative, Relative: relative, Array: kind.Array}, nil
+	case *client.NamedKind:
+		return car.Target{}, fmt.Errorf(
+			"collection %s field %s relates to %q, which is a name and no collection: "+
+				"the stored version was never resolved",
+			version.Name, field.Name, kind.Name)
+	default:
+		return car.Target{}, fmt.Errorf(
+			"collection %s field %s is a relation with no target to carry: %T",
+			version.Name, field.Name, field.Kind)
+	}
 }
 
 // indexDefs maps the Go node's index descriptions onto the record's shape: the

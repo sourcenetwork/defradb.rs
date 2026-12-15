@@ -758,6 +758,7 @@ impl Restore {
             .collect();
         state::name_policies(&self.caller, &self.database, &versions).await?;
         state::mark_branchable(&self.caller, &self.database, &versions).await?;
+        state::relate(&self.caller, &self.database, &versions).await?;
         state::activate(&self.caller, &self.database, &self.context, &versions).await
     }
 

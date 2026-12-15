@@ -149,6 +149,17 @@ where
         for field in changed_fields {
             if let Some(existing) = fields.iter_mut().find(|existing| existing.id == field.id) {
                 *existing = field;
+            } else if let Some(existing) = fields
+                .iter_mut()
+                .find(|existing| existing.id.is_empty() && existing.name == field.name)
+            {
+                // A field no block ever stated holds no ID: a primary
+                // self-reference inside a set, whose block the parser leaves
+                // out, is one. A patch numbers such a field and writes it a
+                // block, and that block is the same field, so it takes the
+                // place the version already gives it rather than being
+                // dropped for a name it shares.
+                *existing = field;
             } else if !fields.iter().any(|existing| existing.name == field.name) {
                 fields.push(field);
             }

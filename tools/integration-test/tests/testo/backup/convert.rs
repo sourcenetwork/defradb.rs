@@ -27,9 +27,10 @@ const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, Cl
 
 /// The fixtures `tools/go-convert/fixtures.sh` writes, each a Go node's store
 /// and the converter's backup for it: the Go default (encrypted at rest), a
-/// store with at-rest encryption off, a store whose blocks are chunks, and one
-/// with a lens migration and a vector index.
-const FIXTURES: &[&str] = &["encrypted", "plain", "chunked", "migrated"];
+/// store with at-rest encryption off, a store whose blocks are chunks, one
+/// with a lens migration and a vector index, and one whose collections hold
+/// relations a definition block carries no field of.
+const FIXTURES: &[&str] = &["encrypted", "plain", "chunked", "migrated", "relations"];
 
 /// The directory the fixtures are read from: `DEFRA_CONVERT_FIXTURES` when set,
 /// which CI points at fixtures the pinned Go node generated in that run, else

@@ -75,6 +75,11 @@ impl Default for ReaderOptions {
 }
 
 /// What the reader found in the file.
+///
+/// A record is the largest variant and the one a walk yields for every section
+/// of a file; boxing it would allocate once per record for the size the format
+/// gives a version's state record.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// The header record, whose CID the CAR root names.

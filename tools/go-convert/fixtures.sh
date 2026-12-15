@@ -33,6 +33,10 @@
 #              cannot set a chunk size, so this one runs cmd/go-fixture-node.
 #   migrated   a collection with a lens migration, and a vector index: the two
 #              things a store's blocks alone do not carry.
+#   relations  a circular pair, each collection holding a primary relation to
+#              the other, so they form one collection set, and a self-reference
+#              inside a set member: the fields no definition block carries
+#              (#4214, #4321).
 #   policied   a store with a policied collection, which the converter must
 #              refuse until phase 3 carries a policy's body (#4198); archived
 #              with the refusal it gave, and no store.car.
@@ -286,6 +290,41 @@ fill_policied() {
 # A collection patched to a second version with a lens migration set from the
 # first, and a vector index: the two things a store's blocks alone do not
 # carry.
+# A circular pair and a self-reference inside it: `User.dogs` and `Dog.hosts`
+# are secondary sides, `Dog.parent` names no relative, and each collection is a
+# member of the set the cycle makes. Every one of those is in no definition
+# block, so the record is the only thing that carries them.
+fill_relations() {
+    local root="$1"
+    # Both types in one schema: each names the other, so neither is added
+    # before the one it refers to.
+    cli collection add '
+        type User {
+            name: String
+            dogs: [Dog]
+        }
+
+        type Dog {
+            name: String
+            owner: User @primary
+            parent: Dog
+        }
+    ' >/dev/null
+
+
+    cli document add --collection-name User '{"name":"Ada"}' >/dev/null
+    local dog
+    read -r dog <<<"$(cli query 'mutation { add_Dog(input: {name: "Rex"}) { _docID } }' |
+        jq -r '.data.add_Dog[0]._docID')"
+    cli query 'mutation { update_Dog(filter: {}, input: {parent_id: "'"$dog"'"}) { _docID } }' >/dev/null
+    local user
+    read -r user <<<"$(cli query 'query { User { _docID } }' | jq -r '.data.User[0]._docID')"
+    cli query 'mutation { update_Dog(filter: {}, input: {owner_id: "'"$user"'"}) { _docID } }' >/dev/null
+
+    # What the Go node reported, which the Rust oracle compares against.
+    cli collection describe > "$root/collections.json"
+}
+
 fill_migrated() {
     local root="$1"
     cli collection add 'type Note { title: String }' >/dev/null
@@ -394,7 +433,7 @@ fixture_refused() {
 
 mkdir -p "$out"
 names=("$@")
-if [[ ${#names[@]} -eq 0 ]]; then names=(encrypted plain chunked migrated policied); fi
+if [[ ${#names[@]} -eq 0 ]]; then names=(encrypted plain chunked migrated relations policied); fi
 
 for name in "${names[@]}"; do
     case "$name" in
@@ -402,6 +441,7 @@ for name in "${names[@]}"; do
         plain) fixture "$name" --no-encryption --no-searchable-encryption ;;
         chunked) fixture "$name" --chunked ;;
         migrated) fixture "$name" fill_migrated ;;
+        relations) fixture "$name" fill_relations ;;
         policied) fixture_refused "$name" fill_policied ;;
         *) echo "error: unknown fixture $name" >&2; exit 1 ;;
     esac
