@@ -3,13 +3,14 @@
 \*
 \* A node that ran an older build has a node-access-control (NAC) policy in its
 \* store whose body predates the `collection` resource, or has it but predates
-\* node permissions added since (`backup-export`, `backup-import`): either is
+\* node permissions added since (`backup-export`, `backup-import`,
+\* `backup-store`): either is
 \* "the old body" here, since the rewrite treats every body a build wrote
 \* alike. At startup the node publishes the current body for decisions and
 \* rewrites the stored body in place, in one transaction, leaving every
 \* relationship tuple alone: the owner, the admins and the permission grants
 \* keep working, and the permissions the old body lacked (`create-collection`,
-\* `backup-export`, `backup-import`) can be granted afterwards.
+\* `backup-export`, `backup-import`, `backup-store`) can be granted afterwards.
 \*
 \* The body and the relationships live under separate keys. The rewrite reads
 \* the body and writes it, if it differs, in the same transaction, so a

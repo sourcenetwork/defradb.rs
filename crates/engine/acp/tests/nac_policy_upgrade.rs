@@ -133,9 +133,9 @@ fn an_old_policy_is_rewritten_in_place_and_its_grants_survive() {
 }
 
 /// The body the build before `backup-export` stored: this build's, with the
-/// `collection` resource, less the permissions added since (`backup-export`
-/// and `backup-import`). It loads, its grants decide as before, and the
-/// upgrade rewrites it to this build's body.
+/// `collection` resource, less the permissions added since (`backup-export`,
+/// `backup-import` and `backup-store`). It loads, its grants decide as
+/// before, and the upgrade rewrites it to this build's body.
 #[test]
 #[mantra_macros::req_test("defra.acp.nac_collection_scope.policy_upgrade")]
 fn a_body_from_before_backup_export_loads_and_is_upgraded() {
@@ -143,6 +143,7 @@ fn a_body_from_before_backup_export_loads_and_is_upgraded() {
         let added = [
             NodePermission::BackupExport.as_str(),
             NodePermission::BackupImport.as_str(),
+            NodePermission::BackupStore.as_str(),
         ];
         let mut before = create_node_policy();
         for resource in &mut before.resources {
@@ -189,7 +190,11 @@ fn a_body_from_before_backup_export_loads_and_is_upgraded() {
             .check_permission(&granted, NodePermission::CollectionPatch)
             .await
             .unwrap());
-        for permission in [NodePermission::BackupExport, NodePermission::BackupImport] {
+        for permission in [
+            NodePermission::BackupExport,
+            NodePermission::BackupImport,
+            NodePermission::BackupStore,
+        ] {
             assert!(
                 nac.check_permission(&owner, permission).await.unwrap(),
                 "the owner holds the new permission {}",

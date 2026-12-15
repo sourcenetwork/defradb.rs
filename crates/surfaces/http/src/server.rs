@@ -124,6 +124,57 @@ fn streams_a_backup(path: &str) -> bool {
     })
 }
 
+/// A store backup's create or purge, which takes as long as the store and
+/// the backup directory call for (`defra.backup.store.create`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StoreBackupRun {
+    /// `POST /storage/backups`, which reads no body.
+    Create,
+    /// `POST /storage/backups/purge`, whose body names how many to keep.
+    Purge,
+}
+
+/// The store backup `request` runs, under any API prefix, with or without a
+/// trailing slash; `None` for any other request.
+fn runs_a_store_backup(request: &axum::extract::Request) -> Option<StoreBackupRun> {
+    if request.method() != axum::http::Method::POST {
+        return None;
+    }
+    let path = request.uri().path();
+    crate::go_paths::API_PREFIXES.iter().find_map(|prefix| {
+        match path.strip_prefix(prefix)?.trim_end_matches('/') {
+            "/storage/backups" => Some(StoreBackupRun::Create),
+            "/storage/backups/purge" => Some(StoreBackupRun::Purge),
+            _ => None,
+        }
+    })
+}
+
+/// The most bytes a purge's body may hold, `{"keep": <n>}` with room to
+/// spare: a larger one is refused before it is read whole, ahead of
+/// authentication.
+const PURGE_BODY_CAP: usize = 1024;
+
+/// The whole of `body`, refused as too large past `cap` bytes, or as a bad
+/// request when it breaks off.
+async fn buffered(
+    body: axum::body::Body,
+    cap: usize,
+) -> std::result::Result<axum::body::Bytes, StatusCode> {
+    use futures::StreamExt;
+
+    let mut chunks = body.into_data_stream();
+    let mut whole = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
+        if chunk.len() > cap - whole.len() {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        whole.extend_from_slice(&chunk);
+    }
+    Ok(whole.into())
+}
+
 /// A request's task, stopped when its waiter goes away before it finished if
 /// `abort` is set.
 struct AbortIfLeft<T> {
@@ -645,19 +696,53 @@ impl Server {
         // file for as long as the upload takes. No whole-request limit fits
         // either, so their routes are left out; an import's handler bounds
         // the wait for each piece of its upload by the same limit instead.
-        if self.config.request_timeout > 0 {
-            let limit = Duration::from_secs(self.config.request_timeout);
-            router = router.layer(axum::middleware::from_fn(
-                move |request: axum::extract::Request, next: axum::middleware::Next| async move {
-                    if streams_a_backup(request.uri().path()) {
-                        return next.run(request).await;
+        // A store backup's create and purge are left out too: they copy and
+        // delete for as long as the store and the
+        // backup directory call for. A create reads no body, so none is read
+        // for it. A purge's small body is read here, ahead of authentication
+        // and before the request takes a concurrency slot, timeout or none:
+        // it holds at most `PURGE_BODY_CAP` bytes (less when `max_body_size`
+        // says so), and must arrive within the timeout when there is one.
+        let limit = (self.config.request_timeout > 0)
+            .then(|| Duration::from_secs(self.config.request_timeout));
+        let cap = match self.config.max_body_size {
+            0 => PURGE_BODY_CAP,
+            size => usize::try_from(size).map_or(PURGE_BODY_CAP, |size| size.min(PURGE_BODY_CAP)),
+        };
+        router = router.layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| async move {
+                let run = runs_a_store_backup(&request);
+                if run == Some(StoreBackupRun::Purge) {
+                    let (parts, body) = request.into_parts();
+                    let read = buffered(body, cap);
+                    let body = match limit {
+                        Some(limit) => match nuclei::time::timeout(limit, read).await {
+                            Ok(body) => body,
+                            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+                        },
+                        None => read.await,
+                    };
+                    let body = match body {
+                        Ok(body) => body,
+                        Err(status) => return status.into_response(),
+                    };
+                    return next
+                        .run(axum::extract::Request::from_parts(
+                            parts,
+                            axum::body::Body::from(body),
+                        ))
+                        .await;
+                }
+                match limit {
+                    Some(limit) if run.is_none() && !streams_a_backup(request.uri().path()) => {
+                        nuclei::time::timeout(limit, next.run(request))
+                            .await
+                            .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())
                     }
-                    nuclei::time::timeout(limit, next.run(request))
-                        .await
-                        .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())
-                },
-            ));
-        }
+                    _ => next.run(request).await,
+                }
+            },
+        ));
 
         router = router.layer(TraceLayer::new_for_http()).layer(cors);
 
