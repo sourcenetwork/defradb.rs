@@ -127,7 +127,6 @@ function gateEnv(outputs: Scope): Record<string, string> {
     RUN_CODE_SHAPE: outputs.code_shape,
     RUN_FORMAT: String(single || fast),
     CHANGES_REQUESTED: "",
-    COMMIT_PROBLEMS: "",
     MIRROR: outputs.mirror ?? "",
     MIRRORED: outputs.mirror ? "success" : "skipped",
   };

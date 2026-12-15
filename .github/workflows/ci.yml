@@ -1420,26 +1420,6 @@ jobs:
               if (['admin', 'maintain', 'write'].includes(level)) blocking.push(login);
             }
             core.setOutput('changes_requested', blocking.join(','));
-      # The queue rebase-merges (#3325), so each commit of a pull request lands on
-      # main as it is: a pull request is one commit, under its title. A stack is
-      # one commit per pull request, each "<title> (#N)" for its own N.
-      - id: commits
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v9
-        with:
-          script: |
-            // A rerun keeps the payload of the event that started the run, so read the
-            // current title.
-            const pr = (await github.rest.pulls.get({ ...context.repo, pull_number: context.payload.pull_request.number })).data;
-            const commits = await github.paginate(github.rest.pulls.listCommits, { ...context.repo, pull_number: pr.number, per_page: 100 });
-            const problems = [];
-            if (commits.length !== 1) {
-              problems.push(`${commits.length} commits; squash to one commit titled "${pr.title}"`);
-            } else {
-              const got = commits[0].commit.message.split('\n')[0];
-              if (got !== pr.title && got !== `${pr.title} (#${pr.number})`) problems.push(`the commit subject "${got}" is not the title "${pr.title}"`);
-            }
-            core.setOutput('problems', problems.join('; '));
       # A stack entry below the stack's highest building entry ran no suite: it
       # passes only once that entry's Merge gate passed on a commit holding this
       # entry's, and fails when that entry fails or leaves the queue without
@@ -1532,7 +1512,6 @@ jobs:
           RUN_CODE_SHAPE: ${{ needs.ci-scope.outputs.code_shape }}
           RUN_FORMAT: ${{ needs.ci-scope.outputs.single == 'true' || needs.ci-scope.outputs.fast == 'true' }}
           CHANGES_REQUESTED: ${{ steps.reviews.outputs.changes_requested }}
-          COMMIT_PROBLEMS: ${{ steps.commits.outputs.problems }}
           MIRROR: ${{ needs.ci-scope.outputs.mirror }}
           MIRRORED: ${{ steps.mirror.outcome }}
           RUN_FEATURE_CHECKS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_checks }}
@@ -1606,10 +1585,6 @@ jobs:
           # A stack entry that ran no suite passes only on the stack top's result.
           if [ -n "$MIRROR" ] && [ "$MIRRORED" != success ]; then
             echo "::error::#$MIRROR's Merge gate, which this stack entry mirrors, was not seen passing ($MIRRORED)"
-            failed=1
-          fi
-          if [ -n "$COMMIT_PROBLEMS" ]; then
-            echo "::error::Commits can't be rebase-merged: $COMMIT_PROBLEMS"
             failed=1
           fi
           if [ -n "$CHANGES_REQUESTED" ]; then

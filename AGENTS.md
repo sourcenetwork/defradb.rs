@@ -608,7 +608,7 @@ Main moves only through the merge queue, and a person always puts a PR in it:
 nothing enqueues on its own. Agents never enqueue or merge unless asked to.
 
 ```
-open PR ──▶ title, commit shape, fmt ──▶ review ──▶ "Merge when ready" ──▶ queue ──▶ main
+open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ──▶ queue ──▶ main
    │                                                                       │
    ├── ci:full ──────────────▶ runs the suite on the PR ────────────────────┤
    └── in a stack ───────────▶ one queue run for the whole stack ───────────┘
@@ -618,9 +618,9 @@ open PR ──▶ title, commit shape, fmt ──▶ review ──▶ "Merge whe
 ### On the pull request
 
 - **A single PR runs no suite.** A single PR is one that carries no `ci:`
-  label. It runs only `Validate title`, `Merge gate`'s own commit-shape and
-  review checks, `Format and scripts` (formatting and CI's own script tests)
-  and `C API compatibility`: nothing that compiles the workspace. The merge
+  label. It runs only `Validate title`, `Merge gate`'s own review checks,
+  `Format and scripts` (formatting and CI's own script tests) and `C API
+  compatibility`: nothing that compiles the workspace. The merge
   queue runs the suite for it, once for the stack carrying it. Single-PR CI was
   most of the runner-hours CI spent.
 - **Labels add jobs:** `ci:full` runs everything, `ci:<job>` one queue job (and
@@ -638,12 +638,12 @@ open PR ──▶ title, commit shape, fmt ──▶ review ──▶ "Merge whe
 - **`c-api:break`** marks a PR that breaks the C API (`defra.h`) on purpose: C API
   compatibility still lists every break, as warnings, and passes, in the queue too.
   Removing the label reruns CI, so the check fails again.
-- **One commit.** Its subject is the PR title, or the title followed by `(#N)` for
-  this PR. The queue rebase-merges, so every commit lands on main as it is:
-  squash before queueing.
+- **Any number of commits.** The queue squash-merges: each PR lands on main as
+  one commit, its title followed by `(#N)`. Merging main (or the PR below in a
+  stack) into a PR is fine; nothing needs squashing or force-pushing.
 - **Review.** No approval is required, but every thread must be resolved. A
   changes request from a reviewer with write access fails `Merge gate` until it
-  is approved or dismissed. A review or a title edit reruns only `Merge gate`.
+  is approved or dismissed. A review reruns only `Merge gate`.
 - **`Queue conflicts`** (advisory) names the first queue entry this PR
   conflicts with, and says whether the queue would reuse a `ci:full` run on
   this head. It is neutral when part of the queue could not be checked. It
@@ -662,9 +662,8 @@ where a PR gets its one full run, shared by every PR of its stack (below). There
 are two exceptions. A lower entry of a stack mirrors the run of an entry above it
 (see Stacks). And an entry whose tree is one a `ci:full` run on the PR already
 passed runs only `C API compatibility` (the label may have changed since) and
-`Merge gate`. To get that, rebase onto main, run `ci:full`, then queue while
-nothing is ahead of it. A PR keeps
-its own commit only, so it is never rebased onto a queue entry. The queue
+`Merge gate`. To get that, bring the PR up to date with main, run `ci:full`,
+then queue while nothing is ahead of it. The queue
 reads the passed tree only from a `Merge gate` job of a `ci.yml` pull request
 run, never from a check run another workflow or app created.
 Main runs CI once a night (07:00 UTC, or by hand with `gh workflow run ci.yml`): it saves the caches pull requests restore and runs the heavy suite.
@@ -674,9 +673,11 @@ Main runs CI once a night (07:00 UTC, or by hand with `gh workflow run ci.yml`):
 A stack carries several approved PRs through the queue on one full run, and
 each PR still merges on its own.
 
-- The PRs are rebased onto one another, the lowest on main, one commit each, and
-  linked bottom to top with `gh stack link <bottom> … <top>`: each PR then targets
-  the one below it. Each lands on main as its own commit, shows as merged, and
+- Each PR keeps its own branch and commits: the lowest is brought up to date by
+  merging main into it, and each PR above by merging the PR below into it, with
+  plain pushes. They are linked bottom to top with
+  `gh stack link <bottom> … <top>`: each PR then targets the one below it. The
+  queue squashes each into its own commit on main; it shows as merged and
   closes the issues its `Resolves #N` lines name.
 - Every PR in the stack passes `Validate title` and `Merge gate` on its own
   head, with every review thread resolved, before the stack can be queued. A PR
@@ -695,14 +696,13 @@ each PR still merges on its own.
   the queue merges a group only when every entry in it passed (`ALLGREEN`
   grouping in the ruleset): with `HEADGREEN` a lower entry's failure is ignored
   once the group's top passes.
-- A stack builds behind other queue entries only when the queue squash-merges.
-  With `REBASE`, GitHub fails the merge-group commit of a stack's second PR
-  (`invalid_merge_commit`) whenever anything is queued ahead of the stack, and
-  the PRs above it leave the queue: queue a stack only into an empty queue.
+- The queue squash-merges (`SQUASH` in the ruleset), so a stack builds behind
+  other queue entries. With `REBASE`, GitHub failed the merge-group commit of a
+  stack's second PR (`invalid_merge_commit`) whenever anything was queued ahead.
 - A failed run ejects the stack. Find the PR that broke it by testing prefixes
   of the stack locally, or with a `ci:<job>` label on a PR in the middle, whose
-  head is that prefix. Fix it in that PR's own commit, or take the PR out of
-  the stack (it stays open), and queue the stack again.
+  head is that prefix. Fix it in that PR with a new commit and merge it up the
+  stack, or take the PR out of the stack (it stays open), and queue it again.
 - A queued PR's branch can't be pushed: dequeue the stack first. A PR from a
   fork can't be stacked; it goes through the queue on its own.
 
