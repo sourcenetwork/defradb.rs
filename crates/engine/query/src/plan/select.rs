@@ -258,26 +258,34 @@ impl PlanNode for SelectNode {
                 return Ok(false);
             }
 
-            let doc = self.source.value();
-
             // Apply filter if present
             if let Some(ref filter) = self.filter {
-                if !filter.matches(doc.fields(), &self.document_mapping)? {
+                if !filter.matches(self.source.value().fields(), &self.document_mapping)? {
                     continue;
                 }
             }
 
+            let doc = match self.source.take_value() {
+                Some(doc) => doc,
+                None => self.source.value().deep_clone(),
+            };
+
             // Track filter match
             self.filter_matches += 1;
 
-            // Copy the document (field projection happens at render time)
-            self.current_doc = doc.deep_clone();
+            // Field projection happens at render time, which can move values
+            // out of this document.
+            self.current_doc = doc;
             return Ok(true);
         }
     }
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Option<Doc> {
+        Some(std::mem::take(&mut self.current_doc))
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -442,6 +450,8 @@ mod tests {
     struct MockScanNode {
         mapping: DocumentMapping,
         current: Doc,
+        available: bool,
+        forbid_take: bool,
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -456,11 +466,16 @@ mod tests {
         }
 
         async fn next(&mut self) -> Result<bool> {
-            Ok(false)
+            Ok(std::mem::take(&mut self.available))
         }
 
         fn value(&self) -> &Doc {
             &self.current
+        }
+
+        fn take_value(&mut self) -> Option<Doc> {
+            assert!(!self.forbid_take, "a rejected row must not be consumed");
+            None
         }
 
         async fn close(&mut self) -> Result<()> {
@@ -488,6 +503,27 @@ mod tests {
     }
 
     #[test]
+    fn rejected_rows_are_filtered_before_ownership_is_requested() {
+        workers::block_on(async {
+            let mut current = Doc::new(2);
+            current.set(1, json!("Bob"));
+            let source = Box::new(MockScanNode {
+                mapping: make_mapping(),
+                current,
+                available: true,
+                forbid_take: true,
+            });
+            let filter = Filter::from_conditions(serde_json::Map::from_iter([(
+                "name".to_string(),
+                json!({"_eq": "Alice"}),
+            )]));
+            let mut select = SelectNode::new(source, make_mapping()).with_filter(filter);
+            assert!(!select.next().await.unwrap());
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn explain_preserves_select_node_shape_while_stripping_docid_filter() {
         let filter = Filter::from_conditions(serde_json::Map::from_iter([
             ("_docID".to_string(), json!({"_eq": "doc-1"})),
@@ -497,6 +533,8 @@ mod tests {
         let source: Box<dyn PlanNode> = Box::new(MockScanNode {
             mapping: make_mapping(),
             current: Doc::default(),
+            available: false,
+            forbid_take: false,
         });
 
         let explain = SelectNode::new(source, make_mapping())

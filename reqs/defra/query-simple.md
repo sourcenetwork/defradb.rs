@@ -1,3 +1,10 @@
+# `defra.query.simple.large_read_ownership`: A rendered field moves into the response
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["owned_document_rendering_is_byte_identical", "a_large_read_makes_a_bounded_number_of_whole_value_allocations"]
+
+A simple planner query moves the selected document through projection and rendering instead of deep-cloning its field values. The response remains byte-identical to rendering a borrowed document. With compiled queries disabled, a 20 MiB String read makes at most three allocations at least half the value's size, including stored-value read buffers. This bound covers a scan without wrapper nodes; it does not promise the same allocation count for limits, joins, ordering or ACP wrappers. This is a speedup with identical response behavior, exempt from adding a new behavioral testo scenario.
+
 # `go.query.simple.select.unknown-field`: Selecting an undefined field is rejected
 
 - **Parents:** ["go.query.simple.select"]
