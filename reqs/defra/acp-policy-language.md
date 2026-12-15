@@ -16,7 +16,7 @@ Every relation a document policy declares, in a resource or in its `actor` secti
 
 - **Parents:** ["defra.acp.policy_language"]
 
-A `<resource>-><name>` in a relation's `types` must name a relation `<resource>` declares, or `owner`. Naming one of its permissions instead is refused, before the constraints below are checked, with `relation '<resource>.<relation>' accepts '<resource>-><name>', a userset of a permission, which the relationship log cannot follow`: the relationship log decides membership from grants, and a permission has none.
+A `<resource>-><name>` in a relation's `types` must name a relation `<resource>` declares, or `owner`. Naming one of its permissions instead is refused, once management is found to be a hierarchy (`defra.acp.policy_language.hierarchy`, which follows a userset of a permission through the permission's expression), with `relation '<resource>.<relation>' accepts '<resource>-><name>', a userset of a permission, which the relationship log cannot follow`: the relationship log decides membership from grants, and a permission has none.
 
 # `defra.acp.policy_language.hierarchy`: Management is a hierarchy
 

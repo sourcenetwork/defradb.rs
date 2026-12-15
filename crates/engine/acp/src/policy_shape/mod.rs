@@ -15,8 +15,9 @@
 //! 5. Usersets name resources of the same policy (checked with the policy's
 //!    references, in `policy_yaml`).
 //!
-//! Before any of them, every relation must declare its `types`, and a userset
-//! in `types` must name a relation (or `owner`), never another permission.
+//! Before any of them, every relation must declare its `types`; after the
+//! hierarchy, a userset in `types` must name a relation (or `owner`), never
+//! another permission.
 
 mod authority;
 mod error;
@@ -47,10 +48,10 @@ use crate::policy_yaml::ParsedPolicy;
 /// this, by `policy_yaml`.
 pub fn check_policy(policy: &ParsedPolicy) -> Result<(), ShapeError> {
     typed::check_types(policy)?;
-    usersets::check_usersets(policy)?;
     if let Some(path) = Graph::of(policy)?.cycle() {
         return Err(Rejection::NotHierarchy(path).into());
     }
+    usersets::check_usersets(policy)?;
     let shapes = Shapes::of(policy)?;
     authority::check_authority(&Relations::of(policy), &shapes.authority(policy)?)
 }
