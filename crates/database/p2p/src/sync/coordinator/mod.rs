@@ -226,6 +226,8 @@ pub struct SyncStatus {
     pub single_flight_suppressed: u64,
     pub already_merged_fast_path: u64,
     pub pending_dag_capacity_shed: u64,
+    /// Offers deferred because a capacity probe could not decide.
+    pub pending_dag_lookup_inconclusive: u64,
     /// Gossip heads refused at the edge and kept as durable-only records (#2489).
     pub gossip_heads_deferred: u64,
     /// Gossip heads refused with the durable store full: counted losses (#2489).
@@ -1323,6 +1325,7 @@ where
             single_flight_suppressed: diagnostics.single_flight_suppressed,
             already_merged_fast_path: diagnostics.already_merged_fast_path,
             pending_dag_capacity_shed: diagnostics.pending_dag_capacity_shed,
+            pending_dag_lookup_inconclusive: diagnostics.pending_dag_lookup_inconclusive,
             gossip_heads_deferred: diagnostics.gossip_heads_deferred,
             gossip_heads_shed: diagnostics.gossip_heads_shed,
             unsigned_documents_refused: diagnostics.unsigned_documents_refused,
