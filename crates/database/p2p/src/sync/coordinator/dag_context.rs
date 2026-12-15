@@ -25,6 +25,15 @@ pub(crate) fn block_context_from_data(block_data: &[u8]) -> BlockContext {
     }
 }
 
+#[derive(Clone)]
+struct CheckpointReceiver(std::sync::Arc<dyn crate::access::BlockClassifier>);
+
+impl std::fmt::Debug for CheckpointReceiver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheckpointReceiver").finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct DagFetchContext {
     pub(crate) doc_id: String,
@@ -39,6 +48,7 @@ pub(crate) struct DagFetchContext {
     peer_permit: crate::sync::DagFetchPeerPermit,
     block_sync_completions: Option<crate::sync::manager::BlockSyncCompletionTracker>,
     rooted_provider_discovery: bool,
+    checkpoint_receiver: Option<CheckpointReceiver>,
     /// Merged blocks of this document held here, named to providers so
     /// they leave out history this node already holds.
     haves: Vec<Cid>,
@@ -64,8 +74,25 @@ impl DagFetchContext {
             peer_permit: Default::default(),
             block_sync_completions: None,
             rooted_provider_discovery: false,
+            checkpoint_receiver: None,
             haves: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_checkpoint_receiver(
+        mut self,
+        classifier: std::sync::Arc<dyn crate::access::BlockClassifier>,
+    ) -> Self {
+        if classifier.receives_checkpoints() {
+            self.checkpoint_receiver = Some(CheckpointReceiver(classifier));
+        }
+        self
+    }
+
+    pub(crate) fn checkpoint_receiver(&self) -> Option<&dyn crate::access::BlockClassifier> {
+        self.checkpoint_receiver
+            .as_ref()
+            .map(|receiver| receiver.0.as_ref())
     }
 
     pub(crate) fn with_haves(mut self, haves: Vec<Cid>) -> Self {

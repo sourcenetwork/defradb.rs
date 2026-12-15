@@ -45,7 +45,7 @@ pub mod wasm_task_local;
 
 pub use action::{Action, ActionExecution, ActionStatus};
 pub use block::{
-    is_default_splitter_version, Block, ChunkOfDelta, ChunkedFieldDelta,
+    is_default_splitter_version, Block, BlockCidProfile, ChunkOfDelta, ChunkedFieldDelta,
     CollectionDefinitionDeltaPayload, CollectionDeltaPayload, CollectionSetDeltaPayload,
     CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta, CustomDeltaPayload, DAGLink,
     DocumentStatus, Encryption, FieldDefinitionDeltaPayload, ImmutableDeltaPayload,

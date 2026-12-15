@@ -65,9 +65,23 @@ impl PincPeer {
     where
         S: Store + 'static,
     {
+        Self::start_with_checkpoint_verifier(store, database, event_bus, config, None).await
+    }
+
+    /// Start the PINC peer with optional trust for replicated checkpoint notices.
+    pub async fn start_with_checkpoint_verifier<S>(
+        store: Arc<S>,
+        database: Arc<db::DB>,
+        event_bus: Arc<dyn events::Bus>,
+        config: PincPeerConfig,
+        verifier: Option<Arc<dyn db::block::compaction::CheckpointVerifier + Send + Sync>>,
+    ) -> crate::Result<Self>
+    where
+        S: Store + 'static,
+    {
         let edge = config.edge.clone();
         let store = Arc::new(storage::DynStore::from_arc(store));
-        edge.spawn(Self::assemble(store, database, event_bus, config))
+        edge.spawn(Self::assemble(store, database, event_bus, config, verifier))
             .await
             .map_err(crate::Error::PeerStart)?
     }
@@ -77,9 +91,10 @@ impl PincPeer {
         database: Arc<db::DB>,
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
+        verifier: Option<Arc<dyn db::block::compaction::CheckpointVerifier + Send + Sync>>,
     ) -> crate::Result<Self> {
         let PincPeerConfig {
-            endpoint,
+            mut endpoint,
             edge,
             document_acp,
             strict_replicated_doc_access,
@@ -100,8 +115,22 @@ impl PincPeer {
             return Err(crate::Error::ZeroGovernanceSweepInterval);
         }
 
+        let watermarks = verifier.as_ref().map(|verifier| {
+            Arc::new(crate::watermark_sync::Watermarks::new(
+                database.clone(),
+                verifier.clone(),
+            ))
+        });
+        if let Some(handler) = &watermarks {
+            endpoint
+                .stream_protocols
+                .push(handler.clone().registration());
+        }
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
+        if let Some(handler) = &watermarks {
+            handler.set_access(access_mode, Arc::clone(&replicators));
+        }
         let endpoint_task = p2p::Completion::new(endpoint_task);
         let application_topics = ApplicationTopics::new(transport.clone());
         let local_peer_id = transport.local_peer_id().to_string();
@@ -115,6 +144,10 @@ impl PincPeer {
                 .placed_on(database.pool()),
         );
         let serve_acp = Arc::new(LateBoundServeAcp::new());
+        let mut classifier = DbBlockClassifier::new(Arc::clone(&database));
+        if let Some(verifier) = verifier {
+            classifier = classifier.with_checkpoint_verifier(verifier);
+        }
         let (mut coordinator, sync_events) =
             match p2p::sync::SyncCoordinator::with_head_provider_and_serve_gate(
                 transport.clone(),
@@ -132,7 +165,7 @@ impl PincPeer {
                 ),
                 Arc::new(db::merge::create_head_provider(Arc::clone(&database))),
                 Arc::new(replication_filter::QueryReplicationFilterMatcher::new()),
-                DbBlockClassifier::new_arc(Arc::clone(&database)),
+                Arc::new(classifier),
                 Arc::clone(&serve_acp),
             )
             .await
@@ -360,6 +393,17 @@ impl PincPeer {
         );
         if let Some(options) = replicator_push_options {
             adapter = adapter.with_replicator_push_options_state(options);
+        }
+        if let Some(watermarks) = watermarks {
+            adapter.watermark_catch_up =
+                Some(Arc::new(move |transport, collection, doc_ids, budget| {
+                    let watermarks = watermarks.clone();
+                    Box::pin(async move {
+                        watermarks
+                            .prepare_document_sync(&transport, &collection, doc_ids, budget)
+                            .await
+                    })
+                }));
         }
         adapter.set_initial_tracked_documents(restored_doc_ids);
 

@@ -40,7 +40,7 @@
 \* (a document whose root is a composite, or not yet held, names the root
 \* with ClosureDepth::whole; an empty doc_id, a branchable collection, keeps
 \* the missing CIDs and the current cut); crates/database/p2p/src/sync/coordinator/
-\* dag_fetcher.rs poll_fetch_blocks and poll_fetch_rooted_provider (each
+\* dag_fetcher.rs poll_fetch_blocks and poll_fetch_blocks_with_reply (each
 \* request a rooted transport sends asks for what rooted_request names);
 \* crates/database/p2p/src/sync/coordinator/closure_depth.rs ClosureDepth::whole,
 \* initial and widen; crates/database/p2p/src/sync/car/region.rs collect_missing_region
@@ -49,6 +49,9 @@
 \* event_handler/car.rs drop_held_blocks (counts car_received_already_held
 \* without the fetch's root).
 EXTENDS Naturals, FiniteSets
+\* Correspondence: this is ordinary available history, even with a verifier.
+\* Certified-head recovery is exact, not rooted. A completed rooted response
+\* with a compacted gap is CheckpointProbe.tla, outside INV_OneRequest here.
 
 \* Bug: "none" keeps every guard (GREEN); each other value removes one:
 \*   "frontier" a document asks for its missing frontier at a depth cut, as

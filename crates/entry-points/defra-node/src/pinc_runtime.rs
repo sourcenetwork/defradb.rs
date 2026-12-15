@@ -22,6 +22,7 @@ pub(crate) async fn setup_pinc<S>(
     scope: edge::Scope,
     stream_protocols: Vec<defra_pinc::StreamRegistration>,
     local_links: Option<defra_pinc::LinkConfig>,
+    checkpoint_verifier: Option<Arc<dyn db::block::compaction::CheckpointVerifier + Send + Sync>>,
     persistent: bool,
 ) -> Result<P2PSetup>
 where
@@ -71,9 +72,15 @@ where
     peer_config.rebroadcast_on_merge = config.rebroadcast_on_merge;
     let replicator_push_options = ReplicatorPushOptionsState::default();
     peer_config.replicator_push_options = Some(replicator_push_options.clone());
-    let peer = PincPeer::start(store.clone(), database.clone(), event_bus, peer_config)
-        .await
-        .map_err(Error::PincStart)?;
+    let peer = PincPeer::start_with_checkpoint_verifier(
+        store.clone(),
+        database.clone(),
+        event_bus,
+        peer_config,
+        checkpoint_verifier,
+    )
+    .await
+    .map_err(Error::PincStart)?;
     tracing::info!(target: "defra_node", peer_id = %peer.local_peer_id, "P2P started (pinc)");
 
     // The orphan block sweep runs on the database's worker pool; the peer's

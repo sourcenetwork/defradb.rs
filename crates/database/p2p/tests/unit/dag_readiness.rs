@@ -331,7 +331,7 @@ async fn attempt(
     let mut providers = ProviderRotation::new(context.providers());
     let health = crate::sync::coordinator::provider_health::ProviderHealth::default();
     let mut state = ProviderFetchState::new(&mut providers, &health, diagnostics);
-    let missing = local_missing_links(blockstore.as_ref(), &root, diagnostics)
+    let missing = local_missing_links(blockstore.as_ref(), &root, diagnostics, &context)
         .await
         .and_then(|(_, missing)| missing)
         .filter(|missing| !missing.is_empty());
@@ -381,7 +381,7 @@ fn a_read_fault_after_a_rooted_reply_is_not_complete() {
         let health = crate::sync::coordinator::provider_health::ProviderHealth::default();
         let mut state = ProviderFetchState::new(&mut providers, &health, &diagnostics);
 
-        let missing = local_missing_links(blockstore.as_ref(), &root, &diagnostics)
+        let missing = local_missing_links(blockstore.as_ref(), &root, &diagnostics, &context)
             .await
             .and_then(|(_, missing)| missing)
             .filter(|missing| !missing.is_empty());

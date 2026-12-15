@@ -714,7 +714,7 @@ impl DocMutator for BatchMutator {
             &heads,
         )
         .await?;
-        update_pipeline::write_local(
+        let prebuilt = update_pipeline::write_local(
             &self.db,
             &stores,
             &target,
@@ -724,6 +724,7 @@ impl DocMutator for BatchMutator {
             &heads,
             self.update_run,
             &prepared_inputs,
+            context,
         )
         .await?;
         // With a memo the builder asks it for the keys, so they are minted
@@ -753,6 +754,7 @@ impl DocMutator for BatchMutator {
             heads,
             context,
             self.prepared_inputs.as_ref(),
+            prebuilt,
         )
         .await?;
 
@@ -875,6 +877,7 @@ impl DocMutator for BatchMutator {
                 &canonical_doc_id.to_string(),
                 doc_short_id,
                 collection_version_id,
+                collection.schema().proof_history,
                 sign_config,
                 context.batch_session(),
                 self.prepared_inputs.as_ref(),

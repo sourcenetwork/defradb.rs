@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+pub mod checkpoint;
 mod dac;
 mod decisions;
 mod foreign;

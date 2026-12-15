@@ -49,6 +49,19 @@ pub const CAR_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// immutable values each fit on their own but together exceed 16 MiB (#1997).
 pub const CAR_MAX_REPLY_BYTES: usize = 60 * 1024 * 1024;
 
+/// Maximum evidence in one CAR checkpoint notice. The reply has a separate
+/// 4 MiB framing margin above its block payload budget.
+pub const CAR_MAX_CHECKPOINT_BYTES: usize = 2 * 1024 * 1024;
+
+/// What replaced a missing block. The receiver must verify the evidence and
+/// its relationship to the requested document before using this notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarCheckpoint {
+    pub missing: Cid,
+    pub cut: Cid,
+    pub evidence: Vec<u8>,
+}
+
 /// Result of collecting blocks for a CAR response.
 #[derive(Debug, Clone, Default)]
 pub struct CarCollectOutcome {
@@ -123,15 +136,26 @@ pub fn encode_car(roots: &[Cid], blocks: &[(&Cid, &[u8])]) -> Result<Vec<u8>> {
 
 /// Rust CAR peers ignore unknown header fields. Keep ordinary responses byte
 /// identical, adding size-limit notices only when authorized blocks cannot fit.
+#[cfg(test)]
 pub(crate) fn encode_car_response(
     roots: &[Cid],
     blocks: &[(&Cid, &[u8])],
     oversized: &[(Cid, usize)],
 ) -> Result<Vec<u8>> {
+    encode_car_with_checkpoint(roots, blocks, oversized, None)
+}
+
+/// Encode a CAR response with an optional checkpoint notice in its header.
+pub fn encode_car_with_checkpoint(
+    roots: &[Cid],
+    blocks: &[(&Cid, &[u8])],
+    oversized: &[(Cid, usize)],
+    checkpoint: Option<&CarCheckpoint>,
+) -> Result<Vec<u8>> {
     let mut out = Vec::new();
 
     // Header: DAG-CBOR map {version: 1, roots: [CID]}
-    let header = encode_car_header(roots, oversized, false)?;
+    let header = encode_car_header(roots, oversized, false, checkpoint)?;
     write_varint_prefixed(&mut out, &header);
 
     // Each block: varint(len(cid_bytes + data)) + cid_bytes + data
@@ -355,7 +379,7 @@ pub(crate) fn extract_links(block_data: &[u8]) -> Vec<Cid> {
 /// responsive-but-silent publisher and drop the connection.
 pub(crate) fn encode_car_busy(root: &Cid) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    write_varint_prefixed(&mut out, &encode_car_header(&[*root], &[], true)?);
+    write_varint_prefixed(&mut out, &encode_car_header(&[*root], &[], true, None)?);
     Ok(out)
 }
 
@@ -376,7 +400,14 @@ pub fn is_car_busy(data: &[u8]) -> bool {
 
 const BUSY_FIELD: &str = "busy";
 
-fn encode_car_header(roots: &[Cid], oversized: &[(Cid, usize)], busy: bool) -> Result<Vec<u8>> {
+const CHECKPOINT_FIELD: &str = "defra/checkpoint/v1";
+
+fn encode_car_header(
+    roots: &[Cid],
+    oversized: &[(Cid, usize)],
+    busy: bool,
+    checkpoint: Option<&CarCheckpoint>,
+) -> Result<Vec<u8>> {
     use ciborium::Value;
     let roots_val: Vec<Value> = roots
         .iter()
@@ -409,6 +440,17 @@ fn encode_car_header(roots: &[Cid], oversized: &[(Cid, usize)], busy: bool) -> R
     }
     if busy {
         fields.push((Value::Text(BUSY_FIELD.into()), Value::Bool(true)));
+    }
+    if let Some(checkpoint) = checkpoint {
+        validate_checkpoint_notice(checkpoint.missing, checkpoint.cut, &checkpoint.evidence)?;
+        fields.push((
+            Value::Text(CHECKPOINT_FIELD.into()),
+            Value::Array(vec![
+                Value::Bytes(checkpoint.missing.to_bytes()),
+                Value::Bytes(checkpoint.cut.to_bytes()),
+                Value::Bytes(checkpoint.evidence.clone()),
+            ]),
+        ));
     }
     let header = Value::Map(fields);
 
@@ -474,6 +516,46 @@ pub fn decode_car_oversized(data: &[u8]) -> Result<Vec<(Cid, usize)>> {
         result.push((cid, size));
     }
     Ok(result)
+}
+
+/// Decode an untrusted checkpoint notice. Unknown header fields are ignored.
+pub fn decode_car_checkpoint(data: &[u8]) -> Result<Option<CarCheckpoint>> {
+    use ciborium::Value;
+
+    let (fields, _) = read_car_header_fields(data)?;
+    let mut notices = fields.into_iter().filter_map(|(key, value)| match key {
+        Value::Text(name) if name == CHECKPOINT_FIELD => Some(value),
+        _ => None,
+    });
+    let Some(notice) = notices.next() else {
+        return Ok(None);
+    };
+    let invalid = || Error::Codec("invalid CAR checkpoint notice".into());
+    if notices.next().is_some() {
+        return Err(invalid());
+    }
+    let Value::Array(entries) = notice else {
+        return Err(invalid());
+    };
+    let [Value::Bytes(missing), Value::Bytes(cut), Value::Bytes(evidence)] = entries.as_slice()
+    else {
+        return Err(invalid());
+    };
+    let missing = Cid::try_from(missing.as_slice()).map_err(|_| invalid())?;
+    let cut = Cid::try_from(cut.as_slice()).map_err(|_| invalid())?;
+    validate_checkpoint_notice(missing, cut, evidence)?;
+    Ok(Some(CarCheckpoint {
+        missing,
+        cut,
+        evidence: evidence.clone(),
+    }))
+}
+
+fn validate_checkpoint_notice(missing: Cid, cut: Cid, evidence: &[u8]) -> Result<()> {
+    if missing == cut || evidence.is_empty() || evidence.len() > CAR_MAX_CHECKPOINT_BYTES {
+        return Err(Error::Codec("invalid CAR checkpoint notice".into()));
+    }
+    Ok(())
 }
 
 fn decode_car_header(data: &[u8]) -> Result<Vec<Cid>> {
@@ -551,6 +633,36 @@ fn read_varint(cursor: &mut &[u8]) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn car_checkpoint_notice_preserves_regular_block_decode() {
+        let missing = defra_core::block::generate_cid_from_bytes(b"old").unwrap();
+        let cut = defra_core::block::generate_cid_from_bytes(b"cut").unwrap();
+        let mut checkpoint = super::CarCheckpoint {
+            missing,
+            cut,
+            evidence: vec![1, 2, 3],
+        };
+        let car =
+            super::encode_car_with_checkpoint(&[cut], &[(&cut, b"cut")], &[], Some(&checkpoint))
+                .unwrap();
+        assert_eq!(
+            super::decode_car_checkpoint(&car).unwrap(),
+            Some(checkpoint.clone())
+        );
+        assert_eq!(
+            super::decode_car(&car).unwrap(),
+            (vec![cut], vec![(cut, b"cut".to_vec())])
+        );
+        let ordinary = super::encode_car_response(&[cut], &[], &[]).unwrap();
+        assert_eq!(super::decode_car_checkpoint(&ordinary).unwrap(), None);
+
+        checkpoint
+            .evidence
+            .resize(super::CAR_MAX_CHECKPOINT_BYTES + 1, 0);
+        assert!(super::encode_car_with_checkpoint(&[cut], &[], &[], Some(&checkpoint)).is_err());
+    }
+
     use super::*;
     use blockstore::{Blockstore, DefraBlockstore};
     use ipld_core::{codec::Codec, ipld, ipld::Ipld};

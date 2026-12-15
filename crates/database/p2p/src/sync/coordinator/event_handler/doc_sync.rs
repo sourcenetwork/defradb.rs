@@ -554,6 +554,7 @@ where
             let limiter = self.runtime.dag_fetch_limiter.clone();
             let diagnostics = self.manager.diagnostics();
             let completions = self.manager.block_sync_completion_tracker();
+            let classifier = self.classifier.clone();
             let source_peer = peer_id.clone();
             let explicit_replicator_collections =
                 self.access.replicators.get_collections(peer_id.as_str());
@@ -582,6 +583,7 @@ where
                     let limiter = limiter.clone();
                     let diagnostics = diagnostics.clone();
                     let completions = completions.clone();
+                    let classifier = classifier.clone();
 
                     async move {
                         let Some(_claim) =
@@ -611,7 +613,8 @@ where
                                 .with_explicit_replicator_collections(
                                     explicit_replicator_collections,
                                 )
-                                .with_block_sync_completions(completions),
+                                .with_block_sync_completions(completions)
+                                .with_checkpoint_receiver(classifier),
                             limiter,
                             diagnostics,
                         )

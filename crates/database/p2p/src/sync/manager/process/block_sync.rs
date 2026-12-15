@@ -7,7 +7,7 @@ use kovan::Atom;
 use kovan_queue::seg_queue::SegQueue;
 use rapidhash::HashMapExt;
 
-use blockstore::{verify_block_cid, Blockstore};
+use blockstore::{verify_replication_block_cid, Blockstore};
 
 use crate::error::{Error, Result};
 use crate::transport::FetchFailureCause;
@@ -285,7 +285,7 @@ where
         }
 
         // Verify CID matches block content before storing (findings 06-29, 06-23, 06-24).
-        if let Err(e) = verify_block_cid(cid, data) {
+        if let Err(e) = verify_replication_block_cid(cid, data) {
             let p2p_err = crate::error::blockstore_verify_to_p2p(e, cid);
             tracing::warn!(
                 cid = %cid,

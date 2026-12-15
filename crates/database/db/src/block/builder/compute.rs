@@ -18,6 +18,46 @@ pub struct ComputedBlocks {
     pub batch_signed: Vec<Cid>,
 }
 
+impl ComputedBlocks {
+    /// Carry the exact generated field bytes and their CID into the local value.
+    pub(crate) fn proof_field_orders(
+        &self,
+    ) -> crate::Result<rapidhash::RapidHashMap<String, crate::collection::value::FieldOrder>> {
+        use crate::collection::value::FieldOrder;
+        let mut orders = rapidhash::RapidHashMap::default();
+        for (key, bytes) in &self.blockstore_entries {
+            let cid = Cid::try_from(key.as_slice())
+                .map_err(|error| crate::Error::Serialization(error.to_string()))?;
+            if cid == self.block_result.cid {
+                continue;
+            }
+            blockstore::verify_dag_block_cid(&cid, bytes, BlockCidProfile::Blake2s256)
+                .map_err(|error| crate::Error::Serialization(error.to_string()))?;
+            let block = Block::from_dag_cbor(bytes)
+                .map_err(|error| crate::Error::Serialization(error.to_string()))?;
+            let CrdtDelta::Lww(delta) = block.delta else {
+                return Err(crate::Error::Serialization(
+                    "non-LWW proof field block".into(),
+                ));
+            };
+            let winner_digest = cid.hash().digest().try_into().map_err(|_| {
+                crate::Error::Serialization("invalid proof field digest length".into())
+            })?;
+            let order = FieldOrder {
+                priority: delta.priority,
+                raw_value: Some(delta.data),
+                winner_digest: Some(winner_digest),
+            };
+            if orders.insert(delta.field_name, order).is_some() {
+                return Err(crate::Error::Serialization(
+                    "duplicate proof field block".into(),
+                ));
+            }
+        }
+        Ok(orders)
+    }
+}
+
 /// Compute all document blocks without any storage access.
 ///
 /// For creates: priority is always 1, no headstore reads, no prev heads.
@@ -63,6 +103,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
     no_owner: bool,
 ) -> Result<ComputedBlocks, BuildError> {
+    let profile = document_history_profile(schema, encryption_config, signing_config)?;
     let collection_version_id = schema.version_id.as_str();
     let doc_ref_bytes = identity.encode();
 
@@ -237,7 +278,8 @@ pub(crate) fn compute_document_blocks_with_inputs(
         let field_block_bytes = field_block
             .to_dag_cbor()
             .map_err(|e| format!("Failed to encode field block: {}", e))?;
-        let field_cid = generate_cid_from_bytes(&field_block_bytes)
+        let field_cid = profile
+            .cid(&field_block_bytes)
             .map_err(|e| format!("Failed to generate field CID: {}", e))?;
 
         blockstore_entries.push((cid_bytes(&field_cid), field_block_bytes.into()));
@@ -306,7 +348,8 @@ pub(crate) fn compute_document_blocks_with_inputs(
     let composite_bytes = composite_block
         .to_dag_cbor()
         .map_err(|e| format!("Failed to encode composite block: {}", e))?;
-    let composite_cid = generate_cid_from_bytes(&composite_bytes)
+    let composite_cid = profile
+        .cid(&composite_bytes)
         .map_err(|e| format!("Failed to generate composite CID: {}", e))?;
 
     let composite_bytes = Bytes::from(composite_bytes);

@@ -101,6 +101,8 @@ pub enum FetchFailureCause {
     Refused,
     /// The provider answered, but with none of the requested blocks.
     NoBlocks,
+    /// The requested history is covered by locally verified checkpoint evidence.
+    CheckpointRequired { missing: Cid, cut: Cid },
     /// A connect, stream or read error, or a failure the transport did not
     /// classify.
     Error,
@@ -219,7 +221,11 @@ pub enum TransportEvent<ResponseToken> {
         query_id: Option<QueryId>,
         peer_id: PeerId,
         root_cid: Cid,
+        /// Exact wants copied from the local request, never its reply.
+        requested_cids: Vec<Cid>,
         car_data: Vec<u8>,
+        /// Checkpoint-only replies wait for validation before transport completion.
+        checkpoint_accepted: Option<crate::rt::oneshot::Sender<bool>>,
     },
     SEArtifactsReceived {
         peer_id: PeerId,
@@ -420,6 +426,11 @@ pub struct PeerConnectionInfo {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait P2PTransport: Clone + Send + Sync + 'static {
     type ResponseToken: Send + 'static;
+
+    /// Whether a successful block-sync completion means all reply blocks are stored.
+    fn block_sync_success_is_durable(&self) -> bool {
+        false
+    }
 
     // ---- Identity ----
 

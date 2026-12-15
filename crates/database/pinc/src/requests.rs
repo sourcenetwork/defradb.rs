@@ -33,6 +33,7 @@ enum CarOutcome {
     SizeLimited,
     Busy,
     HeaderOnly,
+    Checkpoint,
     Empty,
     TimedOut,
     Failed,
@@ -49,6 +50,8 @@ impl CarOutcome {
             Self::SizeLimited
         } else if p2p::sync::car::car_has_any_block(car) {
             Self::Success
+        } else if p2p::sync::car::decode_car_checkpoint(car).is_ok_and(|notice| notice.is_some()) {
+            Self::Checkpoint
         } else {
             Self::HeaderOnly
         }
@@ -59,7 +62,7 @@ impl CarOutcome {
         match self {
             Self::TimedOut => FetchFailureCause::TimedOut,
             Self::Empty | Self::Busy => FetchFailureCause::Refused,
-            Self::HeaderOnly => FetchFailureCause::NoBlocks,
+            Self::HeaderOnly | Self::Checkpoint => FetchFailureCause::NoBlocks,
             Self::Success | Self::SizeLimited | Self::Failed => FetchFailureCause::Error,
         }
     }
@@ -68,7 +71,7 @@ impl CarOutcome {
     fn fetch_outcome(self) -> FetchOutcome {
         match self {
             Self::Success => FetchOutcome::Success,
-            Self::SizeLimited => FetchOutcome::Partial,
+            Self::SizeLimited | Self::Checkpoint => FetchOutcome::Partial,
             Self::TimedOut => FetchOutcome::TimedOut,
             Self::Busy => FetchOutcome::Busy,
             Self::Empty | Self::HeaderOnly | Self::Failed => FetchOutcome::Failed,
@@ -353,18 +356,34 @@ where
                 let outcome = match node.fetch_car(&provider, &request).await {
                     Ok(car) => {
                         let outcome = CarOutcome::of(&car);
+                        let (checkpoint_accepted, accepted) = if outcome == CarOutcome::Checkpoint {
+                            let (sender, receiver) = p2p::rt::oneshot::channel();
+                            (Some(sender), Some(receiver))
+                        } else {
+                            (None, None)
+                        };
                         if node
                             .events
                             .send(TransportEvent::CarFetchResponse {
                                 query_id: Some(query_id),
                                 peer_id: provider.clone(),
                                 root_cid: request.root_cid,
+                                requested_cids: request.wanted_cids,
                                 car_data: car,
+                                checkpoint_accepted,
                             })
                             .await
                             .is_err()
                         {
                             warn!("Event channel closed, cannot emit CarFetchResponse");
+                        }
+                        if let Some(accepted) = accepted {
+                            if !matches!(
+                                p2p::rt::time::timeout(REQUEST_RESPONSE_TIMEOUT, accepted).await,
+                                Ok(Ok(true))
+                            ) {
+                                return (provider, CarOutcome::HeaderOnly);
+                            }
                         }
                         outcome
                     }
@@ -379,22 +398,22 @@ where
         }
         let mut failures = Vec::new();
         let mut any_success = false;
-        let mut size_limited = false;
+        let mut coordinator_completes = false;
         while let Some((provider, outcome)) = futures::StreamExt::next(&mut attempts).await {
             match outcome {
                 CarOutcome::Success => {
                     any_success = true;
                     break;
                 }
-                CarOutcome::SizeLimited => {
-                    size_limited = true;
+                CarOutcome::SizeLimited | CarOutcome::Checkpoint => {
+                    coordinator_completes = true;
                     failures.push((provider, outcome));
                 }
                 _ => failures.push((provider, outcome)),
             }
         }
         drop(attempts);
-        if any_success || size_limited {
+        if any_success || coordinator_completes {
             return;
         }
         let cause = failures
