@@ -10,6 +10,7 @@ mod dump;
 mod encrypted_index;
 pub mod http_client;
 pub mod index;
+mod index_fields;
 mod lens;
 mod node_identity;
 mod p2p;

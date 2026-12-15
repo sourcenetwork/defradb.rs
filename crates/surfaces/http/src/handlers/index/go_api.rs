@@ -54,29 +54,27 @@ pub struct GoIndexedFieldDescription {
 }
 
 /// Go-compatible index description response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct GoIndexDescription {
     /// Index name.
-    #[serde(rename = "Name")]
     pub name: String,
     /// Index ID (local identifier).
-    #[serde(rename = "ID")]
     pub id: u32,
     /// Indexed fields.
-    #[serde(rename = "Fields")]
     pub fields: Vec<GoIndexedFieldDescription>,
     /// Kind and kind-specific config.
-    #[serde(flatten)]
     pub kind: schema::IndexKind,
     /// Whether the index enforces uniqueness.
-    #[serde(rename = "Unique")]
     pub unique: bool,
 }
 
 /// Go v1 index description paired with its lifecycle state.
 #[derive(Debug, Clone, Serialize)]
 pub struct GoListIndexesResult {
-    #[serde(rename = "Description")]
+    #[serde(
+        rename = "Description",
+        serialize_with = "super::go_description::serialize_listed_description"
+    )]
     pub description: GoIndexDescription,
     #[serde(rename = "CollectionName")]
     pub collection_name: String,
@@ -183,26 +181,24 @@ pub async fn go_create_index(
         ));
     }
 
-    // Extract field names and validate
-    let field_names: Vec<String> = request.fields.iter().map(|f| f.name.clone()).collect();
-    for field in &field_names {
-        validate_identifier(field).map_err(|_| {
+    for field in &request.fields {
+        validate_identifier(&field.name).map_err(|_| {
             HttpError::BadRequest(format!(
                 "invalid field name '{}': must match [A-Za-z_][A-Za-z0-9_]*",
-                field
+                field.name
             ))
         })?;
     }
 
+    let fields: Vec<schema::IndexedFieldDescription> = request
+        .fields
+        .into_iter()
+        .map(|field| schema::IndexedFieldDescription {
+            name: field.name,
+            descending: field.descending,
+        })
+        .collect();
     if let Some(context) = txn_context(&identity, &headers)? {
-        let fields: Vec<schema::IndexedFieldDescription> = request
-            .fields
-            .iter()
-            .map(|field| schema::IndexedFieldDescription {
-                name: field.name.clone(),
-                descending: field.descending,
-            })
-            .collect();
         let kind = db::IndexManager::requested_kind(
             &fields,
             request.unique,
@@ -218,7 +214,14 @@ pub async fn go_create_index(
             kind: index_kind(index.kind, index.unique),
             name: index.name,
             id: index.id,
-            fields: request.fields,
+            fields: index
+                .fields
+                .into_iter()
+                .map(|field| GoIndexedFieldDescription {
+                    name: field.name,
+                    descending: field.descending,
+                })
+                .collect(),
             unique: index.unique,
         }));
     }
@@ -226,7 +229,7 @@ pub async fn go_create_index(
     let index = index_ops
         .create_index(
             &collection,
-            field_names,
+            fields,
             name.as_deref(),
             request.unique,
             request.vector,
@@ -240,7 +243,14 @@ pub async fn go_create_index(
     let response = GoIndexDescription {
         name: index.name,
         id: index.id,
-        fields: request.fields,
+        fields: index
+            .fields
+            .into_iter()
+            .map(|field| GoIndexedFieldDescription {
+                name: field.name,
+                descending: field.direction.as_deref() == Some("DESC"),
+            })
+            .collect(),
         unique: index.unique,
         kind: index_kind(index.kind, index.unique),
     };
@@ -515,7 +525,9 @@ mod tests {
         assert!(json.contains("\"ID\":1"));
         assert!(json.contains("\"Fields\""));
         assert!(json.contains("\"Kind\":0"));
-        assert!(json.contains("\"KindDescription\":{\"Unique\":true}"));
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["KindDescription"]["Unique"], true);
+        assert_eq!(parsed["KindDescription"]["Fields"], parsed["Fields"]);
         assert!(json.contains("\"Unique\":true"));
     }
 }

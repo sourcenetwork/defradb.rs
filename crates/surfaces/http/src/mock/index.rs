@@ -70,7 +70,7 @@ impl IndexOperations for MockIndexOperations {
     async fn create_index(
         &self,
         collection: &str,
-        fields: Vec<String>,
+        fields: Vec<schema::IndexedFieldDescription>,
         name: Option<&str>,
         unique: bool,
         vector: Option<schema::VectorIndexDescription>,
@@ -95,9 +95,9 @@ impl IndexOperations for MockIndexOperations {
             collection_id: collection.to_string(),
             fields: fields
                 .into_iter()
-                .map(|f| IndexFieldInfo {
-                    name: f,
-                    direction: Some("ASC".to_string()),
+                .map(|field| IndexFieldInfo {
+                    name: field.name,
+                    direction: Some(if field.descending { "DESC" } else { "ASC" }.into()),
                 })
                 .collect(),
             unique,
@@ -157,7 +157,7 @@ impl IndexOperations for FailingMockIndexOperations {
     async fn create_index(
         &self,
         _collection: &str,
-        _fields: Vec<String>,
+        _fields: Vec<schema::IndexedFieldDescription>,
         _name: Option<&str>,
         _unique: bool,
         _vector: Option<schema::VectorIndexDescription>,
