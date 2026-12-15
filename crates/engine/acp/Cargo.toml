@@ -21,6 +21,7 @@ identity = { path = "../../building-blocks/identity" }
 storage = { path = "../../engine/storage" }
 datastore = { path = "../../engine/datastore" }
 zanzibar = { path = "../../building-blocks/zanzibar" }
+relationship-log = { path = "../../building-blocks/relationship-log" }
 
 async-trait.workspace = true
 thiserror.workspace = true

@@ -14,6 +14,10 @@ pub struct Resource {
     /// gates creates reads it. Absent, and `"*"`, mean anyone may.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection_create: Option<String>,
+    /// The `weak_create` expression of the resource's `collection` section:
+    /// who may add an object tentatively. Absent: nobody but `create` admits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_weak_create: Option<String>,
 }
 
 impl Resource {
@@ -23,6 +27,7 @@ impl Resource {
             description: String::new(),
             relations: Vec::new(),
             collection_create: None,
+            collection_weak_create: None,
         }
     }
 

@@ -32,7 +32,10 @@
 //!   check `permission` there), with equal precedence, left to right, and
 //!   parentheses to group: the grammar of acp_core's `PermissionExpr.g4`
 //! - A resource a collection links must have `read`, `update` and `delete`
-//!   permissions
+//!   permissions; `finalize` is optional, and `read` is joined to `update`
+//!   and `finalize`, so whoever may write or finalize may read
+//! - A policy's management must be a hierarchy, and the relations that carry
+//!   finality must be owner-only (`policy_shape`)
 
 mod auth_error;
 pub mod create_decision;
@@ -50,6 +53,7 @@ pub mod projection;
 // LevelDB store cannot satisfy, so they are native-only.
 #[cfg(not(target_arch = "wasm32"))]
 mod persistent;
+pub mod policy_shape;
 pub mod policy_yaml;
 pub mod read_access;
 mod relation;

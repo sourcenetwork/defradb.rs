@@ -117,3 +117,16 @@ fn each_linked_object_is_checked_once() {
         }]
     );
 }
+
+#[test]
+fn a_weak_create_joined_to_create_admits_through_either() {
+    let derived = [link("author", "author", "mike")];
+    let joined = "(author->publish) + (author->contribute)";
+    assert!(decide(joined, &derived, &[("publish", "author", "mike")]));
+    assert!(decide(
+        joined,
+        &derived,
+        &[("contribute", "author", "mike")]
+    ));
+    assert!(!decide(joined, &derived, &[]));
+}

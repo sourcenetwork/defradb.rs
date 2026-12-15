@@ -95,6 +95,10 @@ pub enum Error {
     #[error("invalid policy: {0}")]
     InvalidPolicy(String),
 
+    /// The policy breaks a constraint on its shape.
+    #[error(transparent)]
+    PolicyShape(Box<crate::policy_shape::ShapeError>),
+
     /// Enabling NAC that is temporarily disabled: only an authorized
     /// re-enable turns it back on.
     #[error("node acp is temporarily disabled; re-enable it instead")]
@@ -173,6 +177,12 @@ pub enum Error {
         relation: String,
         operation: String,
     },
+}
+
+impl From<crate::policy_shape::ShapeError> for Error {
+    fn from(error: crate::policy_shape::ShapeError) -> Self {
+        Self::PolicyShape(Box::new(error))
+    }
 }
 
 impl From<zanzibar::error::Error> for Error {

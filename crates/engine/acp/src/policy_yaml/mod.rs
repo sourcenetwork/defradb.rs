@@ -59,6 +59,10 @@ fn hash_policy_fields(policy: &ParsedPolicy) -> Vec<u8> {
             hasher.update(b"collection.create");
             hasher.update(create.as_bytes());
         }
+        if let Some(weak) = resource.collection_weak_create() {
+            hasher.update(b"collection.weak_create");
+            hasher.update(weak.as_bytes());
+        }
     }
 
     let mut individual: Vec<_> = resources
@@ -136,17 +140,21 @@ pub struct PolicyResource {
     pub collection: Option<PolicyCollection>,
 }
 
-/// A resource's `collection` section.
+/// A resource's `collection` section: who may create a document in a
+/// collection of the resource.
 ///
 /// `create` is omitted (anyone may create), `"*"` (anyone, said explicitly),
-/// or an expression over the relations a new object carries, which acp
-/// evaluates. The local engine does not gate creates, so it keeps the text
-/// without reading it.
+/// or an expression over relations of the collection and arrows through the
+/// relations a new document carries; a create it admits is final.
+/// `weak_create` has the same shape, and a create only it admits is
+/// tentative; omitted, nobody creates tentatively.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyCollection {
     #[serde(default)]
     pub create: Option<String>,
+    #[serde(default)]
+    pub weak_create: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -244,6 +252,19 @@ impl PolicyResource {
         self.collection.as_ref()?.create.as_deref()
     }
 
+    /// The `weak_create` expression of the resource's `collection` section.
+    pub fn collection_weak_create(&self) -> Option<&str> {
+        self.collection.as_ref()?.weak_create.as_deref()
+    }
+
+    pub fn get_permission(&self, name: &str) -> Option<&PolicyPermission> {
+        self.permissions.iter().find(|p| p.name == name)
+    }
+
+    pub fn get_relation(&self, name: &str) -> Option<&PolicyRelation> {
+        self.relations.iter().find(|r| r.name == name)
+    }
+
     pub fn has_permission(&self, name: &str) -> bool {
         self.permissions.iter().any(|p| p.name == name)
     }
@@ -326,6 +347,16 @@ pub fn build_policy(parsed: &ParsedPolicy, counter: u64) -> crate::error::Result
                     RelationExpression::computed_userset("write"),
                 ]);
             }
+            if perm.name == "read" {
+                for implied in crate::policy_shape::IMPLIED_BY_READ {
+                    if res.has_permission(implied) {
+                        expression = RelationExpression::Union(vec![
+                            expression,
+                            RelationExpression::computed_userset(implied),
+                        ]);
+                    }
+                }
+            }
             let mut relation = Relation::computed(&perm.name, expression);
             relation.description = perm.doc.clone();
             relations.push(relation);
@@ -336,6 +367,7 @@ pub fn build_policy(parsed: &ParsedPolicy, counter: u64) -> crate::error::Result
             description: res.description.clone(),
             relations,
             collection_create: res.collection_create().map(str::to_owned),
+            collection_weak_create: res.collection_weak_create().map(str::to_owned),
         });
     }
 
@@ -349,6 +381,7 @@ pub fn build_policy(parsed: &ParsedPolicy, counter: u64) -> crate::error::Result
             name: "actor".into(),
             description: String::new(),
             collection_create: None,
+            collection_weak_create: None,
             relations: parsed
                 .actor
                 .relations
@@ -361,6 +394,7 @@ pub fn build_policy(parsed: &ParsedPolicy, counter: u64) -> crate::error::Result
     policy
         .validate()
         .map_err(|error| crate::error::Error::InvalidPolicy(error.to_string()))?;
+    crate::policy_shape::check_policy(parsed)?;
     Ok(policy)
 }
 
