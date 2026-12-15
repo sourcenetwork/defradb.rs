@@ -543,10 +543,13 @@ an item that could not be checked says so in the PR body.
   waits for `ci-approval` again. Check the labels first: `.github/workflows/queue-failure-labels.yml`
   adds the label of a job that failed in the merge queue, but a label added with `GITHUB_TOKEN` starts
   no workflow, so it does not mean that job has run on the PR.
-- A comment is either a blocking comment (the change must be made) or a non-blocking one (a question, a
-  suggestion, a nitpick, a thought); the wording says which. Each point goes on the line it is about, or
-  in the review body when there is no line — a missing test or requirement has none. The review body
-  carries the overview, and the verdict is the reviewer's own call on the whole review.
+- Every review comment starts with a prefix naming its type: `todo:` (blocking: the change must be
+  made before merge), `question:` (needs an answer), `suggestion:` (non-blocking; accept it or say why
+  not), `nitpick:` (minor; can be ignored) or `thought:` (context or an idea; no action needed).
+- Each point goes on the line it is about, as a file-level comment when it is about the file as a whole
+  rather than one line, or in the review body when it belongs to no file — a missing test or
+  requirement. The review body carries the overview, and the verdict is the reviewer's own call on the
+  whole review.
 
 ## Build Dependencies
 
