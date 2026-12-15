@@ -514,6 +514,8 @@ an item that could not be checked says so in the PR body.
 - No error is dropped, downgraded or made permanent after a transient failure; every drop is counted or
   traced.
 - A test that waits for something waits on a signal under a deadline, never a sleep.
+- The description follows `.github/pull_request_template.md` and has a `## TLDR` section right after
+  `## Relevant issue(s)`: a short prose paragraph saying what the PR does, with no list of PRs or files.
 - The body matches the final head: every name in it greps, every count is recounted, every behaviour
   change is listed, and its base and stacking claims are true.
 - After the final rebase, the "Before Committing" checks pass again and the diff adds none of section 8's
