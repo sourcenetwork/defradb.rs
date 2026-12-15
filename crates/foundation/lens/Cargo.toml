@@ -56,9 +56,6 @@ wasmtime = { version = "51.0.0", optional = true, default-features = false, feat
     "std",
 ] }
 
-[target.'cfg(not(target_env = "msvc"))'.dependencies]
-sha2 = { workspace = true, features = ["asm"] }
-
 [dev-dependencies]
 
 [lints]

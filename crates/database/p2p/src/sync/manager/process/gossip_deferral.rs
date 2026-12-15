@@ -25,11 +25,12 @@ where
     /// Keep a refused gossip head as a durable-only pending record, owned by
     /// `origin` for recovery. Past a byte budget, or with no durable store,
     /// the head is dropped: counted, logged and reported as a node event.
+    /// Returns false for a descendant: no independent record retains it.
     pub(crate) async fn defer_gossip_head(
         &self,
         msg: &PushLogBroadcast,
         origin: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let cid = Cid::try_from(msg.cid.as_ref())
             .map_err(|e| Error::InvalidCid(format!("Failed to parse CID: {}", e)))?;
         let AnnouncedBlockKind::Head {
@@ -37,11 +38,10 @@ where
             parents,
         } = announced_block_kind(&msg.block)
         else {
-            // A descendant is not an obligation of its own; its head is.
-            return Ok(());
+            return Ok(false);
         };
         if self.persisted.contains(&cid) || self.is_merged(&cid).await? {
-            return Ok(());
+            return Ok(true);
         }
         let record = PersistedPendingDag {
             doc_id: msg.doc_id.clone(),
@@ -54,9 +54,9 @@ where
             explicit_replay_authorization: None,
         };
         let Some(store) = self.pending_store() else {
-            return self
+            return Err(self
                 .drop_gossip_head(cid, msg, origin, "no durable store")
-                .await;
+                .await);
         };
         // ponytail: the budgets are read from the commit-ordered view before
         // the registration, as edge admission, so concurrent deferrals of one
@@ -64,14 +64,14 @@ where
         // transaction would make every deferral of a peer conflict.
         let bytes = record_footprint(&cid, &record);
         if self.persisted.source_bytes(origin) + bytes > self.gossip_deferral_peer_bytes {
-            return self
+            return Err(self
                 .drop_gossip_head(cid, msg, origin, "peer byte budget full")
-                .await;
+                .await);
         }
         if self.persisted.total_bytes() + bytes > self.gossip_deferral_total_bytes {
-            return self
+            return Err(self
                 .drop_gossip_head(cid, msg, origin, "total byte budget full")
-                .await;
+                .await);
         }
 
         // Keeping the bytes saves the promotion a fetch round trip.
@@ -105,10 +105,10 @@ where
                     origin,
                     "Kept refused gossip head as a durable-only pending record"
                 );
-                Ok(())
+                Ok(true)
             }
             Ok(Admission::AtCapacity | Admission::AtPeerCapacity) => {
-                self.drop_gossip_head(cid, msg, origin, "store full").await
+                Err(self.drop_gossip_head(cid, msg, origin, "store full").await)
             }
             Err(error) => Err(Error::Storage(format!(
                 "failed to persist deferred gossip head: {error}"
@@ -133,7 +133,7 @@ where
         ) {
             return Ok(());
         }
-        self.drop_gossip_head(cid, msg, origin, reason).await
+        Err(self.drop_gossip_head(cid, msg, origin, reason).await)
     }
 
     /// Drop a refused gossip head that cannot be kept, and say so: a counter,
@@ -144,7 +144,7 @@ where
         msg: &PushLogBroadcast,
         origin: &str,
         reason: &'static str,
-    ) -> Result<()> {
+    ) -> Error {
         self.diagnostics.record_gossip_head_shed();
         tracing::warn!(
             cid = %root_cid,
@@ -163,10 +163,10 @@ where
         if self.event_tx.send(event).await.is_err() {
             tracing::warn!(cid = %root_cid, "Failed to report a dropped gossip head");
         }
-        Err(Error::GossipHeadDropped {
+        Error::GossipHeadDropped {
             cid: root_cid.to_string(),
             reason,
-        })
+        }
     }
 
     /// Completes when a durable-only record may now fit a pending slot.

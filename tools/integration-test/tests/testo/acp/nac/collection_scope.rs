@@ -294,7 +294,7 @@ fn a_wildcard_grant_lets_an_anonymous_caller_add() {
 /// access it had survives the revoke.
 ///
 /// The tuple-level interleaving is covered by
-/// `crates/engine/acp/tests/admin_revoke_atomic.rs` and the
+/// `crates/engine/acp/tests/integration/admin_revoke_atomic.rs` and the
 /// `MC_CollectionOwnership_Red_SplitAdminRevoke` config.
 #[test]
 #[mantra_macros::req_test("defra.acp.nac_collection_scope.owner_vs_admin")]
