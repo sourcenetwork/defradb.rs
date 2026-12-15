@@ -272,6 +272,11 @@ impl Document {
         }
         let crdt_type = definition.crdt_type;
         let value = retype_float32(value.into(), &definition.kind);
+        // Bound native JSON CRDT values before they are copied or expanded
+        // into path edits; an ordinary LWW register has no such path walk.
+        if crdt_type == CType::Json {
+            crate::encoding::check_value_depth(&value)?;
+        }
         let field_value = FieldValue::new(crdt_type, value)?;
         self.pending_ops.remove(&field_name);
         self.values.insert(field_name, field_value);
@@ -317,7 +322,7 @@ impl Document {
         self.values.keys().map(|s| s.as_str())
     }
 
-    /// Get all values.
+    /// The field values of this document.
     pub fn values(&self) -> &RapidHashMap<String, FieldValue> {
         &self.values
     }
@@ -335,6 +340,11 @@ impl Document {
                 if self.crdt_type(&field).is_none() {
                     return Err(Error::FieldNotExist(field));
                 }
+                // A JSON path edit is bounded by what it builds: the path's
+                // containers plus the value's.
+                if self.crdt_type(&field) == Some(CType::Json) {
+                    crate::encoding::check_edit_depths(&op)?;
+                }
                 let op = match self.pending_ops.remove(&field) {
                     Some(pending) => pending.then(op),
                     None => op,
@@ -349,6 +359,17 @@ impl Document {
     /// The operation this write applies to a field on top of its stored state.
     pub fn pending_op(&self, field: &str) -> Option<&FieldOp> {
         self.pending_ops.get(field)
+    }
+
+    /// A prepared operand depends on existing state. Check pending operations
+    /// directly: an edit need not have a corresponding materialized value.
+    pub fn check_create_ops(&self) -> Result<()> {
+        for (field, op) in &self.pending_ops {
+            if matches!(op, FieldOp::Operand { .. }) {
+                return Err(Error::PreparedOperandOnCreate(field.clone()));
+            }
+        }
+        Ok(())
     }
 
     /// Get all dirty fields.
