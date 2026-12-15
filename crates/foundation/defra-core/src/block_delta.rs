@@ -427,6 +427,18 @@ pub struct CollectionDefinitionDeltaPayload {
     )]
     pub policy_identity: Option<Cid>,
 
+    /// The policy reference of a collection with a policy, in the clear: the
+    /// policy ID, the resource, the owner and the nonce, and in a version's
+    /// delta the revision it is on. Present with `policy_identity`, so a node
+    /// that receives the definition rebuilds the reference its author
+    /// committed to and checks it against both commitments.
+    #[serde(
+        rename = "policyReference",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub policy_reference: Option<PolicyReferenceDelta>,
+
     /// The `@chunk` fields' settings. They decide how text is cut, so two
     /// nodes must not hold one version with different settings.
     #[serde(rename = "chunked", default, skip_serializing_if = "Vec::is_empty")]
@@ -531,6 +543,21 @@ pub struct ChunkedFieldDelta {
     pub splitter_version: u32,
 }
 
+/// The policy reference a collection with a policy carries in its delta.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyReferenceDelta {
+    #[serde(rename = "id")]
+    pub id: String,
+    #[serde(rename = "resource")]
+    pub resource: String,
+    #[serde(rename = "owner")]
+    pub owner: String,
+    #[serde(rename = "nonce", default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    #[serde(rename = "revision", default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+}
+
 /// A generated chunk collection's parent field in its delta.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkOfDelta {
@@ -552,6 +579,7 @@ impl CollectionDefinitionDeltaPayload {
             is_branchable: false,
             policy_cid: None,
             policy_identity: None,
+            policy_reference: None,
             chunked_fields: Vec::new(),
             chunk_of: None,
             embedding_generation: None,
@@ -599,6 +627,12 @@ impl CollectionDefinitionDeltaPayload {
     /// Set what a collection with a policy commits its identity to.
     pub fn with_policy_identity(mut self, identity: Cid) -> Self {
         self.policy_identity = Some(identity);
+        self
+    }
+
+    /// Set the policy reference of a collection with a policy.
+    pub fn with_policy_reference(mut self, reference: PolicyReferenceDelta) -> Self {
+        self.policy_reference = Some(reference);
         self
     }
 

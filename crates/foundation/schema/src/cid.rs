@@ -58,6 +58,10 @@ pub struct Commitments<'a> {
     /// governed or not, and with it the version's `policy_cid`: a collection
     /// with a policy is bound to its owner and policy.
     pub policy_identity: Option<Cid>,
+    /// The policy reference itself, carried in the clear beside
+    /// `policy_identity`: without its revision in the collection ID's delta,
+    /// with it in a version's, where `policy_cid` is set.
+    pub policy: Option<&'a crate::PolicyDescription>,
     /// The `@chunk` settings. They reach the delta governed or not, because
     /// they decide how every node cuts the text.
     pub chunked_fields: &'a [crate::ChunkedField],
@@ -119,6 +123,32 @@ pub fn policy_identity_commitment(policy: Option<&crate::PolicyDescription>) -> 
     generate_policy_cid(&policy.identity()).ok()
 }
 
+/// The policy reference `policy` as a delta carries it, with its revision
+/// when the delta is a version's.
+pub fn policy_reference(
+    policy: &crate::PolicyDescription,
+    with_revision: bool,
+) -> defra_core::block::PolicyReferenceDelta {
+    defra_core::block::PolicyReferenceDelta {
+        id: policy.id.clone(),
+        resource: policy.resource_name.clone(),
+        owner: policy.owner.clone().unwrap_or_default(),
+        nonce: policy.nonce.clone(),
+        revision: policy.revision.clone().filter(|_| with_revision),
+    }
+}
+
+/// The policy reference a delta carries, as a collection's policy.
+pub fn policy_of_reference(
+    reference: &defra_core::block::PolicyReferenceDelta,
+) -> crate::PolicyDescription {
+    let mut policy = crate::PolicyDescription::new(&reference.id, &reference.resource);
+    policy.owner = Some(reference.owner.clone());
+    policy.nonce.clone_from(&reference.nonce);
+    policy.revision.clone_from(&reference.revision);
+    policy
+}
+
 /// A CID over a policy reference, for the version ID.
 ///
 /// It commits to the reference — the policy's ID and resource name — and not
@@ -142,6 +172,7 @@ impl<'a> Commitments<'a> {
             is_branchable: version.is_branchable,
             policy_cid: policy_commitment(version.policy.as_ref()),
             policy_identity: policy_identity_commitment(version.policy.as_ref()),
+            policy: version.policy.as_ref(),
             chunked_fields: &version.chunked_fields,
             chunk_of: version.chunk_of.as_ref(),
             embedding_generation: switched
@@ -351,6 +382,10 @@ fn build_collection_delta(
         delta = delta.with_policy_identity(identity);
         if let Some(policy) = commitments.policy_cid {
             delta = delta.with_policy_cid(policy);
+        }
+        if let Some(policy) = commitments.policy {
+            delta = delta
+                .with_policy_reference(policy_reference(policy, commitments.policy_cid.is_some()));
         }
     }
     // Sorted, so the order fields appear in the SDL doesn't change the identity.

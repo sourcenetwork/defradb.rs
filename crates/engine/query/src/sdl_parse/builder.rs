@@ -864,6 +864,7 @@ impl<'a> SdlParser<'a> {
             // The collection ID never carries the policy's revision: see below.
             policy_cid: None,
             policy_identity: schema::policy_identity_commitment(policy.as_ref()),
+            policy: policy.as_ref(),
             chunked_fields: &type_def.directives.chunked_fields,
             chunk_of: type_def.directives.chunk_of.as_ref(),
             embedding_generation: None,

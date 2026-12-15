@@ -9,8 +9,8 @@ use crate::block::{
     CollectionDefinitionDeltaPayload, CollectionDeltaPayload, CompositeDeltaPayload,
     CounterDeltaPayload, CrdtDelta, CustomDeltaPayload, DAGLink, Encryption,
     FieldDefinitionDeltaPayload, ImmutableDeltaPayload, JsonDeltaPayload, LwwDeltaPayload,
-    Signature, SignatureHeader, SignatureType, TextDeltaPayload, VectorEmbeddingDelta,
-    VectorIndexDimensionsDelta,
+    PolicyReferenceDelta, Signature, SignatureHeader, SignatureType, TextDeltaPayload,
+    VectorEmbeddingDelta, VectorIndexDimensionsDelta,
 };
 use crate::{Error, Result};
 
@@ -360,6 +360,9 @@ impl TryFrom<&CollectionDefinitionDeltaPayload> for Ipld {
         if let Some(ref policy_cid) = payload.policy_cid {
             map.insert("policy".to_string(), Ipld::Link(*policy_cid));
         }
+        if let Some(ref reference) = payload.policy_reference {
+            map.insert("policyReference".to_string(), Ipld::from(reference));
+        }
         if !payload.chunked_fields.is_empty() {
             map.insert(
                 "chunked".to_string(),
@@ -414,6 +417,25 @@ impl From<&ChunkedFieldDelta> for Ipld {
                 "splitterVersion".to_string(),
                 Ipld::Integer(chunked.splitter_version as i128),
             );
+        }
+        Ipld::Map(map)
+    }
+}
+
+impl From<&PolicyReferenceDelta> for Ipld {
+    fn from(reference: &PolicyReferenceDelta) -> Self {
+        let mut map = BTreeMap::new();
+        map.insert("id".to_string(), Ipld::String(reference.id.clone()));
+        map.insert(
+            "resource".to_string(),
+            Ipld::String(reference.resource.clone()),
+        );
+        map.insert("owner".to_string(), Ipld::String(reference.owner.clone()));
+        if let Some(nonce) = &reference.nonce {
+            map.insert("nonce".to_string(), Ipld::String(nonce.clone()));
+        }
+        if let Some(revision) = &reference.revision {
+            map.insert("revision".to_string(), Ipld::String(revision.clone()));
         }
         Ipld::Map(map)
     }

@@ -8,8 +8,9 @@ use crate::block::{
     Block, ChunkOfDelta, ChunkedFieldDelta, CollectionDefinitionDeltaPayload,
     CollectionDeltaPayload, CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta,
     CustomDeltaPayload, DAGLink, Encryption, FieldDefinitionDeltaPayload, ImmutableDeltaPayload,
-    JsonDeltaPayload, LwwDeltaPayload, Signature, SignatureHeader, SignatureType, TextDeltaPayload,
-    VectorEmbeddingDelta, VectorIndexDimensionsDelta, DEFAULT_SPLITTER_VERSION,
+    JsonDeltaPayload, LwwDeltaPayload, PolicyReferenceDelta, Signature, SignatureHeader,
+    SignatureType, TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta,
+    DEFAULT_SPLITTER_VERSION,
 };
 use crate::{Error, Result};
 
@@ -476,6 +477,10 @@ impl TryFrom<&Ipld> for CollectionDefinitionDeltaPayload {
             is_branchable: parse_flag(map, "branchable")?,
             policy_cid: parse_optional_cid(map, "policy")?,
             policy_identity: parse_optional_cid(map, "policyIdentity")?,
+            policy_reference: map
+                .get("policyReference")
+                .map(PolicyReferenceDelta::try_from)
+                .transpose()?,
             chunked_fields: match map.get("chunked") {
                 Some(Ipld::List(list)) => list
                     .iter()
@@ -543,6 +548,26 @@ impl TryFrom<&Ipld> for ChunkedFieldDelta {
                 true => parse_u32(map, "splitterVersion")?,
                 false => DEFAULT_SPLITTER_VERSION,
             },
+        })
+    }
+}
+
+impl TryFrom<&Ipld> for PolicyReferenceDelta {
+    type Error = Error;
+
+    fn try_from(ipld: &Ipld) -> Result<Self> {
+        let Ipld::Map(map) = ipld else {
+            return Err(Error::IpldError(format!(
+                "Expected IPLD map for PolicyReferenceDelta, got {}",
+                ipld_type_name(ipld)
+            )));
+        };
+        Ok(PolicyReferenceDelta {
+            id: parse_string(map, "id")?,
+            resource: parse_string(map, "resource")?,
+            owner: parse_string(map, "owner")?,
+            nonce: parse_optional_string(map, "nonce")?,
+            revision: parse_optional_string(map, "revision")?,
         })
     }
 }

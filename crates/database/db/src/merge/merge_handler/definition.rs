@@ -270,12 +270,28 @@ where
         // CID names; without it the record cannot be activated.
         if let Some(policy_cid) = &payload.policy_cid {
             schema.policy_cid = Some(policy_cid.to_string());
-            schema.policy = self.held_policy(
-                &collection_name,
-                &collection_id,
-                previous.as_ref().and_then(|prev| prev.policy.clone()),
-                policy_cid,
-            );
+            schema.policy = match &payload.policy_reference {
+                // A collection bound to its owner carries its reference, which
+                // must be the one both commitments name.
+                Some(reference) => {
+                    let policy = schema::policy_of_reference(reference);
+                    let committed = schema::generate_policy_cid(&policy).ok() == Some(*policy_cid)
+                        && schema::policy_identity_commitment(Some(&policy))
+                            == payload.policy_identity;
+                    if !committed {
+                        return Ok(MergeOutcome::rejected(format!(
+                            "the policy reference of collection {collection_name} does not match what its definition commits to"
+                        )));
+                    }
+                    Some(policy)
+                }
+                None => self.held_policy(
+                    &collection_name,
+                    &collection_id,
+                    previous.as_ref().and_then(|prev| prev.policy.clone()),
+                    policy_cid,
+                ),
+            };
         }
 
         if let Some(head_cid) = block
@@ -608,23 +624,31 @@ where
 /// which is what the author derived and what peers must agree on: a policy
 /// mints a new version of the same collection, never a different one.
 ///
-/// Only a governed block splits the two. A policy reaches the delta solely
-/// under a declared root, so an ungoverned block carries no `policy_cid` from
-/// this tree and reads its collection ID off its own CID exactly as it always
-/// has. Requiring the root as well as the policy keeps that true of a block
-/// from anywhere else: a writer that put a `policy` link on an ungoverned
-/// definition would otherwise have us derive a collection ID no author ever
-/// derived, and silently stop being its replica.
+/// Two kinds of block split the two: a governed one, whose policy reaches
+/// the delta under its declared root, and one of a collection bound to its
+/// owner and policy, which carries `policy_identity` and its policy reference
+/// in the clear. The revision in that reference reaches the version's delta
+/// and not the collection's, as `policy_cid` does, so both are taken out.
+/// Any other block carries no `policy_cid` from this tree and reads its
+/// collection ID off its own CID exactly as it always has. Requiring a root
+/// or an identity as well as the policy keeps that true of a block from
+/// anywhere else: a writer that put a `policy` link on a plain definition
+/// would otherwise have us derive a collection ID no author ever derived,
+/// and silently stop being its replica.
 fn collection_id_of(version_id: &Cid, block: &Block) -> Result<String, MergeError> {
     let CrdtDelta::CollectionDefinition(payload) = &block.delta else {
         return Ok(version_id.to_string());
     };
-    if payload.governance_root.is_none() || payload.policy_cid.is_none() {
+    let split = payload.governance_root.is_some() || payload.policy_identity.is_some();
+    if !split || payload.policy_cid.is_none() {
         return Ok(version_id.to_string());
     }
     let mut without_policy = block.clone();
     if let CrdtDelta::CollectionDefinition(payload) = &mut without_policy.delta {
         payload.policy_cid = None;
+        if let Some(reference) = &mut payload.policy_reference {
+            reference.revision = None;
+        }
     }
     without_policy
         .generate_cid()
@@ -659,7 +683,7 @@ fn uncarried_commitments(
     incoming: &CollectionVersion,
 ) -> Vec<&'static str> {
     let mut commitments = Vec::new();
-    if stored.policy.is_some() {
+    if stored.policy.is_some() && stored.policy != incoming.policy {
         commitments.push("an access control policy");
     }
     if stored.governance_root != incoming.governance_root {

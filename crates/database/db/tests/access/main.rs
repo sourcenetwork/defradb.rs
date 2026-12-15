@@ -6,6 +6,7 @@ mod context_enforcement;
 mod coverage;
 mod dac_bypass_writes;
 mod dac_policy;
+mod definition_sync;
 mod documents;
 mod nac_toggle_race;
 mod policy_store;
