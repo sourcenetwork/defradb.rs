@@ -107,15 +107,12 @@ const MAX_ACTIVE_GOSSIP_REFUSALS: usize = 8;
 const GOSSIP_REFUSAL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(test)]
 const GOSSIP_REFUSAL_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
-// Receiver fetch admission is bounded below this value (four by default).
-// The extra slots cover terminal and reply events without allowing transport
-// tasks to grow with the event stream.
-const MAX_ACTIVE_COMPLETIONS: usize = 16;
 
 /// Instance-local diagnostics for the shared transport scheduler.
 #[derive(Debug)]
 pub struct DispatchDiagnostics {
     recovery_capacity: usize,
+    completion_capacity: usize,
     active_requests: AtomicUsize,
     active_requests_high_water: AtomicUsize,
     active_recovery: AtomicUsize,
@@ -141,7 +138,10 @@ pub struct DispatchDiagnostics {
 
 impl Default for DispatchDiagnostics {
     fn default() -> Self {
-        Self::new(crate::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES)
+        Self::new(
+            crate::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES,
+            crate::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS,
+        )
     }
 }
 
@@ -182,10 +182,12 @@ pub struct DispatchSnapshot {
 
 impl DispatchDiagnostics {
     /// Diagnostics for a dispatcher whose CAR-serve lane runs
-    /// `recovery_capacity` serves at once (at least one).
-    pub fn new(recovery_capacity: usize) -> Self {
+    /// `recovery_capacity` serves at once (at least one) and whose completion
+    /// lane runs `completion_capacity` completions at once (at least one).
+    pub fn new(recovery_capacity: usize, completion_capacity: usize) -> Self {
         Self {
             recovery_capacity: recovery_capacity.max(1),
+            completion_capacity: completion_capacity.max(1),
             active_requests: AtomicUsize::new(0),
             active_requests_high_water: AtomicUsize::new(0),
             active_recovery: AtomicUsize::new(0),
@@ -208,6 +210,10 @@ impl DispatchDiagnostics {
             #[cfg(test)]
             serve_release_expiries: AtomicUsize::new(0),
         }
+    }
+
+    pub(crate) fn completion_capacity(&self) -> usize {
+        self.completion_capacity
     }
 
     #[cfg(test)]
@@ -245,7 +251,7 @@ impl DispatchDiagnostics {
             rejection_capacity: MAX_ACTIVE_REJECTIONS,
             active_rejections: self.active_rejections.load(Ordering::Relaxed),
             active_rejections_high_water: self.active_rejections_high_water.load(Ordering::Relaxed),
-            completion_capacity: MAX_ACTIVE_COMPLETIONS,
+            completion_capacity: self.completion_capacity,
             active_completions: self.active_completions.load(Ordering::Relaxed),
             active_completions_high_water: self
                 .active_completions_high_water
@@ -449,7 +455,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
     let (serve_released, serve_releases) = regolith::sync::unbounded::<Option<E::ServePeer>>();
     let rejection_slots = Arc::new(Semaphore::new(MAX_ACTIVE_REJECTIONS));
     let gossip_refusal_slots = Arc::new(regolith::sync::Semaphore::new(MAX_ACTIVE_GOSSIP_REFUSALS));
-    let completion_slots = Arc::new(Semaphore::new(MAX_ACTIVE_COMPLETIONS));
+    let completion_slots = Arc::new(Semaphore::new(diagnostics.completion_capacity));
     let mut tasks = TaskSet::new(edge);
     let mut serve_wait = ServeWait::new();
     let mut gossip_refusal = GossipRefusal::new();
@@ -1199,11 +1205,12 @@ mod tests {
             ))
         };
 
-        for _ in 0..MAX_ACTIVE_COMPLETIONS {
+        let default_completions = crate::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS;
+        for _ in 0..default_completions {
             tx.send(TestEvent::Completion).await.unwrap();
         }
         completions_started
-            .acquire(MAX_ACTIVE_COMPLETIONS)
+            .acquire(default_completions)
             .await
             .forget();
         tx.send(TestEvent::Completion).await.unwrap();
@@ -1214,9 +1221,101 @@ mod tests {
             .expect("busy completion workers must not hold up a request")
             .forget();
 
-        release_completions.add_permits(MAX_ACTIVE_COMPLETIONS + 1);
+        release_completions.add_permits(default_completions + 1);
         drop(tx);
         dispatcher.join().await.unwrap();
+    }
+
+    #[test]
+    fn default_completion_capacity_matches_default_constant() {
+        let snapshot = DispatchDiagnostics::default().snapshot();
+        assert_eq!(snapshot.completion_capacity, 16);
+        assert_eq!(
+            snapshot.completion_capacity,
+            crate::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS
+        );
+    }
+
+    #[nuclei::test(threads = 0)]
+    async fn custom_completion_capacity_bounds_concurrent_completions() {
+        for (configured, expected) in [(0, 1), (2, 2), (32, 32)] {
+            let (tx, rx) = crate::sync::dispatch_queue(expected + 8);
+            let diagnostics = Arc::new(DispatchDiagnostics::new(
+                crate::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES,
+                configured,
+            ));
+            assert_eq!(diagnostics.completion_capacity(), expected);
+            assert_eq!(diagnostics.snapshot().completion_capacity, expected);
+
+            let completions_started = Arc::new(regolith::sync::Semaphore::new(0));
+            let release_completions = Arc::new(regolith::sync::Semaphore::new(0));
+            let request_observed = Arc::new(regolith::sync::Semaphore::new(0));
+
+            let dispatcher = {
+                let completions_started = Arc::clone(&completions_started);
+                let release_completions = Arc::clone(&release_completions);
+                let request_observed = Arc::clone(&request_observed);
+                crate::rt::spawn(run_event_dispatcher(
+                    rx,
+                    edge::testing::edge(),
+                    Arc::clone(&diagnostics),
+                    move |event, _admission| {
+                        let completions_started = Arc::clone(&completions_started);
+                        let release_completions = Arc::clone(&release_completions);
+                        let request_observed = Arc::clone(&request_observed);
+                        async move {
+                            match event {
+                                TestEvent::Completion => {
+                                    completions_started.add_permits(1);
+                                    release_completions.acquire(1).await.forget();
+                                }
+                                TestEvent::Request(_) => request_observed.add_permits(1),
+                                TestEvent::Recovery(_) | TestEvent::Gossip(_) => {}
+                            }
+                        }
+                    },
+                ))
+            };
+
+            for _ in 0..expected + 1 {
+                tx.send(TestEvent::Completion).await.unwrap();
+            }
+            crate::rt::time::timeout(
+                Duration::from_secs(2),
+                completions_started.acquire(expected),
+            )
+            .await
+            .expect("completion workers should fill to configured capacity")
+            .forget();
+
+            tx.send(TestEvent::Request(0)).await.unwrap();
+            crate::rt::time::timeout(Duration::from_secs(2), request_observed.acquire(1))
+                .await
+                .expect("full completion workers must not hold up requests")
+                .forget();
+
+            let full = diagnostics.snapshot();
+            assert_eq!(full.completion_capacity, expected);
+            assert_eq!(full.active_completions, expected);
+            assert_eq!(full.active_completions_high_water, expected);
+
+            release_completions.add_permits(1);
+            crate::rt::time::timeout(Duration::from_secs(2), completions_started.acquire(1))
+                .await
+                .expect("queued completion should run once a slot frees")
+                .forget();
+            let replaced = diagnostics.snapshot();
+            assert_eq!(replaced.active_completions, expected);
+            assert_eq!(replaced.active_completions_high_water, expected);
+
+            release_completions.add_permits(expected);
+            drop(tx);
+            dispatcher.join().await.unwrap();
+
+            let done = diagnostics.snapshot();
+            assert_eq!(done.active_completions, 0);
+            assert_eq!(done.active_completions_high_water, expected);
+        }
     }
 
     #[nuclei::test(threads = 0)]
