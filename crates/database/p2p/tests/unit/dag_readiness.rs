@@ -54,7 +54,7 @@ struct PresencePause {
 /// `DefraBlockstore` with one fault that can be planted on a stored block,
 /// and counters of every `get` and `has`.
 struct FaultyBlockstore {
-    inner: Arc<DefraBlockstore<RegolithStore>>,
+    inner: Arc<DefraBlockstore>,
     plan: AtomOption<Plan>,
     presence_pause: AtomOption<(Cid, Arc<PresencePause>)>,
     present_gets: AtomicUsize,

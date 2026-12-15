@@ -73,7 +73,14 @@ def workflow_runs(repo, workflow, start, end):
     ]
 
 
-def workflow_group(workflow, event, jobs):
+def workflow_group(workflow, event, jobs, single_pr_ci):
+    """The group a run belongs to, by the taxonomy in force when it was created.
+
+    Before single-PR CI an ordinary pull request outside the middle of a stack ran
+    the in-process testo lane, so that lane does not tell a labelled run from a
+    default one on those runs: they keep the groups they were reported in then, and
+    a window spanning the rollout does not mix them with genuinely labelled runs.
+    """
     if workflow == "native-consumer.yml":
         return f"Native ACP / {event}" if "Native ACP consumer" in jobs else None
     if workflow == "ci-macos.yml":
@@ -90,18 +97,23 @@ def workflow_group(workflow, event, jobs):
         return f"CI / {event}"
     if {"Testo (go-http)", "Testo (rust-http)", "Legacy integration binaries"} <= jobs.keys():
         return "CI / full PR"
+    # A ci: label brought the suite back: whatever job it named, a labelled pull
+    # request runs the fast checks and the tree jobs, one of which always names a
+    # lane here. Naming a job was a label's doing before the rollout too.
     if any(name.startswith(OPTIONAL_CI) for name in jobs):
         return "CI / labelled PR"
-    if "Testo (in-process)" in jobs:
-        return "CI / lean PR"
-    return "CI / stack"
+    if not single_pr_ci:
+        return "CI / lean PR" if "Testo (in-process)" in jobs else "CI / stack"
+    # With no lane named, the in-process one is a labelled run's: a single pull
+    # request starts none, so its group is the one that compiles nothing.
+    return "CI / labelled PR" if "Testo (in-process)" in jobs else "CI / single PR"
 
 
-def sample(repo, entry):
+def sample(repo, entry, cutover):
     workflow, run = entry
     pages = api(f"repos/{repo}/actions/runs/{run['databaseId']}/jobs?filter=latest&per_page=100")
     jobs = {job["name"]: job for page in pages for job in page["jobs"] if job["conclusion"] == "success"}
-    group = workflow_group(workflow, run["event"], jobs)
+    group = workflow_group(workflow, run["event"], jobs, timestamp(run["createdAt"]).date() >= cutover)
     if group is None:
         return []
     rows = [(group, "Workflow", minutes(run["createdAt"], run["updatedAt"]))]
@@ -184,7 +196,7 @@ def main():
                 continue
             entries = [entry for workflow in WORKFLOWS
                        for entry in workflow_runs(args.repo, workflow, start, stop)]
-            for rows in pool.map(lambda entry: sample(args.repo, entry), entries):
+            for rows in pool.map(lambda entry: sample(args.repo, entry, args.cutover), entries):
                 for group, job, duration in rows:
                     windows[index][group, job].append(duration)
     for batch in args.batch:

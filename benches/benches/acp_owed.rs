@@ -64,7 +64,7 @@ fn change(object: &str, subject: &str, op: OwedOp) -> NewOwedChange {
 
 struct Outbox {
     store: Arc<RegolithStore>,
-    gate: ExternalDocumentAcp<RegolithStore>,
+    gate: ExternalDocumentAcp,
 }
 
 impl Outbox {

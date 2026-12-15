@@ -3,7 +3,7 @@ use std::sync::{Arc, Weak};
 use async_trait::async_trait;
 use datastore::NamespaceView;
 use identity::Did;
-use storage::corekv::{MaybeSendSync, OnCommit, Store};
+use storage::corekv::{MaybeSendSync, OnCommit};
 use storage::namespace::Namespace;
 
 mod relationship_input;
@@ -500,19 +500,13 @@ trait AccessChangeNotifier: MaybeSendSync {
     ) -> crate::Result<()>;
 }
 
-struct DatabaseAccessNotifier<S>
-where
-    S: Store + 'static,
-{
-    database: Weak<crate::database::DB<S>>,
+struct DatabaseAccessNotifier {
+    database: Weak<crate::database::DB>,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> AccessChangeNotifier for DatabaseAccessNotifier<S>
-where
-    S: Store + 'static,
-{
+impl AccessChangeNotifier for DatabaseAccessNotifier {
     async fn stage(
         &self,
         view: &NamespaceView,
@@ -613,15 +607,12 @@ pub(crate) struct BoundProjection {
 }
 
 impl BoundProjection {
-    pub(crate) fn new<S>(
+    pub(crate) fn new(
         projector: Arc<dyn DocumentMutationProjector>,
         document_acp: Arc<dyn acp::DocumentACP>,
         node_did: Did,
-        database: Weak<crate::database::DB<S>>,
-    ) -> Self
-    where
-        S: Store + 'static,
-    {
+        database: Weak<crate::database::DB>,
+    ) -> Self {
         let nac = database.upgrade().and_then(|db| db.nac_manager());
         Self {
             projector,

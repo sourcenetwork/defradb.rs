@@ -201,26 +201,18 @@ impl DefraQueryHandler {
                 .await
             }
             SqlStatement::Join {
-                primary_table,
-                joins,
+                selection,
                 filter,
                 order,
                 limit,
                 offset,
-                all_select_columns,
-                group_columns,
-                group_aggregates,
             } => {
                 self.handle_join(
-                    &primary_table,
-                    &joins,
+                    &selection,
                     filter.as_deref(),
                     order.as_deref(),
                     limit.as_deref(),
                     offset.as_deref(),
-                    &all_select_columns,
-                    &group_columns,
-                    &group_aggregates,
                     txn_id.as_deref(),
                     caller.as_ref(),
                 )

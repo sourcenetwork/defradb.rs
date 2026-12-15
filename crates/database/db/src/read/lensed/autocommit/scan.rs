@@ -4,7 +4,6 @@ use rapidhash::{HashSetExt, RapidHashSet};
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
-use storage::corekv::Store;
 use storage::index::IndexIterator;
 
 use crate::error::index_read_query_error;
@@ -35,10 +34,7 @@ pub(super) async fn refuse_owed_index(
     Ok(())
 }
 
-impl<S> LensedAutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedAutoCommitFetcher {
     pub(super) fn get_by_index_prefix_with_values_impl<'a>(
         &'a self,
         collection_name: &'a str,

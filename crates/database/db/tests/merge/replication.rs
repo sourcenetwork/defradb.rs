@@ -37,7 +37,7 @@ fn load_document_head_blocks_returns_current_composite_block() {
     .unwrap()
 }
 
-fn make_transcript(db: &Arc<DB<RegolithStore>>, body: &str, idx: i64) -> Document {
+fn make_transcript(db: &Arc<DB>, body: &str, idx: i64) -> Document {
     let transcript = db
         .get_collection("Transcript")
         .unwrap()

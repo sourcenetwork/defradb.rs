@@ -139,7 +139,7 @@ async fn lines_with_errors(capture: &Capture, errors: usize) -> Vec<Line> {
 
 struct Fetch {
     transport: TestTransport,
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
     root_cid: Cid,
     child_cid: Cid,
     context: DagFetchContext,

@@ -1,9 +1,6 @@
 use super::*;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Generate a version ID (CID) from schema content during patching.
     ///
     /// New fields get a definition block with no head. A changed field keeps

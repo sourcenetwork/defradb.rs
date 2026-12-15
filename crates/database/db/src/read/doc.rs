@@ -7,7 +7,6 @@ use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
 use query::runner::{DocFetcher, FetchByIdsResult};
 use std::sync::Arc;
-use storage::corekv::Store;
 use tracing::warn;
 
 use crate::collection::loader::{
@@ -42,28 +41,22 @@ pub(crate) const INDEX_SCAN_BUDGET: u32 = 64;
 /// duration of the transaction. Note: This provides transaction-level caching,
 /// not true snapshot isolation - if collections are accessed at different times,
 /// they reflect the store state at the time of first access.
-pub struct DbDocFetcher<S>
-where
-    S: Store + 'static,
-{
-    txn: Held<S>,
+pub struct DbDocFetcher {
+    txn: Held,
 }
 
-impl<S> DbDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl DbDocFetcher {
     /// Create a new transaction-scoped document fetcher.
     ///
     /// Collections will be loaded lazily from the transaction's cache.
-    pub fn new(txn: DbTxn<S>) -> Self {
+    pub fn new(txn: DbTxn) -> Self {
         Self {
             txn: Held::new(Arc::new(txn)),
         }
     }
 
     /// A fetcher over a transaction lent to it: whoever lent it keeps it.
-    pub fn lent(txn: &LentTxn<S>) -> Self {
+    pub fn lent(txn: &LentTxn) -> Self {
         Self {
             txn: Held::borrowed(txn),
         }
@@ -71,7 +64,7 @@ where
 
     /// Take the transaction out of the fetcher (for commit/discard). `None`
     /// once it was taken, or while another handle still holds it.
-    pub async fn take_txn(&self) -> Option<DbTxn<S>> {
+    pub async fn take_txn(&self) -> Option<DbTxn> {
         self.txn.take()
     }
 
@@ -81,7 +74,7 @@ where
     }
 
     /// The transaction, for an operation or another handle to share.
-    pub(crate) fn shared_txn(&self) -> query::error::Result<LentTxn<S>> {
+    pub(crate) fn shared_txn(&self) -> query::error::Result<LentTxn> {
         self.txn
             .get()
             .ok_or_else(|| query::error::QueryError::execution("transaction already consumed"))
@@ -90,10 +83,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocFetcher for DbDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl DocFetcher for DbDocFetcher {
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;

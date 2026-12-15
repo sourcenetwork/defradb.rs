@@ -34,8 +34,8 @@ impl SeArtifactRepusher for RecordingRepusher {
 }
 
 async fn make_handler_with_encrypted_index() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
+    DbMergeHandler<DefraBlockstore>,
+    Arc<DefraBlockstore>,
     Arc<RecordingRepusher>,
 ) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());

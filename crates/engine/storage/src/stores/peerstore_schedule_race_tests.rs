@@ -21,7 +21,7 @@ const COLLECTION: &str = "collection";
 /// transaction of its own that commits after the first attempt's snapshot.
 struct RegisterDuringFirstAttempt {
     inner: crate::corekv::RetryAttempt,
-    peerstore: Peerstore<RegolithStore>,
+    peerstore: Peerstore,
     doc: &'static str,
     attempts: Arc<AtomicUsize>,
 }
@@ -46,8 +46,8 @@ impl crate::corekv::RetryAttemptFn for RegisterDuringFirstAttempt {
 }
 
 struct Fixture {
-    peerstore: Peerstore<RegolithStore>,
-    registrar: Peerstore<RegolithStore>,
+    peerstore: Peerstore,
+    registrar: Peerstore,
 }
 
 async fn fixture() -> Fixture {
@@ -75,7 +75,7 @@ fn ack(peer: &str, doc: &str, generation: u64) -> PeerstoreRetryAttempt {
 }
 
 /// Every marker of [`PEER`] has the schedule row the retry pass finds it by.
-async fn assert_every_marker_is_scheduled(peerstore: &Peerstore<RegolithStore>, doc: &str) {
+async fn assert_every_marker_is_scheduled(peerstore: &Peerstore, doc: &str) {
     let markers = peerstore.get_retry_documents(PEER).await.unwrap();
     assert!(
         markers.iter().any(|marker| marker.doc_id == doc),

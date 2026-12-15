@@ -20,7 +20,6 @@ use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
 use query::runner::{DocFetcher, FetchByIdsResult};
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 
 use crate::database::DB;
 
@@ -30,11 +29,8 @@ use migration_cache::{MigrationCache, MigrationsPresent};
 ///
 /// Combines the auto-commit behavior of AutoCommitFetcher with lens
 /// migration support from LensedDocFetcher.
-pub struct LensedAutoCommitFetcher<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+pub struct LensedAutoCommitFetcher {
+    db: Arc<DB>,
     /// Migration contexts keyed by `"{collection_id}:{version_id}"`, as one
     /// snapshot per committed migration-graph generation.
     migration_cache: MigrationCache,
@@ -45,12 +41,9 @@ where
     index_dedup_limit: usize,
 }
 
-impl<S> LensedAutoCommitFetcher<S>
-where
-    S: Store,
-{
+impl LensedAutoCommitFetcher {
     /// Create a new lensed auto-committing fetcher.
-    pub fn new(db: Arc<DB<S>>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         Self {
             db,
             migration_cache: MigrationCache::default(),
@@ -82,10 +75,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocFetcher for LensedAutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl DocFetcher for LensedAutoCommitFetcher {
     fn nac_enabled(&self) -> bool {
         self.db.nac_manager().is_some()
     }

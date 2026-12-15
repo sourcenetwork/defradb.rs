@@ -203,11 +203,11 @@ impl Txn for FailingHeadTxn {
     }
 }
 
-type Handler = DbMergeHandler<FailingHeadStore, DefraBlockstore<RegolithStore>>;
+type Handler = DbMergeHandler<DefraBlockstore>;
 
 struct Fixture {
     handler: Handler,
-    blocks: Arc<DefraBlockstore<RegolithStore>>,
+    blocks: Arc<DefraBlockstore>,
     fail: FailSwitch,
 }
 
@@ -285,7 +285,7 @@ struct Update {
     name: Cid,
 }
 
-async fn update_of(blocks: &DefraBlockstore<RegolithStore>, genesis: &MergeBlock) -> Update {
+async fn update_of(blocks: &DefraBlockstore, genesis: &MergeBlock) -> Update {
     let genesis_name = Block::from_dag_cbor(&genesis.block_data)
         .unwrap()
         .links

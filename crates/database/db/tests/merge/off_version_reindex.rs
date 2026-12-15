@@ -23,7 +23,7 @@ const CREATOR: &str = "did:key:z6MkrOffVersionReindex";
 const USERS_SDL: &str = r#"type Users { name: String @index(name: "idx_name") }"#;
 const FULLTEXT_SDL: &str = "type Users { name: String @fulltext }";
 
-async fn add_field(db: &Arc<DB<RegolithStore>>, field: &str) -> String {
+async fn add_field(db: &Arc<DB>, field: &str) -> String {
     db.patch_collection(
         &defra_core::RequestContext::default(),
         &format!(
@@ -40,7 +40,7 @@ async fn add_field(db: &Arc<DB<RegolithStore>>, field: &str) -> String {
         .to_string()
 }
 
-async fn migrate(db: &DB<RegolithStore>, source: &str, destination: &str) {
+async fn migrate(db: &DB, source: &str, destination: &str) {
     db.set_migration(
         LensConfig::new(
             source,
@@ -57,7 +57,7 @@ async fn migrate(db: &DB<RegolithStore>, source: &str, destination: &str) {
 /// one walk, and returns whether that merge left the collection owed a
 /// reindex.
 async fn merge_at_v1_owes(
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     store: Arc<RegolithStore>,
     v1: Arc<CollectionVersion>,
     revisions: usize,
@@ -124,13 +124,7 @@ async fn merge_at_v1_owes(
     !owed.is_empty()
 }
 
-async fn database(
-    sdl: &str,
-) -> (
-    Arc<DB<RegolithStore>>,
-    Arc<RegolithStore>,
-    Arc<CollectionVersion>,
-) {
+async fn database(sdl: &str) -> (Arc<DB>, Arc<RegolithStore>, Arc<CollectionVersion>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let mut raw = DB::from_arc(store.clone()).unwrap();
     raw.set_lens_store(Arc::new(MemoryTransformStore::new()));

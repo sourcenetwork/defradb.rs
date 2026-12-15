@@ -966,7 +966,7 @@ pub(super) mod tests {
     /// Holds each registration until the test releases it. One built with
     /// `refusing` holds and then refuses only that root's registration.
     pub(crate) struct BlockingPendingDagStore {
-        inner: PendingDagStore<RegolithStore>,
+        inner: PendingDagStore,
         refused: Option<Cid>,
         pub(crate) register_entered: Notify,
         pub(crate) register_release: Notify,

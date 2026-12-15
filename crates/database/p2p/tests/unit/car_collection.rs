@@ -10,7 +10,7 @@ use super::{
     collect_dag_blocks_from_roots, collect_exact_blocks, CAR_MAX_BLOCKS, CAR_MAX_REPLY_BYTES,
 };
 
-fn blockstore() -> DefraBlockstore<RegolithStore> {
+fn blockstore() -> DefraBlockstore {
     DefraBlockstore::new(Arc::new(RegolithStore::in_memory().unwrap()), true)
 }
 

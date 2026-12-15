@@ -46,7 +46,7 @@ fn an_update_creates_a_chunk_another_parent_already_has() {
 }
 
 /// The chunk documents `db` stores, read after every commit.
-async fn stored_chunks(db: &db::DB<storage::RegolithStore>) -> Vec<Document> {
+async fn stored_chunks(db: &db::DB) -> Vec<Document> {
     let read = db.new_txn(true).await.unwrap();
     let chunks = db.get_collection(CHUNKS).unwrap().unwrap();
     chunks

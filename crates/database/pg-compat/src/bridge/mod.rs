@@ -21,6 +21,7 @@ pub use params::{
     count_params, escape_graphql_string, extract_table_from_sql, is_select_or_returning,
     is_system_catalog_query, is_transaction_control, substitute_params,
 };
+pub(crate) use params::{extract_table_from_statement, first_statement};
 
 /// Map of field name → scalar kind, used for schema-aware type coercion.
 pub type FieldTypeMap = RapidHashMap<String, ScalarKind>;
@@ -74,10 +75,13 @@ pub enum HavingOp {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JoinClause {
     pub table_name: String,
+    /// The name a projection refers to this join by: its alias when it has
+    /// one, otherwise the table's own name. Two joins of the same table under
+    /// different aliases are different projections.
+    pub alias: String,
     pub join_type: JoinType,
-    pub left_table: Option<String>,
-    pub left_col: String,
-    pub right_col: String,
+    pub left: join::JoinField,
+    pub right: join::JoinField,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,15 +159,11 @@ pub enum SqlStatement {
     },
     /// JOIN query — multiple tables joined in memory.
     Join {
-        primary_table: String,
-        joins: Vec<JoinClause>,
+        selection: join::JoinSelection,
         filter: Option<String>,
         order: Option<String>,
         limit: Option<String>,
         offset: Option<String>,
-        all_select_columns: Vec<(String, String, String)>,
-        group_columns: Vec<String>,
-        group_aggregates: Vec<AggregateExpr>,
     },
     /// SELECT DISTINCT — wraps another statement and deduplicates.
     Distinct {

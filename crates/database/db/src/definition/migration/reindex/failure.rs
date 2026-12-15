@@ -13,10 +13,7 @@ use crate::collection::epoch::EpochedCollections;
 use crate::error::Error;
 use crate::DB;
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Records on the reindex owed under `token` the unique index a
     /// migration left `error` unable to fill, so the index lists as failed
     /// until the reindex finishes. Any other error records nothing. The

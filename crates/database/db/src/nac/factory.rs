@@ -6,8 +6,6 @@ use acp::MemoryZanzibarStore;
 
 #[cfg(not(target_arch = "wasm32"))]
 use acp::PersistentZanzibarStore;
-#[cfg(not(target_arch = "wasm32"))]
-use storage::RegolithStore;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::nac::error::Error;
@@ -40,7 +38,7 @@ pub fn create_memory_nac_manager(config: NacConfig) -> NacManager<MemoryZanzibar
 #[cfg(not(target_arch = "wasm32"))]
 pub fn create_persistent_nac_manager(
     data_path: &std::path::Path,
-) -> crate::Result<NacManager<PersistentZanzibarStore<RegolithStore>>> {
+) -> crate::Result<NacManager<PersistentZanzibarStore>> {
     let nac_path = data_path.join("local_node_acp");
     std::fs::create_dir_all(&nac_path)
         .map_err(|e| Error::Other(format!("failed to create NAC data directory: {}", e)))?;

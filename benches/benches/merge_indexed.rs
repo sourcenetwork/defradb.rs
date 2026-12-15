@@ -26,7 +26,7 @@ const COLLECTION_SDL: &str = "type Notes { meta: JSON @crdt(type: json) title: S
 const CREATOR: &str = "did:key:z6MkrMergeIndexedBench";
 const DEPTH: usize = 16;
 
-type BenchHandler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+type BenchHandler = DbMergeHandler<DefraBlockstore>;
 
 fn collection() -> CollectionVersion {
     query::parse_sdl(COLLECTION_SDL)

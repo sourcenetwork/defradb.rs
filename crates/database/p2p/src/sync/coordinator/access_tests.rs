@@ -60,7 +60,7 @@ use super::{
     DEFAULT_MAX_DOC_SYNC_REQUEST_DOC_IDS,
 };
 
-type TestBlockstore = DefraBlockstore<RegolithStore>;
+type TestBlockstore = DefraBlockstore;
 type TwoStreamHandler = Arc<
     dyn Fn(
             PeerId,

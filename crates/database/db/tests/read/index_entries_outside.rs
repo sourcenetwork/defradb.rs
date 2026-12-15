@@ -15,10 +15,12 @@ use storage::RegolithStore;
 
 const SDL: &str = r#"type Notes { name: String @index(name: "by_name") }"#;
 
-type Db = Arc<DB<CountingStore<RegolithStore>>>;
+type Store = CountingStore<RegolithStore>;
+type Db = (Arc<DB>, Arc<Store>);
 
 async fn notes(count: usize) -> Db {
-    let db = Arc::new(DB::new(CountingStore::new(RegolithStore::in_memory().unwrap())).unwrap());
+    let store = Arc::new(CountingStore::new(RegolithStore::in_memory().unwrap()));
+    let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
         .unwrap();
@@ -35,10 +37,10 @@ async fn notes(count: usize) -> Db {
         .create_many("Notes", docs)
         .await
         .unwrap();
-    db
+    (db, store)
 }
 
-async fn fetchers(db: &Db) -> [Box<dyn DocFetcher>; 3] {
+async fn fetchers(db: &Arc<DB>) -> [Box<dyn DocFetcher>; 3] {
     let lenses = db.lens_store().clone();
     [
         Box::new(LensedAutoCommitFetcher::new(db.clone())),
@@ -66,17 +68,17 @@ async fn outside(
 #[test]
 fn only_documents_outside_the_known_ones_are_listed_up_to_the_limit() {
     workers::block_on(async {
-        let db = notes(10).await;
+        let (db, store) = notes(10).await;
         for fetcher in fetchers(&db).await {
             let none = RapidHashSet::default();
             let all = outside(&*fetcher, &none, 100).await.unwrap();
             assert_eq!(all.len(), 10);
             let known: RapidHashSet<u64> = all[..7].iter().copied().collect();
             assert_eq!(outside(&*fetcher, &known, 100).await.unwrap(), all[7..]);
-            let before = db.store().keys_read();
+            let before = store.keys_read();
             assert_eq!(outside(&*fetcher, &none, 2).await.unwrap(), all[..2]);
             // No entry past the limit is read.
-            assert!(db.store().keys_read() - before < 10);
+            assert!(store.keys_read() - before < 10);
         }
     })
     .unwrap()
@@ -85,7 +87,7 @@ fn only_documents_outside_the_known_ones_are_listed_up_to_the_limit() {
 #[test]
 fn a_long_list_lets_other_tasks_run() {
     workers::block_on(async {
-        let db = notes(1200).await;
+        let (db, _store) = notes(1200).await;
         for fetcher in fetchers(&db).await {
             let known = outside(&*fetcher, &RapidHashSet::default(), 2000).await;
             let known: RapidHashSet<u64> = known.unwrap().into_iter().collect();
@@ -107,7 +109,7 @@ fn a_long_list_lets_other_tasks_run() {
 #[test]
 fn an_index_still_being_built_lists_nothing() {
     workers::block_on(async {
-        let db = notes(3).await;
+        let (db, _store) = notes(3).await;
         let collection = db.require_collection("Notes").unwrap();
         let schema = collection.schema();
         let index = schema.indexes[0].id.to_string();

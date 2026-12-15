@@ -3,8 +3,6 @@
 //! Handles BM25 score precomputation, scoped relation scoring,
 //! and sorting/top-k selection for nested relation FTS fields.
 
-#[cfg(not(target_arch = "wasm32"))]
-use bm25::Language;
 use bm25::{Document as Bm25Document, SearchEngineBuilder};
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{CollectionVersion, FieldDescription};
@@ -733,13 +731,12 @@ where
 
             profile.docs_indexed += documents.len();
             #[cfg(not(target_arch = "wasm32"))]
-            let search_engine =
-                SearchEngineBuilder::<String>::with_documents(Language::English, documents).build();
+            let tokenizer = storage::index::FullTextTokenizer::default();
             #[cfg(target_arch = "wasm32")]
+            let tokenizer = storage::index::english_fulltext::EnglishTokenizer::default();
             let search_engine =
                 SearchEngineBuilder::<String, u32, _>::with_tokenizer_and_documents(
-                    storage::index::english_fulltext::EnglishTokenizer::default(),
-                    documents,
+                    tokenizer, documents,
                 )
                 .build();
             for result in search_engine.search(&fts.query, limit) {

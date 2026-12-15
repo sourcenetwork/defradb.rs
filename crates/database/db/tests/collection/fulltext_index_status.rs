@@ -15,7 +15,7 @@ use schema::{FullTextIndexDescription, IndexKind, IndexedFieldDescription};
 use storage::keys::systemstore::REINDEX_OWED_PREFIX;
 use storage::RegolithStore;
 
-async fn seeded(sdl: &str) -> Arc<DB<RegolithStore>> {
+async fn seeded(sdl: &str) -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&RequestContext::ambient(), sdl)
         .await
@@ -29,7 +29,7 @@ async fn seeded(sdl: &str) -> Arc<DB<RegolithStore>> {
     db
 }
 
-async fn index(db: &Arc<DB<RegolithStore>>, field: &str) {
+async fn index(db: &Arc<DB>, field: &str) {
     db.create_index(
         "Notes",
         None,
@@ -43,7 +43,7 @@ async fn index(db: &Arc<DB<RegolithStore>>, field: &str) {
     .unwrap();
 }
 
-async fn set_owed(db: &DB<RegolithStore>, owed: bool) {
+async fn set_owed(db: &DB, owed: bool) {
     let collection = db.require_collection("Notes").unwrap();
     let txn = db.new_txn(false).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
