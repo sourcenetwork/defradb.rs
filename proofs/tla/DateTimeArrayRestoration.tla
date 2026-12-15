@@ -17,7 +17,7 @@
 \* crates/database/db/src/definition/migration/reindex/page.rs: ReindexPage::walk
 \* sends loaded rows to reindex_document; crates/database/db/src/index/manager/
 \* value_extraction.rs: IndexManager::{expand_value_for_indexing,encode_index_key}.
-\* Regression anchors: crates/building-blocks/document/tests/datetime_array_tests.rs
+\* Regression anchors: crates/building-blocks/document/tests/integration/datetime_array_tests.rs
 \* (typed, empty, null-first, invalid and shortest-fraction render) and
 \* crates/database/db/tests/{collection/validation.rs,write/update.rs,
 \* read/index_string_timestamp.rs} (validation, unrelated update and rebuild lookup).

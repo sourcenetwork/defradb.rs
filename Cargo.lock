@@ -25,7 +25,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "storage",
  "tempfile",
  "thiserror 2.0.21",
@@ -1176,11 +1176,13 @@ dependencies = [
  "sagax",
  "schema",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "storage",
  "telemetry",
  "tempfile",
+ "thiserror 2.0.21",
  "tower",
+ "tracing-subscriber",
  "workers",
  "x25519-dalek",
 ]
@@ -1360,7 +1362,7 @@ dependencies = [
  "futures",
  "multihash",
  "multihash-codetable",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "storage",
  "thiserror 2.0.21",
  "tracing",
@@ -1478,7 +1480,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_ipld_dagcbor",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "zstd 0.14.3",
 ]
@@ -1575,7 +1577,7 @@ dependencies = [
  "hex",
  "proptest",
  "rapidhash",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "unicode-segmentation",
 ]
@@ -1705,7 +1707,6 @@ dependencies = [
  "edge",
  "events",
  "futures",
- "getrandom 0.2.17",
  "hex",
  "identity",
  "keyring 0.5.0",
@@ -2692,8 +2693,8 @@ dependencies = [
  "defra-core",
  "ed25519-dalek",
  "hex",
- "hkdf 0.12.4",
- "hmac 0.12.1",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
  "hpke",
  "k256 0.14.0",
  "mantra-macros",
@@ -2709,7 +2710,7 @@ dependencies = [
  "serde_ipld_dagcbor",
  "serde_json",
  "serial_test",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "sha3 0.12.0",
  "shake",
  "subtle",
@@ -2948,7 +2949,6 @@ dependencies = [
  "events",
  "futures",
  "futures-lite",
- "getrandom 0.2.17",
  "hex",
  "identity",
  "inputs",
@@ -2972,7 +2972,7 @@ dependencies = [
  "serde_bytes",
  "serde_ipld_dagcbor",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "storage",
  "telemetry",
  "tempfile",
@@ -3068,7 +3068,7 @@ dependencies = [
  "serde_bytes",
  "serde_ipld_dagcbor",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "tracing",
  "uuid",
@@ -3173,7 +3173,6 @@ dependencies = [
  "lens",
  "libc",
  "mantra-macros",
- "mimalloc",
  "net",
  "p2p",
  "query",
@@ -3239,7 +3238,7 @@ dependencies = [
  "serde_bytes",
  "serde_ipld_dagcbor",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "storage",
  "thiserror 2.0.21",
  "tracing",
@@ -3289,8 +3288,8 @@ dependencies = [
  "rapidhash",
  "regolith",
  "serde",
- "sha1 0.10.7",
- "sha2 0.10.9",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
  "telemetry",
  "thiserror 2.0.21",
  "tracing",
@@ -3324,7 +3323,6 @@ dependencies = [
  "edge",
  "events",
  "futures",
- "getrandom 0.2.17",
  "gloo-timers",
  "hex",
  "identity",
@@ -3337,7 +3335,7 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "storage",
  "thiserror 2.0.21",
  "wasm-bindgen",
@@ -3540,7 +3538,7 @@ dependencies = [
  "schema",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "uuid",
 ]
@@ -3944,7 +3942,7 @@ dependencies = [
  "serde_ipld_dagcbor",
  "serde_json",
  "serde_yaml",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "storage",
  "tempfile",
  "thiserror 2.0.21",
@@ -5463,7 +5461,7 @@ dependencies = [
  "rand 0.10.3",
  "serde_json",
  "serial_test",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -5624,7 +5622,7 @@ dependencies = [
  "regolith",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "tracing",
  "wasmtime",
@@ -6592,7 +6590,7 @@ dependencies = [
  "rapidhash",
  "regolith",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "tonic",
  "tonic-prost",
@@ -6673,7 +6671,7 @@ dependencies = [
  "serde_bytes",
  "serde_ipld_dagcbor",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "storage",
  "tempfile",
  "thiserror 2.0.21",
@@ -6759,12 +6757,12 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "pbkdf2"
-version = "0.12.2"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
+checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
- "digest 0.10.7",
- "hmac 0.12.1",
+ "digest 0.11.3",
+ "hmac 0.13.0",
 ]
 
 [[package]]
@@ -7428,7 +7426,7 @@ dependencies = [
  "mantra-macros",
  "proptest",
  "rapidhash",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "workers",
 ]
@@ -7634,7 +7632,7 @@ dependencies = [
  "schema",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "storage",
  "sync_wrapper",
  "thiserror 2.0.21",
@@ -8583,7 +8581,7 @@ dependencies = [
  "serde",
  "serde_ipld_dagcbor",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -9005,7 +9003,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
- "sha2-asm",
 ]
 
 [[package]]
@@ -9017,15 +9014,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
-]
-
-[[package]]
-name = "sha2-asm"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
-dependencies = [
- "cc",
 ]
 
 [[package]]
@@ -9380,7 +9368,7 @@ dependencies = [
  "schema",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "stop-words",
  "storage",
  "telemetry",
@@ -10597,7 +10585,6 @@ dependencies = [
  "crypto",
  "defra-core",
  "ed25519-dalek",
- "getrandom 0.2.17",
  "hex",
  "identity",
  "k256 0.14.0",
@@ -10607,7 +10594,7 @@ dependencies = [
  "regolith",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "vera-crypto",
  "vera-identity",

@@ -804,8 +804,7 @@ fn verify_signature_rejects_non_utf8_identity() {
 /// Returns (hex_pubkey, did).
 async fn sign_block_bls(block: &mut Block, blockstore: &DefraBlockstore) -> (String, String) {
     // Generate a BLS secret key from random bytes
-    let mut ikm = [0u8; 32];
-    getrandom::getrandom(&mut ikm).unwrap();
+    let ikm: [u8; 32] = rand::random();
     let sk = blst::min_pk::SecretKey::key_gen(&ikm, &[]).unwrap();
     let pk = sk.sk_to_pk();
 

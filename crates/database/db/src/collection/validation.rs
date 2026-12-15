@@ -261,6 +261,11 @@ fn is_value_compatible_with_scalar(value: &NormalValue, scalar: ScalarKind) -> b
         // and array values return as their inferred native variants. Restrict
         // these to JSON-native values; binary/document/time values remain invalid.
         ScalarKind::NillableJson => {
+            // An unrelated update carries the stored JSON frontier unchanged.
+            // Reading or patching that field still requires a renderable value.
+            if matches!(value, NormalValue::UnrenderableJson(_)) {
+                return true;
+            }
             matches!(
                 value,
                 NormalValue::Json(_)
