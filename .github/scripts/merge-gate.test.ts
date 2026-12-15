@@ -14,7 +14,7 @@ const codeShapeStamp = { title: "Code shape passed", message: "tree tested" };
 async function scope(
   eventName: "pull_request" | "merge_group",
   notes: { title: string; message: string }[] = [],
-  { conclusion = "success", full = false } = {},
+  { conclusion = "success", full = false, jobs = [] as Record<string, string>[] } = {},
 ) {
   const outputs: Record<string, string> = {};
   await runScope(
@@ -32,11 +32,13 @@ async function scope(
         pulls: { get: async () => ({ data: { head: { sha: "head" } } }) },
         actions: {
           listWorkflowRuns: async () => ({ data: { workflow_runs: [{ id: 2 }] } }),
-          listJobsForWorkflowRun: async () => [{ name: "Merge gate", id: 3, conclusion }],
+          // The CI scope jobs ran in an earlier attempt, so only filter 'all' lists them.
+          listJobsForWorkflowRun: async ({ filter }: { filter: string }) =>
+            [{ name: "Merge gate", id: 3, conclusion }, ...(filter === "all" ? jobs : [])],
         },
         checks: { listAnnotations: async () => notes },
       },
-      paginate: (list: () => unknown) => list(),
+      paginate: (list: (params: unknown) => unknown, params: unknown) => list(params),
     },
     { info: () => {}, setOutput: (name: string, value: string) => { outputs[name] = value; } },
   );
@@ -112,4 +114,17 @@ test("a successful full PR gate stamps the tree it checked for code shape", asyn
   expect(run.exitCode).toBe(0);
   expect(run.stdout.toString()).toContain("::notice title=Heavy suite passed::tree tested");
   expect(run.stdout.toString()).toContain("::notice title=Code shape passed::tree tested");
+});
+
+test("a queue entry shares its pull request's kache from the first CI scope that ran on its head", async () => {
+  const jobs = [
+    { name: "Approve run", conclusion: "success", started_at: "2026-12-14T20:00:00Z" },
+    { name: "CI scope", conclusion: "cancelled", started_at: "2026-12-14T20:30:00Z" },
+    { name: "CI scope", conclusion: "success", started_at: "2026-12-14T22:00:00Z" },
+    { name: "CI scope", conclusion: "success", started_at: "2026-12-14T21:40:00Z" },
+  ];
+  const outputs = await scope("merge_group", [], { jobs });
+  expect(JSON.parse(outputs.kache_pr)).toEqual({ number: 1, since: "2026-12-14T21:40:00Z" });
+  expect((await scope("merge_group")).kache_pr).toBeUndefined();
+  expect((await scope("pull_request", [], { jobs })).kache_pr).toBeUndefined();
 });
