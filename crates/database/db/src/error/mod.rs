@@ -91,6 +91,8 @@ pub enum Error {
     #[error(transparent)]
     DacPolicy(Box<crate::DacPolicyError>),
     #[error(transparent)]
+    Relationship(Box<crate::RelationshipError>),
+    #[error(transparent)]
     NodeAcp(Box<crate::NodeAcpError>),
     #[error("storage error: {0}")]
     Storage(#[from] storage::Error),
@@ -387,6 +389,15 @@ impl From<crate::DacPolicyError> for Error {
         match error {
             crate::DacPolicyError::Db(source) => source,
             source => Self::DacPolicy(Box::new(source)),
+        }
+    }
+}
+
+impl From<crate::RelationshipError> for Error {
+    fn from(error: crate::RelationshipError) -> Self {
+        match error {
+            crate::RelationshipError::Db(source) => *source,
+            source => Self::Relationship(Box::new(source)),
         }
     }
 }

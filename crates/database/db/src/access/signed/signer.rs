@@ -71,6 +71,42 @@ impl Signer {
         &self.did
     }
 
+    /// Whether the key signs here, with no remote signer.
+    pub fn is_local(&self) -> bool {
+        self.config.remote_signer.is_none() && self.config.has_local_private_key()
+    }
+
+    /// The request a signature over `bytes` is prepared under, outside the
+    /// transaction that needs it.
+    pub fn request(&self, bytes: Vec<u8>) -> defra_core::signing::RemoteSignatureInput {
+        defra_core::signing::RemoteSignatureInput {
+            data: bytes,
+            key_type: self.config.key_type,
+            public_key_hex: self.config.public_key_hex.clone(),
+            authorization: self.config.signing_authorization.clone(),
+        }
+    }
+
+    /// Whether `request` is one this key answers.
+    pub fn answers(&self, request: &defra_core::signing::RemoteSignatureInput) -> bool {
+        request.key_type == self.config.key_type
+            && request.public_key_hex == self.config.public_key_hex
+    }
+
+    /// The signature value over `bytes`, as a prepared request is answered.
+    pub fn sign_value(&self, bytes: &[u8]) -> Result<Vec<u8>, SignedError> {
+        self.sign(bytes).map(|signature| signature.value)
+    }
+
+    /// The signature this key made with `value`.
+    pub fn signature(&self, value: Vec<u8>) -> Signature {
+        let sig_type: SignatureType = self.config.key_type.into();
+        Signature::new(
+            SignatureHeader::new(sig_type, self.config.public_key_hex.as_bytes().to_vec()),
+            value,
+        )
+    }
+
     pub(super) fn sign(&self, bytes: &[u8]) -> Result<Signature, SignedError> {
         let failed = |reason: String| SignedError::Sign {
             did: self.did.clone(),

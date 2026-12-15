@@ -8,9 +8,7 @@ use schema::{FieldKind, IfExists, KeptCollections};
 
 use super::existing::Sorted;
 use super::*;
-use crate::collection::identity::{
-    pin_engine_revision, put_version, PolicyIdentity, SignedVersion,
-};
+use crate::collection::identity::{enter_view, put_version, PolicyIdentity, SignedVersion};
 use crate::txn::OwedAcpRegistration;
 
 type Added = std::result::Result<Vec<CollectionVersion>, AddCollectionError>;
@@ -275,7 +273,7 @@ where
                         &signed.bytes,
                     )
                     .await?;
-                    pin_engine_revision(txn, signed, db.dac_policies().map(|p| p.as_ref()))
+                    enter_view(txn, signed, db.dac_policies().map(|p| p.as_ref()))
                         .await
                         .map_err(|error| match error {
                             Error::AddCollection(refused) => Ended::Refused(refused),

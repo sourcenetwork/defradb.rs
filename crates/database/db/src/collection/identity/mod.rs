@@ -8,12 +8,13 @@ mod body;
 mod keys;
 mod later;
 mod lookup;
-mod pin;
 mod prepare;
 mod store;
+mod view;
 
 pub use body::{CollectionVersionRecord, VersionBody};
+pub(crate) use lookup::lookup_in;
 pub use lookup::{AcpDomain, PolicyLookup};
-pub(crate) use pin::pin_engine_revision;
 pub(crate) use prepare::{PolicyIdentity, SignedVersion};
 pub(crate) use store::put_version;
+pub(crate) use view::enter_view;

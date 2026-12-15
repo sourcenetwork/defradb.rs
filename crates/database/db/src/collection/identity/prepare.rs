@@ -21,7 +21,6 @@ pub(crate) struct PolicyIdentity {
 
 /// The signed first version of a collection with a policy, ready to store.
 pub(crate) struct SignedVersion {
-    pub(crate) name: String,
     pub(crate) record: CollectionVersionRecord,
     pub(crate) cid: Cid,
     pub(crate) bytes: Vec<u8>,
@@ -177,7 +176,6 @@ impl PolicyIdentity {
                 .block()
                 .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
             signed.push(SignedVersion {
-                name: collection.name.clone(),
                 definition: chain.revisions[&revision].body.definition.clone(),
                 genesis: chain.genesis,
                 record,

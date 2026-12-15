@@ -33,6 +33,8 @@ pub struct PolicyLookup {
     pub collections: BTreeMap<String, Collection<AcpDomain>>,
     /// Each collection's versions, settled by the fork rule.
     pub version_chains: BTreeMap<String, Chain<Cid>>,
+    /// Every version record of the policy's collections, by CID.
+    pub records: BTreeMap<Cid, super::CollectionVersionRecord>,
 }
 
 impl PolicyLookup {
@@ -41,11 +43,10 @@ impl PolicyLookup {
     pub fn context(&self) -> Result<Context<AcpDomain>> {
         let mut revisions = Vec::new();
         for cid in self.policy.chain.in_force() {
-            let definition = &self.policy.revisions[cid].body.definition;
-            let parsed = crate::access::dac::parse(definition).map_err(Error::Other)?;
-            let revision = acp::policy_shape::management_revision(&parsed)
-                .map_err(|e| Error::Other(e.to_string()))?;
-            revisions.push(revision);
+            revisions.push(management(
+                cid,
+                &self.policy.revisions[cid].body.definition,
+            )?);
         }
         let mut context = Context::new(revisions);
         for (version, position) in &self.versions {
@@ -69,50 +70,89 @@ where
     /// The lookup of `policy_id`; `None` when the node holds no genesis of it.
     pub async fn policy_lookup(&self, policy_id: &str) -> Result<Option<PolicyLookup>> {
         let txn = self.new_txn(true).await?;
-        let (systemstore, blockstore) = (txn.systemstore()?, txn.blockstore()?);
-        let Some(policy) = held_chain(&systemstore, &blockstore, policy_id).await? else {
-            return Ok(None);
-        };
-        let mut lookup = PolicyLookup {
-            policy,
-            versions: BTreeMap::new(),
-            collections: BTreeMap::new(),
-            version_chains: BTreeMap::new(),
-        };
-        for collection_id in policy_collections(&systemstore, policy_id).await? {
-            let records = held_versions(&systemstore, &blockstore, &collection_id).await?;
-            let Some((first_cid, first)) = records
-                .iter()
-                .filter(|(_, record)| record.body.follows.is_none())
-                .min_by_key(|(cid, _)| **cid)
-            else {
-                continue;
-            };
-            let chain = Chain::settle(
-                first_cid,
-                records
-                    .iter()
-                    .map(|(cid, record)| (*cid, record.body.follows)),
-            );
-            let Some(start) = lookup.policy.chain.position(&first.body.revision) else {
-                continue;
-            };
-            for version in chain.in_force() {
-                let revision = &records[version].body.revision;
-                if let Some(position) = lookup.policy.chain.position(revision) {
-                    lookup.versions.insert(*version, position);
-                }
-            }
-            lookup.collections.insert(
-                collection_id.clone(),
-                Collection {
-                    owner: first.body.owner.clone(),
-                    resource: first.body.resource.clone(),
-                    start,
-                },
-            );
-            lookup.version_chains.insert(collection_id, chain);
-        }
-        Ok(Some(lookup))
+        lookup_in(&txn.systemstore()?, &txn.blockstore()?, policy_id).await
     }
+}
+
+/// The lookup of `policy_id` as the transaction of `systemstore` and
+/// `blockstore` reads it, without validation: revisions and versions are
+/// never changed or removed.
+pub(crate) async fn lookup_in(
+    systemstore: &datastore::NamespaceView,
+    blockstore: &datastore::NamespaceView,
+    policy_id: &str,
+) -> Result<Option<PolicyLookup>> {
+    let Some(policy) = held_chain(systemstore, blockstore, policy_id).await? else {
+        return Ok(None);
+    };
+    let mut lookup = PolicyLookup {
+        policy,
+        versions: BTreeMap::new(),
+        collections: BTreeMap::new(),
+        version_chains: BTreeMap::new(),
+        records: BTreeMap::new(),
+    };
+    for collection_id in policy_collections(systemstore, policy_id).await? {
+        let records = held_versions(systemstore, blockstore, &collection_id).await?;
+        let Some((first_cid, first)) = records
+            .iter()
+            .filter(|(_, record)| record.body.follows.is_none())
+            .min_by_key(|(cid, _)| **cid)
+        else {
+            continue;
+        };
+        let chain = Chain::settle(
+            first_cid,
+            records
+                .iter()
+                .map(|(cid, record)| (*cid, record.body.follows)),
+        );
+        let Some(start) = lookup.policy.chain.position(&first.body.revision) else {
+            continue;
+        };
+        for version in chain.in_force() {
+            let revision = &records[version].body.revision;
+            if let Some(position) = lookup.policy.chain.position(revision) {
+                lookup.versions.insert(*version, position);
+            }
+        }
+        lookup.collections.insert(
+            collection_id.clone(),
+            Collection {
+                owner: first.body.owner.clone(),
+                resource: first.body.resource.clone(),
+                start,
+            },
+        );
+        for (cid, record) in records {
+            lookup.records.insert(cid, record);
+        }
+        lookup.version_chains.insert(collection_id, chain);
+    }
+    Ok(Some(lookup))
+}
+
+/// The management graph of the revision `cid`, whose text is `definition`.
+/// A revision never changes, so each is parsed once per process.
+fn management(cid: &Cid, definition: &str) -> Result<relationship_log::Revision> {
+    static PARSED: regolith::sync::OnceCell<
+        regolith::sync::HopscotchMap<
+            Cid,
+            std::sync::Arc<relationship_log::Revision>,
+            rapidhash::fast::RandomState,
+        >,
+    > = regolith::sync::OnceCell::new();
+    let parsed = PARSED.get_or_init_racy(|| {
+        regolith::sync::HopscotchMap::with_hasher(rapidhash::fast::RandomState::default())
+    });
+    if let Some(revision) = parsed.get(cid) {
+        return Ok(revision.as_ref().clone());
+    }
+    let policy = crate::access::dac::parse(definition).map_err(Error::Other)?;
+    let revision =
+        acp::policy_shape::management_revision(&policy).map_err(|e| Error::Other(e.to_string()))?;
+    Ok(parsed
+        .get_or_insert(*cid, std::sync::Arc::new(revision))
+        .as_ref()
+        .clone())
 }

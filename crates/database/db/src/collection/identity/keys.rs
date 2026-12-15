@@ -20,15 +20,6 @@ pub(super) fn record(version_id: &str) -> Vec<u8> {
     format!("{RECORDS}{version_id}").into_bytes()
 }
 
-/// `<prefix><policy ID>`: the revision of the policy the permission engine
-/// holds, set when the first collection of the policy is defined; the value
-/// is the revision's CID.
-const ENGINE: &str = "/acp/policy/engine/";
-
-pub(super) fn engine(policy_id: &str) -> Vec<u8> {
-    format!("{ENGINE}{policy_id}").into_bytes()
-}
-
 /// `<prefix><policy ID>/<collection ID>`: a collection of the policy; the
 /// value is the collection ID.
 const COLLECTIONS: &str = "/acp/policy/collection/";

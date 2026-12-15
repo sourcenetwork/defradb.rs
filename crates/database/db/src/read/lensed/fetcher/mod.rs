@@ -488,6 +488,15 @@ where
         Ok(provider.bind_transaction(view))
     }
 
+    async fn transaction_systemstore(
+        &self,
+    ) -> query::error::Result<Option<datastore::NamespaceView>> {
+        let txn = &*self.shared_txn()?;
+        txn.systemstore()
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+    }
+
     async fn transaction_collection(
         &self,
         name: &str,

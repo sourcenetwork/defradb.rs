@@ -351,6 +351,26 @@ pub trait DocumentACP: MaybeSendSync {
         .await
     }
 
+    /// Decide a relationship change without making it: the checks
+    /// [`Self::add_relationship`] or, with `delete`, [`Self::delete_relationship`]
+    /// run, in the same order and with the same refusals. Whether the change
+    /// would change anything: an add of a relationship not held, a delete of
+    /// one held. For a node whose relationships are a view of a log, which
+    /// records the change as an operation instead of writing it.
+    #[allow(clippy::too_many_arguments)]
+    async fn decide_relationship_change(
+        &self,
+        _requestor: &Did,
+        _target: Subject,
+        _policy_id: &str,
+        _resource_name: &str,
+        _doc_id: &str,
+        _relation: &str,
+        _delete: bool,
+    ) -> Result<bool> {
+        Err(Error::UnsupportedRelationshipDecision)
+    }
+
     /// Remove provider-local registration state for a document: its owner
     /// and every relationship on it.
     ///

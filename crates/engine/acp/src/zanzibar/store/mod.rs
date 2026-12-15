@@ -5,7 +5,9 @@ mod persistent;
 pub use persistent::PersistentZanzibarStore;
 
 mod transaction;
+mod view;
 pub use transaction::TransactionZanzibarStore;
+pub use view::ViewEntries;
 
 use zanzibar::types::Relationship;
 

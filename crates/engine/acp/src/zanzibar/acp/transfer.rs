@@ -41,6 +41,14 @@ where
         if new_owner == actor {
             return Ok(());
         }
+        if self
+            .store
+            .object_revision(policy_id, resource_name, doc_id)
+            .await?
+            .is_some()
+        {
+            return Err(Error::BoundToCreator(doc_id.to_owned()));
+        }
         let old = Relationship::with_entity(resource_name, doc_id, OWNER_RELATION, actor.clone());
         let new =
             Relationship::with_entity(resource_name, doc_id, OWNER_RELATION, new_owner.clone());

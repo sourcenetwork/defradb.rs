@@ -307,6 +307,8 @@ where
     })?;
     let block_result = &computed.block_result;
     let gate = gate::create_gate(db, collection, doc, context).await?;
+    let links = gate.derived.clone();
+    let logged = db.relationships_logged();
     let doc_id = register_created_doc(
         db.document_acp(),
         context,
@@ -316,8 +318,27 @@ where
         computed.doc_short_id,
         block_result,
         gate,
+        logged,
     )
     .await?;
+    if let (true, Some(policy), Some(creator)) = (
+        logged,
+        collection.schema().policy.as_ref(),
+        context.creator(),
+    ) {
+        record_create(
+            db,
+            context,
+            stores.systemstore,
+            collection,
+            policy,
+            creator,
+            &doc_id,
+            &links,
+            inputs,
+        )
+        .await?;
+    }
     // The source document keeps its ID unset through validation; series and
     // index persistence need the derived one.
     let mut doc = doc.clone();
@@ -363,5 +384,52 @@ impl Created {
             result.broadcast_block = Some(block);
         }
         result
+    }
+}
+
+/// Record the create of `doc_id` by `creator` in the log of `policy`, in the
+/// transaction writing its first block.
+#[allow(clippy::too_many_arguments)]
+async fn record_create<S>(
+    db: &DB<S>,
+    context: &RequestContext,
+    systemstore: &datastore::NamespaceView,
+    collection: &Collection,
+    policy: &schema::PolicyDescription,
+    creator: &str,
+    doc_id: &DocID,
+    links: &[acp::DerivedRelationship],
+    inputs: Option<&PreparedInputMemo>,
+) -> query::error::Result<()>
+where
+    S: Store + 'static,
+{
+    use crate::access::relationships::{CreateOutcome, DocumentCreate, RelationshipError};
+    let doc_id = doc_id.to_string();
+    let create = DocumentCreate {
+        policy_id: &policy.id,
+        collection_id: collection.collection_id(),
+        doc_id: &doc_id,
+        creator,
+        links,
+    };
+    match db.record_create(context, systemstore, create, inputs).await {
+        Ok(CreateOutcome::Recorded) => Ok(()),
+        Ok(CreateOutcome::NeedsInput(request)) => {
+            Err(query::error::QueryError::NeedsInput(request))
+        }
+        Err(RelationshipError::CreateRefused {
+            doc_id,
+            policy_id,
+            author,
+        }) => Err(query::error::QueryError::from_acp(
+            acp::Error::CreateNotAuthorized {
+                doc_id,
+                reason: format!(
+                    "the relationship log of policy {policy_id} refuses its create by {author}"
+                ),
+            },
+        )),
+        Err(error) => Err(query::error::QueryError::execution(error.to_string())),
     }
 }

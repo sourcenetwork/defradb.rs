@@ -135,6 +135,55 @@ where
         }
     }
 
+    /// The engine a check on `doc_id` reads: under a log-backed policy, the
+    /// body of the revision in force for the object's collection; otherwise
+    /// the one body the policy has.
+    async fn engine_for(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<zanzibar::PermissionEngine<S>> {
+        if let Some(revision) = self
+            .store
+            .object_revision(policy_id, resource_name, doc_id)
+            .await?
+        {
+            let store = self.store.clone();
+            let wanted = revision.clone();
+            let engine = self
+                .engine
+                .revision_engine(policy_id, &revision, || async move {
+                    store.revision_policy(policy_id, &wanted).await
+                })
+                .await?;
+            if let Some(engine) = engine {
+                return Ok(engine);
+            }
+        }
+        self.ensure_policy(policy_id, resource_name).await
+    }
+
+    /// The policy body a change or check on `doc_id` reads, chosen as
+    /// [`Self::engine_for`] chooses it.
+    async fn policy_for(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<Option<Policy>> {
+        if let Some(revision) = self
+            .store
+            .object_revision(policy_id, resource_name, doc_id)
+            .await?
+        {
+            if let Some(policy) = self.store.revision_policy(policy_id, &revision).await? {
+                return Ok(Some(policy));
+            }
+        }
+        Ok(self.store.get_policy(policy_id).await?)
+    }
+
     async fn is_owner(
         &self,
         subject: &Did,
@@ -164,7 +213,7 @@ where
             return Ok(());
         }
 
-        let policy = match self.store.get_policy(policy_id).await? {
+        let policy = match self.policy_for(policy_id, resource_name, doc_id).await? {
             Some(p) => p,
             None => {
                 return Err(Error::NotOwner {
@@ -209,6 +258,88 @@ where
                 operation: format!("{} actor relationship", operation),
             })
         }
+    }
+
+    /// The checks of an add, in order: the relation, the requestor's
+    /// authority over it, the subject against the relation's types. The
+    /// tuple to store, or `None` when it is stored already.
+    async fn decide_add(
+        &self,
+        requestor: &Did,
+        target: zanzibar::types::Subject,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+        relation: &str,
+    ) -> Result<Option<zanzibar::types::Relationship>> {
+        self.ensure_policy(policy_id, resource_name).await?;
+        if relation == OWNER_RELATION {
+            return Err(Error::InvalidRelation(
+                "cannot add owner relation".to_string(),
+            ));
+        }
+        self.check_manage_relation(
+            requestor,
+            policy_id,
+            resource_name,
+            doc_id,
+            relation,
+            "create",
+        )
+        .await?;
+        // Soundness floor: a declared relation's subject must satisfy its
+        // `types:` (and any cross-object reference must point at a declared
+        // resource) before it is stored. Undeclared relations are still
+        // accepted: relation-vs-policy validation is an adapter-layer concern
+        // in Go, and an undeclared relation carries no type contract.
+        let rel = zanzibar::types::Relationship::new(resource_name, doc_id, relation, target);
+        let policy = self
+            .policy_for(policy_id, resource_name, doc_id)
+            .await?
+            .ok_or_else(|| Error::InvalidPolicy(format!("policy '{}' not found", policy_id)))?;
+        if policy.get_relation(resource_name, relation).is_some() {
+            rel.validate(&policy)?;
+        }
+        let has = self
+            .store
+            .has_relationship(policy_id, resource_name, doc_id, relation, &rel.subject)
+            .await?;
+        Ok((!has).then_some(rel))
+    }
+
+    /// The checks of a delete, in order: the relation and the requestor's
+    /// authority over it. A revoke only removes an edge, so its subject is
+    /// not checked against the relation's types. The tuple to remove.
+    async fn decide_delete(
+        &self,
+        requestor: &Did,
+        target: zanzibar::types::Subject,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+        relation: &str,
+    ) -> Result<zanzibar::types::Relationship> {
+        self.ensure_policy(policy_id, resource_name).await?;
+        if relation == OWNER_RELATION {
+            return Err(Error::InvalidRelation(
+                "cannot delete owner relation".to_string(),
+            ));
+        }
+        self.check_manage_relation(
+            requestor,
+            policy_id,
+            resource_name,
+            doc_id,
+            relation,
+            "delete",
+        )
+        .await?;
+        Ok(zanzibar::types::Relationship::new(
+            resource_name,
+            doc_id,
+            relation,
+            target,
+        ))
     }
 
     fn permission_to_relation(permission: DocumentPermission) -> &'static str {

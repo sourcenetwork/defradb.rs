@@ -324,6 +324,10 @@ impl DocFetcher for ScopedFetcher {
         self.inner.transaction_collection(name).await
     }
 
+    async fn transaction_systemstore(&self) -> Result<Option<datastore::NamespaceView>> {
+        self.inner.transaction_systemstore().await
+    }
+
     async fn transaction_dac_policy(&self, id: &str) -> Result<Option<acp::Policy>> {
         self.inner.transaction_dac_policy(id).await
     }

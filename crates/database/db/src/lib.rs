@@ -93,6 +93,7 @@ pub use access::kms::{
 };
 pub use access::nac_ops::NodeAcpError;
 pub use access::node::{bound_node_access_checker, node_access_checker, NodeAccessChecker};
+pub use access::relationships::RelationshipError;
 pub use collection::acp::{
     block_unsafe_policy_transition, check_doc_permission, check_policy_transition,
     register_collection_if_needed, register_doc_if_needed, unregister_doc_if_needed,

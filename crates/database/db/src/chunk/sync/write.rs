@@ -282,6 +282,7 @@ where
             identity.doc_short_id,
             &block,
             Default::default(),
+            false,
         )
         .await?;
         doc.set_id(doc_id.clone());

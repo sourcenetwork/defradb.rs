@@ -46,6 +46,25 @@ pub trait ZanzibarStore: MaybeSendSync {
         Ok(None)
     }
 
+    /// The revision of `policy_id` a check on `object_id` reads, for a store
+    /// whose tuples are a view of a relationship log: the revision in force
+    /// for the object's collection. `None` when the store keeps no revision
+    /// per object, or the object has no create in the log.
+    async fn object_revision(
+        &self,
+        _policy_id: &str,
+        _resource: &str,
+        _object_id: &str,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// The policy body of revision `revision` of `policy_id`, under the
+    /// policy's ID, as [`Self::object_revision`] names it.
+    async fn revision_policy(&self, _policy_id: &str, _revision: &str) -> Result<Option<Policy>> {
+        Ok(None)
+    }
+
     async fn store_policy(&self, policy: &Policy) -> Result<()>;
 
     /// Replace the stored body of `policy`, under its ID, leaving every

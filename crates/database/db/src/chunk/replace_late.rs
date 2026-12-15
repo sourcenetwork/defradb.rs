@@ -623,6 +623,7 @@ where
             short_id,
             &built_block,
             Default::default(),
+            false,
         )
         .await
         .map_err(|error| MergeError::MergeFailed(error.to_string()))?;

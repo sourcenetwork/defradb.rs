@@ -140,7 +140,8 @@ pub(crate) async fn load_update_heads(
 
 /// Register the identity of a freshly created document (Go `save()` isAdd):
 /// duplicate-check the derived DocID against the mapping, persist the
-/// short-ID <-> DocID mapping, register `creator` as the document's ACP owner,
+/// short-ID <-> DocID mapping, register `creator` as the document's ACP owner
+/// unless `records_create` (the caller records a create operation instead),
 /// and record block ownership for the genesis composite, field, and
 /// encryption blocks. Returns the parsed DocID.
 #[allow(clippy::too_many_arguments)]
@@ -153,6 +154,7 @@ pub(crate) async fn register_created_doc(
     doc_short_id: u64,
     block_result: &BlockResult,
     gate: crate::collection::create_gate::CreateGate,
+    records_create: bool,
 ) -> query::error::Result<DocID> {
     let relationships = gate.derived.clone();
     let doc_id_str = &block_result.doc_id;
@@ -204,8 +206,14 @@ pub(crate) async fn register_created_doc(
         match provider.bind_transaction(acpstore) {
             Some(scoped) => {
                 // The local engine decides `create` in this transaction, on
-                // reads the commit validates, before it registers.
-                if let Some(create) = gate.create.as_deref().filter(|_| !context.dac_bypass()) {
+                // reads the commit validates, before it registers. A node that
+                // logs its relationships has the log decide it instead, with
+                // relation terms on the collection and weak creates.
+                if let Some(create) = gate
+                    .create
+                    .as_deref()
+                    .filter(|_| !context.dac_bypass() && !records_create)
+                {
                     let allowed = acp::authorize_create_through(
                         scoped.as_ref(),
                         &creator,
@@ -227,16 +235,20 @@ pub(crate) async fn register_created_doc(
                         ));
                     }
                 }
-                scoped
-                    .register_doc_object(
-                        &creator,
-                        &policy.id,
-                        &policy.resource_name,
-                        doc_id_str,
-                        &relationships,
-                    )
-                    .await
-                    .map_err(|e| query::error::QueryError::execution(e.to_string()))?
+                // A node that logs its relationships records the create as an
+                // operation of the policy's log instead (`record_create`).
+                if !records_create {
+                    scoped
+                        .register_doc_object(
+                            &creator,
+                            &policy.id,
+                            &policy.resource_name,
+                            doc_id_str,
+                            &relationships,
+                        )
+                        .await
+                        .map_err(|e| query::error::QueryError::execution(e.to_string()))?
+                }
             }
             None => {
                 return Err(query::error::QueryError::execution(

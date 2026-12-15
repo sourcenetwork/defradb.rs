@@ -9,6 +9,7 @@ mod change;
 mod checks;
 mod error;
 mod in_txn;
+mod logged;
 mod observe;
 mod settle;
 mod write;

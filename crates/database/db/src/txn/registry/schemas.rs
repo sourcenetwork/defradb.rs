@@ -209,7 +209,7 @@ where
                         &signed.bytes,
                     )
                     .await?;
-                    crate::collection::identity::pin_engine_revision(
+                    crate::collection::identity::enter_view(
                         txn,
                         signed,
                         db.dac_policies().map(|p| p.as_ref()),

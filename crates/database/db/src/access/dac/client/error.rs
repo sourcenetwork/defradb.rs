@@ -72,6 +72,13 @@ pub enum DocAcpError {
         /// The resource that was searched.
         resource: String,
     },
+    /// The relationship log refused or failed.
+    #[error(transparent)]
+    Relationship(#[from] crate::RelationshipError),
+    /// The operation a change records could not be built before its
+    /// transaction.
+    #[error("the relationship operation could not be prepared: {0}")]
+    Unprepared(String),
     /// Owner relations are managed by the system only.
     #[error("OPERATION_FORBIDDEN: cannot add owner relation")]
     OwnerRelationAdd,

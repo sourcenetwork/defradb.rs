@@ -63,9 +63,17 @@ pub enum Error {
     #[error("transferring an object's ownership is unsupported by this backend")]
     UnsupportedTransfer,
 
+    /// A document of a policy's relationship log is bound to its creator.
+    #[error("document {0} is bound to its creator: its ownership cannot be given to another")]
+    BoundToCreator(String),
+
     /// The backend cannot list a document's relationships.
     #[error("listing document relationships is unsupported by this backend")]
     UnsupportedRelationshipListing,
+
+    /// The backend cannot decide a relationship change apart from making it.
+    #[error("deciding a relationship change without making it is unsupported by this backend")]
+    UnsupportedRelationshipDecision,
 
     /// This provider cannot bind native node-administrator relationship writes.
     #[error("transactional node-administrator relationship management is unsupported")]

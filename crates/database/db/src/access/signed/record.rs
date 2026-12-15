@@ -23,6 +23,11 @@ where
         Ok(Self { body, signature })
     }
 
+    /// The bytes a signature of `body` covers.
+    pub fn signed_bytes(body: &T) -> Result<Vec<u8>, SignedError> {
+        body_bytes(body)
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, SignedError> {
         serde_ipld_dagcbor::to_vec(self).map_err(|e| SignedError::Encode(e.to_string()))
     }

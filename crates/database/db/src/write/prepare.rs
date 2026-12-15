@@ -475,6 +475,53 @@ where
     if requests.is_empty() {
         return Ok(Vec::new());
     }
+    // A record signed with a key held here (a relationship operation, whose
+    // signature is prepared outside the transaction recording it) is signed
+    // here; everything else goes to the remote signer.
+    let local = db
+        .record_signer(context)
+        .ok()
+        .filter(crate::access::signed::Signer::is_local);
+    let mut answers: Vec<Option<Arc<[u8]>>> = vec![None; requests.len()];
+    let mut remote = Vec::new();
+    for (index, request) in requests.iter().enumerate() {
+        let input = defra_core::signing::RemoteSignatureInput::decode(request.exact_request())
+            .map_err(query::error::QueryError::Core)?;
+        match &local {
+            Some(signer) if signer.answers(&input) => {
+                let value = signer
+                    .sign_value(&input.data)
+                    .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+                answers[index] = Some(Arc::from(value));
+            }
+            _ => remote.push(index),
+        }
+    }
+    if !remote.is_empty() {
+        let wanted: Vec<_> = remote.iter().map(|index| requests[*index]).collect();
+        for (index, answer) in remote
+            .into_iter()
+            .zip(resolve_remote_signatures(db, context, &wanted).await?)
+        {
+            answers[index] = Some(answer);
+        }
+    }
+    answers
+        .into_iter()
+        .map(|answer| {
+            answer.ok_or_else(|| query::error::QueryError::execution("a signature went unanswered"))
+        })
+        .collect()
+}
+
+async fn resolve_remote_signatures<S>(
+    db: &DB<S>,
+    context: &defra_core::RequestContext,
+    requests: &[&query::prepared::PreparedInputRequest],
+) -> query::error::Result<Vec<Arc<[u8]>>>
+where
+    S: Store + 'static,
+{
     let config = context.signing().ok_or_else(|| {
         query::error::QueryError::execution("remote signature input has no configured signer")
     })?;

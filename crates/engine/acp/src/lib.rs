@@ -58,6 +58,7 @@ pub mod policy_shape;
 pub mod policy_yaml;
 pub mod read_access;
 mod relation;
+mod relationship_info;
 mod store;
 mod target_subject;
 mod validation;
@@ -79,6 +80,7 @@ pub use read_access::{check_doc_read_access, DirectChecker, DocAccess, ObjectAcc
 pub use relation::{
     RelationTuple, DELETER_RELATION, OWNER_RELATION, READER_RELATION, UPDATER_RELATION,
 };
+pub use relationship_info::{CollectionBumpInfo, OperationState, RelationshipOperationInfo};
 pub use store::AcpStore;
 pub use target_subject::parse_target_subject;
 pub use validation::{

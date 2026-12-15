@@ -46,6 +46,7 @@ storage = { path = "../../engine/storage" }
 schema = { path = "../../foundation/schema" }
 identity = { path = "../../building-blocks/identity" }
 acp = { path = "../../engine/acp" }
+datastore = { path = "../../engine/datastore" }
 lens = { path = "../../foundation/lens", default-features = false }
 
 # Async runtime

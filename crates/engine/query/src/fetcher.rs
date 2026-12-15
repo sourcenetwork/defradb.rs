@@ -366,6 +366,13 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// The system store of this fetcher's transaction, for work the database
+    /// does in it beside the fetcher's own reads, such as recording a
+    /// relationship operation. `None` when the fetcher is bound to none.
+    async fn transaction_systemstore(&self) -> Result<Option<datastore::NamespaceView>> {
+        Ok(None)
+    }
+
     /// Read the schema visible to this fetcher's transaction.
     async fn transaction_collection(
         &self,

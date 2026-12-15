@@ -3,7 +3,8 @@
 //! sees the old or the new policies and never a mix. No epoch guard survives
 //! an await.
 use async_trait::async_trait;
-use regolith::sync::Atom;
+use rapidhash::fast::RandomState;
+use regolith::sync::{Atom, HopscotchMap};
 use std::sync::Arc;
 use zanzibar::thread_bounds::MaybeSendSync;
 use zanzibar::{engine::PermissionEngine, lookup::PolicyLookupTable, store::ZanzibarStore, Policy};
@@ -34,6 +35,9 @@ where
 struct SharedPolicies {
     current: Atom<Arc<PolicyLookupTable>>,
     committed: Arc<dyn CommittedPolicies>,
+    /// One table per revision of a log-backed policy, keyed `policy@revision`.
+    /// A revision never changes its body, so an entry is never replaced.
+    revisions: HopscotchMap<String, Arc<PolicyLookupTable>, RandomState>,
 }
 
 pub(crate) struct PolicyCache<S>
@@ -55,6 +59,7 @@ where
             shared: Arc::new(SharedPolicies {
                 current: Atom::new(Arc::new(PolicyLookupTable::new())),
                 committed: Arc::new(Committed(store.clone())),
+                revisions: HopscotchMap::with_hasher(RandomState::default()),
             }),
             store,
         }
@@ -97,6 +102,37 @@ where
             .current
             .compare_and_swap(&current, next.lookup)
             .is_ok()
+    }
+
+    /// An engine over the body of `revision` of `policy_id` alone, read with
+    /// `load` the first time it is asked for.
+    pub(crate) async fn revision_engine<F, Fut>(
+        &self,
+        policy_id: &str,
+        revision: &str,
+        load: F,
+    ) -> zanzibar::error::Result<Option<PermissionEngine<S>>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = zanzibar::error::Result<Option<Policy>>>,
+    {
+        let key = format!("{policy_id}@{revision}");
+        if let Some(table) = self.shared.revisions.get(&key) {
+            return Ok(Some(PermissionEngine::with_lookup(
+                self.store.clone(),
+                table,
+            )));
+        }
+        let Some(policy) = load().await? else {
+            return Ok(None);
+        };
+        let mut table = PolicyLookupTable::new();
+        table.add_policy(&policy);
+        let table = self.shared.revisions.get_or_insert(key, Arc::new(table));
+        Ok(Some(PermissionEngine::with_lookup(
+            self.store.clone(),
+            table,
+        )))
     }
 
     /// The committed policy under `policy_id`, read outside any transaction.

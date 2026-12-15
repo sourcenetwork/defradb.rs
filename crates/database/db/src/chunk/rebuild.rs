@@ -341,6 +341,7 @@ impl Edits<'_> {
             identity.doc_short_id,
             &block,
             Default::default(),
+            false,
         )
         .await
         .map_err(failed)?;

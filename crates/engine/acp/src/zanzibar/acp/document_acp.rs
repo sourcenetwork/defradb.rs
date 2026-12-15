@@ -162,8 +162,16 @@ where
             .store
             .get_relation_subjects(policy_id, resource_name, doc_id, OWNER_RELATION)
             .await?;
-
-        Ok(!subjects.is_empty())
+        if !subjects.is_empty() {
+            return Ok(true);
+        }
+        // An object a log-backed policy's log creates is under access control
+        // even while no create of it counts: nobody owns it then.
+        Ok(self
+            .store
+            .object_revision(policy_id, resource_name, doc_id)
+            .await?
+            .is_some())
     }
 
     async fn get_doc_owner(
@@ -222,7 +230,7 @@ where
             Identity::Anonymous => Did::wildcard(),
         };
 
-        let engine = self.ensure_policy(policy_id, resource_name).await?;
+        let engine = self.engine_for(policy_id, resource_name, doc_id).await?;
 
         let granted = if permission == DocumentPermission::Read {
             // Read access is granted if the caller has any of the
@@ -297,8 +305,7 @@ where
             return Err(refused());
         }
         let policy = self
-            .store
-            .get_policy(policy_id)
+            .policy_for(policy_id, resource_name, doc_id)
             .await?
             .unwrap_or_else(|| Self::create_default_policy(policy_id, resource_name));
         let resource = policy
@@ -390,8 +397,11 @@ where
             ));
         }
         let policy = self
-            .store
-            .get_policy(observation.policy)
+            .policy_for(
+                observation.policy,
+                observation.resource,
+                observation.document,
+            )
             .await?
             .ok_or_else(|| Error::PolicyNotFound(observation.policy.to_owned()))?;
         if policy
@@ -444,8 +454,7 @@ where
             return Ok(false);
         }
         let policy = self
-            .store
-            .get_policy(policy_id)
+            .policy_for(policy_id, resource_name, doc_id)
             .await?
             .ok_or_else(|| Error::PolicyNotFound(policy_id.to_owned()))?;
         let mut engine = zanzibar::PermissionEngine::new(self.store.clone());
@@ -507,46 +516,19 @@ where
             return Ok(result);
         }
 
-        self.ensure_policy(policy_id, collection_id).await?;
-
-        if relation == OWNER_RELATION {
-            return Err(Error::InvalidRelation(
-                "cannot add owner relation".to_string(),
-            ));
-        }
-
-        self.check_manage_relation(
-            requestor,
-            policy_id,
-            collection_id,
-            doc_id,
-            relation,
-            "create",
-        )
-        .await?;
-
-        // Soundness floor: a declared relation's subject must satisfy its
-        // `types:` (and any cross-object reference must point at a declared
-        // resource) before it is stored. Undeclared relations are still accepted
-        // — relation-vs-policy validation is an adapter-layer concern in Go, and
-        // an undeclared relation carries no type contract to enforce.
-        let rel = Relationship::new(collection_id, doc_id, relation, target);
-        let policy = self
-            .store
-            .get_policy(policy_id)
+        let Some(rel) = self
+            .decide_add(
+                requestor,
+                target,
+                policy_id,
+                collection_id,
+                doc_id,
+                relation,
+            )
             .await?
-            .ok_or_else(|| Error::InvalidPolicy(format!("policy '{}' not found", policy_id)))?;
-        if policy.get_relation(collection_id, relation).is_some() {
-            rel.validate(&policy)?;
-        }
-
-        let has = self
-            .store
-            .has_relationship(policy_id, collection_id, doc_id, relation, &rel.subject)
-            .await?;
-        if has {
+        else {
             return Ok(false);
-        }
+        };
 
         self.store.store_relationship(policy_id, &rel).await?;
 
@@ -616,27 +598,16 @@ where
             return Ok(result);
         }
 
-        self.ensure_policy(policy_id, collection_id).await?;
-
-        if relation == OWNER_RELATION {
-            return Err(Error::InvalidRelation(
-                "cannot delete owner relation".to_string(),
-            ));
-        }
-
-        self.check_manage_relation(
-            requestor,
-            policy_id,
-            collection_id,
-            doc_id,
-            relation,
-            "delete",
-        )
-        .await?;
-
-        // No floor validation on the revoke path: type validation guards what a
-        // grant introduces, but a revoke only removes an existing edge.
-        let rel = Relationship::new(collection_id, doc_id, relation, target);
+        let rel = self
+            .decide_delete(
+                requestor,
+                target,
+                policy_id,
+                collection_id,
+                doc_id,
+                relation,
+            )
+            .await?;
         let deleted = self.store.delete_relationship(policy_id, &rel).await?;
 
         if deleted {
@@ -664,6 +635,45 @@ where
         }
 
         Ok(deleted)
+    }
+
+    async fn decide_relationship_change(
+        &self,
+        requestor: &Did,
+        target: Subject,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+        relation: &str,
+        delete: bool,
+    ) -> Result<bool> {
+        if delete {
+            let rel = self
+                .decide_delete(
+                    requestor,
+                    target,
+                    policy_id,
+                    resource_name,
+                    doc_id,
+                    relation,
+                )
+                .await?;
+            return Ok(self
+                .store
+                .has_relationship(policy_id, resource_name, doc_id, relation, &rel.subject)
+                .await?);
+        }
+        Ok(self
+            .decide_add(
+                requestor,
+                target,
+                policy_id,
+                resource_name,
+                doc_id,
+                relation,
+            )
+            .await?
+            .is_some())
     }
 
     async fn transfer_doc_object(
