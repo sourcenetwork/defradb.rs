@@ -3,10 +3,11 @@
 //! section).
 //!
 //! The relationships a document carries through its `@policy(relation:)`
-//! fields are derived here and registered with it. The create's own
-//! transaction decides `create`, where it registers
-//! (`register_created_doc`). A create without an identity in a gated
-//! collection is refused: nobody could be checked.
+//! fields are derived here, in a governed collection, the only kind that
+//! binds fields. A create without an identity in a gated governed collection
+//! is refused here. Whether any create counts, governed or not, is decided in
+//! its own transaction by the policy's relationship log (`record_create`),
+//! with the derived relationships as its links.
 
 use defra_core::RequestContext;
 use document::Document;
@@ -32,8 +33,8 @@ where
     let (Some(described), Some(_)) = (schema.policy.as_ref(), db.document_acp()) else {
         return Ok(CreateGate::default());
     };
-    // Only a governed collection binds fields to policy relations, and only
-    // its creates are gated.
+    // Only a governed collection binds fields to policy relations, so only
+    // its creates derive links; the log judges every create.
     if schema.governance_root.is_none() {
         return Ok(CreateGate::default());
     }

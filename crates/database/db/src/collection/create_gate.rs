@@ -49,8 +49,13 @@ pub enum CreateGateError {
 /// collection's policy. Without a policy on either side (a collection with
 /// none, a node with no DAC) nothing is gated and nothing derived.
 ///
-/// Only a governed collection is gated, because only a governed identity
-/// carries its bindings to other nodes. The target resource of each derived
+/// Only a governed collection binds fields to policy relations, because only
+/// a governed identity carries its bindings to other nodes, so only its
+/// creates derive relationships and are gated here, where an anonymous create
+/// is refused. Whether a create counts is judged for every collection with a
+/// policy, governed or not, by the policy's relationship log
+/// (`DB::record_create`), which reads the relationships derived here as the
+/// create's links. The target resource of each derived
 /// relationship is the one the bound relation admits, which the collection
 /// add checked is the related collection's resource.
 pub fn create_gate(
