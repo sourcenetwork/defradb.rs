@@ -23,6 +23,7 @@ where
     ) -> Result<StoredVersion> {
         let VersionWriteOptions {
             is_active_explicitly_set,
+            inputs,
             lens_store,
         } = options;
         let old_version_id = old_schema.version_id.as_str();
@@ -192,7 +193,7 @@ where
 
         // Update new schema with version info
         new_schema.version_id = new_version_id.clone();
-        self.record_later_version(txn, context, &new_schema, old_schema)
+        self.record_later_version(txn, context, &new_schema, old_schema, inputs.as_ref())
             .await?;
 
         // Check if a placeholder version exists with this ID (from pre-registered migration).
@@ -750,6 +751,9 @@ pub(crate) struct StoredVersion {
 /// The patch-controlled choices a new collection version is stored with.
 pub(crate) struct VersionWriteOptions {
     pub(crate) is_active_explicitly_set: bool,
+    /// The request's prepared inputs: the signature of a later version
+    /// record of a collection with a policy is asked for there.
+    pub(crate) inputs: Option<query::prepared::PreparedInputMemo>,
     /// Where a lens registered beforehand is read from: the database's
     /// store, or inside a transaction the transaction's own, which also
     /// holds the lenses it registered.

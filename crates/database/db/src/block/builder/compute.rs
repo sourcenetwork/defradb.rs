@@ -236,7 +236,7 @@ pub(crate) fn compute_document_blocks_with_access(
         let mut field_block = Block::new_with_options(delta, vec![], vec![], encryption_cid, None);
 
         if let Some(signer) = signing_config {
-            match compute_signature_prepared(&field_block, signer, prepared_inputs) {
+            match compute_signature_prepared(&field_block, signer, prepared_inputs, false) {
                 Ok(Some((sig_cid, sig_cbor))) => {
                     blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
                     field_block.signature = Some(sig_cid);
@@ -311,7 +311,7 @@ pub(crate) fn compute_document_blocks_with_access(
 
     if let Some(signer) = signing_config {
         if let Some((sig_cid, sig_cbor)) =
-            compute_signature_prepared(&composite_block, signer, prepared_inputs)?
+            compute_signature_prepared(&composite_block, signer, prepared_inputs, false)?
         {
             blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
             composite_block.signature = Some(sig_cid);

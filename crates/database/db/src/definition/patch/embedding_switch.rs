@@ -74,6 +74,7 @@ where
                 context,
                 super::store::VersionWriteOptions {
                     is_active_explicitly_set: false,
+                    inputs: Some(inputs.clone()),
                     lens_store,
                 },
                 None,

@@ -12,13 +12,16 @@ where
     /// Record `version`, a new version of a collection bound to its owner,
     /// as a signed version following the record of `previous`. Only the
     /// owner signs it. A collection with no owner in its policy has no
-    /// records and is left alone.
+    /// records and is left alone. With `inputs` the signature is a prepared
+    /// input: the attempt ends asking for it, and the next one finds it for
+    /// the same bytes.
     pub(crate) async fn record_later_version(
         &self,
         txn: &DbTxn<S>,
         context: &defra_core::RequestContext,
         version: &schema::CollectionVersion,
         previous: &schema::CollectionVersion,
+        inputs: Option<&query::prepared::PreparedInputMemo>,
     ) -> Result<()> {
         let Some(policy) = version.policy.as_ref() else {
             return Ok(());
@@ -66,8 +69,14 @@ where
             follows,
             owner: owner.to_owned(),
         };
-        let record =
-            CollectionVersionRecord::sign(body, &signer).map_err(|e| refused(e.to_string()))?;
+        let record = match inputs {
+            Some(memo) => CollectionVersionRecord::sign_prepared(body, &signer, memo)
+                .map_err(|e| refused(e.to_string()))?
+                .map_err(|request| Error::Query(query::error::QueryError::NeedsInput(request)))?,
+            None => {
+                CollectionVersionRecord::sign(body, &signer).map_err(|e| refused(e.to_string()))?
+            }
+        };
         let (cid, bytes) = record.block().map_err(|e| refused(e.to_string()))?;
         put_version(&systemstore, &txn.blockstore()?, &record, &cid, &bytes).await
     }

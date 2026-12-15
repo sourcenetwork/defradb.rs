@@ -807,7 +807,12 @@ pub(crate) async fn build_document_blocks_with_access(
 
             if let Some(signer) = signing_config {
                 tracing::debug!(field = %field_name, priority = field_priority, "Signing field block");
-                match compute_signature_prepared(&field_block, signer, prepared_inputs) {
+                match compute_signature_prepared(
+                    &field_block,
+                    signer,
+                    prepared_inputs,
+                    access.pin.is_some(),
+                ) {
                     Ok(Some((sig_cid, sig_cbor))) => {
                         blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
                         tracing::debug!(field = %field_name, sig_cid = %sig_cid, "Field block signed");
@@ -915,9 +920,12 @@ pub(crate) async fn build_document_blocks_with_access(
     access.apply(&mut composite_block);
 
     if let Some(signer) = signing_config {
-        if let Some((sig_cid, sig_cbor)) =
-            compute_signature_prepared(&composite_block, signer, prepared_inputs)?
-        {
+        if let Some((sig_cid, sig_cbor)) = compute_signature_prepared(
+            &composite_block,
+            signer,
+            prepared_inputs,
+            access.pin.is_some(),
+        )? {
             blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
             composite_block.signature = Some(sig_cid);
         }
@@ -1057,6 +1065,31 @@ pub(crate) async fn write_delete_block_with_access(
     .await
 }
 
+/// The composite, not signed yet, that [`write_composite_block`] writes on
+/// the heads `snapshot` holds: no field links, `status`, carrying `access`.
+pub(crate) fn composite_on(
+    snapshot: &DocHeadsSnapshot,
+    collection_version_id: &str,
+    access: &super::BlockAccess,
+    status: u8,
+) -> Block {
+    let composite_payload = CompositeDeltaPayload {
+        collection_version_id: collection_version_id.to_string(),
+        priority: snapshot.max_priority() + 1,
+        status,
+    };
+    // A tombstone links no encryption, as Go's: only field deltas are encrypted.
+    let mut composite_block = Block::new_with_options(
+        CrdtDelta::Composite(composite_payload),
+        snapshot.field_heads("C"),
+        vec![],
+        None,
+        None,
+    );
+    access.apply(&mut composite_block);
+    composite_block
+}
+
 /// A composite with no field links and `status` (1 for an empty block, as
 /// a stamp is, 2 for a tombstone) on the document's heads, carrying
 /// `access`.
@@ -1081,29 +1114,19 @@ pub(crate) async fn write_composite_block(
             .map_err(|error| BuildError::Message(error.to_string()))?,
     };
     let mut head_write = storage::merge::head_set::Write::default();
-    let priority: u64 = snapshot.max_priority() + 1;
-
-    let composite_heads = snapshot.field_heads("C");
-
-    let composite_payload = CompositeDeltaPayload {
-        collection_version_id: collection_version_id.to_string(),
-        priority,
-        status,
-    };
-
-    // A tombstone links no encryption, as Go's: only field deltas are encrypted.
-    let mut composite_block = Block::new_with_options(
-        CrdtDelta::Composite(composite_payload),
-        composite_heads.clone(),
-        vec![],
-        None,
-        None,
-    );
-    access.apply(&mut composite_block);
+    let mut composite_block = composite_on(&snapshot, collection_version_id, access, status);
+    let priority = composite_block.delta.priority();
+    let composite_heads = composite_block.heads.clone().unwrap_or_default();
 
     if let Some(signer) = signing_config {
-        if let Some(sig_cid) =
-            sign_block(&composite_block, signer, blockstore, prepared_inputs).await?
+        if let Some(sig_cid) = sign_block(
+            &composite_block,
+            signer,
+            blockstore,
+            prepared_inputs,
+            access.pin.is_some(),
+        )
+        .await?
         {
             composite_block.signature = Some(sig_cid);
         }

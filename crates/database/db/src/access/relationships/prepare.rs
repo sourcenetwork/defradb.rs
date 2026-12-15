@@ -9,14 +9,14 @@
 //! ends, the request signs them outside, and the next attempt finds them.
 
 use cid::Cid;
-use query::prepared::{PreparedInputKind, PreparedInputMemo, PreparedInputRequest};
+use query::prepared::{PreparedInputMemo, PreparedInputRequest};
 
 use super::body::{
     body_cid, ActionBody, BlockBody, OperationBlock, OperationBody, OperationDocument,
 };
 use super::error::{RelationshipError, Result};
 use super::intake::OperationBlocks;
-use crate::access::signed::{SignedError, Signer};
+use crate::access::signed::{signature_request, SignedError, Signer};
 
 /// An operation ready to record.
 #[derive(Clone, Debug)]
@@ -87,14 +87,7 @@ impl Unsigned {
         memo: &PreparedInputMemo,
     ) -> Result<std::result::Result<Prepared, PreparedInputRequest>> {
         let request = |bytes: Vec<u8>| -> Result<PreparedInputRequest> {
-            let input = signer
-                .request(bytes)
-                .encode()
-                .map_err(|e| self.failed(SignedError::Encode(e.to_string())))?;
-            Ok(PreparedInputRequest::new(
-                PreparedInputKind::Signature,
-                input,
-            ))
+            signature_request(signer, bytes).map_err(|e| self.failed(e))
         };
         let document_request =
             request(OperationDocument::signed_bytes(&self.document).map_err(|e| self.failed(e))?)?;

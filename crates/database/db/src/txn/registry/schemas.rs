@@ -133,14 +133,49 @@ where
         sdl: &str,
         if_exists: schema::IfExists,
     ) -> Result<Vec<schema::CollectionVersion>> {
+        let identity = Arc::new(self.db.policy_identity(context).await?);
+        // The first version of a collection with a policy is signed outside
+        // the transaction: an attempt that lacks the signature ends before it
+        // writes anything, the signature is made here, and it runs again.
+        let signatures = query::prepared::PreparedInputMemo::default();
+        loop {
+            let attempt = self
+                .add_collection_attempt(context, txn_id, sdl, if_exists, &identity, &signatures)
+                .await;
+            match attempt {
+                Err(Error::Query(query::error::QueryError::NeedsInput(request))) => {
+                    signatures
+                        .answer_wave(&request, |wave| {
+                            crate::write::prepare::resolve_inputs(&self.db, context, wave)
+                        })
+                        .await?;
+                }
+                outcome => return outcome,
+            }
+        }
+    }
+
+    /// One attempt of [`Self::add_collection`], signing with what
+    /// `signatures` holds.
+    async fn add_collection_attempt(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        sdl: &str,
+        if_exists: schema::IfExists,
+        identity: &Arc<crate::collection::identity::PolicyIdentity>,
+        signatures: &query::prepared::PreparedInputMemo,
+    ) -> Result<Vec<schema::CollectionVersion>> {
         let to_error = Error::AddCollection;
         let creator = DB::<S>::creator_of(context).map_err(to_error)?;
-        let identity = Arc::new(self.db.policy_identity(context).await?);
+        let identity = Arc::clone(identity);
+        let signatures = signatures.clone();
         let db = self.db.clone();
         let request = context.clone();
         let sdl = sdl.to_owned();
         self.in_txn(context, txn_id, move |owned| {
             let identity = Arc::clone(&identity);
+            let signatures = signatures.clone();
             Box::pin(async move {
                 let txn = owned.alone()?;
                 let allowed = db
@@ -172,8 +207,11 @@ where
                     .await
                     .map_err(to_error)?;
                 let versions = identity
-                    .sign_first_versions(&collections)
-                    .map_err(to_error)?;
+                    .sign_first_versions_prepared(&collections, &signatures)
+                    .map_err(to_error)?
+                    .map_err(|request| {
+                        Error::Query(query::error::QueryError::NeedsInput(request))
+                    })?;
                 let mut sorted = crate::collection::ops::add::existing::Sorted::new(
                     collections,
                     &existing,

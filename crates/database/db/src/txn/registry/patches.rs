@@ -20,9 +20,41 @@ where
         patch: &str,
         migration: Option<lens::LensConfig>,
     ) -> Result<()> {
+        // A later version of a collection with a policy is signed outside
+        // the transaction: the statement ends asking for the signature, which
+        // is made here, and runs again.
+        let signatures = query::prepared::PreparedInputMemo::default();
+        loop {
+            let attempt = self
+                .patch_attempt(context, txn_id, patch, migration.clone(), &signatures)
+                .await;
+            match attempt {
+                Err(Error::Query(query::error::QueryError::NeedsInput(request))) => {
+                    signatures
+                        .answer_wave(&request, |wave| {
+                            crate::write::prepare::resolve_inputs(&self.db, context, wave)
+                        })
+                        .await?;
+                }
+                outcome => return outcome,
+            }
+        }
+    }
+
+    /// One statement of a patch in transaction `txn_id`, signing with what
+    /// `signatures` holds.
+    async fn patch_attempt(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        patch: &str,
+        migration: Option<lens::LensConfig>,
+        signatures: &query::prepared::PreparedInputMemo,
+    ) -> Result<()> {
         let parsed = crate::definition::patch::validate_operations(patch);
         let db = self.db.clone();
         let request = context.clone();
+        let signatures = signatures.clone();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let raw = match parsed {
@@ -44,7 +76,15 @@ where
                 let txn = owned.alone()?;
                 let commit_token = txn.commit_token();
                 let patched = db
-                    .patch_collection_with_txn(txn, &request, &raw, migration, lens_store, None)
+                    .patch_collection_with_txn(
+                        txn,
+                        &request,
+                        &raw,
+                        migration,
+                        lens_store,
+                        None,
+                        &signatures,
+                    )
                     .await;
                 let prepared = patched.and_then(|patched| {
                     crate::definition::patch::forget_cached_collections(txn);

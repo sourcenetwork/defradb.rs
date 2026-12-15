@@ -108,7 +108,7 @@ pub(crate) fn immutable_block(
     });
     let mut block = Block::new(delta, vec![], vec![]);
     let signature = match signing_config {
-        Some(signer) => compute_signature_prepared(&block, signer, prepared_inputs)?,
+        Some(signer) => compute_signature_prepared(&block, signer, prepared_inputs, false)?,
         None => None,
     };
     block.signature = signature.as_ref().map(|(cid, _)| *cid);

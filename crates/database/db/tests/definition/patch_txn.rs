@@ -19,6 +19,7 @@ async fn patch(db: &DB<RegolithStore>, txn: &mut DbTxn<RegolithStore>, ops: Valu
         None,
         db.lens_store().clone(),
         None,
+        &query::prepared::PreparedInputMemo::default(),
     )
     .await
     .unwrap();

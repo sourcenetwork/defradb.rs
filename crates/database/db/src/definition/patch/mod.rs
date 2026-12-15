@@ -111,6 +111,7 @@ where
                             migration,
                             lens_store,
                             Some(&inputs),
+                            &inputs,
                         )
                         .await
                     })
@@ -149,6 +150,7 @@ where
         migration: Option<lens::LensConfig>,
         lens_store: std::sync::Arc<dyn lens::TransformStore>,
         inputs: Option<&PreparedInputMemo>,
+        signatures: &PreparedInputMemo,
     ) -> Result<Patched> {
         let old_versions = self.get_all_collection_versions_with_txn(txn).await?;
         let versions: RapidHashMap<String, CollectionVersion> = old_versions
@@ -371,6 +373,7 @@ where
                     context,
                     VersionWriteOptions {
                         is_active_explicitly_set: patched.is_active_explicitly_set,
+                        inputs: Some(signatures.clone()),
                         lens_store: lens_store.clone(),
                     },
                     migration.take(),

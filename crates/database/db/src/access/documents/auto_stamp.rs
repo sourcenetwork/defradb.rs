@@ -7,6 +7,13 @@
 //! create is tentative has no stamps, and one the node does not finalize is
 //! left alone. An empty block received is never stamped again, so two
 //! authorities do not stamp each other's stamps.
+//!
+//! The stamp's signature is made outside the transaction that writes it: the
+//! plan reads each document's heads and the log's heads from a snapshot,
+//! builds the stamp and signs it with the node's key. The transaction writes
+//! the stamp only when it reads the same heads, so it finds a signature for
+//! the exact bytes; otherwise the document stays owed and the next plan signs
+//! the stamp on the heads it reads then.
 
 use std::sync::Arc;
 
@@ -14,12 +21,16 @@ use datastore::{BasicTxn, NamespaceView};
 use defra_core::block::Block;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use defra_core::RequestContext;
+use query::prepared::PreparedInputMemo;
 use storage::corekv::{AppendLog, Store};
 
 use super::error::{DocumentError, Result};
 use super::settle::{settle, Incoming};
 use crate::access::relationships::{current, writing_heads, Stores};
-use crate::block::builder::{write_composite_block, BlockAccess};
+use crate::access::signed::{signature_request, Signer};
+use crate::block::builder::{
+    composite_on, write_composite_block, BlockAccess, BuildError, DocHeadsSnapshot,
+};
 use crate::collection::loader::load_collection_from_systemstore;
 use crate::database::DB;
 use crate::owed::{
@@ -90,6 +101,8 @@ pub(crate) struct Plan {
     context: RequestContext,
     author: String,
     requests: Requests,
+    /// The signatures of the stamps on the heads the plan read.
+    signatures: PreparedInputMemo,
 }
 
 impl<S> Kind<S> for AutoStamp
@@ -132,22 +145,6 @@ where
         let Some(node) = db.node_did() else {
             return Ok(Planned::Nothing);
         };
-        let snapshot = db.new_txn(true).await?;
-        let entries = async {
-            first_page(
-                &snapshot.datastore()?,
-                &log(target.collection_short_id),
-                page.size.entries(),
-            )
-            .await
-            .map_err(|e| crate::Error::Other(e.to_string()))
-        }
-        .await;
-        let _ = snapshot.discard();
-        let entries = entries?;
-        if entries.is_empty() {
-            return Ok(Planned::Nothing);
-        }
         let context = db
             .policy_context(
                 &collection,
@@ -156,12 +153,30 @@ where
             .map_err(|e| crate::Error::Other(e.to_string()))?;
         let author =
             DB::<S>::written_by(&context).map_err(|e| crate::Error::Other(e.to_string()))?;
+        let snapshot = db.new_txn(true).await?;
+        let planned = async {
+            let entries = first_page(
+                &snapshot.datastore()?,
+                &log(target.collection_short_id),
+                page.size.entries(),
+            )
+            .await
+            .map_err(|e| crate::Error::Other(e.to_string()))?;
+            let mut docs: Vec<u64> = entries.iter().map(|(_, doc)| *doc).collect();
+            docs.sort_unstable();
+            docs.dedup();
+            docs.retain(|doc| !page.skip.contains(doc));
+            let signatures = sign_stamps(&snapshot, &collection, &context, &docs).await?;
+            Ok::<_, DocumentError>((entries, docs, signatures))
+        }
+        .await;
+        let _ = snapshot.discard();
+        let (entries, docs, signatures) = planned?;
+        if entries.is_empty() {
+            return Ok(Planned::Nothing);
+        }
         let mut positions: Vec<u64> = entries.iter().map(|(at, _)| *at).collect();
         positions.sort_unstable();
-        let mut docs: Vec<u64> = entries.into_iter().map(|(_, doc)| doc).collect();
-        docs.sort_unstable();
-        docs.dedup();
-        docs.retain(|doc| !page.skip.contains(doc));
         Ok(Planned::Apply(Plan {
             name: label.to_owned(),
             short_id: target.collection_short_id,
@@ -170,6 +185,7 @@ where
             context,
             author,
             requests: db.owed.requests.clone(),
+            signatures,
         }))
     }
 
@@ -192,6 +208,7 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
     let blockstore = txn.blockstore();
     let headstore = txn.headstore();
     let mut worked = Worked::default();
+    let mut carry = Vec::new();
     let collection = load_collection_from_systemstore(&systemstore, &plan.name).await?;
     let policy = collection
         .as_ref()
@@ -200,8 +217,8 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
         let stores = Stores::of(&systemstore);
         let cached = current(&stores, &policy.id).await?;
         for &doc in &plan.docs {
-            worked.moved.push(doc);
             let Some(doc_id) = crate::docid::map::get_doc_id(&systemstore, doc).await? else {
+                worked.moved.push(doc);
                 continue;
             };
             let object = doc_id.clone();
@@ -211,6 +228,7 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
                     .holds_permission(&object, &plan.author, relationship_log::FINALIZE)
                     .unwrap_or(false);
             if !finalizes {
+                worked.moved.push(doc);
                 continue;
             }
             let heads = writing_heads(&stores, &policy.id).await?;
@@ -226,13 +244,22 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
                 collection.version_id(),
                 plan.context.signing(),
                 None,
-                None,
+                Some(&plan.signatures),
                 None,
                 &access,
                 1,
             )
-            .await
-            .map_err(|e| crate::Error::Other(e.to_string()))?;
+            .await;
+            let written = match written {
+                Ok(written) => written,
+                // The heads moved since the plan signed: owed again.
+                Err(BuildError::NeedsInput(_)) => {
+                    carry.push(doc);
+                    continue;
+                }
+                Err(e) => return Err(crate::Error::Other(e.to_string()).into()),
+            };
+            worked.moved.push(doc);
             crate::docid::map::set_block_doc_id_mapping(
                 &systemstore,
                 &written.cid.to_string(),
@@ -263,6 +290,13 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
         worked.moved.extend(plan.docs.iter().copied());
     }
     let log = log(plan.short_id);
+    worked.carried = !carry.is_empty();
+    for doc in carry {
+        datastore
+            .append(&log, &doc.to_be_bytes(), None)
+            .await
+            .map_err(crate::Error::from)?;
+    }
     let mut runs: Vec<std::ops::RangeInclusive<u64>> = Vec::new();
     for &position in &plan.positions {
         match runs.last_mut() {
@@ -278,6 +312,49 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
     }
     worked.progressed = true;
     Ok(worked)
+}
+
+/// The signatures, by the key `context` signs with, of the stamps on `docs`
+/// of `collection` as `snapshot` reads their heads and the log's: made here,
+/// outside the transaction that writes them.
+async fn sign_stamps<S>(
+    snapshot: &crate::txn::DbTxn<S>,
+    collection: &crate::collection::Collection,
+    context: &RequestContext,
+    docs: &[u64],
+) -> Result<PreparedInputMemo>
+where
+    S: Store,
+{
+    let signatures = PreparedInputMemo::default();
+    let (Some(policy), Some(signer)) = (
+        collection.schema().policy.as_ref(),
+        context.signing().cloned().and_then(Signer::from_config),
+    ) else {
+        return Ok(signatures);
+    };
+    let systemstore = snapshot.systemstore()?;
+    let headstore = snapshot.headstore()?;
+    let heads = writing_heads(&Stores::of(&systemstore), &policy.id).await?;
+    let access = BlockAccess {
+        pin: Some(heads.iter().map(ToString::to_string).collect()),
+        attested: context.attested().map(str::to_owned),
+    };
+    let failed = |e: String| DocumentError::from(crate::Error::Other(e));
+    for &doc in docs {
+        let held = DocHeadsSnapshot::load(&headstore, doc)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        let stamp = composite_on(&held, collection.version_id(), &access, 1);
+        let bytes = stamp.to_dag_cbor().map_err(|e| failed(e.to_string()))?;
+        let request =
+            signature_request(&signer, bytes.clone()).map_err(|e| failed(e.to_string()))?;
+        let value = signer
+            .sign_value(&bytes)
+            .map_err(|e| failed(e.to_string()))?;
+        signatures.insert(request, value);
+    }
+    Ok(signatures)
 }
 
 impl<S> DB<S>

@@ -68,8 +68,14 @@ pub(crate) async fn write_collection_block_with_inputs(
 
     // Sign the collection block if a signer is available
     if let Some(signer) = signing_config {
-        if let Some(sig_cid) =
-            sign_block(&collection_block, signer, blockstore, prepared_inputs).await?
+        if let Some(sig_cid) = sign_block(
+            &collection_block,
+            signer,
+            blockstore,
+            prepared_inputs,
+            false,
+        )
+        .await?
         {
             collection_block.signature = Some(sig_cid);
         }

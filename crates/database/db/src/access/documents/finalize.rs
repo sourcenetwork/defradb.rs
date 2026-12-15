@@ -2,12 +2,19 @@
 //! the log's heads, by a finalizer of the document. In a document whose
 //! create is final it is a stamp, and vouches for every block beneath it
 //! whose author its pinned view accepts as a writer.
+//!
+//! The block's bytes come from the transaction's reads (the heads), so its
+//! signature is a prepared input: an attempt that finds none for the exact
+//! bytes ends, the key signs them outside the transaction, and the attempt
+//! runs again.
 
 use std::sync::Arc;
 
 use cid::Cid;
 use defra_core::block::Block;
 use defra_core::RequestContext;
+use query::error::QueryError;
+use query::prepared::PreparedInputMemo;
 use storage::corekv::Store;
 
 use super::settle::Incoming;
@@ -40,15 +47,53 @@ where
             .map_err(|e| crate::Error::Other(e.to_string()))?;
         let author = Self::written_by(&context).map_err(|e| crate::Error::Other(e.to_string()))?;
         let doc_id = doc_id.to_owned();
+        let inputs = PreparedInputMemo::default();
+        loop {
+            match self
+                .finalize_attempt(&collection, &context, &policy_id, &doc_id, &author, &inputs)
+                .await
+            {
+                Err(crate::Error::Query(QueryError::NeedsInput(request))) => {
+                    inputs
+                        .answer_wave(&request, |wave| {
+                            crate::write::prepare::resolve_inputs(self, &context, wave)
+                        })
+                        .await?;
+                }
+                outcome => return outcome,
+            }
+        }
+    }
+
+    /// One attempt of [`Self::finalize_document`], signing with what
+    /// `inputs` holds.
+    async fn finalize_attempt(
+        self: &Arc<Self>,
+        collection: &crate::collection::Collection,
+        context: &RequestContext,
+        policy_id: &str,
+        doc_id: &str,
+        author: &str,
+        inputs: &PreparedInputMemo,
+    ) -> crate::Result<Cid> {
         let db = Arc::clone(self);
+        let (collection, context, policy_id, doc_id, author, inputs) = (
+            collection.clone(),
+            context.clone(),
+            policy_id.to_owned(),
+            doc_id.to_owned(),
+            author.to_owned(),
+            inputs.clone(),
+        );
         self.transact_db(move |txn| {
-            let (db, collection, context, policy_id, doc_id, author) = (
+            let (db, collection, context, policy_id, doc_id, author, inputs) = (
                 db.clone(),
                 collection.clone(),
                 context.clone(),
                 policy_id.clone(),
                 doc_id.clone(),
                 author.clone(),
+                inputs.clone(),
             );
             Box::pin(async move {
                 let systemstore = txn.systemstore()?;
@@ -68,13 +113,13 @@ where
                     collection.version_id(),
                     context.signing(),
                     None,
-                    None,
+                    Some(&inputs),
                     None,
                     &access,
                     1,
                 )
                 .await
-                .map_err(|e| crate::Error::Other(e.to_string()))?;
+                .map_err(|e| crate::Error::Query(e.into_query_error()))?;
                 crate::docid::map::set_block_doc_id_mapping(
                     &systemstore,
                     &written.cid.to_string(),

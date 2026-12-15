@@ -45,7 +45,7 @@ pub use verified_client_mutation::{
     ClientMutationEvidence, VerifiedClientMutation, VerifiedMutationError,
 };
 pub(crate) use write::{
-    build_document_blocks, build_document_blocks_with_access, write_composite_block,
+    build_document_blocks, build_document_blocks_with_access, composite_on, write_composite_block,
     write_delete_block_with_access, write_delete_block_with_inputs,
     write_document_blocks_with_inputs,
 };
@@ -309,17 +309,22 @@ pub fn compute_signature(
 }
 
 /// Compute or request a signature using the exact-input memo for the active
-/// autocommit request. Local signing and non-requested paths retain the normal
-/// synchronous behavior.
+/// request. A remote signer is always asked through the memo; a local key is
+/// asked through it when `prepared` says the block's bytes come from the
+/// transaction's reads (a block of a document under a policy, which pins the
+/// log), so the key signs outside the transaction and the attempt runs again.
+/// Every other path signs here, as it always has.
 fn compute_signature_prepared(
     block: &Block,
     signer: &SigningConfig,
     inputs: Option<&query::prepared::PreparedInputMemo>,
+    prepared: bool,
 ) -> Result<Option<(Cid, Bytes)>, BuildError> {
-    if signer.remote_signer.is_none() || inputs.is_none() {
+    let remote = signer.remote_signer.is_some();
+    let Some(inputs) = inputs.filter(|_| remote || prepared) else {
         return compute_signature(block, signer)
             .map_err(|error| BuildError::Message(error.to_string()));
-    }
+    };
     let is_field = block.delta.field().is_some();
     if is_field && block.delta.priority() > 1 {
         return Ok(None);
@@ -357,7 +362,6 @@ fn compute_signature_prepared(
     // A miss is noted and the pass goes on: every signature of a wave is
     // asked for at once.
     let response = inputs
-        .expect("checked above")
         .get_or_want(&request)
         .ok_or(BuildError::NeedsInput(request))?;
     let signature = Signature::new(
@@ -382,8 +386,10 @@ pub(crate) async fn sign_block(
     signer: &SigningConfig,
     blockstore: &NamespaceView,
     inputs: Option<&query::prepared::PreparedInputMemo>,
+    prepared: bool,
 ) -> Result<Option<Cid>, BuildError> {
-    let Some((sig_cid, sig_cbor)) = compute_signature_prepared(block, signer, inputs)? else {
+    let Some((sig_cid, sig_cbor)) = compute_signature_prepared(block, signer, inputs, prepared)?
+    else {
         return Ok(None);
     };
 
@@ -588,7 +594,7 @@ mod prepared_signature_tests {
         let memo = query::prepared::PreparedInputMemo::default();
         let parent_a = generate_cid_from_bytes(b"parent-a").unwrap();
         let first = block(Some(parent_a));
-        let request = match compute_signature_prepared(&first, &signer, Some(&memo)) {
+        let request = match compute_signature_prepared(&first, &signer, Some(&memo), false) {
             Err(BuildError::NeedsInput(request)) => request,
             other => panic!("expected deferred signature, got {other:?}"),
         };
@@ -616,16 +622,56 @@ mod prepared_signature_tests {
         let signature = input.resolve(&signer).unwrap();
         assert_eq!(remote.0.load(Ordering::SeqCst), 1);
         memo.insert(request.clone(), std::sync::Arc::<[u8]>::from(signature));
-        assert!(compute_signature_prepared(&first, &signer, Some(&memo)).is_ok());
+        assert!(compute_signature_prepared(&first, &signer, Some(&memo), false).is_ok());
         assert_eq!(remote.0.load(Ordering::SeqCst), 1);
 
         let parent_b = generate_cid_from_bytes(b"parent-b").unwrap();
         let changed = block(Some(parent_b));
-        let changed_request = match compute_signature_prepared(&changed, &signer, Some(&memo)) {
-            Err(BuildError::NeedsInput(request)) => request,
-            other => panic!("changed head must request a new signature, got {other:?}"),
-        };
+        let changed_request =
+            match compute_signature_prepared(&changed, &signer, Some(&memo), false) {
+                Err(BuildError::NeedsInput(request)) => request,
+                other => panic!("changed head must request a new signature, got {other:?}"),
+            };
         assert_ne!(request, changed_request);
+    }
+
+    /// A block whose bytes come from a transaction's reads (under a policy)
+    /// is signed by a local key outside the attempt: the attempt asks, the
+    /// signature is made for the exact bytes, and the next attempt finds it.
+    /// Any other block is signed in place, as before.
+    #[test]
+    fn a_local_key_signs_a_prepared_block_outside_the_attempt() {
+        let identity =
+            identity::RawIdentity::from_private_key(crypto::generate_ed25519().unwrap()).unwrap();
+        let signer = crate::access::signed::Signer::from_identity(&identity).unwrap();
+        let config = signer.config().clone();
+        let memo = query::prepared::PreparedInputMemo::default();
+        let pinned = block(Some(generate_cid_from_bytes(b"parent").unwrap()));
+
+        assert!(matches!(
+            compute_signature_prepared(&pinned, &config, Some(&memo), false),
+            Ok(Some(_))
+        ));
+        assert!(memo.is_empty());
+
+        let request = match compute_signature_prepared(&pinned, &config, Some(&memo), true) {
+            Err(BuildError::NeedsInput(request)) => request,
+            other => panic!("expected a prepared signature, got {other:?}"),
+        };
+        let input =
+            defra_core::signing::RemoteSignatureInput::decode(request.exact_request()).unwrap();
+        assert!(signer.answers(&input));
+        memo.insert(request, signer.sign_value(&input.data).unwrap());
+        let (_, signature) = compute_signature_prepared(&pinned, &config, Some(&memo), true)
+            .unwrap()
+            .unwrap();
+        let (_, inline) = compute_signature_prepared(&pinned, &config, None, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            signature, inline,
+            "ed25519 signs the same bytes the same way"
+        );
     }
 
     #[test]

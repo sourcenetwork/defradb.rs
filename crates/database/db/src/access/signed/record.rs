@@ -1,5 +1,6 @@
 use cid::Cid;
 use defra_core::block::Signature;
+use query::prepared::{PreparedInputKind, PreparedInputMemo, PreparedInputRequest};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,25 @@ where
     pub fn sign(body: T, signer: &Signer) -> Result<Self, SignedError> {
         let signature = signer.sign(&body_bytes(&body)?)?;
         Ok(Self { body, signature })
+    }
+
+    /// `body` signed with the signature `memo` holds for its bytes under
+    /// `signer`'s key, or the request for that signature when it holds none:
+    /// the attempt ends, the request signs outside its transaction, and the
+    /// next attempt finds the signature for the same bytes.
+    pub fn sign_prepared(
+        body: T,
+        signer: &Signer,
+        memo: &PreparedInputMemo,
+    ) -> Result<Result<Self, PreparedInputRequest>, SignedError> {
+        let request = signature_request(signer, body_bytes(&body)?)?;
+        Ok(match memo.get_or_want(&request) {
+            Some(value) => Ok(Self {
+                body,
+                signature: signer.signature(value.to_vec()),
+            }),
+            None => Err(request),
+        })
     }
 
     /// The bytes a signature of `body` covers.
@@ -48,6 +68,22 @@ where
     pub fn signer(&self) -> Result<String, SignedError> {
         verify(&body_bytes(&self.body)?, &self.signature)
     }
+}
+
+/// The prepared input a signature over `bytes` by `signer` is asked for
+/// under, and found by.
+pub fn signature_request(
+    signer: &Signer,
+    bytes: Vec<u8>,
+) -> Result<PreparedInputRequest, SignedError> {
+    let input = signer
+        .request(bytes)
+        .encode()
+        .map_err(|e| SignedError::Encode(e.to_string()))?;
+    Ok(PreparedInputRequest::new(
+        PreparedInputKind::Signature,
+        input,
+    ))
 }
 
 fn body_bytes<T>(body: &T) -> Result<Vec<u8>, SignedError>

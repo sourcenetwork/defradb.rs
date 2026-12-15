@@ -4,6 +4,8 @@ use rapidhash::{HashMapExt as _, RapidHashMap};
 use schema::CollectionVersion;
 use storage::corekv::Store;
 
+use query::prepared::{PreparedInputMemo, PreparedInputRequest};
+
 use super::{CollectionVersionRecord, VersionBody};
 use crate::access::dac::revision::{held_chain, held_policies, PolicyChain};
 use crate::access::signed::Signer;
@@ -109,9 +111,30 @@ impl PolicyIdentity {
         &self,
         collections: &[CollectionVersion],
     ) -> Result<Vec<SignedVersion>, AddCollectionError> {
+        self.sign_first_versions_with(collections, None)
+            .map(|signed| signed.unwrap_or_default())
+    }
+
+    /// [`Self::sign_first_versions`] with the signatures `memo` holds, for a
+    /// definition made inside a transaction; the request for one it lacks,
+    /// for the caller to sign outside the transaction and run again.
+    pub(crate) fn sign_first_versions_prepared(
+        &self,
+        collections: &[CollectionVersion],
+        memo: &PreparedInputMemo,
+    ) -> Result<Result<Vec<SignedVersion>, PreparedInputRequest>, AddCollectionError> {
+        self.sign_first_versions_with(collections, Some(memo))
+    }
+
+    fn sign_first_versions_with(
+        &self,
+        collections: &[CollectionVersion],
+        memo: Option<&PreparedInputMemo>,
+    ) -> Result<Result<Vec<SignedVersion>, PreparedInputRequest>, AddCollectionError> {
         let mut signed = Vec::new();
+        let mut missing = None;
         if !self.enabled {
-            return Ok(signed);
+            return Ok(Ok(signed));
         }
         for collection in collections {
             let Some(policy) = &collection.policy else {
@@ -170,8 +193,21 @@ impl PolicyIdentity {
                 follows: None,
                 owner: signer.did().to_owned(),
             };
-            let record = CollectionVersionRecord::sign(body, signer)
-                .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
+            let record = match memo {
+                Some(memo) => {
+                    match CollectionVersionRecord::sign_prepared(body, signer, memo)
+                        .map_err(|e| AddCollectionError::Policy(e.to_string()))?
+                    {
+                        Ok(record) => record,
+                        Err(request) => {
+                            missing.get_or_insert(request);
+                            continue;
+                        }
+                    }
+                }
+                None => CollectionVersionRecord::sign(body, signer)
+                    .map_err(|e| AddCollectionError::Policy(e.to_string()))?,
+            };
             let (cid, bytes) = record
                 .block()
                 .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
@@ -183,6 +219,10 @@ impl PolicyIdentity {
                 bytes,
             });
         }
-        Ok(signed)
+        // Every miss was noted as wanted, so one wave answers them all.
+        Ok(match missing {
+            Some(request) => Err(request),
+            None => Ok(signed),
+        })
     }
 }

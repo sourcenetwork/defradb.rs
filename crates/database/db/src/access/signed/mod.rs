@@ -8,5 +8,5 @@ mod record;
 mod signer;
 
 pub use error::SignedError;
-pub use record::Signed;
+pub use record::{signature_request, Signed};
 pub use signer::Signer;
