@@ -485,6 +485,11 @@ reads describes the change.
   Leave it out and name it in what you report.
 - An agent pushes, opens PRs, comments, adds or removes labels, and submits reviews on GitHub only when
   it was asked to.
+- Every PR resolves an issue (`Resolves #N`); a phase of a larger issue gets its own sub-issue first,
+  linked from the parent, and its PR resolves that sub-issue.
+- Phased work is a stack: each phase branches off the one below and its PR targets that branch. Keep
+  the stack linear with cascading rebases from main, never a merge commit.
+- A PR that replaces another closes the old one in the same step, with a `Superseded by #N` comment.
 
 ### Running the tests
 
@@ -516,17 +521,31 @@ an item that could not be checked says so in the PR body.
 - A test that waits for something waits on a signal under a deadline, never a sleep.
 - The description follows `.github/pull_request_template.md` and has a `## TLDR` section right after
   `## Relevant issue(s)`: a short prose paragraph saying what the PR does, with no list of PRs or files.
+- "How has this been tested?" lists what was actually run and says plainly what was left to CI.
 - The body matches the final head: every name in it greps, every count is recounted, every behaviour
-  change is listed, and its base and stacking claims are true.
+  change is listed, and its base and stacking claims are true. After a rebase or a port, update the
+  parts that describe changed files or wiring.
 - After the final rebase, the "Before Committing" checks pass again and the diff adds none of section 8's
   prohibited items (tokio, `std::sync`'s locks, `std::collections::HashMap`, inline trait bounds). A test
   that needs an optional binary or environment variable skips cleanly without it.
+
+### Readiness, batches and CI
+
+- A PR is ready to merge only with no unresolved review thread, no failing or pending check and no
+  conflict. Green CI alone is not ready: review bots post `todo:` and `question:` as plain comments.
+- A PR labelled `DO NOT MERGE` never goes into a batch or the merge queue; check the label again right
+  before adding it.
+- A PR labelled `human review` goes into a batch only after a person has actually reviewed it.
+- Don't rebase an approved PR onto main unless it conflicts: a batch absorbs being behind, and a rebase
+  makes the approval stale.
+- Keep CI on a single PR to what answers a question: no rerun or repeated push just to see a run pass.
 
 ## 10. Reviewing Pull Requests
 
 - Review by reading first. A suspected defect is settled with the smallest test that shows it, in a
   worktree at the PR head: a failure is a blocking comment quoting the test and its output, a pass drops
   the suspicion. CI runs the builds, clippy and the suites.
+- Draft PRs are not reviewed unless someone asks for that one.
 - Apply section 8 to the diff: a behaviour change missing its requirement, or its tagged test, gets a
   blocking comment naming what is missing, with the same exemptions, and the reviewer checks that an
   exemption a PR claims holds. A requirement only a crate-level test can prove is tagged there and
