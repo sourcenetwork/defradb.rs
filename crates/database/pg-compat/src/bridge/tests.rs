@@ -3,6 +3,67 @@ use schema::ScalarKind;
 
 use super::*;
 
+#[test]
+fn returning_qualifiers_and_aliases_are_graphql_fields() {
+    assert_eq!(
+        crate::encode::extract_requested_fields("result: status orderid"),
+        ["result:status", "orderid"]
+    );
+    for (returning, selection) in [
+        ("Orders.STATUS", "status"),
+        ("STATUS AS Result", "result: status"),
+        ("Orders.STATUS AS \"Result\"", "Result: status"),
+    ] {
+        let SqlStatement::Mutation { graphql, .. } = sql_to_graphql(&format!(
+            "INSERT INTO Orders (STATUS) VALUES ('new') RETURNING {returning}"
+        ))
+        .unwrap() else {
+            panic!("expected mutation")
+        };
+        assert!(
+            graphql.ends_with(&format!("{{ {selection} }} }}")),
+            "{graphql}"
+        );
+    }
+}
+
+#[test]
+fn folded_ddl_fields_match_primary_keys() {
+    let SqlStatement::CreateTable {
+        sdl,
+        primary_key_columns,
+        ..
+    } = sql_to_graphql("CREATE TABLE Orders (OrderID TEXT PRIMARY KEY)").unwrap()
+    else {
+        panic!("expected table definition")
+    };
+    assert_eq!(primary_key_columns, ["orderid"]);
+    assert!(sdl.contains("orderid: String"), "{sdl}");
+}
+
+#[test]
+fn synthetic_alias_description_matches_its_result() {
+    let fields = crate::encode::describe_synthetic_query("SELECT 1 AS Foo, 2 AS \"Bar\"");
+    assert_eq!(fields[0].name(), "foo");
+    assert_eq!(fields[1].name(), "Bar");
+}
+
+#[test]
+fn folded_upsert_keeps_its_key_filter() {
+    let SqlStatement::Upsert { check_graphql, update_graphql, insert_graphql, .. } =
+        sql_to_graphql("INSERT INTO Orders (ID, STATUS) VALUES ('one', 'new') ON CONFLICT (Id) DO UPDATE SET STATUS = 'new'").unwrap()
+    else { panic!("expected upsert") };
+    assert!(
+        check_graphql.contains("filter: {id: {_eq: \"one\"}}"),
+        "{check_graphql}"
+    );
+    assert!(
+        update_graphql.contains("filter: {id: {_eq: \"one\"}}"),
+        "{update_graphql}"
+    );
+    assert!(insert_graphql.contains("id: \"one\""), "{insert_graphql}");
+}
+
 // ── SELECT tests ──
 
 #[test]
@@ -10,7 +71,7 @@ fn simple_select_all() {
     let stmt = sql_to_graphql("SELECT name, age FROM User").unwrap();
     assert_eq!(
         stmt,
-        SqlStatement::Query("query { User { name age } }".into())
+        SqlStatement::Query("query { user { name age } }".into())
     );
 }
 
@@ -19,7 +80,7 @@ fn select_with_where() {
     let stmt = sql_to_graphql("SELECT name FROM User WHERE age > 25").unwrap();
     assert_eq!(
         stmt,
-        SqlStatement::Query("query { User(filter: {age: {_gt: 25}}) { name } }".into())
+        SqlStatement::Query("query { user(filter: {age: {_gt: 25}}) { name } }".into())
     );
 }
 
@@ -28,7 +89,7 @@ fn select_with_order() {
     let stmt = sql_to_graphql("SELECT name FROM User ORDER BY name").unwrap();
     assert_eq!(
         stmt,
-        SqlStatement::Query("query { User(order: {name: ASC}) { name } }".into())
+        SqlStatement::Query("query { user(order: {name: ASC}) { name } }".into())
     );
 }
 
@@ -37,7 +98,7 @@ fn select_with_limit_offset() {
     let stmt = sql_to_graphql("SELECT name FROM User LIMIT 10 OFFSET 5").unwrap();
     assert_eq!(
         stmt,
-        SqlStatement::Query("query { User(limit: 10, offset: 5) { name } }".into())
+        SqlStatement::Query("query { user(limit: 10, offset: 5) { name } }".into())
     );
 }
 
@@ -46,7 +107,7 @@ fn select_with_string_where() {
     let stmt = sql_to_graphql("SELECT name FROM User WHERE name = 'Alice'").unwrap();
     assert_eq!(
         stmt,
-        SqlStatement::Query("query { User(filter: {name: {_eq: \"Alice\"}}) { name } }".into())
+        SqlStatement::Query("query { user(filter: {name: {_eq: \"Alice\"}}) { name } }".into())
     );
 }
 
@@ -76,11 +137,11 @@ fn insert_single_row() {
             kind,
         } => {
             assert_eq!(kind, MutationKind::Insert);
-            assert_eq!(table_name, "User");
-            assert_eq!(mutation_name, "add_User");
+            assert_eq!(table_name, "user");
+            assert_eq!(mutation_name, "add_user");
             assert_eq!(
                 graphql,
-                "mutation { add_User(input: {name: \"Alice\", age: 30}) { _docID } }"
+                "mutation { add_user(input: {name: \"Alice\", age: 30}) { _docID } }"
             );
         }
         _ => panic!("expected Mutation"),
@@ -214,11 +275,11 @@ fn update_with_where() {
             kind,
         } => {
             assert_eq!(kind, MutationKind::Update);
-            assert_eq!(table_name, "User");
-            assert_eq!(mutation_name, "update_User");
+            assert_eq!(table_name, "user");
+            assert_eq!(mutation_name, "update_user");
             assert_eq!(
                 graphql,
-                "mutation { update_User(filter: {name: {_eq: \"Alice\"}}, input: {age: 31, name: \"Bob\"}) { _docID } }"
+                "mutation { update_user(filter: {name: {_eq: \"Alice\"}}, input: {age: 31, name: \"Bob\"}) { _docID } }"
             );
         }
         _ => panic!("expected Mutation"),
@@ -246,7 +307,7 @@ fn update_without_where() {
             assert_eq!(kind, MutationKind::Update);
             assert_eq!(
                 graphql,
-                "mutation { update_User(input: {age: 0}) { _docID } }"
+                "mutation { update_user(input: {age: 0}) { _docID } }"
             );
         }
         _ => panic!("expected Mutation"),
@@ -274,11 +335,11 @@ fn delete_with_where() {
             kind,
         } => {
             assert_eq!(kind, MutationKind::Delete);
-            assert_eq!(table_name, "User");
-            assert_eq!(mutation_name, "delete_User");
+            assert_eq!(table_name, "user");
+            assert_eq!(mutation_name, "delete_user");
             assert_eq!(
                 graphql,
-                "mutation { delete_User(filter: {name: {_eq: \"Alice\"}}) { _docID } }"
+                "mutation { delete_user(filter: {name: {_eq: \"Alice\"}}) { _docID } }"
             );
         }
         _ => panic!("expected Mutation"),
@@ -303,7 +364,7 @@ fn delete_without_where() {
     match stmt {
         SqlStatement::Mutation { graphql, kind, .. } => {
             assert_eq!(kind, MutationKind::Delete);
-            assert_eq!(graphql, "mutation { delete_User { _docID } }");
+            assert_eq!(graphql, "mutation { delete_user { _docID } }");
         }
         _ => panic!("expected Mutation"),
     }
@@ -326,60 +387,60 @@ fn begin_commit_discard() {
 
 #[test]
 fn substitute_string_param() {
-    let sql = "SELECT * FROM users WHERE name = $1";
+    let sql = "SELECT * FROM Users WHERE name = $1";
     let result = substitute_params(sql, &[Some("Alice".into())]);
-    assert_eq!(result, "SELECT * FROM users WHERE name = 'Alice'");
+    assert_eq!(result, "SELECT * FROM Users WHERE name = 'Alice'");
 }
 
 #[test]
 fn substitute_numeric_param() {
-    let sql = "SELECT * FROM users WHERE age > $1";
+    let sql = "SELECT * FROM Users WHERE age > $1";
     let result = substitute_params(sql, &[Some("25".into())]);
-    assert_eq!(result, "SELECT * FROM users WHERE age > 25");
+    assert_eq!(result, "SELECT * FROM Users WHERE age > 25");
 }
 
 #[test]
 fn substitute_null_param() {
-    let sql = "INSERT INTO users (name) VALUES ($1)";
+    let sql = "INSERT INTO Users (name) VALUES ($1)";
     let result = substitute_params(sql, &[None]);
-    assert_eq!(result, "INSERT INTO users (name) VALUES (NULL)");
+    assert_eq!(result, "INSERT INTO Users (name) VALUES (NULL)");
 }
 
 #[test]
 fn substitute_multiple_params() {
-    let sql = "INSERT INTO users (name, age) VALUES ($1, $2)";
+    let sql = "INSERT INTO Users (name, age) VALUES ($1, $2)";
     let result = substitute_params(sql, &[Some("Bob".into()), Some("30".into())]);
-    assert_eq!(result, "INSERT INTO users (name, age) VALUES ('Bob', 30)");
+    assert_eq!(result, "INSERT INTO Users (name, age) VALUES ('Bob', 30)");
 }
 
 #[test]
 fn substitute_escapes_quotes() {
-    let sql = "SELECT * FROM users WHERE name = $1";
+    let sql = "SELECT * FROM Users WHERE name = $1";
     let result = substitute_params(sql, &[Some("O'Brien".into())]);
-    assert_eq!(result, "SELECT * FROM users WHERE name = 'O''Brien'");
+    assert_eq!(result, "SELECT * FROM Users WHERE name = 'O''Brien'");
 }
 
 #[test]
 fn substitute_no_params() {
-    let sql = "SELECT * FROM users";
+    let sql = "SELECT * FROM Users";
     let result = substitute_params(sql, &[]);
-    assert_eq!(result, "SELECT * FROM users");
+    assert_eq!(result, "SELECT * FROM Users");
 }
 
 #[test]
 fn substitute_boolean_param() {
-    let sql = "SELECT * FROM users WHERE active = $1";
+    let sql = "SELECT * FROM Users WHERE active = $1";
     let result = substitute_params(sql, &[Some("true".into())]);
-    assert_eq!(result, "SELECT * FROM users WHERE active = true");
+    assert_eq!(result, "SELECT * FROM Users WHERE active = true");
 }
 
 #[test]
 fn count_params_basic() {
     assert_eq!(
-        count_params("SELECT * FROM users WHERE name = $1 AND age > $2"),
+        count_params("SELECT * FROM Users WHERE name = $1 AND age > $2"),
         2
     );
-    assert_eq!(count_params("SELECT * FROM users"), 0);
+    assert_eq!(count_params("SELECT * FROM Users"), 0);
     assert_eq!(
         count_params("INSERT INTO t (a, b, c) VALUES ($1, $2, $3)"),
         3
@@ -389,7 +450,7 @@ fn count_params_basic() {
 #[test]
 fn extract_table_from_select() {
     assert_eq!(
-        extract_table_from_sql("SELECT name FROM users WHERE id = 1"),
+        extract_table_from_sql("SELECT name FROM Users WHERE id = 1"),
         Some("users".into())
     );
 }
@@ -397,7 +458,7 @@ fn extract_table_from_select() {
 #[test]
 fn extract_table_from_insert() {
     assert_eq!(
-        extract_table_from_sql("INSERT INTO users (name) VALUES ('a')"),
+        extract_table_from_sql("INSERT INTO Users (name) VALUES ('a')"),
         Some("users".into())
     );
 }

@@ -3,6 +3,7 @@ use sqlparser::ast::{
 };
 
 use crate::error::PgCompatError;
+use crate::identifier::FoldedIdent as _;
 
 use super::aggregate;
 use super::expr::{translate_limit_expr, translate_order, translate_where};
@@ -81,7 +82,7 @@ pub(crate) fn join_selection(
         match item {
             SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
                 let alias = match item {
-                    SelectItem::ExprWithAlias { alias, .. } => Some(alias.value.clone()),
+                    SelectItem::ExprWithAlias { alias, .. } => Some(alias.folded()),
                     _ => None,
                 };
                 if !group_columns.is_empty() {
@@ -111,7 +112,7 @@ pub(crate) fn join_selection(
                         .0
                         .last()
                         .and_then(|p| p.as_ident())
-                        .map(|i| i.value.clone())
+                        .map(|i| i.folded())
                         .unwrap_or_default(),
                     _ => String::new(),
                 };
@@ -173,11 +174,11 @@ fn parse_join_clause(join: &sqlparser::ast::Join) -> Result<JoinClause, PgCompat
                 .0
                 .iter()
                 .rev()
-                .find_map(|p| p.as_ident().map(|i| i.value.clone()))
+                .find_map(|p| p.as_ident().map(|i| i.folded()))
                 .unwrap_or_default();
             let alias = alias
                 .as_ref()
-                .map(|a| a.name.value.clone())
+                .map(|a| a.name.folded())
                 .unwrap_or_else(|| table_name.clone());
             (table_name, alias)
         }
@@ -236,11 +237,11 @@ fn join_field(expr: &Expr) -> Result<JoinField, PgCompatError> {
     match expr {
         Expr::Identifier(ident) => Ok(JoinField {
             table: None,
-            field: ident.value.clone(),
+            field: ident.folded(),
         }),
         Expr::CompoundIdentifier(parts) if parts.len() >= 2 => Ok(JoinField {
-            table: Some(parts[parts.len() - 2].value.clone()),
-            field: parts[parts.len() - 1].value.clone(),
+            table: Some(parts[parts.len() - 2].folded()),
+            field: parts[parts.len() - 1].folded(),
         }),
         _ => Err(PgCompatError::UnsupportedSql(format!(
             "expected column, got: {expr}"
@@ -250,7 +251,7 @@ fn join_field(expr: &Expr) -> Result<JoinField, PgCompatError> {
 
 fn extract_alias(table: &TableFactor) -> Option<String> {
     match table {
-        TableFactor::Table { alias, .. } => alias.as_ref().map(|a| a.name.value.clone()),
+        TableFactor::Table { alias, .. } => alias.as_ref().map(|a| a.name.folded()),
         _ => None,
     }
 }

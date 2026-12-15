@@ -1,3 +1,14 @@
+# `defra.pg_compat.identifier.fold`: Unquoted SQL identifiers fold to lower case
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::identifiers_fold_over_pg"]
+
+An unquoted identifier in a pg-compat query resolves as its PostgreSQL lower-case spelling, so the same column named in different letter cases denotes one field. A quoted identifier keeps the exact spelling between its quotes. This applies to selected columns, filters, joins, grouping, HAVING aggregates and table/column identifiers alike. The GraphQL system field `_docID` keeps its canonical spelling after the fold.
+
+DDL fields, INSERT columns and ON CONFLICT targets use the same spelling; an upsert updates only its matching row. Synthetic SELECT aliases have the same spelling in extended-protocol descriptions and returned rows. GraphQL-created mixed-case collections require quoted SQL table names. The existing `_docid` to `_docID` compatibility mapping applies in every identifier position.
+
+RETURNING accepts qualified column references and column aliases: `RETURNING orders.Status AS Result` returns the status value under the folded output name `result`, not SQL syntax inside the GraphQL selection.
+
 # `defra.pg_compat.having.exact_equality`: HAVING compares computed numbers without a tolerance
 
 - **Parents:** ["defra"]

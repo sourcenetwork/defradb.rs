@@ -7,6 +7,7 @@ use pgwire::error::{PgWireError, PgWireResult};
 use schema::{CollectionVersion, FieldKind, ScalarKind};
 use serde_json::Value as JsonValue;
 
+use crate::identifier::FoldedIdent as _;
 use crate::types::field_kind_to_pg_type;
 
 /// Build a PG response from a GraphQL JSON result and collection schema.
@@ -268,7 +269,7 @@ pub fn describe_synthetic_query(sql: &str) -> Vec<FieldInfo> {
                     .iter()
                     .map(|item| match item {
                         sqlparser::ast::SelectItem::ExprWithAlias { alias, .. } => {
-                            text_field(&alias.value)
+                            text_field(&alias.folded())
                         }
                         sqlparser::ast::SelectItem::UnnamedExpr(expr) => {
                             text_field(&format!("{}", expr))
@@ -328,7 +329,7 @@ pub fn extract_returning_columns(sql: &str) -> Vec<String> {
         Some(items) => items
             .iter()
             .map(|item| match item {
-                sqlparser::ast::SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
+                sqlparser::ast::SelectItem::ExprWithAlias { alias, .. } => alias.folded(),
                 sqlparser::ast::SelectItem::UnnamedExpr(expr) => {
                     extract_column_name_from_expr(expr)
                 }
@@ -374,7 +375,7 @@ fn extract_columns_from_set_expr(body: &sqlparser::ast::SetExpr) -> Vec<String> 
             .projection
             .iter()
             .map(|item| match item {
-                sqlparser::ast::SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
+                sqlparser::ast::SelectItem::ExprWithAlias { alias, .. } => alias.folded(),
                 sqlparser::ast::SelectItem::UnnamedExpr(expr) => {
                     extract_column_name_from_expr(expr)
                 }
@@ -392,10 +393,10 @@ fn extract_columns_from_set_expr(body: &sqlparser::ast::SetExpr) -> Vec<String> 
 
 fn extract_column_name_from_expr(expr: &sqlparser::ast::Expr) -> String {
     match expr {
-        sqlparser::ast::Expr::Identifier(ident) => ident.value.clone(),
+        sqlparser::ast::Expr::Identifier(ident) => ident.folded(),
         sqlparser::ast::Expr::CompoundIdentifier(parts) => parts
             .last()
-            .map(|p| p.value.clone())
+            .map(|p| p.folded())
             .unwrap_or_else(|| "?column?".to_string()),
         _ => "?column?".to_string(),
     }
@@ -420,9 +421,10 @@ fn resolve_fields(collection: &CollectionVersion, requested: &[String]) -> Vec<(
         requested
             .iter()
             .filter_map(|name| {
+                let (output, source) = name.split_once(':').unwrap_or((name, name));
                 collection
-                    .field_by_name(name)
-                    .map(|f| (f.name.clone(), field_kind_to_pg_type(&f.kind)))
+                    .field_by_name(source)
+                    .map(|f| (output.to_string(), field_kind_to_pg_type(&f.kind)))
             })
             .collect()
     }
@@ -510,8 +512,35 @@ pub fn build_field_infos_for_columns(
 
 /// Extract field names from a SELECT * or explicit column list.
 pub fn extract_requested_fields(fields_str: &str) -> Vec<String> {
-    fields_str
-        .split_whitespace()
-        .map(|s| s.to_string())
-        .collect()
+    let mut words = fields_str.split_whitespace();
+    let mut fields = Vec::new();
+    while let Some(word) = words.next() {
+        if word.ends_with(':') {
+            if let Some(source) = words.next() {
+                fields.push(format!("{word}{source}"));
+            }
+        } else {
+            fields.push(word.to_string());
+        }
+    }
+    fields
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    #[test]
+    fn returning_alias_keeps_its_source_type_and_output_name() {
+        let collections = query::parse_sdl("type Orders { status: String count: Int }").unwrap();
+        let requested = extract_requested_fields("result: status total: count");
+        let fields = resolve_fields(&collections[0], &requested);
+        assert_eq!(
+            fields,
+            [
+                ("result".to_string(), Type::TEXT),
+                ("total".to_string(), Type::INT8)
+            ]
+        );
+    }
 }

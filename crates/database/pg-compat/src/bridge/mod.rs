@@ -15,6 +15,7 @@ use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 
 use crate::error::PgCompatError;
+use crate::identifier::FoldedIdent as _;
 use crate::metadata::ParsedForeignKey;
 
 pub use params::{
@@ -267,7 +268,7 @@ pub(crate) fn extract_table_name(table: &TableFactor) -> Result<String, PgCompat
 pub(crate) fn object_name_to_string(name: &ObjectName) -> String {
     name.0
         .iter()
-        .filter_map(|p| p.as_ident().map(|i| i.value.clone()))
+        .filter_map(|p| p.as_ident().map(|i| i.folded()))
         .collect::<Vec<_>>()
         .join(".")
 }
@@ -276,6 +277,6 @@ pub(crate) fn table_name_only(name: &ObjectName) -> String {
     name.0
         .iter()
         .rev()
-        .find_map(|p| p.as_ident().map(|i| i.value.clone()))
+        .find_map(|p| p.as_ident().map(|i| i.folded()))
         .unwrap_or_default()
 }

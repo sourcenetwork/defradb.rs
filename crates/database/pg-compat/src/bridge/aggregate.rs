@@ -4,6 +4,7 @@ use sqlparser::ast::{
 };
 
 use crate::error::PgCompatError;
+use crate::identifier::FoldedIdent as _;
 
 use super::expr::{expr_to_field_name, translate_where};
 use super::{extract_table_name, AggFunc, AggregateExpr, HavingOp, HavingPredicate, SqlStatement};
@@ -37,7 +38,7 @@ pub(super) fn translate_aggregate(
     let mut aggregates = Vec::new();
     for (idx, item) in select.projection.iter().enumerate() {
         let (expr, alias) = match item {
-            SelectItem::ExprWithAlias { expr, alias } => (expr, Some(alias.value.clone())),
+            SelectItem::ExprWithAlias { expr, alias } => (expr, Some(alias.folded())),
             SelectItem::UnnamedExpr(expr) => (expr, None),
             _ => continue,
         };
@@ -95,14 +96,13 @@ pub(super) fn translate_group_by(
 
     for (idx, item) in select.projection.iter().enumerate() {
         let (expr, alias) = match item {
-            SelectItem::ExprWithAlias { expr, alias } => (expr, Some(alias.value.clone())),
+            SelectItem::ExprWithAlias { expr, alias } => (expr, Some(alias.folded())),
             SelectItem::UnnamedExpr(expr) => (expr, None),
             _ => continue,
         };
 
         let aggregate = if select.having.is_some() {
-            parse_having_aggregate(expr)?
-                .map(|(func, field)| aggregate_expr(func, field.map(str::to_owned), false))
+            parse_having_aggregate(expr)?.map(|(func, field)| aggregate_expr(func, field, false))
         } else {
             parse_aggregate_function(expr)
         };
@@ -196,7 +196,7 @@ fn peel_nested(mut expr: &Expr) -> &Expr {
 
 // Unlike the legacy aggregate parser, this only accepts AST shapes that the
 // grouped result can represent without losing arguments or modifiers.
-fn parse_having_aggregate(expr: &Expr) -> Result<Option<(AggFunc, Option<&str>)>, PgCompatError> {
+fn parse_having_aggregate(expr: &Expr) -> Result<Option<(AggFunc, Option<String>)>, PgCompatError> {
     let Some((kind, func)) = aggregate_function(peel_nested(expr)) else {
         return Ok(None);
     };
@@ -229,7 +229,7 @@ fn parse_having_aggregate(expr: &Expr) -> Result<Option<(AggFunc, Option<&str>)>
                 Expr::CompoundIdentifier(parts) => parts.last().ok_or_else(invalid_args)?,
                 _ => return Err(invalid_args()),
             };
-            Some(column.value.as_str())
+            Some(column.folded())
         }
         _ => return Err(invalid_args()),
     };
@@ -276,10 +276,7 @@ fn translate_having(
             })?;
             // Grouped GraphQL returns one result key per aggregate function.
             let mut projected = aggregates.iter().filter(|agg| agg.func == func);
-            if !projected
-                .next()
-                .is_some_and(|agg| agg.field.as_deref() == field)
-                || projected.next().is_some()
+            if !projected.next().is_some_and(|agg| agg.field == field) || projected.next().is_some()
             {
                 return Err(PgCompatError::UnsupportedSql(format!(
                     "HAVING aggregate must match a uniquely projected function: {left}"

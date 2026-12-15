@@ -4,6 +4,7 @@ use sqlparser::ast::{
 };
 
 use crate::error::PgCompatError;
+use crate::identifier::FoldedIdent as _;
 
 use super::aggregate;
 use super::expr::{
@@ -144,7 +145,7 @@ pub(super) fn translate_insert(
         return translate_upsert(insert, &table_name, conflict, field_types);
     }
 
-    let col_names: Vec<&str> = insert.columns.iter().map(|c| c.value.as_str()).collect();
+    let col_names: Vec<String> = insert.columns.iter().map(|c| c.folded()).collect();
 
     let rows = extract_insert_values(insert)?;
 
@@ -161,7 +162,7 @@ pub(super) fn translate_insert(
             .iter()
             .zip(row.iter())
             .map(|(col, val)| {
-                let type_hint = field_types.and_then(|ft| ft.get(*col));
+                let type_hint = field_types.and_then(|ft| ft.get(col.as_str()));
                 let v = typed_graphql_value(val, type_hint)?;
                 Ok(format!("{}: {}", col, v))
             })
@@ -197,7 +198,7 @@ fn translate_upsert(
     conflict: &sqlparser::ast::OnConflict,
     field_types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
-    let col_names: Vec<&str> = insert.columns.iter().map(|c| c.value.as_str()).collect();
+    let col_names: Vec<String> = insert.columns.iter().map(|c| c.folded()).collect();
     let rows = extract_insert_values(insert)?;
 
     if rows.is_empty() {
@@ -211,7 +212,7 @@ fn translate_upsert(
         .iter()
         .zip(row.iter())
         .map(|(col, val)| {
-            let type_hint = field_types.and_then(|ft| ft.get(*col));
+            let type_hint = field_types.and_then(|ft| ft.get(col.as_str()));
             let v = typed_graphql_value(val, type_hint)?;
             Ok(format!("{}: {}", col, v))
         })
@@ -258,7 +259,7 @@ fn translate_upsert(
 
     let mut filter_parts = Vec::with_capacity(conflict_cols.len());
     for col in conflict_cols {
-        let col = col.value.as_str();
+        let col = col.folded();
         let Some(idx) = col_names.iter().position(|c| *c == col) else {
             return Err(PgCompatError::UnsupportedSql(format!(
                 "ON CONFLICT column `{col}` is not in the INSERT column list"
@@ -267,7 +268,8 @@ fn translate_upsert(
         let value = row.get(idx).ok_or_else(|| {
             PgCompatError::UnsupportedSql(format!("ON CONFLICT column `{col}` has no INSERT value"))
         })?;
-        let val = typed_graphql_value(value, field_types.and_then(|types| types.get(col)))?;
+        let val =
+            typed_graphql_value(value, field_types.and_then(|types| types.get(col.as_str())))?;
         filter_parts.push(format!("{col}: {{_eq: {val}}}"));
     }
 
@@ -464,7 +466,20 @@ fn translate_returning(returning: &Option<Vec<SelectItem>>) -> String {
             let fields: Vec<String> = items
                 .iter()
                 .map(|item| match item {
-                    SelectItem::UnnamedExpr(Expr::Identifier(ident)) => ident.value.clone(),
+                    SelectItem::UnnamedExpr(Expr::Identifier(ident)) => ident.folded(),
+                    SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => {
+                        parts.last().map(|ident| ident.folded()).unwrap_or_default()
+                    }
+                    SelectItem::ExprWithAlias { expr, alias } => {
+                        let field = match expr {
+                            Expr::Identifier(ident) => ident.folded(),
+                            Expr::CompoundIdentifier(parts) => {
+                                parts.last().map(|ident| ident.folded()).unwrap_or_default()
+                            }
+                            other => other.to_string(),
+                        };
+                        format!("{}: {}", alias.folded(), field)
+                    }
                     SelectItem::Wildcard(_) => "*".to_string(),
                     other => format!("{}", other),
                 })
