@@ -158,21 +158,6 @@ A resource of a DAC policy may carry a `collection` section with two fields, `cr
 
 On a field, `@policy` without `relation` does nothing, as before; `relation` with `id` or `resource` is refused (`@policy on a field takes only the relation argument; the policy is the collection's. Field: <Type>.<field>`), an empty `relation` is refused (`@policy relation must not be empty. Field: <Type>.<field>`), and `relation` on a type is refused (`@policy(relation:) binds a field and is not allowed on a type`). A governed collection's identity commits to its bindings; an ungoverned collection's identity, and that of any collection without a binding, is unchanged.
 
-# `defra.acp.bind_existing`: Bind a policy to an existing governed collection
-
-- **Parents:** ["defra"]
-- **Scenarios:** ["acp::dac::bind_existing::binding_a_policy_keeps_existing_documents_and_protects_them", "acp::dac::bind_existing_deactivate::binding_a_policy_survives_empty_collection_deactivation"]
-
-Patching a policy onto an active, governed collection that has none creates a new, active version with the same collection ID and policy CID. Every retained document, deleted or live, keeps its DocID and is registered under the policy to the caller's DID in the version's transaction; the active policy changes only after that registration commits. The owner can read the retained document and its commit history, and an unrelated DID cannot read either. A retained document block still names the policy-less version that created it, so serving, block verification, and `_commits` resolve its policy through the active version of the same collection. Activating a stored version with a different policy is refused, so `SetActiveCollectionVersion` cannot remove the binding, including after an empty bound collection is deactivated and has no active version. An inactive collection, a version the patch would leave inactive, an ungoverned collection, a policy replacement or removal, an anonymous caller, or a document access provider that cannot join the activation transaction is refused with `adding an access control policy to an existing collection requires @governed(root:)`, `collection policy cannot be mutated.`, or a message naming the inactive version, missing identity, or transactional provider, and the collection keeps its previous policy state.
-
-# `defra.acp.bind_existing.pinned_read`: A read pinned to a version is authorized as the active version is
-
-- **Parents:** ["defra.acp.bind_existing"]
-- **Scenarios:** ["acp::dac::bind_existing_pinned::a_stranger_pinned_to_the_policy_less_version_reads_nothing", "acp::dac::bind_existing_pinned::a_transaction_that_saw_the_binding_gates_its_query_and_its_commits_alike", "acp::dac::bind_existing_pinned::the_owner_pinned_to_the_policy_less_version_still_reads_its_row_and_commits"]
-
-A request naming a collection version works through that version's fields, possibly an inactive, policy-less one. Its document access control is decided against the policy of the collection's active version, as that read's own snapshot sees it, for the user query and for `_commits` alike. Every read decides by the policy its own snapshot holds, named version or not: a read opened before a `@policy` binding commits decides as it did before the binding, never by the policy the binding wrote afterwards, and a transaction that saw the binding applies it to its user query and its `_commits` alike. An actor the active policy does not admit gets 0 rows and no error, exactly as when it asks the active version: the pinned version's own (absent) policy never makes a retained document public. The owner still reads its row and its commit history through the pinned version. A request naming no version is decided as before.
-
-
 # `defra.acp.create_gate.immutable_relation`: `@immutable` on a single-object relation field
 
 - **Parents:** ["defra.acp.create_gate"]
@@ -425,9 +410,9 @@ A node that granted `read-document` before a restart still holds it after: the s
 # `defra.acp.query_fast_path`: A query answers with the access decision its collection's active version makes
 
 - **Parents:** ["defra.acp"]
-- **Scenarios:** ["acp::dac::query_fast_path::a_policy_bound_after_a_query_was_planned_protects_the_next_read"]
+- **Scenarios:** ["acp::dac::query_fast_path::a_collection_under_a_policy_is_answered_with_its_access_decision"]
 - **Scope:** "the compiled-query report is a Rust node surface with no HTTP, CLI or Go counterpart, so its scenario runs in-process; a request pinned to a collection version and the fast path's own admission are crate tests (`crates/database/db/tests/sagax_security_boundaries.rs`), because no testo client sends a pinned-version request"
 
-A query answer never depends on whether the node compiled it. A collection under an access policy, a view, a `@chunk` collection, and an embedded-only collection are answered by the ordinary path, on every version of the collection: binding a policy to a collection after a query was planned protects that query as it protects the next one, and a caller the policy refuses gets the same refusal, and a caller it allows the same rows, as on a node with compiled queries off. A request that selects a collection version never answers through the fused fast path, which makes no access decision; it answers through the ordinary path and gets that path's answer, including for a selected version whose policy-less lineage a later version bound a policy to (the ordinary path's own decision for that request is `defra.acp.bind_existing`).
+A query answer never depends on whether the node compiled it. A collection under an access policy, a view, a `@chunk` collection, and an embedded-only collection are answered by the ordinary path, on every version of the collection: a caller the policy refuses gets the same refusal, and a caller it allows the same rows, as on a node with compiled queries off. A request that selects a collection version never answers through the fused fast path, which makes no access decision; it answers through the ordinary path and gets that path's answer.
 
 A remembered query is never answered for a request that selects a collection version, carries variables or an operation name, or comes from a caller node access control has not decided for this request.
