@@ -333,6 +333,11 @@ const REVIEWED: &[(&str, &str, &str)] = &[
         "POST",
         "dynamic",
     ),
+    (
+        "/api/v0/acp/document/collection/{name}/document/{doc_id}/finalize",
+        "POST",
+        "dynamic",
+    ),
     ("/api/v0/acp/policy", "GET", "dynamic"),
     ("/api/v0/acp/policy/{id}", "GET", "dynamic"),
     ("/api/v0/acp/document/decide", "POST", "dynamic"),

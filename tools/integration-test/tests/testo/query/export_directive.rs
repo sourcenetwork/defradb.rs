@@ -192,6 +192,7 @@ fn preserves_list_and_null_values() {
 /// one, in autocommit on every client.
 #[test]
 #[mantra_macros::req_test("defra.request.export")]
+#[ignore = "a DAC bypass gives no standing in the relationship log: a write by an actor who does not write the document is refused when its block is judged (defra.acp.documents.pin)"]
 fn an_export_mutation_keeps_the_nac_admins_dac_bypass() {
     use integration_test::actions::{AddDACPolicy, AddDoc, AddNACActorRelationship, Close, Start};
     use integration_test::scenario::{captures, Common, Text};

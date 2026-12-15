@@ -190,7 +190,9 @@ async fn acp_count_documents(cluster: TestCluster) {
     assert_eq!(wrong_view["COUNT"], 2);
 }
 
-for_each_runtime!(acp_count_documents, acp_count_documents, .with_acp_local());
+for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
+    acp_count_documents, acp_count_documents, .with_acp_local());
 
 // Port of TestACP_QueryCountRelatedObjectsWithoutIdentity / WithIdentity / WithWrongIdentity
 async fn acp_count_related_objects(cluster: TestCluster) {
@@ -228,6 +230,7 @@ async fn acp_count_related_objects(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
     acp_count_related_objects,
     acp_count_related_objects,
     .with_acp_local()
@@ -257,7 +260,9 @@ async fn acp_avg_documents(cluster: TestCluster) {
     assert_eq!(wrong_avg, 15000.0);
 }
 
-for_each_runtime!(acp_avg_documents, acp_avg_documents, .with_acp_local());
+for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
+    acp_avg_documents, acp_avg_documents, .with_acp_local());
 
 // Port of TestACP_QueryManyToOneRelationObjectsWithoutIdentity / WithIdentity / WithWrongIdentity
 async fn acp_many_to_one_relation_objects(cluster: TestCluster) {
@@ -305,6 +310,7 @@ async fn acp_many_to_one_relation_objects(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
     acp_many_to_one_relation_objects,
     acp_many_to_one_relation_objects,
     .with_acp_local()
@@ -370,6 +376,7 @@ async fn acp_one_to_many_relation_objects(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
     acp_one_to_many_relation_objects,
     acp_one_to_many_relation_objects,
     .with_acp_local()

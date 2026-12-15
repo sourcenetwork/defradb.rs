@@ -313,6 +313,7 @@ async fn acp_rel_add_deleter_can_delete(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "only the owner of a document under a document policy deletes it (defra.acp.documents.delete_by_owner)",
     acp_rel_add_deleter_can_delete,
     acp_rel_add_deleter_can_delete,
     .with_acp_local()

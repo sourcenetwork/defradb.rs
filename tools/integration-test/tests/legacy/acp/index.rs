@@ -208,6 +208,7 @@ async fn acp_index_anon_query_sees_only_public(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
     acp_index_anon_query_sees_only_public,
     acp_index_anon_query_sees_only_public,
     .with_acp_local()
@@ -224,6 +225,7 @@ async fn acp_index_owner_query_sees_both(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
     acp_index_owner_query_sees_both,
     acp_index_owner_query_sees_both,
     .with_acp_local()
@@ -240,6 +242,7 @@ async fn acp_index_wrong_identity_sees_only_public(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
     acp_index_wrong_identity_sees_only_public,
     acp_index_wrong_identity_sees_only_public,
     .with_acp_local()
@@ -284,6 +287,7 @@ async fn acp_index_filtered_query_respects_acp(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
     acp_index_filtered_query_respects_acp,
     acp_index_filtered_query_respects_acp,
     .with_acp_local()

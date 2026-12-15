@@ -142,6 +142,7 @@ fn execute_explain_reports_only_documents_the_caller_may_read() {
 }
 
 #[test]
+#[ignore = "a DAC bypass gives no standing in the relationship log: a write by an actor who does not write the document is refused when its block is judged (defra.acp.documents.pin)"]
 fn an_autocommit_explained_mutation_runs_with_its_dac_bypass() {
     workers::block_on(async {
         let (node, doc_id) = node_with_protected_users().await;

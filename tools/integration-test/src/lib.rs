@@ -138,8 +138,34 @@ pub fn rust_binary() -> PathBuf {
 ///
 /// Usage: `for_each_runtime!(name, inner_fn);` (bare builder)
 ///        `for_each_runtime!(name, inner_fn, .with_acp_local());` (with modifiers)
+///        `for_each_runtime!(ignore_rust "why", name, inner_fn, ...);` (the Rust
+///        runtime's variant ignored, for a behaviour the Rust node no longer has)
 #[macro_export]
 macro_rules! for_each_runtime {
+    (ignore_rust $reason:literal, $name:ident, $inner:ident $(, $($modifier:tt)+)?) => {
+        ::paste::paste! {
+            #[ignore = $reason]
+            #[nuclei::test]
+            async fn [<rust_ $name>]() {
+                ::edge::compat(async {
+                    let _root = $crate::workspace_root();
+                    let cluster = $crate::TestCluster::builder().rust_nodes(1) $($($modifier)+)? .build().await.unwrap();
+                    $inner(cluster).await;
+                })
+                .await;
+            }
+
+            #[nuclei::test]
+            async fn [<go_ $name>]() {
+                ::edge::compat(async {
+                    let _root = $crate::workspace_root();
+                    let cluster = $crate::TestCluster::builder().go_nodes(1) $($($modifier)+)? .build().await.unwrap();
+                    $inner(cluster).await;
+                })
+                .await;
+            }
+        }
+    };
     ($name:ident, $inner:ident) => {
         ::paste::paste! {
             #[nuclei::test]

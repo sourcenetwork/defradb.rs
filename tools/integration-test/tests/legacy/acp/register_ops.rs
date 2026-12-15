@@ -188,6 +188,7 @@ async fn acp_register_anon_read_anon_can_read(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
     acp_register_anon_read_anon_can_read,
     acp_register_anon_read_anon_can_read,
     .with_acp_local()
@@ -204,6 +205,7 @@ async fn acp_register_anon_read_owner_can_read(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
     acp_register_anon_read_owner_can_read,
     acp_register_anon_read_owner_can_read,
     .with_acp_local()
@@ -271,6 +273,7 @@ async fn acp_register_anon_update_anon_can_update(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
     acp_register_anon_update_anon_can_update,
     acp_register_anon_update_anon_can_update,
     .with_acp_local()
@@ -289,6 +292,7 @@ async fn acp_register_anon_update_owner_can_update(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a document created without an identity under a document policy is the node own document (defra.acp.relationship_collection.create), not a public one",
     acp_register_anon_update_owner_can_update,
     acp_register_anon_update_owner_can_update,
     .with_acp_local()

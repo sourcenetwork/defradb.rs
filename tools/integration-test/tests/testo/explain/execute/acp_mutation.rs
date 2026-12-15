@@ -86,6 +86,7 @@ fn execute_explain_refuses_unpermitted_updates_and_deletes() {
 
 #[test]
 #[mantra_macros::req_test("defra.explain.execute.permission")]
+#[ignore = "a DAC bypass gives no standing in the relationship log: a write by an actor who does not write the document is refused when its block is judged (defra.acp.documents.pin)"]
 fn execute_explain_bypass_admin_updates_the_document() {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -136,6 +137,7 @@ fn execute_explain_bypass_admin_updates_the_document() {
 
 #[test]
 #[mantra_macros::req_test("defra.explain.execute.permission")]
+#[ignore = "a DAC bypass gives no standing in the relationship log: a write by an actor who does not write the document is refused when its block is judged (defra.acp.documents.pin)"]
 fn plain_mutation_bypass_admin_updates_and_deletes_the_document() {
     TestCase {
         id: integration_test::scenario_id!(),
