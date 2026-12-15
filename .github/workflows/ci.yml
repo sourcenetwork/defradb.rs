@@ -86,24 +86,38 @@ jobs:
             const deadline = Date.now() + 10 * 60 * 1000;
             const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
             for (const workflow of ['ci-macos.yml', 'perf-pr.yml', 'native-consumer.yml']) {
-              let run = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: workflow, head_sha: sha, event: 'pull_request', per_page: 1 })).data.workflow_runs[0];
-              if (!run) continue;
-              // Only a finished run can be re-run; its approval check ends within seconds.
-              while (run.status !== 'completed' && Date.now() < deadline) {
-                await sleep(10000);
-                run = (await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: run.id })).data;
+              // A label that qualifies nothing starts a run of its own that has no
+              // approval gate, and that run becomes the newest one: the run still
+              // waiting for approval is then an older run of the same head, so walk
+              // back through them instead of giving up on the newest.
+              let unfinished = null;
+              const waiting = async (candidate) => {
+                let run = candidate;
+                // Only a finished run can be re-run; its approval check ends within seconds.
+                while (run.status !== 'completed' && Date.now() < deadline) {
+                  await sleep(10000);
+                  run = (await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: run.id })).data;
+                }
+                if (run.status !== 'completed') {
+                  unfinished = unfinished ?? run.id;
+                  return null;
+                }
+                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 });
+                const gate = jobs.find((j) => j.name.startsWith('Wait for CI approval'));
+                if (!gate) return null;
+                const notes = await github.paginate(github.rest.checks.listAnnotations, { ...context.repo, check_run_id: gate.id });
+                return notes.some((a) => a.title === 'Waiting for CI approval') ? run : null;
+              };
+              const runs = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: workflow, head_sha: sha, event: 'pull_request', per_page: 20 })).data.workflow_runs;
+              let found = null;
+              for (const candidate of runs) {
+                found = await waiting(candidate);
+                if (found || Date.now() >= deadline) break;
               }
-              if (run.status !== 'completed') {
-                core.warning(`${workflow} run ${run.id} did not finish; re-run it by hand`);
-                continue;
-              }
-              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 });
-              const gate = jobs.find((j) => j.name.startsWith('Wait for CI approval'));
-              if (!gate) continue;
-              const notes = await github.paginate(github.rest.checks.listAnnotations, { ...context.repo, check_run_id: gate.id });
-              if (!notes.some((a) => a.title === 'Waiting for CI approval')) continue;
-              await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: run.id });
-              core.info(`re-ran ${workflow} run ${run.id}`);
+              if (!found && unfinished) core.warning(`${workflow} run ${unfinished} did not finish; re-run it by hand`);
+              if (!found) continue;
+              await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: found.id });
+              core.info(`re-ran ${workflow} run ${found.id}`);
             }
 
   ci-scope:
@@ -321,7 +335,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/start-waiting.test.ts
+      - run: python3 .github/scripts/test-ci-timings.py
       - run: cargo fmt --all -- --check
 
   lint-default:

@@ -62,14 +62,12 @@ jobs:
               core.setOutput('run', 'false');
               return;
             }
-            // A pull request without a ci: label runs no suite (ci.yml's
-            // `single`): main qualifies it once it lands.
+            // A single pull request runs no suite: the merge queue qualifies it once
+            // with everything else (ci.yml's `single`). The live Vera cases are the
+            // exception: nothing else runs them, the queue included, so a
+            // single pull request that changes what they test is qualified here anyway.
             const pr = context.payload.pull_request;
-            if (!pr.labels.some((l) => l.name.startsWith('ci:'))) {
-              core.info(`#${pr.number}: a single pull request, not qualified here`);
-              core.setOutput('run', 'false');
-              return;
-            }
+            const single = !pr.labels.some((l) => l.name.startsWith('ci:'));
             const own = [
               '.github/workflows/native-consumer.yml',
               '.github/scripts/native-consumer.py',
@@ -88,10 +86,20 @@ jobs:
             const files = await github.paginate(github.rest.pulls.listFiles, {
               ...context.repo, pull_number: context.payload.pull_request.number, per_page: 100,
             });
-            // The API lists at most 3000 files; a longer list may hide a relevant one.
             const names = files.flatMap((f) => [f.filename, f.previous_filename].filter(Boolean));
-            const run = files.length >= 3000 || names.some((file) => !irrelevant(file));
-            core.info(`${files.length} changed files; run=${run}`);
+            // The live Vera cases run nowhere else: the queue takes only create_gate out
+            // of that binary, and this workflow has no merge-queue trigger. So a single
+            // pull request that reaches the provider crates themselves, the binary that
+            // holds the cases, or the driver and manifests that pin and build them keeps
+            // the qualification; the queue covers the rest of what this job builds.
+            const provider = (file) =>
+              /^crates\/engine\/vera(-embedded|-delegation)?\//.test(file) ||
+              /^tools\/integration-test\/(tests\/vera\/|Cargo\.toml$)/.test(file) ||
+              own.includes(file);
+            // The API lists at most 3000 files; a longer list may hide a relevant one.
+            const run = files.length >= 3000
+              || names.some((file) => !irrelevant(file) && (!single || provider(file)));
+            core.info(`${files.length} changed files; single=${single} run=${run}`);
             core.setOutput('run', run ? 'true' : 'false');
 
   # A pull request run that would qualify waits for CI's approval (ci-approved.yml).

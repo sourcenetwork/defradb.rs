@@ -53,6 +53,9 @@ telemetry = { path = "../../building-blocks/telemetry" }
 
 # Full-text search
 bm25.workspace = true
+deunicode = "1.6"
+rust-stemmers = "1.2"
+unicode-segmentation.workspace = true
 
 # Utilities
 hex = "0.4"
@@ -70,24 +73,18 @@ testing = []
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 uuid = { workspace = true, features = ["v4", "js"] }
-deunicode = "1.6"
-rust-stemmers = "1.2"
-unicode-segmentation.workspace = true
 
 [build-dependencies]
+deunicode = "1.6"
 stop-words = { version = "0.9", default-features = false, features = ["nltk"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-bm25 = { workspace = true, features = ["default_tokenizer"] }
 # Catches a panicking post-commit hook; the conformance suite joins its tasks.
 futures.workspace = true
 # Decrypts, once, a store the previous release encrypted value by value.
 crypto = { path = "../../foundation/crypto" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-deunicode = "1.6"
-rust-stemmers = "1.2"
-unicode-segmentation.workspace = true
 regolith = { workspace = true, features = ["testing"] }
 # The crate's own conformance suite, for its integration test.
 storage = { path = ".", features = ["test-suite", "testing"] }

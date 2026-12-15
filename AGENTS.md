@@ -622,9 +622,13 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   `Format and scripts` (formatting and CI's own script tests) and `C API
   compatibility`: nothing that compiles the workspace. The merge
   queue runs the suite for it, once for the stack carrying it. Single-PR CI was
-  most of the runner-hours CI spent.
-- **Labels add jobs:** `ci:full` runs everything, `ci:<job>` one queue job (and
-  the fast checks with it), `ci:macos` the macOS unit tests.
+  most of the runner-hours CI spent. The one exception is a single PR touching
+  the Vera provider, its `vera` test binary or the native consumer driver: that
+  PR keeps `Native ACP consumer`, since its live cases run in no other workflow
+  and the queue takes only `create_gate` from that binary.
+- **Labels add jobs:** `ci:full` runs everything, `ci:<job>` runs the named queue
+  job along with the tree jobs and fast checks, and `ci:macos` the macOS unit
+  tests.
   `cache:kache` compiles the PR's Linux jobs through kache instead of sccache
   (the `COMPILER_CACHE` repository variable switches every run); it adds no
   jobs, so it leaves a single PR single.
