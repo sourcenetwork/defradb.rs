@@ -103,6 +103,7 @@ path = "src/bin/gen_scenarios/main.rs"
 required-features = ["generator"]
 
 [dev-dependencies]
+wat = "=1.263.0"
 # The native SQL Testo scenario runs the CLI node's PostgreSQL listener in process.
 cli = { path = "../../crates/entry-points/cli", features = ["postgres"] }
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }
