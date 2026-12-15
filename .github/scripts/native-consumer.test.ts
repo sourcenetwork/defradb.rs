@@ -43,6 +43,7 @@ test("a single pull request that changes the Vera provider is still qualified", 
   for (const file of [
     "crates/engine/vera/src/vera_rs/provider.rs",
     "tools/integration-test/tests/vera/node_builder.rs",
+    "crates/entry-points/cli/src/commands/start/server_acp.rs",
     "crates/engine/vera-embedded/Cargo.toml",
     ".github/scripts/native-consumer.py",
   ]) {

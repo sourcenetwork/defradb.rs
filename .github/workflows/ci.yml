@@ -167,10 +167,9 @@ jobs:
             // and ci:full runs all of them. queue-failure-labels.yml adds the
             // label of each job that ejected the pull request from the queue.
             const labels = pr ? context.payload.pull_request.labels.map((l) => l.name) : [];
-            // A single pull request runs only Merge gate's own checks: title,
-            // commit shape and reviews. The batch carrying it, or the queue, runs the
-            // suite for it once. perf-pr.yml and native-consumer.yml repeat this
-            // predicate for their own suites.
+            // A single pull request runs only Merge gate's own review checks. The
+            // batch carrying it, or the queue, runs the suite for it once. perf-pr.yml
+            // and native-consumer.yml repeat this predicate for their own suites.
             const batch = pr && /^fredcarle\/chore\/batch-/.test(context.payload.pull_request.head.ref);
             const single = pr && !batch && !labels.some((l) => l.startsWith('ci:'));
             // The tree this run tests. A pull request run tests its head merged with

@@ -608,7 +608,7 @@ Main moves only through the merge queue, and a person always puts a PR in it:
 nothing enqueues on its own. Agents never enqueue or merge unless asked to.
 
 ```
-open PR ──▶ title, commit shape, fmt ──▶ review ──▶ "Merge when ready" ──▶ queue ──▶ main
+open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ──▶ queue ──▶ main
    │                                                                       │
    ├── ci:full ──────────────▶ runs the suite on the PR ────────────────────┤
    └── carried by a batch ───▶ runs it there, once, for every carried PR ───┘
@@ -619,7 +619,7 @@ open PR ──▶ title, commit shape, fmt ──▶ review ──▶ "Merge whe
 
 - **A single PR runs no suite.** A single PR is one whose branch is not a
   batch's (`fredcarle/chore/batch-*`) and that carries no `ci:` label. It runs
-  only `Validate title`, `Merge gate`'s own commit-shape and review checks,
+  only `Validate title`, `Merge gate`'s own review checks,
   `Format and scripts` (formatting and CI's own script tests) and
   `C API compatibility`: nothing that compiles the workspace. The batch that
   carries it, or the merge queue, runs the suite for it once. Single-PR CI was
@@ -644,13 +644,11 @@ open PR ──▶ title, commit shape, fmt ──▶ review ──▶ "Merge whe
 - **`c-api:break`** marks a PR that breaks the C API (`defra.h`) on purpose: C API
   compatibility still lists every break, as warnings, and passes, in the queue too.
   Removing the label reruns CI, so the check fails again.
-- **One commit.** Its subject is the PR title, or the title followed by `(#N)` for
-  this PR. The queue rebase-merges, so every commit lands on main as it is:
-  squash before queueing. A PR with several commits is a batch (below), whose
-  branch is the one thing that brings the suite back on a pull request.
+- **Any number of commits.** The queue squash-merges: each PR lands on main as
+  one commit, its title followed by `(#N)`. Nothing checks commit subjects.
 - **Review.** No approval is required, but every thread must be resolved. A
   changes request from a reviewer with write access fails `Merge gate` until it
-  is approved or dismissed. A review or a title edit reruns only `Merge gate`.
+  is approved or dismissed. A review reruns only `Merge gate`.
 - **`Queue conflicts`** (advisory) names the first queue entry this PR
   conflicts with, and says whether the queue would reuse a `ci:full` run on
   this head. It is neutral when part of the queue could not be checked. It
@@ -682,14 +680,9 @@ A batch is one PR carrying several PRs, so they share one full run.
 - The batch branch comes off main. Each carried PR is retargeted to it and
   squash-merged into it on GitHub, so it shows as merged with the subject
   `<title> (#N)`. A PR that conflicts with the batch branch goes back to main.
-- `Merge gate` reads the subjects, the state of each #N and the title, never a
-  diff: one commit's subject must be the PR title, and in a batch every
-  subject must end in `(#N)`, name a distinct #N that is open or merged into
-  the batch's branch, and carry that #N's title. A commit ending in the
-  batch's own number is a fix the batch makes. Nothing checks that a commit
-  carries #N's change.
-- Whoever reviews the batch checks that each commit carries #N's change and
-  nothing else.
+- Nothing checks the batch's commit subjects, their `(#N)` suffixes or the
+  state of each carried PR: whoever reviews the batch checks that each commit
+  carries #N's change and nothing else.
 - The batch PR's body carries a `Resolves #N` line, one per line, for every
   issue a carried PR resolves, because merging into the batch branch closes
   none of them.
