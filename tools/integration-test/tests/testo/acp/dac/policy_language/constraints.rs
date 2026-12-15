@@ -123,3 +123,15 @@ fn a_userset_outside_the_policy_is_refused() {
         "unknown subject type 'team->member'",
     )]);
 }
+
+#[test]
+#[mantra_macros::req_test("defra.acp.policy_language.typed_relations")]
+fn a_relation_without_types_is_refused() {
+    run(vec![refused(
+        &GROUPS.replace(
+            "  - name: member\n    types:\n    - actor\n",
+            "  - name: member\n",
+        ),
+        "relation 'group.member' declares no types: every relation of a document policy must name the subjects it accepts (actor, a resource, or resource->relation)",
+    )]);
+}

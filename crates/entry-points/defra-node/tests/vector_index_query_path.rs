@@ -70,7 +70,7 @@ fn protected_similarity_pages_count_only_authorized_documents() {
     let owner_node = node.with_identity(identity::Did::new(owner.to_owned()).unwrap());
     let policy = owner_node
         .add_dac_policy(
-            "name: Notes\nresources:\n  - name: notes\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n",
+            "name: Notes\nresources:\n  - name: notes\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n",
         )
         .await
         .unwrap();

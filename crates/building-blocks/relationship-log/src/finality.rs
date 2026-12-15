@@ -119,6 +119,9 @@ where
             if !exists {
                 return Ok(false);
             }
+            if facts.owner_holds(at, author, target, permission) {
+                return Ok(true);
+            }
             for relation in facts.permission_relations(at, target, permission) {
                 if final_member(facts, finals, at, author, target, relation, &mut Vec::new())? {
                     return Ok(true);

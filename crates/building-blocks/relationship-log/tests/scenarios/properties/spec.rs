@@ -170,7 +170,20 @@ impl<'m> Spec<'m> {
                 .all(|v| !self.cancels(v, g) || has(self.past[v], x))
     }
 
+    /// The author of `x` owns the linked document `p`, whose create is in
+    /// `set` and in `x`'s past: the owner holds every permission on it
+    /// (decision 3 of `11-decisions-after-stage-2.md`; the models ask for a
+    /// grant). A collection's owner holds none of its relations.
+    fn owns_link(&self, set: u64, x: usize, p: usize) -> bool {
+        !self.is_root(p)
+            && self.author(x) == self.model.objs[p].creator
+            && self.create_in(set, x, p)
+    }
+
     fn create_via(&self, valid: u64, x: usize, p: usize) -> bool {
+        if self.owns_link(valid, x, p) {
+            return true;
+        }
         let cr_own = self.flags(x).cr_own;
         (0..self.len()).any(|g| match self.edit(g) {
             Some((obj, kind, _, true)) => {
@@ -221,6 +234,9 @@ impl<'m> Spec<'m> {
     }
 
     pub fn strong_via(&self, finals: u64, c: usize, p: usize) -> bool {
+        if self.owns_link(finals, c, p) {
+            return true;
+        }
         (0..self.len()).any(|g| {
             let Some((obj, kind, subj, true)) = self.edit(g) else {
                 return false;

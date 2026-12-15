@@ -116,6 +116,7 @@ fn generated_logs_reach_every_case_the_properties_are_about() {
     let mut tentative_creates = 0;
     let mut void_creates = 0;
     let mut two_link_creates = 0;
+    let mut owner_link_creates = 0;
     for seed in 0..400 {
         let generated = case(seed, MODELS);
         let s = solve(&generated);
@@ -132,8 +133,18 @@ fn generated_logs_reach_every_case_the_properties_are_about() {
                 .edit(x)
                 .is_some_and(|(o, ..)| generated.model.objs[o].parent2.is_some());
             two_link_creates += usize::from(create && stands && two);
+            let owns_link = s.spec.edit(x).is_some_and(|(o, ..)| {
+                s.spec.up(o).any(|p| {
+                    !s.spec.is_root(p) && generated.model.objs[p].creator == s.spec.author(x)
+                })
+            });
+            owner_link_creates += usize::from(create && stands && owns_link);
         }
     }
+    assert!(
+        owner_link_creates > 10,
+        "{owner_link_creates} creates by the owner of a linked document"
+    );
     assert!(tentative > 100, "{tentative} tentative operations stand");
     assert!(voided > 30, "{voided} admitted operations are void");
     assert!(

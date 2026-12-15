@@ -36,17 +36,12 @@ impl SubjectType {
     }
 }
 
-/// The subject shapes `relation` admits, or `None` when it declares no
-/// `types` and so admits any subject.
-pub fn subject_types(relation: &PolicyRelation) -> Option<BTreeSet<SubjectType>> {
-    if relation.types.is_empty() {
-        return None;
-    }
-    Some(
-        relation
-            .types
-            .iter()
-            .map(|ty| SubjectType::parse(ty))
-            .collect(),
-    )
+/// The subject shapes `relation` admits. A relation with none is refused by
+/// [`super::typed::check_types`] before anything reads its types.
+pub fn subject_types(relation: &PolicyRelation) -> BTreeSet<SubjectType> {
+    relation
+        .types
+        .iter()
+        .map(|ty| SubjectType::parse(ty))
+        .collect()
 }

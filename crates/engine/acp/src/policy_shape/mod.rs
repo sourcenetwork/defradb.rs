@@ -14,6 +14,8 @@
 //!    relations and arrows through a relation naming one resource.
 //! 5. Usersets name resources of the same policy (checked with the policy's
 //!    references, in `policy_yaml`).
+//!
+//! Before any of them, every relation must declare its `types`.
 
 mod authority;
 mod error;
@@ -24,6 +26,7 @@ mod node;
 mod relations;
 mod shapes;
 mod subject_type;
+mod typed;
 
 pub use error::{CreateKind, Reader, Rejection, ShapeError, Why};
 pub use graph::IMPLIED_BY_READ;
@@ -36,9 +39,11 @@ use shapes::Shapes;
 
 use crate::policy_yaml::ParsedPolicy;
 
-/// Check constraints 1, 3 and 4 on `policy` alone. The policy's names and
-/// references are checked before this, by `policy_yaml`.
+/// Check that every relation is typed, then constraints 1, 3 and 4, on
+/// `policy` alone. The policy's names and references are checked before
+/// this, by `policy_yaml`.
 pub fn check_policy(policy: &ParsedPolicy) -> Result<(), ShapeError> {
+    typed::check_types(policy)?;
     if let Some(path) = Graph::of(policy)?.cycle() {
         return Err(Rejection::NotHierarchy(path).into());
     }

@@ -150,6 +150,10 @@ impl From<Rejection> for ShapeError {
 /// Why a policy, or a revision of one, breaks a constraint on its shape.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Rejection {
+    /// A relation of a document policy declares no `types`.
+    #[error("relation '{0}' declares no types: every relation of a document policy must name the subjects it accepts (actor, a resource, or resource->relation)")]
+    Untyped(Node),
+
     /// Constraint 1: a relation is reached again from one that manages it.
     #[error("management is not a hierarchy: {0}")]
     NotHierarchy(Path),
@@ -166,10 +170,6 @@ pub enum Rejection {
         reader: Reader,
         manager: Node,
     },
-
-    /// Constraint 3: an authority relation accepts any subject.
-    #[error("authority relation '{relation}' (read by {reader}) must accept only actors and usersets of owner-only relations, but it declares no types, so it accepts any subject")]
-    AuthorityUntyped { relation: Node, reader: Reader },
 
     /// Constraint 3: an authority relation accepts an object.
     #[error("authority relation '{relation}' (read by {reader}) must accept only actors and usersets of owner-only relations, but it accepts '{found}'")]

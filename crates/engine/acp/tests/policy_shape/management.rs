@@ -76,32 +76,6 @@ fn the_library_gives_its_creation_permissions_and_what_arrows_read() {
 }
 
 #[test]
-fn a_relation_without_types_accepts_every_relation_and_object() {
-    let revision = management_revision(&parsed(
-        r#"
-name: open
-resources:
-- name: doc
-  relations:
-  - name: reader
-  permissions:
-  - name: read
-    expr: reader
-"#,
-    ))
-    .unwrap();
-    let reader = sorted(revision.resources["doc"].relations["reader"].clone());
-    assert!(reader.accepts_actor);
-    assert_eq!(
-        reader.usersets,
-        vec![
-            ("doc".to_owned(), String::new()),
-            ("doc".to_owned(), "reader".to_owned()),
-        ]
-    );
-}
-
-#[test]
 fn a_userset_of_a_permission_cannot_be_expressed() {
     let error = management_revision(&parsed(
         r#"
@@ -132,4 +106,59 @@ fn an_invalid_policy_gives_no_graph() {
             .rejection(),
         Rejection::NotUnion { .. }
     ));
+}
+
+/// The owner of an author holds `publish` on it without a grant, as the
+/// engine's discretionary transform gives the owner every permission, so the
+/// log built from the policy admits their book under `create: author->publish`.
+#[test]
+fn the_owner_of_an_author_creates_a_book_through_it() {
+    use relationship_log::Operation;
+    use relationship_log::{evaluate, Action, Collection, Context, Create, Domain, Link, Log};
+
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct D;
+    impl Domain for D {
+        type OpId = &'static str;
+        type Actor = &'static str;
+        type Object = &'static str;
+        type Version = &'static str;
+    }
+    let create = |id, author, parents: Vec<&'static str>, object, collection, links| Operation::<D> {
+        id,
+        author,
+        parents,
+        action: Action::Create(Create {
+            object,
+            collection,
+            links,
+        }),
+    };
+    let revision = management_revision(&parsed(LIBRARY)).unwrap();
+    let collection = |resource: &str| Collection::<D> {
+        owner: "root",
+        resource: resource.to_owned(),
+        start: 0,
+    };
+    let context = Context::<D>::new(vec![revision])
+        .with_collection("authors", collection("author"))
+        .unwrap()
+        .with_collection("books", collection("book"))
+        .unwrap();
+    let link = || {
+        vec![Link {
+            relation: "author".to_owned(),
+            object: "A",
+        }]
+    };
+    let log = Log::new(vec![
+        create("CA", "a", vec![], "A", "authors", vec![]),
+        create("CB", "a", vec!["CA"], "B", "books", link()),
+        create("CX", "x", vec!["CA"], "X", "books", link()),
+    ])
+    .unwrap();
+    let evaluation = evaluate(&log, &context).unwrap();
+    assert!(evaluation.valid.contains("CB"));
+    assert!(evaluation.finals.contains("CB"));
+    assert!(evaluation.refused.contains("CX"));
 }

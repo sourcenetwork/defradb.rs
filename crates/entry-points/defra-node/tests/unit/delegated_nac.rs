@@ -519,7 +519,9 @@ resources:
   - name: users
     relations:
       - name: reader
+        types: [actor]
       - name: admin
+        types: [actor]
         manages: [reader]
     permissions:
       - name: read

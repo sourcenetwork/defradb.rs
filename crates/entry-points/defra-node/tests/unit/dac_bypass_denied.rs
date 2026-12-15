@@ -19,7 +19,7 @@ use super::Node;
 const NAC_OWNER: &str = "did:key:z6MkiMqcDKMWsVCTvyyAuMKBpBERre9BJ4SAYdwpYb39rB2i";
 const ADMIN: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 const READER: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
-const POLICY: &str = "name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n";
+const POLICY: &str = "name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n";
 const SUBSCRIPTION: &str = "subscription { Record { _docID pending } }";
 
 fn actor(did: &str) -> RequestContext {

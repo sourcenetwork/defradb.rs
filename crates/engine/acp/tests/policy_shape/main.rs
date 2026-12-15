@@ -7,6 +7,7 @@ mod hierarchy;
 mod management;
 mod revisions;
 mod transforms;
+mod typed;
 mod weak_create;
 
 use acp::policy_shape::ShapeError;

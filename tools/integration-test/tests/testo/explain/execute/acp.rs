@@ -19,6 +19,7 @@ resources:
   - name: users
     relations:
       - name: reader
+        types: [actor]
     permissions:
       - name: read
         expr: reader

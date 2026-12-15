@@ -17,9 +17,8 @@ use crate::policy_yaml::ParsedPolicy;
 /// `weak_create` arrows read, and the two creation permissions.
 ///
 /// The policy is checked first. A bare resource in `types` becomes the
-/// userset `(resource, "")`, which no membership follows; a relation without
-/// `types` accepts actors and a userset of every relation of the policy. A
-/// userset of a permission cannot be followed by the log and is refused.
+/// userset `(resource, "")`, which no membership follows. A userset of a
+/// permission cannot be followed by the log and is refused.
 /// The `actor` section's relations are not objects of the log and are left
 /// out.
 pub fn management_revision(policy: &ParsedPolicy) -> Result<Revision, ShapeError> {
@@ -49,32 +48,21 @@ pub fn management_revision(policy: &ParsedPolicy) -> Result<Revision, ShapeError
                 authority: authority.contains_key(&node),
                 ..RelationRules::default()
             };
-            match &facts.types {
-                None => {
-                    relation.accepts_actor = true;
-                    relation.usersets = every_relation.iter().cloned().collect();
-                    for target in &policy.resources {
-                        relation.usersets.push((target.name.clone(), String::new()));
+            for ty in &facts.types {
+                match ty {
+                    SubjectType::Actor => relation.accepts_actor = true,
+                    SubjectType::Object(target) => {
+                        relation.usersets.push((target.clone(), String::new()))
                     }
-                }
-                Some(types) => {
-                    for ty in types {
-                        match ty {
-                            SubjectType::Actor => relation.accepts_actor = true,
-                            SubjectType::Object(target) => {
-                                relation.usersets.push((target.clone(), String::new()))
+                    SubjectType::Userset(target, name) => {
+                        if !every_relation.contains(&(target.clone(), name.clone())) {
+                            return Err(Rejection::PermissionUserset {
+                                relation: node,
+                                found: ty.text(),
                             }
-                            SubjectType::Userset(target, name) => {
-                                if !every_relation.contains(&(target.clone(), name.clone())) {
-                                    return Err(Rejection::PermissionUserset {
-                                        relation: node,
-                                        found: ty.text(),
-                                    }
-                                    .into());
-                                }
-                                relation.usersets.push((target.clone(), name.clone()));
-                            }
+                            .into());
                         }
+                        relation.usersets.push((target.clone(), name.clone()));
                     }
                 }
             }

@@ -24,14 +24,7 @@ pub fn check_authority(
             }
             .into());
         }
-        let Some(types) = &facts.types else {
-            return Err(Rejection::AuthorityUntyped {
-                relation: relation.clone(),
-                reader: reader.clone(),
-            }
-            .into());
-        };
-        for ty in types {
+        for ty in &facts.types {
             match ty {
                 SubjectType::Actor => {}
                 SubjectType::Object(_) => {
@@ -76,10 +69,7 @@ fn check_userset(
         }
         .into());
     }
-    let actors_only = facts
-        .types
-        .as_ref()
-        .is_some_and(|types| types.iter().all(|ty| *ty == SubjectType::Actor));
+    let actors_only = facts.types.iter().all(|ty| *ty == SubjectType::Actor);
     if !actors_only {
         return Err(Rejection::AuthorityUsersetOpen {
             relation: relation.clone(),

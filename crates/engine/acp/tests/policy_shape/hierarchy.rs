@@ -61,56 +61,6 @@ resources:
 
 #[test]
 #[mantra_macros::req_test("defra.acp.policy_language.hierarchy")]
-fn a_manager_without_types_accepts_what_it_manages() {
-    let error = refusal(
-        r#"
-name: open
-resources:
-- name: doc
-  relations:
-  - name: admin
-    manages: [reader]
-  - name: reader
-    types: [actor]
-  permissions:
-  - name: read
-    expr: reader
-  - name: update
-  - name: delete
-"#,
-    );
-    assert!(
-        error.contains(
-            "management is not a hierarchy: doc.reader is managed by doc.admin, doc.admin accepts doc->reader"
-        ),
-        "{error}"
-    );
-}
-
-#[test]
-#[mantra_macros::req_test("defra.acp.policy_language.hierarchy")]
-fn a_relation_without_types_that_no_one_manages_is_accepted() {
-    accepted(
-        r#"
-name: open
-resources:
-- name: doc
-  relations:
-  - name: admin
-    types: [actor]
-    manages: [reader]
-  - name: reader
-  permissions:
-  - name: read
-    expr: reader
-  - name: update
-  - name: delete
-"#,
-    );
-}
-
-#[test]
-#[mantra_macros::req_test("defra.acp.policy_language.hierarchy")]
 fn a_userset_of_a_permission_reads_through_its_expression() {
     let error = refusal(
         r#"

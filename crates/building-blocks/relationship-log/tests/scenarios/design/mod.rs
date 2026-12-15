@@ -4,6 +4,7 @@
 
 mod bumps;
 mod creates;
+mod linked_owner;
 mod policy;
 mod revocation;
 mod usersets;

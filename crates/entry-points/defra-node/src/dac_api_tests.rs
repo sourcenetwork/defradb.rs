@@ -10,6 +10,7 @@ resources:
   - name: users
     relations:
       - name: reader
+        types: [actor]
     permissions:
       - name: read
         expr: reader
@@ -176,7 +177,7 @@ fn add_dac_policy_returns_id_and_validates_policy() {
     let node = Node::builder().build().await.unwrap();
     let policy_id = node.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(POLICY_YAML).await.unwrap();
     assert!(!policy_id.is_empty());
-    let bad = "name: Bad\nresources:\n  - name: users\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: undeclared\n";
+    let bad = "name: Bad\nresources:\n  - name: users\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: undeclared\n";
     assert!(node.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(bad).await.is_err());
     node.shutdown().await.unwrap();
 })
@@ -593,7 +594,7 @@ fn policy_id_reproducible_with_explicit_counter() {
     let follower = Node::builder().build().await.unwrap();
     let id = creator.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(POLICY_YAML).await.unwrap();
 
-    let unrelated = "name: unrelated\nresources:\n  - name: users\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n";
+    let unrelated = "name: unrelated\nresources:\n  - name: users\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n";
     follower.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(unrelated).await.unwrap();
     let diverged = follower.with_identity(identity::Did::new(String::from(DID_A)).unwrap()).add_dac_policy(POLICY_YAML).await.unwrap();
     assert_ne!(

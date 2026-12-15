@@ -80,8 +80,11 @@ resources:
   - name: users
     relations:
       - name: viewer
+        types: [actor]
       - name: editor
+        types: [actor]
       - name: remover
+        types: [actor]
     permissions:
       - name: read
         expr: viewer

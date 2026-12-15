@@ -9,20 +9,13 @@ use crate::policy_yaml::{ParsedPolicy, PolicyRelation};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelationFacts {
     pub managers: BTreeSet<String>,
-    /// `None`: some revision declares no `types`, so any subject.
-    pub types: Option<BTreeSet<SubjectType>>,
+    pub types: BTreeSet<SubjectType>,
 }
 
 impl RelationFacts {
     fn join(&mut self, other: Self) {
         self.managers.extend(other.managers);
-        self.types = match (self.types.take(), other.types) {
-            (Some(mut mine), Some(theirs)) => {
-                mine.extend(theirs);
-                Some(mine)
-            }
-            _ => None,
-        };
+        self.types.extend(other.types);
     }
 }
 

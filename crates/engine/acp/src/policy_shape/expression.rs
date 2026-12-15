@@ -172,8 +172,7 @@ fn arrow(
 /// The one resource a relation's `types` name, when they name exactly one
 /// bare resource: the relation a field bound with `@policy(relation:)` sets.
 pub fn linked_resource(relation: &crate::policy_yaml::PolicyRelation) -> Option<String> {
-    let types = subject_types(relation)?;
-    let mut types = types.into_iter();
+    let mut types = subject_types(relation).into_iter();
     match (types.next(), types.next()) {
         (Some(SubjectType::Object(target)), None) => Some(target),
         _ => None,

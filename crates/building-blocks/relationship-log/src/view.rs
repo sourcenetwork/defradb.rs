@@ -182,6 +182,9 @@ where
                 if !self.exists(at, target)? {
                     return Ok(false);
                 }
+                if facts.owner_holds(at, author, target, permission) {
+                    return Ok(true);
+                }
                 for relation in facts.permission_relations(at, target, permission) {
                     if self.member(at, author, target, relation, &mut Vec::new())? {
                         return Ok(true);

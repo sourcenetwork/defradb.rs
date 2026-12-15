@@ -27,18 +27,6 @@ fn a_managed_finalizer_is_refused() {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.policy_language.authority")]
-fn a_finalizer_without_types_is_refused() {
-    let error = refusal(&note_finalizer(""));
-    assert!(
-        error.contains(
-            "authority relation 'note.finalizer' (read by note.finalize) must accept only actors and usersets of owner-only relations, but it declares no types, so it accepts any subject"
-        ),
-        "{error}"
-    );
-}
-
-#[test]
-#[mantra_macros::req_test("defra.acp.policy_language.authority")]
 fn a_finalizer_that_takes_an_object_is_refused() {
     let error = refusal(&note_finalizer("    types: [actor, group]\n"));
     assert!(

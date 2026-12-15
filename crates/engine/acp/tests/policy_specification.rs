@@ -6,7 +6,7 @@ use acp::{
 };
 use identity::Did;
 
-const DEFINITION: &str = "name: files\nresources:\n  - name: file\n    relations:\n      - name: reader\n      - name: writer\n    permissions:\n      - name: read\n        expr: reader - writer\n      - name: write\n        expr: writer\n";
+const DEFINITION: &str = "name: files\nresources:\n  - name: file\n    relations:\n      - name: reader\n        types: [actor]\n      - name: writer\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader - writer\n      - name: write\n        expr: writer\n";
 
 #[test]
 fn defra_requires_read_and_write_permissions() {

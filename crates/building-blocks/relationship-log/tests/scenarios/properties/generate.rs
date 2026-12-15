@@ -182,6 +182,10 @@ impl Builder<'_> {
             if !self.room() {
                 return;
             }
+            if self.objs[link].creator == creator && rng.chance(60) {
+                required.extend(self.seen_create(rng, link));
+                continue;
+            }
             let kind = if rng.chance(55) { Kind::SCr } else { Kind::Cr };
             required.push(self.grant(rng, link, kind, creator));
         }

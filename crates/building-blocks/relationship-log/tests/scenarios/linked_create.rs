@@ -1,6 +1,12 @@
 //! The instances `alloy/linked_create.als` and `alloy/linked_create_and.als`
 //! show for their behaviours, with the instance's names. The collection's
 //! create is given here, so the instance's root creates are left out.
+//!
+//! The models admit a create through a link only by a grant on the linked
+//! document. The library also admits the linked document's owner without one
+//! (decision 3 of `11-decisions-after-stage-2.md`), final when the linked
+//! document's create is. No instance here has the linked document's owner
+//! create through it, so every valid set below is the model's.
 
 use crate::common::model::{context, Flags, NONE, VERSION_2};
 use crate::common::{bump, check, create, evaluate, grant, linked_create, revoke, tuple, Expect};

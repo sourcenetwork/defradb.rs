@@ -9,7 +9,7 @@ const READER: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
 /// Owns node ACP where a test needs one: never the reader, as the NAC owner
 /// holds `bypass-dac` and so reads past document ACP, as in Go.
 const NAC_OWNER: &str = "did:key:z6MkiMqcDKMWsVCTvyyAuMKBpBERre9BJ4SAYdwpYb39rB2i";
-const POLICY: &str = "name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n";
+const POLICY: &str = "name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n";
 
 fn actor(did: &str) -> RequestContext {
     RequestContext::default().with_identity(Some(did.to_owned()))
@@ -318,7 +318,7 @@ fn a_transaction_checks_get_collection_as_the_autocommit_route_does() {
 fn revoking_a_manager_conflicts_with_its_pending_relationship_grant() {
     workers::block_on(async {
         let node = Node::builder().build().await.unwrap();
-        let policy = node.with_identity(identity::Did::new(OWNER).unwrap()).add_dac_policy("name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n      - name: manager\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
+        let policy = node.with_identity(identity::Did::new(OWNER).unwrap()).add_dac_policy("name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n        types: [actor]\n      - name: manager\n        types: [actor]\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
         node.with_identity(identity::Did::new(OWNER).unwrap()).add_collection(&format!("type Record @policy(id: \"{policy}\", resource: \"rows\") {{ pending: Boolean }}")).await.unwrap();
         let result = node.execute_request(
             query::QueryRequest::new("mutation { add_Record(input: {pending: true}) { _docID } }")

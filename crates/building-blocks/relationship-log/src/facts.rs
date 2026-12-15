@@ -117,6 +117,26 @@ where
         found.map_or(&[], Vec::as_slice)
     }
 
+    /// Whether `actor` holds `permission` on `object` as its owner: the owner
+    /// of an object holds every permission its resource declares, under the
+    /// revision in force for the operation at `at` (the engine's
+    /// discretionary transform joins `owner` into every permission).
+    pub(crate) fn owner_holds(
+        &self,
+        at: usize,
+        actor: &D::Actor,
+        object: &D::Object,
+        permission: &str,
+    ) -> bool {
+        if self.owner(object) != Some(actor) {
+            return false;
+        }
+        self.revision(at)
+            .zip(self.resource(object))
+            .and_then(|(revision, resource)| revision.resources.get(resource))
+            .is_some_and(|rules| rules.permissions.contains_key(permission))
+    }
+
     /// Whether the revision in force for the operation at `at` lets
     /// `relation` on `object` take the members of `member` on `group`.
     pub(crate) fn follows_userset(

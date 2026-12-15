@@ -31,18 +31,9 @@ impl Graph {
                     EdgeKind::ManagedBy,
                 );
             }
-            match &facts.types {
-                None => {
-                    for target in &everything {
-                        graph.add(&node, target.clone(), EdgeKind::Accepts);
-                    }
-                }
-                Some(types) => {
-                    for ty in types {
-                        if let SubjectType::Userset(resource, relation) = ty {
-                            graph.add(&node, Node::new(resource, relation), EdgeKind::Accepts);
-                        }
-                    }
+            for ty in &facts.types {
+                if let SubjectType::Userset(resource, relation) = ty {
+                    graph.add(&node, Node::new(resource, relation), EdgeKind::Accepts);
                 }
             }
         }
@@ -178,25 +169,21 @@ impl Graph {
 }
 
 /// The resources an arrow through `relation` of `resource` can land on:
-/// every resource its `types` name, or every resource when it has none.
+/// every resource its `types` name.
 fn arrow_targets(policy: &ParsedPolicy, resource: &str, relation: &str) -> BTreeSet<String> {
     let declared = policy
         .find_resource(resource)
         .and_then(|resource| resource.get_relation(relation));
-    let all = || policy.resources.iter().map(|r| r.name.clone()).collect();
     let Some(declared) = declared else {
         return BTreeSet::new();
     };
-    match super::subject_type::subject_types(declared) {
-        None => all(),
-        Some(types) => types
-            .into_iter()
-            .filter_map(|ty| match ty {
-                SubjectType::Actor => None,
-                SubjectType::Object(target) | SubjectType::Userset(target, _) => Some(target),
-            })
-            .collect(),
-    }
+    super::subject_type::subject_types(declared)
+        .into_iter()
+        .filter_map(|ty| match ty {
+            SubjectType::Actor => None,
+            SubjectType::Object(target) | SubjectType::Userset(target, _) => Some(target),
+        })
+        .collect()
 }
 
 /// Every relation and permission of the policy, `owner` aside.

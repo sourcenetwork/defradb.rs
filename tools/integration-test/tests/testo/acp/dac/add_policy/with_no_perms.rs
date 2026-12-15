@@ -50,6 +50,7 @@ resources:
 - name: users
   relations:
   - name: foo
+    types: [actor]
 "#
             .into(),
             expected_data: json!({ "policyID": m::nonempty_string() }),
@@ -81,6 +82,7 @@ resources:
     types:
     - actor
   - name: foo
+    types: [actor]
   permissions:
 "#
             .into(),

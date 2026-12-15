@@ -9,6 +9,7 @@ resources:
   - name: notes
     relations:
       - name: reader
+        types: [actor]
     permissions:
       - name: read
         expr: reader

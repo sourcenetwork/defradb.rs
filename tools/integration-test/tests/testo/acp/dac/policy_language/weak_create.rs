@@ -117,3 +117,25 @@ fn a_contributor_creates_through_weak_create() {
         add_dune(2, None),
     ]);
 }
+
+#[test]
+#[mantra_macros::req_test("defra.acp.policy_language.owner_holds_all")]
+fn the_owner_of_an_author_creates_a_book_through_it_without_a_grant() {
+    run(vec![
+        add_policy(LIBRARY, "library"),
+        add_collection(BOUND, &["library"], None),
+        AddDoc {
+            collection: "Author".into(),
+            doc_map: Some(json!({ "name": "Mike" })),
+            common: Common {
+                identity_seed: Some(1),
+                capture: captures([("mike", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        add_dune(3, Some("not authorized to create document ")),
+        add_dune(1, None),
+    ]);
+}
