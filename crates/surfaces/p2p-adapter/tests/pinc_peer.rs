@@ -161,3 +161,40 @@ async fn peer_connection_changes_are_published() {
 
     local.shutdown.shutdown().await;
 }
+
+#[nuclei::test]
+async fn max_active_completions_reaches_the_started_peer() {
+    for (configured, expected) in [
+        (p2p::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS, 16),
+        (4, 4),
+        (32, 32),
+        (0, 1),
+    ] {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let database = Arc::new(
+            db::DB::open_from_arc(Arc::clone(&store))
+                .await
+                .expect("open database"),
+        );
+        let document_acp: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(
+            Arc::new(acp::MemoryZanzibarStore::new()),
+        ));
+        let endpoint = PincEndpointConfig::new(
+            defra_pinc::generate_seed().expect("peer key"),
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        );
+        let mut config = PincPeerConfig::new(endpoint, document_acp, edge::testing::edge());
+        config.sync.max_active_completions = configured;
+        let peer = PincPeer::start(store, database, Arc::new(events::ChannelBus::new()), config)
+            .await
+            .expect("start peer");
+
+        assert_eq!(peer.coordinator.completion_capacity(), expected);
+        let status = peer.ops.sync_status().await.expect("sync status");
+        assert_eq!(
+            status["request_dispatch"]["completion_capacity"],
+            serde_json::json!(expected)
+        );
+        peer.shutdown.shutdown().await;
+    }
+}
