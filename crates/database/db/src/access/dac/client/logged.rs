@@ -121,9 +121,14 @@ pub(super) async fn record_change(
     node: Option<&str>,
 ) -> Result<(), DocAcpError> {
     let stores = Stores::of(systemstore);
-    let recorded = record(&stores, policy_id, &[prepared.blocks.clone()], node)
-        .await
-        .map_err(DocAcpError::from)?;
+    let recorded = record(
+        &stores,
+        policy_id,
+        std::slice::from_ref(&prepared.blocks),
+        node,
+    )
+    .await
+    .map_err(DocAcpError::from)?;
     if recorded.judgement.refused(&prepared.cid) {
         return Err(RelationshipError::Refused {
             policy_id: policy_id.to_owned(),

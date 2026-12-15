@@ -109,7 +109,7 @@ where
         let recorded = record(
             &stores,
             create.policy_id,
-            &[prepared.blocks.clone()],
+            std::slice::from_ref(&prepared.blocks),
             node.as_deref(),
         )
         .await?;
