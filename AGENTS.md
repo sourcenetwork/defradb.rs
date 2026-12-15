@@ -529,16 +529,23 @@ an item that could not be checked says so in the PR body.
   prohibited items (tokio, `std::sync`'s locks, `std::collections::HashMap`, inline trait bounds). A test
   that needs an optional binary or environment variable skips cleanly without it.
 
-### Readiness, batches and CI
+### Readiness, stacks and CI
+
+How a PR reaches main, stacks included, is "Getting a Change to Main"; these rules sit on top of it.
 
 - A PR is ready to merge only with no unresolved review thread, no failing or pending check and no
-  conflict. Green CI alone is not ready: review bots post `todo:` and `question:` as plain comments.
-- A PR labelled `DO NOT MERGE` never goes into a batch or the merge queue; check the label again right
-  before adding it.
-- A PR labelled `human review` goes into a batch only after a person has actually reviewed it.
-- Don't rebase an approved PR onto main unless it conflicts: a batch absorbs being behind, and a rebase
-  makes the approval stale.
-- Keep CI on a single PR to what answers a question: no rerun or repeated push just to see a run pass.
+  conflict. Green CI alone is not ready: review bots post `todo:` and `question:` as plain comments. A
+  stack is ready only when every PR in it is, bottom to top.
+- A PR labelled `DO NOT MERGE` never goes into a stack or the merge queue; check the label when picking
+  the PR and again right before its stack is pushed.
+- A PR labelled `human review` goes into a stack only after a person has actually reviewed it.
+- A fix a stack needs goes into the commit of the PR it belongs to, never a separate commit or PR, and a
+  comment on that PR says what changed. A PR whose own diff moved that way is reviewed again before the
+  stack is queued.
+- Don't rebase an approved PR onto main by hand unless it conflicts: stacking rebases it anyway, and a
+  rebase alone leaves the PR's own diff unchanged.
+- Keep CI on a PR to what answers a question: a `ci:full` or `ci:<job>` label only when asked for, or to
+  find the PR that broke an ejected stack, never a rerun or repeated push just to see a run pass.
 
 ## 10. Reviewing Pull Requests
 
