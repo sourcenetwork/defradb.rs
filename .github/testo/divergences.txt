@@ -251,3 +251,9 @@ testo chunk::embed_input_limit::an_explicit_limit_cuts_the_text_before_it_is_sen
 testo chunk::embed_input_limit::an_ollama_refusal_is_cut_to_the_reported_limit
 # Go has no `create_` mutation, only `add_`; Rust still takes `create_` and answers under the name it was asked by.
 testo mutation::add::simple::a_create_mutation_answers_under_its_own_name
+# Go's `Commit` type has no `status` field, so a deleted document's delete composite is only an empty `_C` commit there;
+# Rust shows a composite commit's status (`ACTIVE` or `DELETED`) and null on field and collection commits.
+testo query::commits::with_status::status_marks_the_delete_composite_and_leaves_field_commits_null
+testo query::commits::with_status::version_shows_each_composite_status
+testo query::commits::with_status::branchable_collection_commits_have_no_status
+testo query::commits::with_status::commit_status_introspects_as_an_enum
