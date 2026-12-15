@@ -36,6 +36,28 @@ where
                 DacPolicyError::NoSigner(context.identity().unwrap_or("the caller").to_owned())
             })
     }
+
+    /// The key a relationship operation written in `context` is signed with:
+    /// the acting identity's own when it signs here, and otherwise the
+    /// node's, which attests that the authenticated caller is the author. A
+    /// remote signer is never asked: it signs only what it approved (a
+    /// client's own create graph), and nothing remote is reached for an
+    /// operation recorded in a transaction.
+    pub(crate) fn relationship_signer(
+        &self,
+        context: &RequestContext,
+    ) -> Result<Signer, DacPolicyError> {
+        let node = self.node_did().map(|did| did.to_string());
+        Signer::resolve(context, node.as_deref())
+            .filter(Signer::is_local)
+            .or_else(|| {
+                self.node_identity()
+                    .and_then(|identity| Signer::from_identity(&identity))
+            })
+            .ok_or_else(|| {
+                DacPolicyError::NoSigner(context.identity().unwrap_or("the caller").to_owned())
+            })
+    }
 }
 
 impl<S> DB<S>

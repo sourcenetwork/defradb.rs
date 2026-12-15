@@ -6,7 +6,7 @@ use crate::bitset::BitSet;
 use crate::creates::any_create_before;
 use crate::facts::Facts;
 use crate::well_formed::well_formed;
-use crate::{Action, Create, CreateExpr, CreateRule, Domain, Result, Subject, Tuple};
+use crate::{Action, Create, CreateExpr, CreateRule, Domain, Result, Subject, Tuple, OWNER};
 
 pub(crate) struct Finality {
     pub(crate) well_formed: BitSet,
@@ -165,6 +165,11 @@ where
     if path.iter().any(|(o, r)| o == object && r == relation) {
         return Ok(false);
     }
+    if relation == OWNER {
+        return Ok(facts.owner(object) == Some(actor)
+            && (facts.is_collection(object)
+                || any_create_before(facts.log, object, at, |c| Ok(finals.contains(c)))?));
+    }
     path.push((object.clone(), relation.to_owned()));
     let found = final_member_step(facts, finals, at, actor, object, relation, path);
     path.pop();
@@ -195,7 +200,7 @@ where
             continue;
         }
         let holds = match &tuple.subject {
-            Subject::Actor(holder) => holder == actor,
+            Subject::Actor(holder) => facts.context.holds(holder, actor),
             Subject::Userset {
                 object: group,
                 relation: member,

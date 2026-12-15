@@ -143,3 +143,78 @@ fn a_policy_that_is_not_a_hierarchy_is_reported() {
     let result = Evaluator::new(&log, &ctx).and_then(|evaluator| evaluator.whole());
     assert!(matches!(result, Err(Error::NotHierarchical(_))));
 }
+
+/// A userset of `owner` holds the object's owner: the owner of a group that
+/// a document's admins accept as `group#owner` manages the document's
+/// writers, and nobody else does through it.
+#[test]
+fn a_userset_of_owner_holds_the_objects_owner() {
+    let revision = Revision::new()
+        .resource(
+            "doc",
+            ResourceRules::default()
+                .relation("admin", RelationRules::actors().userset("group", "owner"))
+                .relation("writer", RelationRules::actors().managed_by("admin")),
+        )
+        .resource("group", ResourceRules::default());
+    let mut context = Context::new(vec![revision]);
+    for (id, resource) in [("docs", "doc"), ("groups", "group")] {
+        context = context
+            .with_collection(
+                id.to_owned(),
+                Collection {
+                    owner: "root".to_owned(),
+                    resource: resource.to_owned(),
+                    start: 0,
+                },
+            )
+            .unwrap();
+    }
+    let ops = [
+        create("CG", "u", &[], "G", "groups"),
+        create("CD", "o", &[], "D", "docs"),
+        grant(
+            "A",
+            "o",
+            &["CD", "CG"],
+            userset_tuple("D", "admin", "G", "owner"),
+        ),
+        grant("W", "u", &["A"], tuple("D", "writer", "w")),
+        grant("X", "v", &["A"], tuple("D", "writer", "x")),
+    ];
+    check(
+        &evaluate(&ops, &context),
+        Expect {
+            valid: &["A", "CD", "CG", "W"],
+            finals: &["A", "CD", "CG"],
+            refused: &["X"],
+            tuples: vec![
+                userset_tuple("D", "admin", "G", "owner"),
+                tuple("D", "writer", "w"),
+            ],
+        },
+    );
+}
+
+/// With `*` named as everyone, a grant to it gives the relation to every
+/// actor: anyone manages what a relation granted to `*` manages.
+#[test]
+fn a_grant_to_everyone_holds_for_every_actor() {
+    let ops = [
+        create("C", "u", &[], "G", GROUPS),
+        grant("A", "u", &["C"], tuple("G", "admin", "*")),
+        grant("W", "v", &["A"], tuple("G", "member", "w")),
+    ];
+    let everyone = context().with_everyone("*".to_owned());
+    check(
+        &evaluate(&ops, &everyone),
+        Expect {
+            valid: &["A", "C", "W"],
+            finals: &["A", "C"],
+            refused: &[],
+            tuples: vec![tuple("G", "admin", "*"), tuple("G", "member", "w")],
+        },
+    );
+    let refused = evaluate(&ops, &context());
+    assert!(refused.refused.contains("W"));
+}

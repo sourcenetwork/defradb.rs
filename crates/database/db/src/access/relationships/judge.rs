@@ -63,7 +63,10 @@ pub(crate) async fn evaluate(stores: &Stores, policy_id: &str) -> Result<Judgeme
         policy_id: policy_id.to_owned(),
         reason,
     };
-    let mut context = lookup.context().map_err(|e| failed(e.to_string()))?;
+    let mut context = lookup
+        .context()
+        .map_err(|e| failed(e.to_string()))?
+        .with_everyone("*".to_owned());
     for (object, creator) in store::creators(stores, policy_id).await? {
         context = context.with_creator(object, creator);
     }

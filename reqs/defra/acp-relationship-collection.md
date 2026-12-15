@@ -14,7 +14,7 @@ An operation is two content-addressed blocks: an operation document, naming the 
 
 - **Parents:** ["defra.acp.relationship_collection"]
 
-`AddDACActorRelationship` runs the checks of `defra.acp.dac.relationship_checks`, unchanged, and then records a grant operation by the caller. A relationship already held records nothing and answers `existedAlready: true`. The grant counts when its author owns the object or holds a relation that manages the granted one, through grants that count, in what the grant had seen. A grant the log does not count is not recorded, and the change is refused with `failed to add document actor relationship with acp: the relationship log of policy <id> refuses this operation by <did>: it is not authorized in what its author has seen`.
+`AddDACActorRelationship` runs the checks of `defra.acp.dac.relationship_checks`, unchanged, and then records a grant operation by the caller. A relationship already held records nothing and answers `existedAlready: true`. The grant counts when its author owns the object or holds a relation that manages the granted one, through grants that count, in what the grant had seen. A grant to `*` gives the relation to every actor, for who may grant as for who reads, and a grant to `<resource>:<id>#owner` gives it to that object's owner. A grant the log does not count is not recorded, and the change is refused with `failed to add document actor relationship with acp: the relationship log of policy <id> refuses this operation by <did>: it is not authorized in what its author has seen`.
 
 # `defra.acp.relationship_collection.revoke`: Deleting a relationship records a revocation
 

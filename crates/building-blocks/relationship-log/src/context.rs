@@ -32,6 +32,7 @@ where
     versions: RapidHashMap<D::Version, usize>,
     collections: RapidHashMap<D::Object, Collection<D>>,
     creators: RapidHashMap<D::Object, D::Actor>,
+    everyone: Option<D::Actor>,
 }
 
 impl<D> Context<D>
@@ -44,6 +45,7 @@ where
             versions: RapidHashMap::new(),
             collections: RapidHashMap::new(),
             creators: RapidHashMap::new(),
+            everyone: None,
         }
     }
 
@@ -66,6 +68,18 @@ where
     pub fn with_creator(mut self, object: D::Object, creator: D::Actor) -> Self {
         self.creators.insert(object, creator);
         self
+    }
+
+    /// A grant to `everyone` (the `*` actor) gives the relation to every
+    /// actor, for authority as for tuples.
+    pub fn with_everyone(mut self, everyone: D::Actor) -> Self {
+        self.everyone = Some(everyone);
+        self
+    }
+
+    /// Whether a grant to `holder` gives its relation to `actor`.
+    pub(crate) fn holds(&self, holder: &D::Actor, actor: &D::Actor) -> bool {
+        holder == actor || self.everyone.as_ref() == Some(holder)
     }
 
     fn check(&self, index: usize) -> Result<()> {

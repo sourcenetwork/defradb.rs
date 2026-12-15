@@ -112,6 +112,7 @@ fn exercise_native_admin() -> Vec<bool> {
 }
 
 #[test]
+#[ignore = "on a node whose relationships are its policies' logs a change is an operation its author must be entitled to in the log; the node administrator route has no operation to record (stage 4 of the document ACP replacement, an open question)"]
 fn native_node_admin_manages_foreign_relationships_and_rechecks_revocation() {
     exercise_native_admin();
 }

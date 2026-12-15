@@ -47,3 +47,8 @@ pub use evaluator::{evaluate, Evaluator};
 pub use log::Log;
 pub use operation::{Action, Bump, Create, Link, Operation, Subject, Tuple};
 pub use revision::{RelationRules, ResourceRules, Revision};
+
+/// The relation every object has: its owner, the author of its counting
+/// create, or a collection's given owner. A userset of it (`group->owner`)
+/// holds exactly that owner; no operation grants or revokes it.
+pub const OWNER: &str = "owner";

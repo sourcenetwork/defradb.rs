@@ -79,7 +79,7 @@ where
         let signer = self
             .registry
             .db()
-            .record_signer(context)
+            .relationship_signer(context)
             .map_err(|e| e.to_string())?;
         prepare(policy_id, identity, action, heads, &signer).map_err(|e| e.to_string())
     }

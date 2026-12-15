@@ -17,8 +17,9 @@ use crate::policy_yaml::ParsedPolicy;
 /// `weak_create` arrows read, and the two creation permissions.
 ///
 /// The policy is checked first. A bare resource in `types` becomes the
-/// userset `(resource, "")`, which no membership follows. A userset of a
-/// permission cannot be followed by the log and is refused.
+/// userset `(resource, "")`, which no membership follows. A userset of the
+/// `owner` relation holds the object's owner. A userset of a permission
+/// cannot be followed by the log and is refused.
 /// The `actor` section's relations are not objects of the log and are left
 /// out.
 pub fn management_revision(policy: &ParsedPolicy) -> Result<Revision, ShapeError> {
@@ -55,7 +56,9 @@ pub fn management_revision(policy: &ParsedPolicy) -> Result<Revision, ShapeError
                         relation.usersets.push((target.clone(), String::new()))
                     }
                     SubjectType::Userset(target, name) => {
-                        if !every_relation.contains(&(target.clone(), name.clone())) {
+                        if name != relationship_log::OWNER
+                            && !every_relation.contains(&(target.clone(), name.clone()))
+                        {
                             return Err(Rejection::PermissionUserset {
                                 relation: node,
                                 found: ty.text(),

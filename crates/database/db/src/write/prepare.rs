@@ -479,22 +479,23 @@ where
     // signature is prepared outside the transaction recording it) is signed
     // here; everything else goes to the remote signer.
     let local = db
-        .record_signer(context)
+        .relationship_signer(context)
         .ok()
         .filter(crate::access::signed::Signer::is_local);
+    let Some(local) = local else {
+        return resolve_remote_signatures(db, context, requests).await;
+    };
     let mut answers: Vec<Option<Arc<[u8]>>> = vec![None; requests.len()];
     let mut remote = Vec::new();
     for (index, request) in requests.iter().enumerate() {
-        let input = defra_core::signing::RemoteSignatureInput::decode(request.exact_request())
-            .map_err(query::error::QueryError::Core)?;
-        match &local {
-            Some(signer) if signer.answers(&input) => {
-                let value = signer
-                    .sign_value(&input.data)
-                    .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
-                answers[index] = Some(Arc::from(value));
-            }
-            _ => remote.push(index),
+        let input = defra_core::signing::RemoteSignatureInput::decode(request.exact_request());
+        if let Some(input) = input.ok().filter(|input| local.answers(input)) {
+            let value = local
+                .sign_value(&input.data)
+                .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+            answers[index] = Some(Arc::from(value));
+        } else {
+            remote.push(index);
         }
     }
     if !remote.is_empty() {

@@ -95,7 +95,7 @@ where
         });
         let parents = parents(&stores, &create, memo).await?;
         let signer = self
-            .record_signer(context)
+            .relationship_signer(context)
             .map_err(|_| RelationshipError::NoSigner(create.creator.to_owned()))?;
         let unsigned = unsigned(create.policy_id, create.creator, action, parents)?;
         let prepared = match memo {

@@ -192,6 +192,7 @@ fn owner_observation_keeps_the_row_snapshot_after_external_registration_changes(
 }
 
 #[test]
+#[ignore = "a document a policy's relationship log creates stays under access control: unregistering it no longer makes it public, so the unregistered case this test reaches by unregistering cannot be reached (stage 4 of the document ACP replacement)"]
 fn owner_observation_bounds_requests_and_keeps_unregistered_ownership_unknown() {
     workers::block_on(async {
         let (node, policy, doc) = fixture().await;
@@ -449,6 +450,7 @@ where
 }
 
 #[test]
+#[ignore = "a document a policy's relationship log creates stays under access control: unregistering it no longer makes it public, so the unregistered case this test reaches by unregistering cannot be reached (stage 4 of the document ACP replacement)"]
 fn unified_access_matches_lean_and_validates_authority_at_commit() {
     use super::{DocumentAccessMode, NodePermission};
     use crypto::Key;

@@ -16,7 +16,7 @@ use rapidhash::{HashMapExt as _, RapidHashMap};
 use crate::bitset::BitSet;
 use crate::creates::any_create_before;
 use crate::evaluator::Judged;
-use crate::{Action, Create, CreateExpr, CreateRule, Domain, Error, Result, Subject};
+use crate::{Action, Create, CreateExpr, CreateRule, Domain, Error, Result, Subject, OWNER};
 
 #[derive(Clone, Copy)]
 enum State {
@@ -237,6 +237,10 @@ where
         if path.iter().any(|(o, r)| o == object && r == relation) {
             return Ok(false);
         }
+        if relation == OWNER {
+            let facts = &self.judged.facts;
+            return Ok(facts.owner(object) == Some(actor) && self.exists(at, object)?);
+        }
         path.push((object.clone(), relation.to_owned()));
         let found = self.member_step(at, actor, object, relation, path);
         path.pop();
@@ -262,7 +266,7 @@ where
                 continue;
             };
             let group = match &tuple.subject {
-                Subject::Actor(holder) if holder == actor => None,
+                Subject::Actor(holder) if facts.context.holds(holder, actor) => None,
                 Subject::Actor(_) => continue,
                 Subject::Userset {
                     object: group,
