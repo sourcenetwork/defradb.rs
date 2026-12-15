@@ -130,6 +130,7 @@ jobs:
       io_variants: ${{ steps.decide.outputs.io_variants }}
       run: ${{ steps.decide.outputs.run }}
       compiler_cache: ${{ steps.decide.outputs.compiler_cache }}
+      mirror: ${{ steps.decide.outputs.mirror }}
     steps:
       - id: decide
         uses: actions/github-script@v9
@@ -142,12 +143,12 @@ jobs:
             // and ci:full runs all of them. queue-failure-labels.yml adds the
             // label of each job that ejected the pull request from the queue.
             const labels = pr ? context.payload.pull_request.labels.map((l) => l.name) : [];
-            // A single pull request runs only Merge gate's own checks: title,
-            // commit shape and reviews. The batch carrying it, or the queue, runs the
-            // suite for it once. perf-pr.yml and native-consumer.yml repeat this
-            // predicate for their own suites.
-            const batch = pr && /^fredcarle\/chore\/batch-/.test(context.payload.pull_request.head.ref);
-            const single = pr && !batch && !labels.some((l) => l.startsWith('ci:'));
+            // A pull request runs only Merge gate's own checks: title, commit
+            // shape and reviews. The merge queue runs the suite for it, once per
+            // stack. A ci: label brings jobs back on the pull request.
+            // perf-pr.yml and native-consumer.yml repeat this predicate for their
+            // own suites.
+            const single = pr && !labels.some((l) => l.startsWith('ci:'));
             // The tree this run tests. A pull request run tests its head merged with
             // its base, which is not always the head's own tree.
             const tree = async (sha) => (await github.rest.git.getCommit({ ...context.repo, commit_sha: sha })).data.tree.sha;
@@ -158,10 +159,50 @@ jobs:
             // does not prove that CI checked code shape on that tree.
             let reused = false;
             let codeShapeReused = false;
+            // A stack enters the queue as one entry per pull request, each with a
+            // run of its own. The highest entry of the stack that the queue is
+            // building holds every lower one in its merge-group commit, so it runs
+            // the suite, and each lower entry runs nothing and mirrors its Merge
+            // gate. Only entries that sit right behind this one in the queue count:
+            // another pull request between them would be tested with this entry
+            // but could leave the queue without it. Entries past the queue's build
+            // limit have no commit yet; those above get a minute to start, since
+            // the queue builds a stack's entries one after another.
+            let mirror = null;
             if (context.eventName === 'merge_group') {
-              const number = (context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/) || [])[1];
+              const number = Number((context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/) || [])[1]);
               if (number) {
-                const head = (await github.rest.pulls.get({ ...context.repo, pull_number: Number(number) })).data.head.sha;
+                const queuedAbove = async () => {
+                  const { stack } = (await github.graphql(`query($owner: String!, $repo: String!, $number: Int!) {
+                    repository(owner: $owner, name: $repo) { pullRequest(number: $number) { stack { entries(first: 100) { nodes {
+                      position pullRequest { number isInMergeQueue mergeQueueEntry { position headCommit { oid } } }
+                    } } } } }
+                  }`, { ...context.repo, number })).repository.pullRequest;
+                  const nodes = stack ? stack.entries.nodes : [];
+                  const mine = nodes.find((n) => n.pullRequest.number === number);
+                  if (!mine) return [];
+                  const behind = [];
+                  let next = (mine.pullRequest.mergeQueueEntry?.position ?? NaN) + 1;
+                  for (const n of nodes.filter((n) => n.position > mine.position).sort((a, b) => a.position - b.position)) {
+                    if (!n.pullRequest.isInMergeQueue || n.pullRequest.mergeQueueEntry?.position !== next++) break;
+                    behind.push({ number: n.pullRequest.number, built: Boolean(n.pullRequest.mergeQueueEntry.headCommit) });
+                  }
+                  return behind.reverse();
+                };
+                let above = await queuedAbove();
+                for (let i = 0; i < 6 && above.some((e) => !e.built); i++) {
+                  await new Promise((r) => setTimeout(r, 10000));
+                  above = await queuedAbove();
+                }
+                mirror = above.find((e) => e.built)?.number ?? null;
+              }
+              if (mirror) {
+                // Its suite is the stack top's: it runs no job of its own.
+                reused = true;
+                codeShapeReused = true;
+                core.info(`queue entry #${number} mirrors #${mirror}, the highest entry of its stack being built`);
+              } else if (number) {
+                const head = (await github.rest.pulls.get({ ...context.repo, pull_number: number })).data.head.sha;
                 // A stamp counts only on a job of this repository's own pull_request run of
                 // the workflow, never on a check run another workflow or an app created.
                 const passed = async (workflow, sha, name) => {
@@ -186,6 +227,7 @@ jobs:
                 core.info(`queue entry #${number}: reuses its pull request run = ${reused}`);
               }
             }
+            core.setOutput('mirror', mirror ? String(mirror) : '');
             const heavy = !reused && (!pr || labels.includes('ci:full'));
             const want = (job) => heavy || labels.includes(`ci:${job}`);
             // A labelled pull request runs its jobs wherever it sits in a stack. A
@@ -1343,9 +1385,12 @@ jobs:
       - testo
       - testo-summary
     if: always()
-    timeout-minutes: 10
+    # A stack entry that mirrors the stack's top waits for that entry's suite.
+    timeout-minutes: ${{ needs.ci-scope.outputs.mirror != '' && 50 || 10 }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
+      checks: read
       contents: read
       pull-requests: read
     steps:
@@ -1376,12 +1421,8 @@ jobs:
             }
             core.setOutput('changes_requested', blocking.join(','));
       # The queue rebase-merges (#3325), so each commit of a pull request lands on
-      # main as it is. A pull request with one commit lands it under its title. A
-      # batch carries several pull requests, one commit each, and each commit names
-      # the one it carries as "<title> (#N)". A carried pull request is either still
-      # open or already merged into the batch's own branch. A commit ending in the
-      # batch's own number is a fix the batch makes. Only the subjects are checked:
-      # the batch's reviewer approves what each commit carries.
+      # main as it is: a pull request is one commit, under its title. A stack is
+      # one commit per pull request, each "<title> (#N)" for its own N.
       - id: commits
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v9
@@ -1391,29 +1432,95 @@ jobs:
             // current title.
             const pr = (await github.rest.pulls.get({ ...context.repo, pull_number: context.payload.pull_request.number })).data;
             const commits = await github.paginate(github.rest.pulls.listCommits, { ...context.repo, pull_number: pr.number, per_page: 100 });
-            const subject = (c) => c.commit.message.split('\n')[0];
             const problems = [];
-            if (commits.length === 1) {
-              const got = subject(commits[0]);
-              if (got !== pr.title && got !== `${pr.title} (#${pr.number})`) problems.push(`the commit subject "${got}" is not the title "${pr.title}"`);
+            if (commits.length !== 1) {
+              problems.push(`${commits.length} commits; squash to one commit titled "${pr.title}"`);
             } else {
-              const seen = new Set();
-              for (const c of commits) {
-                const got = subject(c);
-                const m = got.match(/^(.+) \(#(\d+)\)$/);
-                if (!m) { problems.push(`${c.sha.slice(0, 9)} "${got}" names no pull request; squash to one commit, or end each subject with (#N)`); continue; }
-                const [, title, n] = m;
-                const number = Number(n);
-                if (number === pr.number) continue;
-                if (seen.has(number)) { problems.push(`${c.sha.slice(0, 9)} repeats #${n}`); continue; }
-                seen.add(number);
-                const carried = await github.rest.pulls.get({ ...context.repo, pull_number: number }).then((r) => r.data, () => null);
-                const intoBatch = carried && carried.merged && carried.base.ref === pr.head.ref;
-                if (!carried || !(carried.state === 'open' || intoBatch)) { problems.push(`#${n} is neither open nor merged into ${pr.head.ref}`); continue; }
-                if (carried.title !== title) problems.push(`${c.sha.slice(0, 9)} title "${title}" is not #${n}'s "${carried.title}"`);
-              }
+              const got = commits[0].commit.message.split('\n')[0];
+              if (got !== pr.title && got !== `${pr.title} (#${pr.number})`) problems.push(`the commit subject "${got}" is not the title "${pr.title}"`);
             }
             core.setOutput('problems', problems.join('; '));
+      # A stack entry below the stack's highest building entry ran no suite: it
+      # passes only once that entry's Merge gate passed on a commit holding this
+      # entry's, and fails when that entry fails or leaves the queue without
+      # merging, so the queue ejects it too. The entry is read each minute, since
+      # its commit changes when the queue rebuilds it. A failed C API check fails
+      # this entry at once, without waiting for the top.
+      - id: mirror
+        if: needs.ci-scope.outputs.mirror != '' && needs.c-api.result == 'success'
+        timeout-minutes: 45
+        uses: actions/github-script@v9
+        env:
+          TOP: ${{ needs.ci-scope.outputs.mirror }}
+        with:
+          script: |
+            const top = Number(process.env.TOP);
+            const own = Number(context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/)[1]);
+            // The queue drops an entry after 45 minutes; this ends first and says what it saw.
+            const deadline = Date.now() + 44 * 60 * 1000;
+            const holds = new Map();
+            let seen = 'none';
+            let errors = 0;
+            while (Date.now() < deadline) {
+              try {
+                const { top: entry, own: self } = (await github.graphql(`query($owner: String!, $repo: String!, $top: Int!, $own: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    own: pullRequest(number: $own) { merged stack { entries(first: 100) { nodes {
+                      position pullRequest { number isInMergeQueue mergeQueueEntry { position } }
+                    } } } }
+                    top: pullRequest(number: $top) { merged isInMergeQueue mergeQueueEntry { headCommit { oid checkSuites(first: 50) { nodes {
+                      status app { slug } workflowRun { event url file { path } }
+                      checkRuns(last: 10, filterBy: { checkName: "Merge gate" }) { nodes { databaseId conclusion detailsUrl } }
+                    } } } } }
+                  }
+                }`, { ...context.repo, top, own })).repository;
+                // A stack merges as one: the top merged without this entry only when it
+                // was taken out of the queue and merged elsewhere.
+                if (entry.merged) {
+                  if (self.merged) return core.notice(`#${top}, the top of this stack, merged with this entry`, { title: 'Stack entry' });
+                  return core.setFailed(`#${top}, the top of this stack, merged without this entry`);
+                }
+                if (!entry.isInMergeQueue) return core.setFailed(`#${top}, the top of this stack, left the merge queue without merging; enqueue the stack again`);
+                // The stack must still sit together in the queue from this entry to the
+                // top: a pull request that got between them since would be tested with
+                // this entry but could leave the queue without it.
+                const nodes = (self.stack?.entries.nodes ?? []).sort((a, b) => a.position - b.position);
+                const from = nodes.findIndex((n) => n.pullRequest.number === own);
+                const to = nodes.findIndex((n) => n.pullRequest.number === top);
+                const span = from >= 0 && to > from ? nodes.slice(from, to + 1) : [];
+                if (span.length === 0 || span.some((n, i) => !n.pullRequest.isInMergeQueue
+                  || n.pullRequest.mergeQueueEntry?.position !== span[0].pullRequest.mergeQueueEntry?.position + i)) {
+                  return core.setFailed(`the stack no longer sits together in the merge queue from #${own} to #${top}; enqueue it again`);
+                }
+                const commit = entry.mergeQueueEntry?.headCommit;
+                if (commit) {
+                  // The top's result speaks for this entry only once the queue built the top
+                  // on this entry's commit; after a rebuild it may not have yet.
+                  if (!holds.has(commit.oid)) {
+                    const { status } = (await github.rest.repos.compareCommitsWithBasehead({ ...context.repo, basehead: `${context.sha}...${commit.oid}`, per_page: 1 })).data;
+                    holds.set(commit.oid, status === 'ahead' || status === 'identical');
+                  }
+                  if (holds.get(commit.oid)) {
+                    seen = commit.oid;
+                    // Only this workflow's queue run counts, once all of it finished: a rerun of
+                    // any of its jobs reopens it.
+                    const suites = commit.checkSuites.nodes.filter((s) => s.app?.slug === 'github-actions'
+                      && s.workflowRun?.event === 'merge_group' && s.workflowRun.file?.path === '.github/workflows/ci.yml');
+                    if (suites.length > 0 && suites.every((s) => s.status === 'COMPLETED')) {
+                      const gate = suites.flatMap((s) => s.checkRuns.nodes).sort((a, b) => b.databaseId - a.databaseId)[0];
+                      if (gate?.conclusion === 'SUCCESS') return core.notice(`#${top}'s Merge gate passed on ${commit.oid}: ${gate.detailsUrl}`, { title: 'Stack entry' });
+                      return core.setFailed(`#${top}'s Merge gate was ${gate?.conclusion?.toLowerCase() ?? 'missing'} on ${commit.oid}: ${gate?.detailsUrl ?? suites[0].workflowRun.url}`);
+                    }
+                  }
+                }
+                errors = 0;
+              } catch (e) {
+                // A few failed reads in a row are tolerated over a wait this long.
+                if (++errors >= 3) return core.setFailed(`reading #${top}'s queue entry failed 3 times in a row: ${e.message}`);
+              }
+              await new Promise((r) => setTimeout(r, Math.max(0, Math.min(60000, deadline - Date.now()))));
+            }
+            core.setFailed(`#${top}'s Merge gate did not finish within 44 minutes; last commit of #${top} holding this entry: ${seen}`);
       - name: Check every queue job
         env:
           SINGLE: ${{ needs.ci-scope.outputs.single }}
@@ -1426,6 +1533,8 @@ jobs:
           RUN_FORMAT: ${{ needs.ci-scope.outputs.single == 'true' || needs.ci-scope.outputs.fast == 'true' }}
           CHANGES_REQUESTED: ${{ steps.reviews.outputs.changes_requested }}
           COMMIT_PROBLEMS: ${{ steps.commits.outputs.problems }}
+          MIRROR: ${{ needs.ci-scope.outputs.mirror }}
+          MIRRORED: ${{ steps.mirror.outcome }}
           RUN_FEATURE_CHECKS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_checks }}
           RUN_FEATURE_TESTS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_tests }}
           RUN_WASM: ${{ fromJson(needs.ci-scope.outputs.run || '{}').wasm }}
@@ -1494,6 +1603,11 @@ jobs:
           check "Build testo archive" "$TESTO_ARCHIVE" "$RUN_TESTO"
           check "Testo" "$TESTO" "$RUN_TESTO"
           check "Testo summary" "$TESTO_SUMMARY" "$RUN_TESTO"
+          # A stack entry that ran no suite passes only on the stack top's result.
+          if [ -n "$MIRROR" ] && [ "$MIRRORED" != success ]; then
+            echo "::error::#$MIRROR's Merge gate, which this stack entry mirrors, was not seen passing ($MIRRORED)"
+            failed=1
+          fi
           if [ -n "$COMMIT_PROBLEMS" ]; then
             echo "::error::Commits can't be rebase-merged: $COMMIT_PROBLEMS"
             failed=1
@@ -1505,7 +1619,7 @@ jobs:
           # A single pull request runs none of the suite, so the gate says so
           # rather than leaving the skipped checks unexplained.
           if [ "$failed" = 0 ] && [ "$SINGLE" = true ]; then
-            echo "::notice title=Single pull request::the suite runs on the batch carrying this pull request, or in the merge queue; add ci:full to run it here"
+            echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to run it here"
           fi
           # The notice names the tree this run tested; a queue entry with that tree skips the heavy suite.
           if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ]; then

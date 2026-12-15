@@ -62,10 +62,10 @@ jobs:
               core.setOutput('run', 'false');
               return;
             }
-            // A single pull request runs no suite: its batch, or the merge queue,
-            // qualifies it once with everything else (ci.yml's `single`).
+            // A pull request without a ci: label runs no suite (ci.yml's
+            // `single`): main qualifies it once it lands.
             const pr = context.payload.pull_request;
-            if (!/^fredcarle\/chore\/batch-/.test(pr.head.ref) && !pr.labels.some((l) => l.name.startsWith('ci:'))) {
+            if (!pr.labels.some((l) => l.name.startsWith('ci:'))) {
               core.info(`#${pr.number}: a single pull request, not qualified here`);
               core.setOutput('run', 'false');
               return;
