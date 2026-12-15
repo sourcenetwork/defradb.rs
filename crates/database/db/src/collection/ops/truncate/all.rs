@@ -293,16 +293,6 @@ impl crate::database::DB {
             .collect();
         fulltext_ids.sort_unstable();
         fulltext_ids.dedup();
-        let mut vector_indexes: Vec<&schema::IndexDescription> = Vec::new();
-        for index in versions
-            .iter()
-            .flat_map(|version| version.indexes.iter())
-            .filter(|index| index.is_vector())
-        {
-            if !vector_indexes.iter().any(|seen| seen.id == index.id) {
-                vector_indexes.push(index);
-            }
-        }
 
         // Index entries go one declared index at a time, failed builds
         // included: a short ID below 240 is one raw byte, so the collection's
@@ -320,16 +310,6 @@ impl crate::database::DB {
         // score is computed over.
         for index_id in fulltext_ids {
             delete_prefix(&datastore, FullTextIndex::prefix_for(short_id, index_id)).await?;
-        }
-        // A vector index keeps its graph, its meta singleton, its trained
-        // state and its pending log positions; clearing the epoch clears them
-        // and truncates the log through what it kept. This is the storage
-        // operation, not a constructed engine: deleting stored keys needs an
-        // ID, not parameters a legacy definition may hold as invalid.
-        for index in vector_indexes {
-            let mut datastore = datastore.clone();
-            crate::index::vector::index::clear_index_epoch(&mut datastore, short_id, index.id)
-                .await?;
         }
         // Searchable-encryption artifacts, including those a replicator
         // received for documents it may not hold (Go collection_truncate.go).

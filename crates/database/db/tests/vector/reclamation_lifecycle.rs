@@ -139,6 +139,7 @@ fn pending_copy(position: u64) -> Arc<Copy> {
     let mut segment = Segment::default();
     segment.push(position, ID, &[1, 2]);
     let tag = Tag {
+        epoch: 0,
         generation: 1,
         position,
     };

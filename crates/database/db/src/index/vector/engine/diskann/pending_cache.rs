@@ -39,6 +39,8 @@ const MAX_SEGMENTS: usize = 32;
 /// Which snapshots a copy is valid for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tag {
+    /// The durable build namespace; generations and log positions restart within it.
+    pub epoch: u32,
     /// The graph generation it belongs to: a merge starts a new one.
     pub generation: u64,
     /// The newest log position it has caught up to.
@@ -377,8 +379,8 @@ impl PendingCache {
         };
         let current = self.current.load();
         if matches!(current.tag, Some(held)
-            if held.generation > tag.generation
-                || (held.generation == tag.generation && held.position >= tag.position))
+            if (held.epoch, held.generation, held.position)
+                >= (tag.epoch, tag.generation, tag.position))
         {
             return;
         }

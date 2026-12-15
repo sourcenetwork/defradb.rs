@@ -32,7 +32,7 @@ pub struct Reload<'a> {
 }
 
 impl<'a> Reload<'a> {
-    pub(super) fn begin(cache: &'a CodeCache, generation: u64) -> Option<Self> {
+    pub(super) fn begin(cache: &'a CodeCache, generation: u128) -> Option<Self> {
         let update = cache.pending.begin_update()?;
         let claim = Claim {
             generation,

@@ -57,13 +57,15 @@
 \*                                   read through
 \*                                   get_collections_by_collection_id, then
 \*                                   ordered and full-text prefixes of every
-\*                                   declared index and each live vector epoch
+\*                                   declared ordered and full-text index
 \*   crates/engine/storage/src/index/fulltext.rs
 \*     FullTextIndex::prefix_for     covers postings and corpus statistics
-\*   crates/database/db/src/index/vector/index.rs
-\*     clear_index_epoch            clears the live epoch without opening its engine
+\*   crates/database/db/src/index/vector/epoch_cleanup.rs
+\*     begin, cleanup               retire and reclaim the old vector build;
+\*                                  this model abstracts their completed effect.
+\*                                  VectorEpochIdentity models their intermediate states.
 \*   crates/database/db/src/index/vector/store/kv.rs
-\*     KvNodeStore::clear            deletes epoch keys and truncates its pending rows
+\*     KvNodeStore::remove_page      deletes bounded graph and pending-log pages
 \*   crates/database/db/src/index/create.rs
 \*     DB::stage_index_definition    the create's definition commit
 \*   crates/database/db/src/index/backfill.rs

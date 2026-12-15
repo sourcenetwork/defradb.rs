@@ -30,4 +30,5 @@ mod subscription;
 mod truncate_deferred_indexes;
 mod txn;
 mod vector_drop_pending;
+mod vector_epoch;
 mod view;

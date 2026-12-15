@@ -203,6 +203,10 @@ impl<T> VectorNodeStore for KvNodeStore<'_, T>
 where
     T: Reader + Writer + MaybeSend,
 {
+    fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
     async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
         self.read();
         match self.txn.get(&self.node_key(id)).await? {

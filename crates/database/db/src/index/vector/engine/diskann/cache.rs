@@ -171,7 +171,7 @@ struct SharedQuantizer {
 /// reload of its generation for itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Claim {
-    pub(super) generation: u64,
+    pub(super) generation: u128,
     pub(super) ticket: u64,
 }
 
@@ -180,7 +180,7 @@ pub(super) struct Loaded {
     /// The index was dropped: nothing is kept or loaded here again.
     pub(super) detached: bool,
     /// The graph generation the codes were loaded at; `None` until loaded.
-    pub(super) generation: Option<u64>,
+    pub(super) generation: Option<u128>,
     /// The reload running, if any: the generation it loads and its ticket.
     /// The codes were dropped for it, and misses are not kept, so the reload
     /// has the room they held.
@@ -193,10 +193,14 @@ pub(super) struct Loaded {
     misses_charge: Charge,
 }
 
+pub(super) fn version(epoch: u32, generation: u64) -> u128 {
+    (u128::from(epoch) << 64) | u128::from(generation)
+}
+
 impl Loaded {
     pub(super) fn empty(
         budget: &Arc<MemoryBudget>,
-        generation: Option<u64>,
+        generation: Option<u128>,
         loading: Option<Claim>,
     ) -> Self {
         Self {
@@ -345,14 +349,19 @@ impl CodeCache {
     /// A node's code and cluster. The cluster may be another generation's:
     /// a search that finds no record under it reads the node's own.
     pub fn get(&self, id: NodeId) -> Option<Coded> {
-        self.get_at(id, None)
+        self.get_at(id, 0, None)
     }
 
     /// [`get`](Self::get) for a search reading at `generation`: only codes
-    /// loaded at that generation, so it never ranks by another's.
-    pub(super) fn get_at(&self, id: NodeId, generation: Option<u64>) -> Option<Coded> {
+    /// loaded at that epoch and generation, so it never ranks by another's.
+    pub fn get_at(&self, id: NodeId, epoch: u32, generation: Option<u64>) -> Option<Coded> {
         let loaded = self.loaded.load();
-        if generation.is_some() && generation != loaded.generation {
+        if loaded
+            .generation
+            .map_or(epoch != 0, |at| (at >> 64) != u128::from(epoch))
+            || generation
+                .is_some_and(|generation| Some(version(epoch, generation)) != loaded.generation)
+        {
             return None;
         }
         match loaded.codes.get(id) {
@@ -370,18 +379,28 @@ impl CodeCache {
     /// Keeps a code read on a miss, where the budget has room for it and no
     /// reload is waiting for that room.
     pub fn insert(&self, id: NodeId, coded: Coded) {
-        self.insert_at(id, coded, None);
+        self.insert_at(id, coded, 0, None);
     }
 
     /// [`insert`](Self::insert) for a search reading at `generation`, which
     /// keeps a code only beside codes of that generation. False only when
     /// the budget refused the code: a reload in progress, another generation
     /// and a dropped index are not pressure on the budget.
-    pub(super) fn insert_at(&self, id: NodeId, coded: Coded, generation: Option<u64>) -> bool {
+    pub(super) fn insert_at(
+        &self,
+        id: NodeId,
+        coded: Coded,
+        epoch: u32,
+        generation: Option<u64>,
+    ) -> bool {
         let loaded = self.loaded.load();
         if loaded.detached
             || loaded.loading.is_some()
-            || (generation.is_some() && generation != loaded.generation)
+            || loaded
+                .generation
+                .map_or(epoch != 0, |at| (at >> 64) != u128::from(epoch))
+            || generation
+                .is_some_and(|generation| Some(version(epoch, generation)) != loaded.generation)
             || loaded.misses.contains_key(&id)
         {
             return true;
@@ -400,6 +419,10 @@ impl CodeCache {
     /// that new or another search is reloading them. The old codes are
     /// dropped first, so their room goes to the new ones.
     pub fn begin_reload(&self, generation: u64) -> Option<Reload<'_>> {
+        self.begin_reload_version(version(0, generation))
+    }
+
+    pub(super) fn begin_reload_version(&self, generation: u128) -> Option<Reload<'_>> {
         Reload::begin(self, generation)
     }
 
@@ -414,10 +437,14 @@ impl CodeCache {
 
     /// Whether the codes are at least as new as `generation`.
     pub fn is_current(&self, generation: u64) -> bool {
+        self.is_current_version(version(0, generation))
+    }
+
+    pub(super) fn is_current_version(&self, generation: u128) -> bool {
         self.loaded
             .load()
             .generation
-            .is_some_and(|loaded| loaded >= generation)
+            .is_some_and(|loaded| (loaded >> 64) == (generation >> 64) && loaded >= generation)
     }
 
     /// The bytes the loaded codes and the misses hold.
@@ -429,7 +456,12 @@ impl CodeCache {
     /// Replaces every code, unless a concurrent reload already got further.
     /// Codes the budget has no room for are not kept.
     pub fn replace(&self, generation: u64, codes: Codes) {
-        self.replace_charged(generation, codes, Charge::empty(&self.budget), None);
+        self.replace_charged(
+            version(0, generation),
+            codes,
+            Charge::empty(&self.budget),
+            None,
+        );
     }
 
     /// [`replace`](Self::replace) with the room `charge` already took for
@@ -439,7 +471,7 @@ impl CodeCache {
     /// its claim wiped by an older one's codes.
     pub(super) fn replace_charged(
         &self,
-        generation: u64,
+        generation: u128,
         mut codes: Codes,
         mut charge: Charge,
         claim: Option<Claim>,
