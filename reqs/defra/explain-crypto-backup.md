@@ -459,6 +459,19 @@ After a successful response, the client may send another Start frame on the same
 
 On a DAC-protected collection, verifying a doc's block as an identity without access fails with `missing permission`, while the owner verifies it; on a private `@branchable` collection the collection-level block (no docID) is verifiable only by an identity with read access to the collection object.
 
+# `defra.encryption`: Rust encryption behavior
+
+- **Parents:** ["defra"]
+
+Encryption behavior defined by the Rust node.
+
+# `defra.encryption.kms_topic_startup_retry`: A named pinc hub outage does not fail node startup
+
+- **Parents:** ["defra.encryption"]
+- **Scenarios:** ["p2p::kms::pubsub_transport::tests::a_named_hub_outage_does_not_fail_transport_construction", "net::hub_members::a_node_naming_only_a_hub_that_does_not_list_it_serves_local_queries", "encryption::peer_hub_recovery::a_peer_releases_keys_after_its_unavailable_hub_returns"]
+
+Creating the KMS pubsub transport registers its local routing topics synchronously. Joining the legacy encryption topic, the hybrid encryption topic and the node's response topic is best effort: when a named pinc hub does not confirm a join, the node still starts and retries each unconfirmed join in the background until a hub accepts it. Key release remains unavailable until the joins succeed. Stopping a node does not wait for hub recovery. This retry contract covers KMS topics only, not document replication topics.
+
 # `defra.encryption.peer.registered_identity`: A peer whose node identity the host registered fetches keys from a node with no identity
 
 - **Parents:** ["go.encryption.peer"]

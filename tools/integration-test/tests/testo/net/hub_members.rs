@@ -1,13 +1,12 @@
 //! A closed hub (`defradb hub --member ..`) admits only the nodes it lists
 //! (`defra.cli.hub.members`): its members replicate through it, a node it
 //! does not list cannot reach its members through its relay, and cannot
-//! start naming only that hub. db0 and
+//! receive topic messages naming only that hub. db0 and
 //! db1 are members, db2 is not. Their peer ids come from peer key seeds, so
 //! the hub lists them before they start.
 //!
-//! A node needs a hub that admits it to start: its KMS joins a topic at
-//! start and fails without a hub confirming the join. So where `hub` does
-//! not list db2, db2 also names a hub of its own, `side`, which lists only
+//! Where `hub` does not list db2, db2 also names a hub of its own,
+//! `side`, which lists only
 //! it and which no other node names. Where `hub` is open, db2 names it
 //! alone: a pinc node subscribes at one of the hubs it names, its primary
 //! (pinc's lowest-round-trip pick among the hubs that answered so far, kept
@@ -213,24 +212,30 @@ fn an_open_hub_carries_a_document_to_every_node() {
     TestCase::from_actions(actions).execute();
 }
 
-/// A node naming only a hub that does not list it gets no join confirmed,
-/// so it does not start, and its error names the possible causes.
+/// A node naming only a refusing hub still serves local queries.
 #[test]
 #[mantra_macros::req_test("defra.cli.hub.members")]
-fn a_node_naming_only_a_hub_that_does_not_list_it_does_not_start() {
-    let refused = format!(
-        "no pinc hub confirmed the join of encryption within 12s: the hubs may be unreachable, \
-         or a closed hub may not list this node (peer id {}); if so, ask its operator to list \
-         it with --member, or run the hub with --open",
-        integration_test::scenario::identity::peer_id(2)
-    );
+#[mantra_macros::req_test("defra.encryption.kms_topic_startup_retry")]
+fn a_node_naming_only_a_hub_that_does_not_list_it_serves_local_queries() {
     TestCase::from_actions(vec![
         hub("hub", vec![1], false),
         NewNode {
             network: true,
             pinc_hubs: vec![Text::reference("hub")],
             peer_key_seed: Some(2),
-            expected_error: Some(refused),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: "type Users { name: String }".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [] }),
             common: on("db0"),
             ..Default::default()
         }
