@@ -38,7 +38,5 @@ impl crate::database::DB {
 /// Drops every collection `txn` has cached, so its next lookup of each reads
 /// the definitions the patch just wrote in `txn`.
 pub(crate) fn forget_cached_collections(txn: &DbTxn) {
-    for name in txn.cached_collection_names() {
-        txn.uncache_collection(&name);
-    }
+    txn.invalidate_cached_collections();
 }

@@ -533,6 +533,13 @@ Cleanup generations come from the engine's durable allocator and do not repeat a
 
 `AddView` builds materialized caches and bootstraps downsample windows from the caller's transaction, including its prior writes. `RefreshViews` replaces every selected cache together, from the state at the statement, not from writes made later before commit. Both operations are visible to later requests in the same transaction and invisible outside it until commit. A later write in the same transaction to the source of a downsample that transaction added is checked against that downsample as it is after commit: a sample in a bucket the bootstrap closed is refused with `late data is not accepted for downsample source '<source>': timestamp '<time>' falls in closed bucket '<bucket>'`, and a sample in a later bucket is accepted. Discard leaves the old state. Autocommit conflicts retry the whole operation from fresh reads; explicit commit conflicts are returned to the caller as a transaction conflict. No materialization runs after commit.
 
+# `defra.view.atomic_materialization.downsample_lifecycle`: Source writes follow the live staged downsample
+
+- **Parents:** ["defra.view.atomic_materialization"]
+- **Scenarios:** ["txn::view_materialization::downsample_lifecycle::patching_a_downsample_off_stops_checking_source_writes", "txn::view_materialization::downsample_lifecycle::patching_a_downsample_back_on_checks_source_writes", "txn::view_materialization::downsample_lifecycle::deleting_a_staged_downsample_stops_checking_source_writes", "txn::view_materialization::downsample_lifecycle::deactivating_a_staged_downsample_stops_checking_source_writes", "txn::view_materialization::downsample_lifecycle::uncaching_a_staged_downsample_keeps_checking_source_writes"]
+
+Within one explicit transaction, source writes use the latest active definitions of downsamples the transaction created. Patching the downsample directives off, deleting the view, or setting `IsActive` to false stops enforcing that view's source-write rules. A value-only update to its source is then allowed. Patching the directives back on restores the check and its `downsample source '<source>': '<time field>' and '<value field>' must be updated together` error. Cache invalidation, including creating an index on the staged view, keeps the current definition and its closed buckets: a write into a bucket the bootstrap closed still fails with `late data is not accepted for downsample source '<source>'`. Rolling back a statement restores the staged definitions along with the collection cache.
+
 # `defra.view.atomic_materialization.failure`: Failed view materialization restores the statement
 
 - **Parents:** ["defra.view.atomic_materialization"]

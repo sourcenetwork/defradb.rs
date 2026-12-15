@@ -1335,11 +1335,19 @@ impl DbTxn {
         self.catalog.add_named(name, collection);
     }
 
-    /// Remove a collection from the transaction-scoped cache.
-    ///
-    /// Called by delete_collection to update the cache after writing to store.
+    /// Invalidate a cached definition without deleting its staged creation.
     pub fn uncache_collection(&self, name: &str) {
+        self.catalog.uncache(name);
+    }
+
+    /// Forget a collection that the transaction deleted or deactivated.
+    pub(crate) fn forget_collection(&self, name: &str) {
         self.catalog.remove(name);
+    }
+
+    /// Invalidate cached definitions while retaining live staged creations.
+    pub(crate) fn invalidate_cached_collections(&self) {
+        self.catalog.invalidate();
     }
 
     /// The collection `name` as this transaction has it cached, without
@@ -1379,7 +1387,11 @@ impl DbTxn {
 
     /// Mark a collection as created inside this transaction.
     pub fn mark_collection_created(&self, collection: &CollectionVersion) {
-        self.catalog.mark_created(collection);
+        let definition = self
+            .cached_collection(&collection.name)
+            .filter(|cached| cached.version_id() == collection.version_id)
+            .unwrap_or_else(|| Collection::new(collection.clone(), self.crdts().clone()));
+        self.catalog.mark_created(&definition);
     }
 
     /// Check whether a collection was created inside this transaction.

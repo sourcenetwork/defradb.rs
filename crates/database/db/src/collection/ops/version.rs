@@ -857,7 +857,7 @@ impl crate::database::DB {
 
         if target_schema.is_active {
             if txn.is_explicit() {
-                txn.uncache_collection(&name);
+                txn.forget_collection(&name);
             }
             crate::document_projection::project_document(&txn.datastore()?, &name, "").await?;
         }
@@ -886,7 +886,7 @@ impl crate::database::DB {
 
         let active = target_schema.is_active;
         if active {
-            txn.uncache_collection(&name);
+            txn.forget_collection(&name);
         }
         if let Some((cid, height)) = remaining_head {
             txn.stage_schema_head(&collection_id, cid, height);

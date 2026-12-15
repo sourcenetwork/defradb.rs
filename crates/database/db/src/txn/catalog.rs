@@ -20,9 +20,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use rapidhash::RapidHashSet;
+use rapidhash::{RapidHashMap, RapidHashSet};
 use regolith::sync::{Atom, SegQueue};
-use schema::CollectionVersion;
 
 use super::OwedAcpRegistration;
 use crate::collection::cache::CollectionCache;
@@ -35,7 +34,7 @@ struct Collections {
     /// The created collections that are downsamples, by collection id. It is
     /// absent until the transaction creates one, which is what lets a write
     /// skip the search for them.
-    created_downsamples: Option<Arc<RapidHashSet<String>>>,
+    created_downsamples: Option<Arc<RapidHashMap<String, Collection>>>,
 }
 
 pub(super) struct Catalog {
@@ -144,17 +143,46 @@ impl Catalog {
     }
 
     pub(super) fn add(&self, collection: Collection) {
-        self.update(|collections| collections.cache.add(collection.clone()));
+        self.update(|collections| {
+            collections.follow_created_definition(&collection);
+            collections.cache.add(collection.clone());
+        });
     }
 
     pub(super) fn add_named(&self, name: &str, collection: Collection) {
-        self.update(|collections| collections.cache.add_named(name, collection.clone()));
+        self.update(|collections| {
+            collections.follow_created_definition(&collection);
+            collections.cache.add_named(name, collection.clone());
+        });
     }
 
-    pub(super) fn remove(&self, name: &str) {
+    /// Drops the cached definition of `name` so the next read reloads it. A
+    /// staged created downsample stays tracked: the collection still exists.
+    pub(super) fn uncache(&self, name: &str) {
         self.update(|collections| {
             collections.cache.remove(name);
         });
+    }
+
+    /// Forgets a collection the transaction deleted, including its staged
+    /// created downsample.
+    pub(super) fn remove(&self, name: &str) {
+        self.update(|collections| {
+            collections.cache.remove(name);
+            if let Some(downsamples) = collections.created_downsamples.as_mut() {
+                Arc::make_mut(downsamples).retain(|_, collection| collection.name() != name);
+                if downsamples.is_empty() {
+                    collections.created_downsamples = None;
+                }
+            }
+        });
+    }
+
+    /// Drops every cached collection while keeping the staged created
+    /// downsample definitions, so their latest patched versions remain visible
+    /// to later validation in the transaction.
+    pub(super) fn invalidate(&self) {
+        self.update(|collections| collections.cache = CollectionCache::default());
     }
 
     /// Replaces every cached collection with `all`, the full set.
@@ -177,16 +205,12 @@ impl Catalog {
             .peek(|collections| collections.cache.names())
     }
 
-    pub(super) fn mark_created(&self, collection: &CollectionVersion) {
-        let collection_id = &collection.collection_id;
-        let is_downsample = collection.downsample_interval.is_some();
+    pub(super) fn mark_created(&self, collection: &Collection) {
+        let collection_id = collection.collection_id();
         self.update(|collections| {
             Arc::make_mut(collections.created.get_or_insert_default())
-                .insert(collection_id.clone());
-            if is_downsample {
-                Arc::make_mut(collections.created_downsamples.get_or_insert_default())
-                    .insert(collection_id.clone());
-            }
+                .insert(collection_id.to_owned());
+            collections.follow_created_definition(collection);
         });
     }
 
@@ -199,22 +223,17 @@ impl Catalog {
         })
     }
 
-    /// The downsample collections this transaction created. A transaction
-    /// that created none, whatever else it created, answers without reading
-    /// the cache.
+    /// The latest definitions of the downsample collections this transaction
+    /// created. A transaction that created none, whatever else it created,
+    /// answers without reading the cache.
     pub(super) fn created_downsamples(&self) -> Vec<Collection> {
         self.collections.peek(|collections| {
-            let Some(created) = &collections.created_downsamples else {
+            let Some(downsamples) = &collections.created_downsamples else {
                 return Vec::new();
             };
-            collections
-                .cache
-                .names()
-                .iter()
-                .filter_map(|name| collections.cache.get(name))
-                .filter(|collection| created.contains(collection.collection_id()))
-                .cloned()
-                .collect()
+            let mut downsamples: Vec<_> = downsamples.values().cloned().collect();
+            downsamples.sort_by(|left, right| left.name().cmp(right.name()));
+            downsamples
         })
     }
 
@@ -263,9 +282,31 @@ impl<CallbackImplementation> UpdateCallback for CallbackImplementation where
 {
 }
 
+impl Collections {
+    fn follow_created_definition(&mut self, collection: &Collection) {
+        let Some(created) = &self.created else {
+            return;
+        };
+        let collection_id = collection.collection_id();
+        if !created.contains(collection_id) {
+            return;
+        }
+        if collection.schema().downsample_interval.is_some() {
+            Arc::make_mut(self.created_downsamples.get_or_insert_default())
+                .insert(collection_id.to_owned(), collection.clone());
+        } else if let Some(downsamples) = self.created_downsamples.as_mut() {
+            Arc::make_mut(downsamples).remove(collection_id);
+            if downsamples.is_empty() {
+                self.created_downsamples = None;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use schema::CollectionVersion;
 
     fn version(name: &str) -> CollectionVersion {
         CollectionVersion::new(name, name, name, vec![])
@@ -295,7 +336,7 @@ mod tests {
             |catalog| catalog.add(collection("users")),
             |catalog| catalog.remove("users"),
             |catalog| catalog.populate(vec![("books".into(), collection("books"))]),
-            |catalog| catalog.mark_created(&version("books")),
+            |catalog| catalog.mark_created(&collection("books")),
             |catalog| catalog.pin(collection("books")),
             |catalog| catalog.unpin(),
             |catalog| catalog.restore(catalog.snapshot()),
@@ -320,7 +361,7 @@ mod tests {
             second.get("users").map(|c| c.name().to_owned()),
             Some("users".into())
         );
-        second.mark_created(&version("users"));
+        second.mark_created(&collection("users"));
         assert!(first.was_created("users"));
         first.remove("users");
         assert!(second.get("users").is_none());
@@ -352,7 +393,7 @@ mod tests {
         catalog.add(collection("kept"));
         let snapshot = catalog.snapshot();
         catalog.add(collection("undone"));
-        catalog.mark_created(&version("undone"));
+        catalog.mark_created(&collection("undone"));
         catalog.remove("kept");
         catalog.restore(snapshot);
         assert!(catalog.get("kept").is_some());
@@ -364,8 +405,9 @@ mod tests {
     #[test]
     fn only_a_created_downsample_is_tracked_as_one() {
         let catalog = Catalog::new();
-        catalog.add(collection("plain"));
-        catalog.mark_created(&version("plain"));
+        let plain = collection("plain");
+        catalog.add(plain.clone());
+        catalog.mark_created(&plain);
         catalog.add(Collection::new(
             downsample("loaded"),
             crdt::Crdts::default(),
@@ -379,11 +421,9 @@ mod tests {
         );
 
         let snapshot = catalog.snapshot();
-        catalog.add(Collection::new(
-            downsample("rollup"),
-            crdt::Crdts::default(),
-        ));
-        catalog.mark_created(&downsample("rollup"));
+        let rollup = Collection::new(downsample("rollup"), crdt::Crdts::default());
+        catalog.add(rollup.clone());
+        catalog.mark_created(&rollup);
         let names: Vec<_> = catalog
             .created_downsamples()
             .iter()
@@ -393,5 +433,73 @@ mod tests {
 
         catalog.restore(snapshot);
         assert!(catalog.created_downsamples().is_empty());
+    }
+
+    #[test]
+    fn a_created_downsample_follows_its_cached_definition() {
+        let catalog = Catalog::new();
+        let plain = collection("rollup");
+        catalog.add(plain.clone());
+        catalog.mark_created(&plain);
+
+        let rollup = Collection::new(downsample("rollup"), crdt::Crdts::default());
+        catalog.add(rollup.clone());
+        assert_eq!(
+            catalog
+                .created_downsamples()
+                .iter()
+                .map(|collection| collection.schema())
+                .collect::<Vec<_>>(),
+            vec![rollup.schema()]
+        );
+
+        catalog.invalidate();
+        assert_eq!(
+            catalog
+                .created_downsamples()
+                .iter()
+                .map(|collection| collection.schema())
+                .collect::<Vec<_>>(),
+            vec![rollup.schema()],
+            "cache invalidation must keep the latest staged definition"
+        );
+
+        catalog.add(plain.clone());
+        assert!(
+            catalog.created_downsamples().is_empty(),
+            "a patch that removes the downsample directives removes it from the staged set"
+        );
+
+        catalog.invalidate();
+        assert!(catalog.created_downsamples().is_empty());
+        catalog.add(rollup.clone());
+        catalog.add_named("rollup", plain.clone());
+        assert!(
+            catalog.created_downsamples().is_empty(),
+            "a new cache generation that removes the downsample directives updates the staged set"
+        );
+        catalog.add_named("rollup", rollup.clone());
+        assert_eq!(
+            catalog
+                .created_downsamples()
+                .iter()
+                .map(|collection| collection.schema())
+                .collect::<Vec<_>>(),
+            vec![rollup.schema()],
+            "a later cache generation that restores the downsample directives is tracked"
+        );
+
+        catalog.uncache("rollup");
+        assert_eq!(
+            catalog.created_downsamples().len(),
+            1,
+            "uncaching a collection keeps its staged downsample"
+        );
+
+        catalog.remove("rollup");
+        assert!(
+            catalog.created_downsamples().is_empty(),
+            "a deleted collection is no longer a staged downsample"
+        );
     }
 }

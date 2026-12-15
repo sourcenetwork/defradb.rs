@@ -9,6 +9,8 @@ use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
 
+mod downsample_lifecycle;
+
 fn source() -> AddCollection {
     AddCollection {
         sdl: "type User { name: String }".into(),

@@ -114,7 +114,7 @@ impl crate::database::DB {
             .map_err(Error::from)?;
 
         // Remove from transaction's cache
-        txn.uncache_collection(name);
+        txn.forget_collection(name);
 
         tracing::info!(
             collection_name = %name,

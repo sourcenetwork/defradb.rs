@@ -269,7 +269,7 @@ impl DbTransactionRegistry {
                 let name_key = storage::keys::systemstore::CollectionNameKey::new(&target.name);
                 if was_active {
                     systemstore.delete(&name_key.bytes()).await?;
-                    txn.uncache_collection(&target.name);
+                    txn.forget_collection(&target.name);
                 }
                 drop(systemstore);
 
@@ -531,7 +531,7 @@ impl DbTransactionRegistry {
                             .await
                             .map_err(Error::from)?;
                         removed_names.insert(version.name.clone());
-                        txn.uncache_collection(&version.name);
+                        txn.forget_collection(&version.name);
                     }
                 }
                 drop(systemstore);
