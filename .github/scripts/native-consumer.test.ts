@@ -8,7 +8,9 @@ ${decide.with.script}
 
 type Options = { labels?: string[]; headRef?: string; action?: string; label?: string };
 
-async function scope(files: string[], options: Options = {}): Promise<string> {
+type File = string | { filename: string; patch?: string };
+
+async function scope(files: File[], options: Options = {}): Promise<string> {
   const { labels = [], headRef = "fredcarle/feat/a-change", action = "opened", label = "" } = options;
   const outputs: Record<string, string> = {};
   await runScope(
@@ -23,7 +25,9 @@ async function scope(files: string[], options: Options = {}): Promise<string> {
     {
       rest: {
         pulls: {
-          listFiles: async () => ({ data: files.map((filename) => ({ filename, previous_filename: null })) }),
+          listFiles: async () => ({
+            data: files.map((file) => typeof file === "string" ? { filename: file, previous_filename: null, patch: "" } : { previous_filename: null, ...file }),
+          }),
         },
       },
       paginate: async (list: (...args: unknown[]) => Promise<{ data: unknown }>, ...args: unknown[]) => (await list(...args)).data,
@@ -59,4 +63,15 @@ test("a ci: label still qualifies whatever the change", async () => {
 test("an unrelated label qualifies nothing, not even the provider", async () => {
   const label = { action: "labeled", label: "human review" };
   expect(await scope(["crates/engine/vera/src/lib.rs"], label)).toBe("false");
+});
+
+test("a single pull request that moves the vera.rs pins in the root manifests is still qualified", async () => {
+  const lock = '@@ -9001,7 +9001,7 @@\n [[package]]\n name = "vera-rs"\n-version = "0.4.1"\n+version = "0.4.2"';
+  expect(await scope([{ filename: "Cargo.lock", patch: lock }])).toBe("true");
+  const toml = '@@ -320,3 +320,3 @@\n [patch."https://github.com/sourcenetwork/vera.rs"]\n-vera = { git = "x", rev = "a" }\n+vera = { git = "x", rev = "b" }';
+  expect(await scope([{ filename: "Cargo.toml", patch: toml }])).toBe("true");
+  // A diff too large for GitHub to show may hide a pin.
+  expect(await scope([{ filename: "Cargo.lock" }])).toBe("true");
+  const other = '@@ -10,7 +10,7 @@\n [[package]]\n name = "tokio"\n-version = "1.40.0"\n+version = "1.41.0"';
+  expect(await scope([{ filename: "Cargo.lock", patch: other }])).toBe("false");
 });
