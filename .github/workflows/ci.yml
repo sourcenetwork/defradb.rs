@@ -119,8 +119,9 @@ jobs:
       pull-requests: read
     outputs:
       full: ${{ steps.decide.outputs.full }}
-      reused: ${{ steps.decide.outputs.reused }}
-      code_shape_reused: ${{ steps.decide.outputs.code_shape_reused }}
+      single: ${{ steps.decide.outputs.single }}
+      fast: ${{ steps.decide.outputs.fast }}
+      code_shape: ${{ steps.decide.outputs.code_shape }}
       tree: ${{ steps.decide.outputs.tree }}
       heavy: ${{ steps.decide.outputs.heavy }}
       testo_clients: ${{ steps.decide.outputs.testo_clients }}
@@ -141,6 +142,12 @@ jobs:
             // and ci:full runs all of them. queue-failure-labels.yml adds the
             // label of each job that ejected the pull request from the queue.
             const labels = pr ? context.payload.pull_request.labels.map((l) => l.name) : [];
+            // A single pull request runs only Merge gate's own checks: title,
+            // commit shape and reviews. The batch carrying it, or the queue, runs the
+            // suite for it once. perf-pr.yml and native-consumer.yml repeat this
+            // predicate for their own suites.
+            const batch = pr && /^fredcarle\/chore\/batch-/.test(context.payload.pull_request.head.ref);
+            const single = pr && !batch && !labels.some((l) => l.startsWith('ci:'));
             // The tree this run tests. A pull request run tests its head merged with
             // its base, which is not always the head's own tree.
             const tree = async (sha) => (await github.rest.git.getCommit({ ...context.repo, commit_sha: sha })).data.tree.sha;
@@ -181,23 +188,27 @@ jobs:
             }
             const heavy = !reused && (!pr || labels.includes('ci:full'));
             const want = (job) => heavy || labels.includes(`ci:${job}`);
-            let full = !reused;
-            // A labelled pull request runs its jobs wherever it sits in a stack.
-            if (pr && !labels.some((l) => l.startsWith('ci:'))) {
-              const stack = context.payload.pull_request && context.payload.pull_request.stack;
-              if (stack) {
-                const isTip = stack.position === stack.size;
-                const isLowest = stack.base && stack.base.ref === context.payload.pull_request.base.ref;
-                full = isTip || isLowest;
-                core.info(`stack #${stack.number} pos ${stack.position}/${stack.size} full=${full}`);
-              }
-            }
+            // A labelled pull request runs its jobs wherever it sits in a stack. A
+            // single pull request, one in the middle of a stack included, runs no
+            // suite at all, so its position in the stack decides nothing.
+            const full = !reused && !single;
+            // Every gate below is a plain boolean, so a skipped job is a job the
+            // scope did not ask for, whenever it was skipped. `fast` is the cheap
+            // checks (lint, dependency checks, docs, OpenAPI); `full` is the tree
+            // jobs (unit tests, binaries, testo); `code_shape` the lint tools. A
+            // single pull request asks for none of them: only Merge gate's own
+            // checks, Format and scripts, and C API compatibility, which all
+            // compile nothing.
+            const fast = !reused && !single;
+            const codeShape = !codeShapeReused && !single;
+            core.setOutput('single', single ? 'true' : 'false');
+            core.setOutput('fast', fast ? 'true' : 'false');
+            core.setOutput('code_shape', codeShape ? 'true' : 'false');
             core.setOutput('full', full ? 'true' : 'false');
-            core.setOutput('reused', reused ? 'true' : 'false');
-            core.setOutput('code_shape_reused', codeShapeReused ? 'true' : 'false');
-            // A pull request runs the fast checks (lint, dependency checks, unit
-            // tests, in-process testo); `ci:full` runs everything. The queue runs
-            // everything unless its tree already passed on the pull request.
+            // A pull request that runs CI runs the fast checks (lint, dependency
+            // checks, docs, OpenAPI) and the tree jobs (unit tests, in-process
+            // testo); `ci:full` adds the heavy ones. The queue runs everything
+            // unless its tree already passed on the pull request.
             // The `cache:kache` label runs this pull request's builds through kache
             // instead of sccache; the COMPILER_CACHE variable switches every run.
             core.setOutput('compiler_cache', labels.includes('cache:kache') ? 'kache' : (process.env.COMPILER_CACHE || 'sccache'));
@@ -214,7 +225,9 @@ jobs:
 
             // A pull request runs testo through the in-process client, plain and
             // with every field indexed (the secondary-index multiplier), so a green
-            // pull request has run the scenarios; the queue runs every client.
+            // pull request has run the scenarios; the queue runs every client. The
+            // lanes a run does not ask for are named anyway: `include` must hold an
+            // entry, and a job whose `if` is false never starts one.
             const indexedClient = 'in-process-secondary-index';
             const testoClients = ['in-process', indexedClient, ...['rust-http', 'go-http', 'cli', 'legacy']
               .filter((client) => want(`testo-${client}`))];
@@ -248,25 +261,38 @@ jobs:
   code-shape:
     name: Code shape
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.code_shape_reused != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.code_shape == 'true' }}
     uses: ./.github/workflows/lint.yml
+
+  # Formatting and the tests of CI's own scripts: no build, so a hosted runner
+  # runs them, and a single pull request keeps them while it skips the suite.
+  format:
+    name: Format and scripts
+    needs: ci-scope
+    if: ${{ !cancelled() && !failure() && (needs.ci-scope.outputs.single == 'true' || needs.ci-scope.outputs.fast == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.3.6
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts
+      - run: cargo fmt --all -- --check
 
   lint-default:
     name: Lint (default)
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.reused != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.fast == 'true' }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     steps:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
-      - uses: oven-sh/setup-bun@v2.2.0
-        with:
-          bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts
-      - run: cargo fmt --all -- --check
+          components: clippy
       - run: .github/scripts/install-linux-ci-deps.sh
       - uses: ./.github/actions/compiler-cache
         with:
@@ -354,7 +380,7 @@ jobs:
   dependency-checks:
     name: Dependency checks
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.reused != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.fast == 'true' }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     steps:
       - uses: runs-on/action@v2
@@ -378,7 +404,7 @@ jobs:
   docs:
     name: Docs
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.reused != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.fast == 'true' }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     steps:
       - uses: runs-on/action@v2
@@ -453,7 +479,7 @@ jobs:
   openapi-snapshot:
     name: OpenAPI
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.reused != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.fast == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -472,8 +498,9 @@ jobs:
   lint:
     name: Lint
     needs: [ci-scope, lint-default, feature-checks, dependency-checks, docs, c-api, openapi-snapshot]
-    # A queue entry that reuses its pull request run already passed lint there.
-    if: always() && needs.ci-scope.outputs.reused != 'true'
+    # A queue entry that reuses its pull request run already passed lint there,
+    # and a single pull request runs none of the jobs this aggregates.
+    if: always() && needs.ci-scope.outputs.fast == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check lint results
@@ -1293,6 +1320,7 @@ jobs:
     needs:
       - ci-scope
       - code-shape
+      - format
       - lint-default
       - feature-checks
       - dependency-checks
@@ -1388,12 +1416,14 @@ jobs:
             core.setOutput('problems', problems.join('; '));
       - name: Check every queue job
         env:
+          SINGLE: ${{ needs.ci-scope.outputs.single }}
           FULL: ${{ needs.ci-scope.outputs.full }}
-          FAST: ${{ needs.ci-scope.outputs.reused != 'true' }}
+          FAST: ${{ needs.ci-scope.outputs.fast }}
           HEAVY: ${{ needs.ci-scope.outputs.heavy }}
           TREE: ${{ needs.ci-scope.outputs.tree }}
-          RUN_TESTO: ${{ needs.ci-scope.outputs.full == 'true' }}
-          RUN_CODE_SHAPE: ${{ needs.ci-scope.outputs.code_shape_reused != 'true' }}
+          RUN_TESTO: ${{ needs.ci-scope.outputs.full }}
+          RUN_CODE_SHAPE: ${{ needs.ci-scope.outputs.code_shape }}
+          RUN_FORMAT: ${{ needs.ci-scope.outputs.single == 'true' || needs.ci-scope.outputs.fast == 'true' }}
           CHANGES_REQUESTED: ${{ steps.reviews.outputs.changes_requested }}
           COMMIT_PROBLEMS: ${{ steps.commits.outputs.problems }}
           RUN_FEATURE_CHECKS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_checks }}
@@ -1405,6 +1435,7 @@ jobs:
           RUN_INTEGRATION: ${{ fromJson(needs.ci-scope.outputs.run || '{}').integration }}
           CI_SCOPE: ${{ needs.ci-scope.result }}
           CODE_SHAPE: ${{ needs.code-shape.result }}
+          FORMAT: ${{ needs.format.result }}
           LINT_DEFAULT: ${{ needs.lint-default.result }}
           FEATURE_CHECKS: ${{ needs.feature-checks.result }}
           DEPENDENCY_CHECKS: ${{ needs.dependency-checks.result }}
@@ -1441,6 +1472,7 @@ jobs:
 
           check "CI scope" "$CI_SCOPE" true
           check "Code shape" "$CODE_SHAPE" "$RUN_CODE_SHAPE"
+          check "Format and scripts" "$FORMAT" "$RUN_FORMAT"
           check "Lint (default)" "$LINT_DEFAULT" "$FAST"
           check "Feature checks" "$FEATURE_CHECKS" "$RUN_FEATURE_CHECKS"
           check "Dependency checks" "$DEPENDENCY_CHECKS" "$FAST"
@@ -1469,6 +1501,11 @@ jobs:
           if [ -n "$CHANGES_REQUESTED" ]; then
             echo "::error::Changes requested by $CHANGES_REQUESTED; merging waits for their approval or a dismissal"
             failed=1
+          fi
+          # A single pull request runs none of the suite, so the gate says so
+          # rather than leaving the skipped checks unexplained.
+          if [ "$failed" = 0 ] && [ "$SINGLE" = true ]; then
+            echo "::notice title=Single pull request::the suite runs on the batch carrying this pull request, or in the merge queue; add ci:full to run it here"
           fi
           # The notice names the tree this run tested; a queue entry with that tree skips the heavy suite.
           if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ]; then

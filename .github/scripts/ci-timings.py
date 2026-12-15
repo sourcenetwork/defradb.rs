@@ -90,11 +90,13 @@ def workflow_group(workflow, event, jobs):
         return f"CI / {event}"
     if {"Testo (go-http)", "Testo (rust-http)", "Legacy integration binaries"} <= jobs.keys():
         return "CI / full PR"
-    if any(name.startswith(OPTIONAL_CI) for name in jobs):
+    # A ci: label brought the suite back: whatever job it named, a labelled pull
+    # request runs the fast checks and the in-process testo lanes.
+    if "Testo (in-process)" in jobs or any(name.startswith(OPTIONAL_CI) for name in jobs):
         return "CI / labelled PR"
-    if "Testo (in-process)" in jobs:
-        return "CI / lean PR"
-    return "CI / stack"
+    # No testo and no lint: a single pull request, which runs only the checks
+    # that compile nothing.
+    return "CI / single PR"
 
 
 def sample(repo, entry):

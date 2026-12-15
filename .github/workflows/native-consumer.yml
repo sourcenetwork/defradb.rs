@@ -2,6 +2,9 @@ name: Native consumer
 
 on:
   pull_request:
+    # labeled: a ci: label makes the pull request more than a single one, and its
+    # qualification has to come back without waiting for the next push.
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   # Warms the release-fast Rust cache on main, the only branch whose cache every pull request
@@ -25,9 +28,11 @@ permissions:
   contents: read
 
 # One group per event, so a nightly or manual run on main never cancels a main push's
-# fat-LTO qualification (or the reverse).
+# fat-LTO qualification (or the reverse). A label that is not a ci: one qualifies
+# nothing again, so it gets a group of its own: in the run's group it would cancel
+# the qualification in flight and leave the head unqualified until the next push.
 concurrency:
-  group: native-consumer-${{ github.event_name }}-${{ github.ref }}
+  group: native-consumer-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'labeled' && !startsWith(github.event.label.name, 'ci:') && '-label' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -47,6 +52,22 @@ jobs:
             // manual runs, and anything not listed here as irrelevant always run.
             if (context.eventName !== 'pull_request') {
               core.setOutput('run', 'true');
+              return;
+            }
+            // Only a ci: label changes whether this runs: any other label leaves
+            // the pull request as it was, and nothing is qualified again for it.
+            const labelled = context.payload.action === 'labeled' && context.payload.label.name;
+            if (labelled && !labelled.startsWith('ci:')) {
+              core.info(`#${context.payload.pull_request.number}: ${context.payload.action} ${labelled}, which qualifies nothing again`);
+              core.setOutput('run', 'false');
+              return;
+            }
+            // A single pull request runs no suite: its batch, or the merge queue,
+            // qualifies it once with everything else (ci.yml's `single`).
+            const pr = context.payload.pull_request;
+            if (!/^fredcarle\/chore\/batch-/.test(pr.head.ref) && !pr.labels.some((l) => l.name.startsWith('ci:'))) {
+              core.info(`#${pr.number}: a single pull request, not qualified here`);
+              core.setOutput('run', 'false');
               return;
             }
             const own = [
