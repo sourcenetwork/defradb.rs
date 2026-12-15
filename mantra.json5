@@ -22,6 +22,8 @@
             // step, the direct mutation API), which only a testo client's
             // GraphQL request reaches end to end.
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "scoped_fetcher_install_tests.rs" },
+            // The transaction test pins an inactive writer during definition deletion.
+            { path: "crates/database/db/src/txn/", source: "content", pattern: "catalog.rs" },
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
