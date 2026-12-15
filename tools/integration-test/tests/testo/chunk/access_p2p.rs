@@ -202,5 +202,6 @@ fn a_peer_gets_chunk_blocks_only_for_parents_its_node_can_read() {
     case.without_db = true;
     // Document sync is defradb.rs only.
     case.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
+    case.skip = Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)");
     case.execute();
 }

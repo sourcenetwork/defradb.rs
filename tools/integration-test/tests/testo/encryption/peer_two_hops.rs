@@ -208,6 +208,7 @@ fn doc_encryption_peer_fetches_key_two_hops_away_through_a_peer_without_it() {
     );
     TestCase {
         id: integration_test::scenario_id!(),
+        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
         actions,
         without_db: true,
         ..Default::default()

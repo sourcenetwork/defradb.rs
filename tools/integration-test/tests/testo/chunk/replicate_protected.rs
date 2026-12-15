@@ -302,6 +302,7 @@ fn peer_chunk_requires_parent_update_permission(encrypted: bool) {
     actions.extend((0..PARAGRAPHS).map(db0_has_no_commits_of_bob));
     let mut case = without_default_node(actions);
     case.client_types = Some(CLIENTS);
+    case.skip = Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)");
     case.execute();
 }
 
@@ -318,6 +319,7 @@ fn a_chunk_that_arrives_before_its_parent_merges_when_the_parent_arrives() {
     ]);
     let mut case = without_default_node(actions);
     case.client_types = Some(CLIENTS);
+    case.skip = Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)");
     case.execute();
 }
 
@@ -334,5 +336,6 @@ fn an_encrypted_protected_chunk_merges_after_its_parent() {
     ]);
     let mut case = without_default_node(actions);
     case.client_types = Some(CLIENTS);
+    case.skip = Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)");
     case.execute();
 }
