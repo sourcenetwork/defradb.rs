@@ -5858,6 +5858,7 @@ dependencies = [
  "cid",
  "crdt",
  "cursor",
+ "datastore",
  "defra-core",
  "document",
  "futures",

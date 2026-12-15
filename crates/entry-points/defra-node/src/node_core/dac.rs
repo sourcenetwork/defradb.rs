@@ -88,6 +88,48 @@ impl NodeCore<'_> {
             .await
     }
 
+    /// Every operation of `policy_id`'s relationship log the node holds.
+    pub(crate) async fn relationship_operations(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> Result<Vec<acp::RelationshipOperationInfo>> {
+        let runner = Arc::clone(self.node.runner());
+        let context = self.node.admitted_caller(context)?;
+        let policy_id = policy_id.to_owned();
+        self.node
+            .on_acp(move || async move {
+                runner
+                    .relationship_operations_as(&context, &policy_id)
+                    .await
+                    .map_err(transaction_error)
+            })
+            .await
+    }
+
+    /// Bump `collection` to `revision` of its policy, or its current one.
+    pub(crate) async fn bump_collection(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        revision: Option<&str>,
+    ) -> Result<acp::CollectionBumpInfo> {
+        let runner = Arc::clone(self.node.runner());
+        let (context, collection, revision) = (
+            context.clone(),
+            collection.to_owned(),
+            revision.map(str::to_owned),
+        );
+        self.node
+            .on_acp(move || async move {
+                runner
+                    .bump_collection_as(&context, &collection, revision.as_deref())
+                    .await
+                    .map_err(transaction_error)
+            })
+            .await
+    }
+
     /// Every revision of `policy_id` the node holds.
     pub(crate) async fn dac_policy_revisions(
         &self,

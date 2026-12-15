@@ -35,6 +35,10 @@
 \*   crates/database/db/src/access/dac/client/in_txn.rs DocumentRelationships::autocommit,
 \*     in_txn; crates/database/db/src/access/dac/client/write.rs RelationshipWrite::run
 \*   crates/database/db/src/access/dac/client/settle.rs publish_document_update
+\*   crates/database/db/src/access/dac/client/logged.rs prepare_autocommit,
+\*     record_change: on a node whose document ACP joins its transactions,
+\*     "the change is made" means its grant or revoke operation is recorded
+\*     in the policy's relationship log, after the same checks
 \*   crates/entry-points/defra-node/src/acp_ops.rs DbAcpOps and
 \*     crates/database/db/src/client/db_client.rs DbClient
 EXTENDS Naturals, Sequences

@@ -358,6 +358,27 @@ impl QueryExecutor for PooledExecutor {
             .await
     }
 
+    async fn relationship_operations_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<Vec<acp::RelationshipOperationInfo>> {
+        self.inner
+            .relationship_operations_as(context, policy_id)
+            .await
+    }
+
+    async fn bump_collection_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        revision: Option<&str>,
+    ) -> crate::Result<acp::CollectionBumpInfo> {
+        self.inner
+            .bump_collection_as(context, collection, revision)
+            .await
+    }
+
     async fn dac_policy_revisions_as(
         &self,
         context: &RequestContext,

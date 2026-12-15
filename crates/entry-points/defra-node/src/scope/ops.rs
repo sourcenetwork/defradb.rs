@@ -313,6 +313,19 @@ macro_rules! standalone_ops {
                 policy: &str,
             ) -> crate::Result<acp::PolicyRevisionInfo>;
 
+            /// Every operation of `policy_id`'s relationship log the node
+            /// holds, judged now.
+            fn relationship_operations(
+                policy_id: &str,
+            ) -> crate::Result<Vec<acp::RelationshipOperationInfo>>;
+
+            /// Bump `collection` to `revision` of its policy, or its current
+            /// revision, as its owner.
+            fn bump_collection(
+                collection: &str,
+                revision: Option<&str>,
+            ) -> crate::Result<acp::CollectionBumpInfo>;
+
             /// Every revision of `policy_id` the node holds.
             fn dac_policy_revisions(policy_id: &str) -> crate::Result<Vec<acp::PolicyRevisionInfo>>;
 

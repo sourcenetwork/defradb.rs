@@ -160,6 +160,26 @@ impl TransactionZanzibarStore {
         Ok(())
     }
 
+    /// The policy body of the revision in force for `collection_id`, when
+    /// the collection is in a view of `policy_id`'s log.
+    pub async fn collection_policy(
+        &self,
+        policy_id: &str,
+        collection_id: &str,
+    ) -> Result<Option<Policy>> {
+        let key = Self::in_force_key(policy_id, collection_id);
+        let Some(revision) = self
+            .view
+            .get_parts(key.as_bytes(), &[])
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let revision = String::from_utf8_lossy(revision.as_ref()).into_owned();
+        zanzibar::store::ZanzibarStore::revision_policy(self, policy_id, &revision).await
+    }
+
     /// Whether the engine body of `revision` of `policy_id` is kept.
     pub async fn has_revision_policy(&self, policy_id: &str, revision: &str) -> Result<bool> {
         let key = Self::revision_key(policy_id, revision);

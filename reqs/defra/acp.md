@@ -77,7 +77,7 @@ A filter through a relation keeps a document only when a related document the re
 
 - **Parents:** ["defra.acp"]
 
-Deleting a document in a collection with a policy keeps its access-control object: its owner and its relationships stay, so its retained history (its `_commits`, its blocks by CID, what P2P serves of it) is read under the same decision as before the delete, as Go keeps them. Only a purge, which removes the document's history from the node, removes the object as well; a truncate keeps it, as Go's does (`go.collection.truncate.acp`).
+Deleting a document in a collection with a policy keeps its access-control object: its owner and its relationships stay, so its retained history (its `_commits`, its blocks by CID, what P2P serves of it) is read under the same decision as before the delete, as Go keeps them. A purge removes the document's history from the node and keeps its relationships, which live in the policy's relationship log; a truncate keeps them too, as Go's does (`go.collection.truncate.acp`).
 
 # `defra.acp.deleted_history.hidden`: A deleted document's history stays hidden from an actor without access
 
@@ -93,13 +93,12 @@ After the owner deletes a document, alone or in a transaction that commits, an a
 
 An actor granted `reader` before the delete still reads the deleted document's commits and blocks. The owner can still revoke the grant (`recordFound: true`); from then on that actor gets an empty `_commits` and `missing permission` on its blocks.
 
-# `defra.acp.deleted_history.purge`: A purged document added again takes no earlier grant
+# `defra.acp.deleted_history.purge`: A purged document added again keeps its relationships
 
 - **Parents:** ["defra.acp.deleted_history"]
-- **Scenarios:** ["acp::dac::deleted_history::a_purged_document_added_again_takes_no_earlier_grant"]
+- **Scenarios:** ["acp::dac::deleted_history::a_purged_document_added_again_by_its_creator_keeps_its_relationships"]
 
-Purging a deleted document removes its access-control object with its history. When the same content is added again, under the same DocID, it is owned by its new creator only: an actor granted `reader` on the purged document sees neither the new document nor its commits.
-
+Purging a deleted document removes its history from the node, not its relationships: they are operations of the policy's relationship log, which keeps every operation (`defra.acp.relationship_collection`). When its creator adds the same content again, under the same DocID, the new create counts with the first, and an actor granted `reader` before the purge reads the new document.
 # `go.acp.nac.gates.documents`: Document operations are gated
 
 - **Parents:** ["go.acp.nac.gates"]
@@ -140,7 +139,7 @@ Under the local ACP engine, `create` is decided in the create's own transaction 
 - **Parents:** ["defra.acp.create_gate"]
 - **Scenarios:** ["acp::dac::create_gate::policy_section::a_policy_with_a_collection_section_is_added", "acp::dac::create_gate::policy_section::an_empty_collection_create_is_refused"]
 
-A resource of a DAC policy may carry a `collection` section with two fields, `create` and `weak_create` (`defra.acp.policy_language.weak_create`), each a string. `create`: omitted or `"*"` means anyone may add a document, anything else is an expression acp evaluates. The section gates a governed collection only (`defra.acp.create_gate`): in a collection that is not governed a document is created as it would be without it. A policy without the section is accepted, and gets the same policy ID, as before the section existed. An empty `create` is refused with `collection create of resource '<resource>' must not be empty: omit it or write "*" to let anyone create`; an unknown field in the section is refused as any unknown policy field is.
+A resource of a DAC policy may carry a `collection` section with two fields, `create` and `weak_create` (`defra.acp.policy_language.weak_create`), each a string. `create`: omitted or `"*"` means anyone may add a document, anything else is an expression acp evaluates. Every create in a collection with a policy is judged by the policy's relationship log against the section (`defra.acp.relationship_collection.create`), governed collection or not. A policy without the section is accepted, and gets the same policy ID, as before the section existed. An empty `create` is refused with `collection create of resource '<resource>' must not be empty: omit it or write "*" to let anyone create`; an unknown field in the section is refused as any unknown policy field is.
 
 # `defra.acp.create_gate.binding`: `@policy(relation:)` on a relation field
 

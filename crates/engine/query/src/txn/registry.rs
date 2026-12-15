@@ -423,6 +423,35 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         )
     }
 
+    /// Every operation of `policy_id`'s relationship log the node holds,
+    /// judged now, for the caller `context` names.
+    async fn relationship_operations_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<Vec<acp::RelationshipOperationInfo>> {
+        let _ = (context, policy_id);
+        Err(
+            TransactionError::not_supported("DAC policies are not supported in this configuration")
+                .into(),
+        )
+    }
+
+    /// Bump `collection` to `revision` of its policy, or its current one, as
+    /// the collection's owner.
+    async fn bump_collection_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        revision: Option<&str>,
+    ) -> crate::Result<acp::CollectionBumpInfo> {
+        let _ = (context, collection, revision);
+        Err(
+            TransactionError::not_supported("DAC policies are not supported in this configuration")
+                .into(),
+        )
+    }
+
     /// Every revision of `policy_id` the node holds, for the caller `context`
     /// names.
     async fn dac_policy_revisions_as(

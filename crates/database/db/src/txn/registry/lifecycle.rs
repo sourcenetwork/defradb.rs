@@ -571,6 +571,28 @@ where
         published.map_err(|error| TransactionError::operation(error.to_string()).into())
     }
 
+    async fn relationship_operations_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> query::Result<Vec<acp::RelationshipOperationInfo>> {
+        let listed = self.db.relationship_operations_as(context, policy_id).await;
+        listed.map_err(|error| TransactionError::operation(error.to_string()).into())
+    }
+
+    async fn bump_collection_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        revision: Option<&str>,
+    ) -> query::Result<acp::CollectionBumpInfo> {
+        let bumped = self
+            .db
+            .bump_collection_as(context, collection, revision)
+            .await;
+        bumped.map_err(|error| TransactionError::operation(error.to_string()).into())
+    }
+
     async fn dac_policy_revisions_as(
         &self,
         context: &RequestContext,

@@ -5,6 +5,7 @@ mod delete_actor_relationship;
 mod observe_access;
 mod policy_revision;
 mod relationship;
+mod relationship_log;
 
 pub use add_actor_relationship::AddDACActorRelationship;
 pub use add_policy::AddDACPolicy;
@@ -13,3 +14,4 @@ pub use delete_actor_relationship::DeleteDACActorRelationship;
 
 pub use observe_access::ObserveDocumentAccess;
 pub use policy_revision::{GetDACPolicyRevisions, PublishDACPolicyRevision};
+pub use relationship_log::{BumpCollection, GetRelationshipOperations};

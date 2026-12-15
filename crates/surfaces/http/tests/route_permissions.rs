@@ -323,6 +323,16 @@ const REVIEWED: &[(&str, &str, &str)] = &[
         "GET",
         "dynamic",
     ),
+    (
+        "/api/v0/acp/document/policy/{id}/operations",
+        "GET",
+        "dynamic",
+    ),
+    (
+        "/api/v0/acp/document/collection/{name}/bump",
+        "POST",
+        "dynamic",
+    ),
     ("/api/v0/acp/policy", "GET", "dynamic"),
     ("/api/v0/acp/policy/{id}", "GET", "dynamic"),
     ("/api/v0/acp/document/decide", "POST", "dynamic"),

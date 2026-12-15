@@ -36,21 +36,16 @@ fn a_collection_starts_on_the_current_revision_or_the_one_it_names() {
         publish("p", None, &grown(), 1, Ok(m::nonempty()), Some("second")),
         define("db", None, r#"type Users @policy(id: "{p}", resource: "doc") { name: String }"#, &["p"], None),
         revision("Users", m::r("second")),
+        // Collections of one policy may start on different revisions; each
+        // is judged under its own.
         define(
             "db",
             None,
             r#"type Books @policy(id: "{p}", resource: "doc", revision: "{p_genesis}") { name: String }"#,
             &["p", "p_genesis"],
-            Some("but this node's collections of the policy are on revision"),
-        ),
-        define(
-            "db",
-            None,
-            r#"type Books @policy(id: "{p}", resource: "doc", revision: "{second}") { name: String }"#,
-            &["p", "second"],
             None,
         ),
-        revision("Books", m::r("second")),
+        revision("Books", m::r("p_genesis")),
     ]);
     run(actions);
 }

@@ -156,6 +156,34 @@ impl HttpClient {
         self.request_json("GET", &url, None).await
     }
 
+    pub async fn acp_relationship_operations(
+        &self,
+        policy_id: &str,
+    ) -> Result<Vec<acp::RelationshipOperationInfo>> {
+        let url = format!(
+            "{}/api/v0/acp/document/policy/{}/operations",
+            self.base_url,
+            encode(policy_id)
+        );
+        self.request_json("GET", &url, None).await
+    }
+
+    pub async fn acp_bump_collection(
+        &self,
+        collection: &str,
+        revision: Option<&str>,
+    ) -> Result<acp::CollectionBumpInfo> {
+        let mut url = format!(
+            "{}/api/v0/acp/document/collection/{}/bump",
+            self.base_url,
+            encode(collection)
+        );
+        if let Some(revision) = revision {
+            url.push_str(&format!("?revision={}", encode(revision)));
+        }
+        self.request_json("POST", &url, None).await
+    }
+
     pub async fn acp_get_policy(&self, policy_id: &str) -> Result<AcpPolicy> {
         let url = format!("{}/api/v0/acp/policy/{}", self.base_url, encode(policy_id));
         self.request_json("GET", &url, None).await

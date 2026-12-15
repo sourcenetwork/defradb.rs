@@ -24,6 +24,10 @@
 \*       decision; Lean proves it equal to acp-rs's, proofs/lean/CreateDecision.lean)
 \*   crates/database/db/src/write/create/gate.rs          create_gate (the anonymous
 \*       refusal)
+\*   crates/database/db/src/write/create.rs               record_create (on a node
+\*       whose document ACP joins its transactions the policy's relationship
+\*       log decides `create` in the same transaction, from the rights as they
+\*       are, and a refused create still writes nothing)
 
 \* Bug names the one guard a RED configuration breaks; "none" breaks nothing.
 CONSTANTS Bug

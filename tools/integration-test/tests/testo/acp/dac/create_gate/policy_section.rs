@@ -21,9 +21,13 @@ fn a_policy_with_a_collection_section_is_added() {
                 &["library"],
                 None,
             ),
+            // The policy's relationship log judges every create in a
+            // collection with a policy: a book that links no author is not
+            // admitted by `author->publish`, governed collection or not.
             AddDoc {
                 collection: "Book".into(),
                 doc_map: Some(json!({ "title": "Dune" })),
+                expected_error: Some("not authorized to create document ".into()),
                 common: Common {
                     identity_seed: Some(2),
                     ..Default::default()
@@ -33,7 +37,7 @@ fn a_policy_with_a_collection_section_is_added() {
             .into(),
             Request {
                 request: r#"query { Book { title } }"#.into(),
-                expected_data: json!({ "Book": [{ "title": "Dune" }] }),
+                expected_data: json!({ "Book": [] }),
                 common: Common {
                     identity_seed: Some(2),
                     ..Default::default()

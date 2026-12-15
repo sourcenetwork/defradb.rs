@@ -943,6 +943,33 @@ pub trait QueryExecutor: MaybeSendSync {
         )
     }
 
+    /// [`TransactionRegistry::relationship_operations_as`](crate::txn::TransactionRegistry::relationship_operations_as).
+    async fn relationship_operations_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<Vec<acp::RelationshipOperationInfo>> {
+        let _ = (context, policy_id);
+        Err(
+            TransactionError::not_supported("DAC policies are not supported by this executor")
+                .into(),
+        )
+    }
+
+    /// [`TransactionRegistry::bump_collection_as`](crate::txn::TransactionRegistry::bump_collection_as).
+    async fn bump_collection_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        revision: Option<&str>,
+    ) -> crate::Result<acp::CollectionBumpInfo> {
+        let _ = (context, collection, revision);
+        Err(
+            TransactionError::not_supported("DAC policies are not supported by this executor")
+                .into(),
+        )
+    }
+
     /// [`TransactionRegistry::dac_policy_revisions_as`](crate::txn::TransactionRegistry::dac_policy_revisions_as).
     async fn dac_policy_revisions_as(
         &self,

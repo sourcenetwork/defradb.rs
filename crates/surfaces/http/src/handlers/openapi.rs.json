@@ -881,6 +881,40 @@
         "x-defra-permission": "dynamic"
       }
     },
+    "/acp/document/collection/{name}/bump": {
+      "post": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "post_acp_document_collection_name_bump",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "acp"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/acp/document/decide": {
       "post": {
         "description": "Served by this node. No description or request body is derived yet (#3263).",
@@ -960,6 +994,40 @@
         "tags": [
           "document access control"
         ]
+      }
+    },
+    "/acp/document/policy/{id}/operations": {
+      "get": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "get_acp_document_policy_id_operations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "acp"
+        ],
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/document/policy/{id}/revision": {

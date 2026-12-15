@@ -315,7 +315,7 @@ fn a_reader_keeps_a_deleted_documents_commits_until_revoked_for_every_client() {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.deleted_history.purge")]
-fn a_purged_document_added_again_takes_no_earlier_grant() {
+fn a_purged_document_added_again_by_its_creator_keeps_its_relationships() {
     let mut actions = protected_document();
     actions.push(grant_reader());
     actions.push(delete(None));
@@ -338,16 +338,18 @@ fn a_purged_document_added_again_takes_no_earlier_grant() {
         }
         .into(),
     );
+    // The relationship log never forgets: the creator's second create of the
+    // document counts with the first, and the grant made before the purge
+    // still holds.
     actions.push(
         Request {
             request: "query { Users { name } }".into(),
-            expected_data: json!({ "Users": [] }),
+            expected_data: json!({ "Users": [{ "name": "secret" }] }),
             common: as_seed(READER),
             ..Default::default()
         }
         .into(),
     );
-    actions.push(commits(READER, json!([])));
     actions.push(
         Request {
             request: "query { Users { name } }".into(),

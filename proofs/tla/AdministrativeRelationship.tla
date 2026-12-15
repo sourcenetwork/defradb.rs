@@ -8,6 +8,11 @@
 \* rule that only a document's managers change its relationships.
 \* Rust owners: acp DocumentACP, ZanzibarDocumentACP administrative relation,
 \* and db access/dac/client/in_txn.rs DocumentRelationships::in_txn.
+\* On a node whose relationships are its policies' logs
+\* (db access/dac/client/write.rs RelationshipWrite::run, logged branch) this
+\* route is not taken: a change is an operation its author must be entitled to
+\* in the log, and the administrator's refusal is the manager check's. The
+\* model describes the route on a node whose document ACP keeps no log.
 EXTENDS Naturals
 \* Each RED configuration removes one named guard.
 CONSTANT Bug, Scenario

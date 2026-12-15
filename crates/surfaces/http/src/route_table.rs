@@ -152,6 +152,8 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/acp/document/policy", POST, Dynamic),
     row("/api/v0/acp/document/policy/{id}/revision", POST, Dynamic),
     row("/api/v0/acp/document/policy/{id}/revisions", GET, Dynamic),
+    row("/api/v0/acp/document/policy/{id}/operations", GET, Dynamic),
+    row("/api/v0/acp/document/collection/{name}/bump", POST, Dynamic),
     row("/api/v0/acp/policy", GET, Dynamic),
     row("/api/v0/acp/policy/{id}", GET, Dynamic),
     row("/api/v0/acp/document/decide", POST, Dynamic),

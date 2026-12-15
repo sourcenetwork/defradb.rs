@@ -84,6 +84,44 @@ pub async fn publish_policy_revision(
     Ok(Json(revision))
 }
 
+/// Every operation of policy `id`'s relationship log the node holds.
+///
+/// GET /api/v0/acp/document/policy/:id/operations
+pub async fn policy_operations(
+    State(state): State<AppState>,
+    identity: ExtractIdentity,
+    Path(id): Path<String>,
+) -> crate::Result<Json<Vec<acp::RelationshipOperationInfo>>> {
+    let operations = state
+        .executor
+        .relationship_operations_as(&identity.context(), &id)
+        .await?;
+    Ok(Json(operations))
+}
+
+/// The revision a collection is bumped to: the one named, or its policy's
+/// current one.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BumpQuery {
+    pub revision: Option<String>,
+}
+
+/// Bump collection `name` to a later revision of its policy.
+///
+/// POST /api/v0/acp/document/collection/:name/bump
+pub async fn bump_collection(
+    State(state): State<AppState>,
+    identity: ExtractIdentity,
+    Path(name): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<BumpQuery>,
+) -> crate::Result<Json<acp::CollectionBumpInfo>> {
+    let bumped = state
+        .executor
+        .bump_collection_as(&identity.context(), &name, query.revision.as_deref())
+        .await?;
+    Ok(Json(bumped))
+}
+
 /// Every revision of policy `id` the node holds.
 ///
 /// GET /api/v1/acp/document/policy/:id/revisions

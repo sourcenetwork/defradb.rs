@@ -106,6 +106,12 @@ mod dac {
     mod register_and_update;
     mod relation_filters;
     mod relation_objects;
+    mod relationship_collection {
+        mod bump;
+        mod collection_object;
+        pub(super) mod common;
+        mod log;
+    }
     mod similarity;
     mod relationship {
         mod doc_actor {

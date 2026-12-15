@@ -207,12 +207,26 @@ where
         let target = acp::parse_target_subject(target)
             .map_err(DocAcpError::InvalidTarget)
             .map_err(wrap)?;
-        let loaded = fetcher
-            .transaction_dac_policy(&policy.id)
+        let in_force = match fetcher.transaction_systemstore().await? {
+            Some(systemstore) => acp::zanzibar::store::TransactionZanzibarStore::new(
+                systemstore.sibling(storage::namespace::Namespace::Acpstore),
+            )
+            .collection_policy(&policy.id, &collection_id)
             .await
-            .map_err(|error| wrap(DocAcpError::Query(error)))?
-            .ok_or_else(|| DocAcpError::PolicyNotFound(policy.id.clone()))
-            .map_err(wrap)?;
+            .map_err(|error| wrap(DocAcpError::Acp(acp::Error::Scope(error))))?,
+            None => None,
+        };
+        // The checks read the revision in force for the collection when its
+        // policy's relationships are a log; otherwise the policy's one body.
+        let loaded = match in_force {
+            Some(loaded) => loaded,
+            None => fetcher
+                .transaction_dac_policy(&policy.id)
+                .await
+                .map_err(|error| wrap(DocAcpError::Query(error)))?
+                .ok_or_else(|| DocAcpError::PolicyNotFound(policy.id.clone()))
+                .map_err(wrap)?,
+        };
         let resolved = self
             .relationship_target((collection_id, policy), relation, target, &loaded)
             .map_err(wrap)?;
