@@ -111,7 +111,7 @@ jobs:
                     if (!notes.some((a) => a.title === 'Waiting for CI approval')) return 'approved';
                     // Only a finished run can be re-run.
                     if (run.status === 'completed') return run;
-                  } else if (run.status === 'completed') {
+                  } else if (gate?.conclusion === 'skipped' || run.status === 'completed') {
                     return null;
                   }
                   if (Date.now() >= deadline) {

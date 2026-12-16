@@ -43,7 +43,6 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
-      single: ${{ steps.decide.outputs.single }}
     steps:
       - id: decide
         uses: actions/github-script@v9
@@ -112,12 +111,12 @@ jobs:
               || names.some((file) => !irrelevant(file) && (!single || provider(file)));
             core.info(`${files.length} changed files; single=${single} run=${run}`);
             core.setOutput('run', run ? 'true' : 'false');
-            core.setOutput('single', single ? 'true' : 'false');
 
   # A pull request run that would qualify waits for CI's approval (ci-approved.yml).
-  # A single pull request's CI run asks for none, so it waits on its own, as does
-  # one whose scope failed and left `single` empty. A fork's run already had
-  # GitHub's fork approval.
+  # A single pull request's CI run asks for none, so it waits on its own. The
+  # test repeats ci.yml's `approval` condition rather than reading the scope, so
+  # a failed scope leaves the two in step. A fork's run already had GitHub's fork
+  # approval.
   approval:
     name: Wait for CI approval
     needs: scope
@@ -126,7 +125,10 @@ jobs:
       actions: read
     uses: ./.github/workflows/ci-approved.yml
     with:
-      gate: ${{ needs.scope.outputs.single != 'false' && github.event.pull_request.head.repo.full_name == github.repository }}
+      gate: >-
+        ${{ github.event.pull_request.head.repo.full_name == github.repository &&
+        !startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') &&
+        !contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') }}
 
   native-consumer:
     name: Native ACP consumer
