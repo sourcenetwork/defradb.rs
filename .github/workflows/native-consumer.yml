@@ -115,7 +115,9 @@ jobs:
             core.setOutput('single', single ? 'true' : 'false');
 
   # A pull request run that would qualify waits for CI's approval (ci-approved.yml).
-  # A single pull request's CI run asks for none, so it waits on its own.
+  # A single pull request's CI run asks for none, so it waits on its own, as does
+  # one whose scope failed and left `single` empty. A fork's run already had
+  # GitHub's fork approval.
   approval:
     name: Wait for CI approval
     needs: scope
@@ -124,7 +126,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/ci-approved.yml
     with:
-      gate: ${{ needs.scope.outputs.single == 'true' }}
+      gate: ${{ needs.scope.outputs.single != 'false' && github.event.pull_request.head.repo.full_name == github.repository }}
 
   native-consumer:
     name: Native ACP consumer
