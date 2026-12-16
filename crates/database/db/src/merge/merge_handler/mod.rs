@@ -172,6 +172,11 @@ where
     /// rejected composite each tick and, past its budget, never reach a
     /// deferred one. In memory: after a restart each is re-judged once.
     pub(crate) rejected_governed: Arc<CidSet>,
+    /// The peers that sent blocks of a collection under a document policy,
+    /// by `(peer, policy)`: a node exchanges the policy with them.
+    pub(crate) access_senders: Arc<
+        regolith::sync::HopscotchMap<(String, String), (), rapidhash::fast::RandomState>,
+    >,
     /// Where composites merged by re-drive are reported, so they take the
     /// same post-merge path as a first-attempt merge.
     redriven_sink:
@@ -205,6 +210,7 @@ where
             prefetched_dek_cids: Arc::clone(&self.prefetched_dek_cids),
             deferred: Arc::clone(&self.deferred),
             rejected_governed: Arc::clone(&self.rejected_governed),
+            access_senders: Arc::clone(&self.access_senders),
             redriven_sink: Arc::clone(&self.redriven_sink),
         }
     }
@@ -353,6 +359,9 @@ where
             prefetched_dek_cids: Arc::new(cid_set()),
             deferred: Arc::new(Default::default()),
             rejected_governed: Arc::new(cid_set()),
+            access_senders: Arc::new(regolith::sync::HopscotchMap::with_hasher(
+                rapidhash::fast::RandomState::default(),
+            )),
             redriven_sink: Arc::new(regolith::sync::OnceCell::new()),
         }
     }

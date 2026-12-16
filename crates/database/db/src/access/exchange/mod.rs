@@ -48,6 +48,30 @@ where
         policies
     }
 
+    /// The IDs of the node's collections under `policy_id`.
+    pub fn policy_collection_ids(&self, policy_id: &str) -> Vec<String> {
+        self.collections.peek(|cache| {
+            cache
+                .names()
+                .filter_map(|name| cache.get(name))
+                .filter(|collection| {
+                    collection
+                        .schema()
+                        .policy
+                        .as_ref()
+                        .is_some_and(|policy| policy.id == policy_id)
+                })
+                .map(|collection| collection.collection_id().to_owned())
+                .collect()
+        })
+    }
+
+    /// How many blocks received from peers this node held back until their
+    /// policy's revisions, operations or document create arrived.
+    pub fn access_waits(&self) -> u64 {
+        self.access_waits.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The policy of the collection `collection_id`, when the node exchanges
     /// its log.
     pub fn exchanged_policy_of(&self, collection_id: &str) -> Option<String> {

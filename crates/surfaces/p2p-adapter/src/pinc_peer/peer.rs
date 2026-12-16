@@ -101,6 +101,16 @@ where
             return Err(crate::Error::ZeroGovernanceSweepInterval);
         }
 
+        // Document policies are exchanged with peers over a stream protocol
+        // of their own, served once the merge handler it releases exists.
+        let policy_exchange = Arc::new(regolith::sync::OnceCell::new());
+        let mut endpoint = endpoint;
+        endpoint.stream_protocols.push((
+            crate::policy_exchange::PROTOCOL,
+            Arc::new(crate::policy_exchange::ExchangeHandler::new(Arc::clone(
+                &policy_exchange,
+            ))),
+        ));
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
         let endpoint_task = p2p::Completion::new(endpoint_task);
@@ -290,6 +300,17 @@ where
         // index held before this process started.
         // It runs on the database's worker pool; the peer's shutdown stops
         // and awaits it.
+        let exchange = Arc::new(crate::policy_exchange::PolicyExchange::new(
+            Arc::clone(&database),
+            Arc::clone(&replication.merge_handler_inner),
+            transport.clone(),
+        ));
+        let _ = policy_exchange.set(Arc::clone(&exchange));
+        coordinator.spawn_background_task(
+            "policy_exchange",
+            crate::policy_exchange::drive(exchange, coordinator.shutdown_handle()),
+        );
+
         let governance_sweep = db::merge::governance::start_governance_sweep(
             Arc::clone(&replication.merge_handler_inner),
             governance_sweep_interval,

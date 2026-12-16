@@ -35,6 +35,8 @@ mod peer_details;
 mod pinc;
 #[cfg(feature = "pinc")]
 mod pinc_peer;
+#[cfg(feature = "pinc")]
+pub mod policy_exchange;
 mod pooled_doc_pusher;
 mod read_gate;
 mod replication_events;

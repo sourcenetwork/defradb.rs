@@ -345,7 +345,13 @@ where
                 ));
             }
 
-            if let Some(awaiting) = self.access_wait(cid, block, doc_id, collection).await? {
+            if let Some(awaiting) = self
+                .access_wait(cid, block, doc_id, collection, metadata.sender_peer)
+                .await?
+            {
+                self.db
+                    .access_waits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return Ok(CompositeMergePreparation::Deferred {
                     outcome: MergeOutcome::retryable_skip(format!(
                         "block {cid} of document {doc_id} waits for its policy's relationship operations"

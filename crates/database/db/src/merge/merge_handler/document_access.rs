@@ -118,10 +118,15 @@ where
         block: &Block,
         doc_id: &str,
         collection: &crate::collection::Collection,
+        sender: Option<&str>,
     ) -> std::result::Result<Option<Vec<WaitKey>>, MergeError> {
         let Some(policy_id) = self.db.judged_policy(collection) else {
             return Ok(None);
         };
+        if let Some(sender) = sender.filter(|sender| !sender.is_empty()) {
+            self.access_senders
+                .insert((sender.to_owned(), policy_id.clone()), ());
+        }
         let txn = self.db.new_txn(true).await.map_err(MergeError::Database)?;
         let systemstore = txn.systemstore().map_err(MergeError::Database)?;
         let missing =
@@ -153,6 +158,16 @@ where
     S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
+    /// The peers that sent this node blocks of a collection under
+    /// `policy_id`.
+    pub fn access_senders(&self, policy_id: &str) -> Vec<String> {
+        self.access_senders
+            .iter()
+            .filter(|((_, policy), ())| policy == policy_id)
+            .map(|((peer, _), ())| peer)
+            .collect()
+    }
+
     /// Re-drive the received blocks held back for `operations` of a policy,
     /// the creates of `created` documents among them, or for `policies` the
     /// node now holds: they were stored by a transaction that committed.

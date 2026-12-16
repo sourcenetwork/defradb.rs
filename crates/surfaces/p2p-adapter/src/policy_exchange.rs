@@ -1,0 +1,435 @@
+//! Exchanging document policies with peers: each policy's revisions, the
+//! signed version records of its collections and its relationship log go to
+//! and come from every peer the node replicates a collection of the policy
+//! with.
+//!
+//! **Which peers.** A node exchanges a policy with a connected peer that
+//! - is a replicator target of one of the policy's collections (or of every
+//!   collection),
+//! - shares the pubsub topic of one of those collections (a subscriber, or
+//!   the node it subscribed to),
+//! - sent it a block of one of those collections, or
+//! - asked it for the policy.
+//!
+//! **How.** One stream per exchange, both ways at once: the opener writes a
+//! header (the policy, its log's heads) and then its bundle, everything the
+//! peer's last known heads do not reach; the peer takes that in and answers
+//! with its own bundle beyond the opener's heads. A node that does not use
+//! the policy answers with an error and takes nothing.
+//!
+//! **When.** A driver on the network edge looks at every policy each
+//! [`TICK`]: it exchanges with a peer whose last exchange did not see the
+//! node's current heads, failed, or is older than [`REFRESH`]. What it takes
+//! in releases the received blocks held back for it.
+//!
+//! The database work runs on its worker pool; only the streams run here.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use cid::Cid;
+use defra_pinc::{InboundStream, PincTransport, Priority, StreamHandler, StreamProtocol};
+use p2p::transport::PeerId;
+use p2p::{DefraTopic, P2PTransport};
+use rapidhash::fast::RandomState;
+use regolith::sync::{HopscotchMap, OnceCell};
+use serde::{Deserialize, Serialize};
+use storage::corekv::Store;
+
+use crate::pinc_peer::PincBlockstore;
+
+/// The stream protocol a policy is exchanged over.
+pub const PROTOCOL: StreamProtocol = StreamProtocol {
+    tag: b"/defra-acp/policy-exchange/1",
+    priority: Priority::Sync,
+    max_message: 64 * 1024,
+    deadline: Duration::from_secs(120),
+};
+
+/// How often the driver looks for policies to exchange.
+pub const TICK: Duration = Duration::from_millis(500);
+
+/// How long after an exchange a peer is asked again though nothing changed
+/// here: what the peer wrote reaches this node at the latest then.
+pub const REFRESH: Duration = Duration::from_secs(10);
+
+/// The largest bundle read from a stream.
+const MAX_BUNDLE: usize = 64 * 1024 * 1024;
+
+/// What opens a stream.
+#[derive(Debug, Serialize, Deserialize)]
+struct Header {
+    policy_id: String,
+    /// The opener's log heads: the peer answers with what they do not reach.
+    heads: Vec<Cid>,
+}
+
+/// The answer to an exchange.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Reply {
+    #[serde(default)]
+    bundle: Option<serde_bytes::ByteBuf>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// Why an exchange failed.
+#[derive(Debug, thiserror::Error)]
+pub enum ExchangeError {
+    #[error("policy exchange with {peer}: {reason}")]
+    Peer { peer: String, reason: String },
+    #[error("policy exchange: {0}")]
+    Local(String),
+}
+
+/// What the node last knew of one peer's copy of one policy.
+#[derive(Clone, Debug, Default)]
+struct PeerPolicy {
+    /// The node's heads the peer last received.
+    delivered: Option<Vec<Cid>>,
+    /// The peer's heads as it last answered.
+    learned: Vec<Cid>,
+    /// When the last exchange ended, successful or not.
+    at: Option<web_time::Instant>,
+    failed: bool,
+}
+
+type MergeHandler<S> = db::merge::merge_handler::DbMergeHandler<S, PincBlockstore<S>>;
+
+/// The node's side of the exchange.
+pub struct PolicyExchange<S>
+where
+    S: Store + 'static,
+{
+    db: Arc<db::DB<S>>,
+    merge: Arc<MergeHandler<S>>,
+    transport: PincTransport,
+    /// Per `(peer, policy)`.
+    peers: HopscotchMap<(String, String), PeerPolicy, RandomState>,
+    /// Peers that asked for a policy, per policy.
+    askers: HopscotchMap<(String, String), (), RandomState>,
+}
+
+impl<S> PolicyExchange<S>
+where
+    S: Store + 'static,
+{
+    pub fn new(db: Arc<db::DB<S>>, merge: Arc<MergeHandler<S>>, transport: PincTransport) -> Self {
+        Self {
+            db,
+            merge,
+            transport,
+            peers: HopscotchMap::with_hasher(RandomState::default()),
+            askers: HopscotchMap::with_hasher(RandomState::default()),
+        }
+    }
+
+    /// Take `bundle` in on the database's pool and re-drive the blocks held
+    /// back for what it stored.
+    async fn take_in(&self, bundle: db::access::exchange::PolicyBundle) -> Result<(), ExchangeError> {
+        let (db, merge) = (Arc::clone(&self.db), Arc::clone(&self.merge));
+        let policy = bundle.policy_id.clone();
+        let received = workers::run_on(
+            self.db.pool(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                let received = db.receive_policy_bundle(bundle).await?;
+                if received.stored_anything() {
+                    let policies = if received.policy_arrived {
+                        vec![policy]
+                    } else {
+                        Vec::new()
+                    };
+                    merge
+                        .release_access(&received.operations_stored, &received.created, &policies)
+                        .await;
+                }
+                Ok::<_, db::Error>(received)
+            },
+        )
+        .await
+        .map_err(|e| ExchangeError::Local(e.to_string()))?
+        .map_err(|e| ExchangeError::Local(e.to_string()))?;
+        for (cid, reason) in &received.rejected {
+            tracing::warn!(%cid, %reason, "policy exchange: a peer's record or operation is refused");
+        }
+        Ok(())
+    }
+
+    /// The node's bundle of `policy_id` beyond `known`, encoded; `None`
+    /// when it holds no revision of the policy.
+    async fn bundle(
+        &self,
+        policy_id: &str,
+        known: Vec<Cid>,
+    ) -> Result<Option<(Vec<u8>, Vec<Cid>)>, ExchangeError> {
+        let db = Arc::clone(&self.db);
+        let policy_id = policy_id.to_owned();
+        workers::run_on(
+            self.db.pool(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                let Some(bundle) = db.policy_bundle(&policy_id, &known).await? else {
+                    return Ok(None);
+                };
+                let heads = bundle.heads.clone();
+                Ok::<_, db::Error>(Some((bundle.encode()?, heads)))
+            },
+        )
+        .await
+        .map_err(|e| ExchangeError::Local(e.to_string()))?
+        .map_err(|e| ExchangeError::Local(e.to_string()))
+    }
+
+    async fn heads(&self, policy_id: &str) -> Result<Vec<Cid>, ExchangeError> {
+        let db = Arc::clone(&self.db);
+        let policy_id = policy_id.to_owned();
+        workers::run_on(
+            self.db.pool(),
+            workers::Target::LeastLoaded,
+            move || async move { db.policy_log_heads(&policy_id).await },
+        )
+        .await
+        .map_err(|e| ExchangeError::Local(e.to_string()))?
+        .map_err(|e| ExchangeError::Local(e.to_string()))
+    }
+
+    /// Exchange `policy_id` with `peer` once, both ways.
+    pub async fn exchange(&self, peer: &PeerId, policy_id: &str) -> Result<(), ExchangeError> {
+        let key = (peer.as_str().to_owned(), policy_id.to_owned());
+        let state = self.peers.get(&key).unwrap_or_default();
+        let outcome = self.exchange_once(peer, policy_id, &state).await;
+        let mut next = state;
+        next.at = Some(web_time::Instant::now());
+        match &outcome {
+            Ok((delivered, learned)) => {
+                next.delivered = Some(delivered.clone());
+                next.learned = learned.clone();
+                next.failed = false;
+            }
+            Err(_) => next.failed = true,
+        }
+        self.peers.insert(key, next);
+        outcome.map(|_| ())
+    }
+
+    async fn exchange_once(
+        &self,
+        peer: &PeerId,
+        policy_id: &str,
+        state: &PeerPolicy,
+    ) -> Result<(Vec<Cid>, Vec<Cid>), ExchangeError> {
+        let failed = |reason: String| ExchangeError::Peer {
+            peer: peer.as_str().to_owned(),
+            reason,
+        };
+        let Some((bundle, heads)) = self.bundle(policy_id, state.learned.clone()).await? else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let header = serde_ipld_dagcbor::to_vec(&Header {
+            policy_id: policy_id.to_owned(),
+            heads: heads.clone(),
+        })
+        .map_err(|e| ExchangeError::Local(e.to_string()))?;
+        let (mut send, mut recv) = self
+            .transport
+            .open_stream(peer, Vec::new(), &PROTOCOL, header)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        send.write_vec(bundle)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        send.finish().await.map_err(|e| failed(e.to_string()))?;
+        let answer = recv
+            .read_to_end(MAX_BUNDLE)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        let reply: Reply =
+            serde_ipld_dagcbor::from_slice(&answer).map_err(|e| failed(e.to_string()))?;
+        if let Some(error) = reply.error {
+            return Err(failed(error));
+        }
+        let Some(bundle) = reply.bundle else {
+            return Ok((heads, Vec::new()));
+        };
+        let bundle = db::access::exchange::PolicyBundle::decode(&bundle)
+            .map_err(|e| failed(e.to_string()))?;
+        let learned = bundle.heads.clone();
+        self.take_in(bundle).await?;
+        Ok((heads, learned))
+    }
+
+    /// Serve one exchange a peer opened.
+    async fn serve(&self, stream: &mut InboundStream) -> Reply {
+        let header: Header = match serde_ipld_dagcbor::from_slice(&stream.request.release()) {
+            Ok(header) => header,
+            Err(e) => return refusal(format!("the request does not decode: {e}")),
+        };
+        let body = match stream.recv.read_to_end(MAX_BUNDLE).await {
+            Ok(body) => body,
+            Err(e) => return refusal(format!("the bundle could not be read: {e}")),
+        };
+        if !self.db.exchanged_policies().contains(&header.policy_id) {
+            return refusal(format!(
+                "policy {} is not used by this node",
+                header.policy_id
+            ));
+        }
+        self.askers
+            .insert((stream.peer.as_str().to_owned(), header.policy_id.clone()), ());
+        if !body.is_empty() {
+            match db::access::exchange::PolicyBundle::decode(&body) {
+                Ok(bundle) if bundle.policy_id == header.policy_id => {
+                    if let Err(error) = self.take_in(bundle).await {
+                        return refusal(error.to_string());
+                    }
+                }
+                Ok(_) => return refusal("the bundle names another policy".to_owned()),
+                Err(e) => return refusal(e.to_string()),
+            }
+        }
+        match self.bundle(&header.policy_id, header.heads).await {
+            Ok(bundle) => Reply {
+                bundle: bundle.map(|(bytes, _)| serde_bytes::ByteBuf::from(bytes)),
+                error: None,
+            },
+            Err(error) => refusal(error.to_string()),
+        }
+    }
+
+    /// The connected peers the node exchanges `policy_id` with.
+    async fn peers_of(
+        &self,
+        policy_id: &str,
+        connected: &[PeerId],
+        replicators: &[p2p::replicator::ReplicatorInfo],
+    ) -> Vec<PeerId> {
+        let collections = self.db.policy_collection_ids(policy_id);
+        let mut chosen: Vec<PeerId> = Vec::new();
+        let mut take = |peer: &str| {
+            if let Some(found) = connected.iter().find(|one| one.as_str() == peer) {
+                if !chosen.contains(found) {
+                    chosen.push(found.clone());
+                }
+            }
+        };
+        for replicator in replicators {
+            if replicator.collections.is_empty()
+                || replicator
+                    .collections
+                    .iter()
+                    .any(|collection| collections.contains(collection))
+            {
+                take(&replicator.id);
+            }
+        }
+        for collection in &collections {
+            if let Ok(peers) = self
+                .transport
+                .topic_peers(DefraTopic::Collection(collection.clone()))
+                .await
+            {
+                for peer in peers {
+                    take(peer.as_str());
+                }
+            }
+        }
+        for peer in self.merge.access_senders(policy_id) {
+            take(&peer);
+        }
+        for ((peer, policy), ()) in self.askers.iter() {
+            if policy == policy_id {
+                take(&peer);
+            }
+        }
+        chosen
+    }
+
+    /// One pass of the driver: every policy with every peer it is due with.
+    pub async fn pass(&self) {
+        let policies = self.db.exchanged_policies();
+        if policies.is_empty() {
+            return;
+        }
+        let Ok(connected) = self.transport.connected_peers().await else {
+            return;
+        };
+        if connected.is_empty() {
+            return;
+        }
+        let replicators = self.transport.list_replicators().await.unwrap_or_default();
+        for policy in policies {
+            let Ok(heads) = self.heads(&policy).await else {
+                continue;
+            };
+            for peer in self.peers_of(&policy, &connected, &replicators).await {
+                let key = (peer.as_str().to_owned(), policy.clone());
+                let state = self.peers.get(&key).unwrap_or_default();
+                let due = state.failed
+                    || state.delivered.as_ref() != Some(&heads)
+                    || state.at.is_none_or(|at| at.elapsed() >= REFRESH);
+                if !due {
+                    continue;
+                }
+                if let Err(error) = self.exchange(&peer, &policy).await {
+                    tracing::debug!(%error, "policy exchange failed; it is tried again");
+                }
+            }
+        }
+    }
+}
+
+fn refusal(reason: String) -> Reply {
+    Reply {
+        bundle: None,
+        error: Some(reason),
+    }
+}
+
+/// Serves [`PROTOCOL`] once the node's exchange is set.
+pub struct ExchangeHandler<S>
+where
+    S: Store + 'static,
+{
+    exchange: Arc<OnceCell<Arc<PolicyExchange<S>>>>,
+}
+
+impl<S> ExchangeHandler<S>
+where
+    S: Store + 'static,
+{
+    pub fn new(exchange: Arc<OnceCell<Arc<PolicyExchange<S>>>>) -> Self {
+        Self { exchange }
+    }
+}
+
+#[async_trait]
+impl<S> StreamHandler for ExchangeHandler<S>
+where
+    S: Store + 'static,
+{
+    async fn handle(&self, stream: &mut InboundStream) {
+        let reply = match self.exchange.get() {
+            Some(exchange) => exchange.serve(stream).await,
+            None => refusal("the node is starting".to_owned()),
+        };
+        let Ok(bytes) = serde_ipld_dagcbor::to_vec(&reply) else {
+            return;
+        };
+        if stream.send.write_vec(bytes).await.is_ok() {
+            let _ = stream.send.finish().await;
+        }
+    }
+}
+
+/// Run the driver every [`TICK`] until `shutdown`.
+pub async fn drive<S>(exchange: Arc<PolicyExchange<S>>, shutdown: p2p::sync::SyncShutdownHandle)
+where
+    S: Store + 'static,
+{
+    while !shutdown.is_shutting_down() {
+        exchange.pass().await;
+        p2p::rt::time::sleep(TICK).await;
+    }
+}

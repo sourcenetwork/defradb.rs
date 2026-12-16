@@ -295,6 +295,9 @@ where
     /// cached migration contexts, even when the active schema version does not
     /// change.
     migration_generation: AtomicU64,
+    /// How many blocks received from peers were held back for their
+    /// policy's records (`crate::access::documents::wait`).
+    pub(crate) access_waits: AtomicU64,
     /// Whether the database has been closed.
     closed: AtomicBool,
     /// Set when the database starts to close, so work parked at a hook (an
@@ -434,6 +437,7 @@ where
             options,
             txn_id_counter: AtomicU64::new(0),
             migration_generation: AtomicU64::new(0),
+            access_waits: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
@@ -513,6 +517,7 @@ where
             options,
             txn_id_counter: AtomicU64::new(0),
             migration_generation: AtomicU64::new(0),
+            access_waits: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
