@@ -64,7 +64,7 @@ fn a_peer_takes_a_policys_log_and_judges_it_as_its_sender_does() {
         let bundle = PolicyBundle::decode(&bundle.encode().unwrap()).unwrap();
         let received = receiver.db.receive_policy_bundle(bundle).await.unwrap();
         assert_eq!(received.operations_stored.len(), 2, "{received:?}");
-        assert_eq!(received.created, [doc.clone()]);
+        assert_eq!(received.created, std::slice::from_ref(&doc));
         assert!(received.rejected.is_empty(), "{received:?}");
         assert!(
             reads(&receiver, 1, &doc).await,

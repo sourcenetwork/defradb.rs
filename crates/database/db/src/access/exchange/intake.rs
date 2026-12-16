@@ -46,7 +46,7 @@ where
                     policy_arrived: !holds_policy(&systemstore, policy).await?,
                     ..ReceivedBundle::default()
                 };
-                take_revisions(&db, &txn, &bundle, &mut received).await?;
+                take_revisions(&db, txn, &bundle, &mut received).await?;
                 received.policy_arrived &= holds_policy(&systemstore, policy).await?;
                 take_versions(&db, &systemstore, &blockstore, &bundle, &mut received).await?;
                 if !holds_policy(&systemstore, policy).await? {

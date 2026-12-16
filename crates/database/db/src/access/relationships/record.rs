@@ -34,7 +34,7 @@ pub(crate) struct Recorded {
 
 /// Where a verified operation goes.
 enum Placed {
-    Held(HeldOperation),
+    Held(Box<HeldOperation>),
     Waits,
     Rejected(String),
 }
@@ -81,7 +81,7 @@ pub(crate) async fn record(
                 stored.push(verified.cid);
                 fresh.push(Fresh {
                     cid: verified.cid,
-                    held,
+                    held: *held,
                 });
             }
             Placed::Waits => {
@@ -120,7 +120,7 @@ pub(crate) async fn record(
                     store::put(stores, policy_id, &cid, &blocks, &held, true).await?;
                     store::release(stores, policy_id, &cid).await?;
                     stored.push(cid);
-                    fresh.push(Fresh { cid, held });
+                    fresh.push(Fresh { cid, held: *held });
                     released = true;
                 }
             }
@@ -156,7 +156,7 @@ pub(crate) async fn record(
         .iter()
         .filter(|one| one.held.action.withdraws() && !judgement.refused(&one.cid))
         .map(|one| one.cid)
-        .last();
+        .next_back();
     if let Some(cid) = withdrawing {
         store::withdraw(stores, policy_id, &cid).await?;
         crate::access::documents::owed::owe_judgements(&stores.systemstore, policy_id, requests)
@@ -222,7 +222,7 @@ async fn place(
         }
     }
     Ok(match held_with_past(stores, policy_id, verified).await? {
-        Some(held) => Placed::Held(held),
+        Some(held) => Placed::Held(Box::new(held)),
         None => Placed::Waits,
     })
 }
