@@ -1,6 +1,6 @@
-//! A governed collection whose policy gates creates, under the local ACP:
-//! `create: author->publish` is decided in the create's transaction over the
-//! relationship the document's bound field carries.
+//! A collection whose policy gates creates, governed or not, under the local
+//! ACP: `create: author->publish` is decided in the create's transaction over
+//! the relationship the document's bound field carries.
 
 use integration_test::actions::{AddDACActorRelationship, AddDoc, Request};
 use integration_test::scenario::{captures, Common, Text};
@@ -19,12 +19,17 @@ const BOUND: &str = r#"
     }
 "#;
 
-/// Identity 1 adds the library, the collections and the author Mike, and
-/// makes identity 2 Mike's publisher.
-fn library_with_a_publisher() -> Vec<Action> {
+/// `BOUND` without its governance root.
+fn ungoverned() -> String {
+    BOUND.replace(r#"@governed(root: "root-a") "#, "")
+}
+
+/// Identity 1 adds the library, the collections `schema` defines and the
+/// author Mike, and makes identity 2 Mike's publisher.
+fn library_with_a_publisher(schema: &str) -> Vec<Action> {
     vec![
         add_policy(LIBRARY, "library"),
-        add_collection(BOUND, &["library"], None),
+        add_collection(schema, &["library"], None),
         AddDoc {
             collection: "Author".into(),
             doc_map: Some(json!({ "name": "Mike" })),
@@ -77,7 +82,21 @@ fn add_dune(seed: Option<u64>, expected_error: Option<&str>) -> Action {
 #[test]
 #[mantra_macros::req_test("defra.acp.create_gate.local")]
 fn a_refused_create_stores_nothing_and_an_admitted_one_takes_its_id() {
-    let mut actions = library_with_a_publisher();
+    admitted_through_the_author(integration_test::scenario_id!(), BOUND);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.create_gate.local")]
+#[mantra_macros::req_test("defra.acp.create_gate.binding")]
+fn a_create_through_a_linked_document_needs_no_governed_collection() {
+    admitted_through_the_author(integration_test::scenario_id!(), &ungoverned());
+}
+
+/// In the collections `schema` defines, identity 3 may not create a book of
+/// Mike's and identity 2, his publisher, may; the stored link lets identity 2
+/// read it and not identity 3.
+fn admitted_through_the_author(id: &'static str, schema: &str) {
+    let mut actions = library_with_a_publisher(schema);
     actions.extend([
         // Identity 3 may not publish for Mike: refused in the transaction,
         // so the document ID stays free.
@@ -107,7 +126,7 @@ fn a_refused_create_stores_nothing_and_an_admitted_one_takes_its_id() {
         .into(),
     ]);
     TestCase {
-        id: integration_test::scenario_id!(),
+        id,
         actions,
         client_types: Some(CLIENTS),
         ..Default::default()
@@ -117,12 +136,41 @@ fn a_refused_create_stores_nothing_and_an_admitted_one_takes_its_id() {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.create_gate.local")]
-fn an_anonymous_create_in_a_gated_collection_is_refused() {
-    let mut actions = library_with_a_publisher();
-    actions.push(add_dune(
-        None,
-        Some("not authorized to create a document in collection Book without an identity"),
-    ));
+fn an_anonymous_create_is_the_nodes_and_is_judged_as_the_nodes() {
+    let mut actions = library_with_a_publisher(BOUND);
+    actions.extend([
+        add_collection(
+            &ungoverned()
+                .replace("type Book", "type Novel")
+                .replace("type Author", "type Writer")
+                .replace("author: Author", "author: Writer"),
+            &["library"],
+            None,
+        ),
+        AddDoc {
+            collection: "Writer".into(),
+            doc_map: Some(json!({ "name": "Ursula" })),
+            common: Common {
+                identity_seed: Some(1),
+                capture: captures([("ursula", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        // The node is no publisher of Mike's: its create is refused by the
+        // log, governed collection or not, as any other creator's would be.
+        add_dune(None, Some("refuses its create by did:")),
+        Request {
+            request: sdl(
+                r#"mutation { add_Novel(input: {title: "Earthsea", author: "{ursula}"}) { title } }"#,
+                &["ursula"],
+            ),
+            expected_error: Some("refuses its create by did:".into()),
+            ..Default::default()
+        }
+        .into(),
+    ]);
     TestCase {
         id: integration_test::scenario_id!(),
         actions,

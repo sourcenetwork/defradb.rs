@@ -62,12 +62,40 @@ fn a_binding_on_a_governed_primary_immutable_field_is_accepted() {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.create_gate.binding")]
-fn a_binding_outside_a_governed_collection_is_refused() {
+fn a_binding_in_an_ungoverned_policy_collection_is_accepted() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            add_policy(LIBRARY, "library"),
+            add_collection(
+                &BOUND.replace(r#"@governed(root: "root-a") "#, ""),
+                &["library"],
+                None,
+            ),
+            Request {
+                request: r#"query { __type(name: "Book") { name } }"#.into(),
+                expected_data: json!({ "__type": { "name": "Book" } }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(CLIENTS),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.create_gate.binding")]
+fn a_binding_in_a_collection_without_a_policy_is_refused() {
     refused(
         integration_test::scenario_id!(),
         &[(
-            &BOUND.replace(r#"@governed(root: "root-a") "#, ""),
-            "invalid @policy(relation:) on field Book.author: the collection must be governed (@governed(root:))",
+            &BOUND.replace(
+                r#"@governed(root: "root-a") @policy(id: "{library}", resource: "book") "#,
+                "",
+            ),
+            "invalid @policy(relation:) on field Book.author: the collection must have a @policy",
         )],
     );
 }

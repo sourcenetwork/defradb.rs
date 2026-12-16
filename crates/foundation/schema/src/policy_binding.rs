@@ -84,7 +84,9 @@ pub fn related_collection<'a>(
 }
 
 /// Check what a collection's bindings need that its own definition says:
-/// a governed collection and an immutable bound field. A definition synced
+/// a policy on the collection, or a governance root (a governed record
+/// synced before its policy is held carries only the root), and an
+/// immutable bound field. A definition synced
 /// from a peer is checked with this before it is kept; what needs the
 /// related collection and the policy, which may arrive later, is checked
 /// when a create derives its relationships.
@@ -94,8 +96,8 @@ pub fn check_synced_policy_bindings(collection: &CollectionVersion) -> Result<()
             field_name: format!("{}.{}", collection.name, binding.declared_name()),
             reason: reason.into(),
         };
-        if collection.governance_root.is_none() {
-            return Err(refuse("the collection must be governed (@governed(root:))"));
+        if collection.policy.is_none() && collection.governance_root.is_none() {
+            return Err(refuse("the collection must have a @policy"));
         }
         if !binding.id_field.immutable {
             return Err(refuse("the field must be @immutable"));
@@ -108,11 +110,11 @@ pub fn check_synced_policy_bindings(collection: &CollectionVersion) -> Result<()
 /// each one's related collection among `collections` (which may include
 /// `collection` itself).
 ///
-/// A binding needs a governed collection, since only a governed identity
-/// carries it to other nodes; the primary side of the relation, the side
-/// that stores `_xID`; an immutable field, so no update can change what a
-/// create was checked against; a policy on the collection; and the same
-/// policy on the related collection. What the policy itself says is the
+/// A binding needs the primary side of the relation, the side that stores
+/// `_xID`; an immutable field, so no update can change what a create was
+/// checked against; a policy on the collection, whose identity carries the
+/// binding to other nodes, governed or not; and the same policy on the
+/// related collection. What the policy itself says is the
 /// caller's to check against the returned relations.
 pub fn check_policy_bindings<'a>(
     collection: &'a CollectionVersion,
@@ -124,11 +126,9 @@ pub fn check_policy_bindings<'a>(
             field_name: format!("{}.{}", collection.name, binding.declared_name()),
             reason,
         };
-        if collection.governance_root.is_none() {
-            return Err(refuse(
-                "the collection must be governed (@governed(root:))".into(),
-            ));
-        }
+        let Some(policy) = collection.policy.as_ref() else {
+            return Err(refuse("the collection must have a @policy".into()));
+        };
         let relation_field = binding
             .relation_field
             .ok_or_else(|| refuse("the field is not a single-object relation".into()))?;
@@ -140,9 +140,6 @@ pub fn check_policy_bindings<'a>(
         if !binding.id_field.immutable {
             return Err(refuse("the field must be @immutable".into()));
         }
-        let Some(policy) = collection.policy.as_ref() else {
-            return Err(refuse("the collection must have a @policy".into()));
-        };
         let target = related_collection(collection, &relation_field.kind, collections)
             .ok_or_else(|| refuse("the related collection was not found".into()))?;
         if target.policy.as_ref().map(|p| p.id.as_str()) != Some(policy.id.as_str()) {

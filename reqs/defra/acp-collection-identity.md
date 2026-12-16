@@ -10,6 +10,12 @@ With document ACP, a collection with a `@policy` has one owner, read from its id
 
 Defining a collection with `@policy(id:, resource:)` publishes its first version, owned by the authenticated caller, signed by its key or attested by the node as `defra.acp.policy_store.owner` says; a request with no identity defines a collection the node owns. The collection ID commits to the owner's DID, the policy ID, the resource, the definition and the `nonce:` argument of `@policy` when given; the version ID also commits to the policy revision. So the same schema under the same policy is two collections when two owners define it, or one owner with two nonces. The collection's `Policy` shows `ID`, `ResourceName`, `Revision`, `Owner` and, when given, `Nonce`. With no key to sign the definition is refused with `a collection with a policy must be signed by its owner, but the node holds no key for the caller and has no identity of its own. Collection: <name>`.
 
+# `defra.acp.collection_identity.field_bindings`: The collection ID commits to its fields' bindings
+
+- **Parents:** ["defra.acp.collection_identity"]
+
+The collection ID and version ID of a collection with a policy commit to each field's `@policy(relation:)` binding and its `@immutable`, governed or not, as a governed collection's always did: the same schema with and without a binding, or with and without `@immutable` on a field, is two collections, and a node that receives the definition derives the same IDs and keeps the binding and the immutability. A collection without a policy and without `@governed(root:)` commits to neither, so its IDs are what they were before bindings existed (the golden IDs of `collection_version::one_many` and `collection_version::get_collection_version` are unchanged). A governed collection's IDs are unchanged.
+
 # `defra.acp.collection_identity.start_revision`: The first version names the revision it starts on
 
 - **Parents:** ["defra.acp.collection_identity"]

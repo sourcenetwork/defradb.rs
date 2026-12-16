@@ -15,8 +15,7 @@ pub use acp::DerivedRelationship;
 /// and the relationships the check (and the registration after it) uses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CreateGate {
-    /// The collection is governed and its policy resource has a `create`
-    /// other than `"*"`.
+    /// The collection's policy resource has a `create` other than `"*"`.
     pub gated: bool,
     /// One per bound field with a non-null value, in field order.
     pub derived: Vec<DerivedRelationship>,
@@ -49,15 +48,13 @@ pub enum CreateGateError {
 /// collection's policy. Without a policy on either side (a collection with
 /// none, a node with no DAC) nothing is gated and nothing derived.
 ///
-/// Only a governed collection binds fields to policy relations, because only
-/// a governed identity carries its bindings to other nodes, so only its
-/// creates derive relationships and are gated here, where an anonymous create
-/// is refused. Whether a create counts is judged for every collection with a
-/// policy, governed or not, by the policy's relationship log
+/// Any collection with a policy may bind fields to policy relations, since
+/// its identity carries the bindings to other nodes, governed or not. Whether
+/// a create counts is judged by the policy's relationship log
 /// (`DB::record_create`), which reads the relationships derived here as the
-/// create's links. The target resource of each derived
-/// relationship is the one the bound relation admits, which the collection
-/// add checked is the related collection's resource.
+/// create's links. The target resource of each derived relationship is the
+/// one the bound relation admits, which the collection add checked is the
+/// related collection's resource.
 pub fn create_gate(
     version: &CollectionVersion,
     doc: &Document,
@@ -124,7 +121,7 @@ pub fn create_gate_of(
                 })
         },
     )?;
-    let gated = version.governance_root.is_some() && resource.is_create_gated();
+    let gated = resource.is_create_gated();
     Ok(CreateGate {
         gated,
         derived,

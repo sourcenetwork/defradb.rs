@@ -118,11 +118,16 @@ fn an_open_or_absent_create_does_not_gate() {
 }
 
 #[test]
-fn an_ungoverned_collection_is_never_gated() {
+fn an_ungoverned_collection_is_gated_as_a_governed_one() {
     let policy = policy(Some("author->publish"));
-    let book = book(&policy.id, false);
-    let doc = doc(&book, r#"{"title": "Dune"}"#);
-    assert!(!create_gate(&book, &doc, Some(&policy)).unwrap().gated);
+    for governed in [false, true] {
+        let book = book(&policy.id, governed);
+        let doc = doc(&book, r#"{"title": "Dune"}"#);
+        assert!(
+            create_gate(&book, &doc, Some(&policy)).unwrap().gated,
+            "{governed}"
+        );
+    }
 }
 
 #[test]

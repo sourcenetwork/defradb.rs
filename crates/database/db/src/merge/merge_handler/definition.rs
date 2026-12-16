@@ -675,9 +675,11 @@ fn collection_id_of(version_id: &Cid, block: &Block) -> Result<String, MergeErro
 /// that drops either is a different collection too, and must not displace
 /// the record that holds them.
 ///
-/// An ungoverned collection commits to none of this in its identity, so its
-/// delta carries neither the immutable flags nor the branchable flag and a
-/// rebuild would drop them.
+/// A collection with a policy commits to its fields' immutability too, so its
+/// delta carries the immutable flags. A collection with neither a root nor a
+/// policy commits to none of this in its identity, so its delta carries
+/// neither the immutable flags nor the branchable flag and a rebuild would
+/// drop them.
 fn uncarried_commitments(
     stored: &CollectionVersion,
     incoming: &CollectionVersion,
@@ -692,7 +694,8 @@ fn uncarried_commitments(
         commitments.push("a different collection ID under the same root");
     }
     if stored.governance_root.is_none() {
-        if stored.fields.iter().any(|field| field.immutable) {
+        let fields_bound = schema::Commitments::of(stored).binds_fields();
+        if !fields_bound && stored.fields.iter().any(|field| field.immutable) {
             commitments.push("@immutable fields");
         }
         if stored.is_branchable {

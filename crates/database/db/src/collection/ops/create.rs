@@ -70,7 +70,7 @@ where
             let mut fld_cids = Vec::new();
             for field in &sorted {
                 if let Ok(cid) =
-                    schema::generate_field_cid_with_priority(field, 1, commitments.is_governed())
+                    schema::generate_field_cid_with_priority(field, 1, commitments.binds_fields())
                 {
                     fld_cids.push(cid);
                 }
@@ -201,7 +201,7 @@ where
                 field,
                 1,
                 &[],
-                commitments.is_governed(),
+                commitments.binds_fields(),
             ) {
                 Ok(block_with_cid) => {
                     blockstore

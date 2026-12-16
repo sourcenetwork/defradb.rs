@@ -3,7 +3,7 @@
 
 use schema::{
     check_policy_bindings, check_synced_policy_bindings, generate_field_cid_with_priority, CType,
-    CollectionVersion, FieldDescription, FieldKind, PolicyDescription, SchemaError,
+    CollectionVersion, Commitments, FieldDescription, FieldKind, PolicyDescription, SchemaError,
 };
 
 fn doc_id_field() -> FieldDescription {
@@ -183,12 +183,26 @@ fn a_governed_primary_immutable_binding_under_one_policy_is_accepted() {
 }
 
 #[test]
-fn a_binding_outside_a_governed_collection_is_refused() {
+fn a_binding_in_an_ungoverned_collection_with_a_policy_is_accepted() {
     let mut book = bound_book();
     book.governance_root = None;
+    let known = vec![book.clone(), author_collection("p1")];
+    let bound = check_policy_bindings(&book, &known).unwrap();
+    assert_eq!(bound.len(), 1);
+    assert_eq!(bound[0].target.name, "Author");
+}
+
+#[test]
+fn a_binding_without_a_policy_is_refused_before_anything_else() {
+    let mut book = bound_book();
+    book.governance_root = None;
+    book.policy = None;
+    for field in &mut book.fields {
+        field.immutable = false;
+    }
     assert_eq!(
         refusal(&book, &[author_collection("p1")]),
-        "the collection must be governed (@governed(root:))"
+        "the collection must have a @policy"
     );
 }
 
@@ -249,21 +263,44 @@ fn a_binding_to_a_collection_under_another_policy_is_refused() {
 }
 
 #[test]
-fn the_binding_enters_a_governed_field_identity_only() {
+fn the_binding_enters_the_field_identity_of_a_governed_or_policy_collection_only() {
     let book = bound_book();
     let bound = book.field_by_name("_authorID").unwrap().clone();
     let mut unbound = bound.clone();
     unbound.policy_relation = None;
+    let mut mutable = unbound.clone();
+    mutable.immutable = false;
 
-    let governed = |field| generate_field_cid_with_priority(field, 1, true).unwrap();
-    let ungoverned = |field| generate_field_cid_with_priority(field, 1, false).unwrap();
+    let binding = |field| generate_field_cid_with_priority(field, 1, true).unwrap();
+    let plain = |field| generate_field_cid_with_priority(field, 1, false).unwrap();
 
-    assert_ne!(governed(&bound), governed(&unbound));
-    assert_eq!(ungoverned(&bound), ungoverned(&unbound));
+    assert_ne!(binding(&bound), binding(&unbound));
+    assert_ne!(binding(&unbound), binding(&mutable));
+    assert_eq!(plain(&bound), plain(&unbound));
+    assert_eq!(plain(&unbound), plain(&mutable));
+
+    let mut ungoverned = book.clone();
+    ungoverned.governance_root = None;
+    assert!(Commitments::of(&book).binds_fields());
+    assert!(
+        !Commitments::of(&ungoverned).binds_fields(),
+        "a policy with no owner is bound to nobody"
+    );
+    ungoverned.policy.as_mut().unwrap().owner = Some("did:key:owner".into());
+    assert!(Commitments::of(&ungoverned).binds_fields());
+    let mut neither = ungoverned.clone();
+    neither.policy = None;
+    assert!(!Commitments::of(&neither).binds_fields());
+}
+
+fn book_with_no_policy() -> CollectionVersion {
+    let mut book = bound_book();
+    book.policy = None;
+    book
 }
 
 #[test]
-fn a_synced_definition_needs_a_governed_collection_and_an_immutable_bound_field() {
+fn a_synced_definition_needs_a_policy_or_a_root_and_an_immutable_bound_field() {
     let book = bound_book();
     check_synced_policy_bindings(&book).unwrap();
 
@@ -280,8 +317,13 @@ fn a_synced_definition_needs_a_governed_collection_and_an_immutable_bound_field(
 
     let mut ungoverned = book;
     ungoverned.governance_root = None;
+    check_synced_policy_bindings(&ungoverned).unwrap();
+
+    let mut unpolicied = book_with_no_policy();
+    check_synced_policy_bindings(&unpolicied).unwrap();
+    unpolicied.governance_root = None;
     assert!(matches!(
-        check_synced_policy_bindings(&ungoverned),
-        Err(SchemaError::InvalidPolicyRelation { reason, .. }) if reason.contains("governed")
+        check_synced_policy_bindings(&unpolicied),
+        Err(SchemaError::InvalidPolicyRelation { reason, .. }) if reason.contains("@policy")
     ));
 }

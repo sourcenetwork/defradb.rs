@@ -394,10 +394,10 @@ pub(super) fn generate_collection_id(
 
     // Generate CIDs for each field definition with priority=1 (like Go does)
     // All fields use the same priority=1, not incrementing priorities
-    let governed = commitments.is_governed();
+    let binds_fields = commitments.binds_fields();
     let field_cids: Vec<Cid> = sorted_fields
         .iter()
-        .filter_map(|f| schema::generate_field_cid_with_priority(f, 1, governed).ok())
+        .filter_map(|f| schema::generate_field_cid_with_priority(f, 1, binds_fields).ok())
         .collect();
 
     // Simulate Go's headstore prefix collision:

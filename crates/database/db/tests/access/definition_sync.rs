@@ -107,3 +107,94 @@ fn a_policy_reference_its_commitments_do_not_name_is_rejected() {
     })
     .unwrap()
 }
+
+const LIBRARY: &str = r#"
+name: library
+resources:
+  - name: author
+    relations:
+      - name: publisher
+        types: [actor]
+    permissions:
+      - name: publish
+        expr: publisher
+      - name: read
+      - name: update
+      - name: delete
+  - name: book
+    relations:
+      - name: author
+        types: [author]
+    permissions:
+      - name: read
+        expr: author->publish
+      - name: update
+      - name: delete
+    collection:
+      create: author->publish
+"#;
+
+/// An ungoverned collection with a policy binds its fields: a receiver
+/// derives the IDs its author derived and keeps the binding and the field's
+/// immutability, which its identity commits to.
+#[test]
+fn a_received_ungoverned_policy_collection_keeps_its_bindings() {
+    workers::block_on(async {
+        let author = node().await;
+        let policy = author
+            .db
+            .add_dac_policy_as(&super::policy_store::signed_by(1), LIBRARY)
+            .await
+            .unwrap();
+        let sdl = format!(
+            r#"type Book @policy(id: "{policy}", resource: "book") {{
+                title: String
+                author: Writer @immutable @policy(relation: "author")
+            }}
+            type Writer @policy(id: "{policy}", resource: "author") {{ name: String }}"#
+        );
+        author
+            .db
+            .add_collection(&super::policy_store::signed_by(1), &sdl)
+            .await
+            .unwrap();
+        let defined = |name: &str| {
+            author
+                .db
+                .get_collection(name)
+                .unwrap()
+                .unwrap()
+                .schema()
+                .clone()
+        };
+        let (book, writer) = (defined("Book"), defined("Writer"));
+        let bound = book.field_by_name("_authorID").unwrap();
+        assert!(bound.immutable);
+        assert_eq!(bound.policy_relation.as_deref(), Some("author"));
+
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let receiver = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let blocks = Arc::new(DefraBlockstore::new(store, false));
+        let from = DefraBlockstore::new(author.store.clone(), false);
+        for defined in [&writer, &book] {
+            let version: Cid = defined.version_id.parse().unwrap();
+            let block = handed(&from, &blocks, &version).await;
+            let outcome = merge(&receiver, &blocks, &version, &block).await;
+            assert!(outcome.is_merged(), "{outcome:?}");
+        }
+
+        let synced = receiver
+            .get_all_collection_versions()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|held| held.version_id == book.version_id)
+            .unwrap();
+        assert_eq!(synced.collection_id, book.collection_id);
+        assert!(synced.governance_root.is_none());
+        let field = synced.field_by_name("_authorID").unwrap();
+        assert!(field.immutable);
+        assert_eq!(field.policy_relation.as_deref(), Some("author"));
+    })
+    .unwrap()
+}

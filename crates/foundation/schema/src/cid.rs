@@ -32,11 +32,13 @@ pub struct BlockWithCid {
 /// whose history is verifiable when another's is not, is a different
 /// collection.
 ///
-/// A schema opts into carrying them by declaring a governance root. Without
-/// one, nothing here but the `@chunk` settings reaches the delta, and every
-/// identity is byte-identical to what it was before any of this existed,
-/// whatever `@immutable`, `@policy(relation:)` or `@branchable` the schema
-/// carries. The gate is the root because identity is
+/// A schema opts into carrying them by declaring a governance root, or a
+/// policy: a collection with a policy commits to its owner and policy, and
+/// its fields to their `@immutable` and `@policy(relation:)`
+/// ([`Self::binds_fields`]). Without either, nothing here but the `@chunk`
+/// settings reaches the delta, and every identity is byte-identical to what
+/// it was before any of this existed, whatever `@immutable` or `@branchable`
+/// the schema carries. The gate is in the schema because identity is
 /// derived from the schema: an opt-in that lived in node configuration would
 /// let two nodes running the same schema disagree about what a collection is,
 /// which is the failure the commitment exists to rule out.
@@ -192,6 +194,14 @@ impl<'a> Commitments<'a> {
     pub fn is_governed(&self) -> bool {
         self.governance_root.is_some()
     }
+
+    /// Whether the fields' `@immutable` and `@policy(relation:)` enter their
+    /// identity: in a governed collection, and in one bound to its owner and
+    /// policy, so a replica derives the same IDs and keeps the bindings its
+    /// creates are judged through.
+    pub fn binds_fields(&self) -> bool {
+        self.is_governed() || self.policy_identity.is_some()
+    }
 }
 
 /// Generates a CID for a field definition with priority=1.
@@ -210,9 +220,9 @@ pub fn generate_field_cid(field: &FieldDescription) -> crate::Result<Cid> {
 pub fn generate_field_cid_with_priority(
     field: &FieldDescription,
     priority: u64,
-    governed: bool,
+    binds_fields: bool,
 ) -> crate::Result<Cid> {
-    generate_field_cid_with_priority_and_heads(field, priority, &[], governed)
+    generate_field_cid_with_priority_and_heads(field, priority, &[], binds_fields)
 }
 
 /// Generates a CID for a field definition with priority and heads.
@@ -223,9 +233,9 @@ pub fn generate_field_cid_with_priority_and_heads(
     field: &FieldDescription,
     priority: u64,
     heads: &[Cid],
-    governed: bool,
+    binds_fields: bool,
 ) -> crate::Result<Cid> {
-    let delta = field_to_delta_with_priority(field, priority, governed)?;
+    let delta = field_to_delta_with_priority(field, priority, binds_fields)?;
     let block = Block::new(CrdtDelta::FieldDefinition(delta), heads.to_vec(), vec![]);
     generate_block_cid(&block)
 }
@@ -465,9 +475,9 @@ pub fn generate_field_block_with_priority_and_heads(
     field: &FieldDescription,
     priority: u64,
     heads: &[Cid],
-    governed: bool,
+    binds_fields: bool,
 ) -> crate::Result<BlockWithCid> {
-    let delta = field_to_delta_with_priority(field, priority, governed)?;
+    let delta = field_to_delta_with_priority(field, priority, binds_fields)?;
     let block = Block::new(CrdtDelta::FieldDefinition(delta), heads.to_vec(), vec![]);
     let (cid, bytes) = generate_block_cid_and_bytes(&block)?;
     Ok(BlockWithCid { cid, bytes })
@@ -541,17 +551,19 @@ pub fn generate_collection_set_cid(collection_cids: &[Cid]) -> crate::Result<Cid
     generate_block_cid(&block)
 }
 
-/// Convert a FieldDescription to a FieldDefinitionDeltaPayload with a specific priority
+/// Convert a FieldDescription to a FieldDefinitionDeltaPayload with a specific
+/// priority. `binds_fields` ([`Commitments::binds_fields`]) brings the field's
+/// `@immutable` and `@policy(relation:)` into it.
 fn field_to_delta_with_priority(
     field: &FieldDescription,
     priority: u64,
-    governed: bool,
+    binds_fields: bool,
 ) -> crate::Result<FieldDefinitionDeltaPayload> {
     let mut delta = FieldDefinitionDeltaPayload::new(priority)
         .with_name(&field.name)
         .with_crdt(field.crdt_type.to_u8())
-        .with_immutable(governed && field.immutable)
-        .with_policy_relation(field.policy_relation.clone().filter(|_| governed));
+        .with_immutable(binds_fields && field.immutable)
+        .with_policy_relation(field.policy_relation.clone().filter(|_| binds_fields));
     if let Some(name) = field.crdt_type.custom_name() {
         delta = delta.with_custom_crdt(name.as_str());
     }

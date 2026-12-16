@@ -488,7 +488,7 @@ where
                     field,
                     1,
                     &update.heads,
-                    commitments.is_governed(),
+                    commitments.binds_fields(),
                 ) {
                     Ok(block_with_cid) => {
                         blockstore

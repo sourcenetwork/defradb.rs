@@ -36,7 +36,7 @@ where
         }
 
         let field_updates = field_definition_updates(schema, old_schema);
-        let governed = schema.governance_root.is_some();
+        let binds_fields = schema::Commitments::of(schema).binds_fields();
         let mut field_cids: Vec<Cid> = Vec::new();
         for update in field_updates {
             let field = &schema.fields[update.index];
@@ -44,7 +44,7 @@ where
                 field,
                 1,
                 &update.heads,
-                governed,
+                binds_fields,
             )?;
             if update.is_new {
                 schema.fields[update.index].id = cid.to_string();

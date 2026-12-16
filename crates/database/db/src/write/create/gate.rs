@@ -3,11 +3,12 @@
 //! section).
 //!
 //! The relationships a document carries through its `@policy(relation:)`
-//! fields are derived here, in a governed collection, the only kind that
-//! binds fields. A create without an identity in a gated governed collection
-//! is refused here. Whether any create counts, governed or not, is decided in
-//! its own transaction by the policy's relationship log (`record_create`),
-//! with the derived relationships as its links.
+//! fields are derived here, in any collection with a policy. Whether a create
+//! counts is decided in its own transaction by the policy's relationship log
+//! (`record_create`), with the derived relationships as its links; a create
+//! without an identity is the node's own, judged as any other. Only a node
+//! whose relationships are not a log refuses a create without an identity in
+//! a gated collection here, since nothing else would judge it.
 
 use defra_core::RequestContext;
 use document::Document;
@@ -33,9 +34,10 @@ where
     let (Some(described), Some(_)) = (schema.policy.as_ref(), db.document_acp()) else {
         return Ok(CreateGate::default());
     };
-    // Only a governed collection binds fields to policy relations, so only
-    // its creates derive links; the log judges every create.
-    if schema.governance_root.is_none() {
+    // On a node whose relationships are a log only the links matter here,
+    // and a collection that binds no field derives none.
+    let logged = db.relationships_logged();
+    if logged && schema.policy_bindings().next().is_none() {
         return Ok(CreateGate::default());
     }
     let Some(policies) = db.dac_policies() else {
@@ -47,7 +49,7 @@ where
         .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
     let gate = crate::collection::create_gate::create_gate(schema, doc, policy.as_ref())
         .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-    if !gate.gated || context.dac_bypass() {
+    if !gate.gated || context.dac_bypass() || logged {
         return Ok(gate);
     }
     if context.creator().is_none() {
