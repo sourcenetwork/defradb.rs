@@ -694,7 +694,10 @@ fn a_block_adopted_before_the_metadata_sweep_commits_is_kept() {
         .unwrap();
         merge.commit().await.unwrap();
         let conflict = sweep.commit().await.unwrap_err();
-        assert!(conflict.is_txn_conflict(), "validated ownership refuses the stale cleanup: {conflict}");
+        assert!(
+            conflict.is_txn_conflict(),
+            "validated ownership refuses the stale cleanup: {conflict}"
+        );
 
         let sweep = db.new_txn(false).await.unwrap();
         db::block::cleanup::delete_unowned_dag(
