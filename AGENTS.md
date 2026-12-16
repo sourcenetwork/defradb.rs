@@ -684,9 +684,7 @@ each PR still merges on its own.
   queue squashes each into its own commit on main; it shows as merged and
   closes the issues its `Resolves #N` lines name.
 - Every PR in the stack passes `Validate title` and `Merge gate` on its own
-  head, with every review thread resolved, before the stack can be queued. A PR
-  opened on another PR's branch before `gh stack link` gets no `Validate title`
-  run until its next push after linking.
+  head, with every review thread resolved, before the stack can be queued.
 - `gh stack merge <top>` queues the stack, one entry per PR. The suite runs once,
   on the highest entry of the stack the queue has built (an entry waits up to a
   minute for the ones above it to be built), whose merge-group commit holds
