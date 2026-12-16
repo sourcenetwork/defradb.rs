@@ -632,13 +632,17 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   `cache:kache` compiles the PR's Linux jobs through kache instead of sccache
   (the `COMPILER_CACHE` repository variable switches every run); it adds no
   jobs, so it leaves a single PR single.
-- **Every run waits for a maintainer.** On a PR from this repository, CI starts
-  only once a member of `database-team` or `database-rust-team` approves its
-  `ci-approval` environment ("Review deployments" on the CI run). That one click
-  also starts CI (macOS), the quick benchmark and the native consumer, which
-  wait on it. Each push or label change starts a new CI run that waits again.
-  An agent that pushes to a PR tells its operator the run waits for that
-  approval. Main, the queue and forks (GitHub's fork approval) never wait here.
+- **A run that bills runners waits for a maintainer.** A single PR's CI runs
+  only on GitHub's hosted runners and starts at once. A PR from this repository
+  with a `ci:` label, or a batch's branch, starts CI only once a member of
+  `database-team` or `database-rust-team` approves its `ci-approval`
+  environment ("Review deployments" on the CI run). That one click also starts
+  CI (macOS), the quick benchmark and the native consumer, which wait on it.
+  The native consumer qualifying a single PR (one that changes the Vera
+  provider) waits on its own `ci-approval` deployment instead. Each push or
+  label change starts a new run that waits again; an agent that pushes tells
+  its operator. Main, the queue and forks (GitHub's fork approval) never wait
+  here.
 - **`c-api:break`** marks a PR that breaks the C API (`defra.h`) on purpose: C API
   compatibility still lists every break, as warnings, and passes, in the queue too.
   Removing the label reruns CI, so the check fails again.
