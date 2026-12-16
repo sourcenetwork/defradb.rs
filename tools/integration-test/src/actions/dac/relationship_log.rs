@@ -347,3 +347,42 @@ impl CliRun for AwaitJudgements {
         crate::scenario::execute(self, state);
     }
 }
+
+/// In process only: how many blocks a node received from its peers and held
+/// back until the policy records, operations or create they depend on
+/// arrived, as `{"held": n}`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserveAccessWaits {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+impl Op for ObserveAccessWaits {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        None
+    }
+
+    fn run(&self, state: &State) -> crate::Result<Value> {
+        let node = state.node_on(self.common.node())?;
+        Ok(json!({ "held": node.database().access_waits() }))
+    }
+}
+
+impl Action for ObserveAccessWaits {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}

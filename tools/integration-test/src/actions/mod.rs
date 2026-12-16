@@ -253,6 +253,7 @@ client_actions! {
         ListAllEncryptedIndexes,
         NewNode,
         NodeVersion,
+        ObserveAccessWaits,
         ObserveDocumentAccess,
         HoldCommit,
         Kill,

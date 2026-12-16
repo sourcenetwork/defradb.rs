@@ -80,6 +80,8 @@ mod dac {
         mod reject_missing_resource_on_dri;
     }
     mod p2p {
+        mod eventually_consistent_demo;
+        mod exchange;
         mod incoming_genesis;
         mod public_update;
         mod replicator;
