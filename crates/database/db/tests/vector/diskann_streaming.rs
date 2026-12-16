@@ -322,6 +322,61 @@ fn a_plan_applies_like_a_build() {
     .unwrap()
 }
 
+/// A tombstone with an edge into another tombstone the plan took is re-inserted
+/// before the plan is applied. It is live again, so the merge must still patch
+/// its edge into the tombstone whose record it deletes, or the node keeps an
+/// edge to a record that is gone.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
+fn a_tombstone_re_inserted_after_the_plan_loses_its_edges_into_deleted_records() {
+    workers::block_on(async {
+        let (vectors, _) = corpus();
+        let mut index = built(&vectors).await;
+        for id in 1..=130 {
+            index.delete(NodeId(id)).await.unwrap();
+        }
+        let plan = index.merge_plan().await.unwrap();
+        assert_eq!(plan.deleted.len(), 130);
+        for id in 1..=65 {
+            index
+                .insert(NodeId(id), &vectors[id as usize - 1])
+                .await
+                .unwrap();
+        }
+
+        index.merge(plan).await.unwrap();
+
+        let params = params();
+        let m = params.resolved_m(DIMENSIONS);
+        let mut records = rapidhash::RapidHashSet::default();
+        let mut edges = Vec::new();
+        index
+            .store()
+            .iterate_aux(codec::GRAPH, b"", |key, value| {
+                let id = codec::graph_id(key)?;
+                records.insert(id);
+                for neighbor in codec::neighbor_ids(value, m, params.resident_codes)? {
+                    edges.push((id, neighbor));
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let dangling: Vec<_> = edges
+            .iter()
+            .filter(|(_, neighbor)| !records.contains(neighbor))
+            .collect();
+        assert!(
+            dangling.is_empty(),
+            "edges into deleted records: {dangling:?}"
+        );
+        for id in 1..=65 {
+            assert!(records.contains(&NodeId(id)), "{id} lost its record");
+        }
+    })
+    .unwrap()
+}
+
 // --- Through `VectorIndex` on regolith, where transactions can conflict. ---
 
 const COLLECTION: u32 = 31;

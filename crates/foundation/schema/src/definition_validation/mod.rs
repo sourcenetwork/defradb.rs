@@ -182,6 +182,18 @@ pub fn validate_new_collections(new_collections: &[CollectionVersion]) -> crate:
     }
 }
 
+/// Refuses vector indexes whose settings cannot be created: the check
+/// [`validate_new_collections`] runs on a new collection, for a path that does
+/// not run the rest of them, such as a view's.
+pub fn validate_new_vector_indexes(new_collections: &[CollectionVersion]) -> crate::Result<()> {
+    let new_state = DefinitionState::new(new_collections);
+    let errors = validate_vector_index_metrics(&new_state, &DefinitionState::new(&[]));
+    match errors.is_empty() {
+        true => Ok(()),
+        false => Err(errors.join("\n").into()),
+    }
+}
+
 /// Refuses `@chunk` in a view, so a view adder can fail before its other checks.
 pub fn validate_no_chunk_in_view(collections: &[CollectionVersion]) -> crate::Result<()> {
     let errors = chunks_in_views(collections);
