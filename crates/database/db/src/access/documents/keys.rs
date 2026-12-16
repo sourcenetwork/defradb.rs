@@ -35,6 +35,12 @@ pub(super) fn verdict(policy_id: &str, doc_id: &str, cid: &cid::Cid) -> Vec<u8> 
     format!("{}v/{cid}", document(policy_id, doc_id)).into_bytes()
 }
 
+/// `/acp/keywait/<doc>`: the document's last rebuild waited for a key, so
+/// its state is not yet the merge of its valid blocks.
+pub(crate) fn key_wait(doc_id: &str) -> Vec<u8> {
+    format!("/acp/keywait/{doc_id}").into_bytes()
+}
+
 /// `/acp/void/<doc>/<cid>`: a block of the document that does not count, a
 /// composite or a field block it links, which history reads leave out.
 pub(crate) fn void(doc_id: &str, cid: &cid::Cid) -> Vec<u8> {

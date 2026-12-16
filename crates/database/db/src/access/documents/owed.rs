@@ -17,7 +17,7 @@ use storage::keys::document_judgement_log;
 
 use super::error::{DocumentError, Result};
 use super::judge::{documents, judge_document};
-use super::rebuild::{rebuild, Views};
+use super::rebuild::{rebuild, Rebuilt, Views};
 use crate::access::relationships::Stores;
 use crate::collection::loader::load_collection_from_systemstore;
 use crate::database::DB;
@@ -120,6 +120,12 @@ pub(crate) struct Plan {
     docs: Vec<u64>,
     skip: RapidHashSet<u64>,
     requests: Requests,
+    /// The searchable-encryption key, to regenerate a rebuilt document's
+    /// artifacts.
+    se_key: Option<zeroize::Zeroizing<Vec<u8>>>,
+    /// Where a document whose state a verdict changed is announced, as an
+    /// ordinary update, once the judgement commits.
+    bus: Option<std::sync::Arc<dyn events::Bus>>,
 }
 
 impl<S> Kind<S> for DocumentJudgement
@@ -182,6 +188,8 @@ where
             docs,
             skip: page.skip.clone(),
             requests: db.owed.requests.clone(),
+            se_key: db.se_key().map(|key| zeroize::Zeroizing::new(key.to_vec())),
+            bus: db.event_bus().cloned(),
         }))
     }
 
@@ -222,16 +230,30 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
                 continue;
             };
             let judged = judge_document(&stores, &policy.id, &doc_id).await?;
-            if judged.changed() {
-                rebuild(
+            if judged.changed() || super::rebuild::waiting(&systemstore, &doc_id).await? {
+                let outcome = rebuild(
                     &Views::of(&systemstore),
                     Some(&plan.requests),
                     &collection,
                     &doc_id,
                     doc,
+                    &judged.before,
                     &judged.after,
                     judged.judgement.exists,
-                    None,
+                    plan.se_key.as_deref().map(Vec::as_slice),
+                )
+                .await?;
+                // Owed again until the key is local; the sweep retries it.
+                if let Rebuilt::KeyWait(_) = outcome {
+                    carry.push(doc);
+                    continue;
+                }
+                announce(
+                    txn,
+                    plan,
+                    collection.collection_id(),
+                    &doc_id,
+                    &judged.after,
                 )
                 .await?;
             }
@@ -256,6 +278,41 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
     worked.progressed = !worked.moved.is_empty();
     worked.full = plan.positions.len() >= PageSize::default().entries();
     Ok(worked)
+}
+
+/// Publish, once the judgement commits, an ordinary update of `doc_id`
+/// naming the newest block that counts, as a new block would be announced.
+async fn announce(
+    txn: &BasicTxn,
+    plan: &Plan,
+    collection_id: &str,
+    doc_id: &str,
+    valid: &std::collections::BTreeSet<cid::Cid>,
+) -> Result<()> {
+    let (Some(bus), Some(head)) = (plan.bus.clone(), valid.iter().next_back().copied()) else {
+        return Ok(());
+    };
+    let Some(block) = txn
+        .blockstore()
+        .get(&head.to_bytes())
+        .await
+        .map_err(crate::Error::from)?
+    else {
+        return Ok(());
+    };
+    let update = events::Update::new(
+        doc_id.to_owned(),
+        head,
+        collection_id.to_owned(),
+        block.to_vec(),
+        false,
+        false,
+    );
+    txn.on_commit_shared(storage::corekv::OnCommit::Ordered(Box::new(move || {
+        bus.publish(events::Message::update(update))
+    })))
+    .map_err(crate::Error::from)?;
+    Ok(())
 }
 
 fn runs(positions: &[u64]) -> Vec<std::ops::RangeInclusive<u64>> {

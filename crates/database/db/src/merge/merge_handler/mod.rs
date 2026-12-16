@@ -408,6 +408,7 @@ where
 
     /// Set the SE encryption key for generating artifacts on replicated documents.
     pub fn set_se_enc_key(&self, key: Vec<u8>) {
+        self.db.set_se_key(key.clone());
         let _ = self.se_enc_key.set(Zeroizing::new(key));
     }
 

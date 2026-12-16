@@ -5,9 +5,11 @@
 //! contested value). A document whose create is void, or with no valid
 //! block, does not exist for queries; a valid delete deletes it.
 //!
-//! An encrypted field is replayed only from blocks whose value is in the
-//! clear here: a field block that needs a key is left out, and the field
-//! is absent until it can be replayed whole.
+//! Judging needs no key; rebuilding does. An encrypted field block is
+//! opened with the key this node holds for it. When a valid block's key is
+//! not held, the document is not rebuilt at all: its previous state stays,
+//! so no field falls back to an older value or goes missing, and the
+//! document stays owed a judgement until the key is local.
 
 use std::collections::BTreeSet;
 
@@ -28,6 +30,7 @@ pub(crate) struct Views {
     pub(crate) datastore: NamespaceView,
     pub(crate) systemstore: NamespaceView,
     pub(crate) blockstore: NamespaceView,
+    pub(crate) encstore: NamespaceView,
 }
 
 impl Views {
@@ -36,8 +39,40 @@ impl Views {
             datastore: systemstore.sibling(Namespace::Datastore),
             systemstore: systemstore.clone(),
             blockstore: systemstore.sibling(Namespace::Blockstore),
+            encstore: systemstore.sibling(Namespace::Encstore),
         }
     }
+}
+
+/// Whether the last rebuild of `doc_id` waited for a key.
+pub(crate) async fn waiting(systemstore: &NamespaceView, doc_id: &str) -> Result<bool> {
+    Ok(systemstore
+        .get(&super::keys::key_wait(doc_id))
+        .await
+        .map_err(store)?
+        .is_some())
+}
+
+/// What a rebuild did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Rebuilt {
+    /// The state is the merge of the valid blocks.
+    Done,
+    /// A valid block's key is not held here: the state was left as it was.
+    KeyWait(Cid),
+}
+
+/// The key of the encryption block `cid`, when this node holds it: in its
+/// encstore, or in its blockstore as received.
+async fn held_key(views: &Views, cid: &Cid) -> Result<Option<Vec<u8>>> {
+    let key = cid.to_bytes();
+    let bytes = match views.encstore.get(&key).await.map_err(store)? {
+        Some(bytes) => Some(bytes),
+        None => views.blockstore.get(&key).await.map_err(store)?,
+    };
+    Ok(bytes
+        .and_then(|bytes| defra_core::Encryption::from_dag_cbor(&bytes).ok())
+        .map(|encryption| encryption.key.to_vec()))
 }
 
 async fn load(blockstore: &NamespaceView, cid: &Cid) -> Result<Option<Block>> {
@@ -47,11 +82,13 @@ async fn load(blockstore: &NamespaceView, cid: &Cid) -> Result<Option<Block>> {
     Ok(Block::from_dag_cbor(&bytes).ok())
 }
 
-/// The valid composites and the field blocks they link, in replay order.
+/// The valid composites and the field blocks they link, opened, in replay
+/// order; or the first encryption block whose key is not held.
 async fn replayed(
-    blockstore: &NamespaceView,
+    views: &Views,
     valid: &BTreeSet<Cid>,
-) -> Result<(Vec<(Cid, Block)>, bool)> {
+) -> Result<std::result::Result<(Vec<(Cid, Block)>, bool), Cid>> {
+    let blockstore = &views.blockstore;
     let mut blocks = Vec::new();
     let mut deleted = false;
     for cid in valid {
@@ -62,20 +99,31 @@ async fn replayed(
             deleted = true;
         }
         for link in composite.links.iter().flatten() {
-            if let Some(field) = load(blockstore, &link.link).await? {
-                if field.encryption.is_none() {
-                    blocks.push((link.link, field));
-                }
+            let Some(mut field) = load(blockstore, &link.link).await? else {
+                continue;
+            };
+            if let Some(encryption) = field.encryption {
+                let Some(key) = held_key(views, &encryption).await? else {
+                    return Ok(Err(encryption));
+                };
+                let Some(data) = field.delta.field_data_mut() else {
+                    continue;
+                };
+                let Ok(plain) = crypto::encryption::aes::decrypt_aes(None, data, &key, &[]) else {
+                    return Ok(Err(encryption));
+                };
+                *data = plain;
             }
+            blocks.push((link.link, field));
         }
         blocks.push((*cid, composite));
     }
     blocks.sort_by_key(|(cid, block)| (block.delta.priority(), *cid));
-    Ok((blocks, deleted))
+    Ok(Ok((blocks, deleted)))
 }
 
 /// Make the state of `doc_id` (short ID `doc_short_id` in `collection`)
-/// the merge of the blocks `valid`; `exists` says whether its create counts.
+/// the merge of the blocks `valid`, which counted as `before` until now; `exists` says whether its create counts.
 /// `requests` asks deferred indexes to drain; `se_key` regenerates the
 /// searchable-encryption artifacts.
 #[allow(clippy::too_many_arguments)]
@@ -85,10 +133,11 @@ pub(crate) async fn rebuild(
     collection: &Collection,
     doc_id: &str,
     doc_short_id: u64,
+    before: &BTreeSet<Cid>,
     valid: &BTreeSet<Cid>,
     exists: bool,
     se_key: Option<&[u8]>,
-) -> Result<()> {
+) -> Result<Rebuilt> {
     let datastore = &views.datastore;
     let systemstore = &views.systemstore;
     let id = DocID::from_string(doc_id)
@@ -102,7 +151,15 @@ pub(crate) async fn rebuild(
             .map(|manager| manager.with_drains(requests).for_replicated_writes())
             .map_err(|e| crate::Error::Other(e.to_string()))?;
     let deleted_key = storage::keys::deleted_doc_key(collection.collection_id(), doc_short_id);
-    let (blocks, deleted) = replayed(&views.blockstore, valid).await?;
+    let waiting = super::keys::key_wait(doc_id);
+    let (blocks, deleted) = match replayed(views, valid).await? {
+        Ok(replayed) => replayed,
+        Err(missing) => {
+            systemstore.set(&waiting, &[1]).await.map_err(store)?;
+            return Ok(Rebuilt::KeyWait(missing));
+        }
+    };
+    systemstore.delete(&waiting).await.map_err(store)?;
     if !exists || valid.is_empty() || deleted {
         if let Some(old) = &old {
             index
@@ -172,15 +229,14 @@ pub(crate) async fn rebuild(
             .map_err(|e| crate::Error::Other(e.to_string()))?;
         }
     }
-    if let Some(head) = valid.iter().next_back() {
-        crate::event::updates::record(
-            systemstore,
-            collection.resolved_root_id(),
-            doc_id,
-            doc_short_id,
-            &head.to_string(),
-        )
-        .await?;
-    }
-    Ok(())
+    crate::event::updates::record_judged(
+        systemstore,
+        collection.resolved_root_id(),
+        doc_id,
+        doc_short_id,
+        before,
+        valid,
+    )
+    .await?;
+    Ok(Rebuilt::Done)
 }

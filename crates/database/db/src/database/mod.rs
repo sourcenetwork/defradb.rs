@@ -314,6 +314,9 @@ where
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
     /// Work commits owe, and how it stands (`crate::owed`).
     pub(crate) owed: crate::owed::Owed,
+    /// The searchable-encryption key, once the node sets it: rebuilds by
+    /// owed work regenerate a document's artifacts with it.
+    se_key: regolith::sync::OnceCell<zeroize::Zeroizing<Vec<u8>>>,
     pub(crate) reindex_settlements: crate::definition::migration::Settlements,
     document_projector: regolith::sync::OnceCell<Arc<crate::document_projection::BoundProjection>>,
     /// The actor and document ACP the installed projector was bound to.
@@ -435,6 +438,7 @@ where
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
             owed: Default::default(),
+            se_key: regolith::sync::OnceCell::new(),
             reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
@@ -513,6 +517,7 @@ where
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
             owed: Default::default(),
+            se_key: regolith::sync::OnceCell::new(),
             reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
@@ -1160,6 +1165,17 @@ where
     /// Returns true if this database has a configured node identity.
     pub fn has_node_identity(&self) -> bool {
         self.options.node_identity.is_some()
+    }
+
+    /// Set the searchable-encryption key owed rebuilds regenerate
+    /// artifacts with. The first one set stays.
+    pub fn set_se_key(&self, key: Vec<u8>) {
+        let _ = self.se_key.set(zeroize::Zeroizing::new(key));
+    }
+
+    /// The searchable-encryption key, once set.
+    pub(crate) fn se_key(&self) -> Option<&[u8]> {
+        self.se_key.get().map(|key| key.as_slice())
     }
 
     /// Returns the node identity's DID, if configured and derivable.

@@ -75,6 +75,44 @@ pub(crate) async fn record(
         .map_err(Error::from)
 }
 
+/// Attach an update of `doc` whose blocks that count changed from `before`
+/// to `after` without a new block: the state changed because a verdict did.
+/// Its row names the newest block that counts; the once key names the
+/// change, so the same head after a different change still adds a row.
+pub(crate) async fn record_judged(
+    store: &NamespaceView,
+    collection: u32,
+    doc: &str,
+    doc_short_id: u64,
+    before: &std::collections::BTreeSet<cid::Cid>,
+    after: &std::collections::BTreeSet<cid::Cid>,
+) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let Some(head) = after.iter().next_back() else {
+        return Ok(());
+    };
+    let mut hasher = Sha256::new();
+    for (side, set) in [(b'b', before), (b'a', after)] {
+        hasher.update([side]);
+        for cid in set {
+            hasher.update(cid.to_bytes());
+        }
+    }
+    let head = head.to_string();
+    let row = serde_json::to_vec(&Update {
+        doc_id: doc.into(),
+        cid: head.clone(),
+    })
+    .map_err(|error| Error::Serialization(error.to_string()))?;
+    let mut once = once_key(collection, doc_short_id, &head);
+    once.extend_from_slice(b"/judged/");
+    once.extend_from_slice(&hasher.finalize());
+    store
+        .append(&log(collection), &row, Some(&once))
+        .await
+        .map_err(Error::from)
+}
+
 /// One page of the journal as `reader` may see it.
 ///
 /// `txn` reads the rows and their documents' deletion state. The reader's

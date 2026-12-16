@@ -110,6 +110,8 @@ mod dac {
     mod documents {
         mod common;
         mod demo;
+        mod encrypted;
+        mod events;
         mod rules;
     }
     mod relationship_collection {

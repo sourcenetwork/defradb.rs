@@ -10,7 +10,7 @@ use storage::corekv::Store;
 
 use super::error::{DocumentError, Result};
 use super::judge::judge_document;
-use super::rebuild::{rebuild, Views};
+use super::rebuild::{rebuild, Rebuilt, Views};
 use super::record::{put_record, BlockRecord};
 use crate::access::relationships::Stores;
 use crate::collection::Collection;
@@ -119,17 +119,29 @@ pub(crate) async fn settle(
         let counts = others.remove(&incoming.cid);
         let rebuilt = others != judged.before || (incoming.merged && !counts);
         if rebuilt {
-            rebuild(
+            let outcome = rebuild(
                 &Views::of(systemstore),
                 requests,
                 incoming.collection,
                 incoming.doc_id,
                 incoming.doc_short_id,
+                &judged.before,
                 &judged.after,
                 judged.judgement.exists,
                 incoming.se_key,
             )
             .await?;
+            // A key the rebuild needs is not local yet: the document keeps its
+            // state and is owed a judgement, made again once the key is here.
+            if let Rebuilt::KeyWait(_) = outcome {
+                super::owed::owe_judgement(
+                    systemstore,
+                    incoming.policy_id,
+                    incoming.doc_id,
+                    requests,
+                )
+                .await?;
+            }
         }
         Ok(rebuilt)
     }
