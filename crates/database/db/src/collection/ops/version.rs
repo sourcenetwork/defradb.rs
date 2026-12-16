@@ -862,6 +862,15 @@ impl crate::database::DB {
             crate::document_projection::project_document(&txn.datastore()?, &name, "").await?;
         }
 
+        // The root's bitmap and its built marker go with its last version: the
+        // collection ID, and so the short ID, is derived from the name, so a
+        // later add of the same schema reuses the root and must start without
+        // the old bitmap, which this store's rows may no longer match.
+        if is_deleting_last_local_version {
+            crate::docid::bitmap::disable(&txn.datastore()?, target_schema.resolved_root_id())
+                .await?;
+        }
+
         // Every relation on the collection goes once the caller has deleted
         // its last version: `delete_collection_version_as` and the batch below
         // clear them once per collection, after every version in the call is

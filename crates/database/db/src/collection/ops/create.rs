@@ -113,6 +113,11 @@ impl crate::database::DB {
         )
         .await?;
 
+        let reused_root = schema.docid_bitmap
+            && crate::collection::load_persisted_collection_short_id(&systemstore, collection_id)
+                .await?
+                .is_some();
+
         // Assign sequential short ID (matches Go's monotonic counter)
         let short_id =
             crate::collection::ensure_persisted_collection_short_id(&systemstore, collection_id)
@@ -269,6 +274,14 @@ impl crate::database::DB {
             .map_err(Error::from)?;
 
         crate::document_projection::project_document(&(txn.datastore()?), &name, "").await?;
+
+        if schema.docid_bitmap {
+            if reused_root {
+                crate::docid::bitmap::disable(&txn.datastore()?, schema.root_id).await?;
+            } else {
+                crate::docid::bitmap::rebuild(&txn.datastore()?, schema.root_id, [], []).await?;
+            }
+        }
 
         if let Ok(cid) = cid::Cid::try_from(version_id.as_str()) {
             txn.stage_schema_head(collection_id.as_str(), cid, 1);

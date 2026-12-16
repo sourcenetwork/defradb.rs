@@ -218,6 +218,10 @@ impl DocFetcher for DbDocFetcher {
         ))
     }
 
+    async fn count_all_live(&self, collection_name: &str) -> query::error::Result<Option<u64>> {
+        crate::docid::bitmap::count_in_txn(&*self.shared_txn()?, collection_name).await
+    }
+
     async fn get_by_ids(
         &self,
         collection_name: &str,

@@ -694,6 +694,23 @@ fn lower_top_level_aggregate(
     {
         return Ok(None);
     }
+    // A flagged collection answers an unfiltered top-level `COUNT` from its
+    // DocID bitmap, which a scan lowering here would shadow (the bitmap path
+    // is only reached by the Volcano runner). Decline it so that count keeps
+    // reading the bitmap; every other aggregate still lowers.
+    if collection.docid_bitmap
+        && matches!(agg.aggregate_type, AggregateType::Count)
+        && agg.filter.is_none()
+        && target.filter.is_none()
+        && !select.show_deleted
+        && select.filter.is_none()
+        && select.limit.is_none()
+        && select.group_by.is_none()
+        && select.doc_ids.is_none()
+        && select.cid.is_none()
+    {
+        return Ok(None);
+    }
 
     let mut cols = ScanColumns::new(binding, collection);
     let mut params = ParamBag::new();
