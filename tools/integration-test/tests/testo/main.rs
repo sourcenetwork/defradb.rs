@@ -21,6 +21,7 @@ mod matchers;
 mod mutation;
 mod net;
 mod node;
+mod pending_frontier;
 mod pg_compat;
 mod proximity;
 mod quarantine;

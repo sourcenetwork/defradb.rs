@@ -598,6 +598,21 @@ To learn which blocks of a DAG it still misses, a defradb.rs node walks the bloc
 
 A node holding none of a document with 11 updates, told of its next head, fetches the whole DAG from its peer and converges on it. Its `missing_link_walks.completed`, `missing_link_walks.blocks` and `missing_link_walks.blocks_max` are then at least one, and `missing_link_walks.preempted` and `missing_link_walks.errors` are zero.
 
+# `defra.net.sync.pending_frontier`: Wide document heads catch up through bounded pending windows
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pending_frontier::ordinary_document_heads_refill_their_own_pending_windows"]
+
+A Rust receiver accepts document heads even when their valid DAGs name more absent links than `SyncConfig::max_pending_frontier_per_root`. Each pending root has its own limit. A successful full walk rebuilds the window with the lowest missing CIDs. Between rebuilds, an arrival removes its own CID from the window, keeps the other resident links, and fills free places in discovery order. If some dependencies could not be listed, the receiver remembers to check the stored DAG for them: a correctly identified block outside the window can still enter while the pending-root registry is full. The receiver does not hand off a head to merge until it knows the entire DAG is available.
+
+A shared field can arrive under another document of the same collection, even when a parent arrived during publication of a complete window. At capacity, one 500 ms budget covers checking all candidate roots and rechecking changed windows. An unfinished lookup defers the offer for retry rather than declaring it unrelated.
+
+A local read that cannot establish the missing links leaves recovery unresolved; it does not prove either readiness or that a particular block is absent. The retry fetch can use live provider evidence for an absent link outside the resident window. A clock dispatch returns its source peer's reservation before waiting for the document's local heads, then uses one opening DAG walk for both provider discovery and the first fetch request. This does not limit later walks needed to verify blocks after fetching.
+
+For an older pending record without a source peer, each selective request uses at most 2,048 missing links. After a partial response the receiver checks the stored DAG, keeps the head pending and requests another batch on a later retry. A completed request alone does not prove that the head is ready.
+
+The native scenario fills one and then two root slots using ordinary documents through local stores. It checks admission, refill and merge handoff at both capacities, and checks isolation between the two roots. Storage uncertainty, provider choice and permit timing require deterministic crate-level fixtures; the receiver-pull proof registry names those tests.
+
 # `defra.net.replicator.list`: A replicator with no collections is listed
 
 - **Parents:** ["go.net.replicator"]
@@ -653,3 +668,23 @@ Two nodes that each list the other as a replicator for a collection continue to 
 - **Scenarios:** ["collection_version::vector_embedding::a_generated_embedding_is_stored_as_float32"]
 
 A vector the node's embedder returns for a `[Float32!]` field is narrowed to float32 before it is stored, as a client-written `Float32` value is, so the field's commit holds float32 values and its CID is the one those float32 values give. Reads return the float32 values.
+
+# `defra.mutation.json_depth`: JSON CRDT nesting counts active containers
+
+- **Parents:** ["go.mutation.field_kinds"]
+- **Scenarios:** ["mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch", "mutation::json_depth::a_refused_json_replacement_keeps_the_previous_value", "db::read::versioned::replay_tests::a_published_legacy_json_set_replays_through_a_later_delete", "db::definition::document_parts::a_legacy_noop_json_delete_keeps_the_collection_readable_and_writable", "db::definition::document_parts::a_legacy_deep_json_value_is_isolated_and_can_be_replaced", "db::definition::document_parts::a_legacy_indexed_json_document_can_be_deleted_after_reopen", "db::index::legacy_json::replacing_opaque_json_moves_only_its_unique_entries", "db::index::legacy_json::an_unrelated_update_carries_opaque_index_leaves_until_delete", "db::index::legacy_json::replica::a_valid_patch_retries_after_replacing_an_opaque_indexed_field", "db::index::legacy_json::replica::purge_releases_only_the_legacy_documents_keys", "db::index::legacy_json::replica::replicated_delete_releases_only_the_legacy_documents_keys", "db::index::deferred::record::tests::a_legacy_record_keeps_only_its_own_descending_keys", "db::index::deferred::drain::tests::moving_and_rebuilding_preserve_foreign_recorded_keys", "db::index::deferred::whole_key_records::records_of_whole_keys_still_move_their_entries", "db::index::deferred::whole_key_records::deleting_a_legacy_record_preserves_live_foreign_keys", "db::merge::json_merge::a_create_cannot_substitute_a_prepared_json_operand", "db::merge::json_merge::a_flat_json_delete_merges_and_keeps_the_visible_value", "db::merge::json_merge::overdeep_json_field_block_is_terminal_and_leaves_document_unchanged"]
+- **Scope:** "Testo checks round-trip, patch and delete on every client. Go v1.2.0 has no JSON CRDT type, so under go-http the round-trip scenario is a recorded divergence (`.github/testo/divergences.txt`). The native document API reaches the depth boundary independently of the transport. Database tests reopen stores written before admission checks."
+
+The JSON CRDT admits up to 128 objects or lists along the deepest branch, including the root container and an empty container at the end. Scalars add no depth, and siblings do not add to one another's depth. For a set, count one per path segment plus the replacement value's depth, or one extra for a map edit. A delete creates no containers, regardless of its path length. Ordinary LWW JSON fields do not inherit this limit.
+
+Ordinary nested values round-trip, and a named `set` on a JSON CRDT object leaves keys outside the patch unchanged. The depth check reports `JSON value nests {depth} containers; maximum is 128`, with `{depth}` replaced by the measured depth (a GraphQL named `set` prefixes the field name, e.g. `` `meta`: ``). A refused write leaves the previously stored value unchanged. This is an internal admission ceiling, not a transport guarantee: the GraphQL parser and a JSON transport's decoder can reject inputs sooner. For example, the HTTP POST JSON decoder allows at most 127 nested containers, leaving at most 125 for a value itself after counting the request and `variables` objects. A client using that decoder also counts its response envelope.
+
+An older delete through a missing path neither changes the visible value nor blocks later writes. It can be replayed and merged from an older peer. A historical read can also replay a previously published set or map beyond today's limit. Merely caching such a block does not grant that exception to a new delivery.
+
+A native create, including one prepared for client signing, cannot substitute a prepared update operand for the initial value. It reports ``cannot create field `{field}` from a prepared operand``.
+
+If an older JSON value itself exceeds the limit, the stored edits remain intact. A query can still read the document's other fields. A plain scan can filter out the document before rendering the value, but a plan that materializes the field first (for example, an ordered scan) can fail even if the final result would exclude that document. Asking for that value, filtering on it or patching it reports `stored JSON exceeds 128 containers; replace the whole field`, never a fabricated null or a partial value. An unrelated update preserves it. An explicit whole-field assignment, unlike a named `set` patch, can replace it with a value within the limit.
+
+An unrelated local or replicated update keeps the field's existing index entries, moving them under the new values of any other fields in a composite index. An older index record naming entries outside that document and index does not hide, move or remove those entries. A local or replicated delete, or a purge, releases the document's own entries, including unique entries.
+
+An indexed field can reuse its old entries only while its stored edits are unchanged. If a peer's valid patch changes them but leaves the field too deep to index, neither the document nor its index changes. The same patch can be retried after a whole-field replacement, whether the index is unique or deferred. A block whose own edits exceed the limit is rejected permanently.

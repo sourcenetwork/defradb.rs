@@ -45,6 +45,7 @@ mod add {
 mod branchable_batch;
 mod delete_relation_filter;
 mod error_code;
+mod json_depth;
 mod delete {
     mod with_filter_unknown;
     mod field_kinds {
