@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import json
 import math
+import re
 import statistics
 import subprocess
 import time
@@ -60,7 +61,7 @@ def workflow_runs(repo, workflow, start, end):
     runs = gh(
         repo, "run", "list", "--workflow", workflow, "--status", "success",
         "--created", f"{start}..{end - timedelta(days=1)}", "--limit", "1000",
-        "--json", "databaseId,createdAt,updatedAt,event",
+        "--json", "databaseId,createdAt,updatedAt,event,headBranch",
     )
     if len(runs) >= 1000:
         if end - start == timedelta(days=1):
@@ -73,7 +74,10 @@ def workflow_runs(repo, workflow, start, end):
     ]
 
 
-def workflow_group(workflow, event, jobs, single_pr_ci):
+BATCH = re.compile(r"^fredcarle/chore/batch-")
+
+
+def workflow_group(workflow, event, jobs, single_pr_ci, branch=""):
     """The group a run belongs to, by the taxonomy in force when it was created.
 
     Before single-PR CI an ordinary pull request outside the middle of a stack ran
@@ -97,6 +101,10 @@ def workflow_group(workflow, event, jobs, single_pr_ci):
         return f"CI / {event}"
     if {"Testo (go-http)", "Testo (rust-http)", "Legacy integration binaries"} <= jobs.keys():
         return "CI / full PR"
+    # A batch's branch runs the tree jobs with no label at all, so it is neither a
+    # labelled nor a single pull request.
+    if BATCH.match(branch or ""):
+        return "CI / batch"
     # A ci: label brought the suite back: whatever job it named, a labelled pull
     # request runs the fast checks and the tree jobs, one of which always names a
     # lane here. Naming a job was a label's doing before the rollout too.
@@ -113,7 +121,8 @@ def sample(repo, entry, cutover):
     workflow, run = entry
     pages = api(f"repos/{repo}/actions/runs/{run['databaseId']}/jobs?filter=latest&per_page=100")
     jobs = {job["name"]: job for page in pages for job in page["jobs"] if job["conclusion"] == "success"}
-    group = workflow_group(workflow, run["event"], jobs, timestamp(run["createdAt"]).date() >= cutover)
+    group = workflow_group(workflow, run["event"], jobs, timestamp(run["createdAt"]).date() >= cutover,
+                           run.get("headBranch", ""))
     if group is None:
         return []
     rows = [(group, "Workflow", minutes(run["createdAt"], run["updatedAt"]))]

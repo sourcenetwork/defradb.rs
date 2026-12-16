@@ -169,11 +169,10 @@ jobs:
             // and ci:full runs all of them. queue-failure-labels.yml adds the
             // label of each job that ejected the pull request from the queue.
             const labels = pr ? context.payload.pull_request.labels.map((l) => l.name) : [];
-            // A pull request runs only Merge gate's own checks: title, commit
-            // shape and reviews. The merge queue runs the suite for it, once per
-            // stack. A ci: label brings jobs back on the pull request.
-            // perf-pr.yml and native-consumer.yml repeat this predicate for their
-            // own suites.
+            // A pull request runs only Merge gate's own review checks. The merge
+            // queue runs the suite for it, once per stack. A ci: label brings jobs
+            // back on the pull request. perf-pr.yml and native-consumer.yml repeat
+            // this predicate for their own suites.
             const single = pr && !labels.some((l) => l.startsWith('ci:'));
             // The tree this run tests. A pull request run tests its head merged with
             // its base, which is not always the head's own tree.
@@ -736,7 +735,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y expect
+      - run: bash .github/scripts/apt-update-without-nodesource.sh && sudo apt-get install -y expect
       - uses: actions/download-artifact@v8
         with:
           name: defra-ci-binaries
