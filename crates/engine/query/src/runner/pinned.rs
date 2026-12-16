@@ -15,10 +15,9 @@ use crate::error::Result;
 ///
 /// The version it answers carries the policy that governs its collection
 /// through the active version, as `inner` resolves it, and never the pinned
-/// record's own: a request pinned to a version older than a later `@policy`
-/// binding must be authorized as the active version is
-///, so a retained, policy-less record can never
-/// reach a plan as public.
+/// record's own: a request pinned to an older version is authorized as the
+/// active version is, so a retained record can never reach a plan under a
+/// policy other than the one that governs its collection now.
 pub(crate) struct PinnedProvider {
     inner: Arc<dyn CollectionProvider>,
     version_id: String,
