@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 
 use integration_test::actions::{
     Actions, AddDoc, GetCollections, ImportBackup, InspectBackup, NewNode, ReadBackup, Request,
-    SetActiveCollectionVersion, VerifyBackup,
+    SetActiveCollectionVersion, UpdateDoc, VerifyBackup,
 };
 use integration_test::m;
-use integration_test::scenario::Common;
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
@@ -63,11 +63,15 @@ fn go_collections(name: &str) -> Vec<Value> {
 
 /// The `GetCollections` answer `go_collections` must match.
 ///
-/// Each collection is matched by the fields the Go node reported, so the fields
-/// this node adds to its own report (`Fields`, `PreviousVersion`, the local
-/// index numbers) are left free; the list of collections, the indexes and the
-/// encrypted indexes are matched in any order, since each node orders them
-/// itself.
+/// Each collection is matched by the fields the Go node reported, including
+/// its `Fields` (kinds, relation metadata and FieldIDs) and its
+/// `CollectionSet` when the Go node reported one, so a restored version that
+/// lost a relation field or the set's membership fails. A collection with
+/// relations is compared with the Go node's field order, which its record
+/// carries (`fieldOrder`); one with none writes no order, so its `Fields` are
+/// matched in any order. `PreviousVersion` is left free, and so are the list
+/// of collections, the indexes and the encrypted indexes, since each node
+/// orders them itself.
 fn expected_collections(name: &str) -> Value {
     let collections = go_collections(name)
         .into_iter()
@@ -79,6 +83,18 @@ fn expected_collections(name: &str) -> Value {
             // node reports it in its own shape; the collections report is
             // about what each collection is, not how it got there.
             object.remove("PreviousVersion");
+            let has_relations = object
+                .get("Fields")
+                .and_then(Value::as_array)
+                .is_some_and(|fields| fields.iter().any(|field| !field["RelationName"].is_null()));
+            if let Some(Value::Array(items)) = object.remove("Fields") {
+                let fields = if has_relations {
+                    json!(items)
+                } else {
+                    m::unordered(json!(items))
+                };
+                object.insert("Fields".into(), fields);
+            }
             for key in ["Indexes", "EncryptedIndexes"] {
                 if let Some(Value::Array(items)) = object.remove(key) {
                     let items = items.into_iter().map(m::object).collect::<Vec<_>>();
@@ -343,6 +359,139 @@ fn a_policied_store_is_refused_rather_than_restored_under_a_synthesized_policy()
     // `tools/go-convert`'s `TestARefusalWritesNoFile`: this suite reads fixtures
     // the generator wrote, so a missing `store.car` here would only say the
     // generator removed it.
+}
+
+/// The relations a Go node held are restored field by field: both sides of
+/// the one-to-many, the self-reference's empty-ID field, the relation names
+/// and primary flags, and no collection set for a schema that has none. The
+/// restored node then adds documents and reads the relation from both
+/// directions, which only works when the secondary field and its shape are in
+/// the version.
+#[test]
+#[mantra_macros::req_test("defra.backup.convert.go.definitions")]
+#[mantra_macros::req_test("defra.backup.car.import.relations.fields")]
+fn a_restored_relation_fixture_keeps_its_fields_and_reads_both_ways() {
+    run(vec![
+        node("db0"),
+        import("relations", "db0"),
+        GetCollections {
+            collection_name: Some("Dog".into()),
+            filtered: true,
+            expected_data: json!({
+                "collections": [m::object(json!({
+                    "Name": "Dog",
+                    "Fields": m::first_where("Name", "owner", m::object(json!({
+                        "FieldID": m::cid(),
+                        "Kind": {
+                            "Array": false,
+                            "CollectionID": reported("relations", "User", "CollectionID"),
+                        },
+                        "RelationName": "dog_user",
+                        "IsPrimary": true,
+                        "Typ": 0,
+                    }))),
+                }))],
+            }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("Dog".into()),
+            filtered: true,
+            expected_data: json!({
+                "collections": [m::object(json!({
+                    "Name": "Dog",
+                    "Fields": m::first_where("Name", "parent", m::object(json!({
+                        "FieldID": "",
+                        "Kind": { "Array": false, "RelativeID": "" },
+                        "RelationName": "dog_dog",
+                        "IsPrimary": true,
+                        "Typ": 0,
+                    }))),
+                }))],
+            }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("User".into()),
+            filtered: true,
+            expected_data: json!({
+                "collections": [m::object(json!({
+                    "Name": "User",
+                    "Fields": m::first_where("Name", "dogs", m::object(json!({
+                        "FieldID": "",
+                        "Kind": {
+                            "Array": true,
+                            "CollectionID": reported("relations", "Dog", "CollectionID"),
+                        },
+                        "RelationName": "dog_user",
+                        "IsPrimary": false,
+                        "Typ": 0,
+                    }))),
+                }))],
+            }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": "Ada" })),
+            common: Common {
+                capture: captures([("ada", "/docID")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Dog".into(),
+            doc_map: Some(json!({ "name": "Fido" })),
+            common: Common {
+                capture: captures([("fido", "/docID")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Dog".into(),
+            doc_map: Some(json!({ "name": "Rex", "_ownerID": m::r("ada") })),
+            common: Common {
+                capture: captures([("rex", "/docID")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        UpdateDoc {
+            collection: "Dog".into(),
+            doc_id: Text::reference("rex"),
+            doc_map: json!({ "_parentID": m::r("fido") }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { User { name dogs { name } } }".into(),
+            expected_data: json!({ "User": [{ "name": "Ada", "dogs": [{ "name": "Rex" }] }] }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: r#"query { Dog(filter: {name: {_eq: "Rex"}}) { name owner { name } parent { name } } }"#.into(),
+            expected_data: json!({
+                "Dog": [{ "name": "Rex", "owner": { "name": "Ada" }, "parent": { "name": "Fido" } }],
+            }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
 }
 
 /// The migration a Go node held is restored: a document written at the older

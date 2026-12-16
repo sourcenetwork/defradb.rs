@@ -16,16 +16,17 @@ stop it cleanly.
 
 The conversion writes every collection's definition and every version of it,
 with each version's state record: the active version, its indexes, its encrypted
-indexes, and whether the collection is branchable. A version a lens
+indexes, whether the collection is branchable, and for a version with relations
+the collection set it belongs to and every relation field, both sides, with the
+shape of each field no definition block carries. A version a lens
 migration was given is written with the record naming the versions it joins and
 the blocks of the wasm it runs, so reads through the migration still migrate.
 Documents are not carried: moving them is the phase that follows.
 
-A store holding a migration placeholder, a collection in a relation set, a
-policied collection, a view whose query has a lens transform, a collection that
-generates embedding vectors automatically, or a materialized view is refused by
-name: Go mints placeholder versions it holds no definition of, defradb.rs's
-backup format does not carry a relation set yet (#4214), a policy's body is
+A store holding a migration placeholder, a policied collection, a view whose
+query has a lens transform, a collection that generates embedding vectors
+automatically, or a materialized view is refused by
+name: Go mints placeholder versions it holds no definition of, a policy's body is
 phase 3 (#4198), a reference alone being a body nobody chose, a view's transform
 is registered on the Rust node only from a lens record (which a version
 migration writes, a view never does), Go keeps an embedding configuration out of
@@ -74,7 +75,7 @@ fixture directory holds:
 - `store.car`: the converter's output for that node, which the Rust tests verify
   and import.
 
-Five fixtures:
+Six fixtures:
 
 - `encrypted`: the Go default, a store encrypted at rest through its keyring,
   holding four collections: a plain one, a `@branchable` one, one with a unique
@@ -86,6 +87,9 @@ Five fixtures:
 - `migrated`: `Note` with a lens migration from a wasm module, and `Embedding`
   with a COSINE/HNSW vector index: the two things a store's blocks alone do not
   carry;
+- `relations`: a one-to-many pair and a self-reference: `User.dogs` and
+  `Dog.parent` are fields no definition block carries, so only the version's
+  state record states them;
 - `policied`: a collection under a document access-control policy, which the
   converter must refuse: it holds the refusal and no `store.car`.
 

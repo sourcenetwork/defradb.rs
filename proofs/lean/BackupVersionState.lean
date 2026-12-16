@@ -71,7 +71,16 @@ What is promised:
   a native CRDT's, and with no ID the field as one nothing numbered;
 - the order is written only beside the relations
   (`encode_order_only_with_relations`) and reads back as the names written
-  (`lookup_field_order_after_relations`).
+  (`lookup_field_order_after_relations`);
+- restoring the record onto a version the blocks rebuilt adds every relation
+  field no block carried, with the record's whole shape
+  (`relateField_adds_the_missing_field`,
+  `restoreMetadata_has_the_uncarried_field`), refuses a missing field the
+  record gives no shape for (`relateField`), and places the fields in the
+  record's order (`restoreMetadata_sorted`), and the whole round trip holds
+  (`decodeVersion_encode_restores`); without `relate_field` the added field is
+  missing (`restoreWithoutAdding_lacks_the_uncarried_field`) and without
+  `order_fields` the blocks' order stays (`restoreWithoutOrder_keeps_the_blocks_order`).
 
 Assumed, not modelled: the bytes. Turning the map into DAG-CBOR and back is
 `BackupRecordKind`'s and `BackupRecordWalk`'s; this model starts from values of
@@ -163,7 +172,7 @@ inductive Target where
   | relative (relativeId : Int) (array : Bool)
   /-- A relation to this collection itself. -/
   | this (array : Bool)
-deriving Repr
+deriving Repr, DecidableEq
 
 /-- A relation field's uncarried shape: what the field holds, its CRDT code,
 and the custom CRDT's name when the code names one. -/
@@ -177,7 +186,7 @@ structure Uncarried where
   crdt : Int
   /-- The custom CRDT's name beside the code, when there is one. -/
   custom : Option String
-deriving Repr
+deriving Repr, DecidableEq
 
 /-- One relation field of a version, as no definition block states it. -/
 structure Relation where
@@ -189,7 +198,7 @@ structure Relation where
   primary : Bool
   /-- The field's shape, when no block carries it. -/
   uncarried : Option Uncarried
-deriving Repr
+deriving Repr, DecidableEq
 
 /-- A version's set membership: the set's ID and this version's place in it. -/
 structure SetBody where
@@ -821,5 +830,328 @@ theorem decodeVersion_encode (set : Option SetBody) (relations : List Relation)
         decodeVersion_encode_relations set (relation :: rest) (head :: tail),
         decodeOrderOf_encode_with set relation rest (head :: tail)
           (List.cons_ne_nil head tail)⟩
+
+/-! ## 7. Restoring a version's relations and order -/
+
+/-- One field of a version, as the merge handler rebuilt it from definition
+blocks: its name, the relation it belongs to, whether it is the primary side,
+and the shape a block gave it. `kind` and `crdt` are `none` exactly when the
+merged field holds the placeholders `Scalar(None)` and `CType::None`; `id` is
+the FieldID it holds, empty when nothing numbered it. -/
+structure Field where
+  /-- The field's name. -/
+  name : String
+  /-- The relation both sides share, when the field is in one. -/
+  relationName : Option String
+  /-- Whether this side stores the related document's ID. -/
+  primary : Bool
+  /-- The field's kind, when a block or an earlier field stated it. -/
+  kind : Option Target
+  /-- The CRDT's code, when stated. -/
+  crdt : Option Int
+  /-- The FieldID the version holds the field under; empty when unnumbered. -/
+  id : String
+deriving Repr, DecidableEq
+
+/-- Where `place` sorts a field: whether it belongs after the named fields,
+its index in that grouping, and its name for breaking ties. -/
+structure Key where
+  /-- Whether the field belongs after the ordered ones. -/
+  after : Bool
+  /-- The field's index among its grouping. -/
+  index : Nat
+  /-- The field's name, for breaking ties. -/
+  name : String
+deriving Repr, DecidableEq
+
+/-- The field the record states for a relation no block carries: its name,
+relation name, primary flag, whole shape and numbered FieldID. -/
+def uncarriedField (r : Relation) (u : Uncarried) : Field :=
+  Field.mk r.name (some r.relationName) r.primary (some u.target) (some u.crdt) u.id
+
+/-- The relation's members filled into a field the version already holds: the
+relation name and primary flag always, the kind, CRDT and ID only where the
+merged field holds none. -/
+def mergeField (f : Field) (r : Relation) : Field :=
+  match r.uncarried with
+  | none => { f with relationName := some r.relationName, primary := r.primary }
+  | some u =>
+    { f with
+        relationName := some r.relationName
+      , primary := r.primary
+      , kind := f.kind.orElse (fun _ => some u.target)
+      , crdt := f.crdt.orElse (fun _ => some u.crdt)
+      , id := if f.id = "" ∧ u.id ≠ "" then u.id else f.id }
+
+/-- `relate_field` on a version's fields, for one relation. A field the version
+already holds takes the record's relation name and primary flag; the record's
+kind, CRDT and ID fill in only the members the merged field lacks; a field the
+version has not got is appended with the whole shape the record carries; a
+missing field the record carries no shape for is refused (the None answer,
+Rust's `Corrupt` refusal in `a_relation_field_no_block_carries_is_refused_by_name`). -/
+def relateField (fields : List Field) (r : Relation) : Option (List Field) :=
+  if fields.any (fun f => f.name == r.name) then
+    some (fields.map fun f => if f.name == r.name then mergeField f r else f)
+  else
+    match r.uncarried with
+    | none => none
+    | some u => some (fields ++ [uncarriedField r u])
+
+/-- `relate`'s `relate_field` over every relation the record lists, in order:
+each relation updates the fields the one before left. -/
+def relateFields (fields : List Field) : List Relation → Option (List Field)
+  | [] => some fields
+  | r :: rs =>
+    match relateField fields r with
+    | none => none
+    | some fields' => relateFields fields' rs
+
+/-- Where `place` puts a field: when the stated order names it, `after` is
+false and its index is its position; otherwise `after` is true unless the order
+is empty and the field is `_docID`, at index `order.length` with its name
+breaking ties. -/
+def place (order : List String) (f : Field) : Key :=
+  match order.findIdx? (fun name => name == f.name) with
+  | some p => { after := false, index := p, name := "" }
+  | none => { after := !order.isEmpty || f.name != "_docID", index := order.length, name := f.name }
+
+/-- `place` compared: a known position before an unknown one, then lower index,
+then name order. -/
+def KeyLe (a b : Key) : Prop :=
+  (a.after = false ∧ b.after = true) ∨
+  (a.after = b.after ∧
+    (a.index < b.index ∨ (a.index = b.index ∧ a.name ≤ b.name)))
+
+instance (a b : Key) : Decidable (KeyLe a b) := by
+  unfold KeyLe
+  infer_instance
+
+/-- `place`'s order as the `Bool` that `List.mergeSort` takes. -/
+def leKey (a b : Key) : Bool := decide (KeyLe a b)
+
+/-- Promise: the `Bool` order is the proposition. -/
+theorem bool_to_keyLe {a b : Key} (h : leKey a b = true) : KeyLe a b :=
+  of_decide_eq_true h
+
+/-- Promise: the proposition is the `Bool` order. -/
+theorem keyLe_to_bool {a b : Key} (h : KeyLe a b) : leKey a b = true :=
+  decide_eq_true h
+
+/-- Promise: `place`'s order is transitive. -/
+theorem keyLe_trans {a b c : Key} (h1 : KeyLe a b) (h2 : KeyLe b c) : KeyLe a c := by
+  -- A pair is ordered by its after flag, index and name, one at a time.
+  unfold KeyLe at *
+  rcases h1 with ⟨ha, hb⟩ | ⟨hab, hob⟩
+  · rcases h2 with ⟨hb', hc⟩ | ⟨hbc, hoc⟩
+    · exact absurd (hb.symm.trans hb') (by decide)
+    · exact Or.inl ⟨ha, hbc.symm.trans hb⟩
+  · rcases h2 with ⟨hb, hc⟩ | ⟨hbc, hoc⟩
+    · exact Or.inl ⟨hab.trans hb, hc⟩
+    · refine Or.inr ⟨hab.trans hbc, ?_⟩
+      rcases hob with hi | ⟨hieq, hname⟩
+      · rcases hoc with hj | ⟨hjeq, hname2⟩
+        · exact Or.inl (Nat.lt_trans hi hj)
+        · exact Or.inl (hjeq ▸ hi)
+      · rcases hoc with hj | ⟨hjeq, hname2⟩
+        · exact Or.inl (hieq ▸ hj)
+        · exact Or.inr ⟨hieq.trans hjeq, String.le_trans hname hname2⟩
+
+/-- Promise: `place`'s order compares any two fields one way or the other. -/
+theorem keyLe_total (a b : Key) : KeyLe a b ∨ KeyLe b a := by
+  -- The flags are first, then the index, then the name.
+  unfold KeyLe
+  by_cases ha : a.after = b.after
+  · rcases Nat.lt_trichotomy a.index b.index with h | h | h
+    · exact Or.inl (Or.inr ⟨ha, Or.inl h⟩)
+    · rcases String.le_total a.name b.name with hn | hn
+      · exact Or.inl (Or.inr ⟨ha, Or.inr ⟨h, hn⟩⟩)
+      · exact Or.inr (Or.inr ⟨ha.symm, Or.inr ⟨h.symm, hn⟩⟩)
+    · exact Or.inr (Or.inr ⟨ha.symm, Or.inl h⟩)
+  · cases aa : a.after <;> cases bb : b.after <;> simp_all
+
+/-- Promise: `leKey` is transitive, so the sort has a well-formed order. -/
+theorem leKey_trans (a b c : Key) (h1 : leKey a b = true) (h2 : leKey b c = true) :
+    leKey a c = true :=
+  keyLe_to_bool (keyLe_trans (bool_to_keyLe h1) (bool_to_keyLe h2))
+
+/-- Promise: `leKey` is total. -/
+theorem leKey_total (a b : Key) : (leKey a b || leKey b a) = true := by
+  -- One of the two directions holds, so their or is true.
+  rcases keyLe_total a b with h | h <;> simp [leKey, h]
+
+/-- `order_fields`: sort the fields by `place`, as Rust's `slice::sort_by`
+does with `place`'s tuple order. -/
+def orderFields (fields : List Field) (order : List String) : List Field :=
+  fields.mergeSort (fun a b => leKey (place order a) (place order b))
+
+/-- Promise: `place`'s order on fields is transitive. -/
+theorem place_le_trans (order : List String) (a b c : Field)
+    (h1 : leKey (place order a) (place order b) = true)
+    (h2 : leKey (place order b) (place order c) = true) :
+    leKey (place order a) (place order c) = true :=
+  leKey_trans (place order a) (place order b) (place order c) h1 h2
+
+/-- Promise: `place`'s order on fields is total. -/
+theorem place_le_total (order : List String) (a b : Field) :
+    (leKey (place order a) (place order b) || leKey (place order b) (place order a)) = true :=
+  leKey_total (place order a) (place order b)
+
+/-- Promise: `orderFields` puts the fields in the stated order. -/
+theorem orderFields_sorted (fields : List Field) (order : List String) :
+    List.Pairwise (fun a b => leKey (place order a) (place order b) = true)
+      (orderFields fields order) :=
+  List.sorted_mergeSort (place_le_trans order) (place_le_total order) fields
+
+/-- Promise: `orderFields` changes only the order, never the fields. -/
+theorem orderFields_perm (fields : List Field) (order : List String) :
+    (orderFields fields order).Perm fields :=
+  List.mergeSort_perm fields _
+
+/-- Promise: a version whose fields already come in the stated order is left
+as it is by `orderFields`. -/
+theorem orderFields_of_in_order (fields : List Field) (order : List String)
+    (h : List.Pairwise (fun a b => leKey (place order a) (place order b) = true) fields) :
+    orderFields fields order = fields :=
+  List.mergeSort_of_sorted h
+
+/-- What `relate` does to a version's fields: add and fix up every relation's
+fields, then place them in the stated order, when the record states anything
+(relations or an order). A version with neither keeps the order its blocks
+gave. -/
+def restoreMetadata (fields : List Field) (relations : List Relation)
+    (order : List String) : Option (List Field) :=
+  match relateFields fields relations with
+  | none => none
+  | some fields' =>
+    if relations.isEmpty ∧ order.isEmpty then some fields'
+    else some (orderFields fields' order)
+
+/-- The restore with `order_fields` dropped: only `relate_field` runs. -/
+def restoreWithoutOrder (fields : List Field) (relations : List Relation) :
+    Option (List Field) :=
+  relateFields fields relations
+
+/-- The restore with `relate_field` dropped: only `order_fields` runs. -/
+def restoreWithoutAdding (fields : List Field) (order : List String) :
+    Option (List Field) :=
+  some (orderFields fields order)
+
+/-- Promise: a relation field the merged version lacks, whose record carries
+its shape, is added with its name, relation, primary flag and whole shape. -/
+theorem relateField_adds_the_missing_field (fields : List Field) (r : Relation)
+    (u : Uncarried) (absent : fields.any (fun f => f.name == r.name) = false)
+    (shape : r.uncarried = some u) :
+    relateField fields r = some (fields ++ [uncarriedField r u]) := by
+  -- No field has the name, so the append branch runs with the shape.
+  simp only [relateField, absent, Bool.false_eq_true, ite_false, shape, Option.some.injEq]
+
+/-- Promise: after the restore, the version holds the relation field the
+merged one lacked, with the record's relation name, primary flag, kind, CRDT
+and numbered ID (`relate_field` is what adds it). -/
+theorem restoreMetadata_has_the_uncarried_field (fields : List Field) (r : Relation)
+    (u : Uncarried) (shape : r.uncarried = some u)
+    (absent : fields.any (fun f => f.name == r.name) = false)
+    (order : List String) (out : List Field)
+    (restored : restoreMetadata fields [r] order = some out) :
+    ∃ f ∈ out,
+      f.name = r.name ∧
+      f.relationName = some r.relationName ∧
+      f.primary = r.primary ∧
+      f.kind = some u.target ∧
+      f.crdt = some u.crdt ∧
+      f.id = u.id := by
+  -- `relate_field` appends the field, and `order_fields` only reorders it.
+  have added : relateFields fields [r] = some (fields ++ [uncarriedField r u]) := by
+    simp only [relateFields, relateField_adds_the_missing_field fields r u absent shape]
+  simp only [restoreMetadata, added, List.isEmpty_cons, Bool.false_eq_true, false_and,
+    ite_false, Option.some.injEq] at restored
+  subst out
+  have hmem : uncarriedField r u ∈ orderFields (fields ++ [uncarriedField r u]) order :=
+    (orderFields_perm (fields ++ [uncarriedField r u]) order).mem_iff.mpr
+      (List.mem_append_right _ (by simp))
+  exact ⟨uncarriedField r u, hmem, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Promise: without `relate_field` (the adding step), a version missing the
+record's relation field comes back without it: dropping `relate_field` from
+`relate` breaks `restoreMetadata_has_the_uncarried_field`. -/
+theorem restoreWithoutAdding_lacks_the_uncarried_field (fields : List Field)
+    (r : Relation) (order : List String) (absent : ∀ f ∈ fields, f.name ≠ r.name)
+    (out : List Field) (restored : restoreWithoutAdding fields order = some out) :
+    ∀ f ∈ out, f.name ≠ r.name := by
+  -- Sorting only permutes the fields the merge built.
+  simp only [restoreWithoutAdding, Option.some.injEq] at restored
+  subst out
+  intro f hf
+  have hmem := (orderFields_perm fields order).mem_iff.mp hf
+  exact absent f hmem
+
+/-- Promise: without `order_fields` (the ordering step), the version keeps the
+order its blocks came in, which is not the record's: dropping `order_fields`
+from `relate` breaks `orderFields_sorted`. -/
+theorem restoreWithoutOrder_keeps_the_blocks_order :
+    ∃ (fields : List Field) (order : List String) (out : List Field),
+      restoreWithoutOrder fields [] = some out ∧
+      ¬ List.Pairwise (fun a b => leKey (place order a) (place order b) = true) out := by
+  -- The merge writes fields by name, so `_docID` can come after `name`; the
+  -- record states `_docID` first. Without sorting, the order stays the
+  -- blocks' and is not the stated one.
+  let doc : Field := Field.mk "_docID" none false none none ""
+  let name : Field := Field.mk "name" none false none none ""
+  refine ⟨[name, doc], ["_docID", "name"], [name, doc], rfl, ?_⟩
+  -- `name` is placed after `_docID`, yet it comes first in the list.
+  decide
+
+/-- Promise: the restore puts the version's fields in the record's stated
+order: whatever fields the merge built and the record added, the result
+compares nondecreasingly by `place`. -/
+theorem restoreMetadata_sorted (fields : List Field) (relations : List Relation)
+    (order : List String) (out : List Field)
+    (restored : restoreMetadata fields relations order = some out)
+    (stated : ¬ (relations.isEmpty ∧ order.isEmpty)) :
+    List.Pairwise (fun a b => leKey (place order a) (place order b) = true) out := by
+  -- The ordering branch ran, and `order_fields` sorts.
+  simp only [restoreMetadata] at restored
+  cases hrel : relateFields fields relations with
+  | none => rw [hrel] at restored; cases restored
+  | some fields' =>
+    rw [hrel] at restored
+    simp only [stated, ite_false, Option.some.injEq] at restored
+    subst out
+    exact orderFields_sorted fields' order
+
+/-- Promise: the whole round trip the importer relies on. A record the
+exporter wrote for a version with a relation field, read back through
+`decodeVersion`, gives the relations and order the writer wrote; restoring
+them onto the version whose blocks lack the secondary field adds that field
+with the record's whole shape, and places the fields in the record's order. -/
+theorem decodeVersion_encode_restores (fields : List Field) (set : Option SetBody)
+    (r : Relation) (u : Uncarried) (order : List String)
+    (shape : r.uncarried = some u)
+    (absent : fields.any (fun f => f.name == r.name) = false)
+    (orderNonEmpty : order ≠ []) (out : List Field)
+    (restored : restoreMetadata fields [r] order = some out) :
+    (decodeVersion (encode set [r] order)).2.1 = Read.value [r] ∧
+    (decodeVersion (encode set [r] order)).2.2 = Read.value order ∧
+    (∃ f ∈ out,
+      f.name = r.name ∧
+      f.relationName = some r.relationName ∧
+      f.primary = r.primary ∧
+      f.kind = some u.target ∧
+      f.crdt = some u.crdt ∧
+      f.id = u.id) ∧
+    List.Pairwise (fun a b => leKey (place order a) (place order b) = true) out := by
+  -- The record reads back as written, the add step is there with the shape,
+  -- and the sort is the stated order.
+  have readsRelations : (decodeVersion (encode set [r] order)).2.1 = Read.value [r] := by
+    simp only [decodeVersion]
+    exact decodeRelationList_encode_with set [r] order
+  have readsOrder : (decodeVersion (encode set [r] order)).2.2 = Read.value order := by
+    simp only [decodeVersion]
+    exact decodeOrderOf_encode_with set r [] order orderNonEmpty
+  refine ⟨readsRelations, readsOrder, ?_,
+    restoreMetadata_sorted fields [r] order out restored (by simp)⟩
+  exact restoreMetadata_has_the_uncarried_field fields r u shape absent order out restored
+
+
 
 end BackupVersionState

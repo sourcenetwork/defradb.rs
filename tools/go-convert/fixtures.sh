@@ -45,7 +45,7 @@ set -euo pipefail
 
 tool_dir="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$tool_dir/../.." && pwd)"
-if [[ $# -gt 0 && "${1:0:1}" != "-" && ! "$1" =~ ^(encrypted|plain|chunked|migrated|policied)$ ]]; then
+if [[ $# -gt 0 && "${1:0:1}" != "-" && ! "$1" =~ ^(encrypted|plain|chunked|migrated|relations|policied)$ ]]; then
     out="$1"
     shift
 else
@@ -243,35 +243,72 @@ fill() {
 }
 
 # The Go node's own answer, projected to the shape a Rust node reports: the
-# name, versions, flags, policy, indexes and encrypted indexes an import
-# rebuilds. Field descriptions are left out (the two spell a field's kind
-# differently), and an index's local `ID`, which each node numbers itself, with
-# it. An ordered index's `KindDescription` keeps Go's `Fields` in the store and
-# Rust's does not, so it is narrowed to the `Unique` both agree on.
+# name, versions, set, flags, policy, indexes, encrypted indexes and every
+# field, including the relation fields no definition block carries and the
+# order the version keeps them in, so a restore that loses a relation's
+# metadata fails here. Go spells a field's kind and CRDT as names and Rust as
+# their numeric codes, so both are folded to Rust's spelling; an index's local
+# `ID`, which each node numbers itself, is left out. An ordered index's
+# `KindDescription` keeps Go's `Fields` in the store and Rust's does not, so it
+# is narrowed to the `Unique` both agree on.
 expected() {
     local root="$1" out="$2"
-    jq -S '[.[] | {
-        Name,
-        VersionID,
-        CollectionID,
-        IsActive,
-        IsBranchable,
-        IsMaterialized,
-        Policy,
-        PreviousVersion,
-        EncryptedIndexes,
-        Indexes: ((.Indexes // []) | map(
-            {
-                Name,
-                Kind,
-                Unique,
-                Fields: [.Fields[] | {Name, Descending}],
-                # A vector config has no Fields here: the index Fields above
-                # is where both nodes name the fields it searches.
-                KindDescription: (if .Kind == 0 then {Unique}
-                    else (.KindDescription | del(.Fields)) end)
-            }))
-    } | with_entries(select(.value != null and .value != []))] | sort_by(.Name)' \
+    jq -S '
+        def rust_kind:
+            if type == "string" then
+                ({"ID": 1, "Boolean": 2, "Boolean!": 15, "Int": 4, "Int!": 23,
+                  "Float": 6, "Float64": 6, "Float64!": 24,
+                  "Float32": 8, "Float32!": 25,
+                  "String": 11, "String!": 26,
+                  "DateTime": 10, "DateTime!": 27,
+                  "Blob": 13, "Blob!": 28,
+                  "JSON": 14, "JSON!": 29,
+                  "[Boolean]": 18, "[Boolean!]": 3,
+                  "[Int]": 19, "[Int!]": 5,
+                  "[Float]": 20, "[Float64]": 20, "[Float64!]": 7,
+                  "[Float32]": 22, "[Float32!]": 9,
+                  "[String]": 21, "[String!]": 12,
+                  "[DateTime]": 31, "[DateTime!]": 30}[.] //
+                    error("unknown scalar field kind \(.)"))
+            elif (.CollectionID // "") != "" then
+                {Array, CollectionID}
+            else
+                {RelativeID: (.RelativeID // ""), Array}
+            end;
+        def rust_typ:
+            {"none": 0, "lww": 1, "object": 2, "composite": 3,
+             "pncounter": 4, "pcounter": 5, "text": 6, "json": 7}[.] //
+                error("unknown CRDT type \(.)");
+        def rust_field:
+            {FieldID: (.FieldID // ""),
+             Name,
+             Kind: (.Kind | rust_kind),
+             Typ: (.Typ | rust_typ),
+             RelationName, IsPrimary, DefaultValue, Size};
+        [.[] | {
+            Name,
+            VersionID,
+            CollectionID,
+            IsActive,
+            IsBranchable,
+            IsMaterialized,
+            Policy,
+            PreviousVersion,
+            EncryptedIndexes,
+            CollectionSet,
+            Fields: [.Fields[] | rust_field],
+            Indexes: ((.Indexes // []) | map(
+                {
+                    Name,
+                    Kind,
+                    Unique,
+                    Fields: [.Fields[] | {Name, Descending}],
+                    # A vector config has no Fields here: the index Fields above
+                    # is where both nodes name the fields it searches.
+                    KindDescription: (if .Kind == 0 then {Unique}
+                        else (.KindDescription | del(.Fields)) end)
+                }))
+        } | with_entries(select(.value != null and .value != []))] | sort_by(.Name)' \
         "$root/collections.json" > "$out"
 }
 

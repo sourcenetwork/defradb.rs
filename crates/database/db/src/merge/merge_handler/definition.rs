@@ -125,7 +125,22 @@ where
                         .map(ToString::to_string)
                         .find(|head| prev_fields.iter().any(|field| field.id == *head))
                         .unwrap_or_else(|| field_cid.to_string());
-                    let replaced = prev_fields.iter().find(|field| field.id == field_id);
+                    // A field the previous version held with no ID — a primary
+                    // self-reference the parser leaves out — has no block for
+                    // a head to name, so its patch writes a block with no
+                    // heads. That block's ID is its own CID, and the field it
+                    // supersedes is the unnamed one of the same name: without
+                    // it the block's omitted kind and relation would default
+                    // to `Scalar(None)` and overwrite the self-reference.
+                    let replaced = prev_fields
+                        .iter()
+                        .find(|field| field.id == field_id)
+                        .or_else(|| {
+                            let name = field_payload.name.as_deref()?;
+                            prev_fields
+                                .iter()
+                                .find(|field| field.id.is_empty() && field.name == name)
+                        });
                     let field_desc =
                         self.field_definition_to_description(field_payload, &field_id, replaced)?;
                     changed_fields.push(field_desc);

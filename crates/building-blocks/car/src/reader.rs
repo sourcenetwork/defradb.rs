@@ -32,8 +32,8 @@ use crate::frames::FrameReader;
 use crate::frames::SeekTable;
 use crate::record::kind::{read_fields, Kind};
 use crate::record::{
-    HeaderRecord, IndexDef, IndexField, LensRef, Record, RecordKind, StateRecord, TrailerRecord,
-    FORMAT_MAJOR, FORMAT_MINOR,
+    HeaderRecord, IndexDef, IndexField, LensRef, Record, RecordKind, RelationField, StateRecord,
+    TrailerRecord, UncarriedField, FORMAT_MAJOR, FORMAT_MINOR,
 };
 use crate::section::{record_cid_is, verify_block, CarHeader, SectionReader};
 use crate::trailer::TrailerDigest;
@@ -699,6 +699,16 @@ fn state_held(state: &StateRecord) -> usize {
                 .iter()
                 .map(|name| name.capacity())
                 .sum();
+            let relations: usize = version
+                .relations
+                .iter()
+                .map(|relation| {
+                    relation.name.capacity()
+                        + relation.relation_name.capacity()
+                        + relation.uncarried.as_ref().map_or(0, uncarried_held)
+                })
+                .sum();
+            let order: usize = version.field_order.iter().map(|name| name.capacity()).sum();
             indexes
                 + version.indexes.capacity() * std::mem::size_of::<IndexDef>()
                 + encrypted
@@ -706,6 +716,10 @@ fn state_held(state: &StateRecord) -> usize {
                 + version.policy.as_ref().map_or(0, |policy| {
                     policy.id.capacity() + policy.resource.capacity() + 64
                 })
+                + relations
+                + version.relations.capacity() * std::mem::size_of::<RelationField>()
+                + order
+                + version.field_order.capacity() * std::mem::size_of::<String>()
         }
         StateRecord::Policy(policy) => policy.id.capacity() + policy.body.capacity(),
         StateRecord::Relationship(relationship) => {
@@ -724,6 +738,17 @@ fn state_held(state: &StateRecord) -> usize {
             lenses + lens.lenses.capacity() * std::mem::size_of::<LensRef>()
         }
     }
+}
+
+/// The bytes an uncarried field holds beyond its own slot, which is its
+/// relation's: its ID and custom CRDT name. Its target is an enum whose
+/// collection ID is a `Cid` kept inline, so its slot already counts it.
+fn uncarried_held(uncarried: &UncarriedField) -> usize {
+    uncarried.id.capacity()
+        + uncarried
+            .custom_crdt
+            .as_ref()
+            .map_or(0, |name| name.capacity())
 }
 
 /// The bytes an opaque value holds beyond its own slot, which is its holder's:
