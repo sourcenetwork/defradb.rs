@@ -95,7 +95,8 @@ jobs:
             // and manifests that pin and build them keeps the qualification; the queue
             // covers the rest of what this job builds. The root Cargo.toml pins vera.rs
             // under its [patch] section and Cargo.lock locks it for the --frozen builds,
-            // so an edit to either that touches vera counts too. GitHub leaves out the patch of a very large diff: that one counts.
+            // so an edit to either that touches vera counts too. GitHub leaves out the
+            // patch of a very large diff: that one counts.
             const pins = new Set(files
               .filter((f) => ['Cargo.toml', 'Cargo.lock'].includes(f.filename) && (!f.patch || /vera/i.test(f.patch)))
               .map((f) => f.filename));
