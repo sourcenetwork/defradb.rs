@@ -100,8 +100,9 @@ where
 {
     let policy = bundle.policy_id.as_str();
     let failed = |e: crate::access::relationships::RelationshipError| Error::Other(e.to_string());
+    let node = db.node_did().map(|did| did.to_string());
     for first in &bundle.first_blocks {
-        let (doc_id, signer, version) = match read_first_block(first) {
+        let (doc_id, signer, version) = match read_first_block(first, node.as_deref()) {
             Ok(read) => read,
             Err(reason) => {
                 received.rejected.push(("<first block>".to_owned(), reason));

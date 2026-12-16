@@ -197,11 +197,13 @@ pub(crate) async fn first_block_at(stores: &Stores, cid: &Cid) -> Result<Option<
     }))
 }
 
-/// What a bare first block shows: the document it starts, its signer and
-/// the collection version it was written under. `Err` with the reason when
+/// What a bare first block shows: the document it starts, its author (its
+/// signer, or the caller `node` attested it for) and the collection version
+/// it was written under. A block another node attested is refused. `Err` with the reason when
 /// it is not a signed first block.
 pub(crate) fn read_first_block(
     first: &FirstBlock,
+    node: Option<&str>,
 ) -> std::result::Result<(String, String, String), String> {
     let cid = defra_core::block::generate_cid_from_bytes(&first.composite)
         .map_err(|e| format!("a first block is not a block: {e}"))?;
@@ -222,9 +224,20 @@ pub(crate) fn read_first_block(
     }
     let signer = crate::block::verify::verified_signature_signer_did(&block, &signature)
         .map_err(|e| format!("the signature of first block {cid} does not verify: {e}"))?;
+    let doc_id = crate::block::builder::derive_doc_id(&cid);
+    let Some(author) = crate::access::authorship::read_author(&signer, block.attested.as_deref(), node)
+    else {
+        return Err(crate::access::documents::DocumentError::ForeignAttestation {
+            doc_id,
+            cid: cid.to_string(),
+            attested: block.attested.clone().unwrap_or_default(),
+            signer,
+        }
+        .to_string());
+    };
     Ok((
-        crate::block::builder::derive_doc_id(&cid),
-        signer,
+        doc_id,
+        author,
         payload.collection_version_id.clone(),
     ))
 }

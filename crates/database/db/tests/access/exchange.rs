@@ -231,3 +231,71 @@ fn both_sides_of_a_revision_fork_are_kept_and_settled() {
     })
     .unwrap()
 }
+
+/// A document's first block that another node signed for its caller binds
+/// nothing on a peer: it is refused, and the create that names the caller
+/// waits for a first block the caller signed.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.attested")]
+#[mantra_macros::req_test("defra.acp.exchange.creator")]
+fn an_attested_first_block_binds_nothing_on_a_peer() {
+    use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta};
+    workers::block_on(async {
+        let receiver = node().await;
+        let version = receiver
+            .db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .version_id()
+            .to_owned();
+        let mut composite = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: version,
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+        );
+        composite.attested = Some(key(1).1);
+        let (sig_cid, signature) = db::block::builder::compute_signature(&composite, &key(9).0)
+            .unwrap()
+            .unwrap();
+        composite.signature = Some(sig_cid);
+        let cid = composite.generate_cid().unwrap();
+        let doc = db::block::builder::derive_doc_id(&cid);
+        let received = receiver
+            .db
+            .receive_policy_bundle(PolicyBundle {
+                policy_id: receiver.policy.clone(),
+                first_blocks: vec![db::access::relationships::FirstBlock {
+                    composite: composite.to_dag_cbor().unwrap(),
+                    signature: signature.to_vec(),
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(received.rejected.len(), 1, "{received:?}");
+        let expected = format!(
+            "block {cid} of document {doc} is refused: it names {} as its author, but only the node that signed it, {}, could attest that, and that is not this node",
+            key(1).1,
+            key(9).1
+        );
+        assert_eq!(received.rejected[0].1, expected);
+
+        let (_, created) = op(&receiver, 1, create(&receiver, &doc), &[]);
+        let recorded = receiver
+            .db
+            .receive_relationship_operations(&receiver.policy, vec![created])
+            .await
+            .unwrap();
+        assert_eq!(
+            recorded.waiting.len(),
+            1,
+            "the create waits for a first block its author signed: {recorded:?}"
+        );
+    })
+    .unwrap()
+}
