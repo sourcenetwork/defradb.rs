@@ -97,7 +97,8 @@ crates/
 │   ├── document/           # Document handling
 │   ├── identity/           # Identity and JWT management
 │   ├── net/                # HTTP, TLS and gRPC on nuclei sockets: server loop, HTTP client, gRPC channel
-│   └── chunk-split/        # @chunk splitter
+│   ├── chunk-split/        # @chunk splitter
+│   └── car/                # Backup archives: zstd-framed CARv1, records, seek table
 └── foundation/
     ├── edge/               # The network runtime behind a narrow handle
     ├── events/             # Pub/sub event bus (subscriptions)
@@ -607,18 +608,32 @@ Main moves only through the merge queue, and a person always puts a PR in it:
 nothing enqueues on its own. Agents never enqueue or merge unless asked to.
 
 ```
-open PR ──▶ lean CI ──▶ review ────▶ "Merge when ready" ──▶ queue ──▶ main
-               │                          ▲                   │
-               └── ci:full (optional) ────┘     full CI, unless the tree
-                                                already passed ci:full
+open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ──▶ queue ──▶ main
+   │                                                                       │
+   ├── ci:full ──────────────▶ runs the suite on the PR ────────────────────┤
+   └── carried by a batch ───▶ runs it there, once, for every carried PR ───┘
+                                                                  full CI here
 ```
 
 ### On the pull request
 
-- **Lean CI by default:** lint, dependency checks, docs, C API, unit tests and
-  in-process testo. A PR in the middle of a stack runs only the fast checks.
-- **Labels add jobs:** `ci:full` runs everything, `ci:<job>` one queue job,
-  `ci:macos` the macOS unit tests.
+- **A single PR runs no suite.** A single PR is one whose branch is not a
+  batch's (`fredcarle/chore/batch-*`) and that carries no `ci:` label. It runs
+  only `Validate title`, `Merge gate`'s own review checks,
+  `Format and scripts` (formatting and CI's own script tests) and
+  `C API compatibility`: nothing that compiles the workspace. The batch that
+  carries it, or the merge queue, runs the suite for it once. Single-PR CI was
+  most of the runner-hours CI spent, and the batch's `ci:full` run covered each
+  PR it carried a second time. The one exception is a single PR touching the Vera
+  provider, its `vera` test binary or the native consumer driver: that PR keeps
+  `Native ACP consumer`, since its live cases run in no other workflow and the
+  queue takes only `create_gate` from that binary.
+- **Labels add jobs:** `ci:full` runs everything, `ci:<job>` runs the named queue
+  job along with the tree jobs and fast checks, and `ci:macos` the macOS unit
+  tests.
+  `cache:kache` compiles the PR's Linux jobs through kache instead of sccache
+  (the `COMPILER_CACHE` repository variable switches every run); it adds no
+  jobs, so it leaves a single PR single.
 - **Every run waits for a maintainer.** On a PR from this repository, CI starts
   only once a member of `database-team` or `database-rust-team` approves its
   `ci-approval` environment ("Review deployments" on the CI run). That one click
@@ -629,12 +644,11 @@ open PR ──▶ lean CI ──▶ review ────▶ "Merge when ready" �
 - **`c-api:break`** marks a PR that breaks the C API (`defra.h`) on purpose: C API
   compatibility still lists every break, as warnings, and passes, in the queue too.
   Removing the label reruns CI, so the check fails again.
-- **One commit.** Its subject is the PR title, or the title followed by `(#N)` for
-  this PR. The queue rebase-merges, so every commit lands on main as it is:
-  squash before queueing. A PR with several commits is a batch (below).
+- **Any number of commits.** The queue squash-merges: each PR lands on main as
+  one commit, its title followed by `(#N)`. Nothing checks commit subjects.
 - **Review.** No approval is required, but every thread must be resolved. A
   changes request from a reviewer with write access fails `Merge gate` until it
-  is approved or dismissed. A review or a title edit reruns only `Merge gate`.
+  is approved or dismissed. A review reruns only `Merge gate`.
 - **`Queue conflicts`** (advisory) names the first queue entry this PR
   conflicts with, and says whether the queue would reuse a `ci:full` run on
   this head. It is neutral when part of the queue could not be checked. It
@@ -648,10 +662,12 @@ open PR ──▶ lean CI ──▶ review ────▶ "Merge when ready" �
 
 ### In the queue
 
-The queue runs full CI on each entry, unless the entry's tree is one a `ci:full`
-run on the PR already passed; then only `C API compatibility` (the label may
-have changed since) and `Merge gate` run. To get that, rebase
-onto main, run `ci:full`, then queue while nothing is ahead of it. A PR keeps
+The queue runs full CI on each entry, whatever ran on the pull request: it is
+where a single PR that was never batched gets its one full run. The one
+exception is an entry whose tree is one a `ci:full` run on the PR already
+passed; then only `C API compatibility` (the label may have changed since) and
+`Merge gate` run. To get that, rebase onto main, run `ci:full`, then queue while
+nothing is ahead of it. A PR keeps
 its own commit only, so it is never rebased onto a queue entry. The queue
 reads the passed tree only from a `Merge gate` job of a `ci.yml` pull request
 run, never from a check run another workflow or app created.
@@ -664,11 +680,9 @@ A batch is one PR carrying several PRs, so they share one full run.
 - The batch branch comes off main. Each carried PR is retargeted to it and
   squash-merged into it on GitHub, so it shows as merged with the subject
   `<title> (#N)`. A PR that conflicts with the batch branch goes back to main.
-- `Merge gate` checks only the subjects: #N is open, or merged into the batch's
-  branch, under that title. Fixes the batch needs are commits on the batch
-  branch ending in the batch's own number.
-- Whoever reviews the batch checks that each commit carries #N's change and
-  nothing else.
+- Nothing checks the batch's commit subjects, their `(#N)` suffixes or the
+  state of each carried PR: whoever reviews the batch checks that each commit
+  carries #N's change and nothing else.
 - The batch PR's body carries a `Resolves #N` line, one per line, for every
   issue a carried PR resolves, because merging into the batch branch closes
   none of them.

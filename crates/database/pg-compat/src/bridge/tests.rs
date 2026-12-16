@@ -119,6 +119,87 @@ fn insert_without_columns_fails() {
     assert!(result.is_err());
 }
 
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.conflict_target")]
+fn upsert_rejects_conflict_column_missing_from_insert() {
+    let short = "INSERT INTO t (a, b) VALUES (1) ON CONFLICT (a, b) DO UPDATE SET a = 2";
+    assert!(matches!(
+        sql_to_graphql(short),
+        Err(PgCompatError::UnsupportedSql(msg)) if msg == "ON CONFLICT column `b` has no INSERT value"
+    ));
+    for sql in [
+        "INSERT INTO t (a) VALUES (1) ON CONFLICT (b) DO UPDATE SET a = 2",
+        "INSERT INTO t (a) VALUES (1) ON CONFLICT (a, b) DO UPDATE SET a = 2",
+    ] {
+        match sql_to_graphql(sql) {
+            Err(PgCompatError::UnsupportedSql(msg)) => assert_eq!(
+                msg,
+                "ON CONFLICT column `b` is not in the INSERT column list"
+            ),
+            other => panic!("expected UnsupportedSql, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.conflict_target")]
+fn upsert_do_update_requires_column_target() {
+    for sql in [
+        "INSERT INTO t (a) VALUES (1) ON CONFLICT DO UPDATE SET a = 2",
+        "INSERT INTO t (a) VALUES (1) ON CONFLICT ON CONSTRAINT k DO UPDATE SET a = 2",
+    ] {
+        match sql_to_graphql(sql) {
+            Err(PgCompatError::UnsupportedSql(msg)) => assert_eq!(
+                msg,
+                "ON CONFLICT DO UPDATE requires a column conflict target"
+            ),
+            other => panic!("expected UnsupportedSql, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.conflict_target")]
+fn upsert_filters_check_and_update_by_every_conflict_column() {
+    let mut types = FieldTypeMap::new();
+    types.insert("b".to_string(), ScalarKind::NillableString);
+    let stmt = sql_to_graphql_typed(
+        "INSERT INTO t (a, b) VALUES (11, 22) ON CONFLICT (b, a) DO UPDATE SET c = 33",
+        Some(&types),
+    )
+    .unwrap();
+    match stmt {
+        SqlStatement::Upsert {
+            check_graphql,
+            update_graphql,
+            ..
+        } => {
+            assert_eq!(
+                check_graphql,
+                "query { t(filter: {b: {_eq: \"22\"}, a: {_eq: 11}}) { _docID } }"
+            );
+            assert_eq!(
+                update_graphql,
+                "mutation { update_t(filter: {b: {_eq: \"22\"}, a: {_eq: 11}}, input: {c: 33}) { _docID } }"
+            );
+        }
+        _ => panic!("expected Upsert"),
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.conflict_target")]
+fn upsert_do_nothing_without_target_stays_on_insert_path() {
+    let stmt = sql_to_graphql("INSERT INTO t (a) VALUES (1) ON CONFLICT DO NOTHING").unwrap();
+    assert!(matches!(
+        stmt,
+        SqlStatement::Mutation {
+            kind: MutationKind::Insert,
+            ..
+        }
+    ));
+}
+
 // ── UPDATE tests ──
 
 #[test]
@@ -470,4 +551,61 @@ fn update_coerces_number_to_string_for_string_field() {
         }
         _ => panic!("expected Mutation"),
     }
+}
+
+/// The walker only matches equal keys, so an ON with another operator must be
+/// refused instead of returning rows that fail the predicate.
+#[test]
+fn join_refuses_a_non_equality_on_predicate() {
+    for sql in [
+        "SELECT * FROM A a INNER JOIN B b ON a.x <> b.y",
+        "SELECT * FROM A a LEFT JOIN B b ON a.x > b.y",
+        "SELECT * FROM A a INNER JOIN B b ON a.x >= b.y",
+        "SELECT * FROM A a INNER JOIN B b ON a.x < b.y",
+        "SELECT * FROM A a INNER JOIN B b ON a.x != b.y",
+    ] {
+        match sql_to_graphql(sql) {
+            Err(PgCompatError::UnsupportedSql(msg)) => {
+                assert_eq!(msg, "only simple ON conditions supported", "{sql}")
+            }
+            other => panic!("expected UnsupportedSql for {sql}, got {other:?}"),
+        }
+    }
+    assert!(sql_to_graphql("SELECT * FROM A a INNER JOIN B b ON a.x = b.y").is_ok());
+}
+
+/// A quoted `"*"` is an identifier, so it names its own occurrence rather than
+/// every one the bare star spans.
+#[test]
+fn a_quoted_star_qualifier_names_an_occurrence() {
+    use super::join::{join_selection, JoinOutput};
+
+    let selection = |sql: &str| {
+        let Some(sqlparser::ast::Statement::Query(query)) = first_statement(sql) else {
+            panic!("expected a query: {sql}")
+        };
+        let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref() else {
+            panic!("expected a select: {sql}")
+        };
+        join_selection(select).unwrap().output
+    };
+
+    assert_eq!(
+        selection(
+            "SELECT \"*\".name FROM People AS \"*\" LEFT JOIN Passes s ON \"*\".code = s.code"
+        ),
+        [JoinOutput::Field {
+            table: Some("*".into()),
+            field: "name".into(),
+            alias: "name".into()
+        }]
+    );
+    assert_eq!(
+        selection("SELECT \"*\".* FROM People AS \"*\" LEFT JOIN Passes s ON \"*\".code = s.code"),
+        [JoinOutput::QualifiedWildcard("*".into())]
+    );
+    assert_eq!(
+        selection("SELECT * FROM People AS \"*\" LEFT JOIN Passes s ON \"*\".code = s.code"),
+        [JoinOutput::Wildcard]
+    );
 }

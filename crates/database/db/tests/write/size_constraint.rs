@@ -14,7 +14,7 @@ fn users() -> schema::CollectionVersion {
     query::parse_sdl(SDL).unwrap().remove(0)
 }
 
-async fn mutator() -> (db::AutoCommitMutator<storage::RegolithStore>, impl Sized) {
+async fn mutator() -> (db::AutoCommitMutator, impl Sized) {
     let (db, bus) = make_test_db_with_bus().await;
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await

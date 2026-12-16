@@ -124,12 +124,46 @@ where
         Ok(granted)
     }
 
-    /// Check `permissions` in order, in one call with one result cache and a
-    /// work budget per permission, up to and including the first the identity
-    /// does not hold or whose check fails: one outcome per permission
-    /// checked. NAC that is not enabled grants them all.
+    /// Check `permissions` in order on the node object, in one call with one
+    /// result cache and a work budget per permission, up to and including the
+    /// first the identity does not hold or whose check fails: one outcome per
+    /// permission checked. NAC that is not enabled grants them all.
     pub async fn check_in_order(
         &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> Vec<Result<bool>> {
+        self.check_resource_in_order(NODE_RESOURCE_NAME, NODE_OBJECT_ID, identity, permissions)
+            .await
+    }
+
+    /// Check collection-scoped `permissions` in order on `collection:<collection_id>`,
+    /// in one evaluation with one result cache and a work budget per permission.
+    ///
+    /// Each permission on the `collection` resource puts the fixed-target arrow
+    /// to `node#perm` first (`create_collection_resource`), so an identity
+    /// holding a node-wide grant short-circuits without reading any collection
+    /// relationship; otherwise the collection's own `owner` (and `reader` for
+    /// reads) decides. NAC that is not enabled grants them all.
+    pub async fn check_collection_in_order(
+        &self,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> Vec<Result<bool>> {
+        self.check_resource_in_order(
+            COLLECTION_RESOURCE_NAME,
+            collection_id,
+            identity,
+            permissions,
+        )
+        .await
+    }
+
+    async fn check_resource_in_order(
+        &self,
+        resource: &str,
+        object_id: &str,
         identity: &Did,
         permissions: &[NodePermission],
     ) -> Vec<Result<bool>> {
@@ -141,8 +175,8 @@ where
             .snapshot()
             .check_in_order(
                 NODE_POLICY_ID,
-                NODE_RESOURCE_NAME,
-                NODE_OBJECT_ID,
+                resource,
+                object_id,
                 permissions.iter().map(NodePermission::as_str),
                 identity,
             )

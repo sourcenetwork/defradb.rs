@@ -31,7 +31,7 @@ where
             Some(limit),
             show_deleted,
             None,
-            self.fetcher.as_ref(),
+            self.read_fetcher().as_ref(),
         )
         .await
     }

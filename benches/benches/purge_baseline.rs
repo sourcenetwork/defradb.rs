@@ -64,7 +64,7 @@ struct Sample {
 
 struct Fixture {
     store: Arc<RegolithStore>,
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     _directory: tempfile::TempDir,
 }
 

@@ -12,7 +12,7 @@ pub(super) struct QueryRunnerSetup {
     pub(super) runner: Arc<dyn query::executor::QueryExecutor>,
     pub(super) rest_ops: Arc<dyn query::rest::RestOperations>,
     pub(super) compiled_queries: Option<db::compiled_queries::CompiledQueries>,
-    pub(super) registry: Arc<db::DbTransactionRegistry<storage::DynStore>>,
+    pub(super) registry: Arc<db::DbTransactionRegistry>,
     #[cfg(feature = "postgres")]
     pub(super) collection_provider: Arc<dyn query::CollectionProvider>,
 }
@@ -20,7 +20,7 @@ pub(super) struct QueryRunnerSetup {
 impl Node {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn setup_query_runner(
-        database: Arc<db::DB<storage::DynStore>>,
+        database: Arc<db::DB>,
         config: &Config,
         document_acp: Arc<dyn acp::DocumentACP>,
         mutator: Arc<dyn query::mutator::DocMutator>,

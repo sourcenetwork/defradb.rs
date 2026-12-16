@@ -111,6 +111,9 @@ pub struct NewNode {
     /// target documents before refusing the query, in place of the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_max_join_rows: Option<usize>,
+    /// A Rust node whose named fragment expansion paths may be at most this deep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_max_fragment_nesting: Option<usize>,
     /// A Rust node whose query timeout, the bound on preparing a request and
     /// on each attempt at running it, is this many seconds; 0 means no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -359,6 +362,7 @@ impl Op for NewNode {
         probe.compiled_query_sharing = None;
         probe.compiled_query_cache_bytes = None;
         probe.query_max_join_rows = None;
+        probe.query_max_fragment_nesting = None;
         probe.own_process = false;
         probe.write_validator = None;
         probe.replication_filter = None;
@@ -536,6 +540,7 @@ impl Op for NewNode {
             compiled_query_sharing: self.compiled_query_sharing,
             compiled_query_cache_bytes: self.compiled_query_cache_bytes,
             max_join_rows: self.query_max_join_rows,
+            max_fragment_nesting: self.query_max_fragment_nesting,
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,
             fault,

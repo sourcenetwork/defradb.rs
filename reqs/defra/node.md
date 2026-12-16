@@ -1,3 +1,10 @@
+# `defra.node.identity.absent`: An identity-less Rust node returns null
+
+- **Parents:** ["go.node.identity"]
+- **Scenarios:** ["node::identity::a_node_without_an_identity_returns_null"]
+
+A Rust node configured without any node identity returns JSON `null` from `GET /api/v0/node/identity` and `client node-identity`, and the in-process client observes the same absence. It does not return an object whose identity fields are null or invent an identity. A node that has an identity still returns its DID and public key as `go.node.identity` describes. This covers Rust's optional identity; Go's ordinary node configuration always creates an identity.
+
 # `defra.node.p2p_application_topics`: An embedder publishes and subscribes to application P2P topics
 
 - **Parents:** ["defra"]
@@ -145,6 +152,14 @@ A node compiles the queries it runs and keeps the compiled form, so a query of a
 - **Scenarios:** ["node::compiled_queries::a_node_on_disk_keeps_its_compiled_queries_across_a_restart", "node::compiled_queries::the_compiled_query_directory_stays_within_its_limit", "node::compiled_queries::a_node_in_memory_writes_no_compiled_query_file", "node::compiled_queries::a_compiled_query_limit_under_the_minimum_fails_startup", "node::compiled_queries::a_purge_removes_the_compiled_query_files"]
 
 A node whose store is on disk keeps the compiled queries it writes in the directory `compiled-queries` inside the store's directory, in files ending in `.sgax`, and reads them back at its next start, before it answers its first query, so a query it compiled before the restart is not compiled again. Adding or changing a collection ends every compiled query written before the change, on disk and in memory: each is compiled again when it next earns it. A query is written only once it is compiled to machine code. The files in that directory never add up to more than the limit, 512 MiB unless the node is started with another: `NodeBuilder::with_compiled_query_cache_bytes(<bytes>)`, `api.compiled_query_cache_bytes` in the config file, or `defradb start --compiled-query-cache-bytes <bytes>`; when the limit is reached the node removes the files it used least recently. A limit under 16 MiB fails the startup of a node whose store is on disk with `compiled query cache size must be at least 16777216 bytes; turn compiled queries off instead`. A node whose store is in memory keeps its compiled queries in memory only and writes no file. The directory holds nothing the node cannot make again: removing it while the node is stopped loses no data, and the node compiles its queries again. A node whose store is encrypted at rest encrypts the query shapes it keeps and signs its files with keys derived from the at-rest key; files written under another key are ignored and replaced. Wiping a node removes the directory with its store. A node on the embedded storage profile keeps smaller limits unless it is given one: 16 MiB on disk and 4 MiB in memory.
+
+# `defra.node_options.compiled_queries.cache.reopen`: A node closed and opened again on its store finds its compiled queries free
+
+- **Parents:** ["defra.node_options.compiled_queries.cache"]
+- **Scenarios:** ["node::compiled_queries::a_node_reopened_on_its_store_at_once_finds_its_compiled_queries_free"]
+- **Scope:** "in-process only: the compiled-query directory's lock and the worker pool belong to the process, and a node in a process of its own gives both up when it exits"
+
+When a node on disk shuts down from outside its workers, its worker pool stops only once each of its blocking threads has run the jobs handed to it and stopped, so nothing such a job holds outlives the shutdown: a compiled-query round still running when the node shuts down has let go of the `compiled-queries` directory by the time the shutdown returns, and dropping the node then frees the directory. Before that, the shutdown stops the compiled-query task and waits up to one second for the round it started; a round takes no further compile once its task was told to stop, so both waits are for at most the one compile under way. A shutdown called on a worker thread cannot wait for its own pool and leaves it to its owner (`Pool::stop` answers `OnWorker`), so this guarantee is for a shutdown the pool's owner runs. When the stop cannot start its waiting thread, it waits on its own caller under the same deadline instead of returning `Spawn`, so the guarantee holds there too. A node opened again at once on the same store, in the same process, after the previous one shut down and was dropped, therefore starts and answers its queries; it never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`. The pool waits for its blocking threads up to its shutdown deadline; a blocking job still running past it keeps running, and only then can it outlive the shutdown.
 
 # `defra.node_options.compiled_queries.repeated`: A node answers a repeated query from its text
 

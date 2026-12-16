@@ -7,8 +7,8 @@ use crate::error::PgCompatError;
 
 use super::aggregate;
 use super::expr::{
-    expr_to_field_name, expr_to_graphql_value, translate_limit_expr, translate_order,
-    translate_projection, translate_synthetic_query, translate_where, typed_graphql_value,
+    expr_to_field_name, translate_limit_expr, translate_order, translate_projection,
+    translate_synthetic_query, translate_where, typed_graphql_value,
 };
 use super::join;
 use super::set_ops;
@@ -39,6 +39,11 @@ pub(crate) fn translate_query(
     // Check for JOINs (must come before aggregate check — a query can have both)
     if join::has_joins(select) {
         return join::translate_join(select, query);
+    }
+
+    // Validate grouped HAVING even when no recognized aggregate is projected.
+    if select.having.is_some() && aggregate::has_group_by(select) {
+        return aggregate::translate_group_by(select, query);
     }
 
     // Check for aggregates in projection
@@ -242,46 +247,36 @@ fn translate_upsert(
         }
     };
 
-    let conflict_cols: Vec<String> = match &conflict.conflict_target {
-        Some(sqlparser::ast::ConflictTarget::Columns(cols)) => {
-            cols.iter().map(|c| c.value.clone()).collect()
+    let conflict_cols = match &conflict.conflict_target {
+        Some(sqlparser::ast::ConflictTarget::Columns(cols)) if !cols.is_empty() => cols,
+        _ => {
+            return Err(PgCompatError::UnsupportedSql(
+                "ON CONFLICT DO UPDATE requires a column conflict target".into(),
+            ));
         }
-        _ => vec![],
     };
 
-    let mut filter_parts = Vec::new();
-    for col in &conflict_cols {
-        if let Some(idx) = col_names.iter().position(|c| *c == col.as_str()) {
-            let val = expr_to_graphql_value(&row[idx])?;
-            filter_parts.push(format!("{}: {{_eq: {}}}", col, val));
-        }
+    let mut filter_parts = Vec::with_capacity(conflict_cols.len());
+    for col in conflict_cols {
+        let col = col.value.as_str();
+        let Some(idx) = col_names.iter().position(|c| *c == col) else {
+            return Err(PgCompatError::UnsupportedSql(format!(
+                "ON CONFLICT column `{col}` is not in the INSERT column list"
+            )));
+        };
+        let value = row.get(idx).ok_or_else(|| {
+            PgCompatError::UnsupportedSql(format!("ON CONFLICT column `{col}` has no INSERT value"))
+        })?;
+        let val = typed_graphql_value(value, field_types.and_then(|types| types.get(col)))?;
+        filter_parts.push(format!("{col}: {{_eq: {val}}}"));
     }
 
+    let filter = filter_parts.join(", ");
     let update_mutation_name = format!("update_{}", table_name);
-    let update_args = if filter_parts.is_empty() {
-        format!("input: {}", update_fields)
-    } else {
-        format!(
-            "filter: {{{}}}, input: {}",
-            filter_parts.join(", "),
-            update_fields
-        )
-    };
-
     let update_graphql = format!(
-        "mutation {{ {}({}) {{ {} }} }}",
-        update_mutation_name, update_args, return_fields
+        "mutation {{ {update_mutation_name}(filter: {{{filter}}}, input: {update_fields}) {{ {return_fields} }} }}"
     );
-
-    let check_graphql = if filter_parts.is_empty() {
-        format!("query {{ {} {{ _docID }} }}", table_name)
-    } else {
-        format!(
-            "query {{ {}(filter: {{{}}}) {{ _docID }} }}",
-            table_name,
-            filter_parts.join(", ")
-        )
-    };
+    let check_graphql = format!("query {{ {table_name}(filter: {{{filter}}}) {{ _docID }} }}");
 
     Ok(SqlStatement::Upsert {
         insert_graphql,

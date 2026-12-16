@@ -70,11 +70,8 @@ use tracing::instrument;
 /// blocks and merge marks. A read is zero-copy: the `Bytes` it returns hold
 /// the engine's own bytes, which stay unchanged for as long as they are held,
 /// whatever the store does after.
-pub struct DefraBlockstore<S>
-where
-    S: Store,
-{
-    store: InternalBlockstore<S>,
+pub struct DefraBlockstore {
+    store: InternalBlockstore,
     /// Whether to verify hash on read
     rehash: AtomicBool,
     /// The engine retry policy every block write runs under.
@@ -84,10 +81,7 @@ where
     pool: Option<workers::Pool>,
 }
 
-impl<S> fmt::Debug for DefraBlockstore<S>
-where
-    S: Store,
-{
+impl fmt::Debug for DefraBlockstore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DefraBlockstore")
             .field("rehash", &self.rehash.load(Ordering::Relaxed))
@@ -95,10 +89,7 @@ where
     }
 }
 
-impl<S> DefraBlockstore<S>
-where
-    S: Store + 'static,
-{
+impl DefraBlockstore {
     /// Create a new blockstore
     ///
     /// # Arguments
@@ -107,7 +98,10 @@ where
     /// * `is_p2p` - If true, enables merge tracking for P2P synchronization.
     ///   Blocks put in P2P mode are initially marked as "unmerged"
     ///   until explicitly merged via `mark_as_merged`.
-    pub fn new(store: Arc<S>, is_p2p: bool) -> Self {
+    pub fn new<S>(store: Arc<S>, is_p2p: bool) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
             store: InternalBlockstore::new(store, is_p2p),
             rehash: AtomicBool::new(false),
@@ -128,7 +122,7 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: BlockstoreCall<S, Fut> + Send + 'static,
+        F: BlockstoreCall<Fut> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -146,7 +140,7 @@ where
     #[cfg(target_arch = "wasm32")]
     async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: BlockstoreCall<S, Fut>,
+        F: BlockstoreCall<Fut>,
         Fut: std::future::Future<Output = Result<T>>,
     {
         call(self.store.clone()).await
@@ -225,10 +219,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> Blockstore for DefraBlockstore<S>
-where
-    S: Store + 'static,
-{
+impl Blockstore for DefraBlockstore {
     #[instrument(level = "trace", skip(self))]
     async fn get(&self, cid: &Cid) -> Result<Option<Bytes>> {
         let at = *cid;
@@ -361,10 +352,7 @@ fn block_txn(txn: &dyn storage::corekv::Txn) -> Result<&BlockstoreTxn> {
 }
 
 /// Every block's CID, skipping the merge markers.
-async fn all_cids<S>(store: &InternalBlockstore<S>) -> Result<Vec<Cid>>
-where
-    S: Store,
-{
+async fn all_cids(store: &InternalBlockstore) -> Result<Vec<Cid>> {
     let txn = store.new_txn(true).await?;
 
     // Iterate all keys that don't start with merge prefix
@@ -399,15 +387,9 @@ where
 #[path = "placed_tests.rs"]
 mod placed_tests;
 
-trait BlockstoreCall<S, Output>: FnOnce(InternalBlockstore<S>) -> Output
-where
-    S: Store,
-{
-}
+trait BlockstoreCall<Output>: FnOnce(InternalBlockstore) -> Output {}
 
-impl<Call, S, Output> BlockstoreCall<S, Output> for Call
-where
-    S: Store,
-    Call: FnOnce(InternalBlockstore<S>) -> Output + ?Sized,
+impl<Call, Output> BlockstoreCall<Output> for Call where
+    Call: FnOnce(InternalBlockstore) -> Output + ?Sized
 {
 }

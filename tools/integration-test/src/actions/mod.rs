@@ -169,6 +169,7 @@ client_actions! {
         ExportBackup,
         GetCollections,
         GetNACStatus,
+        GetNodeIdentity,
         HttpAuth,
         ImportBackup,
         IntrospectionRequest,
@@ -207,6 +208,7 @@ client_actions! {
     shared: [
         ParkedChunkReplay,
         LensFile,
+        CorruptCollectionDefinition,
         StartCliHub,
         StopCliHub,
         WaitForCliHubRefusal,
@@ -242,7 +244,6 @@ client_actions! {
         Close,
         CrashCommit,
         EmbeddingModel,
-        GetNodeIdentity,
         ListAllEncryptedIndexes,
         NewNode,
         NodeVersion,

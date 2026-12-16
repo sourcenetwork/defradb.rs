@@ -31,7 +31,6 @@ use async_trait::async_trait;
 use document::Document;
 use lens::{TargetedHistoryLink, TransformStore};
 use query::runner::{DocFetcher, FetchByIdsResult};
-use storage::corekv::Store;
 
 use crate::database::DB;
 use crate::txn::held::Held;
@@ -71,12 +70,9 @@ impl FetcherCaches {
 /// When documents are fetched from older schema versions, they are
 /// transformed to the current (target) schema version using registered
 /// lens migrations.
-pub struct LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
-    txn: Held<S>,
+pub struct LensedDocFetcher {
+    db: Arc<DB>,
+    txn: Held,
     #[allow(dead_code)]
     lens_store: Arc<dyn TransformStore>,
     /// What the fetcher derived from its transaction's schema, shared with
@@ -88,10 +84,7 @@ where
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
 }
 
-impl<S> LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedDocFetcher {
     /// Seed the per-version history cache directly.
     pub async fn insert_history(&self, key: String, history: History) {
         let generation = self.caches.history.generation();
@@ -107,7 +100,7 @@ where
     /// * `txn` - The database transaction
     /// * `lens_store` - The lens transform store for applying migrations
     #[allow(dead_code)]
-    pub fn new(db: Arc<DB<S>>, txn: DbTxn<S>, lens_store: Arc<dyn TransformStore>) -> Self {
+    pub fn new(db: Arc<DB>, txn: DbTxn, lens_store: Arc<dyn TransformStore>) -> Self {
         Self::with_held(
             db,
             Held::new(Arc::new(txn)),
@@ -119,8 +112,8 @@ where
     /// A fetcher over a transaction lent to it, with what its earlier
     /// requests derived: whoever lent the transaction keeps it.
     pub(crate) fn lent(
-        db: Arc<DB<S>>,
-        txn: &LentTxn<S>,
+        db: Arc<DB>,
+        txn: &LentTxn,
         lens_store: Arc<dyn TransformStore>,
         caches: FetcherCaches,
     ) -> Self {
@@ -128,8 +121,8 @@ where
     }
 
     fn with_held(
-        db: Arc<DB<S>>,
-        txn: Held<S>,
+        db: Arc<DB>,
+        txn: Held,
         lens_store: Arc<dyn TransformStore>,
         caches: FetcherCaches,
     ) -> Self {
@@ -154,8 +147,8 @@ where
 
     /// Create a fetcher for a mutation whose read dependencies are known.
     pub fn new_projected(
-        db: Arc<DB<S>>,
-        txn: DbTxn<S>,
+        db: Arc<DB>,
+        txn: DbTxn,
         lens_store: Arc<dyn TransformStore>,
         fields: rapidhash::RapidHashSet<String>,
     ) -> Self {
@@ -186,7 +179,7 @@ where
     /// Take the transaction out of the fetcher (for commit/discard). `None`
     /// once it was taken, or while another handle (a stream it opened) still
     /// holds it.
-    pub async fn take_txn(&self) -> Option<DbTxn<S>> {
+    pub async fn take_txn(&self) -> Option<DbTxn> {
         self.txn.take()
     }
 
@@ -196,7 +189,7 @@ where
     }
 
     /// The transaction, for an operation or another handle to share.
-    pub(crate) fn shared_txn(&self) -> query::error::Result<LentTxn<S>> {
+    pub(crate) fn shared_txn(&self) -> query::error::Result<LentTxn> {
         self.txn
             .get()
             .ok_or_else(|| query::error::QueryError::execution("transaction already consumed"))
@@ -213,10 +206,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocFetcher for LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl DocFetcher for LensedDocFetcher {
     #[allow(clippy::too_many_arguments)]
     async fn change_node_admin_relationship(
         &self,
@@ -299,6 +289,77 @@ where
         nac.decide_bound_in_txn(view, identity, permissions, require_active)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
+    }
+
+    async fn check_verified_collection_permissions(
+        &self,
+        collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
+        let Some(nac) = self.db.nac_manager() else {
+            return Ok(Some(acp::nac::NodeDecision::Granted));
+        };
+        let txn = &*self.shared_txn()?;
+        let view = txn
+            .acpstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        let bound = nac
+            .decide_collection_bound_in_txn(view, collection_id, identity, permissions, false)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        if bound.is_none() && !nac.is_enabled().await {
+            return Ok(Some(acp::nac::NodeDecision::Granted));
+        }
+        Ok(bound)
+    }
+
+    fn nac_enabled(&self) -> bool {
+        self.db.nac_manager().is_some()
+    }
+
+    async fn check_collection_permissions(
+        &self,
+        collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
+        if self.db.nac_manager().is_none() {
+            return Ok(None);
+        }
+        let txn = &*self.shared_txn()?;
+        let view = txn
+            .acpstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        self.db
+            .decide_collection_permissions_in_txn(view, collection_id, Some(identity), permissions)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))
+    }
+
+    async fn check_bound_collection_permissions(
+        &self,
+        collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+        require_active: bool,
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
+        let Some(nac) = self.db.nac_manager() else {
+            return Ok(None);
+        };
+        let txn = &*self.shared_txn()?;
+        let view = txn
+            .acpstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        nac.decide_collection_bound_in_txn(
+            view,
+            collection_id,
+            identity,
+            permissions,
+            require_active,
+        )
+        .await
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
     async fn change_source_node_permission(
@@ -648,46 +709,8 @@ where
         field_name: &str,
         query: &str,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
-        use crate::collection::loader::get_collection_with_lazy_load_query;
-        use crate::index::IndexManager;
-
-        let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
-
-        let short_id = collection.resolved_root_id();
-        let index_manager = IndexManager::from_indexes(
-            short_id,
-            collection.schema(),
-            collection.write_indexes(),
-            collection.crdts(),
-        )
-        .map_err(|e| {
-            query::error::QueryError::execution(format!("failed to create index manager: {}", e))
-        })?;
-
-        let idx_name = collection.fulltext_index_for_query(field_name)?;
-        let ft_index = index_manager
-            .get_index(&idx_name)
-            .and_then(|idx| idx.as_fulltext())
-            .ok_or_else(|| {
-                query::error::QueryError::execution(format!(
-                    "fulltext index for field '{}' not found on collection '{}'",
-                    field_name, collection_name
-                ))
-            })?;
-
-        let scores = ft_index
-            .search_scored(&datastore, query)
+        crate::read::fulltext::search(&*self.shared_txn()?, collection_name, field_name, query)
             .await
-            .map_err(|e| {
-                query::error::QueryError::execution(format!("fulltext search error: {}", e))
-            })?;
-
-        crate::docid::map::resolve_doc_id_scores(&systemstore, scores)
-            .await
-            .map_err(|e| {
-                query::error::QueryError::execution(format!("doc ID resolution error: {}", e))
-            })
     }
 
     async fn get_by_index_scan(
@@ -895,7 +918,7 @@ where
         }
         let txn = self.shared_txn()?;
         let (collection, _, _) =
-            crate::collection::loader::get_collection_with_lazy_load_query(&*txn, collection_name)
+            crate::collection::loader::get_collection_with_lazy_load_query(&txn, collection_name)
                 .await?;
         if !crate::read::sagax_raw::raw_stream_matches(&collection, expected_version_id) {
             return Ok(None);
@@ -929,7 +952,7 @@ where
         }
         let txn = self.shared_txn()?;
         let (collection, _, _) =
-            crate::collection::loader::get_collection_with_lazy_load_query(&*txn, collection_name)
+            crate::collection::loader::get_collection_with_lazy_load_query(&txn, collection_name)
                 .await?;
         if !crate::read::sagax_raw::raw_stream_matches(&collection, expected_version_id) {
             return Ok(None);

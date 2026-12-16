@@ -3,7 +3,6 @@
 use datastore::NamespaceView;
 use document::{DocID, NormalValue};
 use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD};
-use storage::corekv::Store;
 
 use crate::chunk::split::split;
 use crate::collection::Collection;
@@ -34,17 +33,14 @@ pub(crate) enum DeleteVerdict {
 
 /// Whether a peer's delete of a chunk merges, waits or is dropped.
 // Chunks go only with their parent, so a chunk its text uses stays.
-pub(crate) async fn delete_verdict<S>(
-    db: &DB<S>,
+pub(crate) async fn delete_verdict(
+    db: &DB,
     datastore: &NamespaceView,
     systemstore: &NamespaceView,
     chunks_col: &Collection,
     chunk_short_id: u64,
     chunk_id: &DocID,
-) -> Result<DeleteVerdict>
-where
-    S: Store,
-{
+) -> Result<DeleteVerdict> {
     let Some(chunk) = chunks_col
         .get_with_datastore(datastore, chunk_short_id, chunk_id)
         .await?
@@ -99,17 +95,14 @@ where
 
 /// The state of the parent `parent_id` of a chunk of `chunks_col` with `hash`.
 /// It reads only the chunked field, so an edit of another field does not conflict.
-pub(crate) async fn parent_state<S>(
-    db: &DB<S>,
+pub(crate) async fn parent_state(
+    db: &DB,
     datastore: &NamespaceView,
     systemstore: &NamespaceView,
     chunks_col: &Collection,
     parent_id: &str,
     hash: &str,
-) -> Result<ParentState>
-where
-    S: Store,
-{
+) -> Result<ParentState> {
     let Some(parent_col) = super::access::parent_collection(db, chunks_col.schema())? else {
         return Ok(ParentState::UnknownCollection);
     };

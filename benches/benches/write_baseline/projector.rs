@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use db::{DocumentMutationContext, DocumentMutationProjector, DB};
-use storage::RegolithStore;
 
 struct EmptyProjector;
 
@@ -34,7 +33,7 @@ pub fn requested() -> bool {
 }
 
 /// Install the empty projector on `db` before it serves requests.
-pub fn install(db: &Arc<DB<RegolithStore>>) {
+pub fn install(db: &Arc<DB>) {
     db.set_document_projector(
         Arc::new(EmptyProjector),
         Arc::new(acp::LocalDocumentACP::new(Arc::new(

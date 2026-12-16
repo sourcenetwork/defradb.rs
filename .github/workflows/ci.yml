@@ -86,24 +86,49 @@ jobs:
             const deadline = Date.now() + 10 * 60 * 1000;
             const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
             for (const workflow of ['ci-macos.yml', 'perf-pr.yml', 'native-consumer.yml']) {
-              let run = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: workflow, head_sha: sha, event: 'pull_request', per_page: 1 })).data.workflow_runs[0];
-              if (!run) continue;
-              // Only a finished run can be re-run; its approval check ends within seconds.
-              while (run.status !== 'completed' && Date.now() < deadline) {
-                await sleep(10000);
-                run = (await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: run.id })).data;
+              // A label that qualifies nothing starts a run of its own that has no
+              // approval gate, and that run becomes the newest one: the run still
+              // waiting for approval is then an older run of the same head, so walk
+              // back through them instead of giving up on the newest. A run whose
+              // gate already passed was approved: nothing older needs starting, so
+              // the walk stops there, even while that run is still going.
+              let unfinished = null;
+              const waiting = async (candidate) => {
+                let run = candidate;
+                for (;;) {
+                  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 });
+                  const gate = jobs.find((j) => j.name.startsWith('Wait for CI approval'));
+                  // The gate's check ends within seconds of the run starting; a skipped gate is a run that has none.
+                  if (gate?.status === 'completed' && gate.conclusion !== 'skipped') {
+                    const notes = await github.paginate(github.rest.checks.listAnnotations, { ...context.repo, check_run_id: gate.id });
+                    if (!notes.some((a) => a.title === 'Waiting for CI approval')) return 'approved';
+                    // Only a finished run can be re-run.
+                    if (run.status === 'completed') return run;
+                  } else if (run.status === 'completed') {
+                    return null;
+                  }
+                  if (Date.now() >= deadline) {
+                    unfinished = unfinished ?? run.id;
+                    return null;
+                  }
+                  await sleep(10000);
+                  run = (await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: run.id })).data;
+                }
+              };
+              const runs = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: workflow, head_sha: sha, event: 'pull_request', per_page: 20 })).data.workflow_runs;
+              let found = null;
+              for (const candidate of runs) {
+                found = await waiting(candidate);
+                if (found || Date.now() >= deadline) break;
               }
-              if (run.status !== 'completed') {
-                core.warning(`${workflow} run ${run.id} did not finish; re-run it by hand`);
+              if (found === 'approved') {
+                core.info(`${workflow}: a run of this head was already approved`);
                 continue;
               }
-              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 });
-              const gate = jobs.find((j) => j.name.startsWith('Wait for CI approval'));
-              if (!gate) continue;
-              const notes = await github.paginate(github.rest.checks.listAnnotations, { ...context.repo, check_run_id: gate.id });
-              if (!notes.some((a) => a.title === 'Waiting for CI approval')) continue;
-              await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: run.id });
-              core.info(`re-ran ${workflow} run ${run.id}`);
+              if (!found && unfinished) core.warning(`${workflow} run ${unfinished} did not finish; re-run it by hand`);
+              if (!found) continue;
+              await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: found.id });
+              core.info(`re-ran ${workflow} run ${found.id}`);
             }
 
   ci-scope:
@@ -119,8 +144,9 @@ jobs:
       pull-requests: read
     outputs:
       full: ${{ steps.decide.outputs.full }}
-      reused: ${{ steps.decide.outputs.reused }}
-      code_shape_reused: ${{ steps.decide.outputs.code_shape_reused }}
+      single: ${{ steps.decide.outputs.single }}
+      fast: ${{ steps.decide.outputs.fast }}
+      code_shape: ${{ steps.decide.outputs.code_shape }}
       tree: ${{ steps.decide.outputs.tree }}
       heavy: ${{ steps.decide.outputs.heavy }}
       testo_clients: ${{ steps.decide.outputs.testo_clients }}
@@ -128,9 +154,12 @@ jobs:
       integration_matrix: ${{ steps.decide.outputs.integration_matrix }}
       io_variants: ${{ steps.decide.outputs.io_variants }}
       run: ${{ steps.decide.outputs.run }}
+      compiler_cache: ${{ steps.decide.outputs.compiler_cache }}
     steps:
       - id: decide
         uses: actions/github-script@v9
+        env:
+          COMPILER_CACHE: ${{ vars.COMPILER_CACHE }}
         with:
           script: |
             const pr = context.eventName === 'pull_request';
@@ -138,6 +167,11 @@ jobs:
             // and ci:full runs all of them. queue-failure-labels.yml adds the
             // label of each job that ejected the pull request from the queue.
             const labels = pr ? context.payload.pull_request.labels.map((l) => l.name) : [];
+            // A single pull request runs only Merge gate's own review checks. The
+            // batch carrying it, or the queue, runs the suite for it once. perf-pr.yml
+            // and native-consumer.yml repeat this predicate for their own suites.
+            const batch = pr && /^fredcarle\/chore\/batch-/.test(context.payload.pull_request.head.ref);
+            const single = pr && !batch && !labels.some((l) => l.startsWith('ci:'));
             // The tree this run tests. A pull request run tests its head merged with
             // its base, which is not always the head's own tree.
             const tree = async (sha) => (await github.rest.git.getCommit({ ...context.repo, commit_sha: sha })).data.tree.sha;
@@ -178,28 +212,36 @@ jobs:
             }
             const heavy = !reused && (!pr || labels.includes('ci:full'));
             const want = (job) => heavy || labels.includes(`ci:${job}`);
-            let full = !reused;
-            // A labelled pull request runs its jobs wherever it sits in a stack.
-            if (pr && !labels.some((l) => l.startsWith('ci:'))) {
-              const stack = context.payload.pull_request && context.payload.pull_request.stack;
-              if (stack) {
-                const isTip = stack.position === stack.size;
-                const isLowest = stack.base && stack.base.ref === context.payload.pull_request.base.ref;
-                full = isTip || isLowest;
-                core.info(`stack #${stack.number} pos ${stack.position}/${stack.size} full=${full}`);
-              }
-            }
+            // A labelled pull request runs its jobs wherever it sits in a stack. A
+            // single pull request, one in the middle of a stack included, runs no
+            // suite at all, so its position in the stack decides nothing.
+            const full = !reused && !single;
+            // Every gate below is a plain boolean, so a skipped job is a job the
+            // scope did not ask for, whenever it was skipped. `fast` is the cheap
+            // checks (lint, dependency checks, docs, OpenAPI); `full` is the tree
+            // jobs (unit tests, binaries, testo); `code_shape` the lint tools. A
+            // single pull request asks for none of them: only Merge gate's own
+            // checks, Format and scripts, and C API compatibility, which all
+            // compile nothing.
+            const fast = !reused && !single;
+            const codeShape = !codeShapeReused && !single;
+            core.setOutput('single', single ? 'true' : 'false');
+            core.setOutput('fast', fast ? 'true' : 'false');
+            core.setOutput('code_shape', codeShape ? 'true' : 'false');
             core.setOutput('full', full ? 'true' : 'false');
-            core.setOutput('reused', reused ? 'true' : 'false');
-            core.setOutput('code_shape_reused', codeShapeReused ? 'true' : 'false');
-            // A pull request runs the fast checks (lint, dependency checks, unit
-            // tests, in-process testo); `ci:full` runs everything. The queue runs
-            // everything unless its tree already passed on the pull request.
+            // A pull request that runs CI runs the fast checks (lint, dependency
+            // checks, docs, OpenAPI) and the tree jobs (unit tests, in-process
+            // testo); `ci:full` adds the heavy ones. The queue runs everything
+            // unless its tree already passed on the pull request.
+            // The `cache:kache` label runs this pull request's builds through kache
+            // instead of sccache; the COMPILER_CACHE variable switches every run.
+            core.setOutput('compiler_cache', labels.includes('cache:kache') ? 'kache' : (process.env.COMPILER_CACHE || 'sccache'));
             core.setOutput('heavy', heavy ? 'true' : 'false');
             core.setOutput('run', JSON.stringify({
               feature_checks: want('feature-checks'),
               feature_tests: want('feature-tests'),
               wasm: want('wasm'),
+              car_format: want('car-format'),
               lean: want('lean'),
               conformance: want('conformance'),
               integration: want('integration'),
@@ -207,7 +249,9 @@ jobs:
 
             // A pull request runs testo through the in-process client, plain and
             // with every field indexed (the secondary-index multiplier), so a green
-            // pull request has run the scenarios; the queue runs every client.
+            // pull request has run the scenarios; the queue runs every client. The
+            // lanes a run does not ask for are named anyway: `include` must hold an
+            // entry, and a job whose `if` is false never starts one.
             const indexedClient = 'in-process-secondary-index';
             const testoClients = ['in-process', indexedClient, ...['rust-http', 'go-http', 'cli', 'legacy']
               .filter((client) => want(`testo-${client}`))];
@@ -241,28 +285,44 @@ jobs:
   code-shape:
     name: Code shape
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.code_shape_reused != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.code_shape == 'true' }}
     uses: ./.github/workflows/lint.yml
+
+  # Formatting and the tests of CI's own scripts: no build, so a hosted runner
+  # runs them, and a single pull request keeps them while it skips the suite.
+  format:
+    name: Format and scripts
+    needs: ci-scope
+    if: ${{ !cancelled() && !failure() && (needs.ci-scope.outputs.single == 'true' || needs.ci-scope.outputs.fast == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.3.6
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/start-waiting.test.ts
+      - run: python3 .github/scripts/test-ci-timings.py
+      - run: cargo fmt --all -- --check
 
   lint-default:
     name: Lint (default)
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.reused != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.fast == 'true' }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     steps:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
-      - uses: oven-sh/setup-bun@v2.2.0
-        with:
-          bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts
-      - run: cargo fmt --all -- --check
+          components: clippy
       - run: .github/scripts/install-linux-ci-deps.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE == 'true' }}
@@ -331,8 +391,10 @@ jobs:
         with:
           components: clippy
       - run: .github/scripts/install-linux-ci-deps.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: feature
@@ -343,14 +405,16 @@ jobs:
   dependency-checks:
     name: Dependency checks
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.reused != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.fast == 'true' }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     steps:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE == 'true' }}
@@ -365,15 +429,17 @@ jobs:
   docs:
     name: Docs
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.reused != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.fast == 'true' }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     steps:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: .github/scripts/install-linux-ci-deps.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: docs
@@ -438,7 +504,7 @@ jobs:
   openapi-snapshot:
     name: OpenAPI
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.reused != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.fast == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -457,8 +523,9 @@ jobs:
   lint:
     name: Lint
     needs: [ci-scope, lint-default, feature-checks, dependency-checks, docs, c-api, openapi-snapshot]
-    # A queue entry that reuses its pull request run already passed lint there.
-    if: always() && needs.ci-scope.outputs.reused != 'true'
+    # A queue entry that reuses its pull request run already passed lint there,
+    # and a single pull request runs none of the jobs this aggregates.
+    if: always() && needs.ci-scope.outputs.fast == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check lint results
@@ -487,6 +554,7 @@ jobs:
     uses: ./.github/workflows/unit-tests.yml
     with:
       os: linux
+      compiler-cache: ${{ needs.ci-scope.outputs.compiler_cache }}
 
   # The go-compat suite and the go-http testo client both run this binary, so a
   # run builds it at most once.
@@ -566,8 +634,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: .github/scripts/install-linux-ci-deps.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: integration-binaries
@@ -593,7 +663,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y expect
+      - run: bash .github/scripts/apt-update-without-nodesource.sh && sudo apt-get install -y expect
       - uses: actions/download-artifact@v8
         with:
           name: defra-ci-binaries
@@ -638,8 +708,10 @@ jobs:
         with:
           tool: cargo-nextest
       - run: .github/scripts/install-linux-ci-deps.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: integration-binaries
@@ -689,8 +761,10 @@ jobs:
           targets: wasm32-unknown-unknown
           components: clippy
       - run: .github/scripts/install-linux-ci-deps.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm
@@ -703,6 +777,8 @@ jobs:
         run: cargo clippy -p defra-wasm --target wasm32-unknown-unknown --no-default-features --all-targets -- -D warnings
       - name: Check Vera provider interfaces and delegation (wasm32)
         run: cargo check -p vera --target wasm32-unknown-unknown --lib
+      - name: Check the backup codec builds without zstd (wasm32)
+        run: cargo check -p car --target wasm32-unknown-unknown
       - name: Install wasm-pack
         run: command -v wasm-pack >/dev/null 2>&1 || cargo install wasm-pack --locked
       - name: Build WASM
@@ -729,6 +805,51 @@ jobs:
           fi
           grep -qE "^test result: ok\. [1-9][0-9]* passed" wasm-test.log
 
+  # A backup file is a CAR a go-car reader must accept and a zstd reader must
+  # decompress: the sample the crate writes is decompressed with `zstd -d` and
+  # listed with go-car's `car`, and the block count must be the one the sample
+  # test asserts. Cheap on purpose: one test, one Go install, no node.
+  car-format:
+    name: CAR format check
+    needs: ci-scope
+    if: ${{ !cancelled() && !failure() && fromJson(needs.ci-scope.outputs.run).car_format }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/setup-go@v7
+        with:
+          # The go-car command module declares `go 1.23.10`.
+          go-version: '1.26'
+      - name: Install zstd
+        run: command -v zstd >/dev/null 2>&1 || sudo apt-get install -y zstd
+      - name: Install go-car
+        run: go install github.com/ipld/go-car/cmd/car@v0.0.0-20251008063306-8a3d8c3186dd
+      - name: Write the sample backup
+        env:
+          CAR_SAMPLE_OUT: ${{ runner.temp }}/sample.car
+        run: cargo nextest run --cargo-profile super-dev -p car --test sample
+      - name: Check the file is a zstd CAR go-car reads
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/sample.car"
+          zstd -d -c "$file" > "$file.car"
+          "$(go env GOPATH)/bin/car" verify "$file.car"
+          listed="$("$(go env GOPATH)/bin/car" ls "$file.car" | wc -l)"
+          expected="$(cat "$file.sections")"
+          test "$listed" = "$expected"
+          # The one root go-car reads is the backup header record's CID, the
+          # one the sample wrote beside the file.
+          root="$("$(go env GOPATH)/bin/car" root "$file.car")"
+          test "$root" = "$(cat "$file.root")"
+          # Joining independent frames is the format's point, so a one-frame
+          # sample would prove nothing.
+          frames="$(cat "$file.frames")"
+          test "$frames" -gt 1
+
   lean-conformance:
     name: Lean Conformance
     needs: ci-scope
@@ -752,8 +873,10 @@ jobs:
           java-version: '21'
       - name: Check TLA ownership and convergence models
         run: proofs/tla/run-all.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: lean-conformance
@@ -825,8 +948,10 @@ jobs:
         with:
           tool: cargo-nextest
       - run: .github/scripts/install-linux-ci-deps.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: integration
@@ -871,8 +996,10 @@ jobs:
         with:
           tool: cargo-nextest
       - run: .github/scripts/install-linux-ci-deps.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: integration
@@ -990,8 +1117,10 @@ jobs:
         with:
           tool: cargo-nextest
       - run: .github/scripts/install-linux-ci-deps.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: integration
@@ -1216,6 +1345,7 @@ jobs:
     needs:
       - ci-scope
       - code-shape
+      - format
       - lint-default
       - feature-checks
       - dependency-checks
@@ -1230,6 +1360,7 @@ jobs:
       - build
       - feature-tests
       - wasm-check
+      - car-format
       - lean-conformance
       - conformance
       - integration
@@ -1269,63 +1400,27 @@ jobs:
               if (['admin', 'maintain', 'write'].includes(level)) blocking.push(login);
             }
             core.setOutput('changes_requested', blocking.join(','));
-      # The queue rebase-merges (#3325), so each commit of a pull request lands on
-      # main as it is. A pull request with one commit lands it under its title. A
-      # batch carries several pull requests, one commit each, and each commit names
-      # the one it carries as "<title> (#N)". A carried pull request is either still
-      # open or already merged into the batch's own branch. A commit ending in the
-      # batch's own number is a fix the batch makes. Only the subjects are checked:
-      # the batch's reviewer approves what each commit carries.
-      - id: commits
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v9
-        with:
-          script: |
-            // A rerun keeps the payload of the event that started the run, so read the
-            // current title.
-            const pr = (await github.rest.pulls.get({ ...context.repo, pull_number: context.payload.pull_request.number })).data;
-            const commits = await github.paginate(github.rest.pulls.listCommits, { ...context.repo, pull_number: pr.number, per_page: 100 });
-            const subject = (c) => c.commit.message.split('\n')[0];
-            const problems = [];
-            if (commits.length === 1) {
-              const got = subject(commits[0]);
-              if (got !== pr.title && got !== `${pr.title} (#${pr.number})`) problems.push(`the commit subject "${got}" is not the title "${pr.title}"`);
-            } else {
-              const seen = new Set();
-              for (const c of commits) {
-                const got = subject(c);
-                const m = got.match(/^(.+) \(#(\d+)\)$/);
-                if (!m) { problems.push(`${c.sha.slice(0, 9)} "${got}" names no pull request; squash to one commit, or end each subject with (#N)`); continue; }
-                const [, title, n] = m;
-                const number = Number(n);
-                if (number === pr.number) continue;
-                if (seen.has(number)) { problems.push(`${c.sha.slice(0, 9)} repeats #${n}`); continue; }
-                seen.add(number);
-                const carried = await github.rest.pulls.get({ ...context.repo, pull_number: number }).then((r) => r.data, () => null);
-                const intoBatch = carried && carried.merged && carried.base.ref === pr.head.ref;
-                if (!carried || !(carried.state === 'open' || intoBatch)) { problems.push(`#${n} is neither open nor merged into ${pr.head.ref}`); continue; }
-                if (carried.title !== title) problems.push(`${c.sha.slice(0, 9)} title "${title}" is not #${n}'s "${carried.title}"`);
-              }
-            }
-            core.setOutput('problems', problems.join('; '));
       - name: Check every queue job
         env:
+          SINGLE: ${{ needs.ci-scope.outputs.single }}
           FULL: ${{ needs.ci-scope.outputs.full }}
-          FAST: ${{ needs.ci-scope.outputs.reused != 'true' }}
+          FAST: ${{ needs.ci-scope.outputs.fast }}
           HEAVY: ${{ needs.ci-scope.outputs.heavy }}
           TREE: ${{ needs.ci-scope.outputs.tree }}
-          RUN_TESTO: ${{ needs.ci-scope.outputs.full == 'true' }}
-          RUN_CODE_SHAPE: ${{ needs.ci-scope.outputs.code_shape_reused != 'true' }}
+          RUN_TESTO: ${{ needs.ci-scope.outputs.full }}
+          RUN_CODE_SHAPE: ${{ needs.ci-scope.outputs.code_shape }}
+          RUN_FORMAT: ${{ needs.ci-scope.outputs.single == 'true' || needs.ci-scope.outputs.fast == 'true' }}
           CHANGES_REQUESTED: ${{ steps.reviews.outputs.changes_requested }}
-          COMMIT_PROBLEMS: ${{ steps.commits.outputs.problems }}
           RUN_FEATURE_CHECKS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_checks }}
           RUN_FEATURE_TESTS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_tests }}
           RUN_WASM: ${{ fromJson(needs.ci-scope.outputs.run || '{}').wasm }}
+          RUN_CAR_FORMAT: ${{ fromJson(needs.ci-scope.outputs.run || '{}').car_format }}
           RUN_LEAN: ${{ fromJson(needs.ci-scope.outputs.run || '{}').lean }}
           RUN_CONFORMANCE: ${{ fromJson(needs.ci-scope.outputs.run || '{}').conformance }}
           RUN_INTEGRATION: ${{ fromJson(needs.ci-scope.outputs.run || '{}').integration }}
           CI_SCOPE: ${{ needs.ci-scope.result }}
           CODE_SHAPE: ${{ needs.code-shape.result }}
+          FORMAT: ${{ needs.format.result }}
           LINT_DEFAULT: ${{ needs.lint-default.result }}
           FEATURE_CHECKS: ${{ needs.feature-checks.result }}
           DEPENDENCY_CHECKS: ${{ needs.dependency-checks.result }}
@@ -1340,6 +1435,7 @@ jobs:
           BUILD: ${{ needs.build.result }}
           FEATURE_TESTS: ${{ needs.feature-tests.result }}
           WASM: ${{ needs.wasm-check.result }}
+          CAR_FORMAT: ${{ needs.car-format.result }}
           LEAN: ${{ needs.lean-conformance.result }}
           CONFORMANCE: ${{ needs.conformance.result }}
           INTEGRATION: ${{ needs.integration.result }}
@@ -1361,6 +1457,7 @@ jobs:
 
           check "CI scope" "$CI_SCOPE" true
           check "Code shape" "$CODE_SHAPE" "$RUN_CODE_SHAPE"
+          check "Format and scripts" "$FORMAT" "$RUN_FORMAT"
           check "Lint (default)" "$LINT_DEFAULT" "$FAST"
           check "Feature checks" "$FEATURE_CHECKS" "$RUN_FEATURE_CHECKS"
           check "Dependency checks" "$DEPENDENCY_CHECKS" "$FAST"
@@ -1375,19 +1472,21 @@ jobs:
           check "Build & Test" "$BUILD" "$FULL"
           check "Feature tests" "$FEATURE_TESTS" "$RUN_FEATURE_TESTS"
           check "WASM Build Check" "$WASM" "$RUN_WASM"
+          check "CAR format check" "$CAR_FORMAT" "$RUN_CAR_FORMAT"
           check "Lean Conformance" "$LEAN" "$RUN_LEAN"
           check "Conformance" "$CONFORMANCE" "$RUN_CONFORMANCE"
           check "Integration" "$INTEGRATION" "$RUN_INTEGRATION"
           check "Build testo archive" "$TESTO_ARCHIVE" "$RUN_TESTO"
           check "Testo" "$TESTO" "$RUN_TESTO"
           check "Testo summary" "$TESTO_SUMMARY" "$RUN_TESTO"
-          if [ -n "$COMMIT_PROBLEMS" ]; then
-            echo "::error::Commits can't be rebase-merged: $COMMIT_PROBLEMS"
-            failed=1
-          fi
           if [ -n "$CHANGES_REQUESTED" ]; then
             echo "::error::Changes requested by $CHANGES_REQUESTED; merging waits for their approval or a dismissal"
             failed=1
+          fi
+          # A single pull request runs none of the suite, so the gate says so
+          # rather than leaving the skipped checks unexplained.
+          if [ "$failed" = 0 ] && [ "$SINGLE" = true ]; then
+            echo "::notice title=Single pull request::the suite runs on the batch carrying this pull request, or in the merge queue; add ci:full to run it here"
           fi
           # The notice names the tree this run tested; a queue entry with that tree skips the heavy suite.
           if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ]; then

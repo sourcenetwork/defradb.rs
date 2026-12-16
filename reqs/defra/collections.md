@@ -409,6 +409,18 @@ Truncating an empty collection, or the same collection twice, succeeds; truncati
 
 Truncating an indexed collection removes its documents and leaves the documents, collection definitions and indexes of every other collection intact, including when legacy index prefixes overlap other datastore key families.
 
+# `defra.collection.truncate.deferred_indexes`: Truncate cleans up indexes without losing surviving deferred work
+
+- **Parents:** ["go.collection.truncate"]
+- **Scenarios:** ["truncate_deferred_indexes::filtered_truncate_keeps_a_surviving_counters_latest_value", "truncate_deferred_indexes::full_truncate_resets_fulltext_and_vector_search", "db::index::deferred::lifecycle_tests::cleanup_keeps_a_surviving_documents_deferred_work"]
+- **Scope:** "client behavior: in-process, Rust HTTP and CLI; pending key preservation: database lifecycle test"
+
+After a filtered truncate, an unmatched counter is searchable by its latest indexed value, not its former value.
+
+During full truncate cleanup, position records and pending writes for documents no longer present are removed. Work still pending for a document that exists when cleanup checks it keeps its original keys.
+
+On a collection with `@fulltext` and a vector index, a full truncate leaves no text or vector matches and resets the BM25 corpus. Adding a single document after the truncate scores it as if it were the only document ever indexed and makes only its new vector available to similarity search.
+
 # `go.collection.truncate.re_add`: Re-adding documents after truncate
 
 - **Parents:** ["go.collection.truncate"]
@@ -498,9 +510,11 @@ The browser client's `getCollections()` returns data-only `client.CollectionVers
 
 # `defra.collection_version.merge_reindex_settlement`: Off-version merges settle their indexes after commit
 
-- **Scenarios:** ["index::owed_reindex::off_version_merge_settles_indexes", "index::owed_reindex::maintenance_retries_a_failed_rebuild_without_another_schema_change"]
+- **Scenarios:** ["index::owed_reindex::off_version_merge_settles_indexes", "index::owed_reindex::off_version_merge_rebuilds_a_fulltext_only_index", "index::owed_reindex::maintenance_retries_a_failed_rebuild_without_another_schema_change"]
 
 An off-version merge across a lens commits before rebuilding the active collection's indexes. At most one settlement rebuild runs per collection, and each turn attempts one token. A newer owed token re-arms maintenance rather than starting a parallel rebuild; completion clears only its own token. Failure does not fail the committed merge: debt survives, and periodic maintenance and reopening retry it. A unique-index clash records the failure and resets page progress, and automatic retries of that clash are spaced by at least one minute. Once settlement succeeds, indexed filters use the rebuilt index without another schema change or restart.
+
+Even when the active version has only a full-text index, the merge owes a rebuild. After settlement, BM25 finds terms introduced by the lens and no longer finds terms it replaced. An encrypted index alone does not require this rebuild.
 
 # `defra.collection_version.define.if_missing`: Adding collections only when they are missing
 
@@ -603,3 +617,15 @@ its own: once a window closes, the view's rows appear without `RefreshViews`.
 The job idles when no cached collection declares a downsample interval, and a
 collection that starts declaring one — added after a period with none — is
 picked up by the running job, not only by a node that started with it.
+
+# `defra.downsample.sum.integer_window`: Integer downsample sums use the completed window total
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::integer_window_sum_is_exact_after_an_out_of_range_prefix", "downsample_windows::wide_integer_window_sum_is_stored_only_by_a_float_target"]
+
+A downsample window of `Int` samples stores the exact sum in an `Int` target
+when the completed total fits, even if an intermediate total did not fit.
+When the completed total is outside the signed 64-bit range, a `Float`
+target stores that total rounded to its floating-point precision. Creating
+an `Int` target over an existing such window fails with
+`downsample field '<view>.sum' can not store floating-point values`.

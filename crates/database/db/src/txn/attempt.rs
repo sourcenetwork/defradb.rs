@@ -11,36 +11,26 @@ use storage::corekv::{
 use crate::txn::{DbTxn, LentTxn};
 use crate::{Error, Result};
 
-struct DbAttempt<S, F, E>
-where
-    S: Store,
-{
-    db: Arc<crate::database::DB<S>>,
+struct DbAttempt<F, E> {
+    db: Arc<crate::database::DB>,
     run: F,
     ends: std::marker::PhantomData<fn() -> E>,
 }
 
-struct DbAttemptMut<S, F>
-where
-    S: Store,
-{
-    db: Arc<crate::database::DB<S>>,
+struct DbAttemptMut<F> {
+    db: Arc<crate::database::DB>,
     run: F,
 }
 
-struct DbAttemptWithTxn<S, F, E>
-where
-    S: Store,
-{
-    db: Arc<crate::database::DB<S>>,
+struct DbAttemptWithTxn<F, E> {
+    db: Arc<crate::database::DB>,
     run: F,
     ends: std::marker::PhantomData<fn() -> E>,
 }
 
-impl<S, F, T, E> RetryAttemptFn for DbAttempt<S, F, E>
+impl<F, T, E> RetryAttemptFn for DbAttempt<F, E>
 where
-    S: Store + 'static,
-    F: MaybeSend + DbAttemptCallback<DbTxn<S>, E, Value = T>,
+    F: MaybeSend + DbAttemptCallback<DbTxn, E, Value = T>,
     T: Send + 'static,
     E: MaybeSend + 'static,
 {
@@ -66,10 +56,9 @@ where
     }
 }
 
-impl<S, F, T> RetryAttemptFn for DbAttemptMut<S, F>
+impl<F, T> RetryAttemptFn for DbAttemptMut<F>
 where
-    S: Store + 'static,
-    F: MaybeSend + DbAttemptMutCallback<DbTxn<S>, Value = T>,
+    F: MaybeSend + DbAttemptMutCallback<DbTxn, Value = T>,
     T: Send + 'static,
 {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
@@ -94,17 +83,16 @@ where
     }
 }
 
-impl<S, F, T, E> RetryAttemptFn for DbAttemptWithTxn<S, F, E>
+impl<F, T, E> RetryAttemptFn for DbAttemptWithTxn<F, E>
 where
-    S: Store + 'static,
-    F: MaybeSend + DbAttemptCallback<LentTxn<S>, E, Value = T>,
+    F: MaybeSend + DbAttemptCallback<LentTxn, E, Value = T>,
     E: Send + 'static,
     T: Send + 'static,
 {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;
-            let txn: LentTxn<S> = Arc::new(self.db.new_db_txn(
+            let txn: LentTxn = Arc::new(self.db.new_db_txn(
                 datastore::BasicTxn::from_retry_attempt_io(io, 0, self.db.crdts().clone()),
             ));
             let value = (self.run)(&txn)
@@ -124,15 +112,12 @@ where
     }
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// Run `run` in an engine-retried transaction under the node's retry
     /// policy, and return what the attempt that committed returned.
     pub(crate) async fn transact_db<T, F>(self: &Arc<Self>, run: F) -> Result<T>
     where
-        F: MaybeSend + 'static + DbAttemptCallback<DbTxn<S>, Error, Value = T>,
+        F: MaybeSend + 'static + DbAttemptCallback<DbTxn, Error, Value = T>,
         T: Send + 'static,
     {
         self.transact_db_or_end(run).await
@@ -145,7 +130,7 @@ where
         run: F,
     ) -> std::result::Result<T, E>
     where
-        F: MaybeSend + 'static + DbAttemptCallback<DbTxn<S>, E, Value = T>,
+        F: MaybeSend + 'static + DbAttemptCallback<DbTxn, E, Value = T>,
         T: Send + 'static,
         E: From<Error> + MaybeSend + 'static,
     {
@@ -172,7 +157,7 @@ where
     /// attempt's [`DbTxn`], returning what the committing attempt returned.
     pub(crate) async fn transact_db_mut<T, F>(self: &Arc<Self>, run: F) -> Result<T>
     where
-        F: MaybeSend + 'static + DbAttemptMutCallback<DbTxn<S>, Value = T>,
+        F: MaybeSend + 'static + DbAttemptMutCallback<DbTxn, Value = T>,
         T: Send + 'static,
     {
         let attempt = DbAttemptMut {
@@ -201,7 +186,7 @@ where
         run: F,
     ) -> std::result::Result<T, E>
     where
-        F: MaybeSend + 'static + DbAttemptCallback<LentTxn<S>, E, Value = T>,
+        F: MaybeSend + 'static + DbAttemptCallback<LentTxn, E, Value = T>,
         E: From<Error> + Send + 'static,
         T: Send + 'static,
     {

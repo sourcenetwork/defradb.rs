@@ -33,7 +33,7 @@ fn materialized(name: &str) -> CollectionVersion {
 }
 
 /// A database holding `Orders` and the materialized view `name` over it.
-async fn with_view(name: &str) -> std::sync::Arc<db::DB<storage::backends::RegolithStore>> {
+async fn with_view(name: &str) -> std::sync::Arc<db::DB> {
     let db = std::sync::Arc::new(
         db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
             .await

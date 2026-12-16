@@ -8,12 +8,12 @@ use crate::sync::car::{
 /// Records every payload read so a test can prove an authorization decision
 /// was made without one.
 struct ReadCountingBlockstore {
-    inner: Arc<DefraBlockstore<RegolithStore>>,
+    inner: Arc<DefraBlockstore>,
     reads: regolith::sync::HopscotchMap<Cid, Arc<AtomicUsize>, rapidhash::fast::RandomState>,
 }
 
 impl ReadCountingBlockstore {
-    fn new(inner: Arc<DefraBlockstore<RegolithStore>>) -> Arc<Self> {
+    fn new(inner: Arc<DefraBlockstore>) -> Arc<Self> {
         Arc::new(Self {
             inner,
             reads: regolith::sync::HopscotchMap::with_hasher(

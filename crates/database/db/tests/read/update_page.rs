@@ -11,10 +11,12 @@ use storage::RegolithStore;
 
 const UPDATES: usize = 8;
 
-type Db = Arc<DB<CountingStore<RegolithStore>>>;
+type Store = CountingStore<RegolithStore>;
+type Db = (Arc<DB>, Arc<Store>);
 
 async fn updated_document() -> Db {
-    let db = Arc::new(DB::new(CountingStore::new(RegolithStore::in_memory().unwrap())).unwrap());
+    let store = Arc::new(CountingStore::new(RegolithStore::in_memory().unwrap()));
+    let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await
         .unwrap();
@@ -31,16 +33,15 @@ async fn updated_document() -> Db {
             .await
             .unwrap();
     }
-    db
+    (db, store)
 }
 
 /// The point reads, scanned keys and journal scans of one page of `limit` rows.
-async fn page_cost(db: &Db, limit: usize) -> (usize, usize, usize) {
+async fn page_cost((db, store): &Db, limit: usize) -> (usize, usize, usize) {
     let runner = query::QueryRunner::with_provider(
         LensedAutoCommitFetcher::new(db.clone()),
         db::DbCollectionProvider::new_arc(db.clone()),
     );
-    let store = db.store();
     store.take_scan_prefixes();
     let (gets, keys) = (store.point_gets(), store.keys_read());
     let response = runner

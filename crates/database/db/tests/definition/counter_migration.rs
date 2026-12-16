@@ -24,7 +24,7 @@ fn tally() -> CollectionVersion {
     parsed(TALLY_SDL)
 }
 
-async fn create(db: &Arc<DB<RegolithStore>>, json: &str) -> DocID {
+async fn create(db: &Arc<DB>, json: &str) -> DocID {
     AutoCommitMutator::new(db.clone())
         .create("Tally", Document::from_json_str(json, tally()).unwrap())
         .await
@@ -78,7 +78,7 @@ async fn keys_under(store: &RegolithStore, prefix: &[u8]) -> Vec<Vec<u8>> {
     keys
 }
 
-async fn values(db: &Arc<DB<RegolithStore>>) -> RapidHashMap<String, Document> {
+async fn values(db: &Arc<DB>) -> RapidHashMap<String, Document> {
     LensedAutoCommitFetcher::new(db.clone())
         .get_all("Tally")
         .await

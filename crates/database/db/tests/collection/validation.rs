@@ -312,3 +312,73 @@ fn relation_id_of_wrong_length_is_rejected_like_go() {
         .validate_relation_ids(&invalid, Some(&invalid))
         .unwrap();
 }
+
+/// A DateTime array comes back from storage as RFC3339 text, because CBOR has
+/// no tagged time. The load path restores the declared variants, so a stored
+/// array validates; an element that is not RFC3339 leaves the value as stored
+/// and is refused.
+#[test]
+fn stored_datetime_arrays_require_every_non_null_element_to_parse() {
+    use document::NormalValue;
+
+    let collection = single_field_collection(
+        "values",
+        FieldKind::ScalarArray(schema::ScalarArrayKind::NillableDateTimeArray),
+    );
+    let stored = |json: &str| {
+        Document::from_cbor(
+            &Document::from_json_str(json, collection.schema_arc())
+                .unwrap()
+                .to_cbor()
+                .unwrap(),
+            collection.schema_arc(),
+        )
+        .unwrap()
+    };
+
+    let valid = stored(r#"{"values":["2024-01-01T00:00:00.1Z",null]}"#);
+    assert_eq!(
+        valid.get("values"),
+        Some(&NormalValue::NillableTimeElementArray(vec![
+            Some(chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00.1Z").unwrap()),
+            None
+        ]))
+    );
+    collection.validate_document(&valid).unwrap();
+    assert_eq!(
+        valid.to_map().unwrap()["values"],
+        serde_json::json!(["2024-01-01T00:00:00.1Z", null])
+    );
+
+    let invalid = stored(r#"{"values":["2024-01-01T00:00:00.1Z",null,"bad"]}"#);
+    let error = collection
+        .validate_document(&invalid)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Field 'values' has incompatible type"),
+        "{error}"
+    );
+
+    let all_null = stored(r#"{"values":[null,null]}"#);
+    collection.validate_document(&all_null).unwrap();
+
+    let non_nillable = single_field_collection(
+        "values",
+        FieldKind::ScalarArray(schema::ScalarArrayKind::DateTimeArray),
+    );
+    let timestamp_with_null = Document::from_cbor(
+        &Document::from_json_str(
+            r#"{"values":["2024-01-01T00:00:00Z",null]}"#,
+            non_nillable.schema_arc(),
+        )
+        .unwrap()
+        .to_cbor()
+        .unwrap(),
+        non_nillable.schema_arc(),
+    )
+    .unwrap();
+    assert!(non_nillable
+        .validate_document(&timestamp_with_null)
+        .is_err());
+}
