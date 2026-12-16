@@ -85,10 +85,7 @@ fn refused(error: Error) -> AddCollectionError {
     }
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// The cached collections an SDL may keep.
     fn cached_kept(&self) -> KeptCollections {
         let cached: Vec<_> = self.collections.peek(|cache| {

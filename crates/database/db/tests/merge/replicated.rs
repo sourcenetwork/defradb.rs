@@ -8,9 +8,8 @@ use db::merge::merge_handler::DbMergeHandler;
 use defra_core::merge::{BlockMetadata, MergeBlock, MergeHandler, MergeOutcome};
 use document::{DocID, Document, NormalValue};
 use schema::CollectionVersion;
-use storage::RegolithStore;
 
-pub(super) type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+pub(super) type Handler = DbMergeHandler<DefraBlockstore>;
 
 pub(super) const LOG_SDL: &str = "type Log { address: String blockNumber: Int }";
 pub(super) const BRANCHABLE_LOG_SDL: &str =
@@ -32,7 +31,7 @@ pub(super) fn log_collection_id() -> &'static str {
 
 /// A replicated create of a Log whose `blockNumber` is `height`, or unset.
 pub(super) async fn log(
-    blockstore: &Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: &Arc<DefraBlockstore>,
     schema: &CollectionVersion,
     address: &str,
     height: Option<i64>,

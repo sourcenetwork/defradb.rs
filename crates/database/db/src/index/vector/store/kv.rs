@@ -317,6 +317,9 @@ where
                 return Ok(());
             }
             after = last;
+            // A full batch means more work remains in this transaction; give
+            // the worker a turn rather than monopolising it.
+            workers::yield_now().await;
         }
     }
 

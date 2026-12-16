@@ -18,15 +18,12 @@ pub(crate) type Seed = Zeroizing<[u8; 32]>;
 
 /// The node's peer key seed for this start: the caller's start key as given,
 /// else the keyring's, else the store's (`proofs/tla/PeerKeyLoad.tla`).
-pub(crate) async fn load_with_keyring<S>(
-    peerstore: &Peerstore<S>,
+pub(crate) async fn load_with_keyring(
+    peerstore: &Peerstore,
     key_file: Option<&Path>,
     keyring: Option<&crate::PeerKeyring>,
     start_key: Option<&crate::StartPeerKey>,
-) -> Result<Seed>
-where
-    S: storage::corekv::Store,
-{
+) -> Result<Seed> {
     if let Some(start_key) = start_key {
         return Ok(start_key.seed().clone());
     }
@@ -88,13 +85,7 @@ where
 /// A node that predates the stored key keeps the identity it had: its key
 /// file, when one is named and exists, is imported once. `key_file` is only
 /// ever read.
-pub(crate) async fn load_or_create<S>(
-    peerstore: &Peerstore<S>,
-    key_file: Option<&Path>,
-) -> Result<Seed>
-where
-    S: storage::corekv::Store,
-{
+pub(crate) async fn load_or_create(peerstore: &Peerstore, key_file: Option<&Path>) -> Result<Seed> {
     if peerstore.get_local_peer_keyring_identity().await?.is_some() {
         return Err(Error::PeerKeyringRequired);
     }
@@ -158,7 +149,7 @@ mod tests {
 
     use super::*;
 
-    fn peerstore() -> Peerstore<storage::RegolithStore> {
+    fn peerstore() -> Peerstore {
         Peerstore::new(Arc::new(storage::RegolithStore::in_memory().unwrap()))
     }
 

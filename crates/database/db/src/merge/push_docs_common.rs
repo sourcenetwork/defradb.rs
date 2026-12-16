@@ -178,13 +178,10 @@ where
     Ok(found.live)
 }
 
-pub(crate) async fn resolve_collection_id_for_doc<S>(
-    db: &crate::DB<S>,
+pub(crate) async fn resolve_collection_id_for_doc(
+    db: &crate::DB,
     doc_id: &str,
-) -> Result<Option<String>, String>
-where
-    S: storage::corekv::Store,
-{
+) -> Result<Option<String>, String> {
     let txn = db
         .new_txn(true)
         .await
@@ -212,18 +209,15 @@ where
     Ok(None)
 }
 
-pub async fn complete_document_retry_if_current<S>(
-    db: &crate::DB<S>,
+pub async fn complete_document_retry_if_current(
+    db: &crate::DB,
     peer_id: &str,
     doc_id: &str,
     collection_id: &str,
     doc_short_id: u64,
     attempted_heads: &[Cid],
     marker_generation: u64,
-) -> crate::Result<()>
-where
-    S: storage::corekv::Store,
-{
+) -> crate::Result<()> {
     let peerstore = db.peerstore();
     let txn = db
         .new_txn(true)
@@ -258,16 +252,13 @@ where
         })?)
 }
 
-pub(crate) async fn complete_document_retry_if_absent<S>(
-    db: &crate::DB<S>,
+pub(crate) async fn complete_document_retry_if_absent(
+    db: &crate::DB,
     peer_id: &str,
     doc_id: &str,
     collection_id: &str,
     marker_generation: u64,
-) -> Result<(), String>
-where
-    S: storage::corekv::Store,
-{
+) -> Result<(), String> {
     let peerstore = db.peerstore();
     let txn = db
         .new_txn(true)
@@ -298,16 +289,13 @@ where
         })
 }
 
-pub(crate) async fn complete_collection_retry_if_current<S>(
-    db: &crate::DB<S>,
+pub(crate) async fn complete_collection_retry_if_current(
+    db: &crate::DB,
     peer_id: &str,
     collection_id: &str,
     attempted_heads: &[Cid],
     marker_generation: u64,
-) -> Result<(), String>
-where
-    S: storage::corekv::Store,
-{
+) -> Result<(), String> {
     let peerstore = db.peerstore();
     let txn = db
         .new_txn(true)

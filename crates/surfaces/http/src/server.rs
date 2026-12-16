@@ -302,10 +302,7 @@ impl Server {
     }
 
     /// Serve storage statistics from the node's open database.
-    pub fn with_storage_stats<S>(mut self, database: Arc<db::DB<S>>) -> Self
-    where
-        S: storage::corekv::Store + 'static,
-    {
+    pub fn with_storage_stats(mut self, database: Arc<db::DB>) -> Self {
         self.storage_stats = Some(Arc::new(
             crate::handlers::storage_stats::StorageStatsScans::new(database),
         ));

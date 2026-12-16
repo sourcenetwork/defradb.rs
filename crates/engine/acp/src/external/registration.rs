@@ -63,10 +63,7 @@ impl SettleError {
     }
 }
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl ExternalDocumentAcp {
     /// Register the owed creator, then clear the record. A provider that
     /// already holds the object keeps its owner: the record is cleared and the
     /// provider decides from then on. A submission that fails leaves its
@@ -631,10 +628,7 @@ pub(super) fn is_reconcilable_replica_refusal(owed: &PendingRegistration) -> boo
 /// it unsent.
 pub(crate) const MAX_REPLICA_CREATE_SENDS: u32 = 3;
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl ExternalDocumentAcp {
     /// What a record refused as a create comes to, sending nothing: a
     /// replica's is cleared once the provider holds its object (its
     /// creator's registration landed); any other stays refused.
@@ -974,7 +968,7 @@ mod tests {
         }]
     }
 
-    async fn record(gate: &ExternalDocumentAcp<RegolithStore>, owed: &PendingRegistration) {
+    async fn record(gate: &ExternalDocumentAcp, owed: &PendingRegistration) {
         let mut txn = gate.store.new_txn(false).await.unwrap();
         txn.set(&owed.key(), &owed.encode().unwrap()).await.unwrap();
         txn.commit().await.unwrap();

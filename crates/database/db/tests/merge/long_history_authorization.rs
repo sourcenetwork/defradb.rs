@@ -41,7 +41,7 @@ fn users_collection_id() -> &'static str {
     &ID
 }
 
-type Blocks = DefraBlockstore<RegolithStore>;
+type Blocks = DefraBlockstore;
 
 struct Signer {
     key: crypto::Ed25519PrivateKey,
@@ -55,7 +55,7 @@ fn signer() -> Signer {
 }
 
 struct Fixture {
-    handler: DbMergeHandler<RegolithStore, Blocks>,
+    handler: DbMergeHandler<Blocks>,
     blockstore: Arc<Blocks>,
     doc_id: String,
     genesis: Cid,

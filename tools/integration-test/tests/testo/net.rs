@@ -89,6 +89,7 @@ mod simple {
             mod pncounter;
             mod text;
         }
+        mod collection_scope;
         mod cross_version;
         mod list_shape;
         mod with_add;

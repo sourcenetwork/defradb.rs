@@ -44,11 +44,7 @@ pub(super) fn text_of(paras: &[String]) -> String {
     body(&paras.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-pub(super) async fn setup() -> (
-    db::AutoCommitMutator<storage::RegolithStore>,
-    Arc<db::DB<storage::RegolithStore>>,
-    impl Sized,
-) {
+pub(super) async fn setup() -> (db::AutoCommitMutator, Arc<db::DB>, impl Sized) {
     let (db, bus) = make_test_db_with_bus().await;
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await

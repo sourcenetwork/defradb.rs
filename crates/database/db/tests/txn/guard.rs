@@ -7,7 +7,7 @@ use storage::RegolithStore;
 
 struct Fixture {
     runner: Arc<dyn QueryExecutor>,
-    registry: Arc<DbTransactionRegistry<RegolithStore>>,
+    registry: Arc<DbTransactionRegistry>,
 }
 
 impl Fixture {

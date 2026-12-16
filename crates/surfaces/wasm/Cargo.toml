@@ -9,7 +9,7 @@ repository.workspace = true
 description = "DefraDB browser client - WASM build for browser-based applications"
 
 [package.metadata.cargo-machete]
-ignored = ["async-trait", "getrandom", "sha2"]
+ignored = ["async-trait", "sha2"]
 
 [lib]
 bench = false
@@ -50,16 +50,11 @@ zeroize = "1.8"
 # IPLD
 cid.workspace = true
 
-[target.'cfg(not(target_env = "msvc"))'.dependencies]
-sha2 = { workspace = true, features = ["asm"] }
-
 # Only the wasm32-gated modules use these.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 db = { path = "../../database/db", default-features = false }
 storage = { path = "../../engine/storage", default-features = false, features = ["wasm"] }
 identity = { path = "../../building-blocks/identity" }
-# WASM random number generation
-getrandom = { version = "0.2", features = ["js"] }
 wasm-bindgen-futures = "0.4"
 # Async (minimal features for WASM)
 futures.workspace = true

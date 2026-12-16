@@ -17,8 +17,8 @@ const AUTHOR: &str = "type Author { name: String }";
 const BOOK: &str = "type Book { title: String author: Author }";
 
 struct Peer {
-    db: Arc<DB<RegolithStore>>,
-    blocks: Arc<DefraBlockstore<RegolithStore>>,
+    db: Arc<DB>,
+    blocks: Arc<DefraBlockstore>,
 }
 
 async fn peer_with(calls: &[&str]) -> Peer {

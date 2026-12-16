@@ -65,7 +65,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/acp/src/zanzibar/acp/document_acp.rs observe_actor_relationship",
         model_ref: "ExactRelationshipObservation (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/engine/acp/tests/exact_observation.rs owners_and_managers_observe_the_exact_tuple, an_unauthorized_caller_learns_nothing_about_the_document, a_wildcard_is_not_an_exact_actor; crates/entry-points/defra-node/tests/unit/delegated_nac.rs http_inspection_routes_apply_the_embedded_gates; crates/database/db/tests/access/external_drainer.rs an_exact_observation_waits_for_a_change_marked_in_flight; crates/database/db/tests/access/external_observation.rs an_unauthorized_caller_is_refused_alike_whatever_the_document_owes, the_owner_observes_and_the_creator_of_an_owed_registration_waits; crates/entry-points/defra-node/tests/unit/transactional_relationship.rs an_observation_in_a_transaction_sees_its_own_relationship_changes; crates/entry-points/defra-node/tests/embedded_vera.rs a_grant_staged_beside_its_document_lets_the_grantee_read_after_the_commit",
+        bound_by: "crates/engine/acp/tests/integration/exact_observation.rs owners_and_managers_observe_the_exact_tuple, an_unauthorized_caller_learns_nothing_about_the_document, a_wildcard_is_not_an_exact_actor; crates/entry-points/defra-node/tests/unit/delegated_nac.rs http_inspection_routes_apply_the_embedded_gates; crates/database/db/tests/access/external_drainer.rs an_exact_observation_waits_for_a_change_marked_in_flight; crates/database/db/tests/access/external_observation.rs an_unauthorized_caller_is_refused_alike_whatever_the_document_owes, the_owner_observes_and_the_creator_of_an_owed_registration_waits; crates/entry-points/defra-node/tests/unit/transactional_relationship.rs an_observation_in_a_transaction_sees_its_own_relationship_changes; crates/entry-points/defra-node/tests/embedded_vera.rs a_grant_staged_beside_its_document_lets_the_grantee_read_after_the_commit",
     },
     Property {
         family: "Transactional document relationships",
@@ -224,10 +224,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Transactional document relationships",
         name: "wrong_owner_refused / readonly_refused / node_denied / document_denied / neither_bound_nor_staging_refused / owed_staging_accepted / owed_staging_keeps_guards / expired_refused / unsupported_backend_refused",
         axis: Lean,
-        anchor: "crates/entry-points/defra-node/tests/unit/transactional_relationship.rs transaction_admission_matches_executed_lean_model; crates/entry-points/cli/tests/doc_acp_server.rs checks_and_transactional_grants_match_across_the_started_server",
+        anchor: "crates/entry-points/defra-node/tests/unit/transactional_relationship.rs transaction_admission_matches_executed_lean_model; crates/entry-points/cli/tests/integration/doc_acp_server.rs checks_and_transactional_grants_match_across_the_started_server",
         model_ref: "TransactionalRelationship (lake build)",
         tiers: &[Boundary, Contract],
-        bound_by: "crates/entry-points/defra-node/tests/unit/transactional_relationship.rs transaction_admission_matches_executed_lean_model; crates/entry-points/cli/tests/doc_acp_server.rs checks_and_transactional_grants_match_across_the_started_server",
+        bound_by: "crates/entry-points/defra-node/tests/unit/transactional_relationship.rs transaction_admission_matches_executed_lean_model; crates/entry-points/cli/tests/integration/doc_acp_server.rs checks_and_transactional_grants_match_across_the_started_server",
     },
     Property {
         family: "Transactional document relationships",

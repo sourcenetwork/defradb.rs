@@ -5,10 +5,7 @@ use crate::collection::ops::version::remaining_schema_head;
 use rapidhash::HashSetExt;
 use storage::corekv::OnCommit;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// [`Self::get_collections_in_txn_as`] in [`RequestContext::ambient`].
     pub async fn get_collections_in_txn(
         &self,

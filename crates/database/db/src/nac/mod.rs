@@ -14,8 +14,8 @@ pub use factory::create_memory_nac_manager;
 pub use factory::create_persistent_nac_manager;
 pub use toggle::NacCaller;
 pub use write::{
-    NacChange, NacCollectionRelation, NacCollectionRelationshipRequest, NacRelation,
-    NacRelationshipRequest, NacTarget,
+    NacChange, NacCollectionLookup, NacCollectionRelation, NacCollectionRelationshipRequest,
+    NacRelation, NacRelationshipRequest, NacTarget,
 };
 
 use std::sync::Arc;
@@ -290,7 +290,7 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         _view: datastore::NamespaceView,
         _caller: &NacCaller,
         _request: &NacCollectionRelationshipRequest,
-        _collection_lookup: crate::Result<Option<String>>,
+        _collection_lookup: NacCollectionLookup,
     ) -> crate::Result<Option<(bool, String)>> {
         Ok(None)
     }

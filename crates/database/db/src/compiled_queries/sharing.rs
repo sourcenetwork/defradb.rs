@@ -12,6 +12,8 @@ use query::sagax_bridge::sharing::decode_shared_plan;
 use query::sagax_bridge::SagaxRuntime;
 use regolith::sync::{ArrayQueue, Notify};
 
+use super::job_task::Rounds;
+
 /// How many shape messages the outbox and the inbox each hold.
 pub const SHARING_CAPACITY: usize = 64;
 
@@ -82,6 +84,13 @@ impl PeerInbox {
     pub fn round(&self) -> bool {
         self.runtime.drain_all_jobs();
         self.accept_next()
+    }
+
+    /// [`round`](Self::round) that takes no job once `rounds` is stopping; one taken just before
+    /// still runs.
+    pub(super) fn round_until_stopped(&self, rounds: &Rounds) -> bool {
+        while !rounds.stopping() && self.runtime.run_job() {}
+        !rounds.stopping() && self.accept_next()
     }
 }
 

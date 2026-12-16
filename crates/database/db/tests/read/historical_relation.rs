@@ -24,7 +24,7 @@ const SDL: &str = "type Book { name: String rating: Float author: Author } \
 
 /// The database's fetcher, except that it has no recorded position for any
 /// parent version, as for a version written before positions were recorded.
-struct Unrecorded(LensedAutoCommitFetcher<RegolithStore>);
+struct Unrecorded(LensedAutoCommitFetcher);
 
 #[async_trait]
 impl DocFetcher for Unrecorded {

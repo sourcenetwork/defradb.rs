@@ -3,8 +3,6 @@
 
 use std::sync::Arc;
 
-use storage::corekv::Store;
-
 use super::host::DbJob;
 use crate::docid::map::{get_doc_ref, set_doc_id_alias};
 use crate::{Error, DB};
@@ -13,18 +11,12 @@ use crate::{Error, DB};
 pub(super) const ALIAS_TAKEN: &str = "a document with the given ID already exists";
 
 /// The job checking that no stored document answers to any of `aliases`.
-pub(super) fn check_free<S>(database: &Arc<DB<S>>, aliases: Vec<String>) -> DbJob
-where
-    S: Store + 'static,
-{
+pub(super) fn check_free(database: &Arc<DB>, aliases: Vec<String>) -> DbJob {
     let database = Arc::clone(database);
     Box::new(move || Box::pin(async move { ensure_free(&database, &aliases).await }))
 }
 
-async fn ensure_free<S>(database: &Arc<DB<S>>, aliases: &[String]) -> crate::Result<()>
-where
-    S: Store + 'static,
-{
+async fn ensure_free(database: &Arc<DB>, aliases: &[String]) -> crate::Result<()> {
     let txn = database
         .new_txn(true)
         .await
@@ -66,14 +58,7 @@ pub(super) struct Saved {
 /// is read validated before it is set, so an alias another writer took
 /// since its check fails the registration with [`ALIAS_TAKEN`] and is never
 /// overwritten; the documents stay saved.
-pub(super) fn register<S>(
-    database: &Arc<DB<S>>,
-    collection_short_id: u32,
-    saved: Vec<Saved>,
-) -> DbJob
-where
-    S: Store + 'static,
-{
+pub(super) fn register(database: &Arc<DB>, collection_short_id: u32, saved: Vec<Saved>) -> DbJob {
     let database = Arc::clone(database);
     Box::new(move || {
         Box::pin(async move {

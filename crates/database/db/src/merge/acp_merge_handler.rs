@@ -13,7 +13,6 @@ use defra_core::merge::{
 };
 use identity::Identity as _;
 use schema::CollectionVersion;
-use storage::corekv::Store;
 
 use crate::merge::merge_handler::hook::{
     CompositeFrame, CompositeMergeHook, CompositePostCommitAction,
@@ -806,21 +805,19 @@ impl AcpCompositeMergeHook {
     }
 }
 
-pub struct AcpMergeHandler<S, B>
+pub struct AcpMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
-    inner: Arc<DbMergeHandler<S, B>>,
+    inner: Arc<DbMergeHandler<B>>,
     hook: Arc<AcpCompositeMergeHook>,
 }
 
-impl<S, B> AcpMergeHandler<S, B>
+impl<B> AcpMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
-    pub fn new(inner: Arc<DbMergeHandler<S, B>>) -> Self {
+    pub fn new(inner: Arc<DbMergeHandler<B>>) -> Self {
         let local_identity = inner
             .db
             .node_identity()
@@ -838,7 +835,6 @@ where
 
     pub fn with_document_acp(self, acp: Arc<dyn DocumentACP>) -> Self
     where
-        S: 'static,
         B: 'static,
     {
         self.set_document_acp(acp);
@@ -851,7 +847,6 @@ where
     /// their document's relationships.
     pub fn set_document_acp(&self, acp: Arc<dyn DocumentACP>)
     where
-        S: 'static,
         B: 'static,
     {
         self.inner.db.set_document_acp(acp);
@@ -875,16 +870,15 @@ where
             .load(Ordering::Relaxed)
     }
 
-    pub fn inner(&self) -> &Arc<DbMergeHandler<S, B>> {
+    pub fn inner(&self) -> &Arc<DbMergeHandler<B>> {
         &self.inner
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B> MergeHandler for AcpMergeHandler<S, B>
+impl<B> MergeHandler for AcpMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     type Error = AcpMergeError;

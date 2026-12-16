@@ -292,13 +292,10 @@ fn a_node_reports_the_queries_it_compiled() {
     ];
     actions.extend(documents("db"));
     actions.extend([shape_request(), shape_request(), shape_request()]);
-    actions.push(
-        CompiledQueryReport {
-            expected_data: m::object(json!({ "enabled": true, "answered": 3, "prepared": 1 })),
-            ..Default::default()
-        }
-        .into(),
-    );
+    actions.push(report(
+        "db",
+        json!({ "enabled": true, "answered": 3, "prepared": 1 }),
+    ));
     actions.push(
         CompiledQueryReport {
             expected_data: json!({ "enabled": false }),

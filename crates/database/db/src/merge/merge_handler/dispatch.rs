@@ -12,12 +12,11 @@ use crate::merge::governance::{RedrivenMerge, REDRIVE_BUDGET};
 use kovan_queue::seg_queue::SegQueue;
 use std::sync::Arc;
 
-struct MergeRetryAttempt<S, B>
+struct MergeRetryAttempt<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
-    handler: DbMergeHandler<S, B>,
+    handler: DbMergeHandler<B>,
     cid: Cid,
     block_data: Vec<u8>,
     doc_id: Option<String>,
@@ -31,9 +30,8 @@ where
     history_rejection: Option<Box<super::HistoryRejection>>,
 }
 
-impl<S, B> storage::corekv::RetryAttemptFn for MergeRetryAttempt<S, B>
+impl<B> storage::corekv::RetryAttemptFn for MergeRetryAttempt<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     fn run<'a>(
@@ -49,9 +47,8 @@ where
     }
 }
 
-impl<S, B> MergeRetryAttempt<S, B>
+impl<B> MergeRetryAttempt<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     async fn run_attempt(
@@ -188,9 +185,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B> MergeHandler for DbMergeHandler<S, B>
+impl<B> MergeHandler for DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     type Error = MergeError;
@@ -237,9 +233,8 @@ where
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     async fn merge_with_retries(
