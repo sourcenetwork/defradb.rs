@@ -46,7 +46,11 @@ use crate::test_case::State;
 /// - `cut_before_trailer`: each section a frame of its own, and the file
 ///   ended before the trailer, the section before it left out with it, so
 ///   an import reads every frame but the last and stops for want of a
-///   trailer.
+///   trailer;
+/// - `two_records_one_head`: the first two document records with a head
+///   past their genesis both name the second's head, whose block is written
+///   just before the trailer, so two records claim a head the file has not
+///   delivered yet; the head is kept as the capture `repeatedHead`.
 ///
 /// Then keeps only its first `keep` bytes, and flips every bit of its middle
 /// byte when `flip_middle` is set. The damaged copy is kept under `into`,
@@ -93,6 +97,8 @@ pub struct DamageBackup {
     pub forge_parent: bool,
     #[serde(default)]
     pub cut_before_trailer: bool,
+    #[serde(default)]
+    pub two_records_one_head: bool,
 }
 
 impl DamageBackup {
@@ -111,6 +117,7 @@ impl DamageBackup {
             || self.forge_coll
             || self.forge_parent
             || self.cut_before_trailer
+            || self.two_records_one_head
     }
 }
 
@@ -318,7 +325,23 @@ fn rewrite(
     let mut held: Vec<(Cid, Vec<u8>)> = Vec::new();
     let mut late_policies: Vec<Record> = Vec::new();
     let mut first_doc = true;
+    let mut repeated_head: Option<Cid> = None;
+    let mut repeated_block: Option<(Cid, Vec<u8>)> = None;
     let all = events(bytes)?;
+    // Two documents name the second one's head, whose block leaves its place
+    // for the trailer.
+    if damage.two_records_one_head {
+        let mut docs = all.iter().filter_map(|event| match event {
+            Event::Record(Record::Doc(doc)) if !doc.heads.contains(&doc.genesis) => Some(doc),
+            _ => None,
+        });
+        let target = docs.nth(1).map(|doc| doc.heads[0]);
+        repeated_head = target;
+        if let Some(head) = target {
+            captured.push(("repeatedHead", head));
+        }
+    }
+    let mut renamed_first = false;
     // The genesis a forged record names, with its block.
     let fresh: Option<(Cid, Vec<u8>)> = damage
         .forge_genesis
@@ -357,6 +380,9 @@ fn rewrite(
                 continue;
             }
             Event::Block { bytes, .. } if damage.unsigned && is_signature(&bytes) => continue,
+            Event::Block { cid, bytes } if repeated_head == Some(cid) => {
+                repeated_block = Some((cid, bytes));
+            }
             Event::Block { cid, bytes } => {
                 if damage.unsigned
                     && !captured.iter().any(|(name, _)| *name == "unsigned")
@@ -413,6 +439,12 @@ fn rewrite(
                     }
                     _ => {}
                 }
+                if let (Record::Doc(doc), Some(head)) = (&mut record, repeated_head) {
+                    if !doc.heads.contains(&doc.genesis) && !renamed_first {
+                        doc.heads = vec![head];
+                        renamed_first = true;
+                    }
+                }
                 let doc = matches!(record, Record::Doc(_));
                 chunks.extend(writer.record(&record)?);
                 if let Some((cid, bytes)) = forged_block.take() {
@@ -432,6 +464,9 @@ fn rewrite(
             Event::Trailer { .. } if damage.cut_before_trailer => break,
             Event::Trailer { .. } => {
                 for (cid, bytes) in held.drain(..) {
+                    chunks.extend(writer.block(&cid, &bytes)?);
+                }
+                if let Some((cid, bytes)) = repeated_block.take() {
                     chunks.extend(writer.block(&cid, &bytes)?);
                 }
                 if damage.late_block {

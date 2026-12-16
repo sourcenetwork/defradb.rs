@@ -341,6 +341,13 @@ impl Restore {
             }
             Record::Doc(doc) => {
                 self.body().await?;
+                if let Some(head) = doc
+                    .heads
+                    .iter()
+                    .find(|head| self.awaited.contains_key(head))
+                {
+                    return Err(BackupError::RepeatedHead(*head).into());
+                }
                 let created = self.created(&doc.genesis).await?;
                 self.span = Some(Span {
                     collection_id: doc.collection_id.to_string(),
@@ -353,6 +360,13 @@ impl Restore {
                 self.body().await?;
                 if !self.branchable.contains(&coll.collection_id) {
                     return Err(BackupError::ForeignCollectionRecord(coll.collection_id).into());
+                }
+                if let Some(head) = coll
+                    .heads
+                    .iter()
+                    .find(|head| self.awaited.contains_key(head))
+                {
+                    return Err(BackupError::RepeatedHead(*head).into());
                 }
                 self.span = Some(Span {
                     collection_id: coll.collection_id.to_string(),
@@ -527,7 +541,17 @@ impl Restore {
             .collect();
         state::name_policies(&self.caller, &self.database, &versions).await?;
         state::mark_branchable(&self.caller, &self.database, &versions).await?;
-        state::activate(&self.caller, &self.database, &self.context, &versions).await
+        let header = self
+            .header
+            .ok_or(BackupError::Archive(car::Error::NotABackup))?;
+        state::activate(
+            &self.caller,
+            &self.database,
+            header,
+            &self.context,
+            &versions,
+        )
+        .await
     }
 
     /// Ends the prelude and the lenses, if they have not ended: the lens
@@ -586,6 +610,9 @@ impl Restore {
         for head in &span.heads {
             let held = self.blockstore.get(head).await.map_err(BackupError::from)?;
             let Some(bytes) = held else {
+                if self.awaited.contains_key(head) {
+                    return Err(BackupError::RepeatedHead(*head).into());
+                }
                 if self.awaited.len() >= AWAITED {
                     return Err(BackupError::TooManyAwaited(AWAITED).into());
                 }

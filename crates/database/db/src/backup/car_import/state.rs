@@ -295,6 +295,7 @@ pub(super) async fn mark_branchable(
 pub(super) async fn activate(
     caller: &RequestContext,
     database: &Arc<DB>,
+    header: Cid,
     context: &RequestContext,
     versions: &[VersionState],
 ) -> crate::Result<()> {
@@ -306,6 +307,7 @@ pub(super) async fn activate(
             activate_unserved(
                 caller,
                 database,
+                header,
                 context,
                 &name,
                 &collection_id,
@@ -419,6 +421,7 @@ async fn built(database: &Arc<DB>, collection_id: &str, indexes: &[IndexDef]) ->
 async fn activate_unserved(
     caller: &RequestContext,
     database: &Arc<DB>,
+    header: Cid,
     context: &RequestContext,
     name: &str,
     collection_id: &str,
@@ -437,10 +440,11 @@ async fn activate_unserved(
         let activated = database
             .transact_db(move |txn| {
                 let (caller, context) = (staged_caller.clone(), staged_context.clone());
-                let (database, names, inputs) = (
+                let (database, names, inputs, header) = (
                     Arc::clone(&checking),
                     Arc::clone(&names),
                     staged_inputs.clone(),
+                    header,
                 );
                 Box::pin(async move {
                     super::run::allowed_in(&caller, &database, txn).await?;
@@ -457,6 +461,9 @@ async fn activate_unserved(
                                     version_id,
                                     Some(&inputs),
                                 )
+                                .await?;
+                            systemstore
+                                .set(&super::record::collection_mark(&header, collection_id), &[])
                                 .await?;
                             Ok(true)
                         }
@@ -689,11 +696,18 @@ pub(super) async fn store_relationships(
                 let systemstore = txn.systemstore()?;
                 let store = acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
                 for (policy_id, collection, relationship) in tuples.iter() {
-                    let mark = super::record::doc_mark(&header, &relationship.object_id);
-                    if !collection && systemstore.get(&mark).await?.is_none() {
-                        return Err(BackupError::ForeignRelationship(
-                            relationship.object_id.clone(),
-                        )
+                    let mark = match collection {
+                        true => super::record::collection_mark(&header, &relationship.object_id),
+                        false => super::record::doc_mark(&header, &relationship.object_id),
+                    };
+                    if systemstore.get(&mark).await?.is_none() {
+                        return Err(if *collection {
+                            BackupError::ForeignCollectionRelationship(
+                                relationship.object_id.clone(),
+                            )
+                        } else {
+                            BackupError::ForeignRelationship(relationship.object_id.clone())
+                        }
                         .into());
                     }
                     let Some(policy) = store.get_policy(policy_id).await.map_err(corrupt)? else {

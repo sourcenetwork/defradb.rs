@@ -44,6 +44,11 @@ pub(super) fn doc_mark(header: &Cid, doc_id: &str) -> Vec<u8> {
     format!("{CREATED}{header}/doc/{doc_id}").into_bytes()
 }
 
+/// The mark that the backup `header` created the collection `collection_id`.
+pub(super) fn collection_mark(header: &Cid, collection_id: &str) -> Vec<u8> {
+    format!("{CREATED}{header}/collection/{collection_id}").into_bytes()
+}
+
 /// The trailer CID the backup whose header is `header` was imported whole
 /// with, if it was.
 pub(super) async fn imported(database: &Arc<DB>, header: &Cid) -> crate::Result<Option<Cid>> {
