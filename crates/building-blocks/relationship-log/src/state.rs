@@ -7,8 +7,9 @@
 //! a create is not. So the valid set of the log with it is the valid set
 //! before, with the new operation judged against it: its intake in its own
 //! causal past, and its standing in the whole log with every other
-//! operation's validity known. A revocation, a bump, or a create that changes
-//! an object's binding is judged again from the start.
+//! operation's validity known. A revocation or a bump its own causal past
+//! authorizes, or a create that changes an object's binding, is judged again
+//! from the start; one its past refuses is never valid and withdraws nothing.
 
 use crate::bitset::BitSet;
 use crate::evaluator::{Core, Evaluator};
@@ -168,19 +169,17 @@ where
     /// Take in `op`, whose parents the log holds. `creator` binds the object
     /// a create names to its creator, as the document's first block does.
     pub fn add(&mut self, op: Operation<D>, creator: Option<D::Actor>) -> Result<Added<D>> {
+        let withdraws = matches!(&op.action, Action::Revoke(_) | Action::Bump(_));
         let again = match &op.action {
-            Action::Revoke(_) | Action::Bump(_) => true,
             Action::Create(create) => !self.log.creates_of(&create.object).is_empty(),
-            Action::Grant(_) => false,
+            _ => false,
         };
         if let (Action::Create(create), Some(creator)) = (&op.action, creator) {
             self.context.bind(create.object.clone(), creator);
         }
         let at = self.log.extend(op)?;
         if again {
-            let log = std::mem::replace(&mut self.log, Log::new(Vec::new())?);
-            let context = std::mem::replace(&mut self.context, Context::new(Vec::new()));
-            *self = Self::new(log, context)?;
+            self.judge_again()?;
             return Ok(Added::Again);
         }
         self.core.derived.extend(&self.log, &self.context, at);
@@ -189,6 +188,12 @@ where
         self.core.intake.push(None);
         let admitted = self.core.judge_intake(&self.log, &self.context, at)?;
         self.core.intake[at] = Some(admitted);
+        // A withdrawal its own past does not authorize is never valid, so it
+        // withdraws nothing: only an admitted one is judged from the start.
+        if withdraws && admitted {
+            self.judge_again()?;
+            return Ok(Added::Again);
+        }
         let all = all(self.log.len());
         let judged = self.core.judged(&self.log, &self.context);
         let valid = View::seeded(&judged, &self.core.intake, &all, &self.valid, at).valid(at)?;
@@ -212,6 +217,18 @@ where
             tuple,
             owner,
         })
+    }
+}
+
+impl<D> LogState<D>
+where
+    D: Domain,
+{
+    fn judge_again(&mut self) -> Result<()> {
+        let log = std::mem::replace(&mut self.log, Log::new(Vec::new())?);
+        let context = std::mem::replace(&mut self.context, Context::new(Vec::new()));
+        *self = Self::new(log, context)?;
+        Ok(())
     }
 }
 

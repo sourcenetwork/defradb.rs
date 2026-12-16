@@ -123,3 +123,40 @@ fn voiding_follows_authority_not_position() {
         },
     );
 }
+
+/// A revocation its own past does not authorize is refused at intake and
+/// withdraws nothing: grown one operation at a time, the log takes it in
+/// alone, without judging everything again, and judges as the same log
+/// built at once.
+#[test]
+fn a_refused_revocation_is_taken_in_alone_and_withdraws_nothing() {
+    use relationship_log::{Added, Log, LogState};
+    let ops = [
+        grant("G1", OWNER, &[], tuple(DOCS, "writer", "w")),
+        revoke("X1", "stranger", &["G1"], tuple(DOCS, "writer", "w")),
+    ];
+    let mut grown = LogState::new(Log::new(vec![ops[0].clone()]).unwrap(), context()).unwrap();
+    let added = grown.add(ops[1].clone(), None).unwrap();
+    assert!(
+        matches!(
+            added,
+            Added::One {
+                admitted: false,
+                valid: false,
+                ..
+            }
+        ),
+        "{added:?}"
+    );
+    let built = LogState::new(Log::new(ops.to_vec()).unwrap(), context()).unwrap();
+    assert_eq!(built.evaluation().unwrap(), grown.evaluation().unwrap());
+    assert!(grown.valid(&"G1".to_owned()));
+    assert!(grown.refused(&"X1".to_owned()));
+    let admitted = grown
+        .add(
+            revoke("R1", OWNER, &["G1"], tuple(DOCS, "writer", "w")),
+            None,
+        )
+        .unwrap();
+    assert_eq!(admitted, Added::Again, "the owner's revocation withdraws");
+}
