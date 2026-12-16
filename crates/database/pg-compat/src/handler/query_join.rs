@@ -713,8 +713,8 @@ mod tests {
         use query::{QueryExecutor, QueryRequest, QueryRunner, StaticCollectionProvider};
         use std::sync::atomic::Ordering;
 
-        const SQL: &str = "SELECT JoinA.label AS a, JoinB.label AS b \
-                          FROM JoinA p INNER JOIN JoinB s ON p.bucket = s.bucket";
+        const SQL: &str = "SELECT \"JoinA\".label AS a, \"JoinB\".label AS b \
+                          FROM \"JoinA\" p INNER JOIN \"JoinB\" s ON p.bucket = s.bucket";
 
         async fn rows(
             handler: &DefraQueryHandler,
@@ -781,12 +781,12 @@ mod tests {
             let mut client = crate::wire::Connection::new(socket, peer);
 
             for (table, key, expected) in [("JoinB", "label", "3"), ("JoinNumber", "ordinal", "three")] {
-                let sql = format!("SELECT s.label FROM JoinNumber p LEFT JOIN {table} s ON p.ordinal = s.{key}");
+                let sql = format!("SELECT s.label FROM \"JoinNumber\" p LEFT JOIN \"{table}\" s ON p.ordinal = s.{key}");
                 let data = rows(&handler, &mut client, &sql).await;
                 assert_eq!(data.len(), 1);
                 assert_eq!(&data[0].data[4..], expected.as_bytes());
             }
-            let wildcard = "SELECT JoinA.label AS k, s.* FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket";
+            let wildcard = "SELECT \"JoinA\".label AS k, s.* FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.bucket = s.bucket";
             let fields = handler.build_field_infos_for_describe(&format!("{wildcard} LIMIT $1")).await.unwrap();
             assert_eq!(fields.iter().map(FieldInfo::name).collect::<Vec<_>>(), ["k", "_docID", "bucket", "label"]);
             for suffix in ["LIMIT 0", "OFFSET 64", "LIMIT 1"] {
@@ -805,15 +805,15 @@ mod tests {
             let reads = handler.join_reads.load(Ordering::Relaxed);
             let missing = "Cannot query field \"nonexistent\" on type \"JoinB\".";
             for (sql, code, message) in [
-                ("SELECT s.nonexistent FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "XX000", missing),
-                ("SELECT p.label, s.nonexistent FROM JoinA p LEFT JOIN JoinB s ON p.empty = s.bucket", "XX000", missing),
-                ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.empty = s.nonexistent", "XX000", missing),
-                ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.nonexistent = s.bucket", "XX000", "Cannot query field \"nonexistent\" on type \"JoinA\"."),
-                ("SELECT COUNT(*) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket GROUP BY s.nonexistent", "XX000", missing),
-                ("SELECT n.label, COUNT(*) FROM JoinA p LEFT JOIN Nope n ON p.bucket = n.bucket GROUP BY n.label", "42P01", "relation \"Nope\" does not exist"),
-                ("SELECT p.label, missing.* FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "42P01", "relation \"missing\" does not exist"),
-                ("SELECT JoinA.label FROM JoinA p LEFT JOIN JoinA q ON p.bucket = q.bucket", "42702", "column reference \"JoinA.label\" is ambiguous"),
-                ("SELECT p.label, s.label, COUNT(*) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket GROUP BY s.label", "42803", "column \"label\" must appear in the GROUP BY clause or be used in an aggregate function"),
+                ("SELECT s.nonexistent FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.bucket = s.bucket", "XX000", missing),
+                ("SELECT p.label, s.nonexistent FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.empty = s.bucket", "XX000", missing),
+                ("SELECT p.label FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.empty = s.nonexistent", "XX000", missing),
+                ("SELECT p.label FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.nonexistent = s.bucket", "XX000", "Cannot query field \"nonexistent\" on type \"JoinA\"."),
+                ("SELECT COUNT(*) FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.bucket = s.bucket GROUP BY s.nonexistent", "XX000", missing),
+                ("SELECT n.label, COUNT(*) FROM \"JoinA\" p LEFT JOIN \"Nope\" n ON p.bucket = n.bucket GROUP BY n.label", "42P01", "relation \"Nope\" does not exist"),
+                ("SELECT p.label, missing.* FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.bucket = s.bucket", "42P01", "relation \"missing\" does not exist"),
+                ("SELECT \"JoinA\".label FROM \"JoinA\" p LEFT JOIN \"JoinA\" q ON p.bucket = q.bucket", "42702", "column reference \"JoinA.label\" is ambiguous"),
+                ("SELECT p.label, s.label, COUNT(*) FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.bucket = s.bucket GROUP BY s.label", "42803", "column \"label\" must appear in the GROUP BY clause or be used in an aggregate function"),
             ] {
                 for suffix in ["", " LIMIT 0"] {
                     let Err(PgWireError::UserError(error)) = handler.execute_sql(&mut client, &format!("{sql}{suffix}")).await else {
@@ -830,7 +830,7 @@ mod tests {
 
             // Parentheses must not hide the join from Describe: it answers
             // what Execute emits, down to the key's declared type.
-            let typed = "SELECT n.ordinal FROM JoinA p LEFT JOIN JoinNumber n \
+            let typed = "SELECT n.ordinal FROM \"JoinA\" p LEFT JOIN \"JoinNumber\" n \
                          ON p.bucket = n.label";
             let plain = handler
                 .build_field_infos_for_describe(&format!("{typed} LIMIT $1"))
@@ -865,8 +865,8 @@ mod tests {
                 );
             }
 
-            let grouped = "SELECT a.label, COUNT(*) AS n FROM JoinA AS a \
-                           INNER JOIN JoinB AS b ON a.bucket = b.bucket GROUP BY a.label";
+            let grouped = "SELECT a.label, COUNT(*) AS n FROM \"JoinA\" AS a \
+                           INNER JOIN \"JoinB\" AS b ON a.bucket = b.bucket GROUP BY a.label";
             let groups = rows(&handler, &mut client, grouped).await;
             assert_eq!(groups.len(), 8);
             let page = rows(
@@ -877,8 +877,8 @@ mod tests {
             .await;
             assert_eq!(page, &groups[2..3]);
             assert_eq!(handler.join_visits.load(Ordering::Relaxed), 64);
-            let by_right = "SELECT s.label AS bucket, COUNT(*) AS n FROM JoinA p \
-                LEFT JOIN JoinB s ON s.bucket = p.bucket GROUP BY s.label";
+            let by_right = "SELECT s.label AS bucket, COUNT(*) AS n FROM \"JoinA\" p \
+                LEFT JOIN \"JoinB\" s ON s.bucket = p.bucket GROUP BY s.label";
             let header = handler.build_field_infos_for_describe(&format!("{by_right} LIMIT $1")).await.unwrap();
             assert_eq!(header.iter().map(FieldInfo::name).collect::<Vec<_>>(), ["bucket", "n"]);
             let Response::Query(mut response) = handler.execute_sql(&mut client, by_right).await.unwrap() else {
@@ -917,7 +917,7 @@ mod tests {
             source("P", "People", "x"),
             source("s", "Passes", "id label"),
         ];
-        let query = selection("SELECT s.label AS bucket, COUNT(*) AS n FROM People P LEFT JOIN Passes s ON P.x = s.id GROUP BY s.label");
+        let query = selection("SELECT s.label AS bucket, COUNT(*) AS n FROM \"People\" \"P\" LEFT JOIN \"Passes\" s ON \"P\".x = s.id GROUP BY s.label");
         let plan = JoinPlan::bind(&sources, &query).unwrap();
         let Response::Query(mut response) = encode_grouped_join_rows(
             &mut walker,
@@ -1315,8 +1315,9 @@ mod tests {
     fn a_repeated_left_join_wildcard_expands_each_occurrence_once() {
         // `p(x, y) JOIN s(id) ON … LEFT JOIN s(id) ON …`, spelled as two
         // occurrences of the same table.
-        let query =
-            selection("SELECT * FROM P LEFT JOIN S ON P.y = S.id LEFT JOIN S ON P.x = S.id");
+        let query = selection(
+            "SELECT * FROM \"P\" LEFT JOIN \"S\" ON \"P\".y = \"S\".id LEFT JOIN \"S\" ON \"P\".x = \"S\".id",
+        );
         let parents = vec![json!({"x": "1", "y": "7"})];
         let sessions = vec![json!({"id": "7"})];
 
