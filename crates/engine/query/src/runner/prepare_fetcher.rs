@@ -1,16 +1,29 @@
+use std::ops::Deref;
+
 use async_trait::async_trait;
 use document::Document;
+use storage::corekv::MaybeSendSync;
 
 use crate::error::{QueryError, Result};
 use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
 use crate::planner::index_selection::IndexScanParams;
 
-pub(super) struct PreparationFetcher<'a> {
-    pub base: &'a dyn DocFetcher,
+/// Storage seen through what earlier statements of a preparation staged.
+/// `B` holds the storage fetcher: borrowed, or owned once scoped to the
+/// function fields a request references.
+pub(super) struct PreparationFetcher<'a, B = &'a dyn DocFetcher> {
+    pub base: B,
     pub documents: &'a [(String, String, Option<Document>)],
 }
 
-impl PreparationFetcher<'_> {
+impl<'a, B> PreparationFetcher<'a, B>
+where
+    B: Deref<Target = dyn DocFetcher + 'a>,
+{
+    fn base(&self) -> &dyn DocFetcher {
+        &*self.base
+    }
+
     /// Whether an earlier statement staged a document of `collection`, which
     /// a stream from storage would not see. Without one, storage is exact.
     fn shadows(&self, collection: &str) -> bool {
@@ -20,16 +33,44 @@ impl PreparationFetcher<'_> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl DocFetcher for PreparationFetcher<'_> {
+impl<'a, B> DocFetcher for PreparationFetcher<'a, B>
+where
+    B: Deref<Target = dyn DocFetcher + 'a> + MaybeSendSync,
+{
+    fn computing<'s>(
+        &'s self,
+        fields: &crate::function_fields::FunctionFields,
+    ) -> Option<Box<dyn DocFetcher + 's>> {
+        let base = self.base().computing(fields)?;
+        Some(Box::new(PreparationFetcher {
+            base,
+            documents: self.documents,
+        }))
+    }
+
+    async fn compute_function_fields(
+        &self,
+        collection_name: &str,
+        document: Document,
+    ) -> Result<Document> {
+        self.base()
+            .compute_function_fields(collection_name, document)
+            .await
+    }
+
     async fn get_all(&self, collection: &str) -> Result<Vec<Document>> {
-        let mut docs = self.base.get_all(collection).await?;
+        let mut docs = self.base().get_all(collection).await?;
         for (name, id, projected) in self.documents {
             if name != collection {
                 continue;
             }
             docs.retain(|doc| doc.id().is_none_or(|doc_id| doc_id.to_string() != *id));
             if let Some(projected) = projected {
-                docs.push(projected.clone());
+                docs.push(
+                    self.base()
+                        .compute_function_fields(collection, projected.clone())
+                        .await?,
+                );
             }
         }
         Ok(docs)
@@ -46,13 +87,17 @@ impl DocFetcher for PreparationFetcher<'_> {
                 .find(|(name, projected_id, _)| name == collection && projected_id == id)
             {
                 if let Some(doc) = doc {
-                    found.push(doc.clone());
+                    found.push(
+                        self.base()
+                            .compute_function_fields(collection, doc.clone())
+                            .await?,
+                    );
                 } else {
                     missing.push(id.clone());
                 }
             } else {
                 let result = self
-                    .base
+                    .base()
                     .get_by_ids(collection, std::slice::from_ref(id))
                     .await?;
                 missing.extend_from_slice(result.missing_ids());
@@ -78,7 +123,7 @@ impl DocFetcher for PreparationFetcher<'_> {
         }) {
             return Ok(None);
         }
-        self.base
+        self.base()
             .get_by_ids_projected(collection, ids, fields)
             .await
     }
@@ -91,7 +136,7 @@ impl DocFetcher for PreparationFetcher<'_> {
     ) -> Result<Box<dyn crate::doc_stream::DocStream>> {
         if !self.shadows(collection) {
             return self
-                .base
+                .base()
                 .stream_by_doc_short_ids(collection, ids, show_deleted)
                 .await;
         }
@@ -101,11 +146,11 @@ impl DocFetcher for PreparationFetcher<'_> {
     }
 
     fn set_scans_validated(&self, validated: bool) {
-        self.base.set_scans_validated(validated);
+        self.base().set_scans_validated(validated);
     }
 
     fn scans_validated(&self) -> bool {
-        self.base.scans_validated()
+        self.base().scans_validated()
     }
 
     fn supports_index_queries(&self) -> bool {
@@ -132,7 +177,7 @@ impl DocFetcher for PreparationFetcher<'_> {
     ) -> Result<Box<dyn crate::doc_stream::DocStream>> {
         if !self.shadows(collection) {
             return self
-                .base
+                .base()
                 .stream_all_with_deleted(collection, show_deleted)
                 .await;
         }
@@ -148,7 +193,10 @@ impl DocFetcher for PreparationFetcher<'_> {
         value: &str,
     ) -> Result<Vec<Document>> {
         if !self.shadows(collection) {
-            return self.base.get_by_field_value(collection, field, value).await;
+            return self
+                .base()
+                .get_by_field_value(collection, field, value)
+                .await;
         }
         Err(QueryError::execution(
             "key preparation does not resolve relations",

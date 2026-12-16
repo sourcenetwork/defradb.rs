@@ -319,6 +319,7 @@ where
                         )
                         .with_context(self.context().into_owned())
                         .with_collection(collection.clone())
+                        .with_fetcher(fetcher.clone())
                         .with_request_time(request_time)
                         .with_inputs(inputs)
                         .with_prepared_documents(
@@ -405,6 +406,7 @@ where
                     )
                     .with_context(self.context().into_owned())
                     .with_collection(collection.clone())
+                    .with_fetcher(fetcher.clone())
                     .with_request_time(request_time)
                     .with_prepared_writes(prepared_mutation.clone());
 

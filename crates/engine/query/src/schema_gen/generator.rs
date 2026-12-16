@@ -358,7 +358,7 @@ pub fn generate_schema(
         object_type = object_type.with_field(GqlField::new(&field.name, gql_type.clone()));
 
         // Add to create input (skip _docID as it's auto-generated)
-        if field.name != "_docID" {
+        if field.name != "_docID" && field.function.is_none() {
             let input_type = gql_type.into_mutation_input();
             create_input = create_input.with_field(GqlField::new(&field.name, input_type.clone()));
             update_input = update_input.with_field(GqlField::new(&field.name, input_type));

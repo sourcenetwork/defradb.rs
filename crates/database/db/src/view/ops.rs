@@ -101,7 +101,7 @@ impl crate::database::DB {
     ///
     /// Clears and rebuilds the view cache for each materialized view the
     /// options select. Without options, every materialized view is refreshed.
-    pub async fn refresh_views(&self, options: CollectionSelector) -> Result<()> {
+    pub async fn refresh_views(self: &Arc<Self>, options: CollectionSelector) -> Result<()> {
         let collections = if options.needs_all_versions() {
             self.get_all_collection_versions().await?
         } else {
@@ -242,7 +242,7 @@ impl crate::database::DB {
     ///
     /// This executes the view's underlying query and stores the results in the cache.
     /// We temporarily set is_materialized=false to execute the live query.
-    async fn build_view_cache(&self, collection: &CollectionVersion) -> Result<()> {
+    async fn build_view_cache(self: &Arc<Self>, collection: &CollectionVersion) -> Result<()> {
         let query_source = match &collection.query {
             Some(qs) => qs,
             None => return Ok(()),
@@ -268,9 +268,14 @@ impl crate::database::DB {
             super::selection::cache_selection(collection, &query_source.query)?
         );
 
-        // Execute the view query
-        let txn = Arc::new(self.new_txn(true).await?);
-        let fetcher = crate::read::doc::DbDocFetcher::lent(&txn);
+        // Execute the view query through the fetcher queries read with, so
+        // lens migrations and function fields apply as in a live query, over
+        // one read transaction, so every row comes from one snapshot.
+        let fetcher = crate::read::lensed::fetcher::LensedDocFetcher::new(
+            self.clone(),
+            self.new_txn(true).await?,
+            self.lens_store().clone(),
+        );
 
         // Build query runner with modified collection (is_materialized=false)
         let query_runner = query::QueryRunner::new(fetcher, modified_collections)
@@ -281,14 +286,7 @@ impl crate::database::DB {
             .await
             .map_err(|e| Error::Other(format!("failed to execute view query: {}", e)))?;
 
-        // Drop the query runner to release its reference to the fetcher
         drop(query_runner);
-
-        // Explicitly discard the read transaction before starting write transaction
-        // This releases all references to the underlying read transaction
-        if let Ok(read_txn) = crate::txn::reclaim(txn) {
-            let _ = read_txn.force_discard();
-        }
 
         let rows = results
             .get(&collection.name)

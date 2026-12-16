@@ -2127,3 +2127,48 @@ fn a_malformed_field_policy_directive_is_refused() {
         assert!(err.contains(expected), "expected {expected:?}, got {err}");
     }
 }
+
+/// A function field's ID covers its transform, as the field's own block does:
+/// a peer derives the ID from that block's CID, so a patch that changes the
+/// transform must name the same identity on both sides from the first
+/// definition onwards.
+#[test]
+fn test_function_field_id_covers_the_transform() {
+    // Two registered lens configs, each a block CID (v1, dag-cbor).
+    const A_TRANSFORM: &str = "bafyreifes2zmmxt3665fnnglxzx3ldrzoj3pp3yzhywdafy2aud73cxisa";
+    const B_TRANSFORM: &str = "bafyreidjuovi5smur7yb64htnm5v7wqn4setbqgrj5q57kgh6bjp3vx52a";
+    let plain = parse_sdl("type Agent { did: String }").unwrap();
+    let with_a = parse_sdl(&format!(
+        r#"type Agent {{ did: String @function(transform: "{}") }}"#,
+        A_TRANSFORM
+    ))
+    .unwrap();
+    let with_b = parse_sdl(&format!(
+        r#"type Agent {{ did: String @function(transform: "{}") }}"#,
+        B_TRANSFORM
+    ))
+    .unwrap();
+    let field_id = |collections: &Vec<schema::CollectionVersion>| {
+        collections[0]
+            .fields
+            .iter()
+            .find(|field| field.name == "did")
+            .expect("the did field")
+            .id
+            .clone()
+    };
+
+    assert_ne!(field_id(&plain), field_id(&with_a));
+    assert_ne!(field_id(&with_a), field_id(&with_b));
+
+    // The ID is the field block's own CID, which is what a peer derives.
+    let field = &with_a[0]
+        .fields
+        .iter()
+        .find(|field| field.name == "did")
+        .unwrap();
+    assert_eq!(
+        field_id(&with_a),
+        schema::generate_field_cid(field).unwrap().to_string()
+    );
+}

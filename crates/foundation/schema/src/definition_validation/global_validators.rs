@@ -444,7 +444,14 @@ pub(super) fn validate_embedding_fields_for_generation(
                         }
                     }
                     Some(f) => {
-                        if !is_valid_embedding_generation_kind(&f.kind) {
+                        // A function field stores nothing, so an embedding
+                        // generated from it would embed an empty value.
+                        if f.function.is_some() {
+                            errs.push(format!(
+                                "embedding fields cannot refer to a function field. Field: {}",
+                                field_name
+                            ));
+                        } else if !is_valid_embedding_generation_kind(&f.kind) {
                             errs.push(format!(
                                 "invalid field type for vector embedding generation. Actual: {}",
                                 format_field_kind(&f.kind)
