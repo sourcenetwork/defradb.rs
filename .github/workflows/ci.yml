@@ -56,16 +56,18 @@ env:
 # merge-queue run ejects the pull request before that retry, so merge-queue
 # runs take on-demand instances.
 jobs:
-  # A pull request run from this repository that starts runner-billed jobs (a
-  # ci: label, or a batch's branch) waits until a maintainer approves it in the
-  # ci-approval environment, as a fork's run waits for its approval. A single
-  # pull request runs only jobs on GitHub's hosted runners, so it starts at
-  # once, as does one below the top of its stack, which runs no suite whatever
-  # its labels (ci-scope's `lower`). Main, the queue and forks never wait here.
+  # A pull request run that starts runner-billed jobs (a ci: label, or a
+  # batch's branch) waits until a maintainer approves it in the ci-approval
+  # environment, a fork's included: GitHub's own fork approval may already have
+  # been given for an earlier push, and a label added later starts RunsOn jobs
+  # running the fork's code. A single pull request runs only jobs on GitHub's
+  # hosted runners, so it starts at once, as does one below the top of its
+  # stack, which runs no suite whatever its labels (ci-scope's `lower`). Main
+  # and the queue never wait here.
   approval:
     name: Approve run
     if: >-
-      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event_name == 'pull_request' &&
       (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size) &&
       (startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') ||
       contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:'))
@@ -77,9 +79,12 @@ jobs:
   # The one approval covers every pull request workflow. CI (macOS), the quick
   # benchmark and the native consumer each ended waiting on it
   # (ci-approved.yml), so re-run the newest run of each that left that notice.
+  # A fork's run has a read-only token, so it re-runs nothing: a fork's other
+  # workflows each wait on the ci-approval environment themselves (ci-approved.yml).
   start-waiting:
     name: Start waiting workflows
     needs: approval
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -105,7 +110,8 @@ jobs:
                 for (;;) {
                   const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 });
                   // ci-approved.yml's `check` job; its `gate` job (`Approve run`) runs only
-                  // for a single pull request, whose CI run starts no other workflow.
+                  // for a single pull request, whose CI run starts no other workflow, and
+                  // for a fork, whose CI run skips this job.
                   const gate = jobs.find((j) => j.name === 'Wait for CI approval / Check');
                   // The gate's check ends within seconds of the run starting; a skipped gate is a run that has none.
                   if (gate?.status === 'completed' && gate.conclusion !== 'skipped') {
