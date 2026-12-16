@@ -663,7 +663,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y expect
+      - run: bash .github/scripts/apt-update-without-nodesource.sh && sudo apt-get install -y expect
       - uses: actions/download-artifact@v8
         with:
           name: defra-ci-binaries
