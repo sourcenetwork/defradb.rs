@@ -94,6 +94,7 @@ where
             replay_rate_limit_rate,
             load_persisted_collections,
             replicator_push_options,
+            replicator_change_gate,
             governance_sweep_interval,
         } = config;
         // A zero interval is a loop with no pause: the sweep would run
@@ -362,6 +363,9 @@ where
         );
         if let Some(options) = replicator_push_options {
             adapter = adapter.with_replicator_push_options_state(options);
+        }
+        if let Some(gate) = replicator_change_gate {
+            adapter = adapter.with_replicator_change_gate(gate);
         }
         adapter.set_initial_tracked_documents(restored_doc_ids);
 
