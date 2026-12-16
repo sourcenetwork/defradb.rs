@@ -1,0 +1,195 @@
+import { expect, test } from "bun:test";
+
+const { jobs } = Bun.YAML.parse(await Bun.file(".github/workflows/queue-failure-labels.yml").text());
+const script = jobs.label.steps[0].with.script;
+const runScript = new Function("context", "github", "core", `return (async () => {
+${script}
+})();`);
+
+type Job = { name: string; conclusion: string; completed_at?: string };
+type Event = { event: string; label?: { name: string }; actor?: { login: string }; created_at?: string };
+
+type RunOptions = {
+  event: string;
+  conclusion: string;
+  pull_requests?: { number: number }[];
+  head_branch?: string;
+  jobs?: Job[];
+  events?: Event[];
+  // The repository's open pull requests, for a fork's run that lists none.
+  open?: { number: number; head: { sha: string } }[];
+};
+
+type Calls = { added: string[][]; removed: string[]; issues: number[]; lists: Record<string, unknown>[] };
+
+async function run(options: RunOptions): Promise<Calls> {
+  const { event, conclusion, pull_requests = [{ number: 42 }], head_branch = "fredcarle/feat/a-change", jobs = [], events = [], open = [] } = options;
+  const calls: Calls = { added: [], removed: [], issues: [], lists: [] };
+  await runScript(
+    {
+      repo: { owner: "sourcenetwork", repo: "defradb.rs" },
+      payload: {
+        workflow_run: {
+          id: 1, run_attempt: 1, event, conclusion, pull_requests, head_branch, head_sha: "head",
+          head_repository: { owner: { login: "contributor" } },
+        },
+      },
+    },
+    {
+      rest: {
+        actions: {
+          listJobsForWorkflowRunAttempt: async (args: Record<string, unknown>) => {
+            calls.lists.push({ attempt: true, ...args });
+            return { data: jobs };
+          },
+          listJobsForWorkflowRun: async (args: Record<string, unknown>) => {
+            calls.lists.push(args);
+            return { data: jobs };
+          },
+        },
+        pulls: {
+          list: async ({ head }: { head: string }) => ({ data: head === `contributor:${head_branch}` ? open : [] }),
+        },
+        issues: {
+          listEvents: async ({ issue_number }: { issue_number: number }) => {
+            calls.issues.push(issue_number);
+            return { data: events };
+          },
+          addLabels: async ({ issue_number, labels }: { issue_number: number; labels: string[] }) => {
+            calls.issues.push(issue_number);
+            calls.added.push(labels);
+          },
+          removeLabel: async ({ issue_number, name }: { issue_number: number; name: string }) => {
+            calls.issues.push(issue_number);
+            calls.removed.push(name);
+          },
+        },
+      },
+      paginate: async (list: (args: unknown) => Promise<{ data: unknown }>, args: unknown) => (await list(args)).data,
+    },
+    { info: () => {} },
+  );
+  return calls;
+}
+
+// The queue ejected the pull request at ten; its next run finished at eleven.
+const botLabel = (name: string, created_at = "2026-12-16T10:00:00Z"): Event => ({ event: "labeled", label: { name }, actor: { login: "github-actions[bot]" }, created_at });
+const personLabel = (name: string): Event => ({ event: "labeled", label: { name }, actor: { login: "fredcarle" }, created_at: "2026-12-16T10:30:00Z" });
+const passed = (name: string, completed_at = "2026-12-16T11:00:00Z"): Job => ({ name, conclusion: "success", completed_at });
+
+test("a green pull request run removes a bot-added label whose job passed", async () => {
+  const calls = await run({
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [passed("Integration (linux)")],
+    events: [botLabel("ci:integration")],
+  });
+  expect(calls.removed).toEqual(["ci:integration"]);
+  expect(calls.added).toEqual([]);
+  expect(calls.issues.every((n) => n === 42)).toBe(true);
+  // The latest execution of each job, whichever attempt ran it.
+  expect(calls.lists).toEqual([expect.objectContaining({ run_id: 1, filter: "latest" })]);
+});
+
+test("a label the bot already took off is not taken off again", async () => {
+  const unlabeled = { event: "unlabeled", label: { name: "ci:integration" }, actor: { login: "github-actions[bot]" }, created_at: "2026-12-16T10:30:00Z" };
+  const calls = await run({
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [passed("Integration (linux)")],
+    events: [botLabel("ci:integration"), unlabeled],
+  });
+  expect(calls.removed).toEqual([]);
+});
+
+test("a label a person added stays", async () => {
+  const calls = await run({
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [passed("Integration (linux)")],
+    events: [botLabel("ci:integration"), personLabel("ci:integration")],
+  });
+  expect(calls.removed).toEqual([]);
+});
+
+test("a bot label whose job was skipped or did not run stays", async () => {
+  const calls = await run({
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [
+      { name: "Integration (linux)", conclusion: "skipped" },
+      passed("Format and scripts"),
+    ],
+    events: [botLabel("ci:integration"), botLabel("ci:wasm")],
+  });
+  expect(calls.removed).toEqual([]);
+});
+
+test("a failed pull request run removes nothing", async () => {
+  const calls = await run({
+    event: "pull_request",
+    conclusion: "failure",
+    jobs: [passed("Integration (linux)")],
+    events: [botLabel("ci:integration")],
+  });
+  expect(calls.removed).toEqual([]);
+  expect(calls.added).toEqual([]);
+});
+
+test("a fork's run, which lists no pull request, finds it by its head", async () => {
+  const calls = await run({
+    event: "pull_request",
+    conclusion: "success",
+    pull_requests: [],
+    jobs: [passed("Integration (linux)")],
+    events: [botLabel("ci:integration")],
+    open: [{ number: 500, head: { sha: "older" } }, { number: 501, head: { sha: "head" } }],
+  });
+  expect(calls.removed).toEqual(["ci:integration"]);
+  expect(calls.issues.every((n) => n === 501)).toBe(true);
+});
+
+test("a run whose head no open pull request has removes nothing", async () => {
+  const calls = await run({
+    event: "pull_request",
+    conclusion: "success",
+    pull_requests: [],
+    jobs: [passed("Integration (linux)")],
+    events: [botLabel("ci:integration")],
+  });
+  expect(calls.removed).toEqual([]);
+  expect(calls.added).toEqual([]);
+});
+
+test("a merge queue failure still adds the labels of failed jobs", async () => {
+  const calls = await run({
+    event: "merge_group",
+    conclusion: "failure",
+    head_branch: "gh-readonly-queue/main/pr-77-abc",
+    jobs: [{ name: "Integration (linux)", conclusion: "failure" }, passed("Testo (cli)")],
+  });
+  expect(calls.added).toEqual([["ci:integration"]]);
+  expect(calls.removed).toEqual([]);
+  expect(calls.issues).toEqual([77]);
+});
+
+test("a pass from before the label was put on removes nothing", async () => {
+  // A review re-runs Merge gate on a run whose jobs passed before the ejection.
+  const calls = await run({
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [passed("Integration (linux)", "2026-12-16T09:00:00Z")],
+    events: [botLabel("ci:integration")],
+  });
+  expect(calls.removed).toEqual([]);
+});
+
+test("only the labels whose own job passed are removed", async () => {
+  const calls = await run({
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [passed("Integration (linux)"), { name: "WASM Build Check", conclusion: "skipped" }],
+    events: [botLabel("ci:integration"), botLabel("ci:wasm")],
+  });
+  expect(calls.removed).toEqual(["ci:integration"]);
+});
