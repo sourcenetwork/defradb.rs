@@ -29,3 +29,28 @@ fn action_exports_in_the_corpus_shape_and_maps_retry_twins() {
         built
     );
 }
+
+#[test]
+fn the_reopen_gate_actions_survive_export() {
+    use integration_test::actions::{Actions, ExpectHeldCompiledQueryRan, WaitCompiledQueryHeld};
+    // The export writes a scenario through `Actions::wires`, which returns nothing for an action
+    // with no registry entry: that is how the reopen scenario lost these two. Both must come out as
+    // their own step, not as no step at all.
+    let actions = [
+        Actions::from(WaitCompiledQueryHeld::default()),
+        Actions::from(ExpectHeldCompiledQueryRan::default()),
+    ];
+    let ops: Vec<String> = actions
+        .iter()
+        .flat_map(Actions::wires)
+        .map(|step| step.op)
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            "node.waitCompiledQueryHeld",
+            "node.expectHeldCompiledQueryRan"
+        ],
+        "the gate actions must export as steps, or the reopen scenario drops them"
+    );
+}

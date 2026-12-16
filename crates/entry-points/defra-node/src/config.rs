@@ -459,6 +459,8 @@ pub struct NodeConfig {
     pub compiled_query_cache_bytes: Option<u64>,
     /// Telling peers the query shapes compiled and preparing theirs; `None` keeps it on.
     pub compiled_query_sharing: Option<bool>,
+    /// The gate every compiled-query round passes before it runs.
+    pub compiled_query_gate: Option<CompiledQueryGateHandle>,
     /// The embedder's check on replicated documents; `None` keeps them all.
     pub replication_filter: Option<ReplicationFilterHandle>,
     /// The gate index backfills pass before each batch; `None` holds none.
@@ -570,6 +572,24 @@ impl std::fmt::Debug for ReplicationFilterHandle {
 }
 
 impl PartialEq for ReplicationFilterHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// A [`db::compiled_queries::CompiledQueryGate`] the node was built with, compared by identity.
+#[derive(Clone)]
+pub struct CompiledQueryGateHandle(pub Arc<dyn db::compiled_queries::CompiledQueryGate>);
+
+impl std::fmt::Debug for CompiledQueryGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CompiledQueryGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CompiledQueryGateHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

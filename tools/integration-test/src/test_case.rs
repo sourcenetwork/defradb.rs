@@ -341,6 +341,15 @@ impl State {
             .and_then(|slot| slot.spec.merge_hold.clone())
     }
 
+    /// The compiled-query gate node `name` was started with, running or stopped.
+    pub fn query_gate(
+        &self,
+        name: &str,
+    ) -> Option<Arc<crate::compiled_query_gate::TestCompiledQueryGate>> {
+        self.slot(name)
+            .and_then(|slot| slot.spec.compiled_query_gate.clone())
+    }
+
     /// Restart node `name`: start it again when it is stopped; stop and start
     /// it when it keeps its data; leave an in-memory node as it is, as Go's
     /// harness does.
