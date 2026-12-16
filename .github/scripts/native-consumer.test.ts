@@ -90,8 +90,16 @@ test("a single pull request that changes neither the provider nor what this buil
   }
 });
 
-test("a ci: label still qualifies whatever the change", async () => {
+test("ci:full qualifies whatever the change", async () => {
   expect(await scope(["crates/db/src/lib.rs"], { labels: ["ci:full"] })).toBe("true");
+});
+
+test("a ci:<job> label leaves a pull request single: only a provider change qualifies", async () => {
+  for (const label of ["ci:lean", "ci:wasm", "ci:testo-go-http"]) {
+    expect(await scope(["crates/db/src/lib.rs"], { labels: [label] })).toBe("false");
+    expect(await scope(["crates/db/src/lib.rs"], { labels: [label], action: "labeled", label })).toBe("false");
+    expect(await scope(["crates/engine/vera/src/lib.rs"], { labels: [label] })).toBe("true");
+  }
 });
 
 test("an unrelated label qualifies nothing, not even the provider", async () => {
