@@ -2,6 +2,7 @@ use schema::ScalarKind;
 use sqlparser::ast::{BinaryOperator, Expr, OrderByExpr, SelectItem, Value};
 
 use crate::error::PgCompatError;
+use crate::identifier::FoldedIdent as _;
 
 use super::SqlStatement;
 
@@ -126,10 +127,10 @@ fn sql_op_to_graphql(op: &BinaryOperator) -> Result<&'static str, PgCompatError>
 
 pub(crate) fn expr_to_field_name(expr: &Expr) -> Result<String, PgCompatError> {
     match expr {
-        Expr::Identifier(ident) => Ok(ident.value.clone()),
+        Expr::Identifier(ident) => Ok(ident.folded()),
         Expr::CompoundIdentifier(parts) => parts
             .last()
-            .map(|p| p.value.clone())
+            .map(|p| p.folded())
             .ok_or_else(|| PgCompatError::UnsupportedSql("empty compound identifier".into())),
         _ => Err(PgCompatError::UnsupportedSql(format!(
             "expected column name, got: {}",
@@ -260,7 +261,7 @@ pub(crate) fn translate_projection(items: &[SelectItem]) -> Result<String, PgCom
             }
             SelectItem::ExprWithAlias { expr, alias } => {
                 let _name = projection_expr_to_field(expr)?;
-                fields.push(alias.value.clone());
+                fields.push(alias.folded());
             }
             SelectItem::Wildcard(_) => {
                 fields.push("*".to_string());
@@ -278,10 +279,10 @@ pub(crate) fn translate_projection(items: &[SelectItem]) -> Result<String, PgCom
 
 fn projection_expr_to_field(expr: &Expr) -> Result<String, PgCompatError> {
     match expr {
-        Expr::Identifier(ident) => Ok(ident.value.clone()),
+        Expr::Identifier(ident) => Ok(ident.folded()),
         Expr::CompoundIdentifier(parts) => parts
             .last()
-            .map(|p| p.value.clone())
+            .map(|p| p.folded())
             .ok_or_else(|| PgCompatError::UnsupportedSql("empty compound identifier".into())),
         Expr::Cast { expr, .. } => projection_expr_to_field(expr),
         _ => Err(PgCompatError::UnsupportedSql(format!(
@@ -299,7 +300,7 @@ pub(crate) fn translate_synthetic_query(
         match item {
             SelectItem::ExprWithAlias { expr, alias } => {
                 let value = eval_const_expr(expr)?;
-                columns.push((alias.value.clone(), value));
+                columns.push((alias.folded(), value));
             }
             SelectItem::UnnamedExpr(expr) => {
                 let value = eval_const_expr(expr)?;
@@ -329,7 +330,7 @@ fn eval_const_expr(expr: &Expr) -> Result<String, PgCompatError> {
             ))),
         },
         Expr::Cast { expr, .. } => eval_const_expr(expr),
-        Expr::Identifier(ident) => Ok(ident.value.clone()),
+        Expr::Identifier(ident) => Ok(ident.folded()),
         _ => Err(PgCompatError::UnsupportedSql(format!(
             "unsupported synthetic expression: {}",
             expr

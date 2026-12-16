@@ -15,9 +15,16 @@ const LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Serialize)]
 enum Having {
+    Identifiers,
     ExactEquality,
     AggregateBinding,
     CompoundPredicates,
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.identifier.fold")]
+fn identifiers_fold_over_pg() {
+    run_having(Having::Identifiers);
 }
 
 impl Action for Having {
@@ -95,8 +102,18 @@ where
 }
 
 async fn check_having(edge: edge::Edge, action: Having) {
+    if matches!(action, Having::Identifiers) {
+        run_session(edge, Having::Identifiers).await;
+        return;
+    }
     let cases: &[(&str, &str, Expected)] = match action {
+        Having::Identifiers => &[],
         Having::ExactEquality => &[
+            (
+                "AVG(discount)",
+                "AVG(DISCOUNT) = 0",
+                Expected::Rows(&["zero"]),
+            ),
             (
                 "COUNT(*), AVG(discount)",
                 "AVG(discount) = 0",
@@ -323,5 +340,49 @@ async fn read_rows(client: &mut TcpStream) -> Result<Vec<String>, WireError> {
             }
             _ => {}
         }
+    }
+}
+
+impl Session for Having {
+    type Output = ();
+    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+        let action = self;
+        if matches!(action, Having::Identifiers) {
+            sql(
+                &mut client,
+                "CREATE TABLE Orders (OrderID TEXT PRIMARY KEY, Status TEXT)",
+            )
+            .await?;
+            sql(
+                &mut client,
+                "INSERT INTO ORDERS (ORDERID, STATUS) VALUES ('one', 'old'), ('two', 'keep')",
+            )
+            .await?;
+            assert_eq!(
+            sql(&mut client, "INSERT INTO Orders (ORDERID, STATUS) VALUES ('one', 'new') ON CONFLICT (OrderID) DO UPDATE SET STATUS = 'new' RETURNING STATUS").await?,
+            ["new"]
+        );
+            assert_eq!(
+                sql(&mut client, "SELECT STATUS FROM ORDERS ORDER BY ORDERID").await?,
+                ["new", "keep"]
+            );
+            assert_eq!(
+                sql(&mut client, "UPDATE Orders SET STATUS = 'aliased' WHERE ORDERID = 'one' RETURNING Orders.STATUS AS Result").await?,
+                ["aliased"]
+            );
+            sql(&mut client, "CREATE TABLE \"Mixed\" (\"Value\" TEXT)").await?;
+            sql(
+                &mut client,
+                "INSERT INTO \"Mixed\" (\"Value\") VALUES ('quoted')",
+            )
+            .await?;
+            assert_eq!(
+                sql(&mut client, "SELECT \"Value\" FROM \"Mixed\"").await?,
+                ["quoted"]
+            );
+            return Ok(());
+        }
+
+        unreachable!("only identifier sessions use this implementation")
     }
 }
