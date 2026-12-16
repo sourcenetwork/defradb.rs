@@ -1,5 +1,6 @@
 ---- MODULE PgHavingBinding ----
-\* A client names an aggregate in grouped HAVING, then combines comparisons.
+\* The legacy single-key grouped GraphQL adapter binds an aggregate, then combines comparisons.
+\* PgHavingExecution models the expression-slot executor now used for SQL HAVING.
 \* A group may be kept only by the comparison the client meant, in the tree
 \* the SQL parser built. We do not model parsing SQL text or computing numbers.
 \* Rust: crates/database/pg-compat/src/bridge/aggregate.rs parse_having_aggregate, translate_having;

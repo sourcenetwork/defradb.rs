@@ -2,6 +2,7 @@ pub(crate) mod auth;
 mod cascade;
 mod catalog;
 mod execute;
+mod having;
 mod protocol;
 mod query_aggregate;
 mod query_distinct;

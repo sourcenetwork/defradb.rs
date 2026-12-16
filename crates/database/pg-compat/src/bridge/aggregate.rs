@@ -68,7 +68,7 @@ pub(super) fn translate_aggregate(
     })
 }
 
-pub(super) fn translate_group_by(
+pub(crate) fn translate_group_by(
     select: &sqlparser::ast::Select,
     _query: &sqlparser::ast::Query,
 ) -> Result<SqlStatement, PgCompatError> {

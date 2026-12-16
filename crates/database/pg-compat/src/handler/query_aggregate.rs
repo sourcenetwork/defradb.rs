@@ -362,12 +362,21 @@ fn evaluate_single_having(value: f64, op: &HavingOp, threshold: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::evaluate_having;
-    use crate::bridge::{sql_to_graphql, AggFunc, SqlStatement};
+    use crate::bridge::{AggFunc, SqlStatement};
 
     fn parse_with_projection(projection: &str, having: &str) -> crate::Result<SqlStatement> {
         let sql =
             format!("SELECT bucket, {projection} FROM Readings GROUP BY bucket HAVING {having}");
-        sql_to_graphql(&sql)
+        let mut statements =
+            sqlparser::parser::Parser::parse_sql(&sqlparser::dialect::PostgreSqlDialect {}, &sql)
+                .map_err(|error| crate::error::PgCompatError::SqlParse(error.to_string()))?;
+        let sqlparser::ast::Statement::Query(query) = statements.remove(0) else {
+            panic!("SELECT")
+        };
+        let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref() else {
+            panic!("SELECT")
+        };
+        crate::bridge::aggregate::translate_group_by(select, &query)
     }
 
     fn parse(having: &str) -> crate::Result<SqlStatement> {

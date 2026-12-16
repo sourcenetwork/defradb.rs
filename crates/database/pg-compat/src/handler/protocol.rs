@@ -169,6 +169,11 @@ impl DefraQueryHandler {
 
         let statement = first_statement(sql);
         if let Some(sqlparser::ast::Statement::Query(query)) = &statement {
+            if let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref() {
+                if select.having.is_some() && !crate::bridge::join::has_joins(select) {
+                    return self.describe_having(query).await;
+                }
+            }
             if let Some(select) = crate::bridge::join::joined_select(query.body.as_ref()) {
                 return self.describe_join(select).await;
             }

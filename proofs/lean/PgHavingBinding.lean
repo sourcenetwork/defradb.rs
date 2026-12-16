@@ -1,7 +1,9 @@
--- A grouped SQL query puts aggregates on the result list and asks HAVING to
+-- The legacy grouped GraphQL adapter puts aggregates on the result list and asks HAVING to
 -- compare one of them. The grouped row has one slot per function kind, so the
 -- bridge must refuse a missing or ambiguous slot or a different argument.
 -- Then it must keep the AND/OR tree that the SQL parser gave it.
+-- This model covers that single-key adapter only; PgHavingExecution covers
+-- the expression-slot executor used by SQL HAVING queries.
 -- Rust: crates/database/pg-compat/src/bridge/aggregate.rs
 -- parse_having_aggregate and translate_having, and
 -- crates/database/pg-compat/src/handler/query_aggregate.rs evaluate_having.
