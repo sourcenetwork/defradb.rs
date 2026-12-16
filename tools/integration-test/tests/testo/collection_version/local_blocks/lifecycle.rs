@@ -2,7 +2,7 @@ use super::*;
 use blockstore::{Blockstore, DefraBlockstore};
 use cid::Cid;
 use defra_core::merge::{BlockMetadata, MergeHandler};
-use p2p::access::BlockClassifier as _;
+use p2p::access::{BlockClass, BlockClassifier as _};
 use p2p::transport::{P2PTransport, TransportEvent};
 
 async fn held(db: &Arc<DB>) -> Vec<(Cid, Vec<u8>)> {
@@ -130,6 +130,121 @@ async fn without_deny_markers(db: &Arc<DB>, blocks: &[(Cid, Vec<u8>)]) {
     }
     drop(systemstore);
     txn.commit().await.unwrap();
+}
+
+fn signing_context() -> RequestContext {
+    let key = crypto::generate_ed25519().unwrap();
+    let public = key.public_key();
+    RequestContext::default().with_signing(Some(SigningConfig {
+        key_type: SigningKeyType::Ed25519,
+        private_key_bytes: key.raw_owned(),
+        public_key_bytes: public.raw_owned(),
+        public_key_hex: hex::encode(public.raw()),
+        remote_signer: None,
+        signing_authorization: None,
+    }))
+}
+
+async fn signed_document(
+    db: &Arc<DB>,
+    context: &RequestContext,
+    frozen: &str,
+) -> query::mutator::CreateResult {
+    let mut doc = Document::new(db.get_collection("User").unwrap().unwrap().schema_arc());
+    doc.set("name", "shared").unwrap();
+    doc.set("frozen", frozen).unwrap();
+    let mutator = AutoCommitMutator::new(db.clone());
+    let prepared = mutator
+        .prepare_write_as(context, "User", doc, None)
+        .await
+        .unwrap();
+    mutator.create_as(context, "User", prepared).await.unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.purge.history")]
+fn shared_signature_classification_follows_its_surviving_owner() {
+    run(async {
+        let db = database(false).await;
+        let context = signing_context();
+        let alice = signed_document(&db, &context, "alice").await;
+        let carol = signed_document(&db, &context, "carol").await;
+        let alice_id = alice.doc_id.to_string();
+        let carol_id = carol.doc_id.to_string();
+
+        let held = held(&db).await;
+        let txn = db.new_txn(true).await.unwrap();
+        let systemstore = txn.systemstore().unwrap();
+        let mut shared = None;
+        let mut alice_only = None;
+        for (block_cid, data) in &held {
+            let Ok(block) = Block::from_dag_cbor(data) else {
+                continue;
+            };
+            let Some(signature) = block.signature else {
+                continue;
+            };
+            let owners =
+                db::docid::map::get_doc_ids_for_block(&systemstore, &signature.to_string())
+                    .await
+                    .unwrap();
+            if owners.len() == 2 && owners.contains(&alice_id) && owners.contains(&carol_id) {
+                shared = Some((*block_cid, signature));
+            } else if owners == [alice_id.clone()] {
+                alice_only = Some((*block_cid, signature));
+            }
+        }
+        drop(systemstore);
+        txn.discard().unwrap();
+        let (_, shared_signature) = shared.expect("a signed field block shared by both docs");
+        let (_, removed_signature) = alice_only.expect("a signed block owned only by Alice");
+
+        let blockstore = DefraBlockstore::new(db.store().clone(), false);
+        let shared_bytes = blockstore
+            .get(&shared_signature)
+            .await
+            .unwrap()
+            .expect("shared signature is stored");
+        let removed_bytes = blockstore
+            .get(&removed_signature)
+            .await
+            .unwrap()
+            .expect("Alice's signature is stored");
+        let classifier = defra_p2p_adapter::DbBlockClassifier::new(db.clone());
+        assert!(matches!(
+            classifier.classify_indexed(&shared_signature).await,
+            Some(BlockClass::Data(meta)) if meta.doc_ids.len() == 2
+        ));
+        assert!(matches!(
+            classifier.classify_indexed(&removed_signature).await,
+            Some(BlockClass::Data(meta)) if meta.doc_ids == [alice_id]
+        ));
+
+        db.purge_by_doc_ids("User", &[alice.doc_id], None)
+            .await
+            .unwrap();
+        assert_eq!(blockstore.get(&removed_signature).await.unwrap(), None);
+        assert!(blockstore.get(&shared_signature).await.unwrap().is_some());
+        assert!(matches!(
+            classifier.classify_indexed(&shared_signature).await,
+            Some(BlockClass::Data(meta)) if meta.doc_ids == [carol_id]
+        ));
+        assert!(matches!(
+            classifier
+                .classify(&removed_signature, &removed_bytes)
+                .await,
+            BlockClass::Deny
+        ));
+
+        db.purge_by_doc_ids("User", &[carol.doc_id], None)
+            .await
+            .unwrap();
+        assert_eq!(blockstore.get(&shared_signature).await.unwrap(), None);
+        assert!(matches!(
+            classifier.classify(&shared_signature, &shared_bytes).await,
+            BlockClass::Deny
+        ));
+    });
 }
 
 #[test]
