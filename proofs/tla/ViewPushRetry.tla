@@ -13,11 +13,17 @@
 \*   - it takes it (or already holds it): delivered;
 \*   - ViewNotSyncable: the view is not eligible for sync on the replicator;
 \*   - ViewDefinitionNotServed: the replicator neither serves nor builds the
-\*     version's definition.
-\* Both refusals are final: the sender counts the refusal
+\*     version's definition;
+\*   - ViewBlockInvalid: the version's header or one of its items is invalid.
+\* All three refusals are final: the sender counts the refusal
 \* (defradb.view.push.refused) and takes it as an acknowledgement. Or the
 \* attempt fails on the way: a transport failure or backpressure, transient:
 \* the marker stays.
+\*
+\* A large version is answered once its header is taken, before its items are
+\* fetched, so the sender never learns that one of them is invalid: to the
+\* sender that is a delivery, and the receiver drops the version by itself
+\* (ViewPush).
 \*
 \* An acknowledgement (a delivery or a final refusal) clears the marker only
 \* if the marker still holds the attempt's generation AND the attempt carried
@@ -66,8 +72,8 @@
 \* the marker is a planned view arm beside the per-document ScopeRecord of
 \* crates/engine/storage/src/stores/peerstore/scope_batch.rs (record_scopes,
 \* compare-delete on marker_generation, as RetryMarkerGeneration.tla models),
-\* the refusals are planned variants ViewNotSyncable and
-\* ViewDefinitionNotServed of crates/database/p2p/src/sync/receive_gate.rs
+\* the refusals are planned variants ViewNotSyncable,
+\* ViewDefinitionNotServed and ViewBlockInvalid of crates/database/p2p/src/sync/receive_gate.rs
 \* ArrivalRefusal. Planned, as modules not yet written: p2p-adapter
 \* retry::view replay_view_group (Replay: the heads of the serving and
 \* building generations, and the AckCovers check on an answer), and a view
@@ -88,6 +94,10 @@ CONSTANTS MaxRChanges
 \* The bug switches. GREEN sets each to its correct value; each RED breaks one.
 \* NotServedFinal: ViewDefinitionNotServed is a final refusal.
 CONSTANTS NotServedFinal
+\* BadVs: the versions whose blocks the replicator finds invalid.
+CONSTANTS BadVs
+\* InvalidFinal: ViewBlockInvalid is a final refusal (RED: taken as transient).
+CONSTANTS InvalidFinal
 \* KeepOnTransient: a transient failure keeps the marker (refreshing it only
 \* while it still holds the attempt's generation, as a document push does).
 CONSTANTS KeepOnTransient
@@ -103,7 +113,7 @@ CONSTANTS ReplaySends
 CONSTANTS NoHeadClears
 
 \* The switches hold sensible values.
-ASSUME /\ NotServedFinal \in BOOLEAN /\ KeepOnTransient \in BOOLEAN /\ AckCovers \in BOOLEAN
+ASSUME /\ NotServedFinal \in BOOLEAN /\ InvalidFinal \in BOOLEAN /\ KeepOnTransient \in BOOLEAN /\ AckCovers \in BOOLEAN
        /\ ReplaySends \in {"Heads", "Serving", "Failed"} /\ NoHeadClears \in BOOLEAN
 
 \* The versions the sender can write.
@@ -250,7 +260,8 @@ Fail(a) ==
 
 \* The replicator answers attempt a, version by version, from its state NOW.
 \* A refused version is final (with the NotServed guard off, a
-\* ViewDefinitionNotServed answer is taken as transient). The marker is
+\* ViewDefinitionNotServed answer is taken as transient, and with the
+\* InvalidFinal guard off a ViewBlockInvalid one is). The marker is
 \* compare-deleted when nothing in the answer is transient and, with the
 \* AckCovers fix, the attempt carried every current head of the group: an
 \* answer about one head says nothing about another head still owed.
@@ -258,9 +269,12 @@ Answer(a) ==
   /\ a \in inflight                                                        \* it was sent
   /\ LET notSyncable == IF rEligible THEN {} ELSE a.vs                     \* ViewNotSyncable
          notServed == IF rEligible THEN {v \in a.vs : defOf[v] \notin rDefs} ELSE {} \* ViewDefinitionNotServed
-         taken == a.vs \ (notSyncable \cup notServed)                      \* delivered
-         transient == IF NotServedFinal THEN {} ELSE notServed             \* RED: retried
-         final == (notSyncable \cup notServed) \ transient                 \* final refusals
+         invalid == (a.vs \cap BadVs) \ (notSyncable \cup notServed)       \* ViewBlockInvalid
+         refused == notSyncable \cup notServed \cup invalid                 \* not taken
+         taken == a.vs \ refused                                           \* delivered
+         transient == (IF NotServedFinal THEN {} ELSE notServed)           \* RED: retried
+                      \cup (IF InvalidFinal THEN {} ELSE invalid)           \* RED: retried
+         final == refused \ transient                                      \* final refusals
      IN /\ inflight' = inflight \ {a}                                      \* answered
         /\ rHeld' = rHeld \cup taken                                       \* the replicator holds them
         /\ refusedVs' = refusedVs \cup final                               \* counted as refused

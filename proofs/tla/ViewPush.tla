@@ -17,8 +17,15 @@
 \* The pusher answers a group fetch from its position keys, which hold its
 \* CURRENT head of the group, and names that head's header. If the pusher
 \* has moved on (it now serves another version), the answer's items are not
-\* the pushed version's. The receiver then leaves the pushed header staged
-\* and unadmitted, stages the served version instead and fetches that one.
+\* the pushed version's. The receiver then stages the served version instead,
+\* fetches that one, and drops the pushed version: its pusher has answered
+\* that it no longer serves it, and here no other peer does (ViewPull has
+\* several). Nothing is dropped by a clock.
+\*
+\* A version can be invalid at the pusher: one of its items is not what the
+\* format allows. The receiver checks every block before storing it. A whole
+\* push with an invalid block is refused, and nothing of it is stored; an
+\* invalid page means the pusher cannot supply the version, so it is dropped.
 \*
 \* Pushes can be lost (a broadcast is fire-and-forget); a fetch page can fail
 \* and is retried at the edge, which here is simply a page step not taken yet.
@@ -29,9 +36,10 @@
 \*   - an item of a version not admitted is stored without being recorded
 \*     under its own version's marker, so reclaim could never find it
 \*     (INV_ItemsAccounted);
-\*   - a stored header is neither admitted nor staged (INV_HeaderStaged).
-\* WHAT MUST HAPPEN. Once a version is staged it is eventually admitted, or a
-\* later version of the group is (PROP_StagedResolves), as long as fetch
+\*   - a stored header is neither admitted nor staged (INV_HeaderStaged);
+\*   - an invalid item is stored (INV_OnlyValid).
+\* WHAT MUST HAPPEN. Once a version is staged it is eventually admitted or
+\* dropped, never staged for good (PROP_StagedResolves), as long as fetch
 \* pages eventually get through (fairness: eventual connectivity).
 \*
 \* RUST CORRESPONDENCE. Planned (#3647 stage 2, #3725, #3726). The push
@@ -60,11 +68,20 @@ CONSTANTS MovedOn
 CONSTANTS AdmitWhenLocal
 \* RecordPages: each fetched item is recorded under its version's marker.
 CONSTANTS RecordPages
+\* BadVs: the versions that are invalid at the pusher (one item is invalid).
+CONSTANTS BadVs
+\* OnBad: what the receiver does with an invalid item: "Drop" (the design)
+\* refuses it and gives the version up; "Retry" (RED) refuses it and asks for
+\* it again; "Store" (RED) does not check, and stores it.
+CONSTANTS OnBad
+\* DropMovedOn: a version its pusher no longer serves is dropped (RED: kept).
+CONSTANTS DropMovedOn
 
 \* The switches hold sensible values.
 ASSUME /\ MovedOn \in {"Take", "Borrow", "Retry"}
        /\ AdmitWhenLocal \in BOOLEAN /\ RecordPages \in BOOLEAN
        /\ MaxV \in Nat /\ Budget \in Nat
+       /\ OnBad \in {"Drop", "Retry", "Store"} /\ DropMovedOn \in BOOLEAN
 
 \* The versions the pusher can write.
 Versions == 1..MaxV
@@ -75,6 +92,8 @@ Count(v) == IF v % 2 = 1 THEN 2 ELSE 1
 Positions == 1..2
 \* True when version v's items fit in the push.
 Inline(v) == Count(v) <= Budget
+\* The receiver would find version v's items invalid.
+Refused(v) == v \in BadVs /\ OnBad # "Store"
 
 VARIABLES
   served,    \* the version the pusher currently serves for the group (0: none yet)
@@ -127,6 +146,7 @@ Lose(v) ==
 
 \* A push of version v reaches the receiver.
 \*  - v already admitted: acknowledged as taken, nothing changes;
+\*  - inline with an invalid item: refused, and nothing of it is stored;
 \*  - inline: header and items stored and v admitted in one transaction,
 \*    which also deletes any marker range v had;
 \*  - deferred: the header is stored with its marker (the marker before
@@ -136,6 +156,8 @@ Arrive(v) ==
   /\ net' = net \ {v}                                      \* it is delivered
   /\ IF v \in admitted
        THEN UNCHANGED <<hdrs, items, staged, recorded, fetching, admitted>> \* already held
+     ELSE IF Inline(v) /\ Refused(v)
+       THEN UNCHANGED <<hdrs, items, staged, recorded, fetching, admitted>> \* refused whole (ViewBlockInvalid)
      ELSE IF Inline(v)
        THEN /\ hdrs' = hdrs \cup {v}                                    \* header stored
             /\ items' = items \cup {<<v, i>> : i \in 1..Count(v)}       \* its own items stored
@@ -157,7 +179,15 @@ Page(v) ==
   /\ LET p == fetching[v]                                  \* the position asked for
          s == served                                       \* the header the pusher serves
          nextPos == IF p < Count(v) THEN p + 1 ELSE 0      \* v's next position, or done
-     IN IF s = v
+     IN IF s = v /\ Refused(v)
+          \* The page is invalid: v is given up, its blocks and marker dropped.
+          THEN /\ OnBad = "Drop"                                            \* RED "Retry": no step
+               /\ items' = {it \in items : it[1] # v}                       \* its items
+               /\ recorded' = [recorded EXCEPT ![v] = {}]                   \* their records
+               /\ hdrs' = hdrs \ {v}                                        \* its header
+               /\ staged' = staged \ {v}                                    \* its marker
+               /\ fetching' = [fetching EXCEPT ![v] = 0]                    \* no fetch left
+        ELSE IF s = v
           \* The pusher still serves v: store the item and record it under v.
           THEN /\ items' = items \cup {<<v, p>>}                            \* v's own item
                /\ recorded' = IF RecordPages                                \* recorded, with the guard
@@ -166,13 +196,17 @@ Page(v) ==
                /\ fetching' = [fetching EXCEPT ![v] = nextPos]              \* on to the next page
                /\ UNCHANGED <<hdrs, staged>>                                \* no new header
         ELSE IF MovedOn = "Take"
-          \* The group moved on: v stays staged unadmitted, its fetch ends,
+          \* The group moved on: v's fetch ends and v is dropped (RED: kept),
           \* and the served version s is staged and fetched instead.
           THEN /\ fetching' = [fetching EXCEPT ![v] = 0,                    \* v's fetch ends
                                  ![s] = IF s \in admitted \/ @ > 0 THEN @ ELSE 1] \* s's starts
-               /\ hdrs' = IF s \in admitted THEN hdrs ELSE hdrs \cup {s}    \* s's header stored
-               /\ staged' = IF s \in admitted THEN staged ELSE staged \cup {s} \* with its marker
-               /\ UNCHANGED <<items, recorded>>                             \* this page is not v's
+               /\ LET gone == IF DropMovedOn THEN {v} ELSE {}               \* v, with the guard
+                      new == IF s \in admitted THEN {} ELSE {s}             \* s, unless held
+                  IN /\ hdrs' = (hdrs \ gone) \cup new                      \* s's header stored
+                     /\ staged' = (staged \ gone) \cup new                  \* with its marker
+                     /\ items' = {it \in items : it[1] \notin gone}         \* v's items dropped
+                     /\ recorded' = [w \in Versions |->                     \* with their records
+                                       IF w \in gone THEN {} ELSE recorded[w]]
         ELSE IF MovedOn = "Borrow"
           \* RED: the served version's item is stored and counted as v's.
           THEN /\ items' = IF p <= Count(s) THEN items \cup {<<s, p>>} ELSE items \* s's item
@@ -222,7 +256,10 @@ INV_ItemsAccounted ==
 \* A stored header is admitted or staged; nothing is stored unaccounted.
 INV_HeaderStaged == \A v \in hdrs : v \in admitted \/ v \in staged
 
-\* A staged version is eventually admitted, or a later version is.
+\* No item of an invalid version is ever stored.
+INV_OnlyValid == \A it \in items : it[1] \notin BadVs
+
+\* A staged version does not stay staged: it is admitted, or dropped.
 PROP_StagedResolves ==
-  \A v \in Versions : (v \in staged) ~> (v \in admitted \/ \E w \in admitted : w > v)
+  \A v \in Versions : (v \in staged) ~> (v \notin staged)
 ====

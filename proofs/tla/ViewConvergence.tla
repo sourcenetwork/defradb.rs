@@ -97,7 +97,8 @@
 \* WHAT THIS MODEL LEAVES OUT. One group, one view definition (rebuilds and
 \* parents across definitions are ViewGeneration's and ViewGroupState's),
 \* no source history GC, every header delivered (a node can always walk a
-\* head's history), and transactions as atomic steps (ViewGroupState checks
+\* head's history) except on the nodes of ShortWalk, which never get the
+\* versions of HolePrio, and transactions as atomic steps (ViewGroupState checks
 \* the head key under concurrent attempts).
 \*
 \* RUST CORRESPONDENCE. The code is planned (#3647 stage 2); today a view is a
@@ -119,6 +120,11 @@ CONSTANTS Nodes
 CONSTANTS Maintainers
 \* The maintainers whose ViewHeadMerge setting is ReExecute; every other node is Off.
 CONSTANTS ReExecuteNodes
+\* The nodes that can never get some headers: they are invalid there, or no
+\* connected peer can supply them ({} otherwise).
+CONSTANTS ShortWalk
+\* Which versions those are: the ones with these priorities that another node wrote.
+CONSTANTS HolePrio
 \* Links a*10+b (a cfg file cannot spell a pair): b receives a's document
 \* changes by document replication.
 CONSTANTS SourceLinks
@@ -242,12 +248,19 @@ RECURSIVE Prio(_)
 Prio(v) == IF v.par = {} THEN 1
            ELSE 1 + (CHOOSE m \in {Prio(p) : p \in v.par} :
                         \A k \in {Prio(p) : p \in v.par} : m >= k)
+\* Version v's header is one node n can never get.
+Hole(n, v) == n \in ShortWalk /\ Prio(v) \in HolePrio /\ v \notin held[n]
 \* Every version a version descends from.
 RECURSIVE Anc(_)
 \* Its parents, and each parent's own ancestors.
 Anc(v) == v.par \cup UNION {Anc(p) : p \in v.par}
-\* Every ancestor of any version in a set.
-AncSet(H) == UNION {Anc(h) : h \in H}
+\* The ancestors node n's walk finds for v: the parents each header names, and
+\* on through every header n can read; it ends at one n can never get.
+RECURSIVE AncAt(_, _)
+\* A parent n holds, or can get, is walked through; a hole is only named.
+AncAt(n, v) == v.par \cup UNION {AncAt(n, p) : p \in {q \in v.par : ~Hole(n, q)}}
+\* Every ancestor node n finds of any version in a set.
+AncSet(n, H) == UNION {AncAt(n, h) : h \in H}
 \* A stand-in for the CID's binary bytes: a 20-bit number (four base32
 \* symbols) mixed from the content.
 RECURSIVE Hash(_), SumHash(_)
@@ -282,32 +295,32 @@ TrulySplit(H) == Cardinality({h.root : h \in H}) > 1
 Judged(H) == IF SplitByRoots THEN TrulySplit(H) ELSE Cardinality(H) > 1
 \* The members whose leaves differ between some two heads.
 DiffDocs(H) == {d \in Docs : \E a, b \in H : a.root[d] # b.root[d]}
-\* o covers h, under each rule. "Branch" (#3647 now): o beats h in head
+\* o covers h on node n, under each rule. "Branch" (#3647 now): o beats h in head
 \* choice, and a strict ancestor a of o has h's root while every parent of h
 \* is an ancestor of a. "BranchNoBeats": the same without the beats guard,
 \* for heads of different roots. "Root" (#3647 before): different roots, and
 \* any ancestor of o has h's root.
-CovBy(h, o, rule) ==
+CovBy(n, h, o, rule) ==
   /\ o # h
   \* Under "Branch" the covering head must win the head choice over h.
   /\ rule = "Branch" => Beats(o, h, "Binary")
   \* The older rules compare only heads whose roots differ.
   /\ rule # "Branch" => o.root # h.root
   \* An ancestor of o has h's root, and (except under "Root") h forked off o's line before it.
-  /\ \E a \in Anc(o) : /\ a.root = h.root
-                       /\ rule # "Root" => h.par \subseteq Anc(a)
+  /\ \E a \in AncAt(n, o) : /\ a.root = h.root
+                            /\ rule # "Root" => h.par \subseteq AncAt(n, a)
 \* o covers h under the rule this node runs.
-Cov(h, o) == CovBy(h, o, CoverRule)
+Cov(n, h, o) == CovBy(n, h, o, CoverRule)
 \* The heads removed by the covered-head rule, against the head set as it
 \* stands: covered by a head they do not cover in turn (two heads that cover
 \* each other both stay; under "Branch" the beats guard rules that out).
-CoveredOut(H) == {h \in H : \E o \in H : Cov(h, o) /\ ~Cov(o, h)}
+CoveredOut(n, H) == {h \in H : \E o \in H : Cov(n, h, o) /\ ~Cov(n, o, h)}
 \* The head set after the covered-head rule.
-Normalize(H) == IF CoverRule # "None" THEN H \ CoveredOut(H) ELSE H
+Normalize(n, H) == IF CoverRule # "None" THEN H \ CoveredOut(n, H) ELSE H
 \* Admitting a version v: a version already in the history changes nothing;
 \* otherwise it replaces the heads it descends from and stands beside the rest.
-Adopted(H, v) == IF v \in H \cup AncSet(H) THEN H
-                 ELSE {h \in H : h \notin Anc(v)} \cup {v}
+Adopted(n, H, v) == IF v \in H \cup AncSet(n, H) THEN H
+                    ELSE {h \in H : h \notin AncAt(n, v)} \cup {v}
 
 \* ---- The hash-match precondition ----
 \* Node writes S may list head h as a parent of a version with root r.
@@ -329,7 +342,7 @@ Record(n, v) ==
   /\ Prio(v) <= MaxPrio
   /\ written' = written \cup {v}
   /\ held' = [held EXCEPT ![n] = @ \cup {v} \cup Anc(v)]
-  /\ heads' = [heads EXCEPT ![n] = Normalize(Adopted(@, v))]
+  /\ heads' = [heads EXCEPT ![n] = Normalize(n, Adopted(n, @, v))]
   /\ ran' = ran \cup {<<v, heldW[n]>>}
   /\ base' = [base EXCEPT ![n] = v]
 
@@ -377,7 +390,7 @@ Drain(n) ==
       P0 == Parents(S, H, r)
       \* The version it computed from is always listed, unless a listed head
       \* already descends from it: n ran its values itself.
-      P == IF \E p \in P0 : base[n] \in {p} \cup Anc(p) THEN P0 ELSE P0 \cup {base[n]}
+      P == IF \E p \in P0 : base[n] \in {p} \cup AncAt(n, p) THEN P0 ELSE P0 \cup {base[n]}
   IN /\ n \in Maintainers
      /\ owed[n]
      /\ owed' = [owed EXCEPT ![n] = FALSE]
@@ -401,9 +414,11 @@ Drain(n) ==
 \* Delivery: node n admits a version some node wrote. Under the fix, a
 \* maintainer left with a head whose root differs from its own owes a drain.
 Deliver(n, v) ==
-  LET nh == Normalize(Adopted(heads[n], v))
+  LET nh == Normalize(n, Adopted(n, heads[n], v))
   IN /\ v \in written \ held[n]
-     /\ held' = [held EXCEPT ![n] = @ \cup {v} \cup Anc(v)]
+     \* A version whose header n can never get is never admitted there.
+     /\ ~Hole(n, v)
+     /\ held' = [held EXCEPT ![n] = @ \cup {v} \cup AncAt(n, v)]
      /\ heads' = [heads EXCEPT ![n] = nh]
      \* Under the fix a head whose history already has a version with n's
      \* own root owes nothing: its writer held n's writes (the precondition),
@@ -412,7 +427,7 @@ Deliver(n, v) ==
      /\ owed' = IF /\ AdmitDrains /\ n \in Maintainers
                    /\ \E h \in nh : /\ h.root # Cur(n)
                                    /\ (AdmitRule = "Included" =>
-                                         ~\E a \in {h} \cup Anc(h) : a.root = Cur(n))
+                                         ~\E a \in {h} \cup AncAt(n, h) : a.root = Cur(n))
                 THEN [owed EXCEPT ![n] = TRUE] ELSE owed
      /\ UNCHANGED <<heldW, nextId, written, ran, base>>
 
@@ -472,7 +487,7 @@ LiveSpec == Spec /\ Fairness
 \* document link has carried its writes, no drain is owed, and no fetch or
 \* stale drop is left to do. Nothing more happens without a new source write.
 Settled ==
-  /\ \A n \in Nodes : written \subseteq held[n]
+  /\ \A n \in Nodes : \A v \in written : v \in held[n] \/ Hole(n, v)
   /\ \A n \in Nodes : ~owed[n]
   /\ \A a, b \in Nodes : Link(a, b) \in SourceLinks => heldW[a] \subseteq heldW[b]
   /\ ~\E n, m \in Nodes, d \in Docs :
@@ -482,12 +497,16 @@ Settled ==
   /\ ~\E n \in Nodes : \E s \in heads[n] : StaleDropOk(n, s)
 
 \* ---- Invariants ----
+\* No node's current version is one another node can never get. While one is,
+\* the two cannot agree, until a later version both can get replaces it.
+HeadsGettable == \A n, m \in Nodes : \A h \in heads[m] : ~Hole(n, h)
+
 \* Once settled, every node serves the same head, so the same output.
-Convergence == Settled => \A n, m \in Nodes : Served(n) = Served(m)
+Convergence == (Settled /\ HeadsGettable) => \A n, m \in Nodes : Served(n) = Served(m)
 
 \* Once settled, if some maintainer holds every source write, every node
 \* serves the view over the merged sources.
-MergedOutput == (Settled /\ \E n \in Maintainers : heldW[n] = AllW) =>
+MergedOutput == (Settled /\ HeadsGettable /\ \E n \in Maintainers : heldW[n] = AllW) =>
                   \A n \in Nodes : Served(n).root = MergedRoot
 
 \* A version never lists a head whose leaves its writer held no version for,
@@ -501,14 +520,25 @@ EquivalentNotSplit == \A n \in Nodes : Judged(heads[n]) = TrulySplit(heads[n])
 \* A head covered (by the rule #3647 now has) is never kept beside the head
 \* covering it: kept, it would count as split and send a ReExecute node to
 \* re-execute for nothing. (Under that rule a covered head never wins the
-\* head choice, so it is never served either.)
-CoveredNeverKept == \A n \in Nodes :
-  ~\E h, o \in heads[n] : CovBy(h, o, "Branch")
+\* head choice, so it is never served either.) A node missing history checks
+\* with the headers it has when a version arrives, so it can keep one longer.
+CoveredNeverKept == \A n \in Nodes \ ShortWalk :
+  ~\E h, o \in heads[n] : CovBy(n, h, o, "Branch")
+
+\* Even where the history between two heads cannot be walked, a node never
+\* serves a version that another of its heads descends from.
+AncestorNeverServed == \A n \in Nodes :
+  ~\E h \in heads[n] : Served(n) \in Anc(h)
 
 \* Once settled, an output other than the merged one is visible as a split.
-SplitVisible == Settled =>
+SplitVisible == (Settled /\ HeadsGettable) =>
   \/ \A n \in Nodes : Served(n).root = MergedRoot
   \/ \E n \in Nodes : TrulySplit(heads[n])
+
+\* A sanity check, not a guarantee: violated exactly when a node whose walk
+\* ends early keeps a version beside its own descendant, which shows the
+\* ShortWalk runs reach the case they are for.
+NoLaggingHead == \A n \in Nodes : \A h, o \in heads[n] : h \notin Anc(o)
 
 \* The rule always picks exactly one head (as every node compares bytes).
 HeadChoiceDeterministic == \A n \in Nodes :
