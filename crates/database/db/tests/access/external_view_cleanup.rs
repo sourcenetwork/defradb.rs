@@ -16,10 +16,11 @@ use storage::corekv::{
     RetryAttemptFuture, RetryAttemptIO, RetryAttemptValue, RetryOptions, RetryTxn, Store,
     TransactionConflict, Txn, TxnCallbacks,
 };
-use storage::keys::systemstore::ViewAcpRegistrationKey;
+use storage::keys::systemstore::{CollectionNameKey, ViewAcpRegistrationKey};
 use storage::RegolithStore;
 
 use super::external_registration::{alice, gate, node, RemoteAcp};
+use crate::common::failing_write_store::FailingWriteStore;
 
 const TWO_VIEWS: &str = r#"
     type FirstView @branchable @policy(id: "remote-policy", resource: "users") { name: String }
@@ -100,6 +101,71 @@ fn a_view_list_refused_part_way_undoes_the_registrations_before_it() {
         );
         assert_eq!(remote.registered_objects(), 0);
         assert!(node.db.get_collection("FirstView").unwrap().is_none());
+    })
+    .unwrap();
+}
+
+/// A request-bound delegation reaches both the view registration and the
+/// cleanup that undoes it when the commit fails.
+#[test]
+#[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.partial")]
+fn a_request_bound_add_view_keeps_its_delegation_for_cleanup() {
+    workers::block_on(async {
+        let refuse_name = Arc::new(AtomicBool::new(false));
+        let view_name = CollectionNameKey::new("UserView").bytes();
+        let fail = Arc::clone(&refuse_name);
+        let store = Arc::new(FailingWriteStore::in_memory(Arc::new(move |key, value| {
+            if fail.load(Ordering::SeqCst)
+                && value.is_some()
+                && key.strip_prefix(b"s") == Some(&view_name[..])
+            {
+                return Err(storage::Error::Other("view name write refused".into()));
+            }
+            Ok(())
+        })));
+        let remote = RemoteAcp::new();
+        let arm = Arc::clone(&refuse_name);
+        remote.on_registration(Arc::new(move || arm.store(true, Ordering::SeqCst)));
+        let acp: Arc<dyn DocumentACP> =
+            Arc::new(acp::ExternalDocumentAcp::new(remote.clone(), store.clone()));
+        let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
+        db.add_collection(
+            &RequestContext::ambient(),
+            r#"type Users @policy(id: "remote-policy", resource: "users") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        db.set_document_acp(acp);
+        let registry = DbTransactionRegistry::new(db.clone());
+        let context = RequestContext::default()
+            .with_identity(Some(alice().to_string()))
+            .with_request_delegation(alice().to_string(), "view-delegation".into());
+
+        let error = registry
+            .add_view(
+                &context,
+                "Users { name }",
+                LIVE_VIEW,
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            error.to_string().contains("view name write refused"),
+            "{error}"
+        );
+        assert_eq!(remote.registered_objects(), 0);
+        assert!(
+            remote.request_bound_binds.load(Ordering::SeqCst) >= 2,
+            "registration and cleanup did not both receive the request-bound delegation"
+        );
+        assert_eq!(
+            remote.plain_binds.load(Ordering::SeqCst),
+            0,
+            "a plain bearer was presented in place of the request-bound delegation"
+        );
     })
     .unwrap();
 }
