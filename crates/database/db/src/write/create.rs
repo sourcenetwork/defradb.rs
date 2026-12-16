@@ -165,6 +165,33 @@ where
     crate::write::prepare::prepare_keys(db, doc, identity, None, context.encryption()).await
 }
 
+/// Whether blocks prepared before the request reached the database were
+/// signed as `context` signs: by its key, attesting its caller. A request
+/// path can prepare them under another key, which would bind the document to
+/// a signer who is not the author its create names. The node built them, so
+/// naming the key is enough; the signature is not checked again.
+fn signed_as(computed: &ComputedBlocks, context: &RequestContext) -> bool {
+    let Some(signing) = context.signing() else {
+        return true;
+    };
+    let Ok(block) = defra_core::block::Block::from_dag_cbor(&computed.block_result.block) else {
+        return false;
+    };
+    if block.attested.as_deref() != context.attested() {
+        return false;
+    }
+    let Some(signature_cid) = block.signature else {
+        return false;
+    };
+    let key = signature_cid.to_bytes();
+    computed
+        .blockstore_entries
+        .iter()
+        .find(|(cid, _)| *cid == key)
+        .and_then(|(_, bytes)| defra_core::block::Signature::from_dag_cbor(bytes).ok())
+        .is_some_and(|signature| signature.header.identity == signing.public_key_hex.as_bytes())
+}
+
 /// Every block of one document, computed without touching storage. Blocks
 /// prepared before the request reached the database are reused while they
 /// name this identity and the complete schema they were built against is
@@ -182,6 +209,7 @@ pub(crate) fn compute(
         .filter(|prepared| {
             crate::collection::loader::same_schema(&prepared.schema, collection.schema())
                 && prepared.computed.doc_short_id == identity.doc_short_id
+                && signed_as(&prepared.computed, context)
         })
     {
         return Ok(prepared.computed.clone());
