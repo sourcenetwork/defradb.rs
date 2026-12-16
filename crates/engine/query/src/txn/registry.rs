@@ -242,6 +242,51 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         Ok(())
     }
 
+    /// [`Self::check_node_access_as`] for `permissions` in order in one
+    /// evaluation.
+    async fn check_node_permissions_as(
+        &self,
+        context: &RequestContext,
+        permissions: &[acp::nac::NodePermission],
+    ) -> crate::Result<()> {
+        for &permission in permissions {
+            self.check_node_access_as(context, permission).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether node access control is currently enabled on the backing node.
+    /// Defaults to `true` so implementations that do not know remain fail-closed.
+    fn nac_enabled(&self) -> bool {
+        true
+    }
+
+    /// [`Self::check_node_access_as`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        _collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        self.check_node_access_as(context, permission).await
+    }
+
+    /// [`Self::check_collection_access_as`] for `permissions` in order in one
+    /// evaluation.
+    async fn check_collection_permissions_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permissions: &[acp::nac::NodePermission],
+    ) -> crate::Result<()> {
+        for &permission in permissions {
+            self.check_collection_access_as(context, collection_id, permission)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Apply the Go collection patch `patch`, with `migration` as the
     /// migration to the version it adds, for the caller `context` names.
     async fn patch_collection_as(

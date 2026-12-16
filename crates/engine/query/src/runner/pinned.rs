@@ -85,6 +85,23 @@ impl CollectionProvider for PinnedProvider {
         None
     }
 
+    async fn get_collection_by_collection_id(
+        &self,
+        collection_id: &str,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
+        if let Some(pinned) = self
+            .inner
+            .get_collection_by_version_id(&self.version_id)
+            .await?
+            .filter(|version| version.collection_id == collection_id)
+        {
+            return Ok(Some(pinned));
+        }
+        self.inner
+            .get_collection_by_collection_id(collection_id)
+            .await
+    }
+
     async fn get_collection_by_version_id(
         &self,
         version_id: &str,

@@ -5,14 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "Reusable embedded DefraDB node builder"
 
-[[bin]]
-name = "coding-session-bench"
-path = "src/bin/coding-session-bench.rs"
-test = false
-
 [features]
 default = ["native", "vera", "wasmtime-runtime", "machine-code"]
-http = ["dep:defra-http", "dep:axum"]
+http = ["dep:defra-http", "defra-http/server", "dep:axum"]
+# HTTP/2 on the HTTP client and optional HTTP server (pulls `h2` and `tokio-util`).
+http2 = ["defra-http?/http2", "net/http2"]
 # The managed P2P system (transport kind, push options, KMS) without a transport:
 # what FFI needs on a node with no network. Every transport feature implies it.
 managed-p2p = ["dep:defra-p2p-adapter", "dep:kms", "dep:blockstore"]
@@ -91,7 +88,7 @@ axum = { workspace = true, optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # Optional — HTTP server
-defra-http = { path = "../../surfaces/http", optional = true }
+defra-http = { path = "../../surfaces/http", default-features = false, optional = true }
 
 # Optional — P2P replication over pinc
 p2p = { path = "../../database/p2p", optional = true }
@@ -105,10 +102,7 @@ telemetry = { path = "../../building-blocks/telemetry", default-features = false
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # HTTP on nuclei sockets.
-net = { path = "../../building-blocks/net" }
-# The process allocator of the `coding-session-bench` binary; the library sets
-# none.
-mimalloc.workspace = true
+net = { path = "../../building-blocks/net", default-features = false, features = ["client"] }
 
 [dev-dependencies]
 async-tungstenite = "0.35.0"
@@ -136,7 +130,7 @@ crypto = { path = "../../foundation/crypto" }
 tempfile = "3"
 cid.workspace = true
 base64 = { workspace = true }
-zstd = "0.14"
+zstd.workspace = true
 tar = "0.4"
 # Per-thread CPU time in the p2p_bench concurrent-writers benchmark.
 libc = "0.2"

@@ -5,7 +5,6 @@ use std::sync::Arc;
 use defra_pinc::{PincSyncCoordinator, PincTransport};
 use p2p::sync::DispatchAdmission;
 use p2p::{P2PTransport, TransportEvent};
-use storage::corekv::Store;
 
 use crate::manage::hooks::ManageHooksCell;
 
@@ -19,11 +18,11 @@ type Events =
 /// management traffic is served here; everything else goes to the
 /// coordinator.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn spawn_event_handler<S, B>(
+pub(super) fn spawn_event_handler<B>(
     events: Events,
     coordinator: Arc<PincSyncCoordinator<B>>,
-    store: Arc<S>,
-    retry_peers: storage::stores::Peerstore<S>,
+    store: Arc<storage::DynStore>,
+    retry_peers: storage::stores::Peerstore,
     event_bus: Arc<dyn events::Bus>,
     transport: PincTransport,
     application_topics: ApplicationTopics,
@@ -32,7 +31,6 @@ pub(super) fn spawn_event_handler<S, B>(
     edge: &edge::Edge,
 ) -> edge::Service
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     edge.spawn_service(async move {
@@ -167,13 +165,11 @@ where
     })
 }
 
-async fn publish_peer_lifecycle<T, S>(
+async fn publish_peer_lifecycle<T>(
     event: &TransportEvent<T>,
     event_bus: &dyn events::Bus,
-    retry_peers: &storage::stores::Peerstore<S>,
-) where
-    S: Store + 'static,
-{
+    retry_peers: &storage::stores::Peerstore,
+) {
     match event {
         TransportEvent::PeerConnected(peer_id) => {
             tracing::info!("Peer connected (pinc): {peer_id}");

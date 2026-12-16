@@ -7,6 +7,7 @@ members = [
     "crates/engine/blockstore",
     "crates/foundation/schema",
     "crates/building-blocks/chunk-split",
+    "crates/building-blocks/car",
     "crates/foundation/prolly",
     "crates/engine/query",
     "crates/building-blocks/document",
@@ -105,7 +106,7 @@ rustls = { version = "0.23", default-features = false }
 # Runs every task, timer and socket of ours natively. A library that needs a
 # tokio runtime is reached through `edge::compat`, the one caller of
 # async-compat.
-nuclei = "0.5.9"
+nuclei = "0.5.10"
 async-compat = { version = "0.2.6", features = ["multi-thread"] }
 async-trait = "0.1.92"
 futures = "0.3"
@@ -137,16 +138,8 @@ regolith = "0.2.5"
 ed25519-dalek = { version = "3.0", features = ["serde", "zeroize"] }
 uuid = { version = "1.23.0", features = ["v4"] }
 k256 = { version = "0.14", features = ["ecdsa", "serde"] }
-# External SHA-2 assembly does not support MSVC.
-sha2 = "0.10"
-sha1 = "0.10"
-# Pinned to 0.8: rand 0.9 bumped rand_core to 0.9, but the stable
-# RustCrypto ecosystem (k256 0.13, p256 0.13, ed25519-dalek 2.1,
-# x25519-dalek 2.x, aes-gcm 0.10) still pins rand_core 0.6, so passing
-# rand 0.9's `OsRng` as an RNG argument to any of these crates fails with
-# trait-bound errors. rand_core-0.9-compatible releases exist only as
-# prereleases (ed25519-dalek 3.0-pre, k256 0.14-rc, …). Bump together
-# once those stabilize. Tracked in #652.
+sha2 = "0.11"
+sha1 = "0.11"
 rand = "0.10"
 aes-gcm = "0.11"
 blst = "0.3"
@@ -167,6 +160,11 @@ multihash-codetable = { version = "0.2.2", features = ["sha2"] }
 serde_ipld_dagcbor = "0.7"
 ipld-core = { version = "0.4", features = ["codec", "serde"] }
 
+# Backup archives: independent zstd frames and the standard seek table. The
+# legacy decoder is off, so the pre-1.0 frames that carry no checksum never
+# decode.
+zstd = { version = "0.14", default-features = false }
+
 # Full-text search
 bm25 = { version = "2.3", default-features = false }
 unicode-segmentation = "1.13"
@@ -178,7 +176,7 @@ graphql-parser = "0.4"
 # The router only: it is served by `net::server` on nuclei sockets, so the
 # tokio-bound `serve` and WebSocket features stay off.
 axum = { version = "0.8.9", default-features = false, features = ["form", "json", "matched-path", "original-uri", "query", "tower-log", "tracing"] }
-tower = { version = "0.5", features = ["limit"] }
+tower = { version = "0.5", default-features = false }
 tower-http = { version = "0.7", features = ["cors", "normalize-path", "trace"] }
 hyper = "1.9.0"
 

@@ -9,7 +9,6 @@ use defra_core::RequestContext;
 use document::Document;
 use query::prepared::PreparedInputMemo;
 use query::update_parts::Run;
-use storage::corekv::Store;
 
 use crate::block::builder::{
     build_document_blocks, insert_computed_blocks, DocHeadsSnapshot, DocRef,
@@ -41,8 +40,8 @@ pub(crate) struct Updated {
 /// Validate the update and write the document's changed parts and indexes.
 /// `modified_fields` grows by the embeddings the change regenerates.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn write_local<S>(
-    db: &DB<S>,
+pub(crate) async fn write_local(
+    db: &DB,
     stores: &WriteStores<'_>,
     target: &Target<'_>,
     doc: &mut Document,
@@ -51,10 +50,7 @@ pub(crate) async fn write_local<S>(
     heads: &DocHeadsSnapshot,
     run: Run,
     inputs: &PreparedInputMemo,
-) -> query::error::Result<()>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<()> {
     db.validate_downsample_write(
         stores.datastore,
         stores.systemstore,
@@ -83,8 +79,8 @@ where
 /// Build the blocks for the modified fields on top of `heads`, then store
 /// them, map them to the document, and append the collection block.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn write_blocks<S>(
-    db: &DB<S>,
+pub(crate) async fn write_blocks(
+    db: &DB,
     stores: &WriteStores<'_>,
     target: &Target<'_>,
     doc: &Document,
@@ -92,10 +88,7 @@ pub(crate) async fn write_blocks<S>(
     heads: DocHeadsSnapshot,
     context: &RequestContext,
     inputs: Option<&PreparedInputMemo>,
-) -> query::error::Result<Updated>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Updated> {
     let collection = target.collection;
     let built = build_document_blocks(
         stores.blockstore,

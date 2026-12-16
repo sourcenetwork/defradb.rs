@@ -37,7 +37,7 @@ fn collection_sdl(index: usize) -> String {
 }
 
 /// A database whose collection cache holds [`COLLECTIONS`] entries.
-fn populated_db() -> Arc<DB<RegolithStore>> {
+fn populated_db() -> Arc<DB> {
     let store = Arc::new(RegolithStore::in_memory().expect("an in-memory store"));
     let db = Arc::new(DB::from_arc(store).expect("a database over it"));
     let rt = common::owned_runtime();

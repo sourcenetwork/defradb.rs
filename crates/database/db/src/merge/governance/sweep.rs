@@ -4,7 +4,6 @@ use defra_core::merge::MergeBlock;
 #[cfg(not(target_arch = "wasm32"))]
 use defra_core::thread_bounds::MaybeSendSync;
 use std::future::Future;
-use storage::corekv::Store;
 
 use crate::merge::merge_handler::{DbMergeHandler, MergeError};
 
@@ -13,9 +12,8 @@ use crate::merge::merge_handler::{DbMergeHandler, MergeError};
 /// enumeration of the unmerged set plus a bounded number of verdicts.
 pub const SWEEP_BUDGET: usize = 256;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     /// One bounded pass over the composites of governed collections that this
@@ -148,12 +146,11 @@ pub const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6
 /// interval to re-judge what it deferred before it stopped. The interval is a
 /// timer of the worker pool's deadline queue; [`start_governance_sweep`] runs
 /// the whole sweep there.
-pub async fn run_governance_sweep<S, B>(
-    handler: std::sync::Arc<DbMergeHandler<S, B>>,
+pub async fn run_governance_sweep<B>(
+    handler: std::sync::Arc<DbMergeHandler<B>>,
     interval: std::time::Duration,
     shutdown: p2p::sync::SyncShutdownHandle,
 ) where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     loop {
@@ -193,13 +190,12 @@ pub async fn run_governance_sweep<S, B>(
 /// Starts [`run_governance_sweep`] in the background on the database's worker
 /// pool. It ends at `shutdown`, when aborted, or when its worker stops.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn start_governance_sweep<S, B>(
-    handler: std::sync::Arc<DbMergeHandler<S, B>>,
+pub fn start_governance_sweep<B>(
+    handler: std::sync::Arc<DbMergeHandler<B>>,
     interval: std::time::Duration,
     shutdown: p2p::sync::SyncShutdownHandle,
 ) -> crate::Background
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + MaybeSendSync + 'static,
 {
     let pool = handler.db.pool().cloned();

@@ -4,7 +4,6 @@ use document::Document;
 use query::error::{QueryError, Result};
 use query::prepared::PreparedInputRequest;
 use schema::CollectionVersion;
-use storage::corekv::Store;
 
 use crate::collection::Collection;
 use crate::database::DB;
@@ -13,14 +12,11 @@ use crate::search::embedding::prepared_embedding_request;
 use super::{chunk_document, plan_chunks};
 
 /// The embedding requests the chunks of the new documents `docs` will make.
-pub(crate) fn embedding_requests<S>(
-    db: &DB<S>,
+pub(crate) fn embedding_requests(
+    db: &DB,
     parent: &CollectionVersion,
     docs: &[Document],
-) -> Result<Vec<PreparedInputRequest>>
-where
-    S: Store + 'static,
-{
+) -> Result<Vec<PreparedInputRequest>> {
     let mut embedded: Vec<(String, Collection)> = Vec::new();
     for chunked in &parent.chunked_fields {
         let name = chunked.collection(&parent.name);

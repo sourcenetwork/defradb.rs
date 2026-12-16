@@ -1,8 +1,7 @@
 use super::*;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// A bounded preview for KMS batching only. The writing attempt re-reads

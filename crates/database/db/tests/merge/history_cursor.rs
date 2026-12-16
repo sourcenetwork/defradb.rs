@@ -4,7 +4,7 @@ use storage::corekv::{self, RetryAttemptFn, RetryTxn};
 use storage::RegolithStore;
 
 struct Attempt {
-    handler: DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    handler: DbMergeHandler<DefraBlockstore>,
     root: Cid,
     seed: bool,
     generation: [u8; 16],

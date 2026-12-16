@@ -362,6 +362,29 @@ impl QueryExecutor for PooledExecutor {
         self.inner.check_node_access_as(context, permission).await
     }
 
+    async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        self.inner
+            .check_collection_access_as(context, collection_id, permission)
+            .await
+    }
+
+    async fn check_subscription_access_as(
+        &self,
+        context: &RequestContext,
+        query: &str,
+        variables: Option<&serde_json::Value>,
+        operation_name: Option<&str>,
+    ) -> crate::Result<()> {
+        self.inner
+            .check_subscription_access_as(context, query, variables, operation_name)
+            .await
+    }
+
     async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         self.inner.nac_status_as(context).await
     }

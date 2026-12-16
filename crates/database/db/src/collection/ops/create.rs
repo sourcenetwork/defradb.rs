@@ -2,10 +2,7 @@ use super::*;
 use rapidhash::HashMapExt;
 use storage::corekv::OnCommit;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Create a collection within an existing transaction.
     ///
     /// This method validates the collection schema, assigns a unique short ID,
@@ -28,7 +25,7 @@ where
     #[instrument(skip(self, txn, schema), fields(collection = %schema.name), name = "db.create_collection")]
     pub(crate) async fn create_collection_with_txn(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         mut schema: CollectionVersion,
     ) -> Result<CollectionVersion> {
         // Validate collection name
@@ -149,6 +146,18 @@ where
 
         // 1. Store full schema at /collection/id/{version_id}
         let collection_key = CollectionKey::new(version_id.as_str());
+        if let Some(existing) =
+            crate::definition::loader::get_collection_by_version_id(&systemstore, version_id)
+                .await?
+                .filter(|existing| {
+                    existing.is_placeholder && existing.collection_id != *collection_id
+                })
+        {
+            systemstore
+                .delete(&CollectionVersionKey::new(&existing.collection_id, version_id).bytes())
+                .await
+                .map_err(Error::from)?;
+        }
         let data = serde_json::to_vec(&schema).map_err(|e| {
             Error::collection_schema_json(
                 format!("failed to serialize schema for collection '{}'", name),
@@ -309,7 +318,7 @@ where
     /// (`commit_synced_lens`).
     async fn require_view_transforms(
         &self,
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
         schemas: &[CollectionVersion],
     ) -> Result<()> {
         let transforms = schemas
@@ -356,7 +365,7 @@ where
     /// commits, and then lifts any forbidden collection IDs.
     pub(crate) async fn stage_new_collections(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &defra_core::RequestContext,
         schemas: Vec<CollectionVersion>,
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
@@ -371,7 +380,7 @@ where
     /// sees.
     pub(crate) async fn stage_beside(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &defra_core::RequestContext,
         schemas: Vec<CollectionVersion>,
         existing: &[CollectionVersion],

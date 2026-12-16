@@ -226,9 +226,9 @@ impl kms::KmsService for Kms {
 }
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
-    blocks: Arc<DefraBlockstore<RegolithStore>>,
-    handler: DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    db: Arc<DB>,
+    blocks: Arc<DefraBlockstore>,
+    handler: DbMergeHandler<DefraBlockstore>,
     kms: Arc<Kms>,
 }
 

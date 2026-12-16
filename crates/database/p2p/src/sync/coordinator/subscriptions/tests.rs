@@ -23,7 +23,7 @@ use crate::{QueryId, ReplicatorInfo};
 
 use super::{SyncCoordinator, MAX_CONCURRENT_COLLECTION_SUBSCRIPTIONS};
 
-type TestBlockstore = DefraBlockstore<RegolithStore>;
+type TestBlockstore = DefraBlockstore;
 type TopicSet = HopscotchMap<String, (), rapidhash::fast::RandomState>;
 type TopicCounters = HopscotchMap<String, Arc<AtomicUsize>, rapidhash::fast::RandomState>;
 

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use storage::RegolithStore;
 
 struct Fixture {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     /// Embedding requests the server has answered.
     calls: Arc<AtomicUsize>,
     collection: CollectionVersion,

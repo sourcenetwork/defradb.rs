@@ -2,14 +2,10 @@
 
 use lens::{LensConfig, LensModule, TransformId};
 use rapidhash::RapidHashMap;
-use storage::corekv::Store;
 
 use crate::error::Result;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// Store `config` as a standalone lens for `context`'s caller, Go's
     /// `AddLens`: its content ID, the same for the same lens.
     pub async fn add_lens_as(

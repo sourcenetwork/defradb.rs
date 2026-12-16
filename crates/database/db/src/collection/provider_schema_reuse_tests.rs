@@ -22,7 +22,7 @@ use crate::txn::{reclaim, LentTxn};
 const SDL: &str = "type Users { name: String @index age: Int } \
                    type Books { title: String @index }";
 
-async fn db() -> Arc<DB<RegolithStore>> {
+async fn db() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
@@ -39,7 +39,7 @@ fn writable_provider_reuses_committed_query_schema_arc() {
     workers::block_on(async {
         let db = db().await;
         let committed = db.query_schema("Users").unwrap();
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(false).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());
         let provider = TxnCollectionProvider::new(db.clone(), &txn);
 
         let by_name = provider.get_collection("Users").await.unwrap().unwrap();
@@ -64,7 +64,7 @@ fn writable_provider_reflects_uncommitted_index_action_and_reindex_owed() {
         let db = db().await;
         let committed_users = db.query_schema("Users").unwrap();
         let committed_books = db.query_schema("Books").unwrap();
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(false).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());
         let provider = TxnCollectionProvider::new(db.clone(), &txn);
 
         let index_id = committed_users.indexes.first().unwrap().id.to_string();
@@ -117,7 +117,7 @@ fn writable_provider_reflects_uncommitted_ddl_and_migration() {
     workers::block_on(async {
         let db = db().await;
         let committed_users = db.query_schema("Users").unwrap();
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(false).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());
         let provider = TxnCollectionProvider::new(db.clone(), &txn);
 
         let config = LensConfig::new(&committed_users.version_id, "users-next", empty_module());
@@ -200,7 +200,7 @@ fn writable_provider_preserves_pinned_collection_and_committed_fallback() {
     workers::block_on(async {
         let db = db().await;
         let committed_users = db.query_schema("Users").unwrap();
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(false).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());
         let provider = TxnCollectionProvider::new(db.clone(), &txn);
 
         let mut pinned_schema = (*committed_users).clone();
@@ -238,7 +238,7 @@ fn readonly_version_lookup_ignores_later_committed_reindex_owed() {
 
         // Open a read-only transaction before a later commit marks a reindex
         // owed and reloads the live process cache to hide Users' indexes.
-        let ro_txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+        let ro_txn: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
         let ro_provider = TxnCollectionProvider::new(db.clone(), &ro_txn);
 
         let write_txn = db.new_txn(false).await.unwrap();
@@ -280,7 +280,7 @@ fn writable_provider_does_not_reuse_schema_when_persisted_root_id_differs() {
         let db = db().await;
         let committed_users = db.query_schema("Users").unwrap();
         let new_root_id = committed_users.root_id + 100;
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(false).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());
         let provider = TxnCollectionProvider::new(db.clone(), &txn);
 
         let system = txn.systemstore().unwrap();
@@ -337,7 +337,7 @@ fn writable_provider_reuses_query_schema_arc_when_query_schema_differs_from_def(
         assert!(!Arc::ptr_eq(&full.schema_arc(), &committed));
         assert!(committed.indexes.is_empty());
 
-        let txn: LentTxn<RegolithStore> = Arc::new(db.new_txn(false).await.unwrap());
+        let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());
         let provider = TxnCollectionProvider::new(db.clone(), &txn);
 
         let by_name = provider.get_collection("Users").await.unwrap().unwrap();
