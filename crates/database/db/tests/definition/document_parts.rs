@@ -4,7 +4,7 @@
 //! A legacy store is made from a current one by doing what an earlier release
 //! did: no part IDs for the collection version and each document one whole
 //! CBOR value. (The fixtures main wrote are opened end to end in
-//! `crates/entry-points/defra-node/tests/legacy_store_rewrite.rs`.)
+//! `crates/entry-points/defra-node/tests/integration/legacy_store_rewrite.rs`.)
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -48,7 +48,7 @@ fn reads_of(doc: &Document) -> BTreeMap<String, NormalValue> {
         .collect()
 }
 
-async fn read_all(db: &Arc<DB<RegolithStore>>, ids: &[DocID]) -> Reads {
+async fn read_all(db: &Arc<DB>, ids: &[DocID]) -> Reads {
     let mutator = AutoCommitMutator::new(db.clone());
     let mut reads = Reads::new();
     for id in ids {

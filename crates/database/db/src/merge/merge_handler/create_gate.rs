@@ -5,13 +5,11 @@
 use document::NormalValue;
 use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
-use storage::corekv::Store;
 
 use super::DbMergeHandler;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// The relationships `fields`, the values a composite of a document in

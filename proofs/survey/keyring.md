@@ -27,7 +27,7 @@ out of scope here — that lives in `crates/database/kms` (already modeled).
 The KeyName predicate is a pure total function exhaustively covered by unit tests in
 `key_name.rs`; a Lean restatement would add negligible assurance over the existing
 tests. The JWE/systemd round-trip is IO correctness validated by
-`tests/integration_tests.rs` and Go cross-compat — not a proof target.
+`tests/integration/integration_tests.rs` and Go cross-compat — not a proof target.
 
 ## Verdict
 

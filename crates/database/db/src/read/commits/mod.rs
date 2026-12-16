@@ -10,7 +10,7 @@ use cid::Cid;
 use document::CommitRow;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use std::str::FromStr;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 use storage::keys::HeadstorePriorityKey;
 
 use crate::error::{Error, Result};
@@ -43,21 +43,15 @@ pub struct CommitsQueryOptions {
 }
 
 /// Fetcher for commit history from the merkle DAG
-pub struct CommitsFetcher<S>
-where
-    S: Store,
-{
+pub struct CommitsFetcher {
     /// The transaction it reads; a detached fetcher has none and only orders
     /// commits it is given.
-    txn: Option<LentTxn<S>>,
+    txn: Option<LentTxn>,
 }
 
-impl<S> CommitsFetcher<S>
-where
-    S: Store,
-{
+impl CommitsFetcher {
     /// Create a new commits fetcher with a shared transaction
-    pub fn new(txn: LentTxn<S>) -> Self {
+    pub fn new(txn: LentTxn) -> Self {
         Self { txn: Some(txn) }
     }
 
@@ -87,7 +81,7 @@ where
     /// Fetch a single commit by its CID
     async fn fetch_commit_by_cid(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         cid_str: &str,
         options: &CommitsQueryOptions,
     ) -> Result<Vec<CommitRow>> {
@@ -147,7 +141,7 @@ where
     /// Fetch commits starting from all heads
     async fn fetch_commits_from_heads(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         options: &CommitsQueryOptions,
     ) -> Result<Vec<CommitRow>> {
         let head_cids = self.get_head_cids(txn, options).await?;
@@ -208,7 +202,7 @@ where
     /// Fetch commits through the secondary `(doc_id, priority) -> cid` index.
     async fn fetch_commits_by_height_range(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         options: &CommitsQueryOptions,
     ) -> Result<Vec<CommitRow>> {
         let doc_id = options.doc_id.as_ref().ok_or_else(|| {
@@ -327,7 +321,7 @@ where
     /// walk reads one snapshot, so it would not load on a later visit either.
     async fn traverse_depth(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         start: Cid,
         block: &defra_core::block::Block,
         remaining_depth: u64,
@@ -385,7 +379,7 @@ where
     /// Get all head CIDs from headstore
     async fn get_head_cids(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         options: &CommitsQueryOptions,
     ) -> Result<Vec<(Cid, Option<String>)>> {
         let headstore = txn.headstore()?;

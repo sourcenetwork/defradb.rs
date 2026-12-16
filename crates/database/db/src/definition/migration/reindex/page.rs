@@ -381,6 +381,7 @@ async fn clear(
                 index.id,
                 from.as_deref().filter(|_| past),
                 left,
+                None,
             )
             .await?;
             used += removed.min(left);

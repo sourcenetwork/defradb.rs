@@ -88,6 +88,7 @@ mod simple {
             mod set;
             mod text;
         }
+        mod collection_scope;
         mod cross_version;
         mod list_shape;
         mod with_add;

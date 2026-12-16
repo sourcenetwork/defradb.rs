@@ -8,10 +8,7 @@ use defra_p2p_adapter::{P2PError, PincPeer, PincPeerConfig};
 use defra_pinc::PincEndpointConfig;
 use storage::RegolithStore;
 
-async fn start_peer(
-    store: Arc<RegolithStore>,
-    strict: bool,
-) -> std::sync::Arc<PincPeer<RegolithStore>> {
+async fn start_peer(store: Arc<RegolithStore>, strict: bool) -> std::sync::Arc<PincPeer> {
     start_peer_with_bus(store, strict, Arc::new(events::ChannelBus::new())).await
 }
 
@@ -19,7 +16,7 @@ async fn start_peer_with_bus(
     store: Arc<RegolithStore>,
     strict: bool,
     event_bus: Arc<dyn events::Bus>,
-) -> std::sync::Arc<PincPeer<RegolithStore>> {
+) -> std::sync::Arc<PincPeer> {
     let database = Arc::new(
         db::DB::open_from_arc(Arc::clone(&store))
             .await

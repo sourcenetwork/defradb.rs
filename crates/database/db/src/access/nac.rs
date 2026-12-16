@@ -5,7 +5,6 @@ use crate::error::{Error, Result};
 use acp::nac::{NodeDecision, NodePermission};
 use defra_core::RequestContext;
 use identity::Did;
-use storage::corekv::Store;
 
 /// The identity acting in `context`, the wildcard for an anonymous request or
 /// an identity that is not a DID.
@@ -63,10 +62,7 @@ impl CollectionTxnAuth {
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Build a transaction-bound collection authorization handle for
     /// page-oriented maintenance operations, or `None` when NAC is absent.
     pub(crate) fn collection_txn_auth(

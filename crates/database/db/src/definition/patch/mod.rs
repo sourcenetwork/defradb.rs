@@ -31,7 +31,7 @@ use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::{CollectionSource, CollectionVersion};
 use serde_json::Value;
 use std::sync::Arc;
-use storage::corekv::{Key, OnCommit, Store};
+use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
 use tracing::instrument;
 pub(crate) use validate::operations as validate_operations;
@@ -46,10 +46,7 @@ pub(crate) struct PendingPatch {
     policy_bound: bool,
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// Apply a JSON Patch to one or more collection schemas.
     ///
     /// The patch works on a map of every collection version keyed by version
@@ -145,7 +142,7 @@ where
     /// registered in `lens_store`, so `txn` sees it.
     pub(crate) async fn patch_collection_with_txn(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         context: &defra_core::RequestContext,
         raw: &[Value],
         migration: Option<lens::LensConfig>,
@@ -392,7 +389,7 @@ where
     }
 
     /// The checks on a changed version that need the database, read in `txn`.
-    async fn validate_changed(&self, txn: &DbTxn<S>, patched: &PendingPatch) -> Result<()> {
+    async fn validate_changed(&self, txn: &DbTxn, patched: &PendingPatch) -> Result<()> {
         let PendingPatch {
             old_schema,
             new_schema,

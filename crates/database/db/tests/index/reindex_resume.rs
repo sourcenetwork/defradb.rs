@@ -43,7 +43,7 @@ impl Users {
     }
 }
 
-async fn add_users(db: &Arc<DB<RegolithStore>>) -> Users {
+async fn add_users(db: &Arc<DB>) -> Users {
     db.add_collection(
         &defra_core::RequestContext::ambient(),
         "type Users { name: String age: Int @index }",
@@ -81,7 +81,7 @@ async fn add_users(db: &Arc<DB<RegolithStore>>) -> Users {
     }
 }
 
-async fn index_keys(db: &DB<RegolithStore>, prefix: Vec<u8>) -> Vec<Vec<u8>> {
+async fn index_keys(db: &DB, prefix: Vec<u8>) -> Vec<Vec<u8>> {
     let txn = db.new_txn(true).await.unwrap();
     let datastore = txn.datastore().unwrap();
     let mut iter = datastore
@@ -104,7 +104,7 @@ async fn index_keys(db: &DB<RegolithStore>, prefix: Vec<u8>) -> Vec<Vec<u8>> {
 /// first `WALKED` documents does: the clear removed every entry, the committed
 /// pages put back the walked documents' entries, and the progress names the
 /// last of them.
-async fn stop_after_walked(db: &DB<RegolithStore>, users: &Users) {
+async fn stop_after_walked(db: &DB, users: &Users) {
     let txn = db.new_txn(false).await.unwrap();
     let datastore = txn.datastore().unwrap();
     for (doc, age) in AGES.iter().enumerate() {

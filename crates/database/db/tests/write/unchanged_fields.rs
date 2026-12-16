@@ -29,7 +29,7 @@ fn fields(names: &[&str]) -> RapidHashSet<String> {
     names.iter().map(|name| name.to_string()).collect()
 }
 
-async fn block_count(db: &DB<RegolithStore>) -> usize {
+async fn block_count(db: &DB) -> usize {
     let txn = db.new_txn(true).await.unwrap();
     let blockstore = txn.blockstore().unwrap();
     let mut iter = blockstore.iterator(IterOptions::new()).await.unwrap();
@@ -41,7 +41,7 @@ async fn block_count(db: &DB<RegolithStore>) -> usize {
     count
 }
 
-async fn setup() -> (Arc<DB<RegolithStore>>, document::DocID) {
+async fn setup() -> (Arc<DB>, document::DocID) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), STATUS_SDL)
         .await

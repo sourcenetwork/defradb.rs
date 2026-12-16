@@ -9,9 +9,7 @@ use defra_core::{RequestContext, TxnId};
 use query::txn::TransactionRegistry;
 use storage::RegolithStore;
 
-async fn registry_with(
-    sdl: &str,
-) -> (Arc<DB<RegolithStore>>, DbTransactionRegistry<RegolithStore>) {
+async fn registry_with(sdl: &str) -> (Arc<DB>, DbTransactionRegistry) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&RequestContext::default(), sdl)
         .await
@@ -20,7 +18,7 @@ async fn registry_with(
     (db, registry)
 }
 
-fn encrypted_on_user(db: &DB<RegolithStore>) -> usize {
+fn encrypted_on_user(db: &DB) -> usize {
     db.get_collection("User")
         .unwrap()
         .unwrap()

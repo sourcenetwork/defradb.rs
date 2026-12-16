@@ -67,7 +67,7 @@ alloy-primitives.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Verified RPC requires Vera's native consensus SDK.
-net = { path = "../../building-blocks/net" }
+net = { path = "../../building-blocks/net", default-features = false, features = ["client", "http2"] }
 # The verified ACP provider and durable worker use native Vera clients.
 acp-light-client = { package = "vera-light-client", version = "0.2.1" }
 commonware-codec = "=2026.10.0"

@@ -3,9 +3,8 @@
 use super::*;
 use schema::SchemaError;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// The rule a chunk collection breaks against its parent, when this node

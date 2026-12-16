@@ -28,11 +28,12 @@ use storage::RegolithStore;
 const COLLECTION_SIZE: usize = 2000;
 const LIMIT: usize = 10;
 
-async fn seeded_db<S>(store: S) -> Arc<DB<CountingStore<S>>>
+async fn seeded_db<S>(store: S) -> (Arc<DB>, Arc<CountingStore<S>>)
 where
     S: Store + 'static,
 {
-    let db = Arc::new(DB::new(CountingStore::new(store)).unwrap());
+    let store = Arc::new(CountingStore::new(store));
+    let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await
         .unwrap();
@@ -49,7 +50,7 @@ where
         .create_many("Users", docs)
         .await
         .unwrap();
-    db
+    (db, store)
 }
 
 /// A `limit` query must not read the whole collection from storage.
@@ -63,9 +64,9 @@ async fn assert_limit_query_reads_keys_proportional_to_the_limit<S>(store: S)
 where
     S: Store + 'static,
 {
-    let db = seeded_db(store).await;
-    let keys_before = db.store().keys_read();
-    let gets_before = db.store().point_gets();
+    let (db, store) = seeded_db(store).await;
+    let keys_before = store.keys_read();
+    let gets_before = store.point_gets();
 
     // `with_provider` rather than a registry: an implicit read transaction
     // would route the query to the registry's own fetcher, past the counter.
@@ -87,7 +88,7 @@ where
         .len();
     assert_eq!(returned, LIMIT);
 
-    let keys = db.store().keys_read() - keys_before;
+    let keys = store.keys_read() - keys_before;
     assert!(
         keys <= LIMIT * 2,
         "a limit-{LIMIT} query read {keys} keys from storage across a \
@@ -95,7 +96,7 @@ where
          number of keys proportional to the limit"
     );
 
-    let gets = db.store().point_gets() - gets_before;
+    let gets = store.point_gets() - gets_before;
     assert!(
         gets <= LIMIT * 4,
         "a limit-{LIMIT} query performed {gets} point lookups (observed: 33 on all four backends); document assembly must scale with the \
@@ -160,9 +161,9 @@ async fn assert_explain_execute_reads_keys_proportional_to_the_limit<S>(store: S
 where
     S: Store + 'static,
 {
-    let db = seeded_db(store).await;
-    let keys_before = db.store().keys_read();
-    let gets_before = db.store().point_gets();
+    let (db, store) = seeded_db(store).await;
+    let keys_before = store.keys_read();
+    let gets_before = store.point_gets();
 
     let runner = query::QueryRunner::with_provider(
         LensedAutoCommitFetcher::new(db.clone()),
@@ -176,7 +177,7 @@ where
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
 
-    let keys = db.store().keys_read() - keys_before;
+    let keys = store.keys_read() - keys_before;
     assert!(
         keys <= LIMIT * 2,
         "explain(execute) on a limit-{LIMIT} query read {keys} keys from \
@@ -185,7 +186,7 @@ where
          scan reads a number of keys proportional to the limit"
     );
 
-    let gets = db.store().point_gets() - gets_before;
+    let gets = store.point_gets() - gets_before;
     assert!(
         gets <= LIMIT * 4,
         "explain(execute) on a limit-{LIMIT} query performed {gets} point \

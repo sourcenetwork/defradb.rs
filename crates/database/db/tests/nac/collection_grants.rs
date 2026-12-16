@@ -1,9 +1,10 @@
 //! Collection-level NAC relationship grants and revocations (`reader` only).
 //!
-//! Requirements: `defra.acp.nac_collection_scope.grants` and
-//! `defra.acp.nac_collection_scope.revoke`.
+//! Requirements: `defra.acp.nac_collection_scope.grants`,
+//! `defra.acp.nac_collection_scope.revoke` and
+//! `defra.acp.nac_collection_scope.unreadable`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use acp::nac::NodePermission;
@@ -18,7 +19,7 @@ use storage::corekv::{
     private::Sealed, Key, Result as KvResult, RetryAttempt, RetryAttemptError, RetryAttemptValue,
     RetryOptions, Store, Txn,
 };
-use storage::keys::systemstore::CollectionKey;
+use storage::keys::systemstore::{CollectionKey, CollectionVersionKey};
 use storage::RegolithStore;
 
 use crate::collection_owner::{did, ALICE, BOB, OWNER};
@@ -39,8 +40,8 @@ fn sdl(name: &str) -> String {
 }
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
-    nac: Arc<NacManager<PersistentZanzibarStore<RegolithStore>>>,
+    db: Arc<DB>,
+    nac: Arc<NacManager<PersistentZanzibarStore>>,
 }
 
 async fn node(config: NacConfig) -> Node {
@@ -523,14 +524,23 @@ fn unbound_nac_manager_refuses_collection_grant() {
     .unwrap()
 }
 
-/// `.grants`: when the in-transaction collection lookup fails with a storage or
-/// decode error, a caller whose ownership the lookup would have decided is
+/// What the owner and a node admin hear when `Corrupt`'s stored definition is
+/// `{not-json`: the read error with its JSON decode reason.
+const CORRUPT_UNREADABLE: &str =
+    "failed to deserialize schema for collection 'Corrupt': key must be a string at line 1 column 2";
+/// The same for `Notes`.
+const NOTES_UNREADABLE: &str =
+    "failed to deserialize schema for collection 'Notes': key must be a string at line 1 column 2";
+
+/// `.unreadable`: when the in-transaction collection lookup fails with a decode
+/// error, a caller who is not the collection's owner (nor a node admin) is
 /// refused in the same words a missing collection gets, so an unreadable
-/// collection discloses nothing an absent one does not; a node admin, whose
-/// authority is verified without the collection, still sees the lookup error at
-/// step 9.
+/// collection discloses nothing an absent one does not. The owner, recognised
+/// on the collection ID the name and version indexes give without the
+/// definition, and a node admin, whose authority is verified without the
+/// collection, both see the lookup error at step 9.
 #[test]
-#[mantra_macros::req_test("defra.acp.nac_collection_scope.grants")]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.unreadable")]
 fn collection_lookup_error_does_not_authorize_or_leak_existence() {
     workers::block_on(async {
         let node = node(NacConfig::new().with_enabled()).await;
@@ -564,34 +574,65 @@ fn collection_lookup_error_does_not_authorize_or_leak_existence() {
             "not authorized to perform operation. Permission: add-nac-relation"
         );
 
-        // The collection's owner cannot be verified through a lookup that
-        // failed, so it is refused exactly as a missing collection refuses it:
-        // the failure itself would tell an unauthorized caller that the
-        // collection exists. A missing collection answers the same words.
+        // A caller who does not own the collection is refused exactly as a
+        // missing collection refuses it: the failure itself would tell it
+        // that the collection exists.
         for collection in ["Corrupt", "Missing"] {
             assert_eq!(
                 node.db
-                    .add_nac_collection_relationship_as(&acting(ALICE), collection, "reader", BOB)
+                    .add_nac_collection_relationship_as(&acting(BOB), collection, "reader", BOB)
                     .await
                     .unwrap_err()
                     .to_string(),
                 "not authorized to perform operation. Permission: add-nac-relation",
-                "a {collection} lookup that cannot verify ownership must not name its failure"
+                "a {collection} lookup must not tell a non-owner anything"
             );
             assert_eq!(
                 node.db
-                    .delete_nac_collection_relationship_as(
-                        &acting(ALICE),
-                        collection,
-                        "reader",
-                        BOB
-                    )
+                    .delete_nac_collection_relationship_as(&acting(BOB), collection, "reader", BOB)
                     .await
                     .unwrap_err()
                     .to_string(),
                 "not authorized to perform operation. Permission: delete-nac-relation"
             );
         }
+        // The owner of a missing collection owns nothing, so it is refused too.
+        assert_eq!(
+            node.db
+                .add_nac_collection_relationship_as(&acting(ALICE), "Missing", "reader", BOB)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "not authorized to perform operation. Permission: add-nac-relation"
+        );
+        // The owner of the unreadable collection is recognised without its
+        // definition and hears why, for a grant and a revoke alike.
+        for error in [
+            node.db
+                .add_nac_collection_relationship_as(&acting(ALICE), "Corrupt", "reader", BOB)
+                .await
+                .unwrap_err()
+                .to_string(),
+            node.db
+                .delete_nac_collection_relationship_as(&acting(ALICE), "Corrupt", "reader", BOB)
+                .await
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert_eq!(
+                error, CORRUPT_UNREADABLE,
+                "the owner must see the decode error and its reason, not a refusal"
+            );
+        }
+        // The owner's input is still checked before the collection.
+        assert_eq!(
+            node.db
+                .add_nac_collection_relationship_as(&acting(ALICE), "Corrupt", "owner", BOB)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "relation not in resource"
+        );
         // Nothing was written by any of the refused calls.
         assert!(node.readers(&created[0].collection_id).await.is_empty());
 
@@ -612,14 +653,225 @@ fn collection_lookup_error_does_not_authorize_or_leak_existence() {
             .await
             .unwrap_err()
             .to_string();
-        assert!(
-            !error.contains("not authorized"),
-            "an admin must see the storage failure, not a refusal: {error}"
+        assert_eq!(
+            error, CORRUPT_UNREADABLE,
+            "an admin must see the decode error and its reason, not a refusal"
         );
-        assert!(
-            error.contains("deserialize") || error.contains("Corrupt"),
-            "expected collection lookup decode error, got: {error}"
+    })
+    .unwrap()
+}
+
+/// `.unreadable`: the version scan an unreadable definition is resolved
+/// through reads every collection's versions, so an anonymous caller, who is
+/// refused before the scan could help it, must not trigger it. The probe wraps
+/// the store and counts the scans opened with the version prefix, the one
+/// `DbTxn::collection_id_from_indexes` uses.
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.unreadable")]
+fn an_anonymous_refusal_does_not_scan_the_version_index() {
+    workers::block_on(async {
+        let inner = Arc::new(RegolithStore::in_memory().unwrap());
+        let scanned = Arc::new(AtomicUsize::new(0));
+        let store = Arc::new(VersionScanProbe {
+            inner: Arc::clone(&inner),
+            scanned: Arc::clone(&scanned),
+        });
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let nac_store = Arc::new(PersistentZanzibarStore::from_store(store));
+        let nac = Arc::new(NacManager::new_bound(
+            nac_store,
+            NacConfig::new().with_enabled(),
+        ));
+        nac.initialize(Some(&did(OWNER))).await.unwrap();
+        db.set_nac_manager(nac.clone());
+        nac.add_permission_grant(
+            &did(OWNER),
+            &did(ALICE),
+            NodePermission::CollectionCreate,
+        )
+        .await
+        .unwrap();
+
+        let created = db
+            .add_collection(&acting(ALICE), &sdl("Corrupt"))
+            .await
+            .unwrap();
+        let version_id = created[0].version_id.clone();
+        let txn = db.new_txn(false).await.unwrap();
+        txn.systemstore()
+            .unwrap()
+            .set(&CollectionKey::new(&version_id).bytes(), b"{not-json")
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        assert_eq!(
+            db.add_nac_collection_relationship_as(&anon(), "Corrupt", "reader", BOB)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "not authorized to perform operation. Permission: add-nac-relation"
         );
+        assert_eq!(
+            scanned.load(Ordering::SeqCst),
+            0,
+            "an anonymous caller is refused before its identity could name an owner, so it must not read the version index"
+        );
+
+        // A caller with an identity still pays for it, and is what the owner
+        // of the unreadable collection is found on.
+        scanned.store(0, Ordering::SeqCst);
+        assert_eq!(
+            db.add_nac_collection_relationship_as(&acting(BOB), "Corrupt", "reader", BOB)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "not authorized to perform operation. Permission: add-nac-relation"
+        );
+        assert_eq!(
+            scanned.load(Ordering::SeqCst),
+            1,
+            "a named caller that is not the owner still resolves the collection ID to check ownership"
+        );
+    })
+    .unwrap()
+}
+
+/// `.unreadable`: a migration placeholder can leave its own version index
+/// entry for the version a collection later activates, under
+/// `OrphanCollectionID` or under another collection's ID. The orphan entry
+/// does not hide the owner. Another collection's claim leaves the version
+/// named by no single collection, so neither collection's owner hears more
+/// than a missing collection says, while a node admin still hears the error.
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.unreadable")]
+fn a_migration_placeholder_entry_does_not_misname_the_owner() {
+    workers::block_on(async {
+        let node = node(NacConfig::new().with_enabled()).await;
+        for creator in [ALICE, BOB] {
+            node.grant(NodePermission::CollectionCreate, &did(creator))
+                .await;
+        }
+        let notes = node
+            .db
+            .add_collection(&acting(ALICE), &sdl("Notes"))
+            .await
+            .unwrap();
+        let other = node
+            .db
+            .add_collection(&acting(BOB), &sdl("Other"))
+            .await
+            .unwrap();
+        let version_id = notes[0].version_id.clone();
+
+        let txn = node.db.new_txn(false).await.unwrap();
+        let store = txn.systemstore().unwrap();
+        store
+            .set(
+                &CollectionVersionKey::new(schema::ORPHAN_COLLECTION_ID, &version_id).bytes(),
+                b"1",
+            )
+            .await
+            .unwrap();
+        store
+            .set(&CollectionKey::new(&version_id).bytes(), b"{not-json")
+            .await
+            .unwrap();
+        drop(store);
+        txn.commit().await.unwrap();
+
+        let unreadable = NOTES_UNREADABLE;
+        let error = node
+            .db
+            .add_nac_collection_relationship_as(&acting(ALICE), "Notes", "reader", CAROL)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, unreadable, "an orphan entry must not hide the owner");
+
+        let txn = node.db.new_txn(false).await.unwrap();
+        txn.systemstore()
+            .unwrap()
+            .set(
+                &CollectionVersionKey::new(&other[0].collection_id, &version_id).bytes(),
+                b"1",
+            )
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        for caller in [ALICE, BOB] {
+            assert_eq!(
+                node.db
+                    .add_nac_collection_relationship_as(&acting(caller), "Notes", "reader", CAROL)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "not authorized to perform operation. Permission: add-nac-relation",
+                "a version two collections claim names neither owner"
+            );
+        }
+        let error = node
+            .db
+            .add_nac_collection_relationship_as(&acting(OWNER), "Notes", "reader", CAROL)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, unreadable, "a node admin still hears it");
+        assert!(node.readers(&notes[0].collection_id).await.is_empty());
+    })
+    .unwrap()
+}
+
+/// `.unreadable`: a version index entry for the active version whose
+/// collection ID is not UTF-8 is a damaged claimant nobody can tell apart from
+/// the owner's own entry, so the version is named by no collection: the owner
+/// hears what a missing collection says, while a node admin still hears the
+/// read error.
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.unreadable")]
+fn a_damaged_version_entry_names_no_owner() {
+    workers::block_on(async {
+        let node = node(NacConfig::new().with_enabled()).await;
+        node.grant(NodePermission::CollectionCreate, &did(ALICE))
+            .await;
+        let notes = node
+            .db
+            .add_collection(&acting(ALICE), &sdl("Notes"))
+            .await
+            .unwrap();
+        let version_id = notes[0].version_id.clone();
+        let mut damaged = CollectionVersionKey::version_prefix();
+        damaged.extend_from_slice(&[0xff, b'/']);
+        damaged.extend_from_slice(version_id.as_bytes());
+
+        let txn = node.db.new_txn(false).await.unwrap();
+        let store = txn.systemstore().unwrap();
+        store.set(&damaged, b"1").await.unwrap();
+        store
+            .set(&CollectionKey::new(&version_id).bytes(), b"{not-json")
+            .await
+            .unwrap();
+        drop(store);
+        txn.commit().await.unwrap();
+
+        assert_eq!(
+            node.db
+                .add_nac_collection_relationship_as(&acting(ALICE), "Notes", "reader", CAROL)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "not authorized to perform operation. Permission: add-nac-relation",
+            "a damaged claimant of the version names no owner"
+        );
+        let error = node
+            .db
+            .add_nac_collection_relationship_as(&acting(OWNER), "Notes", "reader", CAROL)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, NOTES_UNREADABLE, "a node admin still hears it");
+        assert!(node.readers(&notes[0].collection_id).await.is_empty());
     })
     .unwrap()
 }
@@ -718,7 +970,7 @@ enum RaceChange {
 /// slot is lock-free: `run` takes it at most once, so a re-run attempt finds it
 /// empty and commits nothing, and `running` still blocks reentrant injection.
 struct RaceScript {
-    db: OnceCell<std::sync::Weak<DB<RacingStore>>>,
+    db: OnceCell<std::sync::Weak<DB>>,
     change: regolith::sync::Atom<Option<RaceChange>>,
     running: AtomicBool,
 }
@@ -898,4 +1150,297 @@ fn revoke_of_granters_authority_before_grant_commit_refuses_stale_grant() {
         );
     })
     .unwrap()
+}
+
+/// A store decorator that counts the scans its transactions open on the
+/// version index, which is what an unreadable collection's ID is resolved
+/// with. Only the version prefix is counted, so a decision that reads nothing
+/// else still counts zero.
+struct VersionScanProbe {
+    inner: Arc<RegolithStore>,
+    scanned: Arc<AtomicUsize>,
+}
+
+impl Sealed for VersionScanProbe {}
+
+#[async_trait]
+impl Store for VersionScanProbe {
+    fn crdts(&self) -> &storage::Crdts {
+        self.inner.crdts()
+    }
+
+    async fn allocate(&self, key: &[u8], count: u64) -> storage::Result<std::ops::Range<u64>> {
+        self.inner.allocate(key, count).await
+    }
+
+    async fn new_txn(&self, readonly: bool) -> KvResult<Box<dyn Txn>> {
+        let inner = self.inner.new_txn(readonly).await?;
+        Ok(Box::new(VersionScanTxn {
+            inner,
+            scanned: Arc::clone(&self.scanned),
+        }))
+    }
+
+    async fn close(&self) -> KvResult<()> {
+        self.inner.close().await
+    }
+
+    async fn transact_retry(
+        &self,
+        options: RetryOptions,
+        attempt: RetryAttempt,
+    ) -> Result<RetryAttemptValue, RetryAttemptError> {
+        let wrapped = VersionScanAttempt {
+            inner: attempt,
+            scanned: Arc::clone(&self.scanned),
+        };
+        self.inner.transact_retry(options, Box::new(wrapped)).await
+    }
+}
+
+struct VersionScanAttempt {
+    inner: RetryAttempt,
+    scanned: Arc<AtomicUsize>,
+}
+
+impl storage::corekv::RetryAttemptFn for VersionScanAttempt {
+    fn run<'a>(
+        &'a mut self,
+        retry: &'a mut dyn storage::corekv::RetryTxn,
+    ) -> storage::corekv::RetryAttemptFuture<'a> {
+        Box::pin(async move {
+            let mut counted = VersionScanRetryTxn {
+                inner: retry,
+                scanned: Arc::clone(&self.scanned),
+            };
+            self.inner.run(&mut counted).await
+        })
+    }
+}
+
+struct VersionScanRetryTxn<'a> {
+    inner: &'a mut dyn storage::corekv::RetryTxn,
+    scanned: Arc<AtomicUsize>,
+}
+
+impl Sealed for VersionScanRetryTxn<'_> {}
+
+#[async_trait]
+impl storage::corekv::RetryTxn for VersionScanRetryTxn<'_> {
+    fn previous_conflict(&self) -> Option<storage::corekv::TransactionConflict> {
+        self.inner.previous_conflict()
+    }
+    async fn get(&self, key: &[u8]) -> KvResult<Option<bytes::Bytes>> {
+        self.inner.get(key).await
+    }
+    async fn has(&self, key: &[u8]) -> KvResult<bool> {
+        self.inner.has(key).await
+    }
+    async fn set(&mut self, key: &[u8], value: &[u8]) -> KvResult<()> {
+        self.inner.set(key, value).await
+    }
+    async fn delete(&mut self, key: &[u8]) -> KvResult<()> {
+        self.inner.delete(key).await
+    }
+    fn begin_attempt_io(&mut self) -> KvResult<Box<dyn storage::corekv::RetryAttemptIO>> {
+        Ok(Box::new(CountingAttemptIo {
+            inner: self.inner.begin_attempt_io()?,
+            scanned: Arc::clone(&self.scanned),
+        }))
+    }
+    fn finish_attempt_io(
+        &mut self,
+        io: Box<dyn storage::corekv::RetryAttemptIO>,
+        callbacks: storage::corekv::TxnCallbacks,
+    ) -> KvResult<()> {
+        // The wrapper unwraps itself in `into_any`, so the engine gets its own
+        // capability back, as it does from every attempt IO decorator.
+        self.inner.finish_attempt_io(io, callbacks)
+    }
+}
+
+struct CountingAttemptIo {
+    inner: Box<dyn storage::corekv::RetryAttemptIO>,
+    scanned: Arc<AtomicUsize>,
+}
+
+impl Sealed for CountingAttemptIo {}
+
+#[async_trait]
+impl storage::corekv::Reader for CountingAttemptIo {
+    async fn get(&self, key: &[u8]) -> KvResult<Option<bytes::Bytes>> {
+        self.inner.get(key).await
+    }
+
+    async fn get_parts(&self, key: &[u8], parts: &[u32]) -> KvResult<Option<bytes::Bytes>> {
+        self.inner.get_parts(key, parts).await
+    }
+
+    async fn has(&self, key: &[u8]) -> KvResult<bool> {
+        self.inner.has(key).await
+    }
+
+    async fn get_size(&self, key: &[u8]) -> KvResult<Option<usize>> {
+        self.inner.get_size(key).await
+    }
+
+    async fn iterator(
+        &self,
+        options: storage::corekv::IterOptions,
+    ) -> KvResult<Box<dyn storage::corekv::Iterator>> {
+        if options.prefix().is_some_and(|prefix| {
+            prefix.ends_with(CollectionVersionKey::version_prefix().as_slice())
+        }) {
+            self.scanned.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.iterator(options).await
+    }
+}
+
+#[async_trait]
+impl storage::corekv::Writer for CountingAttemptIo {
+    async fn merge_shared(&self, key: &[u8], operand: &[u8]) -> KvResult<()> {
+        self.inner.merge_shared(key, operand).await
+    }
+
+    async fn append_shared(
+        &self,
+        log: &storage::corekv::AppendLog,
+        entry: &[u8],
+        once_key: Option<&[u8]>,
+    ) -> KvResult<()> {
+        self.inner.append_shared(log, entry, once_key).await
+    }
+
+    async fn truncate_log_shared(
+        &self,
+        log: &storage::corekv::AppendLog,
+        positions: std::ops::RangeInclusive<u64>,
+    ) -> KvResult<()> {
+        self.inner.truncate_log_shared(log, positions).await
+    }
+
+    async fn appended(&self, log: &storage::corekv::AppendLog) -> KvResult<Vec<Vec<u8>>> {
+        self.inner.appended(log).await
+    }
+
+    async fn set_shared(&self, key: &[u8], value: &[u8]) -> KvResult<()> {
+        self.inner.set_shared(key, value).await
+    }
+
+    async fn delete_shared(&self, key: &[u8]) -> KvResult<()> {
+        self.inner.delete_shared(key).await
+    }
+}
+
+impl storage::corekv::RetryAttemptIO for CountingAttemptIo {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self.inner.into_any()
+    }
+}
+
+struct VersionScanTxn {
+    inner: Box<dyn Txn>,
+    scanned: Arc<AtomicUsize>,
+}
+
+impl Sealed for VersionScanTxn {}
+
+#[async_trait]
+impl storage::corekv::Reader for VersionScanTxn {
+    async fn get(&self, key: &[u8]) -> KvResult<Option<bytes::Bytes>> {
+        self.inner.get(key).await
+    }
+
+    async fn get_parts(&self, key: &[u8], parts: &[u32]) -> KvResult<Option<bytes::Bytes>> {
+        self.inner.get_parts(key, parts).await
+    }
+
+    async fn has(&self, key: &[u8]) -> KvResult<bool> {
+        self.inner.has(key).await
+    }
+
+    async fn get_size(&self, key: &[u8]) -> KvResult<Option<usize>> {
+        self.inner.get_size(key).await
+    }
+
+    async fn iterator(
+        &self,
+        options: storage::corekv::IterOptions,
+    ) -> KvResult<Box<dyn storage::corekv::Iterator>> {
+        if options.prefix().is_some_and(|prefix| {
+            prefix.ends_with(CollectionVersionKey::version_prefix().as_slice())
+        }) {
+            self.scanned.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.iterator(options).await
+    }
+}
+
+#[async_trait]
+impl storage::corekv::Writer for VersionScanTxn {
+    async fn merge_shared(&self, key: &[u8], operand: &[u8]) -> KvResult<()> {
+        self.inner.merge_shared(key, operand).await
+    }
+    async fn set_shared(&self, key: &[u8], value: &[u8]) -> KvResult<()> {
+        self.inner.set_shared(key, value).await
+    }
+    async fn delete_shared(&self, key: &[u8]) -> KvResult<()> {
+        self.inner.delete_shared(key).await
+    }
+}
+
+#[async_trait]
+impl Txn for VersionScanTxn {
+    async fn commit(self: Box<Self>) -> KvResult<()> {
+        self.inner.commit().await
+    }
+
+    fn set_savepoint(&mut self) -> KvResult<()> {
+        self.inner.set_savepoint()
+    }
+
+    fn rollback_to_savepoint(&mut self) -> KvResult<()> {
+        self.inner.rollback_to_savepoint()
+    }
+
+    fn release_savepoint(&mut self) -> KvResult<()> {
+        self.inner.release_savepoint()
+    }
+
+    fn discard(self: Box<Self>) {
+        self.inner.discard()
+    }
+
+    fn on_commit(&mut self, callback: storage::corekv::OnCommit) -> KvResult<()> {
+        self.inner.on_commit(callback)
+    }
+
+    fn before_commit(&mut self, callback: storage::corekv::BeforeCommit) {
+        self.inner.before_commit(callback)
+    }
+
+    fn on_abort(&mut self, callback: storage::corekv::OnAbort) {
+        self.inner.on_abort(callback)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn is_readonly(&self) -> bool {
+        self.inner.is_readonly()
+    }
+
+    fn callback_count(&self) -> usize {
+        self.inner.callback_count()
+    }
 }

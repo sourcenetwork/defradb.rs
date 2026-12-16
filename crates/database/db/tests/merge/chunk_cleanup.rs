@@ -37,7 +37,7 @@ async fn stored(node: &Node, chunk_id: &DocID) -> Option<Document> {
 
 struct Writer {
     node: Node,
-    mutator: db::AutoCommitMutator<storage::RegolithStore>,
+    mutator: db::AutoCommitMutator,
 }
 
 impl Writer {
