@@ -6,8 +6,9 @@
 //! These tests verify the `acp_relationship_add` / `acp_relationship_delete`
 //! code paths end-to-end:
 //!
-//! - Granting `reader` / `updater` / `deleter` to a non-owner identity
-//!   makes the target document visible / writable / deletable to that actor.
+//! - Granting `reader` / `updater` to a non-owner identity makes the target
+//!   document visible / writable to that actor. A `deleter` reads it, but
+//!   only the owner deletes (`delete` carries no expression).
 //! - Ownership is NOT transferred — owner still has full access after grants.
 //! - Grants are scoped to a single permission — a `reader` cannot update or
 //!   delete; a `deleter` cannot read updates, etc.
@@ -51,7 +52,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
       - name: nothing
         expr: dummy
     relations:
@@ -272,8 +272,10 @@ for_each_runtime!(
     .with_acp_local()
 );
 
-// Port of add/with_delete_test.go (TestACP_OwnerGivesDeleteAccessToAnotherActor_OtherActorCanDelete)
-async fn acp_rel_add_deleter_can_delete(cluster: TestCluster) {
+// Port of add/with_delete_test.go, turned around: `delete` carries no
+// expression (defra.acp.policy_language.delete_owner_only), so a `deleter`
+// grant lets Bob read the document but not delete it; Alice, its owner, does.
+async fn acp_rel_add_deleter_cannot_delete(cluster: TestCluster) {
     let node = cluster.client(0);
     let alice = generate_identity(node.binary_path()).expect("alice");
     let bob = generate_identity(node.binary_path()).expect("bob");
@@ -289,33 +291,35 @@ async fn acp_rel_add_deleter_can_delete(cluster: TestCluster) {
     )
     .expect("grant Bob deleter");
 
-    // Deleter implies reader.
     assert_eq!(
         user_count(&node, &bob.private_key_hex),
         1,
         "Bob must see the doc after being granted deleter"
     );
 
-    node.query_with_identity(
-        &format!(
-            r#"mutation {{ delete_Users(docID: "{}") {{ _docID }} }}"#,
-            doc_id
-        ),
-        &bob.private_key_hex,
-    )
-    .expect("Bob deletes the doc");
+    let delete = format!(
+        r#"mutation {{ delete_Users(docID: "{}") {{ _docID }} }}"#,
+        doc_id
+    );
+    let _refused = node.query_with_identity(&delete, &bob.private_key_hex);
+    assert_eq!(
+        user_count(&node, &alice.private_key_hex),
+        1,
+        "a deleter who is not the owner must not delete the doc"
+    );
 
+    node.query_with_identity(&delete, &alice.private_key_hex)
+        .expect("Alice, the owner, deletes the doc");
     assert_eq!(
         user_count(&node, &alice.private_key_hex),
         0,
-        "doc must be gone after deleter deletes it"
+        "doc must be gone after its owner deletes it"
     );
 }
 
 for_each_runtime!(
-    ignore_rust "only the owner of a document under a document policy deletes it (defra.acp.documents.delete_by_owner)",
-    acp_rel_add_deleter_can_delete,
-    acp_rel_add_deleter_can_delete,
+    acp_rel_add_deleter_cannot_delete,
+    acp_rel_add_deleter_cannot_delete,
     .with_acp_local()
 );
 

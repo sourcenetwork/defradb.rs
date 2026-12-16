@@ -164,7 +164,6 @@ resources:
       - name: update
         expr: administrator
       - name: delete
-        expr: administrator
   - name: agents
     relations:
       - name: parent
@@ -186,13 +185,12 @@ resources:
       - name: update
         expr: administrator + config_writer + parent->update
       - name: delete
-        expr: administrator + parent->delete
       - name: invoke
-        expr: session_writer + executor + administrator + parent->delete
+        expr: session_writer + executor + administrator + parent->update
       - name: session_read
-        expr: reader + session_writer + administrator + parent->delete
+        expr: reader + session_writer + administrator + parent->update
       - name: session_admin
-        expr: administrator + parent->delete
+        expr: administrator + parent->update
 "#;
     let private = crypto::generate_ed25519().unwrap();
     let public = private.public_key();

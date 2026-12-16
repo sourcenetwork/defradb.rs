@@ -31,7 +31,6 @@ resources:
   - name: finalize
     expr: finalizer
   - name: delete
-    expr: writer
 "#;
 
 /// Identity `seed` defines the policy and `Notes`, and adds the note `text`,

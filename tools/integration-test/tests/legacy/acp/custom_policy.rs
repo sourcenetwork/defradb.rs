@@ -11,7 +11,6 @@ resources:
       - name: update
         expr: editor
       - name: delete
-        expr: remover
     relations:
       - name: viewer
         types:

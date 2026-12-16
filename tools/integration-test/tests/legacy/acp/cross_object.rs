@@ -28,7 +28,6 @@ resources:
       - name: update
         expr: reader
       - name: delete
-        expr: reader
     relations:
       - name: reader
         types:
@@ -40,7 +39,6 @@ resources:
       - name: update
         expr: reader
       - name: delete
-        expr: reader
     relations:
       - name: reader
         types:

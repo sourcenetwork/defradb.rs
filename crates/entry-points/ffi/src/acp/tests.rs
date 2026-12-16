@@ -30,7 +30,6 @@ resources:
       - name: update
         expr: editor
       - name: delete
-        expr: remover
 "#;
 
 #[test]

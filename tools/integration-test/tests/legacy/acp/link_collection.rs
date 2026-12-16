@@ -55,7 +55,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: reader
         types:
@@ -83,7 +82,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
       - name: magic
         expr: reader
     relations:
@@ -156,7 +154,6 @@ resources:
   - name: usersInvalid
     permissions:
       - name: delete
-        expr: reader
       - name: update
         expr: reader
     relations:
@@ -242,7 +239,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: updater
         types:
@@ -264,7 +260,6 @@ resources:
       - name: read
         expr: reader
       - name: delete
-        expr: deleter
     relations:
       - name: reader
         types:
@@ -600,6 +595,7 @@ async fn acp_link_collection_owner_bad_delete_accept(cluster: TestCluster) {
 }
 
 for_each_runtime!(
+    ignore_rust "a delete expression other than owner is refused when the policy is added (defra.acp.policy_language.delete_owner_only)",
     acp_link_collection_owner_bad_delete_accept,
     acp_link_collection_owner_bad_delete_accept,
     .with_acp_local()

@@ -32,7 +32,6 @@ resources:
   - name: update
     expr: reader
   - name: delete
-    expr: reader
   relations:
   - name: reader
     types: [actor]
@@ -43,7 +42,6 @@ resources:
   - name: update
     expr: reader
   - name: delete
-    expr: reader
   relations:
   - name: reader
     types: [actor]

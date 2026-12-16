@@ -25,8 +25,7 @@ resources:
   permissions:
   - expr: reader + deleter
     name: read
-  - expr: deleter
-    name: delete
+  - name: delete
   - expr: updater
     name: update
   relations:

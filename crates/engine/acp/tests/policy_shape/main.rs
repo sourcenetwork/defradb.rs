@@ -2,6 +2,7 @@
 //! finality, and the management graph the relationship log reads.
 
 mod authority;
+mod delete;
 mod finality;
 mod hierarchy;
 mod management;

@@ -89,6 +89,7 @@ mod dac {
     mod policy_language {
         mod common;
         mod constraints;
+        mod delete;
         mod permissions;
         mod weak_create;
     }

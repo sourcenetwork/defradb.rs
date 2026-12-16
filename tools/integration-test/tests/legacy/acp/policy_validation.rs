@@ -41,7 +41,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: reader
         types:
@@ -158,7 +157,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
 "#;
     let err = try_add_policy(&node, policy, &alice.private_key_hex)
         .expect("policy with undeclared relations must fail");
@@ -193,7 +191,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: reader
         types:
@@ -236,7 +233,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: reader
         types:
@@ -275,7 +271,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: reader
         types:
@@ -320,7 +315,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: reader
         types:
@@ -338,7 +332,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: reader
         types:
@@ -379,7 +372,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: reader
         types:
@@ -402,7 +394,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: reader
         types:
@@ -450,7 +441,6 @@ resources:
       - name: update
         expr: updater + manager
       - name: delete
-        expr: deleter + manager
     relations:
       - name: reader
         types:
@@ -505,7 +495,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: owner
         types:

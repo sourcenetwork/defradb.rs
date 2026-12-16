@@ -24,8 +24,7 @@ name: Test Policy
 resources:
 - name: users
   permissions:
-  - expr: deleter
-    name: delete
+  - name: delete
   - expr: dummy
     name: nothing
   - expr: reader + updater + deleter
@@ -242,8 +241,7 @@ name: Test Policy
 resources:
 - name: users
   permissions:
-  - expr: deleter
-    name: delete
+  - name: delete
   - expr: dummy
     name: nothing
   - expr: reader + updater + deleter

@@ -72,6 +72,32 @@ fn a_revision_that_reverses_a_dependency_is_refused() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.acp.policy_language.delete_owner_only")]
+fn a_revision_that_grants_delete_is_refused() {
+    let granted = FIRST.replacen(
+        "  - name: update\n  - name: delete\n",
+        "  - name: update\n  - name: delete\n    expr: admin\n",
+        1,
+    );
+    let mut actions = add(FIRST, "p", 1);
+    actions.extend([
+        publish(
+            "p",
+            None,
+            &granted,
+            1,
+            Err("the delete permission of resource 'doc' must have no expression: only a document's owner deletes it (found \"admin\")"),
+            None,
+        ),
+        revisions(
+            "p",
+            json!([{ "CID": m::r("p_genesis"), "State": "current", "PolicyID": m::r("p"), "Owner": m::nonempty_string() }]),
+        ),
+    ]);
+    run(actions, CLIENTS);
+}
+
+#[test]
 #[mantra_macros::req_test("defra.acp.policy_store.publish_revision")]
 fn a_revision_that_breaks_a_rule_alone_is_refused() {
     let mut actions = add(FIRST, "p", 1);

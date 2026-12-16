@@ -36,7 +36,7 @@ fn only_the_owner_deletes_a_document() {
         DeleteDoc {
             collection: "Notes".into(),
             doc_id: Text::reference("n"),
-            expected_error: Some("only the document's owner deletes it".to_owned()),
+            expected_error: Some("document not found or not authorized to access".to_owned()),
             common: Common {
                 identity_seed: Some(2),
                 ..Default::default()

@@ -15,11 +15,13 @@
 //! 5. Usersets name resources of the same policy (checked with the policy's
 //!    references, in `policy_yaml`).
 //!
-//! Before any of them, every relation must declare its `types`; after the
+//! Before any of them, a `delete` permission carries no expression but
+//! `owner`, and every relation must declare its `types`; after the
 //! hierarchy, a userset in `types` must name a relation (or `owner`), never
 //! another permission.
 
 mod authority;
+mod delete;
 mod error;
 mod expression;
 mod graph;
@@ -32,6 +34,7 @@ mod subject_type;
 mod typed;
 mod usersets;
 
+pub use delete::delete_expression_allowed;
 pub use error::{CreateKind, Reader, Rejection, ShapeError, Why};
 pub use graph::IMPLIED_BY_READ;
 pub use management::management_revision;
@@ -43,10 +46,11 @@ use shapes::Shapes;
 
 use crate::policy_yaml::ParsedPolicy;
 
-/// Check that every relation is typed, then constraints 1, 3 and 4, on
-/// `policy` alone. The policy's names and references are checked before
-/// this, by `policy_yaml`.
+/// Check that `delete` is the owner's alone and that every relation is
+/// typed, then constraints 1, 3 and 4, on `policy` alone. The policy's names
+/// and references are checked before this, by `policy_yaml`.
 pub fn check_policy(policy: &ParsedPolicy) -> Result<(), ShapeError> {
+    delete::check_delete(policy)?;
     typed::check_types(policy)?;
     if let Some(path) = Graph::of(policy)?.cycle() {
         return Err(Rejection::NotHierarchy(path).into());

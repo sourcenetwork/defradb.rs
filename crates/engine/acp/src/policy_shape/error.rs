@@ -230,6 +230,10 @@ pub enum Rejection {
     #[error("permission '{permission}' is not a valid expression: {error}")]
     PermissionSyntax { permission: Node, error: String },
 
+    /// A `delete` permission names someone besides the owner.
+    #[error("the delete permission of resource '{resource}' must have no expression: only a document's owner deletes it (found \"{expr}\")")]
+    DeleteExpression { resource: String, expr: String },
+
     /// The policy is valid, but the relationship log cannot follow a userset
     /// of a permission.
     #[error("relation '{relation}' accepts '{found}', a userset of a permission, which the relationship log cannot follow")]

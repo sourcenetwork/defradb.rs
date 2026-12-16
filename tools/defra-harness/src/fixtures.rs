@@ -13,7 +13,6 @@ resources:
       - name: update
         expr: writer
       - name: delete
-        expr: writer
     relations:
       - name: writer
         types:
@@ -42,7 +41,6 @@ resources:
       - name: update
         expr: admin + writer
       - name: delete
-        expr: admin
     relations:
       - name: admin
         types:
@@ -93,7 +91,6 @@ pub fn multi_resource_policy(name: &str, description: &str, resources: &[&str]) 
       - name: update
         expr: admin + writer
       - name: delete
-        expr: admin
     relations:
       - name: admin
         types:
@@ -139,7 +136,6 @@ resources:
       - name: update
         expr: admin + writer
       - name: delete
-        expr: admin
     relations:
       - name: admin
         types:
@@ -157,7 +153,6 @@ resources:
       - name: update
         expr: admin + writer
       - name: delete
-        expr: admin
     relations:
       - name: admin
         types:
@@ -182,7 +177,6 @@ resources:
       - name: update
         expr: admin + writer
       - name: delete
-        expr: admin
     relations:
       - name: admin
         types:
@@ -200,7 +194,6 @@ resources:
       - name: update
         expr: admin + writer
       - name: delete
-        expr: admin
     relations:
       - name: admin
         types:
@@ -226,7 +219,6 @@ resources:
       - name: update
         expr: admin
       - name: delete
-        expr: admin
     relations:
       - name: admin
         types:

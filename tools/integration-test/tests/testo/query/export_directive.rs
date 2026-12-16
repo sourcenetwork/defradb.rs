@@ -235,8 +235,7 @@ name: Test Policy
 resources:
 - name: users
   permissions:
-  - expr: reader
-    name: delete
+  - name: delete
   - expr: reader
     name: read
   - expr: reader

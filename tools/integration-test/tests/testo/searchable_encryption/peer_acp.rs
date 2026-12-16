@@ -56,7 +56,6 @@ resources:
   - name: update
     expr: updater
   - name: delete
-    expr: deleter
   - name: nothing
     doc: |
       placeholder permission, to show a policy can contain any user defined relation,
@@ -105,7 +104,6 @@ resources:
   - name: update
     expr: updater
   - name: delete
-    expr: deleter
   - name: nothing
     doc: |
       placeholder permission, to show a policy can contain any user defined relation,

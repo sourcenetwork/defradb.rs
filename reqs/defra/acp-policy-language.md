@@ -67,6 +67,12 @@ A resource's `collection` section may carry `weak_create` beside `create`: who m
 
 A document resource may declare a `finalize` permission, a union of relations (`defra.acp.policy_language.plain_finality`) whose relations are authority relations (`defra.acp.policy_language.authority`). Without it, the document's owner is its only finalizer. A resource still declares `read`, `update` and `delete`, and no other permission is required. A permission named `create` or `weak_create` in a resource's `permissions` list is an ordinary permission: the creation permissions are those of the `collection` section.
 
+# `defra.acp.policy_language.delete_owner_only`: `delete` carries no expression
+
+- **Parents:** ["defra.acp.policy_language"]
+
+Only a document's owner deletes it (`defra.acp.documents.delete_by_owner`), so a resource's `delete` permission grants nothing to anyone else. A resource that declares `delete` gives it no expression, or the expression `owner`, which means the same: the owner holds every permission (`defra.acp.policy_language.owner_holds_all`). `owner` alone is accepted there although no other permission may name `owner`. Any other expression is refused when the policy is added, or a revision of it is published, with `the delete permission of resource '<resource>' must have no expression: only a document's owner deletes it (found "<expression>")`, and nothing is stored; an expression the earlier checks already refuse (a name the resource does not declare, `owner` beside other terms) keeps its earlier refusal. A resource may leave `delete` out of its permissions as far as this check goes; linking a collection to the resource still needs it declared (`go.acp.dac.link.bad-policy`).
+
 # `defra.acp.policy_language.implied_read`: `update` and `finalize` imply `read`
 
 - **Parents:** ["defra.acp.policy_language"]

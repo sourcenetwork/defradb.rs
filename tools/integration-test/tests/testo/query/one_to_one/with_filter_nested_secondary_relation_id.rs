@@ -551,8 +551,7 @@ resources:
     name: read
   - expr: admin
     name: update
-  - expr: admin
-    name: delete
+  - name: delete
   relations:
   - manages:
     - reader

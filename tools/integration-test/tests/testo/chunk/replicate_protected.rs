@@ -32,8 +32,7 @@ resources:
     name: read
   - expr: updater
     name: update
-  - expr: deleter
-    name: delete
+  - name: delete
   relations:
   - name: admin
     manages:

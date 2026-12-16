@@ -18,7 +18,6 @@ resources:
       - name: update
         expr: reader
       - name: delete
-        expr: reader
 "#;
 
 pub fn private_policy() -> AddDACPolicy {

@@ -225,7 +225,6 @@ resources:
       - name: update
         expr: writer
       - name: delete
-        expr: writer
     relations:
       - name: writer
         types:
@@ -249,7 +248,6 @@ resources:
       - name: update
         expr: admin
       - name: delete
-        expr: admin
     relations:
       - name: admin
         types:

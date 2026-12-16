@@ -205,8 +205,7 @@ resources:
     name: read
   - expr: reader
     name: update
-  - expr: reader
-    name: delete
+  - name: delete
   relations:
   - name: reader
     types:

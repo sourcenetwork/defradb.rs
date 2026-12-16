@@ -24,7 +24,6 @@ resources:
       - name: update
         expr: writer
       - name: delete
-        expr: writer
     relations:
       - name: writer
         types:

@@ -20,8 +20,7 @@ description: A Partially DRI Compliant Policy
 resources:
 - name: usersInvalid
   permissions:
-  - expr: reader
-    name: delete
+  - name: delete
   - expr: reader
     name: update
   relations:

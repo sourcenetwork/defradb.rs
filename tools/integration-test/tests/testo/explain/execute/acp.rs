@@ -28,7 +28,6 @@ resources:
       - name: update
         expr: reader
       - name: delete
-        expr: reader
 "#
                 .into(),
                 expected_data: json!({ "policyID": m::nonempty_string() }),

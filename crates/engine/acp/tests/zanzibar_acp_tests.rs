@@ -896,7 +896,6 @@ resources:
   - name: update
     expr: writer - blocked
   - name: delete
-    expr: admin
   relations:
   - name: reader
     types: [actor]
@@ -1047,7 +1046,6 @@ resources:
   - name: update
     expr: writer - blocked
   - name: delete
-    expr: admin
   relations:
   - name: reader
     types: [actor]

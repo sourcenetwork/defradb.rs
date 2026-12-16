@@ -51,7 +51,6 @@ resources:
     - name: update
       expr: updater
     - name: delete
-      expr: deleter
     - name: nothing
       expr: dummy
 
@@ -99,7 +98,6 @@ resources:
     - name: update
       expr: updater
     - name: delete
-      expr: deleter
     - name: nothing
       expr: dummy
 

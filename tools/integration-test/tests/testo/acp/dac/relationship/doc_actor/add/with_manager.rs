@@ -23,8 +23,7 @@ name: Test Policy
 resources:
 - name: users
   permissions:
-  - expr: deleter
-    name: delete
+  - name: delete
   - expr: dummy
     name: nothing
   - expr: reader + updater + deleter
@@ -135,8 +134,7 @@ name: Test Policy
 resources:
 - name: users
   permissions:
-  - expr: deleter
-    name: delete
+  - name: delete
   - expr: dummy
     name: nothing
   - expr: reader + updater + deleter
@@ -322,8 +320,7 @@ name: Test Policy
 resources:
 - name: users
   permissions:
-  - expr: deleter
-    name: delete
+  - name: delete
   - expr: dummy
     name: nothing
   - expr: reader + updater + deleter
@@ -469,7 +466,7 @@ resources:
 
 #[test]
 #[mantra_macros::req_test("go.acp.dac.relationship.manager")]
-#[ignore = "only the owner of a document under a document policy deletes it (defra.acp.documents.delete_by_owner)"]
+#[ignore = "the Go scenario has an identity granted delete delete the document; delete carries no expression now, so only the document's owner deletes it (defra.acp.policy_language.delete_owner_only, defra.acp.documents.delete_by_owner)"]
 fn acp_manager_gives_write_access_to_another_actor_other_actor_can_write() {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -481,8 +478,7 @@ name: Test Policy
 resources:
 - name: users
   permissions:
-  - expr: deleter
-    name: delete
+  - name: delete
   - expr: dummy
     name: nothing
   - expr: reader + updater + deleter
@@ -727,8 +723,7 @@ name: Test Policy
 resources:
 - name: users
   permissions:
-  - expr: deleter
-    name: delete
+  - name: delete
   - expr: dummy
     name: nothing
   - expr: reader + updater + deleter
@@ -874,7 +869,7 @@ resources:
 
 #[test]
 #[mantra_macros::req_test("go.acp.dac.relationship.manager")]
-#[ignore = "only the owner of a document under a document policy deletes it (defra.acp.documents.delete_by_owner)"]
+#[ignore = "the Go scenario has an identity granted delete delete the document; delete carries no expression now, so only the document's owner deletes it (defra.acp.policy_language.delete_owner_only, defra.acp.documents.delete_by_owner)"]
 fn acp_owner_makes_a_manager_that_gives_it_self_read_and_write_access_manager_can_read_and_write() {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -886,8 +881,7 @@ name: Test Policy
 resources:
 - name: users
   permissions:
-  - expr: deleter
-    name: delete
+  - name: delete
   - expr: dummy
     name: nothing
   - expr: reader + updater + deleter
@@ -1188,8 +1182,7 @@ name: Test Policy
 resources:
 - name: users
   permissions:
-  - expr: deleter
-    name: delete
+  - name: delete
   - expr: dummy
     name: nothing
   - expr: reader + updater + deleter

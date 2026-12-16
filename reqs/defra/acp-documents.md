@@ -20,7 +20,7 @@ An update or a delete of a document under a policy carries, signed with it, the 
 
 - **Parents:** ["defra.acp.documents"]
 
-A delete of a document under a policy by anyone but the document's owner is refused, whatever the policy's `delete` permission grants: `block <cid> of document <docID> is refused: only the document's owner deletes it`. The document stays as it was.
+A delete of a document under a policy by anyone but the document's owner is refused, and the document stays as it was. A policy's `delete` grants nobody else (`defra.acp.policy_language.delete_owner_only`), so on the node a non-owner's delete fails as one without the permission does, with `document not found: document not found or not authorized to access`; a delete block by a non-owner that arrives from a peer is refused with `block <cid> of document <docID> is refused: only the document's owner deletes it`.
 
 # `defra.acp.documents.verdicts`: What a revocation takes back
 

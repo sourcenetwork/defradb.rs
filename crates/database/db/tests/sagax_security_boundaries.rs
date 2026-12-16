@@ -52,7 +52,6 @@ resources:
       - name: update
         expr: reader
       - name: delete
-        expr: reader
 "#;
 
 /// A request that carries its own signing key, so the policy it adds has a

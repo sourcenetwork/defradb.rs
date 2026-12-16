@@ -3,7 +3,8 @@ use super::ParsedPolicy;
 /// Validate permission expressions in a parsed policy.
 ///
 /// Checks:
-/// 1. Local expressions cannot reference `owner`; TTU targets may reference it
+/// 1. Local expressions cannot reference `owner`, except a `delete` that is
+///    `owner` alone; TTU targets may reference it
 /// 2. Expressions can use Zanzibar operators, including TTU (`->`)
 /// 3. Direct relation references and TTU tuple relations must exist in the same resource
 pub fn validate_policy_expressions(policy: &ParsedPolicy) -> crate::Result<()> {
@@ -25,7 +26,7 @@ fn validate_policy_expressions_detail(policy: &ParsedPolicy) -> Result<(), Strin
         }
 
         for permission in &resource.permissions {
-            if permission.expr.is_empty() {
+            if permission.expr.is_empty() || owner_only_delete(&permission.name, &permission.expr) {
                 continue;
             }
 
@@ -66,6 +67,12 @@ fn validate_policy_expressions_detail(policy: &ParsedPolicy) -> Result<(), Strin
     }
 
     Ok(())
+}
+
+/// `delete` may name `owner`, which means what no expression means
+/// (`policy_shape::delete_expression_allowed`); no other permission may.
+fn owner_only_delete(permission: &str, expr: &str) -> bool {
+    permission == "delete" && crate::policy_shape::delete_expression_allowed(expr)
 }
 
 enum ExprToken {
@@ -185,7 +192,6 @@ resources:
   - name: update
     expr: writer - blocked
   - name: delete
-    expr: admin
   relations:
   - name: reader
     types: [actor]
@@ -213,7 +219,6 @@ resources:
   - name: update
     expr: writer
   - name: delete
-    expr: writer
   relations:
   - name: parent
     types: [directory]
@@ -226,7 +231,6 @@ resources:
   - name: update
     expr: writer
   - name: delete
-    expr: writer
   relations:
   - name: reader
     types: [actor]
@@ -277,7 +281,6 @@ resources:
   - name: update
     expr: writer
   - name: delete
-    expr: admin
   relations:
   - name: reader
     types: [actor]
@@ -304,7 +307,6 @@ resources:
   - name: update
     expr: writer + parent->update
   - name: delete
-    expr: writer
   relations:
   - name: parent
     types: [directory]
@@ -319,7 +321,6 @@ resources:
   - name: update
     expr: writer
   - name: delete
-    expr: writer
   relations:
   - name: reader
     types: [actor]

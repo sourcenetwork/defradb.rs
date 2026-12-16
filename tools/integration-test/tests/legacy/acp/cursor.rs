@@ -18,7 +18,6 @@ resources:
       - name: update
         expr: updater
       - name: delete
-        expr: deleter
     relations:
       - name: reader
         types:
