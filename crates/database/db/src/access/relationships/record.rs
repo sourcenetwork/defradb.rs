@@ -3,31 +3,48 @@
 //! then the log is judged. An operation its own past does not authorize is
 //! stored all the same, marked refused: an operation naming it as a parent can
 //! then be judged, and a fork in the policy can make it count.
+//!
+//! A received bump waits for the collection version record it names. A
+//! received create also waits for its document's first block, which binds
+//! the document to its creator, and is refused when it names another
+//! collection or other links than that block does.
 
 use cid::Cid;
 
-use super::error::Result;
-use super::intake::{verify, OperationBlocks};
+use super::body::ActionBody;
+use super::created::created_of;
+use super::error::{RelationshipError, Result};
+use super::intake::{verify, OperationBlocks, Verified};
 use super::judge::{judge, Fresh, Judgement};
 use super::store::{self, Stores};
 use super::HeldOperation;
 
 /// What recording some operations did.
 pub(crate) struct Recorded {
-    /// The CIDs of the operations given, in order.
+    /// The CIDs of the operations given that passed intake, in order.
     pub(crate) given: Vec<Cid>,
     /// The operations stored now, waiting ones released included.
     pub(crate) stored: Vec<Cid>,
     /// The operations given that still wait for their past.
     pub(crate) waiting: Vec<Cid>,
+    /// Received operations wrong on their own, never stored, with the reason.
+    pub(crate) rejected: Vec<(String, String)>,
     pub(crate) judgement: Judgement,
+}
+
+/// Where a verified operation goes.
+enum Placed {
+    Held(HeldOperation),
+    Waits,
+    Rejected(String),
 }
 
 /// Record `operations` of `policy_id` in the transaction of `stores` and
 /// judge the log. `attesting` is the node, when it wrote them for callers
-/// whose keys it does not hold; received operations are recorded without.
-/// A stored revocation or bump owes every document of the policy a new
-/// judgement, drained through `requests`.
+/// whose keys it does not hold; received operations are recorded without,
+/// and one wrong on its own is set aside instead of failing the others. A
+/// stored revocation or bump its own past authorizes owes every document of
+/// the policy a new judgement, drained through `requests`.
 pub(crate) async fn record(
     stores: &Stores,
     policy_id: &str,
@@ -35,13 +52,21 @@ pub(crate) async fn record(
     attesting: Option<&str>,
     requests: Option<&crate::owed::Requests>,
 ) -> Result<Recorded> {
+    let received = attesting.is_none();
     let tips = store::heads(stores, policy_id).await?;
     let mut given = Vec::with_capacity(operations.len());
     let mut stored = Vec::new();
     let mut fresh = Vec::new();
-    let mut withdrawing = None;
+    let mut rejected = Vec::new();
     for blocks in operations {
-        let verified = verify(policy_id, blocks, attesting)?;
+        let verified = match verify(policy_id, blocks, attesting) {
+            Ok(verified) => verified,
+            Err(error) if received => {
+                rejected.push((cid_of(blocks), error.to_string()));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         given.push(verified.cid);
         if store::held_one(stores, policy_id, &verified.cid)
             .await?
@@ -49,11 +74,8 @@ pub(crate) async fn record(
         {
             continue;
         }
-        match held_with_past(stores, policy_id, &verified).await? {
-            Some(held) => {
-                if held.action.withdraws() {
-                    withdrawing = Some(verified.cid);
-                }
+        match place(stores, policy_id, &verified, received).await? {
+            Placed::Held(held) => {
                 store::put(stores, policy_id, &verified.cid, blocks, &held, true).await?;
                 stored.push(verified.cid);
                 fresh.push(Fresh {
@@ -61,7 +83,7 @@ pub(crate) async fn record(
                     held,
                 });
             }
-            None => {
+            Placed::Waits => {
                 store::put_waiting(
                     stores,
                     policy_id,
@@ -71,30 +93,36 @@ pub(crate) async fn record(
                 )
                 .await?
             }
+            Placed::Rejected(reason) => {
+                rejected.push((verified.cid.to_string(), reason));
+            }
         }
     }
     loop {
         let mut released = false;
         for (cid, blocks) in store::waiting(stores, policy_id).await? {
             let verified = verify(policy_id, &blocks, None)?;
-            let Some(held) = held_with_past(stores, policy_id, &verified).await? else {
-                continue;
-            };
-            if held.action.withdraws() {
-                withdrawing = Some(cid);
+            match place(stores, policy_id, &verified, true).await? {
+                Placed::Waits => continue,
+                Placed::Rejected(reason) => {
+                    store::release(stores, policy_id, &cid).await?;
+                    rejected.push((cid.to_string(), reason));
+                }
+                Placed::Held(held) => {
+                    store::put(stores, policy_id, &cid, &blocks, &held, true).await?;
+                    store::release(stores, policy_id, &cid).await?;
+                    stored.push(cid);
+                    fresh.push(Fresh { cid, held });
+                    released = true;
+                }
             }
-            store::put(stores, policy_id, &cid, &blocks, &held, true).await?;
-            store::release(stores, policy_id, &cid).await?;
-            stored.push(cid);
-            fresh.push(Fresh { cid, held });
-            released = true;
         }
         if !released {
             break;
         }
     }
     for one in &fresh {
-        if let super::ActionBody::Create(create) = &one.held.action {
+        if let ActionBody::Create(create) = &one.held.action {
             crate::access::documents::owed::owe_judgement(
                 &stores.systemstore,
                 policy_id,
@@ -102,38 +130,92 @@ pub(crate) async fn record(
                 requests,
             )
             .await
-            .map_err(|e| super::RelationshipError::Judge {
-                policy_id: policy_id.to_owned(),
-                reason: e.to_string(),
-            })?;
+            .map_err(|e| judge_failed(policy_id, e))?;
         }
     }
+    let mut still = Vec::new();
+    for cid in given.iter().filter(|cid| !stored.contains(cid)) {
+        if store::held_one(stores, policy_id, cid).await?.is_none()
+            && !rejected.iter().any(|(one, _)| *one == cid.to_string())
+        {
+            still.push(*cid);
+        }
+    }
+    let judgement = judge(stores, policy_id, &tips, &fresh).await?;
+    // Only a withdrawal its own past authorizes takes anything away: a refused
+    // one owes no document anything and serializes against no judge.
+    let withdrawing = fresh
+        .iter()
+        .filter(|one| one.held.action.withdraws() && !judgement.refused(&one.cid))
+        .map(|one| one.cid)
+        .last();
     if let Some(cid) = withdrawing {
         store::withdraw(stores, policy_id, &cid).await?;
         crate::access::documents::owed::owe_judgements(&stores.systemstore, policy_id, requests)
             .await
-            .map_err(|e| super::RelationshipError::Judge {
-                policy_id: policy_id.to_owned(),
-                reason: e.to_string(),
-            })?;
+            .map_err(|e| judge_failed(policy_id, e))?;
     }
-    let waiting = given
-        .iter()
-        .filter(|cid| !stored.contains(cid))
-        .copied()
-        .collect::<Vec<_>>();
-    let mut still = Vec::new();
-    for cid in waiting {
-        if store::held_one(stores, policy_id, &cid).await?.is_none() {
-            still.push(cid);
-        }
-    }
-    let judgement = judge(stores, policy_id, &tips, &fresh).await?;
     Ok(Recorded {
         given,
         stored,
         waiting: still,
+        rejected,
         judgement,
+    })
+}
+
+fn judge_failed<E>(policy_id: &str, error: E) -> RelationshipError
+where
+    E: std::fmt::Display,
+{
+    RelationshipError::Judge {
+        policy_id: policy_id.to_owned(),
+        reason: error.to_string(),
+    }
+}
+
+/// The CID an operation's collection block would have, as text, for a
+/// rejection that could not decode it.
+fn cid_of(blocks: &OperationBlocks) -> String {
+    defra_core::block::generate_cid_from_bytes(&blocks.block)
+        .map(|cid| cid.to_string())
+        .unwrap_or_else(|_| "<undecodable>".to_owned())
+}
+
+/// Where `verified` goes: held once its causal past is; for a received
+/// create, also once its document's first block bound the document, and
+/// only when it names what that block does.
+async fn place(
+    stores: &Stores,
+    policy_id: &str,
+    verified: &Verified,
+    received: bool,
+) -> Result<Placed> {
+    if let (ActionBody::Create(create), true) = (&verified.document.body.action, received) {
+        match created_of(stores, policy_id, &create.object).await? {
+            None => return Ok(Placed::Waits),
+            Some(first) => {
+                if let Some(reason) = first.contradicts(create) {
+                    return Ok(Placed::Rejected(reason));
+                }
+            }
+        }
+    }
+    if let (ActionBody::Bump(bump), true) = (&verified.document.body.action, received) {
+        let held = crate::collection::identity::holds_version(
+            &stores.systemstore,
+            &bump.collection,
+            &bump.version,
+        )
+        .await
+        .map_err(super::RelationshipError::from)?;
+        if !held {
+            return Ok(Placed::Waits);
+        }
+    }
+    Ok(match held_with_past(stores, policy_id, verified).await? {
+        Some(held) => Placed::Held(held),
+        None => Placed::Waits,
     })
 }
 
@@ -141,7 +223,7 @@ pub(crate) async fn record(
 async fn held_with_past(
     stores: &Stores,
     policy_id: &str,
-    verified: &super::intake::Verified,
+    verified: &Verified,
 ) -> Result<Option<HeldOperation>> {
     let mut height = 0;
     for parent in &verified.block.body.parents {

@@ -356,3 +356,76 @@ fn an_authority_stamps_received_data_and_never_a_received_stamp() {
     })
     .unwrap()
 }
+
+/// The owner's document on `peer`, its first block merged and its create
+/// received; its CID, the create, and the DocID.
+async fn owned_document(peer: &Peer) -> (Cid, Cid, String) {
+    let node = &peer.node;
+    let (first, first_bytes) = peer.block(1, "created", 1, &[], None).await;
+    let doc = db::block::builder::derive_doc_id(&first);
+    assert!(peer.merge(&first, &first_bytes, &doc, 1).await.is_merged());
+    let (c, created) = op(
+        node,
+        1,
+        ActionBody::Create(CreateBody {
+            object: doc.clone(),
+            collection: node.collection.clone(),
+            links: vec![],
+        }),
+        &[],
+    );
+    node.db
+        .receive_relationship_operations(&node.policy, vec![created])
+        .await
+        .unwrap();
+    node.db.drain_document_judgements().await.unwrap();
+    (first, c, doc)
+}
+
+/// A block whose pin names an operation the node does not hold is held
+/// back, not stored as a head: the owner's next block builds on the heads
+/// the node can judge and counts. Once the operation arrives the block held
+/// back merges and counts too.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.waiting")]
+fn a_block_pinning_an_unheld_operation_is_held_back_and_released_when_it_arrives() {
+    workers::block_on(async {
+        let peer = peer().await;
+        let node = &peer.node;
+        let (first, c, doc) = owned_document(&peer).await;
+        let (g, granted) = op(node, 1, ActionBody::Grant(admin(&doc, 2)), &[c]);
+        let (early, early_bytes) = peer.block(2, "early", 2, &[first], Some(&[g])).await;
+        let held_back = peer.merge(&early, &early_bytes, &doc, 2).await;
+        assert!(
+            matches!(
+                &held_back,
+                MergeOutcome::Skipped {
+                    terminal: false,
+                    ..
+                }
+            ),
+            "{held_back:?}"
+        );
+        assert_eq!(peer.heads(&doc).await, vec![first], "it is no head");
+
+        let (own, own_bytes) = peer.block(1, "by owner", 2, &[first], Some(&[c])).await;
+        assert!(peer.merge(&own, &own_bytes, &doc, 1).await.is_merged());
+        assert_eq!(peer.name(&doc).await.as_deref(), Some("by owner"));
+
+        let received = node
+            .db
+            .receive_relationship_operations(&node.policy, vec![granted])
+            .await
+            .unwrap();
+        assert_eq!(received.stored, [g]);
+        peer.handler
+            .release_access(&received.stored, &[], &[])
+            .await;
+        let mut heads = peer.heads(&doc).await;
+        heads.sort();
+        let mut expected = vec![own, early];
+        expected.sort();
+        assert_eq!(heads, expected, "the held-back block merged");
+    })
+    .unwrap()
+}

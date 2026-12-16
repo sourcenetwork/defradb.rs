@@ -36,9 +36,10 @@ async fn parents(
     stores: &Stores,
     create: &DocumentCreate<'_>,
     memo: Option<&PreparedInputMemo>,
+    attested: bool,
 ) -> Result<Vec<cid::Cid>> {
     let Some(memo) = memo else {
-        return store::writing_heads(stores, create.policy_id).await;
+        return store::writing_heads(stores, create.policy_id, attested).await;
     };
     let request = PreparedInputRequest::new(
         PreparedInputKind::Allocation,
@@ -51,7 +52,7 @@ async fn parents(
     let encoded = match memo.get(&request) {
         Some(encoded) => encoded,
         None => {
-            let heads = store::writing_heads(stores, create.policy_id).await?;
+            let heads = store::writing_heads(stores, create.policy_id, attested).await?;
             let text: Vec<String> = heads.iter().map(ToString::to_string).collect();
             memo.insert(request, text.join(",").into_bytes())
         }
@@ -79,7 +80,14 @@ where
         memo: Option<&PreparedInputMemo>,
     ) -> Result<CreateOutcome> {
         let stores = Stores::of(systemstore);
-        store::bind_creator(&stores, create.policy_id, create.doc_id, create.creator).await?;
+        super::created::bind_first_block(
+            &stores,
+            create.policy_id,
+            create.doc_id,
+            create.creator,
+            &super::created::Created::new(create.collection_id, create.links),
+        )
+        .await?;
         let action = ActionBody::Create(CreateBody {
             object: create.doc_id.to_owned(),
             collection: create.collection_id.to_owned(),
@@ -93,10 +101,11 @@ where
                 })
                 .collect(),
         });
-        let parents = parents(&stores, &create, memo).await?;
         let signer = self
             .relationship_signer(context)
             .map_err(|_| RelationshipError::NoSigner(create.creator.to_owned()))?;
+        let attested = signer.did() != create.creator;
+        let parents = parents(&stores, &create, memo, attested).await?;
         let unsigned = unsigned(create.policy_id, create.creator, action, parents)?;
         let prepared = match memo {
             Some(memo) => match unsigned.sign_prepared(&signer, memo)? {

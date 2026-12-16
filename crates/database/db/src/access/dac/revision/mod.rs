@@ -11,4 +11,4 @@ mod store;
 
 pub use body::{policy_id, PolicyRevision, RevisionBody};
 pub use chain::PolicyChain;
-pub(crate) use store::{held_chain, held_policies, put_revision};
+pub(crate) use store::{held_chain, held_policies, holds_policy, put_revision};

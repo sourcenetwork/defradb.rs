@@ -88,11 +88,17 @@ pub(crate) async fn heads(stores: &Stores, policy_id: &str) -> Result<Vec<Cid>> 
     Ok(heads)
 }
 
-/// The heads an operation written now names as its parents: the log's
-/// heads, a refused operation among them replaced by its parents, since a
-/// node does not build on what it refuses. A refused operation stays held
-/// and usable as a parent by others.
-pub(crate) async fn writing_heads(stores: &Stores, policy_id: &str) -> Result<Vec<Cid>> {
+/// The heads an operation or block written now names as its parents or
+/// pins: the log's heads, a refused operation among them replaced by its
+/// parents, since a node does not build on what it refuses. A refused
+/// operation stays held and usable as a parent by others. Unless the write
+/// is itself `attested`, an attested operation is passed over the same way:
+/// peers refuse it, so a signed write built on it would wait on them forever.
+pub(crate) async fn writing_heads(
+    stores: &Stores,
+    policy_id: &str,
+    attested: bool,
+) -> Result<Vec<Cid>> {
     let mut pending = heads(stores, policy_id).await?;
     let mut chosen = std::collections::BTreeSet::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -106,11 +112,14 @@ pub(crate) async fn writing_heads(stores: &Stores, policy_id: &str) -> Result<Ve
             .await
             .map_err(store)?
             .is_some();
-        if !refused {
+        let held = held_one(stores, policy_id, &cid).await?;
+        let passed_over =
+            refused || (!attested && held.as_ref().is_some_and(|held| held.signer != held.author));
+        if !passed_over {
             chosen.insert(cid);
             continue;
         }
-        if let Some(held) = held_one(stores, policy_id, &cid).await? {
+        if let Some(held) = held {
             pending.extend(held.parents);
         }
     }

@@ -87,6 +87,19 @@ pub(crate) async fn settle(
             &record,
         )
         .await?;
+        if record.first {
+            if let Some(first) =
+                crate::access::relationships::first_block_at(&stores, &incoming.cid).await?
+            {
+                crate::access::relationships::keep_first_block(
+                    &stores,
+                    incoming.policy_id,
+                    incoming.doc_id,
+                    &first,
+                )
+                .await?;
+            }
+        }
         let judged = judge_document(&stores, incoming.policy_id, incoming.doc_id).await?;
         let refused = |reason: String| DocumentError::Refused {
             doc_id: incoming.doc_id.to_owned(),

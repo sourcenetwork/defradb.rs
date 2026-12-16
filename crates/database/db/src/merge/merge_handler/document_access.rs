@@ -6,7 +6,8 @@
 use super::composite::{CompositeMergeContext, CompositeMergeState};
 use super::*;
 use crate::access::authorship::read_author;
-use crate::access::documents::{DocumentError, Incoming};
+use crate::access::documents::{DocumentError, Incoming, Missing};
+use crate::merge::governance::WaitKey;
 
 impl<S, B> DbMergeHandler<S, B>
 where
@@ -52,6 +53,22 @@ where
                 signer,
             });
         };
+        if context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
+            let links = self
+                .merged_relationships(collection.schema(), &state.field_values)
+                .await;
+            self.db
+                .bind_received_first_block(
+                    systemstore,
+                    &policy_id,
+                    context.doc_id_str,
+                    &author,
+                    collection.collection_id(),
+                    &links,
+                )
+                .await
+                .map_err(|e| MergeError::MergeFailed(e.to_string()))?;
+        }
         let settled = self
             .db
             .settle_block(
@@ -90,5 +107,70 @@ where
             | Err(error @ DocumentError::BadPin { .. }) => refused(error),
             Err(error) => Err(MergeError::MergeFailed(error.to_string())),
         }
+    }
+
+    /// What the received block `cid` of `doc_id`, in a collection under a
+    /// document policy, waits for before it is merged: `None` when nothing,
+    /// or when the collection has no policy this node judges.
+    pub(crate) async fn access_wait(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        doc_id: &str,
+        collection: &crate::collection::Collection,
+    ) -> std::result::Result<Option<Vec<WaitKey>>, MergeError> {
+        let Some(policy_id) = self.db.judged_policy(collection) else {
+            return Ok(None);
+        };
+        let txn = self.db.new_txn(true).await.map_err(MergeError::Database)?;
+        let systemstore = txn.systemstore().map_err(MergeError::Database)?;
+        let missing =
+            crate::access::documents::missing(&systemstore, &policy_id, doc_id, cid, block).await;
+        let _ = txn.discard();
+        let missing = match missing {
+            Ok(missing) => missing,
+            Err(DocumentError::BadPin { .. }) => return Ok(None),
+            Err(error) => return Err(MergeError::MergeFailed(error.to_string())),
+        };
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(
+            missing
+                .into_iter()
+                .map(|missing| match missing {
+                    Missing::Policy => WaitKey::Policy(policy_id.clone()),
+                    Missing::Operation(cid) => WaitKey::Operation(cid),
+                    Missing::Create => WaitKey::Created(doc_id.to_owned()),
+                })
+                .collect(),
+        ))
+    }
+}
+
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
+{
+    /// Re-drive the received blocks held back for `operations` of a policy,
+    /// the creates of `created` documents among them, or for `policies` the
+    /// node now holds: they were stored by a transaction that committed.
+    pub async fn release_access(
+        &self,
+        operations: &[Cid],
+        created: &[String],
+        policies: &[String],
+    ) {
+        if !self.deferred.has_waiters() {
+            return;
+        }
+        let keys = operations
+            .iter()
+            .map(|cid| WaitKey::Operation(*cid))
+            .chain(created.iter().map(|doc| WaitKey::Created(doc.clone())))
+            .chain(policies.iter().map(|id| WaitKey::Policy(id.clone())));
+        self.deferred.release(keys);
+        self.redrive_deferred().await;
     }
 }

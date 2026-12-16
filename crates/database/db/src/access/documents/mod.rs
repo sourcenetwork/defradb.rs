@@ -18,8 +18,10 @@ pub(crate) mod owed;
 mod rebuild;
 mod record;
 mod settle;
+mod wait;
 mod write;
 
 pub use error::DocumentError;
 pub(crate) use judge::is_void;
 pub(crate) use settle::Incoming;
+pub(crate) use wait::{missing, Missing};

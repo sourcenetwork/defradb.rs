@@ -108,6 +108,46 @@ pub(super) fn op(
     (cid, OperationBlocks { block, document })
 }
 
+/// A document whose signed first block, by the holder of key `byte`, the
+/// node received bare, as it comes with its create from a peer: the node
+/// binds the document to that signer. `salt` tells documents apart.
+pub(super) async fn document(node: &Node, byte: u8, salt: u64) -> String {
+    use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta};
+    let version = node
+        .db
+        .get_collection("Users")
+        .unwrap()
+        .unwrap()
+        .version_id()
+        .to_owned();
+    let mut composite = Block::new(
+        CrdtDelta::Composite(CompositeDeltaPayload {
+            collection_version_id: version,
+            priority: salt,
+            status: 1,
+        }),
+        vec![],
+        vec![],
+    );
+    let (sig_cid, signature) = db::block::builder::compute_signature(&composite, &key(byte).0)
+        .unwrap()
+        .unwrap();
+    composite.signature = Some(sig_cid);
+    let cid = composite.generate_cid().unwrap();
+    node.db
+        .receive_policy_bundle(db::access::exchange::PolicyBundle {
+            policy_id: node.policy.clone(),
+            first_blocks: vec![db::access::relationships::FirstBlock {
+                composite: composite.to_dag_cbor().unwrap(),
+                signature: signature.to_vec(),
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    db::block::builder::derive_doc_id(&cid)
+}
+
 fn create(node: &Node, doc: &str) -> ActionBody {
     ActionBody::Create(CreateBody {
         object: doc.to_owned(),
@@ -160,23 +200,31 @@ async fn state_of(node: &Node, cid: &Cid) -> OperationState {
 fn a_grant_and_a_revoke_drive_the_permission_check() {
     workers::block_on(async {
         let node = node().await;
-        let (c, created) = op(&node, 1, create(&node, "D"), &[]);
-        let (g, granted) = op(&node, 1, ActionBody::Grant(tuple("D", "reader", 2)), &[c]);
+        let doc = document(&node, 1, 1).await;
+        let d = doc.as_str();
+        let (c, created) = op(&node, 1, create(&node, d), &[]);
+        let (g, granted) = op(&node, 1, ActionBody::Grant(tuple(d, "reader", 2)), &[c]);
         node.db
             .receive_relationship_operations(&node.policy, vec![created, granted])
             .await
             .unwrap();
-        assert!(reads(&node, 1, "D").await, "the creator owns the document");
-        assert!(reads(&node, 2, "D").await);
-        assert!(!reads(&node, 3, "D").await);
-        assert_eq!(node.db.relationship_heads(&node.policy).await.unwrap(), [g]);
+        assert!(reads(&node, 1, d).await, "the creator owns the document");
+        assert!(reads(&node, 2, d).await);
+        assert!(!reads(&node, 3, d).await);
+        assert_eq!(
+            node.db
+                .relationship_heads(&node.policy, false)
+                .await
+                .unwrap(),
+            [g]
+        );
 
-        let (_, revoked) = op(&node, 1, ActionBody::Revoke(tuple("D", "reader", 2)), &[g]);
+        let (_, revoked) = op(&node, 1, ActionBody::Revoke(tuple(d, "reader", 2)), &[g]);
         node.db
             .receive_relationship_operations(&node.policy, vec![revoked])
             .await
             .unwrap();
-        assert!(!reads(&node, 2, "D").await);
+        assert!(!reads(&node, 2, d).await);
     })
     .unwrap()
 }
@@ -185,8 +233,10 @@ fn a_grant_and_a_revoke_drive_the_permission_check() {
 fn an_operation_waits_for_its_past_and_is_released_when_it_arrives() {
     workers::block_on(async {
         let node = node().await;
-        let (c, created) = op(&node, 1, create(&node, "D"), &[]);
-        let (g, granted) = op(&node, 1, ActionBody::Grant(tuple("D", "reader", 2)), &[c]);
+        let doc = document(&node, 1, 1).await;
+        let d = doc.as_str();
+        let (c, created) = op(&node, 1, create(&node, d), &[]);
+        let (g, granted) = op(&node, 1, ActionBody::Grant(tuple(d, "reader", 2)), &[c]);
         let early = node
             .db
             .receive_relationship_operations(&node.policy, vec![granted])
@@ -197,7 +247,7 @@ fn an_operation_waits_for_its_past_and_is_released_when_it_arrives() {
         assert!(states(&node).await.is_empty());
         assert!(!node
             .acp
-            .is_doc_registered(&node.policy, "doc", "D")
+            .is_doc_registered(&node.policy, "doc", d)
             .await
             .unwrap());
 
@@ -207,7 +257,7 @@ fn an_operation_waits_for_its_past_and_is_released_when_it_arrives() {
             .await
             .unwrap();
         assert_eq!(late.stored, [c, g]);
-        assert!(reads(&node, 2, "D").await);
+        assert!(reads(&node, 2, d).await);
     })
     .unwrap()
 }
@@ -216,9 +266,11 @@ fn an_operation_waits_for_its_past_and_is_released_when_it_arrives() {
 fn a_refused_operation_is_kept_and_what_builds_on_it_is_judged_on_its_own() {
     workers::block_on(async {
         let node = node().await;
-        let (c, created) = op(&node, 1, create(&node, "D"), &[]);
-        let (x, intruder) = op(&node, 3, ActionBody::Grant(tuple("D", "reader", 3)), &[c]);
-        let (g, granted) = op(&node, 1, ActionBody::Grant(tuple("D", "reader", 2)), &[x]);
+        let doc = document(&node, 1, 1).await;
+        let d = doc.as_str();
+        let (c, created) = op(&node, 1, create(&node, d), &[]);
+        let (x, intruder) = op(&node, 3, ActionBody::Grant(tuple(d, "reader", 3)), &[c]);
+        let (g, granted) = op(&node, 1, ActionBody::Grant(tuple(d, "reader", 2)), &[x]);
         let received = node
             .db
             .receive_relationship_operations(&node.policy, vec![created, intruder, granted])
@@ -227,8 +279,8 @@ fn a_refused_operation_is_kept_and_what_builds_on_it_is_judged_on_its_own() {
         assert_eq!(received.refused, [x]);
         assert_eq!(state_of(&node, &x).await, OperationState::Refused);
         assert_eq!(state_of(&node, &g).await, OperationState::Valid);
-        assert!(!reads(&node, 3, "D").await);
-        assert!(reads(&node, 2, "D").await);
+        assert!(!reads(&node, 3, d).await);
+        assert!(reads(&node, 2, d).await);
     })
     .unwrap()
 }
@@ -237,30 +289,100 @@ fn a_refused_operation_is_kept_and_what_builds_on_it_is_judged_on_its_own() {
 fn a_create_by_anyone_but_the_creator_is_refused() {
     workers::block_on(async {
         let node = node().await;
-        let (c, created) = op(&node, 1, create(&node, "D"), &[]);
-        let (_, other) = op(&node, 2, create(&node, "D"), &[]);
+        let doc = document(&node, 1, 1).await;
+        let d = doc.as_str();
+        // The squatter's create arrives first; the document is bound to the
+        // signer of its first block, so it gives the squatter nothing and
+        // takes nothing from the creator's create that follows.
+        let (x, squatter) = op(&node, 2, create(&node, d), &[]);
+        let received = node
+            .db
+            .receive_relationship_operations(&node.policy, vec![squatter])
+            .await
+            .unwrap();
+        assert_eq!(received.refused, [x]);
+        let (c, created) = op(&node, 1, create(&node, d), &[]);
         node.db
             .receive_relationship_operations(&node.policy, vec![created])
             .await
             .unwrap();
-        // Binding to the creator comes from the document's first block; the
-        // node holding none, the creates by one author bind it, so a second
-        // author's create leaves the object to nobody until it is bound.
-        let received = node
+        assert_eq!(state_of(&node, &x).await, OperationState::Refused);
+        assert_eq!(state_of(&node, &c).await, OperationState::Valid);
+        assert!(reads(&node, 1, d).await, "the creator owns the document");
+        assert!(!reads(&node, 2, d).await);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_received_create_waits_for_its_documents_first_block() {
+    workers::block_on(async {
+        let node = node().await;
+        let (c, created) = op(&node, 1, create(&node, "D"), &[]);
+        let (g, granted) = op(&node, 1, ActionBody::Grant(tuple("D", "reader", 2)), &[c]);
+        let early = node
             .db
-            .receive_relationship_operations(&node.policy, vec![other])
+            .receive_relationship_operations(&node.policy, vec![created, granted])
             .await
             .unwrap();
-        assert_eq!(received.refused.len(), 1);
-        assert_eq!(state_of(&node, &c).await, OperationState::Refused);
-        assert!(!reads(&node, 2, "D").await);
-        assert!(!reads(&node, 1, "D").await);
+        assert_eq!(early.waiting, [c, g], "nothing binds D to a creator yet");
+        assert!(states(&node).await.is_empty());
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_squatters_create_that_waited_is_refused_once_the_first_block_arrives() {
+    workers::block_on(async {
+        let source = node().await;
+        let node = node_with(db::DbOptions::default()).await;
+        // The DocID of key 1's document, before its first block is held.
+        let doc = document(&source, 1, 7).await;
+        let d = doc.as_str();
+        let (x, squatter) = op(&node, 2, create(&node, d), &[]);
+        let (c, created) = op(&node, 1, create(&node, d), &[]);
+        let early = node
+            .db
+            .receive_relationship_operations(&node.policy, vec![squatter, created])
+            .await
+            .unwrap();
+        assert_eq!(early.waiting, [x, c]);
+        assert_eq!(document(&node, 1, 7).await, doc);
+        assert_eq!(state_of(&node, &x).await, OperationState::Refused);
+        assert_eq!(state_of(&node, &c).await, OperationState::Valid);
+        assert!(reads(&node, 1, d).await);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_create_naming_another_collection_than_its_first_block_is_refused() {
+    workers::block_on(async {
+        let node = node().await;
+        let doc = document(&node, 1, 1).await;
+        let (_, created) = op(
+            &node,
+            1,
+            ActionBody::Create(CreateBody {
+                object: doc.clone(),
+                collection: "bafy-another-collection".to_owned(),
+                links: vec![],
+            }),
+            &[],
+        );
+        let received = node
+            .db
+            .receive_relationship_operations(&node.policy, vec![created])
+            .await
+            .unwrap();
+        assert!(received.stored.is_empty());
+        assert_eq!(received.rejected.len(), 1);
         assert!(
-            node.acp
-                .is_doc_registered(&node.policy, "doc", "D")
-                .await
-                .unwrap(),
-            "an object the log creates stays under access control while nobody owns it"
+            received.rejected[0]
+                .1
+                .contains("but the document's first block is in collection"),
+            "{:?}",
+            received.rejected
         );
     })
     .unwrap()
@@ -270,22 +392,24 @@ fn a_create_by_anyone_but_the_creator_is_refused() {
 fn a_revoked_managers_unseen_grant_is_void() {
     workers::block_on(async {
         let node = node().await;
-        let (c, created) = op(&node, 1, create(&node, "D"), &[]);
-        let (a, admin) = op(&node, 1, ActionBody::Grant(tuple("D", "admin", 2)), &[c]);
-        let (m, managed) = op(&node, 2, ActionBody::Grant(tuple("D", "reader", 3)), &[a]);
+        let doc = document(&node, 1, 1).await;
+        let d = doc.as_str();
+        let (c, created) = op(&node, 1, create(&node, d), &[]);
+        let (a, admin) = op(&node, 1, ActionBody::Grant(tuple(d, "admin", 2)), &[c]);
+        let (m, managed) = op(&node, 2, ActionBody::Grant(tuple(d, "reader", 3)), &[a]);
         node.db
             .receive_relationship_operations(&node.policy, vec![created, admin, managed])
             .await
             .unwrap();
-        assert!(reads(&node, 3, "D").await);
-        let (_, revoked) = op(&node, 1, ActionBody::Revoke(tuple("D", "admin", 2)), &[a]);
+        assert!(reads(&node, 3, d).await);
+        let (_, revoked) = op(&node, 1, ActionBody::Revoke(tuple(d, "admin", 2)), &[a]);
         node.db
             .receive_relationship_operations(&node.policy, vec![revoked])
             .await
             .unwrap();
         assert_eq!(state_of(&node, &m).await, OperationState::Void);
-        assert!(!reads(&node, 3, "D").await);
-        assert!(!reads(&node, 2, "D").await);
+        assert!(!reads(&node, 3, d).await);
+        assert!(!reads(&node, 2, d).await);
     })
     .unwrap()
 }
@@ -294,15 +418,22 @@ fn a_revoked_managers_unseen_grant_is_void() {
 fn blocks_signed_by_two_keys_are_refused_and_nothing_is_stored() {
     workers::block_on(async {
         let node = node().await;
-        let (_, mut created) = op(&node, 1, create(&node, "D"), &[]);
-        let (_, other) = op(&node, 2, create(&node, "D"), &[]);
+        let doc = document(&node, 1, 1).await;
+        let d = doc.as_str();
+        let (_, mut created) = op(&node, 1, create(&node, d), &[]);
+        let (_, other) = op(&node, 2, create(&node, d), &[]);
         created.document = other.document;
-        let error = node
+        let received = node
             .db
             .receive_relationship_operations(&node.policy, vec![created])
             .await
-            .unwrap_err();
-        assert!(error.to_string().contains("is refused"), "{error}");
+            .unwrap();
+        assert_eq!(received.rejected.len(), 1);
+        assert!(
+            received.rejected[0].1.contains("is refused"),
+            "{:?}",
+            received.rejected
+        );
         assert!(states(&node).await.is_empty());
     })
     .unwrap()
@@ -312,11 +443,13 @@ fn blocks_signed_by_two_keys_are_refused_and_nothing_is_stored() {
 fn an_operation_signed_by_another_than_its_author_is_refused() {
     workers::block_on(async {
         let node = node().await;
+        let doc = document(&node, 1, 1).await;
+        let d = doc.as_str();
         let signer = Signer::from_config(key(2).0).unwrap();
         let body = OperationBody {
             policy: node.policy.clone(),
             author: did(1),
-            action: create(&node, "D"),
+            action: create(&node, d),
         };
         let operation = body_cid(&body).unwrap();
         let (_, document) = OperationDocument::sign(body, &signer)
@@ -334,17 +467,18 @@ fn an_operation_signed_by_another_than_its_author_is_refused() {
         .unwrap()
         .block()
         .unwrap();
-        let error = node
+        let received = node
             .db
             .receive_relationship_operations(
                 &node.policy,
                 vec![OperationBlocks { block, document }],
             )
             .await
-            .unwrap_err();
+            .unwrap();
         assert!(
-            error.to_string().contains("who is not its author"),
-            "{error}"
+            received.rejected[0].1.contains("who is not its author"),
+            "{:?}",
+            received.rejected
         );
     })
     .unwrap()
@@ -354,8 +488,10 @@ fn an_operation_signed_by_another_than_its_author_is_refused() {
 fn a_node_does_not_build_on_an_operation_it_refused() {
     workers::block_on(async {
         let node = node().await;
-        let (c, created) = op(&node, 1, create(&node, "D"), &[]);
-        let (x, intruder) = op(&node, 3, ActionBody::Grant(tuple("D", "reader", 3)), &[c]);
+        let doc = document(&node, 1, 1).await;
+        let d = doc.as_str();
+        let (c, created) = op(&node, 1, create(&node, d), &[]);
+        let (x, intruder) = op(&node, 3, ActionBody::Grant(tuple(d, "reader", 3)), &[c]);
         let received = node
             .db
             .receive_relationship_operations(&node.policy, vec![created, intruder])
@@ -363,7 +499,10 @@ fn a_node_does_not_build_on_an_operation_it_refused() {
             .unwrap();
         assert_eq!(received.refused, [x]);
         assert_eq!(
-            node.db.relationship_heads(&node.policy).await.unwrap(),
+            node.db
+                .relationship_heads(&node.policy, false)
+                .await
+                .unwrap(),
             [c],
             "the refused operation is held but not built on"
         );

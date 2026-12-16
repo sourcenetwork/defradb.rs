@@ -22,6 +22,9 @@ pub struct ReceivedOperations {
     pub waiting: Vec<Cid>,
     /// The operations given that their own causal past does not authorize.
     pub refused: Vec<Cid>,
+    /// The operations given that are wrong on their own and were not
+    /// stored: each one's CID and why.
+    pub rejected: Vec<(String, String)>,
 }
 
 impl<S> DB<S>
@@ -45,10 +48,15 @@ where
     S: Store + 'static,
 {
     /// The heads of `policy_id`'s relationship log an operation written now
-    /// names, as committed now: refused operations are not built on.
-    pub async fn relationship_heads(&self, policy_id: &str) -> crate::Result<Vec<Cid>> {
+    /// names, as committed now: refused operations are not built on, nor,
+    /// unless the operation is itself `attested`, attested ones.
+    pub async fn relationship_heads(
+        &self,
+        policy_id: &str,
+        attested: bool,
+    ) -> crate::Result<Vec<Cid>> {
         let txn = self.new_txn(true).await?;
-        Ok(store::writing_heads(&Stores::of(&txn.systemstore()?), policy_id).await?)
+        Ok(store::writing_heads(&Stores::of(&txn.systemstore()?), policy_id, attested).await?)
     }
 
     /// Take in operations of `policy_id` written elsewhere: each is checked
@@ -80,6 +88,7 @@ where
                     stored: recorded.stored,
                     waiting: recorded.waiting,
                     refused,
+                    rejected: recorded.rejected,
                 })
             })
         })
@@ -122,6 +131,113 @@ where
         let judgement = evaluate(&stores, policy_id).await?;
         Ok(super::info::infos(&judgement))
     }
+}
+
+impl<S> DB<S>
+where
+    S: Store,
+{
+    /// Bind the document `doc_id` of `policy_id` to `creator`, the signer of
+    /// its first block received from a peer, in the transaction of
+    /// `systemstore`, keeping the collection and links the block fixes; a
+    /// create of it that waited for the block is then taken in.
+    pub(crate) async fn bind_received_first_block(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        policy_id: &str,
+        doc_id: &str,
+        creator: &str,
+        collection_id: &str,
+        links: &[acp::DerivedRelationship],
+    ) -> std::result::Result<(), RelationshipError> {
+        let stores = Stores::of(systemstore);
+        super::created::bind_first_block(
+            &stores,
+            policy_id,
+            doc_id,
+            creator,
+            &super::created::Created::new(collection_id, links),
+        )
+        .await?;
+        record(&stores, policy_id, &[], None, Some(&self.owed.requests)).await?;
+        Ok(())
+    }
+}
+
+/// Every operation of `policy_id` the node holds outside the causal past of
+/// `known`, the heads a peer sent, with its blocks, parents before children.
+/// A head the node does not hold reaches nothing.
+pub(crate) async fn operations_beyond(
+    stores: &Stores,
+    policy_id: &str,
+    known: &[Cid],
+) -> std::result::Result<Vec<(Cid, OperationBlocks)>, RelationshipError> {
+    let held = store::held(stores, policy_id).await?;
+    let parents: rapidhash::RapidHashMap<Cid, Vec<Cid>> = held
+        .iter()
+        .map(|(cid, op)| (*cid, op.parents.clone()))
+        .collect();
+    let mut reached = rapidhash::RapidHashSet::default();
+    let mut pending: Vec<Cid> = known.to_vec();
+    while let Some(cid) = pending.pop() {
+        let Some(above) = parents.get(&cid) else {
+            continue;
+        };
+        if reached.insert(cid) {
+            pending.extend(above.iter().copied());
+        }
+    }
+    let mut beyond: Vec<(Cid, super::HeldOperation)> = held
+        .into_iter()
+        .filter(|(cid, _)| !reached.contains(cid))
+        .collect();
+    beyond.sort_by(|(a, x), (b, y)| (x.height, a).cmp(&(y.height, b)));
+    let mut operations = Vec::with_capacity(beyond.len());
+    for (cid, op) in beyond {
+        let block = stores
+            .blockstore
+            .get(&cid.to_bytes())
+            .await
+            .map_err(super::error::store)?;
+        let document = stores
+            .blockstore
+            .get(&op.document.to_bytes())
+            .await
+            .map_err(super::error::store)?;
+        if let (Some(block), Some(document)) = (block, document) {
+            operations.push((
+                cid,
+                OperationBlocks {
+                    block: block.to_vec(),
+                    document: document.to_vec(),
+                },
+            ));
+        }
+    }
+    Ok(operations)
+}
+
+/// The heads of `policy_id`'s log, in CID order.
+pub(crate) async fn log_heads(
+    stores: &Stores,
+    policy_id: &str,
+) -> std::result::Result<Vec<Cid>, RelationshipError> {
+    store::heads(stores, policy_id).await
+}
+
+/// Which of `cids` the node does not hold as operations of `policy_id`.
+pub(crate) async fn missing_operations(
+    stores: &Stores,
+    policy_id: &str,
+    cids: &[Cid],
+) -> std::result::Result<Vec<Cid>, RelationshipError> {
+    let mut missing = Vec::new();
+    for cid in cids {
+        if store::held_one(stores, policy_id, cid).await?.is_none() {
+            missing.push(*cid);
+        }
+    }
+    Ok(missing)
 }
 
 impl RelationshipError {

@@ -56,6 +56,15 @@ pub(crate) enum WaitKey {
     /// old-generation chunk waits until the parent commit producing that block
     /// merges locally.
     Block(Cid),
+    /// A relationship operation, by its CID: a block of a document under a
+    /// policy waits for the operations it pins.
+    Operation(Cid),
+    /// The create operation of a document, by its DocID: a block built on a
+    /// first block that waits for its create waits for the create too.
+    Created(String),
+    /// A policy, by its ID: a block of a collection under a policy the node
+    /// holds no revision of waits for the policy.
+    Policy(String),
 }
 
 /// How a composite that cannot merge yet is indexed.

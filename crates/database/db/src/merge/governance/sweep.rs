@@ -18,9 +18,11 @@ where
     S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
-    /// One bounded pass over the composites of governed collections that this
-    /// node holds unmerged, re-driving each through the normal verifying merge
-    /// path. Returns how many were enqueued.
+    /// One bounded pass over the composites of governed collections, and of
+    /// collections under a document policy whose blocks wait for its
+    /// relationship operations, that this node holds unmerged, re-driving
+    /// each through the normal verifying merge path. Returns how many were
+    /// enqueued.
     ///
     /// This is the fallback for a deferred verdict the re-drive index cannot
     /// hold: a defer naming nothing, a deferral past the index's capacity, a
@@ -46,7 +48,7 @@ where
             .db
             .merge_governance()
             .is_some_and(|governance| governance.validator().is_some());
-        if !has_validator {
+        if !has_validator && !self.db.relationships_logged() {
             return 0;
         }
         let unmerged = match self.blockstore.get_unmerged().await {
@@ -110,7 +112,9 @@ where
         let Some(collection) = self
             .block_collection(&payload.collection_version_id, None)
             .await?
-            .filter(|collection| self.is_governed(collection.schema()))
+            .filter(|collection| {
+                self.is_governed(collection.schema()) || self.db.judged_policy(collection).is_some()
+            })
         else {
             return Ok(None);
         };

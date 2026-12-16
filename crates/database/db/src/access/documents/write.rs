@@ -64,7 +64,8 @@ where
         let Some(policy_id) = self.judged_policy(collection) else {
             return Ok(BlockAccess::default());
         };
-        let heads = writing_heads(&Stores::of(systemstore), &policy_id)
+        let attested = context.attested().is_some();
+        let heads = writing_heads(&Stores::of(systemstore), &policy_id, attested)
             .await
             .map_err(|e| QueryError::execution(e.to_string()))?;
         Ok(BlockAccess {

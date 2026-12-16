@@ -52,7 +52,10 @@ where
         let txn = self.new_txn(true).await?;
         let stores = Stores::of(&txn.systemstore()?);
         let judgement = evaluate(&stores, &policy_id).await?;
-        let heads = store::writing_heads(&stores, &policy_id).await?;
+        let attested = self
+            .record_publisher(context)
+            .is_ok_and(|publisher| publisher.signer.did() != publisher.owner);
+        let heads = store::writing_heads(&stores, &policy_id, attested).await?;
         drop(txn);
         let lookup = &judgement.lookup;
         let owner = lookup

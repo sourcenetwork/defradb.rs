@@ -41,6 +41,16 @@ pub(crate) async fn put_revision(
         .map_err(Error::from)
 }
 
+/// Whether the node holds a genesis of `policy_id`, read without
+/// validation: a policy is never removed.
+pub(crate) async fn holds_policy(systemstore: &NamespaceView, policy_id: &str) -> Result<bool> {
+    Ok(systemstore
+        .get_parts(&keys::policy(policy_id), &[])
+        .await
+        .map_err(Error::from)?
+        .is_some())
+}
+
 /// The ID of every policy the node holds a genesis of, read without
 /// validation: a policy is never removed.
 pub(crate) async fn held_policies(systemstore: &NamespaceView) -> Result<Vec<String>> {

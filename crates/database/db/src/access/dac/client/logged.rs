@@ -65,6 +65,15 @@ where
                 .is_some_and(|policies| policies.joins_transactions())
     }
 
+    /// Whether a change by `identity` in `context` is signed by the node for
+    /// a caller whose key it does not hold.
+    pub(super) fn attests(&self, context: &RequestContext, identity: &str) -> bool {
+        self.registry
+            .db()
+            .relationship_signer(context)
+            .is_ok_and(|signer| signer.did() != identity)
+    }
+
     /// Build and sign, outside any transaction, the operation the change
     /// records, by `identity`, having seen `heads` of the log of `policy_id`.
     pub(super) fn prepare_change(
@@ -101,10 +110,11 @@ where
             let (_, policy) = self
                 .collection_policy(relationship.collection)
                 .map_err(|e| e.to_string())?;
+            let attested = self.attests(context, identity);
             let heads = self
                 .registry
                 .db()
-                .relationship_heads(&policy.id)
+                .relationship_heads(&policy.id, attested)
                 .await
                 .map_err(|e| e.to_string())?;
             self.prepare_change(context, identity, &policy.id, relationship, delete, heads)
@@ -154,6 +164,7 @@ pub(super) async fn record_change(
 pub(super) async fn heads_in(
     systemstore: &datastore::NamespaceView,
     policy_id: &str,
+    attested: bool,
 ) -> Result<Vec<Cid>, DocAcpError> {
-    Ok(writing_heads(&Stores::of(systemstore), policy_id).await?)
+    Ok(writing_heads(&Stores::of(systemstore), policy_id, attested).await?)
 }

@@ -40,6 +40,19 @@ pub(crate) async fn put_version(
         .map_err(Error::from)
 }
 
+/// Whether the node holds the version record `cid` of `collection_id`.
+pub(crate) async fn holds_version(
+    systemstore: &NamespaceView,
+    collection_id: &str,
+    cid: &Cid,
+) -> Result<bool> {
+    Ok(systemstore
+        .get_parts(&keys::version(collection_id, cid), &[])
+        .await
+        .map_err(Error::from)?
+        .is_some())
+}
+
 /// The collections of `policy_id` the node holds a version of, read without
 /// validation.
 pub(crate) async fn policy_collections(

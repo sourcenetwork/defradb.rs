@@ -17,6 +17,7 @@ mod body;
 mod bump;
 mod cache;
 mod create;
+mod created;
 mod error;
 mod held;
 mod info;
@@ -29,6 +30,7 @@ mod record;
 mod store;
 
 pub use api::ReceivedOperations;
+pub(crate) use api::{log_heads, missing_operations, operations_beyond};
 pub use body::{
     body_cid, ActionBody, BlockBody, BumpBody, CreateBody, LinkBody, OperationBlock, OperationBody,
     OperationDocument, SubjectBody, TupleBody,
@@ -38,6 +40,11 @@ pub use held::HeldOperation;
 pub use intake::OperationBlocks;
 
 pub(crate) use create::{CreateOutcome, DocumentCreate};
+pub use created::FirstBlock;
+pub(crate) use created::{
+    bind_first_block, created_of, first_block_at, first_block_of, keep_first_block,
+    read_first_block, Created,
+};
 pub(crate) use judge::{current, judge_again};
 pub(crate) use materialize::engine_policy;
 pub(crate) use prepare::{prepare, Prepared};

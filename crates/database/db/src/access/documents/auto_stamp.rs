@@ -231,7 +231,7 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
                 worked.moved.push(doc);
                 continue;
             }
-            let heads = writing_heads(&stores, &policy.id).await?;
+            let heads = writing_heads(&stores, &policy.id, false).await?;
             let access = BlockAccess {
                 pin: Some(heads.iter().map(ToString::to_string).collect()),
                 attested: plan.context.attested().map(str::to_owned),
@@ -335,7 +335,7 @@ where
     };
     let systemstore = snapshot.systemstore()?;
     let headstore = snapshot.headstore()?;
-    let heads = writing_heads(&Stores::of(&systemstore), &policy.id).await?;
+    let heads = writing_heads(&Stores::of(&systemstore), &policy.id, false).await?;
     let access = BlockAccess {
         pin: Some(heads.iter().map(ToString::to_string).collect()),
         attested: context.attested().map(str::to_owned),

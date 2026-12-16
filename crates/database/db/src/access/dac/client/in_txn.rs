@@ -34,6 +34,7 @@ where
             return Ok(None);
         }
         let collection = relationship.collection.to_owned();
+        let attested = self.attests(actor_context, identity);
         let job = txn_job(move |turn| {
             Box::pin(async move {
                 let context = turn.context()?;
@@ -43,7 +44,7 @@ where
                 let systemstore = fetcher.transaction_systemstore().await?.ok_or_else(|| {
                     query::QueryError::execution("the transaction's system store is unavailable")
                 })?;
-                let heads = heads_in(&systemstore, &policy.id).await?;
+                let heads = heads_in(&systemstore, &policy.id, attested).await?;
                 Ok((policy.id, heads))
             })
         });

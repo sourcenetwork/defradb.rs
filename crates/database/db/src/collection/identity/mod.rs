@@ -16,5 +16,5 @@ pub use body::{CollectionVersionRecord, VersionBody};
 pub(crate) use lookup::lookup_in;
 pub use lookup::{AcpDomain, PolicyLookup};
 pub(crate) use prepare::{PolicyIdentity, SignedVersion};
-pub(crate) use store::put_version;
+pub(crate) use store::{held_versions, holds_version, policy_collections, put_version};
 pub(crate) use view::enter_view;

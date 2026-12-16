@@ -21,6 +21,7 @@ use crate::database::DB;
 
 pub use client::{DocAcpError, DocRelationship, DocumentRelationships, RelationshipChange};
 pub use error::{DacPolicyCause, DacPolicyError};
+pub(crate) use policies::engine_options;
 pub use policies::DacPolicies;
 
 /// What a caller's policy ID is made from, beyond the definition.

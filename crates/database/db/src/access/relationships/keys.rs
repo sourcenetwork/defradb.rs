@@ -63,3 +63,15 @@ pub(super) fn creator(policy_id: &str, object: &str) -> Vec<u8> {
 pub(super) fn creator_object<'k>(policy_id: &str, key: &'k [u8]) -> Option<&'k [u8]> {
     key.strip_prefix(creators(policy_id).as_slice())
 }
+
+/// `<policy>/created/<object>`: what a document's first block fixes about
+/// its create, its collection and links, written with the block.
+pub(super) fn created(policy_id: &str, object: &str) -> Vec<u8> {
+    format!("{}{object}", under(policy_id, "created")).into_bytes()
+}
+
+/// `<policy>/first/<object>`: a document's first composite block and its
+/// signature block, sent with the document's create.
+pub(super) fn first_block(policy_id: &str, object: &str) -> Vec<u8> {
+    format!("{}{object}", under(policy_id, "first")).into_bytes()
+}

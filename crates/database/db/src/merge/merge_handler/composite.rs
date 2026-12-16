@@ -345,6 +345,15 @@ where
                 ));
             }
 
+            if let Some(awaiting) = self.access_wait(cid, block, doc_id, collection).await? {
+                return Ok(CompositeMergePreparation::Deferred {
+                    outcome: MergeOutcome::retryable_skip(format!(
+                        "block {cid} of document {doc_id} waits for its policy's relationship operations"
+                    )),
+                    awaiting: Deferral::Awaiting(awaiting),
+                });
+            }
+
             match self
                 .judge_governed(GovernedFrame {
                     cid,
