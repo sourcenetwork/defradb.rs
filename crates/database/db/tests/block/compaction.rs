@@ -798,7 +798,22 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
     }
 
     workers::block_on(async {
-        const SDL: &str = "type Entry { title: String quantity: Int }";
+        async fn field_head(db: &DB, composite: Cid, field: &str) -> Cid {
+            let txn = db.new_txn(true).await.unwrap();
+            let raw = txn
+                .blockstore()
+                .unwrap()
+                .get(&composite.to_bytes())
+                .await
+                .unwrap()
+                .unwrap();
+            *defra_core::Block::from_dag_cbor(&raw)
+                .unwrap()
+                .get_link_by_name(field)
+                .unwrap()
+        }
+
+        const SDL: &str = "type Entry { title: String @index(unique: true) quantity: Int }";
         let db = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
         db.add_collection(&RequestContext::ambient(), SDL)
             .await
@@ -814,6 +829,7 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             .await
             .unwrap()
             .cid;
+        let initial_title = field_head(&db, initial, "title").await;
         let mut update = Document::new(crate::common::schema::parsed(SDL));
         update.set_id(doc_id.clone());
         update
@@ -827,6 +843,7 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             .await
             .unwrap()
             .cid;
+        let intermediate_title = field_head(&db, intermediate, "title").await;
         let mut update = Document::new(crate::common::schema::parsed(SDL));
         update.set_id(doc_id.clone());
         update
@@ -840,6 +857,9 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             .await
             .unwrap()
             .cid;
+        let cut_title = field_head(&db, cut, "title").await;
+        assert_ne!(initial_title, intermediate_title);
+        assert_ne!(intermediate_title, cut_title);
         assert!(db
             .export_lww_checkpoint_snapshot("Entry", &doc_id.to_string(), initial)
             .await
@@ -908,7 +928,16 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             .activate_document_checkpoint(&cut, source_short, limits)
             .await
             .unwrap();
-        assert!(source.prune_compacted(source_short, limits).await.unwrap() > 0);
+        assert!(source.prune_compacted(source_short, limits).await.unwrap() >= 4);
+        {
+            let txn = db.new_txn(true).await.unwrap();
+            let blocks = txn.blockstore().unwrap();
+            for pruned in [initial, intermediate, initial_title, intermediate_title] {
+                assert!(!blocks.has(&pruned.to_bytes()).await.unwrap());
+            }
+            assert!(blocks.has(&cut.to_bytes()).await.unwrap());
+            assert!(blocks.has(&cut_title.to_bytes()).await.unwrap());
+        }
         let (_, evidence) = db
             .compaction_checkpoint_for_block(&initial)
             .await
@@ -925,6 +954,14 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             .add_collection(&RequestContext::ambient(), SDL)
             .await
             .unwrap();
+        let mut owner = Document::new(crate::common::schema::parsed(SDL));
+        owner.set("title", NormalValue::String("second".into())).unwrap();
+        owner.set("quantity", NormalValue::Int(9)).unwrap();
+        let owner_id = AutoCommitMutator::new(receiver.clone())
+            .create("Entry", owner)
+            .await
+            .unwrap()
+            .doc_id;
         let target = CheckpointStore::new(&receiver, TestAuthority);
         target
             .stage_car_checkpoint(&initial, &notice)
@@ -997,6 +1034,40 @@ fn lww_checkpoint_snapshot_binds_current_heads_and_state() {
             )
             .await
             .unwrap();
+        {
+            let txn = receiver.new_txn(true).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            assert!(db::docid::map::get_doc_ref(&system, &owner_id.to_string())
+                .await
+                .unwrap()
+                .is_some());
+            assert!(db::docid::map::get_doc_ref(&system, &doc_id.to_string())
+                .await
+                .unwrap()
+                .is_some());
+        }
+        {
+            use query::{QueryExecutor, QueryRequest};
+            let runner = query::QueryRunner::with_provider(
+                db::LensedAutoCommitFetcher::new(receiver.clone()),
+                db::DbCollectionProvider::new_arc(receiver.clone()),
+            );
+            let response = runner
+                .execute(QueryRequest::new(format!(
+                    r#"{{ _documentArrivals(collection: "Entry", after: "0", docID: ["{}"]) {{ entries {{ docID }} }} }}"#,
+                    doc_id,
+                )))
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let entries = response.data.unwrap()["_documentArrivals"]["entries"]
+                .as_array()
+                .unwrap()
+                .clone();
+            assert!(
+                entries.iter().any(|entry| entry["docID"] == doc_id.to_string()),
+                "restored document missing from arrivals: {entries:?}"
+            );
+        }
         {
             let txn = receiver.new_txn(true).await.unwrap();
             assert!(!txn.blockstore().unwrap().has(&pending_cut).await.unwrap());
@@ -1995,7 +2066,7 @@ fn compaction_replays_proof_profile_with_binary_cid_ties() {
 fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
     use std::sync::Arc;
 
-    use acp::{DocumentACP, LocalDocumentACP, MemoryAcpStore};
+    use acp::{DocumentACP, PersistentZanzibarStore, ZanzibarDocumentACP};
     use db::block::compaction::{
         Checkpoint, CheckpointEvidence, CheckpointNoticeEvidence, CheckpointStore,
         CheckpointVerifier, CollectionTombstoneWatermark, FinalizedTombstone, HistoryWitness,
@@ -2035,10 +2106,13 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
             )
             .await
             .unwrap();
-        let acp = Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
+        let acp: Arc<dyn DocumentACP> = Arc::new(ZanzibarDocumentACP::new(Arc::new(
+            PersistentZanzibarStore::from_store(database.store().clone()),
+        )));
         database.set_document_acp(acp.clone());
 
         let (missing, _) = block(1, vec![]);
+        let (missing2, _) = block(2, vec![]);
         let doc_id = document::DocID::new_v0(missing).to_string();
         let schema = database.get_collection("Entry").unwrap().unwrap();
         let composite = Block::new(
@@ -2065,17 +2139,19 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
         }
         .encode()
         .unwrap();
-        let (history_root, witness) = HistoryWitness::for_cid(&[missing], &missing).unwrap();
+        let (history_root, witness) =
+            HistoryWitness::for_cid(&[missing, missing2], &missing).unwrap();
+        let checkpoint = Checkpoint {
+            cut,
+            previous: vec![],
+            history_root,
+            state_summary: summary.clone(),
+            evidence: CheckpointEvidence::AuthoritySigned(summary),
+        };
         let mut evidence = Vec::new();
         ciborium::into_writer(
             &CheckpointNoticeEvidence {
-                checkpoint: Checkpoint {
-                    cut,
-                    previous: vec![],
-                    history_root,
-                    state_summary: summary.clone(),
-                    evidence: CheckpointEvidence::AuthoritySigned(summary),
-                },
+                checkpoint: checkpoint.clone(),
                 witness,
             },
             &mut evidence,
@@ -2167,9 +2243,56 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
             acp.get_doc_owner("policy1", "entries", &doc_id)
                 .await
                 .unwrap(),
-            Some(owner),
+            Some(owner.clone()),
         );
         assert!(checkpoints.get(&cut).await.unwrap().is_some());
+        acp.delete_actor_relationship(
+            &owner,
+            &reader,
+            "policy1",
+            "entries",
+            &doc_id,
+            "reader",
+            &[],
+        )
+        .await
+        .unwrap();
+        let (_, witness2) = HistoryWitness::for_cid(&[missing, missing2], &missing2).unwrap();
+        let mut evidence2 = Vec::new();
+        ciborium::into_writer(
+            &CheckpointNoticeEvidence {
+                checkpoint: checkpoint.clone(),
+                witness: witness2,
+            },
+            &mut evidence2,
+        )
+        .unwrap();
+        checkpoints
+            .stage_car_checkpoint(
+                &missing2,
+                &p2p::sync::car::CarCheckpoint {
+                    missing: missing2,
+                    cut,
+                    evidence: evidence2,
+                },
+            )
+            .await
+            .unwrap();
+        let denied = checkpoints
+            .restore_lww_checkpoint("Entry", &doc_id, &missing2, &cut)
+            .await
+            .unwrap_err();
+        assert!(
+            denied
+                .to_string()
+                .contains("checkpoint document is not readable by this replica"),
+            "{denied}"
+        );
+        assert!(database
+            .compaction_checkpoint_for_block(&missing2)
+            .await
+            .unwrap()
+            .is_none());
 
         let (deleted_head, _) = block(3, vec![cut]);
         let collection_id = schema.collection_id();

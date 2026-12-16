@@ -680,10 +680,13 @@ impl VersionedFetcher {
             return Ok(blocks);
         }
 
-        // Queue up heads for traversal
-        if let Some(ref heads) = start_block.heads {
-            for head_cid in heads {
-                queue.push_back(*head_cid);
+        // LWW field blocks carry their value; their predecessor chain is not
+        // part of replay and may have been compacted away.
+        if !matches!(&start_block.delta, CrdtDelta::Lww(_)) {
+            if let Some(ref heads) = start_block.heads {
+                for head_cid in heads {
+                    queue.push_back(*head_cid);
+                }
             }
         }
 
@@ -717,11 +720,14 @@ impl VersionedFetcher {
                 continue;
             }
 
-            // Queue heads for further traversal
-            if let Some(ref heads) = block.heads {
-                for head_cid in heads {
-                    if !visited.contains(head_cid) {
-                        queue.push_back(*head_cid);
+            // Queue heads for further traversal, except an LWW field block's
+            // superseded history which the certified snapshot replaces.
+            if !matches!(&block.delta, CrdtDelta::Lww(_)) {
+                if let Some(ref heads) = block.heads {
+                    for head_cid in heads {
+                        if !visited.contains(head_cid) {
+                            queue.push_back(*head_cid);
+                        }
                     }
                 }
             }
@@ -772,7 +778,9 @@ impl VersionedFetcher {
     }
 
     fn enqueue_ancestors(block: &Block, queue: &mut VecDeque<Cid>) {
-        queue.extend(block.heads.iter().flatten().copied());
+        if !matches!(&block.delta, CrdtDelta::Lww(_)) {
+            queue.extend(block.heads.iter().flatten().copied());
+        }
         queue.extend(block.links.iter().flatten().map(|link| link.link));
     }
 

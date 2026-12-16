@@ -156,7 +156,7 @@ async fn inspect_slice_with_optional_boundaries(
                 "encrypted compaction slices are unsupported".into(),
             ));
         }
-        let links = block.all_links();
+        let links = history_links(&block);
         if links.len() > limits.blocks {
             return Err(Error::Other("compaction slice exceeds link limit".into()));
         }
@@ -227,11 +227,23 @@ async fn retained_history(
                 links.retain(|link| !scope.replaceable.contains(&link.link));
             }
         }
-        for link in block.all_links() {
+        for link in history_links(&block) {
             enqueue_retained(&mut pending, &mut retained, link, limits.blocks)?;
         }
     }
     Ok(retained)
+}
+
+/// Links that belong to retained history. An LWW field block carries its own
+/// value, so its predecessor heads are replaced by the certified snapshot and
+/// are not retained or inspected as history.
+pub(super) fn history_links(block: &Block) -> Vec<Cid> {
+    let mut links = Vec::new();
+    if !matches!(&block.delta, CrdtDelta::Lww(_)) {
+        links.extend(block.heads.iter().flatten().copied());
+    }
+    links.extend(block.links.iter().flatten().map(|link| link.link));
+    links
 }
 
 /// Every advertised collection branch must be able to lead a fresh peer to the

@@ -68,6 +68,31 @@ impl<Install> RestoreCheckpointProfileInstall for Install where
 {
 }
 
+pub(super) trait RestoreCheckpointProfileValidate:
+    for<'txn> FnOnce(
+    &'txn crate::txn::DbTxn,
+    &'txn Checkpoint,
+) -> futures::future::LocalBoxFuture<'txn, Result<()>>
+{
+}
+
+impl<Validate> RestoreCheckpointProfileValidate for Validate where
+    Validate: for<'txn> FnOnce(
+            &'txn crate::txn::DbTxn,
+            &'txn Checkpoint,
+        ) -> futures::future::LocalBoxFuture<'txn, Result<()>>
+        + ?Sized
+{
+}
+
+pub(super) struct StagedRestoreRequest<'a> {
+    pub(super) missing: &'a Cid,
+    pub(super) cut: &'a Cid,
+    pub(super) doc_short_id: u64,
+    pub(super) profile: defra_core::BlockCidProfile,
+    pub(super) allow_advance: bool,
+}
+
 /// Digest of a checkpoint statement for an external authority to finalize.
 ///
 /// The deployment domain binds evidence to the intended database or cluster.
@@ -656,29 +681,38 @@ where
         F: RestoreCheckpointInstall,
     {
         self.restore_staged_checkpoint_with_profile(
-            missing,
-            cut,
-            doc_short_id,
-            defra_core::BlockCidProfile::Sha2_256,
-            false,
+            StagedRestoreRequest {
+                missing,
+                cut,
+                doc_short_id,
+                profile: defra_core::BlockCidProfile::Sha2_256,
+                allow_advance: false,
+            },
             |txn, checkpoint, _| install(txn, checkpoint),
+            |_, _| Box::pin(async { Ok(()) }),
         )
         .await
     }
 
-    pub(super) async fn restore_staged_checkpoint_with_profile<F>(
+    pub(super) async fn restore_staged_checkpoint_with_profile<F, Validate>(
         &self,
-        missing: &Cid,
-        cut: &Cid,
-        doc_short_id: u64,
-        profile: defra_core::BlockCidProfile,
-        allow_advance: bool,
+        request: StagedRestoreRequest<'_>,
         install: F,
+        validate: Validate,
     ) -> Result<()>
     where
         F: RestoreCheckpointProfileInstall,
+        Validate: RestoreCheckpointProfileValidate,
     {
         use crate::{block::heads::document, docid::map};
+
+        let StagedRestoreRequest {
+            missing,
+            cut,
+            doc_short_id,
+            profile,
+            allow_advance,
+        } = request;
 
         let txn = self.db.new_txn(false).await?;
         let system = txn.systemstore()?;
@@ -719,6 +753,7 @@ where
             .ok_or_else(|| Error::Other("checkpoint notice has not been staged".into()))?;
         evidence.verify(&self.verifier, cut, missing)?;
         let checkpoint = &evidence.checkpoint;
+        validate(&txn, checkpoint).await?;
         let predecessor =
             if let Some(prior) = active_cut.filter(|prior| prior != cut && !historical) {
                 if !allow_advance || !checkpoint.previous.contains(&prior) {
@@ -1146,7 +1181,8 @@ pub(super) async fn pending_merge_roots(
         .iterator(
             IterOptions::new()
                 .with_prefix(ToMergeIndexKey::merge_prefix())
-                .with_keys_only(true),
+                .with_keys_only(true)
+                .with_validation(true),
         )
         .await?;
     while let Some(pair) = pending.next().await? {
@@ -1177,8 +1213,7 @@ async fn retain_candidate_ancestors(
         }
         let (_, block) = super::read_bounded_block(blockstore, &cid, &mut bytes_left).await?;
         pending.extend(
-            block
-                .all_links()
+            super::history_links(&block)
                 .into_iter()
                 .filter(|parent| candidates.contains(parent) && !retained.contains(parent)),
         );

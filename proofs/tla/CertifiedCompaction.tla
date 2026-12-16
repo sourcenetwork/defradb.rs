@@ -3,12 +3,13 @@
 \* Fresh replicas may start at any cut; older cuts only add witnesses.
 \* Merges need retained history, and a retirement fence prevents stale rows.
 \* Rust: checkpoint.rs restore_staged_checkpoint_with_profile, plan_pruning;
+\* snapshot.rs LwwCheckpointSnapshot::install;
 \* dag_fetcher.rs recover_checkpoint, poll_fetch_blocks_rotating;
 \* watermark.rs install_collection_watermark. Paths are in the registry.
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
 \* Each switch removes only its named production guard.
-CONSTANTS AllowOverwrite, AllowSkip, AllowPendingPrune, AllowResurrection,
+CONSTANTS AllowOverwrite, AllowAdvanceOverLive, AllowSkip, AllowPendingPrune, AllowResurrection,
           AllowWrongEpochParent, AllowExtraRetry, AllowRepeatRestore, RestoreLimit,
           AllowUnrelatedHistory, AllowHistoricalReplay
 \* RestoreLimit is 128 in the production-bound run and 2 in boundary runs.
@@ -27,6 +28,7 @@ Init ==
                proposed |-> 0, parent |-> 0, pair |-> <<0, 1>>,
                restored |-> <<>>, pending |-> FALSE, retained |-> {"old", "unneeded"},
                witnesses |-> {}, cuts |-> <<>>, epochs |-> <<>>,
+               watermarkInstalled |-> FALSE, uncovered |-> FALSE,
                retired |-> FALSE, row |-> TRUE, attempt |-> 0]
               : heads \in {{}, {3}}}
 
@@ -58,9 +60,11 @@ NewAttempt ==
 \* Installation changes state only for a fresh replica or a successor.
 Install ==
     /\ s.phase = "heads"
-    /\ (AllowOverwrite \/
-        IF s.active = 0 THEN s.heads = {}
-        ELSE s.proposed <= s.active \/ s.heads = {s.active})
+    \* The fresh-replica and post-install advancement guards have independent
+    \* RED switches so each guard can be refuted on its own trace.
+    /\ (IF s.active = 0
+        THEN AllowOverwrite \/ s.heads = {}
+        ELSE AllowAdvanceOverLive \/ s.proposed <= s.active \/ s.heads = {s.active})
     /\ (s.active = 0 \/ s.proposed <= s.active \/ s.parent = s.active \/ AllowSkip)
     \* Historical recovery needs a stored ancestry link, not just a smaller number.
     /\ IF s.proposed < s.active
@@ -86,7 +90,10 @@ CommitMerge ==
     /\ s' = [s EXCEPT !.pending = FALSE, !.heads = @ \cup {4},
                       \* A merge adds a native head even after checkpoint installation.
                       !.nativeHeads = @ \cup {4},
-                      !.row = IF ~s.retired \/ AllowResurrection THEN TRUE ELSE @]
+                      !.row = IF ~s.retired \/ AllowResurrection THEN TRUE ELSE @,
+                      \* A merge between watermark installation and reconciliation
+                      \* adds a head outside that watermark's certified coverage.
+                      !.uncovered = @ \/ s.watermarkInstalled]
 
 \* Pruning removes history behind LIVE heads, excluding pending merge roots.
 Prune ==
@@ -95,17 +102,31 @@ Prune ==
         IF s.pending /\ ~AllowPendingPrune THEN s.retained \cap {"old"} ELSE {}]
         \* Keep the pending root's ancestry, but drop unrelated candidates.
 
-\* Each watermark stores its predecessor and atomically retires the row.
-Watermark ==
+\* Installing a watermark records its predecessor and pending epoch without
+\* retiring the row. Reconciliation is a later transaction, so a merge can land
+\* in between and leave an uncovered local head alive.
+InstallWatermark ==
     /\ Len(s.epochs) < 2
     /\ \E predecessor \in 0..Len(s.epochs):
         /\ predecessor = Len(s.epochs) \/ AllowWrongEpochParent
         /\ s' = [s EXCEPT !.epochs = Append(@, predecessor),
-                          !.retired = TRUE, !.row = FALSE]
+                          !.watermarkInstalled = TRUE]
+
+\* Reconciliation retires only a row whose local heads remain covered. An
+\* uncovered head from the install window leaves the row in place, matching a
+\* replica that already held divergent history; NoResurrection governs the
+\* retirement fence once it is recorded.
+ReconcileWatermark ==
+    /\ s.watermarkInstalled
+    /\ s' = [s EXCEPT !.watermarkInstalled = FALSE,
+                      !.uncovered = FALSE,
+                      !.retired = s.retired \/ ~s.uncovered,
+                      !.row = IF s.retired \/ ~s.uncovered THEN FALSE ELSE @]
 
 \* Any actor may take its next enabled step.
 Next == Stage \/ FetchHeads \/ Retry \/ NewAttempt \/ Install
-        \/ BeginMerge \/ CommitMerge \/ Prune \/ Watermark
+        \/ BeginMerge \/ CommitMerge \/ Prune \/ InstallWatermark
+        \/ ReconcileWatermark
 \* Stuttering permits an idle or stopped peer.
 Spec == Init /\ [][Next]_vars
 

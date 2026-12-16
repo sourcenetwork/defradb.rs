@@ -31,13 +31,9 @@ async fn fetch_with_verifier(root_only: bool, completed: bool, durable: bool) ->
         vec![defra_core::DAGLink::new("field".to_owned(), field)],
     );
     let root = block.generate_cid().unwrap();
-    local
-        .put(&root, &block.to_dag_cbor().unwrap())
-        .await
-        .unwrap();
     let mut transport = TestTransport::new(
         local.clone(),
-        RapidHashMap::from_iter([(field, field_data)]),
+        RapidHashMap::from_iter([(root, block.to_dag_cbor().unwrap()), (field, field_data)]),
     );
     transport.durable_completion = durable;
     transport
@@ -239,6 +235,133 @@ async fn an_ordinary_deep_history_with_a_verifier_keeps_one_rooted_request() {
     for (cid, _) in &blocks {
         assert!(local.has(cid).await.unwrap());
     }
+}
+
+#[nuclei::test(start_paused = true)]
+async fn a_held_root_deep_history_with_a_verifier_never_probes_at_depth_zero() {
+    let store = || {
+        Arc::new(DefraBlockstore::new(
+            Arc::new(RegolithStore::in_memory().unwrap()),
+            true,
+        ))
+    };
+    let local = store();
+    let remote = store();
+    let mut blocks = Vec::new();
+    for priority in 1..=12 {
+        let heads = blocks.last().map(|(cid, _)| vec![*cid]).unwrap_or_default();
+        let block = defra_core::Block::new(
+            defra_core::CrdtDelta::Composite(defra_core::CompositeDeltaPayload {
+                collection_version_id: "version".into(),
+                priority,
+                status: 1,
+            }),
+            heads,
+            Vec::new(),
+        );
+        let cid = block.generate_cid().unwrap();
+        let data = block.to_dag_cbor().unwrap();
+        remote.put(&cid, &data).await.unwrap();
+        blocks.push((cid, data));
+    }
+    let (have, have_data) = &blocks[0];
+    let (root, root_data) = &blocks[11];
+    local.put(have, have_data).await.unwrap();
+    local.put(root, root_data).await.unwrap();
+    let transport = TestTransport::new(local.clone(), RapidHashMap::default());
+    transport.set_closure_provider(remote);
+    let provider = PeerId::new("remote-peer".into());
+    let context = DagFetchContext::new("doc".into(), String::new(), String::new(), provider)
+        .with_haves(vec![*have])
+        .with_checkpoint_receiver(Arc::new(Receiver))
+        .with_rooted_provider_discovery();
+    let (event_tx, mut event_rx) = mpsc::channel(1);
+    poll_fetch_dag(
+        transport.clone(),
+        local.clone(),
+        event_tx,
+        *root,
+        context,
+        DagFetchLimiter::new(2),
+        diagnostics(),
+    )
+    .await;
+    assert!(matches!(
+        event_rx.recv().await,
+        Some(SyncEvent::DagReady { root_cid, .. }) if root_cid == *root
+    ));
+    let rounds = transport.closure_rounds();
+    assert_eq!(rounds.len(), 1, "expected one rooted closure: {rounds:?}");
+    assert!(rounds.iter().all(|(depth, _)| *depth > 0));
+    for (cid, _) in &blocks {
+        assert!(local.has(cid).await.unwrap());
+    }
+}
+
+#[nuclei::test(start_paused = true)]
+async fn a_held_root_completed_reply_never_authorizes_a_probe() {
+    let blockstore = || {
+        Arc::new(DefraBlockstore::new(
+            Arc::new(RegolithStore::in_memory().unwrap()),
+            true,
+        ))
+    };
+    let local = blockstore();
+    let remote = blockstore();
+    let child_block = defra_core::Block::new(
+        defra_core::CrdtDelta::Composite(defra_core::CompositeDeltaPayload {
+            collection_version_id: "version".into(),
+            priority: 1,
+            status: 1,
+        }),
+        Vec::new(),
+        Vec::new(),
+    );
+    let child = child_block.generate_cid().unwrap();
+    let child_data = child_block.to_dag_cbor().unwrap();
+    let root_block = defra_core::Block::new(
+        defra_core::CrdtDelta::Composite(defra_core::CompositeDeltaPayload {
+            collection_version_id: "version".into(),
+            priority: 2,
+            status: 1,
+        }),
+        vec![child],
+        Vec::new(),
+    );
+    let root = root_block.generate_cid().unwrap();
+    let root_data = root_block.to_dag_cbor().unwrap();
+    local.put(&root, &root_data).await.unwrap();
+    remote.put(&root, &root_data).await.unwrap();
+    remote.put(&child, &child_data).await.unwrap();
+
+    let mut transport = TestTransport::new(local.clone(), RapidHashMap::default());
+    transport.set_closure_provider(remote);
+    transport.durable_completion = true;
+    let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
+    transport.set_early_success_completion(completion.clone());
+    let provider = PeerId::new("remote-peer".into());
+    let context =
+        DagFetchContext::new("doc".into(), String::new(), String::new(), provider.clone())
+            .with_haves(vec![root])
+            .with_block_sync_completions(completion)
+            .with_checkpoint_receiver(Arc::new(Receiver));
+    let mut completed_reply = false;
+    assert_eq!(
+        poll_fetch_blocks_with_reply(
+            &root,
+            &[child],
+            &transport,
+            &local,
+            &provider,
+            &context,
+            ClosureDepth::initial(),
+            &mut completed_reply,
+        )
+        .await,
+        ProviderWindowOutcome::Stalled
+    );
+    assert_eq!(transport.sync_batches(), vec![vec![root]]);
+    assert!(!completed_reply, "a held root never earns a gap probe");
 }
 
 #[nuclei::test(start_paused = true)]

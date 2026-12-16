@@ -581,24 +581,42 @@ where
         };
         let profile = checkpoint_profile(collection.schema());
         let (missing, cut) = (access.missing, access.cut);
+        let collection_name = access.collection_name.clone();
+        let doc_id = access.doc_id.clone();
+        let install_doc_id = doc_id.clone();
+        let version = access.version.clone();
+        let policy = access.policy.clone();
+        let reader = access.reader.clone();
         self.restore_staged_checkpoint_with_profile(
-            &missing,
-            &cut,
-            doc_short_id,
-            profile,
-            true,
+            super::checkpoint::StagedRestoreRequest {
+                missing: &missing,
+                cut: &cut,
+                doc_short_id,
+                profile,
+                allow_advance: true,
+            },
             move |txn, checkpoint, previous| {
                 Box::pin(async move {
                     let snapshot =
-                        LwwCheckpointSnapshot::from_checkpoint(checkpoint, &access.doc_id)?;
-                    if snapshot.collection_version != access.version {
+                        LwwCheckpointSnapshot::from_checkpoint(checkpoint, &install_doc_id)?;
+                    if snapshot.collection_version != version {
                         return Err(Error::Other(
                             "checkpoint collection version changed during restore".into(),
                         ));
                     }
-                    if let (Some((provider, identity)), Some(policy)) =
-                        (&access.reader, &access.policy)
-                    {
+                    let previous = previous
+                        .map(|previous| {
+                            LwwCheckpointSnapshot::from_checkpoint(previous, &install_doc_id)
+                        })
+                        .transpose()?;
+                    snapshot
+                        .install(txn, &collection_name, doc_short_id, previous.as_ref())
+                        .await
+                })
+            },
+            move |txn, _| {
+                Box::pin(async move {
+                    if let (Some((provider, identity)), Some(policy)) = (&reader, &policy) {
                         if provider.supports_transactions() {
                             let scoped =
                                 provider.bind_transaction(txn.acpstore()?).ok_or_else(|| {
@@ -611,24 +629,12 @@ where
                                 scoped.as_ref(),
                                 &acp::Identity::Authenticated(identity.clone()),
                                 policy,
-                                &access.doc_id,
+                                &doc_id,
                             )
                             .await?;
                         }
                     }
-                    let previous = previous
-                        .map(|previous| {
-                            LwwCheckpointSnapshot::from_checkpoint(previous, &access.doc_id)
-                        })
-                        .transpose()?;
-                    snapshot
-                        .install(
-                            txn,
-                            &access.collection_name,
-                            doc_short_id,
-                            previous.as_ref(),
-                        )
-                        .await
+                    Ok(())
                 })
             },
         )
@@ -875,9 +881,10 @@ impl LwwCheckpointSnapshot {
                     .on_document_delete(&datastore, old_doc, short_id, collection.schema())
                     .await?;
             } else {
-                indexes
-                    .on_document_update(
+                let _conflicts = indexes
+                    .on_document_update_merge(
                         &datastore,
+                        &system,
                         old_doc,
                         &materialized,
                         short_id,
@@ -886,9 +893,16 @@ impl LwwCheckpointSnapshot {
                     .await?;
             }
         } else if !self.deleted {
-            indexes
-                .on_document_create(&datastore, &materialized, short_id, collection.schema())
+            let _conflicts = indexes
+                .on_document_create_merge(
+                    &datastore,
+                    &system,
+                    &materialized,
+                    short_id,
+                    collection.schema(),
+                )
                 .await?;
+            crate::event::arrivals::record(&system, root_id, &self.document_id).await?;
         }
         if self.deleted {
             collection.set_deletion_marker(&datastore, short_id).await?;

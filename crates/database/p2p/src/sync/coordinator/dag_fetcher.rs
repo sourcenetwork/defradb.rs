@@ -1327,6 +1327,7 @@ where
         return ProviderWindowOutcome::Complete;
     }
 
+    let root_missing_before = !matches!(blockstore.has(root_cid).await, Ok(true));
     let exact_gap =
         *completed_reply && context.checkpoint_receiver().is_some() && !missing.contains(root_cid);
     *completed_reply = false;
@@ -1461,17 +1462,24 @@ where
         );
     }
     let outcome = window_outcome(outcome, ended_early, deferred, size_limit);
+    // A compacted root reply can deliver the root while leaving its pruned
+    // history behind. Remember only that this rooted request made the root
+    // land; a fetch whose root was already held keeps the ordinary rooted path
+    // instead of probing each remaining layer at depth zero.
     *completed_reply = whole_rooted_reply
-        && landing_deadline.is_some()
+        && root_missing_before
         && matches!(
             outcome,
             ProviderWindowOutcome::Complete
                 | ProviderWindowOutcome::Partial
                 | ProviderWindowOutcome::Stalled
-        );
+        )
+        && matches!(blockstore.has(root_cid).await, Ok(true));
     // Notices certify explicitly wanted CIDs. Probe a remaining gap only
-    // after a completed rooted reply, not on every verifier-enabled fetch.
-    if outcome == ProviderWindowOutcome::Stalled
+    // after a rooted reply that landed the missing root, not on every
+    // verifier-enabled fetch.
+    if *completed_reply
+        && outcome == ProviderWindowOutcome::Stalled
         && landing_deadline.is_some()
         && !names_gap
         && depth != ClosureDepth::EXACT
