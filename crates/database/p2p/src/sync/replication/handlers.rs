@@ -374,7 +374,7 @@ where
     };
 
     let recovered_metadata: Option<RecoveredBlockMetadata>;
-    let metadata = if metadata.is_recovery && metadata.is_incomplete() {
+    let mut metadata = if metadata.is_recovery && metadata.is_incomplete() {
         let recovered = match handler.recover_block_metadata(&cid, &block_data).await {
             Ok(Some(recovered)) if recovered.is_complete() => recovered,
             Ok(Some(recovered)) => {
@@ -406,6 +406,15 @@ where
     } else {
         metadata
     };
+
+    // A push accepted while its sender was a replicator may wait through a
+    // revocation before its DAG merges. Trust the registry now, not the flag
+    // stored when the root was queued.
+    metadata.is_explicit_replicator = coordinator.recheck_replicator_trust(
+        metadata.is_explicit_replicator,
+        metadata.sender_peer,
+        metadata.collection_id,
+    );
 
     // Extract identifiers before validation so terminal authorization errors
     // can use the same durable quarantine path as merge errors.
@@ -774,6 +783,11 @@ where
 
         match coordinator.blockstore().get(&cid).await {
             Ok(Some(data)) => {
+                let is_explicit_replicator = coordinator.recheck_replicator_trust(
+                    is_explicit_replicator,
+                    sender_peer.as_deref(),
+                    Some(&collection_id),
+                );
                 let block = MergeBlock {
                     cid,
                     block_data: data,

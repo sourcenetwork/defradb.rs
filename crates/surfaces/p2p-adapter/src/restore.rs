@@ -25,6 +25,23 @@ where
     B: Blockstore + 'static,
     T: P2PTransport,
 {
+    let documents = restore_replicators(store, pool, coordinator, pusher).await;
+    restore_document_subscriptions(transport, coordinator, documents).await
+}
+
+/// Restore grants before merge consumers start, without joining document topics
+/// whose transport events need those consumers to be running.
+pub(crate) async fn restore_replicators<S, B, T>(
+    store: Arc<S>,
+    pool: Option<&workers::Pool>,
+    coordinator: &Arc<SyncCoordinator<B, T>>,
+    pusher: Option<&Arc<dyn crate::TransportDocPusher>>,
+) -> Vec<String>
+where
+    S: storage::corekv::Store + Send + Sync + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     // The peerstore is read on the database's workers, like every other
     // storage call; only the coordinator and transport work runs here.
     let (replicators, documents) = match workers::run_on(
@@ -43,7 +60,7 @@ where
         Ok(loaded) => loaded,
         Err(error) => {
             tracing::warn!(error = %error.report("P2P state restore"), "failed to load persisted P2P state");
-            return RapidHashSet::new();
+            return Vec::new();
         }
     };
 
@@ -78,29 +95,35 @@ where
         }
     }
 
-    let mut restored_doc_ids = RapidHashSet::new();
     match documents {
-        Ok(doc_ids) => {
-            let followed = coordinator.followed_documents();
-            for doc_id in doc_ids {
-                followed.insert(doc_id.clone(), ());
-                if let Err(error) = transport
-                    .subscribe(p2p::topics::DefraTopic::document(&doc_id))
-                    .await
-                {
-                    tracing::warn!(
-                        doc_id = %doc_id,
-                        error = %error,
-                        "failed to restore P2P document subscription"
-                    );
-                }
-                restored_doc_ids.insert(doc_id);
-            }
-        }
+        Ok(documents) => documents,
         Err(error) => {
-            tracing::warn!(error = %error, "failed to load persisted P2P document subscriptions");
+            tracing::warn!(%error, "failed to load persisted P2P document subscriptions");
+            Vec::new()
         }
     }
+}
 
+pub(crate) async fn restore_document_subscriptions<B, T>(
+    transport: &T,
+    coordinator: &Arc<SyncCoordinator<B, T>>,
+    documents: Vec<String>,
+) -> RapidHashSet<String>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
+    let mut restored_doc_ids = RapidHashSet::new();
+    let followed = coordinator.followed_documents();
+    for doc_id in documents {
+        followed.insert(doc_id.clone(), ());
+        if let Err(error) = transport
+            .subscribe(p2p::topics::DefraTopic::document(&doc_id))
+            .await
+        {
+            tracing::warn!(%doc_id, %error, "failed to restore P2P document subscription");
+        }
+        restored_doc_ids.insert(doc_id);
+    }
     restored_doc_ids
 }

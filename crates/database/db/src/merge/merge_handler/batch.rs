@@ -421,10 +421,13 @@ where
             .await;
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
+        let grant_inputs = super::grant_input::inputs();
 
         let result = loop {
             let attempt = BatchMergeRetryAttempt {
-                handler: self.with_retry_inputs(Arc::clone(&retry_inputs)),
+                handler: self
+                    .with_retry_inputs(Arc::clone(&retry_inputs))
+                    .with_grant_inputs(Arc::clone(&grant_inputs)),
                 blocks: blocks.to_vec(),
                 retry_deks: retry_deks.clone(),
                 prefetch_requested: prefetch_requested.clone(),
@@ -475,6 +478,11 @@ where
                                 Err(error) => break Err(MergeError::Kms(error)),
                             },
                             Err(error) => break Err(MergeError::Kms(error)),
+                        }
+                    }
+                    Ok(MergeError::NeedsGrantInput(request)) => {
+                        if let Err(error) = self.answer_grant_input(&grant_inputs, *request).await {
+                            break Err(error);
                         }
                     }
                     Ok(MergeError::NeedsInput(request)) => {
