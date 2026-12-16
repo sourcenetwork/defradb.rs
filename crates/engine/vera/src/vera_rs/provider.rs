@@ -641,6 +641,7 @@ impl VeraRsProvider {
             if let Some(id) = named {
                 let _ = genesis_id.set(id);
             }
+            let followed = matches!(&finality, FinalitySource::Followed(_));
             let light_client = match finality {
                 FinalitySource::Legacy(key) => match named {
                     Some(id) => AcpLightClient::for_deployment(
@@ -674,15 +675,7 @@ impl VeraRsProvider {
                 .map_err(|error| ProviderError::Config(format!("light client: {error}")))?,
             };
             let light_client = Arc::new(light_client);
-            // An idle home can reopen with a certified head older than the
-            // trust period. Fall back to the stream during initial sync.
-            if let Err(error) = light_client.header_chain().refresh_local_home().await {
-                tracing::trace!(%error, "waiting for a fresh finalized header");
-            }
-            light_client
-                .wait_for_height(1, tuning.receipt_timeout)
-                .await
-                .map_err(|e| ProviderError::Config(format!("initial verified state: {e}")))?;
+            verified::initial_state(&light_client, followed, tuning.receipt_timeout).await?;
             // A hosted node's identifier is its own genesis record's, and its
             // first block may already be pruned.
             let served = match genesis {

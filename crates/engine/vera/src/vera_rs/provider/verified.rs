@@ -78,6 +78,39 @@ const STALE: &str = "verified revision is stale";
 /// together draw different pauses.
 static JITTER: Lazy<Jitter> = Lazy::new(Jitter::random);
 
+/// A quiet home may have no new header to send after a missed challenge.
+/// The stream owns the startup deadline even while a challenge is in flight.
+pub(super) async fn initial_state(
+    client: &AcpLightClient,
+    followed: bool,
+    deadline: Duration,
+) -> crate::Result<()> {
+    let stream = async {
+        client
+            .wait_for_height(1, deadline)
+            .await
+            .map(|_| ())
+            .map_err(|error| {
+                crate::ProviderError::Config(format!("initial verified state: {error}"))
+            })
+    };
+    if !followed {
+        return stream.await;
+    }
+    let witness = async {
+        let mut pause = BUSY_PAUSE;
+        while let Err(error) = client.header_chain().refresh_local_home().await {
+            tracing::debug!(%error, "waiting for authenticated home evidence");
+            nuclei::time::sleep(JITTER.pause(pause)).await;
+            pause = (pause * 2).min(Duration::from_secs(2));
+        }
+    };
+    match futures::future::select(std::pin::pin!(stream), std::pin::pin!(witness)).await {
+        futures::future::Either::Left((result, _)) => result,
+        futures::future::Either::Right(((), _)) => Ok(()),
+    }
+}
+
 /// The clock and the pauses a read's busy retries are timed on.
 trait Pace {
     /// The time since the read's first ask.

@@ -17,6 +17,8 @@ mod backup_owed;
 mod backup_owed_rpc;
 #[path = "hosted_node/device_transport.rs"]
 mod device_transport;
+#[path = "hosted_node/idle.rs"]
+mod idle;
 #[path = "hosted_node/sealed_bulletin.rs"]
 mod sealed_bulletin;
 #[path = "support/home.rs"]
@@ -794,6 +796,15 @@ async fn a_cold_host_verifies_committee_history_before_its_first_device_change()
 }
 
 async fn idle_provider(node: &HostedNode, directory: &Path, edge: &edge::Edge) -> VeraRsProvider {
+    open_idle(node, directory, edge, None).await
+}
+
+async fn open_idle(
+    node: &HostedNode,
+    directory: &Path,
+    edge: &edge::Edge,
+    proofs: Option<Arc<dyn vera::vera_rs::AcpTransport>>,
+) -> VeraRsProvider {
     let tuning = AcpTuning {
         trust_period: Duration::from_secs(15),
         ..Default::default()
@@ -805,7 +816,7 @@ async fn idle_provider(node: &HostedNode, directory: &Path, edge: &edge::Edge) -
         NativeWorker::open(&directory.join("worker"), &keyring, DEPLOYMENT).expect("worker");
     VeraRsProvider::with_transition(
         transport.clone(),
-        transport,
+        proofs.unwrap_or(transport),
         node.home_trust().expect("home trust"),
         std::sync::Arc::new(
             vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
@@ -829,16 +840,9 @@ async fn idle_local_home_refreshes_without_finalizing_a_block() {
         record: None,
         switching: None,
     };
-    let open = async || {
-        let node = HostedNode::start(host.clone(), &edge)
-            .await
-            .expect("hosted node");
-        assert_eq!(node.chain_id(), DEPLOYMENT);
-
-        let provider = idle_provider(&node, directory.path(), &edge).await;
-        (node, provider)
-    };
-    let (node, provider) = open().await;
+    let node = HostedNode::start(host.clone(), &edge).await.unwrap();
+    assert_eq!(node.chain_id(), DEPLOYMENT);
+    let provider = idle_provider(&node, directory.path(), &edge).await;
     let policy = provider.create_policy(POLICY, None).await.expect("policy");
     let owner = provider.self_did().expect("actor DID");
     let delegation = provider
@@ -871,7 +875,13 @@ async fn idle_local_home_refreshes_without_finalizing_a_block() {
     node.stop().await.unwrap();
     drop(node);
 
-    let (node, provider) = open().await;
+    let node = HostedNode::start(host, &edge).await.unwrap();
+    let holder = Arc::new(idle::StartingHolder {
+        transport: node.transport(AcpTuning::default().request_timeout),
+        challenges: Default::default(),
+    });
+    let provider = open_idle(&node, directory.path(), &edge, Some(holder.clone())).await;
+    assert!(holder.challenges.load(std::sync::atomic::Ordering::Relaxed) >= 2);
     assert!(provider
         .verify_access(&policy, "document", "first", "read", &owner)
         .await
