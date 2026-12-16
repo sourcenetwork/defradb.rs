@@ -24,8 +24,8 @@ SINGLE = {**GATE, "Format and scripts": {}}
 
 
 class Grouping(unittest.TestCase):
-    def group(self, jobs, single_pr_ci, event="pull_request"):
-        return timings.workflow_group("ci.yml", event, jobs, single_pr_ci)
+    def group(self, jobs, single_pr_ci, event="pull_request", branch="fredcarle/feat/a-change"):
+        return timings.workflow_group("ci.yml", event, jobs, single_pr_ci, branch)
 
     def test_ordinary_runs_before_the_rollout_keep_their_old_group(self):
         # The in-process lane was every ordinary run's, so it says nothing about a
@@ -38,6 +38,11 @@ class Grouping(unittest.TestCase):
     def test_a_single_pull_request_is_its_own_group(self):
         self.assertEqual(self.group(SINGLE, True), "CI / single PR")
         self.assertEqual(self.group({**SINGLE, "Testo (in-process)": {}}, True), "CI / labelled PR")
+
+    def test_an_unlabelled_batch_is_not_a_labelled_pull_request(self):
+        # A batch's branch runs the in-process lane without any ci: label.
+        self.assertEqual(self.group(DEFAULT, True, branch="fredcarle/chore/batch-20261215-2"), "CI / batch")
+        self.assertEqual(self.group(FULL, True, branch="fredcarle/chore/batch-20261215-2"), "CI / full PR")
 
     def test_the_queue_is_grouped_by_what_it_reused(self):
         queue = {**GATE, "Build & Test": {}}
