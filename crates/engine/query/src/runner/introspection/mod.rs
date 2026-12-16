@@ -282,13 +282,17 @@ pub fn build_introspection_schema(
 
     // Add _commits query field (unconditionally, like Go)
     query_type = query_type.field(
-        commits_args().into_iter().fold(
-            Field::new("_commits", TypeRef::named_list("Commit"), |_| {
-                FieldFuture::new(async { Ok(Some(GqlValue::List(vec![]))) })
-            })
-            .description(d::COMMITS_QUERY),
-            Field::argument,
-        ),
+        commits_args()
+            .into_iter()
+            .chain([InputValue::new("showVoid", TypeRef::named("Boolean"))
+                .description(d::COMMITS_SHOW_VOID_ARG)])
+            .fold(
+                Field::new("_commits", TypeRef::named_list("Commit"), |_| {
+                    FieldFuture::new(async { Ok(Some(GqlValue::List(vec![]))) })
+                })
+                .description(d::COMMITS_QUERY),
+                Field::argument,
+            ),
     );
     subscription_type = subscription_type.field(
         subscription_field("_commits", TypeRef::named_list("Commit"), commits_args())
@@ -463,7 +467,8 @@ fn select_args(collection: &str) -> Vec<InputValue> {
     ]
 }
 
-/// The arguments of `_commits`, on the query and subscription roots.
+/// The arguments of `_commits`, on the query and subscription roots; the
+/// query root's also takes `showVoid`.
 fn commits_args() -> Vec<InputValue> {
     vec![
         InputValue::new("cid", TypeRef::named_nn_list("ID")).description(d::COMMIT_CID_ARG),
@@ -476,8 +481,6 @@ fn commits_args() -> Vec<InputValue> {
         InputValue::new("limit", TypeRef::named("Int")).description(d::LIMIT_ARG),
         InputValue::new("offset", TypeRef::named("Int")).description(d::OFFSET_ARG),
         InputValue::new("order", TypeRef::named_list("commitsOrderArg")).description(d::ORDER_ARG),
-        InputValue::new("showVoid", TypeRef::named("Boolean"))
-            .description(d::COMMITS_SHOW_VOID_ARG),
     ]
 }
 
