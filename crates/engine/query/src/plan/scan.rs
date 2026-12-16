@@ -708,6 +708,10 @@ impl PlanNode for ScanNode {
         &self.current_doc
     }
 
+    fn take_value(&mut self) -> Option<Doc> {
+        Some(std::mem::take(&mut self.current_doc))
+    }
+
     async fn close(&mut self) -> Result<()> {
         self.docs.clear();
         // Close before dropping: a scan stopped early by a satisfied LimitNode

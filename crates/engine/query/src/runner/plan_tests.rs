@@ -1,8 +1,37 @@
+use crate::doc::Doc;
 use crate::document::DocumentMapping;
 use crate::limits::QueryLimits;
 use crate::mapper::Select;
 
-use super::{build_plan, ScanSource};
+use super::{build_plan, doc_to_json, doc_to_json_owned, ScanSource};
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.large_read_ownership")]
+fn owned_document_rendering_is_byte_identical() {
+    let mut mapping = DocumentMapping::new();
+    mapping.add(0, "_docID");
+    mapping.add(1, "body");
+    mapping.add(2, "_deleted");
+    mapping.add(3, "__typename");
+    mapping.set_type_name("Blob");
+    mapping.add_render_key(0, "_docID");
+    mapping.add_render_key(1, "body");
+    mapping.add_render_key(1, "body_alias");
+    mapping.add_render_key(2, "_deleted");
+    mapping.add_render_key(3, "__typename");
+    mapping.add_render_key(4, "missing");
+
+    let mut doc = Doc::new(2);
+    doc.set_doc_id("doc-1");
+    doc.set(1, serde_json::json!("large value"));
+
+    let borrowed = doc_to_json(&doc, &mapping).unwrap();
+    let owned = doc_to_json_owned(doc, &mapping).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&borrowed).unwrap(),
+        serde_json::to_vec(&owned).unwrap()
+    );
+}
 
 #[test]
 fn a_chunk_collection_is_refused_off_the_planner() {

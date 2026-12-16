@@ -867,6 +867,14 @@ where
         plan::doc_to_json(doc, mapping)
     }
 
+    pub(crate) fn doc_to_json_owned(
+        &self,
+        doc: Doc,
+        mapping: &DocumentMapping,
+    ) -> Result<JsonValue> {
+        plan::doc_to_json_owned(doc, mapping)
+    }
+
     /// Execute an introspection query (__schema, __type).
     ///
     /// Introspection queries are executed against a dynamically generated GraphQL

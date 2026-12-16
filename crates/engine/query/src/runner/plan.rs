@@ -564,6 +564,66 @@ pub(crate) fn doc_to_json(doc: &Doc, mapping: &DocumentMapping) -> Result<JsonVa
     Ok(JsonValue::Object(obj))
 }
 
+/// Convert an owned plan Doc to JSON, moving rendered values into the response.
+pub(crate) fn doc_to_json_owned(doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
+    let mut obj = Map::new();
+    let typename_info = mapping
+        .first_index_of_name("__typename")
+        .and_then(|idx| mapping.type_name().map(|name| (idx, name.to_string())));
+    let deleted_index = mapping.first_index_of_name("_deleted");
+    let is_deleted = doc.is_deleted();
+    let mut fields = doc.into_fields();
+    let mut remaining_renders = vec![0usize; fields.len()];
+    for render_key in &mapping.render_keys {
+        if let Some(count) = remaining_renders.get_mut(render_key.index) {
+            *count += 1;
+        }
+    }
+
+    for render_key in &mapping.render_keys {
+        let value = if Some(render_key.index) == deleted_index && render_key.key == "_deleted" {
+            JsonValue::Bool(is_deleted)
+        } else if let Some((typename_idx, ref typename)) = typename_info {
+            if render_key.index == typename_idx {
+                JsonValue::String(typename.clone())
+            } else {
+                take_rendered_value(&mut fields, &mut remaining_renders, render_key.index)
+            }
+        } else {
+            take_rendered_value(&mut fields, &mut remaining_renders, render_key.index)
+        };
+        obj.insert(render_key.key.clone(), value);
+    }
+
+    Ok(JsonValue::Object(obj))
+}
+
+fn take_rendered_value(
+    fields: &mut [Option<JsonValue>],
+    remaining_renders: &mut [usize],
+    index: usize,
+) -> JsonValue {
+    let remaining = remaining_renders.get_mut(index);
+    let Some(remaining) = remaining else {
+        return JsonValue::Null;
+    };
+
+    if *remaining > 1 {
+        *remaining -= 1;
+        fields
+            .get(index)
+            .and_then(|field| field.as_ref())
+            .cloned()
+            .unwrap_or(JsonValue::Null)
+    } else {
+        *remaining = 0;
+        fields
+            .get_mut(index)
+            .and_then(Option::take)
+            .unwrap_or(JsonValue::Null)
+    }
+}
+
 #[cfg(test)]
 #[path = "plan_tests.rs"]
 mod tests;

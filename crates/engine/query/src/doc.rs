@@ -85,6 +85,11 @@ impl Doc {
         &self.fields
     }
 
+    /// Consume the document and return its field values.
+    pub fn into_fields(self) -> DocFields {
+        self.fields
+    }
+
     /// Get the number of fields
     pub fn num_fields(&self) -> usize {
         self.fields.len()
