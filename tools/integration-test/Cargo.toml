@@ -20,7 +20,7 @@ path = "tests/vera/main.rs"
 
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
+commonware-codec.workspace = true
 defra-harness = { path = "../defra-harness" }
 crypto = { path = "../../crates/foundation/crypto" }
 document = { path = "../../crates/building-blocks/document" }

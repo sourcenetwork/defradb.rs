@@ -78,7 +78,7 @@ acp-light-client = { package = "vera-light-client", version = "0.3.0" }
 borsh = "1"
 # The device key a sealed bulletin reader proves its key with.
 ed25519-dalek.workspace = true
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
+commonware-codec.workspace = true
 keyring = { path = "../../foundation/keyring", default-features = false }
 tempfile = "3"
 vera-client = { version = "0.3.0", default-features = false }

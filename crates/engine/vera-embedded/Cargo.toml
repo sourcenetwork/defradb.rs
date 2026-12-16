@@ -59,7 +59,7 @@ vera-jsonrpc = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846db
 vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969", optional = true }
 # The encoding of the node's consensus key, and of the newest block a
 # header subscription starts with.
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
+commonware-codec.workspace = true
 hex.workspace = true
 # The block and header types of that newest block.
 vera-domain = "0.3.0"
@@ -92,7 +92,7 @@ vera-client = { version = "0.3.0", default-features = false }
 vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
 # The genesis record of a home that lists several devices' voter keys.
 vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
+commonware-codec.workspace = true
 edge = { path = "../../foundation/edge", features = ["testing"] }
 events = { path = "../../foundation/events" }
 # The device key a sealed bulletin reader signs its key with.

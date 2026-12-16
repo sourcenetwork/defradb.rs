@@ -82,6 +82,10 @@ await_holding_lock = "warn"
 await_holding_refcell_ref = "warn"
 
 [workspace.dependencies]
+# Keep the codec identical to Vera during the 0.3 preview. Switch both to
+# the compatible upstream release before promoting this branch to main.
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
+
 defra-p2p-adapter = { path = "crates/surfaces/p2p-adapter", default-features = false }
 
 # Hashing for every map that needs no synchronization: the `fast` profile,
