@@ -5,6 +5,7 @@ use serde::Serialize;
 use testo::prelude::*;
 
 mod average;
+mod join;
 
 use super::{read_message, run_session, send_query, sql, Session, WireError};
 

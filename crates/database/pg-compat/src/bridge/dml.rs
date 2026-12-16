@@ -37,7 +37,7 @@ pub(crate) fn translate_query(
         return translate_synthetic_query(&select.projection);
     }
 
-    if select.having.is_some() && !join::has_joins(select) {
+    if select.having.is_some() {
         return Ok(SqlStatement::HavingQuery(Box::new(query.clone())));
     }
 

@@ -4,6 +4,7 @@
 \* A duplicate output label must never select the other expression's value.
 \* Rust: crates/database/pg-compat/src/handler/having/aggregate.rs accumulate.
 \* Rust: crates/database/pg-compat/src/handler/having/plan.rs finish.
+\* Joined paths feed these same accumulators through crates/database/pg-compat/src/handler/query_join/having.rs.
 EXTENDS Naturals, Sequences
 \* Every negative control removes just one execution contract.
 CONSTANT Bug

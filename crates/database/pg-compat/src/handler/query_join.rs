@@ -1,4 +1,5 @@
 mod bind;
+mod having;
 
 use std::sync::Arc;
 
@@ -71,13 +72,17 @@ impl DefraQueryHandler {
         if response.has_errors() {
             return Err(pg_error("XX000", super::format_errors(&response.errors)));
         }
-        Ok(response
+        let documents = response
             .data
             .as_mut()
             .and_then(|data| data.get_mut(table))
             .and_then(Value::as_array_mut)
             .map(std::mem::take)
-            .unwrap_or_default())
+            .unwrap_or_default();
+        #[cfg(test)]
+        self.join_rows
+            .fetch_add(documents.len(), std::sync::atomic::Ordering::Relaxed);
+        Ok(documents)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -110,57 +115,9 @@ impl DefraQueryHandler {
             )));
         }
 
-        let mut documents = Vec::with_capacity(sources.len());
-        let primary_table = &selection.primary_table;
-        let args = filter
-            .map(|f| format!("(filter: {{{f}}})"))
-            .unwrap_or_default();
-        let requested = build_field_list(0, &columns, &joins);
-        let graphql = format!("query {{ {primary_table}{args} {{ {requested} }} }}");
-        documents.push(
-            self.join_documents(primary_table, &graphql, txn_id, caller)
-                .await?,
-        );
-
-        for (index, join) in joins.iter().enumerate() {
-            // Match the right-hand filter's scalar type before the walker
-            // compares keys. Numeric spelling is safe inside a string literal.
-            let mut list = Vec::new();
-            for key in documents[join.left_source]
-                .iter()
-                .filter_map(|doc| doc.get(join.left_col))
-                .filter(|v| v.is_string() || v.is_number() || v.is_boolean())
-            {
-                list.push(if list.is_empty() { b'[' } else { b',' });
-                let quote = join.right_is_text && key.is_number();
-                if quote {
-                    list.push(b'"');
-                }
-                serde_json::to_writer(&mut list, key).expect("scalar join keys serialize");
-                if quote {
-                    list.push(b'"');
-                }
-            }
-            if list.is_empty() {
-                if join.clause.join_type == JoinType::Inner {
-                    documents[0].clear();
-                    break;
-                }
-                documents.push(Vec::new());
-                continue;
-            }
-
-            list.push(b']');
-            let list = String::from_utf8(list).expect("JSON scalars are UTF-8");
-            let requested = build_field_list(index + 1, &columns, &joins);
-            let table = &join.clause.table_name;
-            let graphql = format!(
-                "query {{ {table}(filter: {{{}: {{_in: {list}}}}}) {{ {requested} }} }}",
-                join.right_col
-            );
-            documents.push(self.join_documents(table, &graphql, txn_id, caller).await?);
-        }
-        documents.resize_with(sources.len(), Vec::new);
+        let documents = self
+            .fetch_join_documents(selection, &columns, &joins, filter, txn_id, caller)
+            .await?;
         let mut walker = JoinWalker::from_joins(&sources, &joins, &documents);
 
         let response = if group_slots.is_empty() {
@@ -174,6 +131,80 @@ impl DefraQueryHandler {
             .store(walker.visited, std::sync::atomic::Ordering::Relaxed);
         response
     }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_join_documents(
+        &self,
+        selection: &JoinSelection,
+        columns: &[JoinColumn<'_>],
+        joins: &[BoundJoin<'_>],
+        primary_filter: Option<&str>,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Vec<Vec<Value>>> {
+        let count = joins.len() + 1;
+        let mut documents = Vec::with_capacity(count);
+        let primary_table = &selection.primary_table;
+        let args = primary_filter
+            .map(|filter| format!("(filter: {{{filter}}})"))
+            .unwrap_or_default();
+        let requested = build_field_list(0, columns, joins);
+        let graphql = format!("query {{ {primary_table}{args} {{ {requested} }} }}");
+        documents.push(
+            self.join_documents(primary_table, &graphql, txn_id, caller)
+                .await?,
+        );
+        if documents[0].is_empty() {
+            documents.resize_with(count, Vec::new);
+            return Ok(documents);
+        }
+
+        for (index, join) in joins.iter().enumerate() {
+            let Some(list) = join_key_list(join, &documents[join.left_source]) else {
+                if join.clause.join_type == JoinType::Inner {
+                    documents[0].clear();
+                    break;
+                }
+                documents.push(Vec::new());
+                continue;
+            };
+            let requested = build_field_list(index + 1, columns, joins);
+            let table = &join.clause.table_name;
+            let graphql = format!(
+                "query {{ {table}(filter: {{{}: {{_in: {list}}}}}) {{ {requested} }} }}",
+                join.right_col
+            );
+            documents.push(self.join_documents(table, &graphql, txn_id, caller).await?);
+        }
+        documents.resize_with(count, Vec::new);
+        Ok(documents)
+    }
+}
+
+fn join_key_list(join: &BoundJoin<'_>, documents: &[Value]) -> Option<String> {
+    // Match the right-hand filter's scalar type before the walker compares
+    // keys. Numeric spelling is safe inside a string literal.
+    let mut list = Vec::new();
+    for key in documents
+        .iter()
+        .filter_map(|doc| doc.get(join.left_col))
+        .filter(|value| value.is_string() || value.is_number() || value.is_boolean())
+    {
+        list.push(if list.is_empty() { b'[' } else { b',' });
+        let quote = join.right_is_text && key.is_number();
+        if quote {
+            list.push(b'"');
+        }
+        serde_json::to_writer(&mut list, key).expect("scalar join keys serialize");
+        if quote {
+            list.push(b'"');
+        }
+    }
+    if list.is_empty() {
+        return None;
+    }
+    list.push(b']');
+    Some(String::from_utf8(list).expect("JSON scalars are UTF-8"))
 }
 
 /// A clause's fetched rows, and the join key its table is matched on.
@@ -712,8 +743,8 @@ mod tests {
         use query::{QueryExecutor, QueryRequest, QueryRunner, StaticCollectionProvider};
         use std::sync::atomic::Ordering;
 
-        const SQL: &str = "SELECT JoinA.label AS a, JoinB.label AS b \
-                          FROM JoinA p INNER JOIN JoinB s ON p.bucket = s.bucket";
+        const SQL: &str = "SELECT \"JoinA\".label AS a, \"JoinB\".label AS b \
+                          FROM \"JoinA\" p INNER JOIN \"JoinB\" s ON p.bucket = s.bucket";
 
         async fn rows(
             handler: &DefraQueryHandler,
@@ -780,12 +811,12 @@ mod tests {
             let mut client = crate::wire::Connection::new(socket, peer);
 
             for (table, key, expected) in [("JoinB", "label", "3"), ("JoinNumber", "ordinal", "three")] {
-                let sql = format!("SELECT s.label FROM JoinNumber p LEFT JOIN {table} s ON p.ordinal = s.{key}");
+                let sql = format!("SELECT s.label FROM \"JoinNumber\" p LEFT JOIN \"{table}\" s ON p.ordinal = s.{key}");
                 let data = rows(&handler, &mut client, &sql).await;
                 assert_eq!(data.len(), 1);
                 assert_eq!(&data[0].data[4..], expected.as_bytes());
             }
-            let wildcard = "SELECT JoinA.label AS k, s.* FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket";
+            let wildcard = "SELECT \"JoinA\".label AS k, s.* FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.bucket = s.bucket";
             let fields = handler.build_field_infos_for_describe(&format!("{wildcard} LIMIT $1")).await.unwrap();
             assert_eq!(fields.iter().map(FieldInfo::name).collect::<Vec<_>>(), ["k", "_docID", "bucket", "label"]);
             for suffix in ["LIMIT 0", "OFFSET 64", "LIMIT 1"] {
@@ -804,15 +835,15 @@ mod tests {
             let reads = handler.join_reads.load(Ordering::Relaxed);
             let missing = "Cannot query field \"nonexistent\" on type \"JoinB\".";
             for (sql, code, message) in [
-                ("SELECT s.nonexistent FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "XX000", missing),
-                ("SELECT p.label, s.nonexistent FROM JoinA p LEFT JOIN JoinB s ON p.empty = s.bucket", "XX000", missing),
-                ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.empty = s.nonexistent", "XX000", missing),
-                ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.nonexistent = s.bucket", "XX000", "Cannot query field \"nonexistent\" on type \"JoinA\"."),
-                ("SELECT COUNT(*) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket GROUP BY s.nonexistent", "XX000", missing),
-                ("SELECT n.label, COUNT(*) FROM JoinA p LEFT JOIN Nope n ON p.bucket = n.bucket GROUP BY n.label", "42P01", "relation \"Nope\" does not exist"),
-                ("SELECT p.label, missing.* FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "42P01", "relation \"missing\" does not exist"),
-                ("SELECT JoinA.label FROM JoinA p LEFT JOIN JoinA q ON p.bucket = q.bucket", "42702", "column reference \"JoinA.label\" is ambiguous"),
-                ("SELECT p.label, s.label, COUNT(*) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket GROUP BY s.label", "42803", "column \"label\" must appear in the GROUP BY clause or be used in an aggregate function"),
+                ("SELECT s.nonexistent FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.bucket = s.bucket", "XX000", missing),
+                ("SELECT p.label, s.nonexistent FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.empty = s.bucket", "XX000", missing),
+                ("SELECT p.label FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.empty = s.nonexistent", "XX000", missing),
+                ("SELECT p.label FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.nonexistent = s.bucket", "XX000", "Cannot query field \"nonexistent\" on type \"JoinA\"."),
+                ("SELECT COUNT(*) FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.bucket = s.bucket GROUP BY s.nonexistent", "XX000", missing),
+                ("SELECT n.label, COUNT(*) FROM \"JoinA\" p LEFT JOIN \"Nope\" n ON p.bucket = n.bucket GROUP BY n.label", "42P01", "relation \"Nope\" does not exist"),
+                ("SELECT p.label, missing.* FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.bucket = s.bucket", "42P01", "relation \"missing\" does not exist"),
+                ("SELECT \"JoinA\".label FROM \"JoinA\" p LEFT JOIN \"JoinA\" q ON p.bucket = q.bucket", "42702", "column reference \"JoinA.label\" is ambiguous"),
+                ("SELECT p.label, s.label, COUNT(*) FROM \"JoinA\" p LEFT JOIN \"JoinB\" s ON p.bucket = s.bucket GROUP BY s.label", "42803", "column \"label\" must appear in the GROUP BY clause or be used in an aggregate function"),
             ] {
                 for suffix in ["", " LIMIT 0"] {
                     let Err(PgWireError::UserError(error)) = handler.execute_sql(&mut client, &format!("{sql}{suffix}")).await else {
@@ -829,7 +860,7 @@ mod tests {
 
             // Parentheses must not hide the join from Describe: it answers
             // what Execute emits, down to the key's declared type.
-            let typed = "SELECT n.ordinal FROM JoinA p LEFT JOIN JoinNumber n \
+            let typed = "SELECT n.ordinal FROM \"JoinA\" p LEFT JOIN \"JoinNumber\" n \
                          ON p.bucket = n.label";
             let plain = handler
                 .build_field_infos_for_describe(&format!("{typed} LIMIT $1"))
@@ -864,10 +895,30 @@ mod tests {
                 );
             }
 
-            let grouped = "SELECT a.label, COUNT(*) AS n FROM JoinA AS a \
-                           INNER JOIN JoinB AS b ON a.bucket = b.bucket GROUP BY a.label";
+            let grouped = "SELECT a.label, COUNT(*) AS n FROM \"JoinA\" AS a \
+                           INNER JOIN \"JoinB\" AS b ON a.bucket = b.bucket GROUP BY a.label";
             let groups = rows(&handler, &mut client, grouped).await;
             assert_eq!(groups.len(), 8);
+            let grouped_having = "(SELECT LOWER(a.label) AS who, COUNT(*) AS n \
+                                    FROM \"JoinA\" AS a INNER JOIN \"JoinB\" AS b \
+                                    ON a.bucket = b.bucket GROUP BY LOWER(a.label) \
+                                    HAVING COUNT(*)>0)";
+            let fields = handler
+                .build_field_infos_for_describe(&format!("{grouped_having} LIMIT $1"))
+                .await
+                .unwrap();
+            assert_eq!(
+                fields.iter().map(FieldInfo::name).collect::<Vec<_>>(),
+                ["who", "n"]
+            );
+            assert_eq!(
+                fields
+                    .iter()
+                    .map(|field| field.datatype().clone())
+                    .collect::<Vec<_>>(),
+                [Type::TEXT, Type::INT8]
+            );
+            assert_eq!(rows(&handler, &mut client, grouped_having).await.len(), 8);
             let page = rows(
                 &handler,
                 &mut client,
@@ -876,8 +927,8 @@ mod tests {
             .await;
             assert_eq!(page, &groups[2..3]);
             assert_eq!(handler.join_visits.load(Ordering::Relaxed), 64);
-            let by_right = "SELECT s.label AS bucket, COUNT(*) AS n FROM JoinA p \
-                LEFT JOIN JoinB s ON s.bucket = p.bucket GROUP BY s.label";
+            let by_right = "SELECT s.label AS bucket, COUNT(*) AS n FROM \"JoinA\" p \
+                LEFT JOIN \"JoinB\" s ON s.bucket = p.bucket GROUP BY s.label";
             let header = handler.build_field_infos_for_describe(&format!("{by_right} LIMIT $1")).await.unwrap();
             assert_eq!(header.iter().map(FieldInfo::name).collect::<Vec<_>>(), ["bucket", "n"]);
             let Response::Query(mut response) = handler.execute_sql(&mut client, by_right).await.unwrap() else {
@@ -890,8 +941,35 @@ mod tests {
             for (index, row) in data.iter().enumerate() {
                 assert_eq!(row.data.as_ref(), &[0,0,0,1,b'0'+index as u8,0,0,0,1,b'8']);
             }
+            let filtered = "SELECT a.label, COUNT(*) AS n FROM \"JoinA\" AS a \
+                            INNER JOIN \"JoinB\" AS b ON a.label = b.label \
+                            WHERE a.label = '3' GROUP BY a.label HAVING COUNT(*)>0";
+            let rows_before = handler.join_rows.load(Ordering::Relaxed);
+            let filtered_rows = rows(&handler, &mut client, filtered).await;
+            assert_eq!(filtered_rows.len(), 1);
+            assert_eq!(
+                handler.join_rows.load(Ordering::Relaxed),
+                rows_before + 2,
+                "both source reads keep only the matching primary row and join key"
+            );
+
+            let missing = "SELECT a.label, COUNT(*) AS n FROM \"JoinA\" AS a \
+                           INNER JOIN \"JoinB\" AS b ON a.label = b.label \
+                           WHERE a.label = 'missing' GROUP BY a.label HAVING COUNT(*)>0";
+            let reads_before = handler.join_reads.load(Ordering::Relaxed);
+            let empty = rows(&handler, &mut client, missing).await;
+            assert!(empty.is_empty());
+            assert_eq!(
+                handler.join_reads.load(Ordering::Relaxed),
+                reads_before + 1,
+                "the primary filter leaves no join keys, so JoinB is not read"
+            );
+
+            let having = "SELECT a.label, COUNT(*) AS n FROM \"JoinA\" AS a \
+                          INNER JOIN \"JoinB\" AS b ON a.bucket = b.bucket \
+                          GROUP BY a.label HAVING COUNT(*)>0";
             let reads = handler.join_reads.load(Ordering::Relaxed);
-            for query in [SQL, grouped] {
+            for query in [SQL, grouped, having] {
                 let empty = rows(&handler, &mut client, &format!("{query} LIMIT 0")).await;
                 assert!(empty.is_empty());
                 assert_eq!(handler.join_visits.load(Ordering::Relaxed), 0);
@@ -916,7 +994,7 @@ mod tests {
             source("P", "People", "x"),
             source("s", "Passes", "id label"),
         ];
-        let query = selection("SELECT s.label AS bucket, COUNT(*) AS n FROM People P LEFT JOIN Passes s ON P.x = s.id GROUP BY s.label");
+        let query = selection("SELECT s.label AS bucket, COUNT(*) AS n FROM \"People\" \"P\" LEFT JOIN \"Passes\" s ON \"P\".x = s.id GROUP BY s.label");
         let plan = JoinPlan::bind(&sources, &query).unwrap();
         let Response::Query(mut response) = encode_grouped_join_rows(
             &mut walker,
@@ -1314,8 +1392,9 @@ mod tests {
     fn a_repeated_left_join_wildcard_expands_each_occurrence_once() {
         // `p(x, y) JOIN s(id) ON … LEFT JOIN s(id) ON …`, spelled as two
         // occurrences of the same table.
-        let query =
-            selection("SELECT * FROM P LEFT JOIN S ON P.y = S.id LEFT JOIN S ON P.x = S.id");
+        let query = selection(
+            "SELECT * FROM \"P\" LEFT JOIN \"S\" ON \"P\".y = \"S\".id LEFT JOIN \"S\" ON \"P\".x = \"S\".id",
+        );
         let parents = vec![json!({"x": "1", "y": "7"})];
         let sessions = vec![json!({"id": "7"})];
 

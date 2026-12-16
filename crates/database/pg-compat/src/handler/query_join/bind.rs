@@ -1,6 +1,7 @@
 use pgwire::api::results::{FieldFormat, FieldInfo};
 use pgwire::api::Type;
 use pgwire::error::{PgWireError, PgWireResult};
+use schema::FieldKind;
 
 use crate::bridge::join::{JoinField, JoinOutput, JoinSelection};
 use crate::bridge::{AggFunc, JoinClause};
@@ -29,8 +30,22 @@ impl<'query> JoinPlan<'query> {
         sources: &'query [JoinSource<'_>],
         selection: &'query JoinSelection,
     ) -> PgWireResult<Self> {
+        Self::bind_columns(sources, selection, projection(sources, &selection.output)?)
+    }
+
+    pub(super) fn bind_having(
+        sources: &'query [JoinSource<'_>],
+        selection: &'query JoinSelection,
+    ) -> PgWireResult<Self> {
+        Self::bind_columns(sources, selection, all_columns(sources))
+    }
+
+    fn bind_columns(
+        sources: &'query [JoinSource<'_>],
+        selection: &'query JoinSelection,
+        mut columns: Vec<JoinColumn<'query>>,
+    ) -> PgWireResult<Self> {
         let joins = bind_joins(sources, &selection.joins)?;
-        let mut columns = projection(sources, &selection.output)?;
         let mut fields = join_fields(&columns);
         let mut group_slots = Vec::new();
         if !selection.group_columns.is_empty() {
@@ -73,6 +88,28 @@ impl<'query> JoinPlan<'query> {
             group_slots,
         })
     }
+}
+
+fn all_columns<'query>(sources: &'query [JoinSource<'_>]) -> Vec<JoinColumn<'query>> {
+    sources
+        .iter()
+        .enumerate()
+        .flat_map(|(source, item)| {
+            item.collection
+                .fields
+                .iter()
+                .filter(|field| {
+                    field.kind.is_scalar() || matches!(&field.kind, FieldKind::ScalarArray(_))
+                })
+                .map(move |field| JoinColumn {
+                    item: source,
+                    source,
+                    field: &field.name,
+                    alias: &field.name,
+                    pg_type: field_kind_to_pg_type(&field.kind),
+                })
+        })
+        .collect()
 }
 
 fn ambiguous(name: &str) -> PgWireError {
