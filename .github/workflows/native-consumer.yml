@@ -5,10 +5,11 @@ on:
     # labeled: a ci: label makes the pull request more than a single one, and its
     # qualification has to come back without waiting for the next push.
     types: [opened, synchronize, reopened, labeled]
-  push:
-    branches: [main]
-  # Warms the release-fast Rust cache on main, the only branch whose cache every pull request
-  # restores. The Rust cache saves from main and from manual runs, each into its own branch's scope.
+  # Main is qualified nightly rather than on every push: the fat-LTO release build
+  # takes about 46 minutes, and a day's pushes all land in one tree by the next run.
+  # The nightly also warms the release-fast Rust cache on main, the only branch whose
+  # cache every pull request restores. The Rust cache saves from main and from manual
+  # runs, each into its own branch's scope.
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -27,10 +28,10 @@ on:
 permissions:
   contents: read
 
-# One group per event, so a nightly or manual run on main never cancels a main push's
-# fat-LTO qualification (or the reverse). A label that is not a ci: one qualifies
-# nothing again, so it gets a group of its own: in the run's group it would cancel
-# the qualification in flight and leave the head unqualified until the next push.
+# One group per event, so a manual run on main never cancels the nightly qualification
+# (or the reverse). A label that is not a ci: one qualifies nothing again, so it gets a
+# group of its own: in the run's group it would cancel the qualification in flight and
+# leave the head unqualified until the next push.
 concurrency:
   group: native-consumer-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'labeled' && !startsWith(github.event.label.name, 'ci:') && '-label' || '' }}
   cancel-in-progress: true
@@ -131,20 +132,28 @@ jobs:
         !contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') }}
 
   native-consumer:
+    # One name for both nightly legs: a skipped job shows a matrix expression in its
+    # name unexpanded, and ci-timings.py reads this job by its exact name.
     name: Native ACP consumer
     needs: [scope, approval]
     # A failed scope job leaves `run` empty, so the qualification runs rather than being skipped.
     if: ${{ !cancelled() && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.approval.outputs.approved == 'true') }}
+    # Pull requests build thin LTO. The nightly qualifies main's fat-LTO release and
+    # warms the release-fast cache pull requests restore; a manual run builds the profile
+    # it names.
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJson(inputs.profile && format('["{0}"]', inputs.profile) || (github.event_name == 'schedule' && '["release", "release-fast"]' || '["release-fast"]')) }}
     # Fat LTO with one codegen unit links each release binary in one rustc, so more cores
     # stop helping past 16; 64 GB leaves room for that link beside a full -j build. Only pull
-    # requests take a spot runner, so a reclaim never fails a main push or a manual run.
-    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}/spot=${{ github.event_name == 'pull_request' && 'pco' || 'false' }}/cpu=16/ram=64/family=m6*+m7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
+    # requests take a spot runner, so a reclaim never fails the nightly or a manual run.
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'pull_request' && 'pco' || 'false' }}/cpu=16/ram=64/family=m6*+m7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     # Full normal-release compilation is retained on a cache miss.
     timeout-minutes: 90
     env:
       VERA_RUNTIME_REVISION: ${{ inputs.vera_revision || '966394b4ff600722df6c001427aa9af7d9d196c3' }}
-      # Pull requests and the nightly warm-up build thin LTO; main pushes qualify the fat-LTO release.
-      PROFILE: ${{ inputs.profile || ((github.event_name == 'pull_request' || github.event_name == 'schedule') && 'release-fast' || 'release') }}
+      PROFILE: ${{ matrix.profile }}
     steps:
       # Routes actions/cache and rust-cache to RunsOn's S3 cache.
       - uses: runs-on/action@v2
@@ -194,7 +203,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: native-consumer-summary
+          name: native-consumer-summary-${{ matrix.profile }}
           path: ${{ runner.temp }}/native-consumer-summary.json
           if-no-files-found: ignore
           retention-days: 7
