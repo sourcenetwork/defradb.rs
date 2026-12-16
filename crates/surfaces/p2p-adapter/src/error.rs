@@ -37,6 +37,10 @@ pub enum P2PError {
     #[error("invalid request: {0}")]
     InvalidInput(String),
 
+    /// The governance sweep interval is zero, so its loop would spin.
+    #[error("invalid request: the governance sweep interval must be non-zero")]
+    ZeroGovernanceSweepInterval,
+
     #[error("not found: {0}")]
     NotFound(String),
 

@@ -3,7 +3,6 @@ use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta, IMMUTABLE_LINK_
 use defra_core::merge::{BlockMetadata, MergeBlock, MergeOutcome};
 use document::NormalValue;
 use schema::CollectionVersion;
-use storage::corekv::Store;
 
 use super::awaited::{is_immutable_scalar_field, Awaited, Deferral, WaitKey};
 use super::validator::MergeCandidate;
@@ -29,9 +28,8 @@ pub(crate) enum Judgement {
     },
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     pub(crate) fn is_governed(&self, collection: &CollectionVersion) -> bool {

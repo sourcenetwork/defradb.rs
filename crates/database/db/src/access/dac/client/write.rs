@@ -9,7 +9,7 @@ use std::sync::Arc;
 use identity::Did;
 use query::prepared::{PreparedInputKind, PreparedInputMemo, PreparedInputRequest};
 use query::txn::TransactionContext;
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::OnCommit;
 
 use super::in_txn::NodeAdmin;
 use super::settle::{publish_document_update, settle_owed_changes};
@@ -57,11 +57,8 @@ impl RelationshipAuthorityRequest {
     }
 }
 
-pub(super) struct RelationshipWrite<S>
-where
-    S: Store + 'static,
-{
-    relationships: DocumentRelationships<S>,
+pub(super) struct RelationshipWrite {
+    relationships: DocumentRelationships,
     /// The provider this change decides through. One bound instance serves
     /// both the authority prepared between turns and the outbox the turn
     /// stages into: staging takes only an authority of its own provider.
@@ -75,10 +72,7 @@ where
     node_admin: NodeAdmin,
 }
 
-impl<S> DocumentRelationships<S>
-where
-    S: Store + 'static,
-{
+impl DocumentRelationships {
     pub(super) fn write(
         &self,
         provider: Arc<dyn acp::DocumentACP>,
@@ -86,7 +80,7 @@ where
         relationship: DocRelationship<'_>,
         delete: bool,
         node_admin: NodeAdmin,
-    ) -> Result<RelationshipWrite<S>> {
+    ) -> Result<RelationshipWrite> {
         Ok(RelationshipWrite {
             relationships: self.clone(),
             provider,
@@ -101,10 +95,7 @@ where
     }
 }
 
-impl<S> RelationshipWrite<S>
-where
-    S: Store + 'static,
-{
+impl RelationshipWrite {
     /// `staged_by` is the transaction's route, for a change it stages; `inputs`
     /// carries the authority prepared for that change between turns.
     pub(super) async fn run(

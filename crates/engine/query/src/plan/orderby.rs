@@ -123,12 +123,14 @@ impl OrderByNode {
     /// Compare two non-null JSON values
     fn compare_non_null(a: &JsonValue, b: &JsonValue) -> Ordering {
         match (a, b) {
-            // Numbers: Convert to f64 for comparison. Large integers beyond ~2^53 may
-            // lose precision. NaN values are treated as equal to avoid non-determinism.
+            // Numbers: exact where the two differ, so integers above 2^53
+            // order as written rather than tying. NaN falls back to equal.
             (JsonValue::Number(a_num), JsonValue::Number(b_num)) => {
-                let a_f = a_num.as_f64().unwrap_or(0.0);
-                let b_f = b_num.as_f64().unwrap_or(0.0);
-                a_f.partial_cmp(&b_f).unwrap_or(Ordering::Equal)
+                let order = crate::plan::aggregate::compare_numbers(a_num, b_num);
+                match (a_num.as_f64(), b_num.as_f64()) {
+                    (Some(a), Some(b)) if a.is_nan() || b.is_nan() => Ordering::Equal,
+                    _ => order,
+                }
             }
 
             // Strings
@@ -419,5 +421,34 @@ impl PlanNode for OrderByNode {
         }
 
         JsonValue::Object(obj)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::OrderByNode;
+
+    const TWO_POW_53: i64 = 9_007_199_254_740_992;
+
+    /// Upcasting both numbers to `f64` makes every pair above 2^53 tie, so a
+    /// sort could not order them; the exact comparator is used instead.
+    #[test]
+    fn integers_above_two_pow_53_sort_exactly() {
+        let low = json!(TWO_POW_53);
+        let high = json!(TWO_POW_53 + 1);
+        assert_eq!(
+            OrderByNode::compare_values(Some(&low), Some(&high)),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            OrderByNode::compare_values(Some(&high), Some(&low)),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            OrderByNode::compare_values(Some(&high), Some(&json!(TWO_POW_53 as f64))),
+            std::cmp::Ordering::Greater
+        );
     }
 }

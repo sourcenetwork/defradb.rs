@@ -12,7 +12,7 @@ const CHUNKS: &str = "Article__body_chunk";
 const ADD: &str = r#"mutation { add_Article(input: {body: "One paragraph of it.\n\nAnother paragraph, with more words in it than the first."}) { _docID } }"#;
 
 /// How many entries the log of the chunk collection `short_id` holds.
-async fn notes(db: &db::DB<RegolithStore>, short_id: u32) -> usize {
+async fn notes(db: &db::DB, short_id: u32) -> usize {
     let txn = db.new_txn(true).await.unwrap();
     let datastore = txn.datastore().unwrap();
     let log = chunk_embed_log(short_id);
@@ -31,7 +31,7 @@ async fn notes(db: &db::DB<RegolithStore>, short_id: u32) -> usize {
     notes
 }
 
-fn short_id(db: &db::DB<RegolithStore>) -> u32 {
+fn short_id(db: &db::DB) -> u32 {
     db.get_collection(CHUNKS)
         .unwrap()
         .unwrap()
@@ -103,11 +103,7 @@ const DELETES: [Delete; 7] = [
 ];
 
 impl Delete {
-    async fn run(
-        self,
-        db: &std::sync::Arc<db::DB<RegolithStore>>,
-        runner: &super::embedding::Runner,
-    ) {
+    async fn run(self, db: &std::sync::Arc<db::DB>, runner: &super::embedding::Runner) {
         let context = RequestContext::ambient();
         let names = || vec!["Article".to_string(), CHUNKS.to_string()];
         let version = |name: &str| {

@@ -29,10 +29,12 @@ pub fn compare_json_values(a: Option<&JsonValue>, b: Option<&JsonValue>) -> Orde
         (Some(_), Some(JsonValue::Null)) => Ordering::Greater,
         (Some(JsonValue::Bool(a)), Some(JsonValue::Bool(b))) => a.cmp(b),
         (Some(JsonValue::Number(a)), Some(JsonValue::Number(b))) => {
-            // Compare as f64 for numeric ordering
-            let fa = a.as_f64().unwrap_or(0.0);
-            let fb = b.as_f64().unwrap_or(0.0);
-            fa.partial_cmp(&fb).unwrap_or(Ordering::Equal)
+            // Exact where the two differ, so integers above 2^53 order as
+            // written; NaN falls back to equal.
+            match (a.as_f64(), b.as_f64()) {
+                (Some(a), Some(b)) if a.is_nan() || b.is_nan() => Ordering::Equal,
+                _ => crate::plan::aggregate::compare_numbers(a, b),
+            }
         }
         (Some(JsonValue::String(a)), Some(JsonValue::String(b))) => a.cmp(b),
         // Different types: order by type precedence

@@ -59,7 +59,7 @@ impl MergeHandler for AlwaysYield {
 }
 
 /// A blockstore whose writes fail, as on a full or failing disk.
-struct FailingPuts(DefraBlockstore<RegolithStore>);
+struct FailingPuts(DefraBlockstore);
 
 #[async_trait]
 impl Blockstore for FailingPuts {
@@ -158,7 +158,7 @@ fn merge_work() -> SyncEvent {
 /// A receiver whose merge-loop channel holds one event, with a coordinator
 /// that has acknowledged one head whose field block is missing.
 async fn acked_head_behind_full_channel() -> (
-    SyncCoordinator<DefraBlockstore<RegolithStore>, TestTransport>,
+    SyncCoordinator<DefraBlockstore, TestTransport>,
     crate::sync::SyncEventReceiver,
     Cid,
     Cid,

@@ -5,7 +5,7 @@
 //! deleting keys whose ownership cannot be determined from their bytes.
 
 use schema::{CollectionVersion, IndexDescription, ScalarKind};
-use storage::corekv::{IterOptions, Iterator as _, Store};
+use storage::corekv::{IterOptions, Iterator as _};
 use storage::keys::systemstore::CollectionKey;
 use tracing::{info, warn};
 
@@ -91,15 +91,9 @@ fn has_json_field(index: &IndexDescription, schema: &CollectionVersion) -> bool 
     })
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Refuse a newer index layout before any startup migration writes.
-    pub(crate) async fn check_index_format(&self) -> Result<()>
-    where
-        S: 'static,
-    {
+    pub(crate) async fn check_index_format(&self) -> Result<()> {
         let stored = self.stored_index_format().await?;
         let compatible = match stored {
             Some(format) => format <= CURRENT_INDEX_FORMAT,
@@ -114,10 +108,7 @@ where
 
     /// Rebuild indexes written by an older encoding and indexes kept in a
     /// different mode. The format stamp is written after every rebuild succeeds.
-    pub(crate) async fn migrate_index_format(&self) -> Result<()>
-    where
-        S: 'static,
-    {
+    pub(crate) async fn migrate_index_format(&self) -> Result<()> {
         let stored = self.stored_index_format().await?;
         self.check_index_format().await?;
         match stored {
@@ -132,10 +123,7 @@ where
     /// Rebuilds each index whose stored state belongs to the other way of
     /// keeping it than this start's types give it, and with `json` every
     /// index holding a JSON field too, and only those.
-    async fn rebuild_indexes_owed(&self, json: bool) -> Result<()>
-    where
-        S: 'static,
-    {
+    async fn rebuild_indexes_owed(&self, json: bool) -> Result<()> {
         for schema in self.get_all_active_collections_internal()? {
             if schema.indexes.is_empty() {
                 continue;
@@ -182,10 +170,7 @@ where
         Ok(())
     }
 
-    async fn rebuild_every_index(&self, stored: Option<u32>) -> Result<()>
-    where
-        S: 'static,
-    {
+    async fn rebuild_every_index(&self, stored: Option<u32>) -> Result<()> {
         let stale: Vec<String> = self
             .get_all_active_collections_internal()?
             .into_iter()

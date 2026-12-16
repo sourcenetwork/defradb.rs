@@ -158,4 +158,66 @@ impl NodeCore<'_> {
             })
             .await
     }
+
+    /// Give `target_actor` (a named DID) `relation` (`reader` only) on
+    /// `collection`; whether it existed already.
+    pub(crate) async fn add_nac_collection_relationship(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> Result<bool> {
+        let runner = Arc::clone(self.node.runner());
+        let (context, collection, relation, target_actor) = (
+            context.clone(),
+            collection.to_owned(),
+            relation.to_owned(),
+            target_actor.to_owned(),
+        );
+        self.node
+            .on_pool(move || async move {
+                runner
+                    .add_nac_collection_relationship_as(
+                        &context,
+                        &collection,
+                        &relation,
+                        &target_actor,
+                    )
+                    .await
+                    .map_err(transaction_error)
+            })
+            .await
+    }
+
+    /// Take `relation` (`reader` only) on `collection` from `target_actor`
+    /// (a named DID); whether it was there.
+    pub(crate) async fn delete_nac_collection_relationship(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> Result<bool> {
+        let runner = Arc::clone(self.node.runner());
+        let (context, collection, relation, target_actor) = (
+            context.clone(),
+            collection.to_owned(),
+            relation.to_owned(),
+            target_actor.to_owned(),
+        );
+        self.node
+            .on_pool(move || async move {
+                runner
+                    .delete_nac_collection_relationship_as(
+                        &context,
+                        &collection,
+                        &relation,
+                        &target_actor,
+                    )
+                    .await
+                    .map_err(transaction_error)
+            })
+            .await
+    }
 }

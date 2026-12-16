@@ -8,7 +8,7 @@ use datastore::BasicTxn;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use rapidhash::fast::RandomState;
 use regolith::sync::HopscotchMap;
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::OnCommit;
 
 use super::error::{Error, Result};
 use super::gone;
@@ -38,10 +38,7 @@ pub(crate) fn target(collection_short_id: u32) -> Target {
 }
 
 /// The chunk embedding kind, as the drain task drives it.
-pub(crate) fn kind<S>() -> Box<dyn Drive<S>>
-where
-    S: Store + 'static,
-{
+pub(crate) fn kind() -> Box<dyn Drive> {
     Box::new(Driven(Arc::new(ChunkEmbedding::default())))
 }
 
@@ -71,10 +68,7 @@ pub(crate) enum Work {
     Forget(gone::Plan),
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Gives every chunk this node owes a vector its vector now, but those
     /// that fail, which stay owed. The first failure is returned.
     pub async fn drain_chunk_embeddings(&self) -> crate::Result<()> {
@@ -84,10 +78,7 @@ where
     }
 }
 
-impl<S> Kind<S> for ChunkEmbedding
-where
-    S: Store + 'static,
-{
+impl Kind for ChunkEmbedding {
     type Plan = Work;
     type Error = Error;
 
@@ -96,7 +87,7 @@ where
     }
 
     /// Every chunk collection with an embedding, labelled with its name.
-    fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>> {
+    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>> {
         let mut targets = vec![("deleted collections".to_string(), GONE)];
         for name in db.list_collections()? {
             let Some(collection) = db.get_collection(&name)? else {
@@ -113,7 +104,7 @@ where
 
     async fn plan(
         &self,
-        db: &DB<S>,
+        db: &DB,
         label: &str,
         target: Target,
         page: &Page,
@@ -131,7 +122,7 @@ where
         })
     }
 
-    async fn prepare(&self, db: &DB<S>, work: Work) -> Result<Work> {
+    async fn prepare(&self, db: &DB, work: Work) -> Result<Work> {
         let Work::Embed(mut plan) = work else {
             return Ok(work);
         };

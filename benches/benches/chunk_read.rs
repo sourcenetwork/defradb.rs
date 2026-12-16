@@ -56,8 +56,7 @@ const SDL: &str = r#"
     }
 "#;
 
-type Runner =
-    QueryRunner<LensedAutoCommitFetcher<RegolithStore>, DbTransactionRegistry<RegolithStore>>;
+type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
 
 #[derive(Clone, Copy)]
 enum Shape {
@@ -90,7 +89,7 @@ impl Shape {
 }
 
 struct Fixture {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     body_bytes: usize,
     chunk_count: usize,
     chunk_query: String,

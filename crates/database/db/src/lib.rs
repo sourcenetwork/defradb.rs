@@ -1,3 +1,7 @@
+// Browser wasm32 is single-threaded and erases `Store` without `Send + Sync`,
+// so `Arc<DB>` and handles wrapping `DB` stay thread-local on wasm32.
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+
 /// Database layer for DefraDB matching Go's internal/db/.
 ///
 /// This crate provides the high-level database API including:

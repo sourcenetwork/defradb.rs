@@ -46,7 +46,7 @@
     "verdict": "missing",
     "rust_tests": [],
     "evidence": "",
-    "note": "The HTTP create-index request (crates/surfaces/http/src/handlers/index/go_api.rs:32-36) has only Unique and Vector, no Ordered kind config, and no test covers Ordered{Unique}, both spellings agreeing, or the three disagreement errors. Searched rg for 'more than one kind config', 'disagrees with it', 'naming different fields' (no hits) and crates/surfaces/http/tests/vector_index_api.rs (only round-trips Unique/Vector). SDL-level kind/legacy agreement is tested in crates/engine/query/tests/vector_index_sdl.rs but that is the directive, not the index request."
+    "note": "The HTTP create-index request (crates/surfaces/http/src/handlers/index/go_api.rs:32-36) has only Unique and Vector, no Ordered kind config, and no test covers Ordered{Unique}, both spellings agreeing, or the three disagreement errors. Searched rg for 'more than one kind config', 'disagrees with it', 'naming different fields' (no hits) and crates/surfaces/http/tests/integration/vector_index_api.rs (only round-trips Unique/Vector). SDL-level kind/legacy agreement is tested in crates/engine/query/tests/integration/vector_index_sdl.rs but that is the directive, not the index request."
   },
   {
     "id": "go.index.definition.accumulated-crdt",
@@ -130,7 +130,7 @@
     "verdict": "missing",
     "rust_tests": [],
     "evidence": "",
-    "note": "No test creates an index inside an explicit transaction: rg -i 'index' over crates/database/db/tests/txn, tools/integration-test/tests/basic/{transactions,rest_transactions}.rs and crates/entry-points/defra-node/tests/transaction_guard.rs only finds a unique SDL in statement_savepoint.rs. Commit-time backfill and discard leaving no index are unverified."
+    "note": "No test creates an index inside an explicit transaction: rg -i 'index' over crates/database/db/tests/txn, tools/integration-test/tests/basic/{transactions,rest_transactions}.rs and crates/entry-points/defra-node/tests/integration/transaction_guard.rs only finds a unique SDL in statement_savepoint.rs. Commit-time backfill and discard leaving no index are unverified."
   },
   {
     "id": "go.index.backfill.large-docs",
@@ -163,7 +163,7 @@
     "rust_tests": [
       "crates/database/db/tests/write/conflict_reasons.rs::a_create_that_loses_a_unique_index_race_reports_the_violation",
       "crates/database/db/tests/txn/statement_savepoint.rs::failed_partial_batch_keeps_prior_statements_and_discards_its_own_writes",
-      "crates/engine/storage/tests/index_tests.rs::test_composite_unique_enforced_on_non_null"
+      "crates/engine/storage/tests/integration/index_tests.rs::test_composite_unique_enforced_on_non_null"
     ],
     "evidence": "conflict_reasons.rs:319-323 asserts a create repeating a unique value fails with UNIQUE_CONSTRAINT_VIOLATION_MESSAGE (\"can not index a doc's field(s) that violates unique index.\"); statement_savepoint.rs:378-380 asserts a GraphQL mutation adding a duplicate email errors; index_tests.rs:587-591 asserts the composite duplicate message at storage level",
     "note": "DateTime duplicates are untested; the composite case is only at the storage UniqueIndex level, not a document add; updating a non-indexed field of a uniquely indexed doc (must succeed) is not tested."
@@ -173,7 +173,7 @@
     "verdict": "partial",
     "rust_tests": [
       "crates/database/db/tests/index/manager.rs::test_unique_index_allows_multiple_nulls",
-      "crates/engine/storage/tests/index_tests.rs::test_composite_unique_partial_null_second_field"
+      "crates/engine/storage/tests/integration/index_tests.rs::test_composite_unique_partial_null_second_field"
     ],
     "evidence": "manager.rs:1509-1512 asserts a second document with an absent value in a unique-indexed field is accepted; index_tests.rs:540-563 accepts repeated values when a composite field is null",
     "note": "Only the case 'nulls written after the index exists' is tested, through IndexManager rather than a document write; nulls present before the unique index is created (backfill) are not tested."
@@ -294,7 +294,7 @@
     "id": "go.index.query.composite-prefix",
     "verdict": "partial",
     "rust_tests": [
-      "crates/entry-points/defra-node/tests/ordinary_indexes.rs::reconcile_indexes_preserves_documents_and_uses_completed_composite",
+      "crates/entry-points/defra-node/tests/integration/ordinary_indexes.rs::reconcile_indexes_preserves_documents_and_uses_completed_composite",
       "crates/database/db/tests/read/index_selectivity.rs::ordered_composite_page_streams_only_matching_documents",
       "tools/integration-test/tests/legacy/query/index_equal_key_order.rs::rust_partial_in_over_composite_index_keeps_secondary_field_order",
       "crates/engine/query/src/planner/index_selection/tests.rs::test_select_best_index_composite"
@@ -790,11 +790,11 @@
     "verdict": "diverges",
     "rust_tests": [
       "crates/database/db/tests/index/manager.rs::a_unique_vector_request_is_refused",
-      "crates/engine/query/tests/vector_index_sdl.rs::competing_kind_selectors_are_refused",
+      "crates/engine/query/tests/integration/vector_index_sdl.rs::competing_kind_selectors_are_refused",
       "crates/database/db/tests/vector/vector_engine.rs::out_of_range_parameters_are_refused",
-      "crates/entry-points/cli/tests/index_vector_args.rs::omitted_hnsw_params_default",
-      "crates/engine/query/tests/vector_index_sdl.rs::a_partial_hnsw_config_keeps_the_other_defaults",
-      "crates/engine/query/tests/vector_index_sdl.rs::a_field_takes_more_than_one_index"
+      "crates/entry-points/cli/tests/integration/index_vector_args.rs::omitted_hnsw_params_default",
+      "crates/engine/query/tests/integration/vector_index_sdl.rs::a_partial_hnsw_config_keeps_the_other_defaults",
+      "crates/engine/query/tests/integration/vector_index_sdl.rs::a_field_takes_more_than_one_index"
     ],
     "evidence": "manager.rs:2242 asserts a unique vector request is refused (error contains 'unique'); vector_index_sdl.rs:106 refuses `@index(vector: {...}, direction: DESC)`; vector_engine.rs:947 refuses m/efConstruction/efSearch above their caps (unit Params::validate); index_vector_args.rs:54 fills omitted HNSW params with defaults; vector_index_sdl.rs:332 accepts two vector indexes with different metrics on one field",
     "note": "Unverified: creating a vector index through the index API (HTTP/CLI NewIndex) on a populated collection and then routing a similarity query to it (Rust routing tests all declare the index in SDL); the out-of-range rejection only at Params::validate level, not through index creation, and no check of the 'vector index parameter is out of range' message; drop-then-recreate with a new metric. Divergence: Go rejects a second vector index on a field with another metric ('field already has a vector index with a different distance metric'), Rust accepts it and routes by named metric (vector_index_sdl.rs:323 a_field_takes_more_than_one_index; vector_index_query_path.rs a_named_metric_reaches_its_own_index_among_several)."
@@ -803,8 +803,8 @@
     "id": "go.index.vector.scoring",
     "verdict": "partial",
     "rust_tests": [
-      "crates/entry-points/defra-node/tests/vector_index_query_path.rs::every_combination_agrees_with_an_exhaustive_scan",
-      "crates/entry-points/defra-node/tests/vector_index_query_path.rs::a_cosine_index_routes_and_agrees_with_the_exhaustive_scan",
+      "crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs::every_combination_agrees_with_an_exhaustive_scan",
+      "crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs::a_cosine_index_routes_and_agrees_with_the_exhaustive_scan",
       "tools/integration-test/tests/legacy/query/go_vector_parity.rs::go_vector_similarity_ordering_matches"
     ],
     "evidence": "vector_index_query_path.rs:604 asserts every algorithm x metric (COSINE, EUCLIDEAN, DOT) routes and :666 asserts the routed scores equal the exhaustive scan's top-k; :484 routed cosine page equals the exhaustive page; go_vector_parity.rs:144 Rust and Go return the same routed page",
@@ -835,15 +835,15 @@
       "tools/integration-test/tests/testo/index/vector_filter_scope.rs::empty_filter_keeps_vector_routing",
       "tools/integration-test/tests/testo/index/vector_filter_scope.rs::filter_warning_takes_precedence_over_missing_limit",
       "tools/integration-test/tests/testo/index/vector_filter_scope.rs::scalar_filtered_children_page_per_parent",
-      "crates/entry-points/defra-node/tests/vector_index_query_path.rs::dropping_the_limit_warns_vector_index_unused",
-      "crates/entry-points/defra-node/tests/vector_index_query_path.rs::ascending_order_warns_vector_index_unused",
-      "crates/entry-points/defra-node/tests/vector_index_query_path.rs::a_routed_similarity_query_has_no_extensions",
-      "crates/entry-points/defra-node/tests/vector_index_query_path.rs::a_field_without_a_vector_index_never_warns",
-      "crates/entry-points/defra-node/tests/vector_index_query_path.rs::a_filtered_similarity_query_returns_a_full_page",
-      "crates/entry-points/defra-node/tests/vector_index_query_path.rs::a_scalar_filter_takes_the_exhaustive_path",
-      "crates/entry-points/defra-node/tests/vector_index_query_path.rs::nested_vector_pages_are_scoped_to_each_parent",
-      "crates/engine/query/tests/vector_index_warnings.rs::every_not_routed_variant_maps_to_its_reason_string",
-      "crates/engine/query/tests/vector_routing.rs::zero_or_several_similarities_do_not_route"
+      "crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs::dropping_the_limit_warns_vector_index_unused",
+      "crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs::ascending_order_warns_vector_index_unused",
+      "crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs::a_routed_similarity_query_has_no_extensions",
+      "crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs::a_field_without_a_vector_index_never_warns",
+      "crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs::a_filtered_similarity_query_returns_a_full_page",
+      "crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs::a_scalar_filter_takes_the_exhaustive_path",
+      "crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs::nested_vector_pages_are_scoped_to_each_parent",
+      "crates/engine/query/tests/integration/vector_index_warnings.rs::every_not_routed_variant_maps_to_its_reason_string",
+      "crates/engine/query/tests/integration/vector_routing.rs::zero_or_several_similarities_do_not_route"
     ],
     "evidence": "testo index::vector_fallback_warning ports all seven Go-Tests and asserts code VECTOR_INDEX_UNUSED end to end with reasons multipleSimilarityFields, noLimit, notOrderedBySimilarityDesc and filter (plain and _and-wrapped filter), no warning on a routed query or a field without a vector index, and the matching docs for a selective filter. vector_index_query_path.rs a_scalar_filter_takes_the_exhaustive_path and a_filtered_similarity_query_returns_a_full_page: a top-level filtered query skips the vector index and returns the full matching page; nested_vector_pages_are_scoped_to_each_parent: a one-to-many child with a scalar filter routes (assert_routes). The vector_filter_scope scenarios check scalar index candidate selection, routing with an explicit empty filter, filter warning precedence, and per-parent pagination without child warnings.",
     "note": "Divergences from Go, whose tryRouteSimilarityToVectorIndex (internal/planner/vector_search.go) checks noLimit before filter and refuses any select whose scan carries a filter. 1) A one-to-many child select with a scalar filter routes through the vector index in Rust (planner/joins/child_plan.rs applies the filter on the routed child scan) and emits no warning when it does not route; Go, reading its planner, refuses it with reason 'filter'. 2) Check order: Rust reports 'filter' before evaluating the route. Go reports 'noLimit' for a filtered query without a limit and 'multipleSimilarityFields' if it has a limit and more than one similarity. 3) An unfiltered top-level select that rejects rows above the scan warns 'filter' and does not route in Rust; this covers ACP-gated policies, groupBy, chunk collections and app read validation. Go has no corresponding check, so those queries route without a warning. Top-level filtered selects otherwise match Go since #3171."
@@ -999,7 +999,7 @@
     "id": "go.subscription.close",
     "verdict": "partial",
     "rust_tests": [
-      "crates/foundation/events/tests/channel_bus_tests.rs::test_channel_bus_close"
+      "crates/foundation/events/tests/integration/channel_bus_tests.rs::test_channel_bus_close"
     ],
     "evidence": "channel_bus_tests.rs:124 closing the bus ends open subscriptions (recv returns None) instead of blocking",
     "note": "Event-bus level only. Unverified: closing a node while a GraphQL subscription is open returns without blocking."
@@ -1039,7 +1039,7 @@
     "verdict": "missing",
     "rust_tests": [],
     "evidence": "",
-    "note": "Go-Bug-Suspect: Rust should converge. No Rust test applies +MaxFloat64 and -MaxFloat64 to a Float pncounter on two peers in different orders and checks the replicas agree (searched f64::MAX/infinity/overflow in crdt, db write/merge and integration tests; only an Int wrap-on-overflow test exists, crates/building-blocks/crdt/tests/field_contract.rs::an_integer_counter_wraps_on_overflow)."
+    "note": "Go-Bug-Suspect: Rust should converge. No Rust test applies +MaxFloat64 and -MaxFloat64 to a Float pncounter on two peers in different orders and checks the replicas agree (searched f64::MAX/infinity/overflow in crdt, db write/merge and integration tests; only an Int wrap-on-overflow test exists, crates/building-blocks/crdt/tests/integration/field_contract.rs::an_integer_counter_wraps_on_overflow)."
   },
   {
     "id": "go.issues.pncounter-overflow-serialization",
@@ -1055,7 +1055,7 @@
     "id": "go.node.identity",
     "verdict": "covered",
     "rust_tests": [
-      "crates/entry-points/cli/tests/node_identity_tests.rs::explicit_identity_overrides_the_generation_default"
+      "crates/entry-points/cli/tests/integration/node_identity_tests.rs::explicit_identity_overrides_the_generation_default"
     ],
     "evidence": "node_identity_tests.rs:242 GET /api/v0/node/identity returns the DID of the --identity key the node was started with",
     "note": "Single node; tools/integration-test/tests/legacy/identity/node_identity.rs only checks the response is non-empty."

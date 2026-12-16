@@ -1,9 +1,6 @@
 use super::*;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Write a patch that keeps its collection's version: an `IsActive`-only
     /// change, a lens link (`PreviousVersion` only), or a
     /// metadata-only change. Returns `false` when the patch needs a new
@@ -12,7 +9,7 @@ where
     /// Its reads and writes run in `txn`, which the caller commits.
     pub(crate) async fn update_version_in_place(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         patched: &PendingPatch,
     ) -> Result<bool> {
         let PendingPatch {

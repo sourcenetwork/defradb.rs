@@ -12,7 +12,6 @@ use query::mutator::{
 };
 use rapidhash::RapidHashSet;
 use std::sync::Arc;
-use storage::corekv::Store;
 use tracing::{error, warn};
 
 use crate::block::builder::BlockResult;
@@ -54,23 +53,21 @@ struct BroadcastCapture<'a> {
     follows: Option<FollowedParent>,
 }
 
-pub(crate) struct BroadcastBatchMutator<S, B, T>
+pub(crate) struct BroadcastBatchMutator<B, T>
 where
-    S: Store,
     B: Blockstore,
     T: P2PTransport,
 {
     inner: Arc<dyn DocMutator>,
     sync: Arc<SyncCoordinator<B, T>>,
-    db: Arc<DB<S>>,
+    db: Arc<DB>,
     pending_broadcasts: SegQueue<PendingBroadcast>,
     inner_controller: Arc<dyn MutationBatchController>,
     se_options: super::BroadcastSeOptions,
 }
 
-impl<S, B, T> BroadcastBatchMutator<S, B, T>
+impl<B, T> BroadcastBatchMutator<B, T>
 where
-    S: Store + 'static,
     B: Blockstore + 'static,
     T: P2PTransport + 'static,
 {
@@ -78,7 +75,7 @@ where
         inner: Arc<dyn DocMutator>,
         inner_controller: Arc<dyn MutationBatchController>,
         sync: Arc<SyncCoordinator<B, T>>,
-        db: Arc<DB<S>>,
+        db: Arc<DB>,
         se_options: super::BroadcastSeOptions,
     ) -> Self {
         Self {
@@ -123,7 +120,7 @@ where
             return Ok(Vec::new());
         };
         Ok(
-            super::BroadcastMutator::<S, B, T>::generate_se_artifacts_with_options(
+            super::BroadcastMutator::<B, T>::generate_se_artifacts_with_options(
                 self.se_options.clone(),
                 collection.schema(),
                 &doc_id.to_string(),
@@ -383,9 +380,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B, T> DocMutator for BroadcastBatchMutator<S, B, T>
+impl<B, T> DocMutator for BroadcastBatchMutator<B, T>
 where
-    S: Store + 'static,
     B: Blockstore + 'static,
     T: P2PTransport,
 {
@@ -705,9 +701,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B, T> MutationBatchController for BroadcastBatchMutator<S, B, T>
+impl<B, T> MutationBatchController for BroadcastBatchMutator<B, T>
 where
-    S: Store + 'static,
     B: Blockstore + 'static,
     T: P2PTransport,
 {

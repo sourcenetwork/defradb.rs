@@ -38,6 +38,8 @@ pub mod english_fulltext;
 mod english_fulltext;
 mod eq_iterator;
 mod fulltext;
+#[cfg(not(target_arch = "wasm32"))]
+mod fulltext_tokenizer;
 mod in_iterator;
 mod iterator;
 mod matcher;
@@ -54,6 +56,8 @@ pub use eq_iterator::ExactMatchIterator;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fulltext::parse_language;
 pub use fulltext::FullTextIndex;
+#[cfg(not(target_arch = "wasm32"))]
+pub use fulltext_tokenizer::{FullTextTokenizer, Language};
 pub use in_iterator::InIterator;
 pub use iterator::{Bound, IndexEntry, IndexIterator};
 pub use matcher::{

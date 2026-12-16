@@ -62,6 +62,24 @@ pub struct VectorIndex {
     replicated: bool,
 }
 
+/// Removes every stored key of vector index `index_id` over
+/// `collection_short_id`, without constructing an engine: what is deleted is
+/// named by a collection, an index and an epoch, so parameters a legacy
+/// definition may hold as invalid must not stand in the way.
+pub(crate) async fn clear_index_epoch<T>(
+    txn: &mut T,
+    collection_short_id: u32,
+    index_id: u32,
+) -> storage::corekv::Result<()>
+where
+    T: Reader + Writer + MaybeSend,
+{
+    KvNodeStore::new(txn, collection_short_id, index_id, LIVE_EPOCH)
+        .clear()
+        .await
+        .map_err(into_storage)
+}
+
 impl VectorIndex {
     /// Fails when the description is not a vector index, or carries parameters
     /// that would let one index creation do unbounded work.
@@ -464,6 +482,9 @@ impl CollectionIndex for VectorIndex {
         &self.desc
     }
 
+    /// The build's epoch keys. Its pending log lies outside this prefix, so
+    /// [`VectorIndex::remove_page`] rather than the prefix-only default is what
+    /// pages through every key.
     fn key_prefix(&self) -> Vec<u8> {
         storage::keys::datastore::vector_epoch_prefix(
             self.collection_short_id,
@@ -598,6 +619,24 @@ impl CollectionIndex for VectorIndex {
     {
         KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH)
             .clear()
+            .await
+            .map_err(into_storage)
+    }
+
+    /// Pages through the build's keys and then its pending log: the default,
+    /// which scans [`key_prefix`](CollectionIndex::key_prefix) alone, would
+    /// leave every pending entry behind on a drop or reindex.
+    async fn remove_page<T>(
+        &self,
+        txn: &mut T,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> storage::corekv::Result<(usize, Option<Vec<u8>>)>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH)
+            .remove_page(after, limit)
             .await
             .map_err(into_storage)
     }

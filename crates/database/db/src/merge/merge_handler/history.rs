@@ -259,9 +259,8 @@ async fn cleanup(
     Ok(more)
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     pub(super) async fn composite_was_applied(

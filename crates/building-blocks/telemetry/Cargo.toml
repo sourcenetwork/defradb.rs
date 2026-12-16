@@ -49,7 +49,7 @@ rapidhash.workspace = true
 regolith.workspace = true
 # OTLP exports go out on nuclei sockets (`src/transport.rs`), as tasks of
 # the network edge given to `init`.
-net = { path = "../../building-blocks/net", optional = true }
+net = { path = "../../building-blocks/net", default-features = false, features = ["client"], optional = true }
 edge = { path = "../../foundation/edge", optional = true }
 opentelemetry-http = { version = "0.33", default-features = false, optional = true }
 async-trait = { workspace = true, optional = true }

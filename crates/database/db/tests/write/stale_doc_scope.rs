@@ -14,12 +14,9 @@ use query::prepared::PreparedInputKind;
 use query::{QueryExecutor, QueryRequest, QueryResponse, QueryRunner};
 use std::sync::Arc;
 
-type Runner = QueryRunner<
-    LensedAutoCommitFetcher<storage::RegolithStore>,
-    DbTransactionRegistry<storage::RegolithStore>,
->;
+type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
 
-fn runner(db: &Arc<db::DB<storage::RegolithStore>>) -> Runner {
+fn runner(db: &Arc<db::DB>) -> Runner {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),
@@ -41,11 +38,7 @@ fn generates(input: &query::prepared::PreparedInputRequest) -> bool {
 
 /// Whether each head of `field` links an `Encryption` block, read from a
 /// fresh transaction.
-async fn heads_encrypted(
-    db: &db::DB<storage::RegolithStore>,
-    doc_id: &str,
-    field: &str,
-) -> Vec<bool> {
+async fn heads_encrypted(db: &db::DB, doc_id: &str, field: &str) -> Vec<bool> {
     let collection = db.require_collection("Secrets").unwrap().resolved_root_id();
     let txn = db.new_txn(true).await.unwrap();
     let systemstore = txn.systemstore().unwrap();

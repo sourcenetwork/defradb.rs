@@ -3,14 +3,12 @@ use std::sync::Arc;
 use cid::Cid;
 use defra_core::block::Encryption;
 use defra_core::merge::BlockMetadata;
-use storage::corekv::Store;
 
 use super::{DbMergeHandler, MergeError};
 use crate::database::spawn::spawn_task;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Fire-and-forget cross-peer DEK request for an encrypted field block

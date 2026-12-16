@@ -18,14 +18,61 @@ pub(super) const PROPERTIES: &[Property] = &[
         // fails: the cleanup reads the definition in its own transaction,
         // after the chunks, and deletes every declared ordered index's own
         // prefix, so no entry outlives the documents it named and no other
-        // collection's keys go with them.
+        // collection's keys go with them. The prefix deletes are one
+        // validated scan, so a key a writer lands behind the sweep reruns it
+        // rather than surviving it.
         family: "Collection truncate",
-        name: "INV_NoEntryForTruncatedDoc / INV_OtherCollectionIntact / LIVE_TruncateFinishes",
+        name: "INV_NoEntryForTruncatedDoc / INV_OtherCollectionIntact / INV_NoLateEntryAfterSweep / LIVE_TruncateFinishes",
         axis: Tla,
-        anchor: "crates/database/db/src/collection/ops/truncate/all.rs DB::truncate_all, DB::truncate_metadata_in; crates/database/db/src/definition/loader.rs get_collections_by_collection_id; crates/database/db/src/index/create.rs DB::stage_index_definition; crates/database/db/src/index/backfill.rs BackfillPage::index, DB::record_backfill_failure",
+        anchor: "crates/database/db/src/collection/ops/truncate/all.rs DB::truncate_all, DB::truncate_metadata_in; crates/database/db/src/collection/ops/mod.rs delete_prefix; crates/database/db/src/definition/loader.rs get_collections_by_collection_id; crates/database/db/src/index/create.rs DB::stage_index_definition; crates/database/db/src/index/backfill.rs BackfillPage::index, DB::record_backfill_failure",
         model_ref: "MC_TruncateIndexCleanup_{Green,Red_*}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "crates/database/db/tests/collection/truncate.rs an_index_entry_written_during_the_sweep_is_deleted_too",
+    },
+    Property {
+        family: "Collection truncate",
+        name: "INV_NoDeferredWorkForTruncatedDoc / INV_DeferredSurvivorIntact / LIVE_TruncateFinishes",
+        axis: Tla,
+        anchor: "crates/database/db/src/collection/ops/truncate/deferred.rs DB::truncate_deferred_indexes, DeferredPage::run; crates/database/db/src/index/deferred/cleanup.rs remove_page, log_page",
+        model_ref: "MC_TruncateIndexCleanup_{Green,Red_DropSurvivor,Red_LeaveStale,Red_NoResume,Red_StopOnNoRemoval}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/src/index/deferred/lifecycle_tests.rs cleanup_keeps_a_surviving_documents_deferred_work",
+    },
+    Property {
+        family: "Collection truncate",
+        name: "INV_DrainOnlyPlanned / INV_ShortSkippedDrainIsNoOp",
+        axis: Tla,
+        anchor: "crates/database/db/src/index/deferred/cleanup.rs log_page; crates/database/db/src/index/deferred/drain.rs plan, Plan::runs, Plan::only_renumbers, apply; crates/database/db/src/index/deferred/kind.rs DeferredIndex",
+        model_ref: "MC_TruncateIndexCleanup_{Green,Red_DenseRuns,Red_DenseCount}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/src/index/deferred/lifecycle_tests.rs cleanup_keeps_a_surviving_documents_deferred_work",
+    },
+    Property {
+        family: "Collection truncate",
+        name: "INV_EmptyCorpus",
+        axis: Tla,
+        anchor: "crates/database/db/src/collection/ops/truncate/all.rs DB::truncate_metadata_in; crates/engine/storage/src/index/fulltext.rs FullTextIndex::prefix_for",
+        model_ref: "MC_TruncateIndexCleanup_{Green,Red_OmitCorpus}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/truncate_deferred_indexes.rs full_truncate_resets_fulltext_and_vector_search",
+    },
+    Property {
+        family: "Collection truncate",
+        name: "INV_EmptyVectorEpoch",
+        axis: Tla,
+        anchor: "crates/database/db/src/collection/ops/truncate/all.rs DB::truncate_metadata_in; crates/database/db/src/index/vector/index.rs clear_index_epoch; crates/database/db/src/index/vector/store/kv.rs KvNodeStore::clear",
+        model_ref: "MC_TruncateIndexCleanup_{Green,Red_OmitVectorEpoch}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/collection/truncate.rs truncate_clears_fulltext_and_vector_index_families",
+    },
+    Property {
+        family: "Collection truncate",
+        name: "IndexMaintenance.Truncate.mem_clearCorpus / mem_clearEpoch — a search sweep removes only keys of the targeted corpus or vector epoch",
+        axis: Lean,
+        anchor: "crates/database/db/src/collection/ops/truncate/all.rs DB::truncate_metadata_in; crates/engine/storage/src/index/fulltext.rs FullTextIndex::prefix_for; crates/database/db/src/index/vector/store/kv.rs KvNodeStore::clear",
+        model_ref: "IndexMaintenance (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/collection/truncate.rs truncate_clears_fulltext_and_vector_index_families",
     },
     Property {
         // An unfiltered truncate while clients update the collection: every

@@ -4,7 +4,6 @@ use rapidhash::{HashSetExt, RapidHashSet};
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
-use storage::corekv::Store;
 use storage::index::IndexIterator;
 
 use crate::collection::loader::get_collection_with_lazy_load_query;
@@ -14,10 +13,7 @@ use crate::read::seek::apply_cursor_seek_to_iterator;
 
 use super::LensedDocFetcher;
 
-impl<S> LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedDocFetcher {
     /// Count the index entries `params` would visit, stopping at `cap`.
     pub(super) async fn estimate_index_scan_inner(
         &self,
@@ -123,13 +119,18 @@ where
         collection_name: &'a str,
         params: &'a IndexScanParams,
     ) -> MaybeBoxFuture<'a, query::error::Result<query::fetcher::IndexScanResult>> {
-        Box::pin(self.get_by_index_scan_inner(collection_name, params))
+        Box::pin(async move {
+            let mut budget = workers::Budget::new(crate::read::doc::INDEX_SCAN_BUDGET);
+            self.get_by_index_scan_inner(collection_name, params, &mut budget)
+                .await
+        })
     }
 
     async fn get_by_index_scan_inner(
         &self,
         collection_name: &str,
         params: &IndexScanParams,
+        budget: &mut workers::Budget,
     ) -> query::error::Result<query::fetcher::IndexScanResult> {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
@@ -173,6 +174,7 @@ where
             limit: Option<u64>,
             offset: u64,
             value_filter: Option<&query::planner::index_selection::ScanValueFilter>,
+            budget: &mut workers::Budget,
         ) -> Result<(Vec<u64>, u64), query::error::QueryError>
         where
             I: IndexIterator,
@@ -181,11 +183,15 @@ where
             let mut skipped = 0u64;
             let mut total_iterated = 0u64;
 
-            while let Some(entry) = iter
-                .next()
-                .await
-                .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
-            {
+            loop {
+                budget.spend(1).await;
+                let Some(entry) = iter
+                    .next()
+                    .await
+                    .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
+                else {
+                    break;
+                };
                 total_iterated += 1;
 
                 if let Some(filter) = value_filter {
@@ -223,7 +229,7 @@ where
                     .await
                     .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 // The full equal-key set, so indexFetches counts every entry; its page is cut below.
-                let (ids, n) = collect_with_limit(&mut iter, None, 0, vf).await?;
+                let (ids, n) = collect_with_limit(&mut iter, None, 0, vf, budget).await?;
                 (ids, n)
             }
             IndexScanType::InScan {
@@ -246,7 +252,7 @@ where
                             .get(&datastore, &key_values)
                             .await
                             .map_err(|e| index_read_query_error(e, Some("index error")))?;
-                        iter.collect_all().await.map_err(|e| {
+                        iter.collect_all_with_budget(budget).await.map_err(|e| {
                             index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     } else if is_composite {
@@ -254,7 +260,7 @@ where
                             .scan_prefix(&datastore, std::slice::from_ref(value), false)
                             .await
                             .map_err(|e| index_read_query_error(e, Some("index error")))?;
-                        iter.collect_all().await.map_err(|e| {
+                        iter.collect_all_with_budget(budget).await.map_err(|e| {
                             index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     } else {
@@ -262,7 +268,7 @@ where
                             .get(&datastore, std::slice::from_ref(value))
                             .await
                             .map_err(|e| index_read_query_error(e, Some("index error")))?;
-                        iter.collect_all().await.map_err(|e| {
+                        iter.collect_all_with_budget(budget).await.map_err(|e| {
                             index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     };
@@ -290,7 +296,7 @@ where
                     short_id,
                 )
                 .await?;
-                let (ids, n) = collect_with_limit(&mut iter, limit, offset, vf).await?;
+                let (ids, n) = collect_with_limit(&mut iter, limit, offset, vf, budget).await?;
                 (ids, n)
             }
             IndexScanType::RangeScan {
@@ -316,7 +322,7 @@ where
                     short_id,
                 )
                 .await?;
-                let (ids, n) = collect_with_limit(&mut iter, limit, offset, vf).await?;
+                let (ids, n) = collect_with_limit(&mut iter, limit, offset, vf, budget).await?;
                 (ids, n)
             }
             IndexScanType::OrScan { branches } => {
@@ -326,6 +332,7 @@ where
                 let mut all_doc_ids = Vec::new();
                 let mut total_raw_fetches = 0u64;
                 for branch in branches {
+                    budget.spend(1).await;
                     let branch_params = IndexScanParams {
                         index_name: params.index_name.clone(),
                         scan_type: branch.clone(),
@@ -334,10 +341,14 @@ where
                         value_filter: None,
                         cursor_seek: None,
                     };
-                    let branch_result = self
-                        .get_by_index_scan_impl(collection_name, &branch_params)
-                        .await?;
-                    total_raw_fetches += branch_result.raw_fetches();
+                    let branch_result = Box::pin(self.get_by_index_scan_inner(
+                        collection_name,
+                        &branch_params,
+                        budget,
+                    ))
+                    .await?;
+                    let raw_fetches = branch_result.raw_fetches();
+                    total_raw_fetches += raw_fetches;
                     all_doc_ids.extend(branch_result.doc_ids().iter().cloned());
                 }
                 let mut seen = RapidHashSet::new();
@@ -360,11 +371,12 @@ where
             .collect();
 
         let bound = crate::read::index_order::resolve_bound(&params.scan_type, offset, limit);
-        let resolved = crate::docid::map::resolve_doc_id_pairs(&systemstore, &doc_short_ids, bound)
-            .await
-            .map_err(|e| {
-                query::error::QueryError::execution(format!("doc ID resolution error: {}", e))
-            })?;
+        let resolved =
+            crate::docid::map::resolve_doc_id_pairs(&systemstore, &doc_short_ids, bound, budget)
+                .await
+                .map_err(|e| {
+                    query::error::QueryError::execution(format!("doc ID resolution error: {}", e))
+                })?;
         let short_ids_by_public = resolved
             .iter()
             .cloned()
