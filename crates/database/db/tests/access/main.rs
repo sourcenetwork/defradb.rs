@@ -8,6 +8,7 @@ mod dac_bypass_writes;
 mod dac_policy;
 mod definition_sync;
 mod documents;
+mod exchange;
 mod key_binding;
 mod nac_toggle_race;
 mod policy_store;

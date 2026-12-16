@@ -148,7 +148,7 @@ pub(super) async fn document(node: &Node, byte: u8, salt: u64) -> String {
     db::block::builder::derive_doc_id(&cid)
 }
 
-fn create(node: &Node, doc: &str) -> ActionBody {
+pub(super) fn create(node: &Node, doc: &str) -> ActionBody {
     ActionBody::Create(CreateBody {
         object: doc.to_owned(),
         collection: node.collection.clone(),
@@ -156,7 +156,7 @@ fn create(node: &Node, doc: &str) -> ActionBody {
     })
 }
 
-fn tuple(doc: &str, relation: &str, byte: u8) -> TupleBody {
+pub(super) fn tuple(doc: &str, relation: &str, byte: u8) -> TupleBody {
     TupleBody {
         object: doc.to_owned(),
         relation: relation.to_owned(),
@@ -164,7 +164,7 @@ fn tuple(doc: &str, relation: &str, byte: u8) -> TupleBody {
     }
 }
 
-async fn reads(node: &Node, byte: u8, doc: &str) -> bool {
+pub(super) async fn reads(node: &Node, byte: u8, doc: &str) -> bool {
     node.acp
         .check_doc_access(
             &Identity::Authenticated(Did::new(did(byte)).unwrap()),
@@ -187,7 +187,7 @@ async fn states(node: &Node) -> Vec<(String, OperationState)> {
         .collect()
 }
 
-async fn state_of(node: &Node, cid: &Cid) -> OperationState {
+pub(super) async fn state_of(node: &Node, cid: &Cid) -> OperationState {
     states(node)
         .await
         .into_iter()

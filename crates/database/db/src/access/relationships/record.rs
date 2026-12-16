@@ -77,6 +77,7 @@ pub(crate) async fn record(
         match place(stores, policy_id, &verified, received).await? {
             Placed::Held(held) => {
                 store::put(stores, policy_id, &verified.cid, blocks, &held, true).await?;
+                store::release(stores, policy_id, &verified.cid).await?;
                 stored.push(verified.cid);
                 fresh.push(Fresh {
                     cid: verified.cid,
