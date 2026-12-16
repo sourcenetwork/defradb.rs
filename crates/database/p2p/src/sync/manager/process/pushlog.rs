@@ -412,29 +412,37 @@ where
             return Err(p2p_err);
         }
 
-        // `awaits_block` propagates an inconclusive read as a retryable
-        // deferral, not as evidence that the block is unrelated.
-        let mut retained = false;
-        if !cheap && !self.awaits_block(cid, &msg.collection_id).await? {
-            // A quarantined root is absent from the live view. Only the
-            // registration transaction can decide whether it still owns a slot.
-            retained = announced_block_kind != AnnouncedBlockKind::Descendant
-                && self.has_quarantine_evidence(cid).await?;
-            if !retained {
-                self.diagnostics.record_pending_dag_capacity_shed();
-                tracing::warn!(
-                    cid = %cid,
-                    doc_id = %msg.doc_id,
-                    collection_id = %msg.collection_id,
-                    source_peer = ?sender_peer,
-                    max = self.max_pending_dags,
-                    "Pending DAGs at capacity, shedding unawaited PushLog"
-                );
-                return Err(Error::PendingDagCapacity {
-                    max: self.max_pending_dags,
-                });
+        // An unrelated unreadable root must not veto a retained head's
+        // registration attempt. Only the store can confirm its paid slot.
+        // A confirmed waiter still follows the live path below.
+        let retained = if cheap {
+            false
+        } else {
+            let evidence = if announced_block_kind == AnnouncedBlockKind::Descendant {
+                Ok(false)
+            } else {
+                self.has_quarantine_evidence(cid).await
+            };
+            match (self.awaits_block(cid, &msg.collection_id).await, evidence) {
+                (Ok(true), _) => false,
+                (Ok(false) | Err(Error::PendingDagLookupInconclusive), Ok(true)) => true,
+                (Err(error), _) | (Ok(false), Err(error)) => return Err(error),
+                (Ok(false), Ok(false)) => {
+                    self.diagnostics.record_pending_dag_capacity_shed();
+                    tracing::warn!(
+                        cid = %cid,
+                        doc_id = %msg.doc_id,
+                        collection_id = %msg.collection_id,
+                        source_peer = ?sender_peer,
+                        max = self.max_pending_dags,
+                        "Pending DAGs at capacity, shedding unawaited PushLog"
+                    );
+                    return Err(Error::PendingDagCapacity {
+                        max: self.max_pending_dags,
+                    });
+                }
             }
-        }
+        };
 
         // Store the block (marked as unmerged in P2P mode)
         if let Err(e) = self
