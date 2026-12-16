@@ -31,14 +31,11 @@ fn failed(error: &dyn std::fmt::Display) -> query::error::QueryError {
 impl BaseHeads {
     /// The heads of `doc_ids`' documents, read at one snapshot. A document
     /// not found here is read by its attempt.
-    pub(crate) async fn read<S>(
-        db: &crate::database::DB<S>,
+    pub(crate) async fn read(
+        db: &crate::database::DB,
         collection: &Collection,
         doc_ids: &[DocID],
-    ) -> query::error::Result<Self>
-    where
-        S: storage::corekv::Store + 'static,
-    {
+    ) -> query::error::Result<Self> {
         let txn = db.new_txn(true).await.map_err(|error| failed(&error))?;
         let mut heads = RapidHashMap::default();
         {
@@ -65,15 +62,12 @@ impl BaseHeads {
     /// [`Self::read`] when `context` signs its blocks. An unsigned block
     /// need not be the same in every pass, so nothing is read here and each
     /// attempt reads the heads in its own transaction.
-    pub(crate) async fn read_if_signed<S>(
-        db: &crate::database::DB<S>,
+    pub(crate) async fn read_if_signed(
+        db: &crate::database::DB,
         collection: &Collection,
         doc_ids: &[DocID],
         context: &defra_core::RequestContext,
-    ) -> query::error::Result<Self>
-    where
-        S: storage::corekv::Store + 'static,
-    {
+    ) -> query::error::Result<Self> {
         if context.signing().is_none() {
             return Ok(Self(RapidHashMap::default()));
         }
@@ -83,14 +77,11 @@ impl BaseHeads {
     /// The canonical ID of `doc_id`'s document and the heads its update
     /// builds on, read at one snapshot. A document that is not there is
     /// [`query::error::QueryError::document_not_found`].
-    pub(crate) async fn read_identified<S>(
-        db: &crate::database::DB<S>,
+    pub(crate) async fn read_identified(
+        db: &crate::database::DB,
         collection: &Collection,
         doc_id: &DocID,
-    ) -> query::error::Result<(DocID, Self)>
-    where
-        S: storage::corekv::Store + 'static,
-    {
+    ) -> query::error::Result<(DocID, Self)> {
         let txn = db.new_txn(true).await.map_err(|error| failed(&error))?;
         let read: query::error::Result<(DocID, Self)> = async {
             let systemstore = txn.systemstore().map_err(|error| failed(&error))?;

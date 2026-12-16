@@ -6,7 +6,7 @@ use storage::keys::datastore::ViewCacheKey;
 use storage::RegolithStore;
 
 struct OverlappingRefresh {
-    store: Arc<RegolithStore>,
+    store: Arc<storage::DynStore>,
     shorter: ReplaceViewCache,
     longer: Option<ReplaceViewCache>,
 }

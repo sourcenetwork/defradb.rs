@@ -13,6 +13,6 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/entry-points/cli/src/config/sections.rs NetConfig::pinc_bind, NetConfig::DEFAULT_PINC_PORT; crates/entry-points/defra-node/src/config.rs PincConfig::bind; crates/entry-points/ffi/src/node/transport.rs pinc",
         model_ref: "PincBindPort (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/cli/tests/config_sections_tests.rs test_net_config_defaults; crates/entry-points/ffi/src/node/transport.rs the_default_binds_loopback_on_a_port_the_os_picks; tools/integration-test/tests/testo/net/pinc_bind.rs a_cli_node_restarted_on_the_default_port_is_reached_by_its_replicator, a_node_that_names_no_bind_binds_loopback",
+        bound_by: "crates/entry-points/cli/tests/integration/config_sections_tests.rs test_net_config_defaults; crates/entry-points/ffi/src/node/transport.rs the_default_binds_loopback_on_a_port_the_os_picks; tools/integration-test/tests/testo/net/pinc_bind.rs a_cli_node_restarted_on_the_default_port_is_reached_by_its_replicator, a_node_that_names_no_bind_binds_loopback",
     },
 ];

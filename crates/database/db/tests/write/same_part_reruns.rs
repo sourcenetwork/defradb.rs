@@ -126,7 +126,7 @@ impl RetryAttemptFn for WatchedAttempt {
 
 struct Node {
     store: Arc<RegolithStore>,
-    db: Arc<DB<PausingStore>>,
+    db: Arc<DB>,
     queries: Arc<dyn QueryExecutor>,
     gate: Arc<Gate>,
     id: String,

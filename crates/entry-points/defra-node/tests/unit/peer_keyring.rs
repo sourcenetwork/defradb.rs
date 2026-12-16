@@ -49,7 +49,7 @@ fn keyring_marker_rejects_missing_and_replaced_backends() {
     .unwrap()
 }
 
-fn store() -> Peerstore<storage::RegolithStore> {
+fn store() -> Peerstore {
     Peerstore::new(Arc::new(storage::RegolithStore::in_memory().unwrap()))
 }
 

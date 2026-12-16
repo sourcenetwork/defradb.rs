@@ -65,8 +65,8 @@ fn stranger_did() -> Did {
 }
 
 async fn open_db_with_acp() -> (
-    Arc<DB<RegolithStore>>,
-    Arc<ZanzibarDocumentACP<PersistentZanzibarStore<RegolithStore>>>,
+    Arc<DB>,
+    Arc<ZanzibarDocumentACP<PersistentZanzibarStore>>,
     String,
 ) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -941,7 +941,7 @@ impl RawDocStream for FaultyRawStream {
 /// raw streams while counting every raw admission attempt and any Volcano
 /// fallback read.
 struct FaultInjectingFetcher {
-    inner: LensedAutoCommitFetcher<RegolithStore>,
+    inner: LensedAutoCommitFetcher,
     fault: Arc<std::sync::atomic::AtomicU8>,
     fallback_reads: Arc<AtomicUsize>,
     raw_attempts: Arc<AtomicUsize>,

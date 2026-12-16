@@ -12,7 +12,7 @@ pub(crate) struct DocumentAcpSetup {
     pub vera_acp: Option<Arc<vera::VeraDocumentACP>>,
     /// The gate used by the node’s settlement and cleanup tasks.
     #[cfg(feature = "vera")]
-    pub redrive: Option<Arc<acp::ExternalDocumentAcp<storage::RegolithStore>>>,
+    pub redrive: Option<Arc<acp::ExternalDocumentAcp>>,
     /// The Vera node started for document ACP; the node stops it on shutdown.
     #[cfg(feature = "embedded-vera")]
     pub embedded_vera: Option<vera_embedded::HostedNode>,

@@ -12,10 +12,7 @@ use crate::error::{Error, Result};
 use crate::DB;
 
 /// Remove only indexes whose decoded key and definition establish an orphan.
-pub(crate) async fn repair_orphaned_collection_version_indexes<S>(db: &DB<S>) -> Result<usize>
-where
-    S: Store,
-{
+pub(crate) async fn repair_orphaned_collection_version_indexes(db: &DB) -> Result<usize> {
     let attempt = RepairAttempt {
         crdts: db.crdts().clone(),
     };

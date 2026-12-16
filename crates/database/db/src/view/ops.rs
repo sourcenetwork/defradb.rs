@@ -10,7 +10,7 @@ use schema::CollectionSelector;
 use schema::CollectionVersion;
 use std::sync::Arc;
 use std::time::Duration;
-use storage::corekv::{transact, Store};
+use storage::corekv::transact;
 #[cfg(not(target_arch = "wasm32"))]
 use web_time::Instant;
 
@@ -96,18 +96,12 @@ fn legacy_downsample_refresh_interval(raw: &str) -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Refresh all materialized views matching the options.
     ///
     /// Clears and rebuilds the view cache for each materialized view the
     /// options select. Without options, every materialized view is refreshed.
-    pub async fn refresh_views(&self, options: CollectionSelector) -> Result<()>
-    where
-        S: 'static,
-    {
+    pub async fn refresh_views(&self, options: CollectionSelector) -> Result<()> {
         let collections = if options.needs_all_versions() {
             self.get_all_collection_versions().await?
         } else {
@@ -168,10 +162,7 @@ where
     /// every 250 ms on its worker's deadline queue until it is aborted or its
     /// worker stops.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_scheduled_view_refresh_task(self: Arc<Self>) -> crate::Background
-    where
-        S: 'static,
-    {
+    pub fn start_scheduled_view_refresh_task(self: Arc<Self>) -> crate::Background {
         let pool = self.pool().cloned();
         workers::spawn_background(pool.as_ref(), "db::view_refresh", move || async move {
             let mut schedules: RapidHashMap<String, ScheduledViewState> = RapidHashMap::new();
@@ -251,10 +242,7 @@ where
     ///
     /// This executes the view's underlying query and stores the results in the cache.
     /// We temporarily set is_materialized=false to execute the live query.
-    async fn build_view_cache(&self, collection: &CollectionVersion) -> Result<()>
-    where
-        S: 'static,
-    {
+    async fn build_view_cache(&self, collection: &CollectionVersion) -> Result<()> {
         let query_source = match &collection.query {
             Some(qs) => qs,
             None => return Ok(()),

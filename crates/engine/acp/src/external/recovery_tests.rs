@@ -132,7 +132,7 @@ impl DocumentACP for Provider {
     }
 }
 
-type Gate = ExternalDocumentAcp<RegolithStore>;
+type Gate = ExternalDocumentAcp;
 
 fn gate_over(provider: Provider) -> (Arc<RegolithStore>, Gate) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());

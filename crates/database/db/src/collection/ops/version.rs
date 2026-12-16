@@ -85,10 +85,7 @@ pub(crate) async fn registered_name_for_collection(
     Ok(inactive_binding)
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// [`Self::set_active_collection_version_as`] in [`defra_core::RequestContext::ambient`].
     pub async fn set_active_collection_version(self: &Arc<Self>, version_id: &str) -> Result<()> {
         self.set_active_collection_version_as(&defra_core::RequestContext::ambient(), version_id)
@@ -163,7 +160,7 @@ where
 
     pub(crate) async fn stage_active_collection_version(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &defra_core::RequestContext,
         version_id: &str,
         inputs: Option<&PreparedInputMemo>,
@@ -560,10 +557,7 @@ fn is_ancestor_version(
     false
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Get a collection by version ID from the cache.
     ///
     /// This searches the in-memory cache for a collection with the given version ID.
@@ -620,7 +614,7 @@ where
     /// Get all collection versions visible in a transaction snapshot.
     pub(crate) async fn get_all_collection_versions_with_txn(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
     ) -> Result<Vec<CollectionVersion>> {
         let mut versions = Vec::new();
         let prefix = CollectionKey::collection_prefix();
@@ -747,7 +741,7 @@ where
     /// Deletes a version and stages its in-memory publication for commit.
     async fn delete_collection_version_with_txn(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         version_id: &str,
         also_deleting: &[String],
     ) -> Result<DeletedVersion> {
@@ -996,7 +990,7 @@ where
     async fn check_versions_patch_access_in_txn(
         &self,
         context: &defra_core::RequestContext,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         all_versions: &[CollectionVersion],
         version_ids: &[String],
     ) -> Result<()> {
@@ -1108,7 +1102,7 @@ where
     /// (`defra.acp.nac_collection_scope.batches`).
     pub(crate) async fn delete_collection_versions_batch_with_txn(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         context: &defra_core::RequestContext,
         version_ids: Vec<String>,
     ) -> Result<Vec<DeletedVersion>> {
@@ -1238,7 +1232,7 @@ where
     ///
     async fn clear_removed_versions_relations(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         deleted: &[DeletedVersion],
     ) -> Result<()> {
         let mut collection_ids: Vec<String> = Vec::new();
@@ -1260,7 +1254,7 @@ where
     /// Check if a collection has any documents in the datastore, read in `txn`.
     pub(crate) async fn collection_has_data_with_txn(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         version: &schema::CollectionVersion,
     ) -> Result<bool> {
         if !version.is_materialized {

@@ -10,7 +10,7 @@ use super::{SyncCoordinator, NON_AUTHORITATIVE_BROADCAST_TASK_LIMIT};
 use crate::network::Network;
 use crate::sync::{BroadcastResult, SyncConfig};
 
-type Coordinator = Arc<SyncCoordinator<DefraBlockstore<RegolithStore>, NoopTransport>>;
+type Coordinator = Arc<SyncCoordinator<DefraBlockstore, NoopTransport>>;
 
 /// The bytes of pending gossip the room-bounded tests allow.
 const ROOM: usize = 1_000;

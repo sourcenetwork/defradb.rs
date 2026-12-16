@@ -16,7 +16,7 @@ pub(super) struct P2PTasks {
 /// Servers and background tasks produced by store/server initialization.
 pub(super) struct ServerSetup {
     /// Closed last: it stops the worker pool, then closes the store.
-    pub database: Arc<db::DB<storage::DynStore>>,
+    pub database: Arc<db::DB>,
     pub p2p_tasks: Option<P2PTasks>,
     /// Stopped once in-flight requests have drained.
     pub compiled_queries: Option<db::compiled_queries::CompiledQueries>,
@@ -47,7 +47,7 @@ pub(super) struct ServerSetup {
 pub struct Node {
     pub(super) config: Config,
     /// The database, whose close stops the worker pool and then the store.
-    pub(super) database: Arc<db::DB<storage::DynStore>>,
+    pub(super) database: Arc<db::DB>,
     pub(super) p2p_tasks: Option<P2PTasks>,
     pub(super) compiled_queries: Option<db::compiled_queries::CompiledQueries>,
     pub(super) compiled_query_sharing: Option<edge::Service>,

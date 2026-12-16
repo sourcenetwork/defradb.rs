@@ -1,12 +1,11 @@
 use std::sync::Arc;
 
 use db::DB;
-use storage::RegolithStore;
 
 const SDL: &str = "type Article { title: String body: String @chunk(maxChars: 64) }";
 const CHUNKS: &str = "Article__body_chunk";
 
-async fn fresh() -> Arc<DB<RegolithStore>> {
+async fn fresh() -> Arc<DB> {
     let (db, _bus) = crate::common::fixture::make_test_db_with_bus().await;
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
@@ -14,7 +13,7 @@ async fn fresh() -> Arc<DB<RegolithStore>> {
     db
 }
 
-async fn version_id(db: &Arc<DB<RegolithStore>>, name: &str) -> String {
+async fn version_id(db: &Arc<DB>, name: &str) -> String {
     db.get_all_collection_versions()
         .await
         .unwrap()

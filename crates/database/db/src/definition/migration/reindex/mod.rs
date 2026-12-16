@@ -41,8 +41,6 @@ pub(crate) use task::ReindexBackoff;
 
 use std::sync::Arc;
 
-use storage::corekv::Store;
-
 use crate::definition::loader::get_collections_by_collection_id;
 use crate::error::{Error, Result};
 use crate::index::pages::PAGE_ITEMS;
@@ -52,10 +50,7 @@ pub use owed::ReindexReport;
 pub(crate) use owed::{owe_reindex, owed_failure, owed_status, reindex_owed};
 use page::{ReindexPage, Step};
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Whether a schema change leaves `collection`'s secondary indexes to
     /// rebuild: it has indexes and, for a migration (`migration_destination`),
     /// the active version's history contains the migration's destination, an

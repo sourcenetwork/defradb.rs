@@ -292,6 +292,13 @@ Inside a transaction, `UpdateDoc`, update-with-filter and `DeleteDoc` operate on
 
 A collection patch that adds, removes or modifies a secondary index, or changes a vector index's metric, fails with `collection indexes cannot be mutated`.
 
+# `defra.index.fulltext.patch-immutable`: Collection patches preserve full-text indexes
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["index::patch_fulltext::a_patch_cannot_rewrite_a_fulltext_index", "index::patch_fulltext::a_patch_cannot_add_a_fulltext_index", "index::patch_fulltext::a_lensed_rename_preserves_fulltext_analysis"]
+
+A collection patch that adds or removes a `FullTextIndexes` entry, points it at another field or changes its `Language`, `K1` or `B` fails with `collection full-text indexes cannot be mutated. CollectionID: <version ID>`. The original index remains searchable. A lensed field rename carries the index to the new name without changing its settings. Declare an index with `@fulltext` at creation or use `NewIndex` to add one later.
+
 # `defra.txn.docs.unique-filter-read`: A query through a unique index does not fail its transaction's commit
 
 - **Parents:** ["go.txn.docs"]

@@ -36,8 +36,8 @@ fn acting(value: &str) -> RequestContext {
 /// A node whose NAC manager is bound to the database's store, as the real
 /// node wires it, so a write in a database transaction lands in it.
 struct Node {
-    db: Arc<DB<RegolithStore>>,
-    nac: Arc<NacManager<PersistentZanzibarStore<RegolithStore>>>,
+    db: Arc<DB>,
+    nac: Arc<NacManager<PersistentZanzibarStore>>,
 }
 
 async fn node(config: NacConfig) -> Node {

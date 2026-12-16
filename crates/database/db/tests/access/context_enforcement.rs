@@ -16,7 +16,7 @@ fn acting(did: &str) -> RequestContext {
     RequestContext::default().with_identity(Some(did.to_string()))
 }
 
-async fn guarded_db() -> DB<RegolithStore> {
+async fn guarded_db() -> DB {
     let store = Arc::new(MemoryZanzibarStore::new());
     let manager = Arc::new(NacManager::new(
         store,

@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [package.metadata.cargo-machete]
-ignored = ["bytes", "futures", "getrandom", "rand", "serde_bytes", "serde_ipld_dagcbor"]
+ignored = ["bytes", "futures", "rand", "serde_bytes", "serde_ipld_dagcbor"]
 
 [lib]
 bench = false
@@ -81,9 +81,6 @@ regolith = { workspace = true }
 # File system
 dirs = "7.0"
 
-# Random number generation
-getrandom = "0.2"
-
 # Hex encoding/decoding
 hex = "0.4"
 
@@ -98,8 +95,8 @@ serde_ipld_dagcbor = { workspace = true }
 serde_bytes = { workspace = true }
 
 # HTTP client for CLI client commands, and the hub's diagnostics server.
-# HTTP on nuclei sockets.
-net = { path = "../../building-blocks/net" }
+# HTTP on nuclei sockets; gRPC stays off unless the optional `orbis` feature enables it.
+net = { path = "../../building-blocks/net", default-features = false, features = ["client", "server", "http2"] }
 axum.workspace = true
 
 # URL parsing

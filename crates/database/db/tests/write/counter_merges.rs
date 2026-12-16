@@ -33,12 +33,12 @@ fn tally(kind: CType) -> CollectionVersion {
     parsed(&tally_sdl(kind))
 }
 
-async fn open() -> (Arc<RegolithStore>, Arc<DB<RegolithStore>>, DocID) {
+async fn open() -> (Arc<RegolithStore>, Arc<DB>, DocID) {
     open_with(CType::PnCounter).await
 }
 
 /// One document at `count: 0`, its counter of `kind`.
-async fn open_with(kind: CType) -> (Arc<RegolithStore>, Arc<DB<RegolithStore>>, DocID) {
+async fn open_with(kind: CType) -> (Arc<RegolithStore>, Arc<DB>, DocID) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), &tally_sdl(kind))
@@ -63,12 +63,7 @@ fn conflicts(store: &RegolithStore) -> u64 {
         .conflicts
 }
 
-async fn increment(
-    mutator: &AutoCommitMutator<RegolithStore>,
-    doc_id: &DocID,
-    by: i64,
-    kind: CType,
-) {
+async fn increment(mutator: &AutoCommitMutator, doc_id: &DocID, by: i64, kind: CType) {
     let mut doc = Document::with_id(doc_id.clone(), tally(kind));
     doc.edit(
         "count".to_string(),
@@ -81,7 +76,7 @@ async fn increment(
         .expect("an increment commits");
 }
 
-async fn read(db: &Arc<DB<RegolithStore>>) -> Document {
+async fn read(db: &Arc<DB>) -> Document {
     let mut docs = LensedAutoCommitFetcher::new(db.clone())
         .get_all("Tally")
         .await

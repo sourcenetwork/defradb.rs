@@ -8,13 +8,13 @@ use query::QueryExecutor;
 use crate::db_impls::DbSchemaOps;
 use crate::{Error, Node, Result};
 
-pub(crate) type Database = Arc<db::DB<storage::RegolithStore>>;
+pub(crate) type Database = Arc<db::DB>;
 
 /// What an operation reads and writes, and where it runs.
 #[derive(Clone)]
 pub(crate) struct NodeOps {
     pub(crate) database: Database,
-    pub(crate) txn_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+    pub(crate) txn_registry: Arc<db::DbTransactionRegistry>,
     pub(crate) runner: Arc<dyn QueryExecutor>,
     pub(crate) schema_ops: DbSchemaOps,
     pub(crate) document_acp: Arc<dyn acp::DocumentACP>,

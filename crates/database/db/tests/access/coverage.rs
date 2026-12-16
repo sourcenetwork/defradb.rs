@@ -14,7 +14,7 @@ use acp::nac::NodePermission;
 use acp::nac::NodePermission::*;
 
 /// The operation's raw DB method(s) call `check_node_access`, so even a direct
-/// `DB<S>` handle holder is gated (no bypass). Verified locations:
+/// `DB` handle holder is gated (no bypass). Verified locations:
 /// - `CollectionPatch`: gated on the raw DB methods (`create_collection`/
 ///   `add_collection`/`delete_collection`/`delete_collections`/
 ///   `delete_collection_version`/`delete_collection_versions_batch`/

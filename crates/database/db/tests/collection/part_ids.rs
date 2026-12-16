@@ -17,7 +17,8 @@ use storage::RegolithStore;
 
 use crate::common::counting_store::CountingStore;
 
-type CountingDb = Arc<DB<CountingStore<RegolithStore>>>;
+type CountingDb = Arc<DB>;
+type TestStore = Arc<CountingStore<RegolithStore>>;
 
 const COLLECTION_SDL: &str = "type Parted { left: Int right: Int }";
 
@@ -25,8 +26,9 @@ fn collection() -> CollectionVersion {
     parsed(COLLECTION_SDL)
 }
 
-async fn seeded() -> (CountingDb, DocID) {
-    let db = Arc::new(DB::new(CountingStore::new(RegolithStore::in_memory().unwrap())).unwrap());
+async fn seeded() -> (CountingDb, TestStore, DocID) {
+    let store = Arc::new(CountingStore::new(RegolithStore::in_memory().unwrap()));
+    let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), COLLECTION_SDL)
         .await
         .unwrap();
@@ -37,7 +39,7 @@ async fn seeded() -> (CountingDb, DocID) {
         )
         .await
         .unwrap();
-    (db, created.doc_id)
+    (db, store, created.doc_id)
 }
 
 async fn update_in_explicit_txn(db: &CountingDb, doc_id: &DocID, field: &str, value: i64) {
@@ -58,7 +60,7 @@ async fn update_in_explicit_txn(db: &CountingDb, doc_id: &DocID, field: &str, va
 #[test]
 fn an_update_reads_its_part_id_map_at_most_once() {
     workers::block_on(async {
-        let (db, doc_id) = seeded().await;
+        let (db, store, doc_id) = seeded().await;
         let version = db
             .get_collection("Parted")
             .unwrap()
@@ -69,10 +71,9 @@ fn an_update_reads_its_part_id_map_at_most_once() {
         part_key.extend_from_slice(format!("/parts/{version}").as_bytes());
 
         for (field, value) in [("left", 1), ("right", 2)] {
-            db.store().take_point_keys();
+            store.take_point_keys();
             update_in_explicit_txn(&db, &doc_id, field, value).await;
-            let reads = db
-                .store()
+            let reads = store
                 .take_point_keys()
                 .iter()
                 .filter(|key| **key == part_key)
@@ -89,7 +90,7 @@ fn an_update_reads_its_part_id_map_at_most_once() {
 #[test]
 fn an_update_reads_the_document_heads_with_one_point_read() {
     workers::block_on(async {
-        let (db, doc_id) = seeded().await;
+        let (db, store, doc_id) = seeded().await;
         let collection = db.get_collection("Parted").unwrap().unwrap();
         let txn = db.new_txn(true).await.unwrap();
         let short_id = collection
@@ -102,11 +103,10 @@ fn an_update_reads_the_document_heads_with_one_point_read() {
         set_key.extend_from_slice(&HeadstoreDocSetKey::new(short_id).bytes());
         let heads_prefix = [Namespace::Headstore.prefix(), b'/', b'd', b'/'];
 
-        db.store().take_point_keys();
-        db.store().take_scan_prefixes();
+        store.take_point_keys();
+        store.take_scan_prefixes();
         update_in_explicit_txn(&db, &doc_id, "left", 1).await;
-        let reads = db
-            .store()
+        let reads = store
             .take_point_keys()
             .iter()
             .filter(|key| **key == set_key)
@@ -115,8 +115,7 @@ fn an_update_reads_the_document_heads_with_one_point_read() {
             reads, 1,
             "an update read its document's head set {reads} times"
         );
-        let scans = db
-            .store()
+        let scans = store
             .take_scan_prefixes()
             .iter()
             .filter(|prefix| prefix.starts_with(&heads_prefix))

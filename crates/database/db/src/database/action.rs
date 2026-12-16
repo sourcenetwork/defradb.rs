@@ -4,7 +4,7 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use std::sync::Arc;
 
 use defra_core::{Action, ActionExecution, ActionStatus};
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey, ActionStatusKey};
 
 use crate::error::{Error, Result};
@@ -190,10 +190,7 @@ impl Drop for ActionExecutionLease {
     }
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     pub async fn register_action(
         &self,
         collection_id: &str,
