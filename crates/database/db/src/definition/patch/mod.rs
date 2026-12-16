@@ -142,6 +142,7 @@ where
     /// before applying or writing anything. The caller commits `txn`, and then
     /// passes the result to [`Self::after_patch`]. A migration's lens is
     /// registered in `lens_store`, so `txn` sees it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn patch_collection_with_txn(
         &self,
         txn: &mut DbTxn<S>,
