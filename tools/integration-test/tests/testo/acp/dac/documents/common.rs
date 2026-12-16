@@ -82,6 +82,25 @@ pub fn judged() -> Action {
     AwaitJudgements::default().into()
 }
 
+/// Identity `seed` reads whether each of the note's composite commits
+/// counts, the ones that do not kept and marked, expecting `expected`.
+pub fn marked_history(seed: u64, expected: Value) -> Action {
+    Request {
+        request: Text::concat([
+            Text::from(r#"query { _commits(docID: ""#),
+            Text::reference("n"),
+            Text::from(r#"", showVoid: true, filter: {fieldName: {_eq: "_C"}}) { void } }"#),
+        ]),
+        expected_data: json!({ "_commits": expected }),
+        common: Common {
+            identity_seed: Some(seed),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
 /// Identity `seed` reads the note's history, expecting `expected`.
 pub fn history(seed: u64, expected: Value) -> Action {
     Request {

@@ -97,6 +97,7 @@ where
                 _ => None,
             },
             field_name: None,
+            show_void: select.show_void,
         };
 
         // Fetch commits using the fetcher

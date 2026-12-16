@@ -927,6 +927,8 @@ pub struct CommitsQueryOptions {
     pub height_end: Option<u64>,
     /// Filter by field name
     pub field_name: Option<String>,
+    /// Keep blocks that do not count under a document policy, marked void.
+    pub show_void: bool,
 }
 
 /// Provides collection schemas on-demand.

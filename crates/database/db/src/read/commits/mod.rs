@@ -40,6 +40,9 @@ pub struct CommitsQueryOptions {
     pub height_end: Option<u64>,
     /// Filter by field name
     pub field_name: Option<String>,
+    /// Keep the blocks of a document under a document policy that do not
+    /// count, each marked `void`, instead of leaving them out.
+    pub show_void: bool,
 }
 
 /// Fetcher for commit history from the merkle DAG
@@ -67,8 +70,9 @@ where
     }
 
     /// Fetch all commits matching the given options. A block of a document
-    /// under a document policy that does not count is left out: it is not
-    /// part of the document.
+    /// under a document policy that does not count is left out, since it is
+    /// not part of the document; with `show_void` it is kept, and every row
+    /// says whether it is void.
     pub async fn fetch_commits(&self, options: &CommitsQueryOptions) -> Result<Vec<CommitRow>> {
         let rows = self.fetch_all_commits(options).await?;
         let txn = self.txn.as_deref().ok_or(Error::TxnNotActive)?;
@@ -89,9 +93,14 @@ where
                 },
                 _ => false,
             };
-            if !void {
-                kept.push(row);
+            if void && !options.show_void {
+                continue;
             }
+            let mut row = row;
+            if options.show_void {
+                row.set("void", void);
+            }
+            kept.push(row);
         }
         Ok(kept)
     }

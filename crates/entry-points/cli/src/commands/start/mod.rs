@@ -141,6 +141,11 @@ pub struct StartArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
     pub no_signing: Option<bool>,
 
+    /// Stamp, as a local authority, every document under a policy the node
+    /// finalizes whenever it receives blocks with data for one
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
+    pub acp_auto_finalize: Option<bool>,
+
     /// Default key type to generate new node identity
     #[arg(long)]
     pub default_key_type: Option<String>,
@@ -673,6 +678,9 @@ impl StartArgs {
         }
         if let Some(no_sign) = self.no_signing {
             config.datastore.no_signing = no_sign;
+        }
+        if let Some(auto_finalize) = self.acp_auto_finalize {
+            config.acp.auto_finalize = auto_finalize;
         }
         if let Some(ref key_type) = self.default_key_type {
             config.datastore.default_key_type = key_type.clone();

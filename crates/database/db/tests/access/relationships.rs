@@ -45,8 +45,13 @@ pub(super) struct Node {
 }
 
 pub(super) async fn node() -> Node {
+    node_with(db::DbOptions::default()).await
+}
+
+/// [`node`] on a database opened with `options`.
+pub(super) async fn node_with(options: db::DbOptions) -> Node {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+    let db = Arc::new(DB::from_arc_with_options(store.clone(), options).unwrap());
     let acp: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
         acp::PersistentZanzibarStore::from_store(store.clone()),
     )));

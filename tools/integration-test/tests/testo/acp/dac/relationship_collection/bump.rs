@@ -87,6 +87,15 @@ fn a_bump_the_node_signs_for_the_owner_moves_its_collection() {
     bumps_to_a_later_revision(false, &[ClientType::RustHttp]);
 }
 
+/// Through `defra client`: a revision published and the collection bumped
+/// to it, as over HTTP.
+#[test]
+#[mantra_macros::req_test("defra.acp.relationship_collection.bump")]
+#[mantra_macros::req_test("defra.acp.policy_store.publish_revision")]
+fn the_cli_publishes_a_revision_and_bumps_a_collection() {
+    bumps_to_a_later_revision(false, &[ClientType::Cli]);
+}
+
 #[test]
 #[mantra_macros::req_test("defra.acp.relationship_collection.bump")]
 fn only_the_owner_bumps_a_collection() {

@@ -2,6 +2,7 @@
 
 mod collection;
 mod document;
+mod document_ops;
 mod node;
 
 use clap::{Args, Subcommand};

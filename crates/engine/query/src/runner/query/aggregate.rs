@@ -333,6 +333,7 @@ where
             arrival_after: 0,
             json_field: None,
             show_deleted: false,
+            show_void: false,
             is_encrypted: false,
             exhaustive: false,
             selection_type: crate::mapper::SelectionType::Object,

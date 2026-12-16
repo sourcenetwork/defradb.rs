@@ -691,6 +691,11 @@ pub struct AcpConfig {
     /// - `none`: No document-level access control (default)
     /// - `local`: Local Zanzibar-based access control
     pub document_type: AcpDocumentType,
+
+    /// Stamp every document under a policy the node finalizes whenever it
+    /// receives blocks with data for one, as a local authority does
+    /// (`defradb start --acp-auto-finalize`).
+    pub auto_finalize: bool,
 }
 
 impl Default for AcpConfig {
@@ -699,6 +704,7 @@ impl Default for AcpConfig {
             node_enable: false,
             node_owner: None,
             document_type: AcpDocumentType::None,
+            auto_finalize: false,
         }
     }
 }

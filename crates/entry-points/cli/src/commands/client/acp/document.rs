@@ -8,6 +8,8 @@ use crate::commands::client::http_client::HttpClient;
 use crate::commands::client::{get_data_from_args, ClientContext};
 use crate::error::Result;
 
+use super::document_ops::{AcpBumpArgs, AcpFinalizeArgs, AcpPolicyIdArgs, AcpPolicyPublishArgs};
+
 /// ACP document subcommands
 #[derive(Args, Debug)]
 pub struct AcpDocumentArgs {
@@ -23,6 +25,12 @@ pub enum AcpDocumentCommand {
     Policy(AcpPolicyArgs),
     /// Manage ACP relationships
     Relationship(AcpDocumentRelationshipArgs),
+    /// List the operations of a policy's relationship log
+    Operations(AcpPolicyIdArgs),
+    /// Move a collection to a later revision of its policy
+    Bump(AcpBumpArgs),
+    /// Stamp a document as the caller
+    Finalize(AcpFinalizeArgs),
 }
 
 /// ACP policy subcommands
@@ -38,6 +46,10 @@ pub struct AcpPolicyArgs {
 pub enum AcpPolicyCommand {
     /// Add a new ACP policy
     Add(AcpPolicyAddArgs),
+    /// Publish a later revision of a policy
+    Publish(AcpPolicyPublishArgs),
+    /// List the revisions of a policy
+    Revisions(AcpPolicyIdArgs),
 }
 
 /// Arguments for acp policy add command
@@ -114,6 +126,9 @@ impl AcpDocumentArgs {
         match &self.command {
             AcpDocumentCommand::Policy(args) => args.execute(ctx).await,
             AcpDocumentCommand::Relationship(args) => args.execute(ctx).await,
+            AcpDocumentCommand::Operations(args) => args.operations(ctx).await,
+            AcpDocumentCommand::Bump(args) => args.execute(ctx).await,
+            AcpDocumentCommand::Finalize(args) => args.execute(ctx).await,
         }
     }
 }
@@ -122,6 +137,8 @@ impl AcpPolicyArgs {
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         match &self.command {
             AcpPolicyCommand::Add(args) => args.execute(ctx).await,
+            AcpPolicyCommand::Publish(args) => args.execute(ctx).await,
+            AcpPolicyCommand::Revisions(args) => args.revisions(ctx).await,
         }
     }
 }

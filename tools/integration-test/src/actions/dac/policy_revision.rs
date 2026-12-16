@@ -90,10 +90,28 @@ impl HttpRun for PublishDACPolicyRevision {
 
 impl CliRun for PublishDACPolicyRevision {
     fn execute_cli(&self, state: &mut State) {
-        crate::scenario::execute_with(self, state, |_, _| {
-            Err(Failure::unsupported(
-                "policy revisions through the CLI: `defra client` has no command for them",
-            ))
+        crate::scenario::execute_with(self, state, |action, state| {
+            let policy_id = action.policy_id.as_str().to_owned();
+            let follows = action.follows.as_ref().map(|f| f.as_str().to_owned());
+            let mut args = vec![
+                "acp",
+                "document",
+                "policy",
+                "publish",
+                "--policyID",
+                policy_id.as_str(),
+            ];
+            if let Some(follows) = &follows {
+                args.extend(["--follows", follows.as_str()]);
+            }
+            args.push(action.policy.as_str());
+            let identity = action.common.acting_identity(Self::name(), state)?;
+            let printed = state
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
+                .map_err(Failure::operation)?;
+            serde_json::from_value(printed)
+                .map(revision)
+                .map_err(|e| Failure::operation(format!("the CLI printed no revision: {e}")))
         });
     }
 }
@@ -169,10 +187,23 @@ impl HttpRun for GetDACPolicyRevisions {
 
 impl CliRun for GetDACPolicyRevisions {
     fn execute_cli(&self, state: &mut State) {
-        crate::scenario::execute_with(self, state, |_, _| {
-            Err(Failure::unsupported(
-                "policy revisions through the CLI: `defra client` has no command for them",
-            ))
+        crate::scenario::execute_with(self, state, |action, state| {
+            let policy_id = action.policy_id.as_str().to_owned();
+            let args = [
+                "acp",
+                "document",
+                "policy",
+                "revisions",
+                "--policyID",
+                policy_id.as_str(),
+            ];
+            let identity = action.common.acting_identity(Self::name(), state)?;
+            let printed = state
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
+                .map_err(Failure::operation)?;
+            serde_json::from_value(printed)
+                .map(revisions)
+                .map_err(|e| Failure::operation(format!("the CLI printed no revisions: {e}")))
         });
     }
 }

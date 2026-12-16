@@ -1057,6 +1057,11 @@ pub(super) fn parse_field_to_select<'source>(
                     select.show_deleted = show_deleted;
                 }
             }
+            "showVoid" if collection_name == "_commits" => {
+                if !matches!(arg_value, Value::Null) {
+                    select.show_void = resolve_bool_value(arg_value, variables, "showVoid")?;
+                }
+            }
             "depth" => {
                 // depth is only valid for _commits queries
                 if collection_name == "_commits" {
@@ -1084,7 +1089,7 @@ pub(super) fn parse_field_to_select<'source>(
             }
             _ => {
                 let valid_args = if collection_name == "_commits" {
-                    "filter, limit, offset, order, groupBy, docIDs, docID, cid, showDeleted, depth"
+                    "filter, limit, offset, order, groupBy, docIDs, docID, cid, showDeleted, depth, showVoid"
                 } else {
                     "filter, limit, offset, order, groupBy, docIDs, docID, cid, showDeleted"
                 };

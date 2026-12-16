@@ -476,6 +476,8 @@ fn commits_args() -> Vec<InputValue> {
         InputValue::new("limit", TypeRef::named("Int")).description(d::LIMIT_ARG),
         InputValue::new("offset", TypeRef::named("Int")).description(d::OFFSET_ARG),
         InputValue::new("order", TypeRef::named_list("commitsOrderArg")).description(d::ORDER_ARG),
+        InputValue::new("showVoid", TypeRef::named("Boolean"))
+            .description(d::COMMITS_SHOW_VOID_ARG),
     ]
 }
 

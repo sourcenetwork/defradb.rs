@@ -511,6 +511,9 @@ pub struct Select {
     pub depth: Option<u64>,
     /// Whether to include deleted documents
     pub show_deleted: bool,
+    /// Whether a `_commits` query keeps the blocks that do not count under
+    /// a document policy, marked `void`
+    pub show_void: bool,
     /// Whether this is an encrypted search
     pub is_encrypted: bool,
     /// Selection type
@@ -552,6 +555,7 @@ impl Select {
             arrival_after: 0,
             json_field: None,
             show_deleted: false,
+            show_void: false,
             is_encrypted: false,
             selection_type: SelectionType::Object,
             document_mapping: DocumentMapping::new(),

@@ -207,6 +207,7 @@ fn test_backfill_commit_priority_index_rebuilds_field_and_composite_history() {
                 height_start: Some(1),
                 height_end: Some(4),
                 field_name: Some("_C".to_string()),
+                show_void: false,
             })
             .await
             .unwrap();
@@ -230,6 +231,7 @@ fn test_backfill_commit_priority_index_rebuilds_field_and_composite_history() {
                 height_start: Some(2),
                 height_end: Some(3),
                 field_name: Some("age".to_string()),
+                show_void: false,
             })
             .await
             .unwrap();

@@ -76,6 +76,7 @@ where
             height_start: None,
             height_end: None,
             field_name: None,
+            show_void: false,
         };
 
         let commits = fetcher.get_commits(&options).await?;

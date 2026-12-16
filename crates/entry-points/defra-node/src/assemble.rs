@@ -107,6 +107,7 @@ where
         requests_as_callers,
         query_limits,
         max_txn_retries,
+        auto_finalize,
         deferred_index_sweep,
         chunk_size,
         vector_memory_budget,
@@ -195,6 +196,7 @@ where
     if let Some(retries) = max_txn_retries {
         db_options = db_options.with_max_txn_retries(retries);
     }
+    db_options = db_options.with_auto_finalize(auto_finalize);
     if let Some(every) = deferred_index_sweep {
         db_options = db_options.with_deferred_index_sweep(every);
     }

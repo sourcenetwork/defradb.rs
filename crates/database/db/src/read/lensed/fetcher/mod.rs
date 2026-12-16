@@ -684,6 +684,7 @@ where
             height_start: options.height_start,
             height_end: options.height_end,
             field_name: options.field_name.clone(),
+            show_void: options.show_void,
         };
 
         let commits_fetcher = CommitsFetcher::new(self.shared_txn()?);

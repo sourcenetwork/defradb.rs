@@ -14,7 +14,7 @@ use document::{DocID, NormalValue};
 use storage::RegolithStore;
 
 use super::policy_store::key;
-use super::relationships::{did, node, op, Node};
+use super::relationships::{did, node, node_with, op, Node};
 
 type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
 
@@ -26,7 +26,24 @@ struct Peer {
 }
 
 async fn peer() -> Peer {
-    let node = node().await;
+    peer_on(node().await)
+}
+
+/// A node that stamps every document it finalizes when it receives blocks
+/// for one: its identity is key 9's.
+async fn authority() -> Peer {
+    let identity = identity::RawIdentity::from_bytes(crypto::KeyType::Secp256k1, &[9; 32]).unwrap();
+    peer_on(
+        node_with(
+            db::DbOptions::default()
+                .with_auto_finalize(true)
+                .with_node_identity(identity),
+        )
+        .await,
+    )
+}
+
+fn peer_on(node: Node) -> Peer {
     let store = node.store.clone();
     let blockstore = Arc::new(DefraBlockstore::new(store, false));
     let version = node
@@ -95,6 +112,48 @@ impl Peer {
         self.blockstore.put(&sig_cid, &sig).await.unwrap();
         composite.signature = Some(sig_cid);
         self.put(&composite).await
+    }
+
+    /// An empty composite by the holder of key `byte` on `heads`, pinning
+    /// `pin`: a stamp, when its author finalizes the document.
+    async fn empty_block(
+        &self,
+        byte: u8,
+        priority: u64,
+        heads: &[Cid],
+        pin: &[Cid],
+    ) -> (Cid, Vec<u8>) {
+        let mut composite = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: self.version.clone(),
+                priority,
+                status: 1,
+            }),
+            heads.to_vec(),
+            vec![],
+        );
+        composite.pin = Some(pin.iter().map(ToString::to_string).collect());
+        let (sig_cid, sig) = db::block::builder::compute_signature(&composite, &key(byte).0)
+            .unwrap()
+            .unwrap();
+        self.blockstore.put(&sig_cid, &sig).await.unwrap();
+        composite.signature = Some(sig_cid);
+        self.put(&composite).await
+    }
+
+    /// The document's composite heads.
+    async fn heads(&self, doc_id: &str) -> Vec<Cid> {
+        let txn = self.node.db.new_txn(true).await.unwrap();
+        let doc = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), doc_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let held =
+            db::block::builder::DocHeadsSnapshot::load(&txn.headstore().unwrap(), doc.doc_short_id)
+                .await
+                .unwrap();
+        txn.force_discard().unwrap();
+        held.field_heads("C")
     }
 
     async fn merge(&self, cid: &Cid, bytes: &[u8], doc_id: &str, byte: u8) -> MergeOutcome {
@@ -227,6 +286,73 @@ fn an_unsigned_block_under_a_policy_is_refused() {
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
+    })
+    .unwrap()
+}
+
+/// A node that stamps as a local authority stamps a received block with data
+/// once the drain runs: the stamp vouches for the writer, whose data stays
+/// after the writer is revoked. An empty block received, such as another
+/// authority's stamp, is never stamped again, so two authorities do not
+/// stamp each other's stamps.
+#[test]
+#[mantra_macros::req_test("defra.acp.documents.auto_finalize")]
+fn an_authority_stamps_received_data_and_never_a_received_stamp() {
+    workers::block_on(async {
+        let peer = authority().await;
+        let node = &peer.node;
+
+        // The node's own document: it owns it, so it finalizes it.
+        let (first, first_bytes) = peer.block(9, "created", 1, &[], None).await;
+        let doc = db::block::builder::derive_doc_id(&first);
+        let (c, created) = op(
+            node,
+            9,
+            ActionBody::Create(CreateBody {
+                object: doc.clone(),
+                collection: node.collection.clone(),
+                links: vec![],
+            }),
+            &[],
+        );
+        node.db
+            .receive_relationship_operations(&node.policy, vec![created])
+            .await
+            .unwrap();
+        assert!(peer.merge(&first, &first_bytes, &doc, 9).await.is_merged());
+        let (g, granted) = op(node, 9, ActionBody::Grant(admin(&doc, 2)), &[c]);
+        node.db
+            .receive_relationship_operations(&node.policy, vec![granted])
+            .await
+            .unwrap();
+        node.db.drain_document_judgements().await.unwrap();
+        node.db.drain_auto_stamps().await.unwrap();
+
+        let own = peer.heads(&doc).await;
+        let (by_admin, admin_bytes) = peer.block(2, "by admin", 3, &own, Some(&[g])).await;
+        assert!(peer
+            .merge(&by_admin, &admin_bytes, &doc, 2)
+            .await
+            .is_merged());
+        assert_eq!(peer.heads(&doc).await, vec![by_admin]);
+        node.db.drain_auto_stamps().await.unwrap();
+        let stamped = peer.heads(&doc).await;
+        assert_eq!(stamped.len(), 1);
+        assert_ne!(stamped[0], by_admin, "the node stamped the received data");
+
+        // Another authority's empty block on the stamp owes no stamp.
+        let (other, other_bytes) = peer.empty_block(2, 5, &stamped, &[g]).await;
+        assert!(peer.merge(&other, &other_bytes, &doc, 2).await.is_merged());
+        node.db.drain_auto_stamps().await.unwrap();
+        assert_eq!(peer.heads(&doc).await, vec![other], "no stamp on a stamp");
+
+        let (_, revoked) = op(node, 9, ActionBody::Revoke(admin(&doc, 2)), &[g]);
+        node.db
+            .receive_relationship_operations(&node.policy, vec![revoked])
+            .await
+            .unwrap();
+        node.db.drain_document_judgements().await.unwrap();
+        assert_eq!(peer.name(&doc).await.as_deref(), Some("by admin"));
     })
     .unwrap()
 }

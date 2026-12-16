@@ -312,6 +312,14 @@ impl NodeBuilder {
     }
 
     /// Set the maximum number of auto-commit transaction conflict retries.
+    /// Stamp, as a local authority, every document under a policy the node
+    /// finalizes whenever it receives blocks with data for one
+    /// (`db::DbOptions::auto_finalize`).
+    pub fn with_auto_finalize(mut self, auto_finalize: bool) -> Self {
+        self.config.auto_finalize = auto_finalize;
+        self
+    }
+
     pub fn with_max_txn_retries(mut self, retries: u32) -> Self {
         self.config.max_txn_retries = Some(retries);
         self

@@ -37,6 +37,7 @@ fn default_start_args() -> StartArgs {
         no_encryption: None,
         at_rest_encryption: None,
         no_signing: None,
+        acp_auto_finalize: None,
         default_key_type: None,
         no_searchable_encryption: None,
         identity: None,
@@ -217,6 +218,7 @@ fn test_apply_to_config_all_flags() {
         no_encryption: Some(true),
         at_rest_encryption: Some(true),
         no_signing: Some(true),
+        acp_auto_finalize: Some(true),
         default_key_type: Some("ed25519".to_string()),
         no_searchable_encryption: Some(true),
         identity: None, // identity is handled in Node::new, not apply_to_config
@@ -327,6 +329,7 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.privkey_path, "/path/to/priv.key");
     assert!(config.datastore.no_encryption);
     assert!(config.datastore.no_signing);
+    assert!(config.acp.auto_finalize);
     assert_eq!(config.datastore.default_key_type, "ed25519");
     assert!(config.datastore.no_searchable_encryption);
     assert!(config.datastore.at_rest_encryption);
@@ -504,7 +507,7 @@ const QUERY_START_FLAGS: &[&str] = &[
 ];
 
 // Consumed by start/server_acp.rs provider construction.
-const ACP_START_FLAGS: &[&str] = &["node-acp-owner"];
+const ACP_START_FLAGS: &[&str] = &["node-acp-owner", "acp-auto-finalize"];
 
 // Consumed by start/server.rs when constructing DbOptions.
 const EMBEDDING_START_FLAGS: &[&str] =

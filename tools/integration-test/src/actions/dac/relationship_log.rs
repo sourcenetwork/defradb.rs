@@ -84,10 +84,19 @@ impl HttpRun for BumpCollection {
 
 impl CliRun for BumpCollection {
     fn execute_cli(&self, state: &mut State) {
-        crate::scenario::execute_with(self, state, |_, _| {
-            Err(Failure::unsupported(
-                "collection bumps through the CLI: `defra client` has no command for them",
-            ))
+        crate::scenario::execute_with(self, state, |action, state| {
+            let revision = action.revision.as_ref().map(|r| r.as_str().to_owned());
+            let mut args = vec!["acp", "document", "bump", "-c", action.collection.as_str()];
+            if let Some(revision) = &revision {
+                args.extend(["--revision", revision.as_str()]);
+            }
+            let identity = action.common.acting_identity(Self::name(), state)?;
+            let printed = state
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
+                .map_err(Failure::operation)?;
+            serde_json::from_value(printed)
+                .map(bumped)
+                .map_err(|e| Failure::operation(format!("the CLI printed no bump: {e}")))
         });
     }
 }
@@ -163,10 +172,22 @@ impl HttpRun for GetRelationshipOperations {
 
 impl CliRun for GetRelationshipOperations {
     fn execute_cli(&self, state: &mut State) {
-        crate::scenario::execute_with(self, state, |_, _| {
-            Err(Failure::unsupported(
-                "relationship operations through the CLI: `defra client` has no command for them",
-            ))
+        crate::scenario::execute_with(self, state, |action, state| {
+            let policy_id = action.policy_id.as_str().to_owned();
+            let args = [
+                "acp",
+                "document",
+                "operations",
+                "--policyID",
+                policy_id.as_str(),
+            ];
+            let identity = action.common.acting_identity(Self::name(), state)?;
+            let printed = state
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
+                .map_err(Failure::operation)?;
+            serde_json::from_value(printed)
+                .map(operations)
+                .map_err(|e| Failure::operation(format!("the CLI printed no operations: {e}")))
         });
     }
 }
@@ -242,10 +263,22 @@ impl HttpRun for FinalizeDocument {
 
 impl CliRun for FinalizeDocument {
     fn execute_cli(&self, state: &mut State) {
-        crate::scenario::execute_with(self, state, |_, _| {
-            Err(Failure::unsupported(
-                "finalizing a document through the CLI: `defra client` has no command for it",
-            ))
+        crate::scenario::execute_with(self, state, |action, state| {
+            let doc_id = action.doc_id.as_str().to_owned();
+            let args = [
+                "acp",
+                "document",
+                "finalize",
+                "-c",
+                action.collection.as_str(),
+                "--docID",
+                doc_id.as_str(),
+            ];
+            let identity = action.common.acting_identity(Self::name(), state)?;
+            let printed = state
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
+                .map_err(Failure::operation)?;
+            Ok(printed)
         });
     }
 }

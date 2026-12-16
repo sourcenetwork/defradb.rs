@@ -32,10 +32,28 @@ When a writer's write permission is revoked, the data that writer wrote that no 
 
 - **Parents:** ["defra.acp.documents"]
 
-The caller stamps a document of a collection with a policy, in process with `finalize_document(collection, docID)` and over HTTP with `POST /api/v0/acp/document/collection/{name}/document/{docID}/finalize`, which answers `{"CID": <cid>}`: an empty block on the document's heads, pinning the log's heads. It is a stamp when its author holds `finalize` (the owner always does) in a document whose create is final, and then every block beneath it whose author its pin accepts as a writer counts from then on. A caller who neither writes nor finalizes the document is refused with `block <cid> of document <docID> is refused: its author may neither write nor finalize the document in what the block pins`; a collection without a policy with `collection <name> has no document policy: only a document under one is finalized`. A node started with automatic stamping stamps, in the same way and as its own identity, every document it finalizes whenever it receives a block with data for it.
+The caller stamps a document of a collection with a policy, in process with `finalize_document(collection, docID)` and over HTTP with `POST /api/v0/acp/document/collection/{name}/document/{docID}/finalize`, which answers `{"CID": <cid>}`, and with `defradb client acp document finalize -c <name> --docID <docID>`, which prints the same: an empty block on the document's heads, pinning the log's heads. It is a stamp when its author holds `finalize` (the owner always does) in a document whose create is final, and then every block beneath it whose author its pin accepts as a writer counts from then on. A caller who neither writes nor finalizes the document is refused with `block <cid> of document <docID> is refused: its author may neither write nor finalize the document in what the block pins`; a collection without a policy with `collection <name> has no document policy: only a document under one is finalized`.
 
 # `defra.acp.documents.history`: History leaves out what does not count
 
 - **Parents:** ["defra.acp.documents"]
 
-`_commits` of a document under a policy leaves out every block whose data does not count (and the field blocks it links), except a stamp that counts. A block that counts again comes back.
+`_commits` of a document under a policy leaves out every block whose data does not count (and the field blocks it links), except a stamp that counts. A block that counts again comes back. With `showVoid: true` those blocks are kept, and each commit's `void` field says whether it counts (`true` for one that does not); the commits of a document the caller may not read stay hidden either way. Without `showVoid`, `void` is null.
+
+# `defra.acp.documents.auto_finalize`: A node can stamp as a local authority
+
+- **Parents:** ["defra.acp.documents"]
+
+A node started with `defradb start --acp-auto-finalize` (config `acp.auto_finalize`; `NodeBuilder::with_auto_finalize` when embedded) stamps, as its own identity and as `finalize` does, every document under a policy that it finalizes, whose create is final, whenever it receives a block with data or a delete for it. A received empty block is never stamped again, so two such nodes do not stamp each other's stamps. A stamp is written after the received block commits, as work the node owes.
+
+# `defra.acp.documents.events`: A verdict change is an ordinary update
+
+- **Parents:** ["defra.acp.documents"]
+
+When a document's state changes because the blocks that count changed (a revocation judged, a stamp, a cut), its subscribers get an ordinary update event carrying the new state, not told apart from one caused by a new block.
+
+# `defra.acp.documents.encrypted_rebuild`: An encrypted field keeps its value through a rebuild
+
+- **Parents:** ["defra.acp.documents"]
+
+Judging a block never needs a key. When a document under a policy is rebuilt from the blocks that count, an encrypted field is opened with the key the node holds; the field keeps the value its counting blocks give it. When the node does not hold the key of a counting block, the document keeps its previous state, no field falls back to an older value or goes missing, and the document is judged again once the key is local.
