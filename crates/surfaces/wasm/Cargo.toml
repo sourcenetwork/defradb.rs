@@ -73,7 +73,7 @@ events = { path = "../../foundation/events", features = ["channel"] }
 # The browser's event loop behind the network runtime handle.
 edge = { path = "../../foundation/edge" }
 acp = { path = "../../engine/acp", default-features = false }
-web-sys = { version = "0.3", features = ["console"] }
+web-sys = { version = "0.3", features = ["console", "Window", "Response"] }
 
 [dev-dependencies]
 mantra-macros = "0.9"
@@ -84,10 +84,10 @@ gloo-timers = { version = "0.4", features = ["futures"] }
 defra-perf = { path = "../../../tools/perf" }
 
 [features]
-# The shipped browser artifact depends on this default. Building with
-# --no-default-features drops the panic hook, turning browser panics into
-# silent aborts.
-default = ["debug"]
+# The shipped browser keeps fetch-backed embeddings and the panic hook.
+# --no-default-features is the explicit lean opt-out of both.
+default = ["debug", "embedding-http"]
+embedding-http = ["db/embedding-http"]
 # Enable console_error_panic_hook for better error messages in debug builds
 debug = ["dep:console_error_panic_hook"]
 

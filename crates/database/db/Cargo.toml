@@ -13,10 +13,11 @@ ignored = ["bytes", "multihash", "rand", "serde", "serde_bytes", "serde_cbor", "
 
 [features]
 default = ["native", "wasmtime-runtime", "machine-code"]
-native = ["acp/native"]
+native = ["acp/native", "embedding-http"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
 # Compile hot queries to machine code. Default-on; without it they run vectorized.
 machine-code = ["query/machine-code"]
+embedding-http = ["inputs/embedding-http"]
 testing = []
 
 [lib]
@@ -87,7 +88,7 @@ defra-core = { path = "../../foundation/defra-core" }
 kms = { path = "../../database/kms" }
 # Remote signatures and embeddings: single-flight, waves, deadlines, retries,
 # and the embedding requests themselves.
-inputs = { path = "../../building-blocks/inputs" }
+inputs = { path = "../../building-blocks/inputs", default-features = false }
 # The network runtime those round trips run on.
 edge = { path = "../../foundation/edge" }
 identity = { path = "../../building-blocks/identity" }
