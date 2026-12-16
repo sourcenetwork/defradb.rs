@@ -143,6 +143,40 @@ async fn a_peer_at_share_can_repush_another_peers_paid_root() {
     }
 }
 
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.quarantine.repush.ownership")]
+async fn an_unreadable_resident_does_not_block_a_paid_repush() {
+    let manager = test_manager_with_config(SyncConfig {
+        max_pending_dags: 1,
+        max_pending_frontier_per_root: 1,
+        ..Default::default()
+    });
+    let store = Arc::new(PendingDagStore::new(Arc::new(
+        RegolithStore::in_memory().unwrap(),
+    )));
+    manager.install_pending_dag_store(store.clone()).await;
+    let (root, result) = offer(&manager, "retained", "owner").await;
+    result.unwrap();
+    manager.quarantine_pending_dag(&root, "rejected").await;
+
+    // The only resident needs a walk, but its block is unavailable.
+    let mut resident = pending_dag("unreadable", Instant::now());
+    resident.missing.extend([test_cid(1), test_cid(2)]);
+    assert!(manager.insert_pending_dag(test_cid(0), resident));
+    offer(&manager, "other", "alternate").await.1.unwrap();
+    assert!(matches!(
+        offer(&manager, "fresh", "alternate").await.1,
+        Err(Error::PendingDagLookupInconclusive)
+    ));
+
+    offer(&manager, "retained", "alternate").await.1.unwrap();
+    let restored = store.restorable(&root).await.unwrap().unwrap();
+    assert_eq!(restored.source_peer.as_deref(), Some("alternate"));
+    assert_eq!(manager.persisted.source_count(Some("alternate")), 1);
+    assert_eq!(manager.persisted.source_count(Some("owner")), 1);
+    assert_eq!(manager.pending_dag_cids(), vec![test_cid(0)]);
+}
+
 /// One peer's roots that never resolve cannot fill the durable store, even
 /// while the view of the durable records learns of none of them: the store
 /// counts the peer's records in each registration's own transaction, so the
