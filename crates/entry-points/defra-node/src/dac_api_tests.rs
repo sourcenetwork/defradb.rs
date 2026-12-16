@@ -708,3 +708,57 @@ fn concurrent_identical_policy_adds_get_distinct_ids_across_a_restart() {
     })
     .unwrap()
 }
+
+/// A node names no attested operation as a parent of a signed one: peers
+/// refuse attested operations, so everything signed after one would wait on
+/// them forever. An attested write still builds on everything.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.attested")]
+fn a_signed_operation_is_not_built_on_an_attested_one() {
+    workers::block_on(async {
+        let (node, doc_id) = node_with_protected_users().await;
+        node.with_identity(identity::Did::new(DID_A).unwrap())
+            .add_dac_actor_relationship("Users", &doc_id, "reader", DID_B)
+            .await
+            .unwrap();
+        let policy = node
+            .database()
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .policy
+            .clone()
+            .unwrap()
+            .id;
+        let db = node.database().clone();
+        let attested = db.relationship_heads(&policy, true).await.unwrap();
+        assert_eq!(attested.len(), 1, "the attested grant is a head");
+        assert!(
+            db.relationship_heads(&policy, false).await.unwrap().is_empty(),
+            "a signed write builds on no attested operation"
+        );
+
+        let anonymous = node
+            .execute_request(query::QueryRequest::new(
+                "mutation { add_Users(input: {name: \"the node's\"}) { _docID } }",
+            ))
+            .await;
+        assert!(!anonymous.has_errors(), "{:?}", anonymous.errors);
+        let bundle = db.policy_bundle(&policy, &[]).await.unwrap().unwrap();
+        let node_did = db.node_did().unwrap().to_string();
+        let signed: Vec<_> = bundle
+            .operations
+            .iter()
+            .filter_map(|op| {
+                let block = db::access::relationships::OperationBlock::decode(&op.block).ok()?;
+                let document =
+                    db::access::relationships::OperationDocument::decode(&op.document).ok()?;
+                (document.body.author == node_did).then_some(block.body.parents)
+            })
+            .collect();
+        assert_eq!(signed, [Vec::<cid::Cid>::new()], "the node's create names no parent");
+        node.shutdown().await.unwrap();
+    })
+    .unwrap()
+}
