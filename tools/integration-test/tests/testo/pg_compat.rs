@@ -11,6 +11,7 @@ use testo::prelude::*;
 mod conflict_target;
 mod join_width;
 mod prepared;
+mod regclass;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
