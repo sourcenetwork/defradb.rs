@@ -6,12 +6,17 @@ const runScope = new Function("context", "github", "core", `return (async () => 
 ${decide.with.script}
 })();`);
 
-type Options = { labels?: string[]; headRef?: string; action?: string; label?: string };
+type Stack = { number: number; position: number; size: number };
+
+type Options = { labels?: string[]; headRef?: string; action?: string; label?: string; stack?: Stack; stackFiles?: File[] };
 
 type File = string | { filename: string; patch?: string };
 
+const listed = (files: File[]) =>
+  files.map((file) => typeof file === "string" ? { filename: file, previous_filename: null, patch: "" } : { previous_filename: null, ...file });
+
 async function scope(files: File[], options: Options = {}): Promise<string> {
-  const { labels = [], headRef = "fredcarle/feat/a-change", action = "opened", label = "" } = options;
+  const { labels = [], headRef = "fredcarle/feat/a-change", action = "opened", label = "", stack, stackFiles = files } = options;
   const outputs: Record<string, string> = {};
   await runScope(
     {
@@ -19,15 +24,23 @@ async function scope(files: File[], options: Options = {}): Promise<string> {
       payload: {
         action,
         label: label ? { name: label } : undefined,
-        pull_request: { number: 1, labels: labels.map((name) => ({ name })), head: { ref: headRef } },
+        pull_request: {
+          number: 1,
+          labels: labels.map((name) => ({ name })),
+          head: { ref: headRef, sha: "head" },
+          base: { repo: { default_branch: "main" } },
+          stack,
+        },
       },
     },
     {
       rest: {
-        pulls: {
-          listFiles: async () => ({
-            data: files.map((file) => typeof file === "string" ? { filename: file, previous_filename: null, patch: "" } : { previous_filename: null, ...file }),
-          }),
+        pulls: { listFiles: async () => ({ data: listed(files) }) },
+        repos: {
+          compareCommitsWithBasehead: async ({ basehead }: { basehead: string }) => {
+            expect(basehead).toBe("main...head");
+            return { data: { files: listed(stackFiles) } };
+          },
         },
       },
       paginate: async (list: (...args: unknown[]) => Promise<{ data: unknown }>, ...args: unknown[]) => (await list(...args)).data,
@@ -36,6 +49,23 @@ async function scope(files: File[], options: Options = {}): Promise<string> {
   );
   return outputs.run;
 }
+
+test("a pull request below the top of its stack qualifies nothing, labels and provider changes included", async () => {
+  for (const position of [1, 2]) {
+    const stack = { number: 9, position, size: 3 };
+    expect(await scope(["crates/engine/vera/src/lib.rs"], { stack })).toBe("false");
+    expect(await scope(["crates/db/src/lib.rs"], { stack, labels: ["ci:full"] })).toBe("false");
+    expect(await scope(["crates/db/src/lib.rs"], { stack, labels: ["ci:lean"], action: "labeled", label: "ci:lean" })).toBe("false");
+  }
+});
+
+test("the top of a stack qualifies a provider change made below it", async () => {
+  const stack = { number: 9, position: 3, size: 3 };
+  // The top's own diff is docs only; the stack's diff against main holds the provider.
+  expect(await scope(["docs/README.md"], { stack, stackFiles: ["docs/README.md", "crates/engine/vera/src/lib.rs"] })).toBe("true");
+  expect(await scope(["docs/README.md"], { stack, stackFiles: ["docs/README.md", "crates/db/src/lib.rs"] })).toBe("false");
+  expect(await scope(["docs/README.md"], { stack, labels: ["ci:full"], stackFiles: ["docs/README.md", "crates/db/src/lib.rs"] })).toBe("true");
+});
 
 test("a single pull request that changes the Vera provider is still qualified", async () => {
   // ci.yml builds no verad and its queue runs only create_gate and the provider's

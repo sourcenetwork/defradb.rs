@@ -632,6 +632,12 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   `cache:kache` compiles the PR's Linux jobs through kache instead of sccache
   (the `COMPILER_CACHE` repository variable switches every run); it adds no
   jobs, so it leaves a single PR single.
+- **Only the top of a stack runs CI.** A PR below the top of its stack runs as
+  a single PR whatever its labels, on every push and label event: no suite, no
+  quick benchmark, no native consumer, no macOS tests, and no `ci-approval`
+  wait. The top's run holds every commit below it, and the native consumer at
+  the top reads the whole stack's diff against main, so a Vera provider change
+  low in the stack is still qualified once. Put `ci:` labels on the top.
 - **A run that bills runners waits for a maintainer.** A single PR's CI runs
   only on GitHub's hosted runners and starts at once. A PR from this repository
   with a `ci:` label, or a batch's branch, starts CI only once a member of
