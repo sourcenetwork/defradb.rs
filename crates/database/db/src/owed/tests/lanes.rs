@@ -31,7 +31,7 @@ enum Turn {
 }
 
 /// What the listing does once when it leaves a target out.
-type Dropped = fn(&DB<RegolithStore>, &Script, Target);
+type Dropped = fn(&DB, &Script, Target);
 
 #[derive(Default)]
 struct Script {
@@ -60,7 +60,7 @@ impl Script {
         visits.iter().filter(|visit| **visit == target).count()
     }
 
-    fn look(&self, db: &DB<RegolithStore>) {
+    fn look(&self, db: &DB) {
         let mut shown = self.shown.load_clone();
         shown.push(db.remote_owed.status().kind(KIND).waiting);
         self.shown.store(shown);
@@ -69,7 +69,7 @@ impl Script {
 
 struct Scripted(Arc<Script>);
 
-impl Kind<RegolithStore> for Scripted {
+impl Kind for Scripted {
     type Plan = ();
     type Error = Error;
 
@@ -77,7 +77,7 @@ impl Kind<RegolithStore> for Scripted {
         KIND
     }
 
-    fn targets(&self, db: &DB<RegolithStore>) -> Result<Vec<(String, Target)>, Error> {
+    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, Error> {
         self.0.look(db);
         let targets = self.0.listed.load_clone();
         if targets.is_empty() {
@@ -91,7 +91,7 @@ impl Kind<RegolithStore> for Scripted {
 
     async fn plan(
         &self,
-        _db: &DB<RegolithStore>,
+        _db: &DB,
         _label: &str,
         target: Target,
         _page: &Page,
@@ -143,12 +143,11 @@ trait Holds: Fn() -> bool {}
 impl<F> Holds for F where F: Fn() -> bool {}
 
 /// Runs the lanes of `script` until `until` holds, for a bounded time.
-async fn run_until<U>(db: &Arc<DB<RegolithStore>>, script: &Arc<Script>, until: U) -> bool
+async fn run_until<U>(db: &Arc<DB>, script: &Arc<Script>, until: U) -> bool
 where
     U: Holds,
 {
-    let kinds: Vec<Box<dyn Drive<RegolithStore>>> =
-        vec![Box::new(Driven(Arc::new(Scripted(Arc::clone(script)))))];
+    let kinds: Vec<Box<dyn Drive>> = vec![Box::new(Driven(Arc::new(Scripted(Arc::clone(script)))))];
     let handle = Arc::clone(db);
     let timer = || {
         // The router takes one for each lane it opens, in the middle of a handover.
@@ -172,7 +171,7 @@ where
     }
 }
 
-fn db() -> Arc<DB<RegolithStore>> {
+fn db() -> Arc<DB> {
     Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap())
 }
 
@@ -196,8 +195,7 @@ fn a_lane_takes_and_forgets_nothing_of_another_lane() {
         let before = db.remote_owed.status();
 
         let empty = Arc::new(Script::default());
-        let kinds: Vec<Box<dyn Drive<RegolithStore>>> =
-            vec![Box::new(Driven(Arc::new(Scripted(empty))))];
+        let kinds: Vec<Box<dyn Drive>> = vec![Box::new(Driven(Arc::new(Scripted(empty))))];
         let mut health = Health::default();
         for scope in [Scope::Sweep, Scope::Requests, Scope::Retry(failing)] {
             pass(&db, &db.owed, &kinds, &mut health, scope).await;

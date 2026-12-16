@@ -9,7 +9,6 @@ use std::sync::Arc;
 use defra_core::RequestContext;
 use query::prepared::PreparedInputMemo;
 use query::txn::{txn_job, TransactionHandle, TransactionRegistry};
-use storage::corekv::Store;
 
 use super::write::RelationshipAuthorityRequest;
 use super::{
@@ -25,10 +24,7 @@ pub(super) enum NodeAdmin {
     Admitted,
 }
 
-impl<S> DocumentRelationships<S>
-where
-    S: Store + 'static,
-{
+impl DocumentRelationships {
     /// An autocommit change in an engine-retried transaction.
     pub(super) async fn autocommit(
         &self,

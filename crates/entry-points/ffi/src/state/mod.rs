@@ -13,7 +13,6 @@ mod txn;
 use std::sync::Arc;
 
 use kovan::{Atom, AtomOption};
-use storage::RegolithStore;
 use zeroize::Zeroizing;
 
 use blockstore::DefraBlockstore;
@@ -25,13 +24,13 @@ pub use turns::{Ticket, Turns};
 pub use txn::{TxnHandle, TxnRegistry, TxnState, TXNS};
 
 /// Type alias for the database type used in FFI.
-pub type FfiDatabase = db::DB<RegolithStore>;
+pub type FfiDatabase = db::DB;
 
 /// Type alias for the blockstore type used in FFI.
-pub type FfiBlockstore = DefraBlockstore<RegolithStore>;
+pub type FfiBlockstore = DefraBlockstore;
 
 /// Type alias for the merge handler used in FFI.
-pub type FfiMergeHandler = db::merge::DbMergeHandler<RegolithStore, FfiBlockstore>;
+pub type FfiMergeHandler = db::merge::DbMergeHandler<FfiBlockstore>;
 
 /// Type alias for node handles (opaque to FFI callers).
 pub type NodeHandle = usize;

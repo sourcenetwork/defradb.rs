@@ -73,11 +73,10 @@ async fn abandon_after_first_marker<F>(
     }
 }
 
-type Mutator =
-    BroadcastMutator<RegolithStore, DefraBlockstore<RegolithStore>, ConnectedPeerTransport>;
+type Mutator = BroadcastMutator<DefraBlockstore, ConnectedPeerTransport>;
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     mutator: Mutator,
     /// The DocIDs a marker was registered for.
     pushed: Atom<Vec<String>>,

@@ -14,10 +14,9 @@ use query::{
     QueryExecutor, QueryRequest,
 };
 use rapidhash::RapidHashSet;
-use storage::RegolithStore;
 
 struct ConflictOnce {
-    inner: AutoCommitMutator<RegolithStore>,
+    inner: AutoCommitMutator,
     first: AtomicBool,
 }
 

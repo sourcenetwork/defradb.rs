@@ -13,6 +13,8 @@
 //! serves: document access, access decisions, and the authority to change a
 //! document's relationships. The owner is spared, as the provider names it.
 //! Named permission checks use the same gates; relationship listings are not served here.
+
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 //!
 //! A transaction stages its relationship changes through the gate
 //! ([`DocumentACP::transaction_outbox`]), and the gate submits what is owed
@@ -155,12 +157,9 @@ fn unsettled_relationship() -> Error {
 
 /// An external (non-transactional) provider gated by the owed registrations
 /// recorded in `store`.
-pub struct ExternalDocumentAcp<S>
-where
-    S: Store,
-{
+pub struct ExternalDocumentAcp {
     provider: Arc<dyn DocumentACP>,
-    store: NamespacedStore<S>,
+    store: NamespacedStore,
     /// Held by the one pass that submits owed changes: a second pass waits,
     /// so no change is submitted by two at once.
     settling: Arc<regolith::sync::Mutex<()>>,
@@ -204,12 +203,12 @@ fn storage_error(error: storage::corekv::Error) -> Error {
     Error::Storage(error.to_string())
 }
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl ExternalDocumentAcp {
     /// Gate `provider` with the registrations owed in `store`'s ACP namespace.
-    pub fn new(provider: Arc<dyn DocumentACP>, store: Arc<S>) -> Self {
+    pub fn new<S>(provider: Arc<dyn DocumentACP>, store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
             root: Arc::clone(&provider),
             provider,
@@ -332,10 +331,11 @@ where
 
     /// The relationship changes owed to the provider, through the transaction
     /// whose ACP namespace `view` is and whose count `staged` is.
-    pub fn owed_changes(&self, view: &datastore::NamespaceView, staged: StagedCount) -> OwedChanges
-    where
-        S: 'static,
-    {
+    pub fn owed_changes(
+        &self,
+        view: &datastore::NamespaceView,
+        staged: StagedCount,
+    ) -> OwedChanges {
         OwedChanges::new(view, Arc::new(self.store.clone()), staged)
     }
 
@@ -726,10 +726,7 @@ where
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocumentACP for ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl DocumentACP for ExternalDocumentAcp {
     fn unregistered_documents_are_public(&self) -> bool {
         self.provider.unregistered_documents_are_public()
     }
@@ -765,7 +762,7 @@ where
         let provider = self.provider.bind_request(context)?;
         Some(Arc::new(Self {
             provider,
-            store: NamespacedStore::new(Arc::clone(self.store.inner()), self.store.namespace()),
+            store: self.store.clone(),
             settling: Arc::clone(&self.settling),
             changed: Arc::clone(&self.changed),
             wake: Arc::clone(&self.wake),
@@ -811,8 +808,15 @@ where
         self.provider.own_actor()
     }
 
+    /// The provider hears of it too: it tells of the changes to the
+    /// policies other deployments own, which this gate never makes.
     fn watch_object_changes(&self, listener: Arc<dyn crate::ObjectChangeListener>) {
+        self.provider.watch_object_changes(Arc::clone(&listener));
         let _ = self.watcher.set(listener);
+    }
+
+    fn is_foreign_policy(&self, policy_id: &str) -> bool {
+        self.provider.is_foreign_policy(policy_id)
     }
 
     fn owed_journal(&self) -> Option<Arc<dyn crate::outbox::OwedJournal>> {

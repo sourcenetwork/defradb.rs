@@ -84,9 +84,8 @@ impl Register {
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Join the state of the document value into `state` when the headstore

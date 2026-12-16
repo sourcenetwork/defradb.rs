@@ -43,28 +43,36 @@ where
         }
     }
 
-    async fn has_collection(&self, name: &str) -> RestResult<bool> {
+    async fn find_collection(
+        &self,
+        name: &str,
+    ) -> RestResult<Option<Arc<schema::CollectionVersion>>> {
         match &self.transaction {
-            Some((_, provider)) => Ok(provider.get_collection(name).await?.is_some()),
-            None => Ok(self.runner.has_collection(name).await?),
+            Some((_, provider)) => Ok(provider.get_collection(name).await?),
+            None => match self.runner.get_collection(name).await {
+                Ok(col) => Ok(Some(col)),
+                Err(QueryError::CollectionNotFound(_)) => Ok(None),
+                Err(error) => Err(RestError::internal(error.to_string())),
+            },
         }
     }
 
     async fn get_collection(&self, name: &str) -> RestResult<Arc<schema::CollectionVersion>> {
-        match &self.transaction {
-            Some((_, provider)) => provider
-                .get_collection(name)
-                .await?
-                .ok_or_else(|| RestError::collection_not_found(name)),
-            None => Ok(self.runner.get_collection(name).await?),
-        }
+        self.find_collection(name)
+            .await?
+            .ok_or_else(|| RestError::collection_not_found(name))
     }
 
     /// Go's `CollectionMiddleware` lookup then `GetDocument`: the caller
-    /// `identity` needs `get-collection`, then `read-document`, decided by
-    /// the core in the transaction this read runs in, if any. A refusal is
+    /// `identity` needs `get-collection`, then `read-document` on the
+    /// collection (or on the node when `collection_id` is `None`), decided in
+    /// one call in the transaction this read runs in, if any. A refusal is
     /// Go's `not authorized to perform operation. Permission: <perm>`.
-    async fn check_read_access(&self, identity: Option<&Did>) -> RestResult<()> {
+    async fn check_read_access(
+        &self,
+        collection_id: Option<&str>,
+        identity: Option<&Did>,
+    ) -> RestResult<()> {
         let mut context = self
             .runner
             .context()
@@ -76,14 +84,21 @@ where
             })?;
             context = context.with_txn(Some(id));
         }
-        for permission in [NodePermission::CollectionGet, NodePermission::DocumentRead] {
-            self.runner
+        let permissions = [NodePermission::CollectionGet, NodePermission::DocumentRead];
+        match collection_id.filter(|id| !id.is_empty()) {
+            Some(collection_id) => self
+                .runner
                 .registry
-                .check_node_access_as(&context, permission)
+                .check_collection_permissions_as(&context, collection_id, &permissions)
                 .await
-                .map_err(access_error)?;
+                .map_err(access_error),
+            None => self
+                .runner
+                .registry
+                .check_node_permissions_as(&context, &permissions)
+                .await
+                .map_err(access_error),
         }
-        Ok(())
     }
 
     async fn execute(&self, query: &str, identity: Option<&Did>) -> RestResult<JsonValue> {
@@ -311,12 +326,13 @@ where
         collection: &str,
         identity: Option<&Did>,
     ) -> RestResult<Vec<String>> {
-        self.check_read_access(identity).await?;
-        if !self
-            .has_collection(collection)
-            .await
-            .map_err(|e| RestError::internal(e.to_string()))?
-        {
+        let found = self.find_collection(collection).await?;
+        self.check_read_access(
+            found.as_ref().map(|col| col.collection_id.as_str()),
+            identity,
+        )
+        .await?;
+        if found.is_none() {
             return Err(RestError::collection_not_found(collection));
         }
 
@@ -331,12 +347,13 @@ where
         pagination: CollectionDocIdsPagination,
         identity: Option<&Did>,
     ) -> RestResult<CollectionDocIdsPage> {
-        self.check_read_access(identity).await?;
-        if !self
-            .has_collection(collection)
-            .await
-            .map_err(|e| RestError::internal(e.to_string()))?
-        {
+        let found = self.find_collection(collection).await?;
+        self.check_read_access(
+            found.as_ref().map(|col| col.collection_id.as_str()),
+            identity,
+        )
+        .await?;
+        if found.is_none() {
             return Err(RestError::collection_not_found(collection));
         }
 
@@ -371,12 +388,13 @@ where
         doc_id: &str,
         identity: Option<&Did>,
     ) -> RestResult<Option<JsonValue>> {
-        self.check_read_access(identity).await?;
-        if !self
-            .has_collection(collection)
-            .await
-            .map_err(|e| RestError::internal(e.to_string()))?
-        {
+        let found = self.find_collection(collection).await?;
+        self.check_read_access(
+            found.as_ref().map(|col| col.collection_id.as_str()),
+            identity,
+        )
+        .await?;
+        if found.is_none() {
             return Err(RestError::collection_not_found(collection));
         }
 

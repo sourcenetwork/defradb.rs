@@ -1,9 +1,6 @@
 use super::*;
 
-impl<S> AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitMutator {
     /// Whether `doc_id` names a live document, or with `deleted` one this
     /// collection deleted.
     pub(super) async fn exists_impl(

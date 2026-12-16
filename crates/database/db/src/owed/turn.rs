@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 
 use super::{run_page, Kind, Page, PageSize, Target};
 use crate::database::DB;
@@ -33,8 +32,8 @@ pub(crate) struct TurnReport<E> {
 /// Does up to `pages` pages of one target, carrying forward the page's `skip` and
 /// the items that fail. It stops at a page that frees nothing, so those wait for
 /// a retry.
-pub(crate) async fn turn<K, S>(
-    db: &DB<S>,
+pub(crate) async fn turn<K>(
+    db: &DB,
     kind: &Arc<K>,
     label: &str,
     target: Target,
@@ -42,8 +41,7 @@ pub(crate) async fn turn<K, S>(
     mut page: Page,
 ) -> TurnReport<K::Error>
 where
-    K: Kind<S>,
-    S: Store + 'static,
+    K: Kind,
 {
     let mut report = TurnReport {
         progress: Progress::Idle,
@@ -87,10 +85,9 @@ where
 
 /// Does all of a kind's work but the items that fail, which stay owed. A failing
 /// target does not stop the others; the first failure is returned.
-pub(crate) async fn drain_all<K, S>(db: &DB<S>, kind: Arc<K>) -> Result<(), K::Error>
+pub(crate) async fn drain_all<K>(db: &DB, kind: Arc<K>) -> Result<(), K::Error>
 where
-    K: Kind<S>,
-    S: Store + 'static,
+    K: Kind,
 {
     let mut failure = None;
     for (label, target) in kind.targets(db)? {

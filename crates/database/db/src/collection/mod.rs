@@ -601,26 +601,48 @@ impl Collection {
         queryable(&self.built_indexes, self.reindex_owed)
     }
 
+    /// BM25 has no scan fallback. Refuse incomplete indexes, but leave a
+    /// field without a full-text declaration to the usual missing-index path.
     pub(crate) fn fulltext_index_for_query(
         &self,
         field_name: &str,
-    ) -> query::error::Result<String> {
-        let name = crate::index::fulltext_index_name(field_name);
-        if self
-            .get_indexes()
+    ) -> query::error::Result<Option<storage::index::FullTextIndex>> {
+        let not_ready = || query::error::QueryError::FullTextIndexNotReady {
+            field: field_name.to_owned(),
+            collection: self.name().to_owned(),
+        };
+        // Match IndexManager::from_indexes: SDL postings win a name collision
+        // in a stored definition. The index creation API refuses duplicates.
+        let (description, fulltext) = if let Some(ft) = self
+            .def
+            .fulltext_indexes
             .iter()
-            .any(|index| index.name == name && index.fulltext().is_some())
-            && !self
+            .find(|ft| ft.field_name == field_name)
+        {
+            if self.reindex_owed {
+                return Err(not_ready());
+            }
+            (crate::index::fulltext_index_description(ft), ft)
+        } else if let Some((index, ft)) = self.get_indexes().iter().find_map(|index| {
+            let ft = index.fulltext()?;
+            (ft.field_name == field_name).then_some((index, ft))
+        }) {
+            if !self
                 .queryable_indexes()
                 .iter()
-                .any(|index| index.name == name)
-        {
-            return Err(query::error::QueryError::FullTextIndexNotReady {
-                field: field_name.to_owned(),
-                collection: self.name().to_owned(),
-            });
-        }
-        Ok(name)
+                .any(|built| built.id == index.id)
+            {
+                return Err(not_ready());
+            }
+            (index.clone(), ft)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(storage::index::FullTextIndex::new(
+            self.resolved_root_id(),
+            description,
+            fulltext.clone(),
+        )))
     }
 
     pub(crate) fn schema_for_queries(&self) -> Arc<CollectionVersion> {
@@ -849,6 +871,60 @@ mod tests {
     use rapidhash::{HashMapExt, RapidHashMap};
     use schema::{CollectionVersion, IndexDescription};
     use std::sync::Arc;
+
+    #[test]
+    fn a_dynamic_fulltext_backfill_is_not_queryable_even_without_reindex_debt() {
+        let mut schema = CollectionVersion::new("notes", "version", "collection", vec![]);
+        let ft = schema::FullTextIndexDescription::new("body");
+        let mut index = crate::index::fulltext_index_description(&ft);
+        index.id = 1;
+        schema.indexes.push(index);
+        let mut actions = RapidHashMap::new();
+        actions.insert(1, ActionStatus::IN_PROGRESS);
+        let snapshot = Collection::with_index_actions(
+            schema,
+            &IndexStatuses::from_actions(actions),
+            crdt::Crdts::default(),
+        );
+
+        assert!(!snapshot.reindex_owed);
+        assert!(matches!(
+            snapshot.fulltext_index_for_query("body"),
+            Err(query::error::QueryError::FullTextIndexNotReady { field, collection })
+                if field == "body" && collection == "notes"
+        ));
+    }
+
+    #[test]
+    fn duplicate_fulltext_declarations_read_the_sdl_postings_that_writers_maintain() {
+        use storage::index::CollectionIndex;
+
+        let mut schema = CollectionVersion::new("notes", "version", "collection", vec![]);
+        let ft = schema::FullTextIndexDescription::new("body");
+        let mut index = crate::index::fulltext_index_description(&ft);
+        index.id = 1;
+        schema.indexes.push(index);
+        schema.fulltext_indexes.push(ft);
+        let mut actions = RapidHashMap::new();
+        actions.insert(1, ActionStatus::IN_PROGRESS);
+        let snapshot = Collection::with_index_actions(
+            schema,
+            &IndexStatuses::from_actions(actions),
+            crdt::Crdts::default(),
+        );
+        let manager = crate::index::IndexManager::from_indexes(
+            snapshot.resolved_root_id(),
+            snapshot.schema(),
+            snapshot.get_indexes(),
+            snapshot.crdts(),
+        )
+        .unwrap();
+        let writer = manager
+            .get_index(&crate::index::fulltext_index_name("body"))
+            .unwrap();
+        let reader = snapshot.fulltext_index_for_query("body").unwrap().unwrap();
+        assert_eq!(reader.description().id, writer.description().id);
+    }
 
     #[test]
     fn reused_schema_arc_gets_fresh_snapshot_index_statuses() {

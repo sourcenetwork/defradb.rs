@@ -21,7 +21,6 @@ use schema::CollectionVersion;
 use std::sync::Arc;
 use storage::corekv::OnCommit;
 use storage::index::IndexIterator;
-use storage::RegolithStore;
 
 const BRANCHABLE_SDL: &str = "type Branchable @branchable { x: Int }";
 
@@ -149,12 +148,7 @@ fn float32_counter_collection() -> CollectionVersion {
 
 /// Read a counter's committed value: its part of the document value, the
 /// counter's only stored copy, through a fresh read transaction.
-async fn read_counter_store(
-    db: &Arc<DB<RegolithStore>>,
-    collection_name: &str,
-    doc_id: &str,
-    field: &str,
-) -> i64 {
+async fn read_counter_store(db: &Arc<DB>, collection_name: &str, doc_id: &str, field: &str) -> i64 {
     read_counter_store_opt(db, collection_name, doc_id, field)
         .await
         .expect("the counter has a committed value")
@@ -528,7 +522,7 @@ fn explicit_txn_multi_doc_counter_increments_advance_both() {
 /// A counter's committed value, or `None` when the document or the counter's
 /// part is absent.
 async fn read_counter_store_opt(
-    db: &Arc<DB<RegolithStore>>,
+    db: &Arc<DB>,
     collection_name: &str,
     doc_id: &str,
     field: &str,
@@ -540,11 +534,7 @@ async fn read_counter_store_opt(
 }
 
 /// Read a doc from the committed store via a fresh read txn; `None` if absent.
-async fn read_committed_doc(
-    db: &Arc<DB<RegolithStore>>,
-    collection_name: &str,
-    doc_id: &str,
-) -> Option<Document> {
+async fn read_committed_doc(db: &Arc<DB>, collection_name: &str, doc_id: &str) -> Option<Document> {
     let collection = db
         .get_collection(collection_name)
         .expect("get collection")

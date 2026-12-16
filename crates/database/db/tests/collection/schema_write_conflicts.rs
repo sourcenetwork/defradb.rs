@@ -22,7 +22,7 @@ fn is_txn_conflict(error: db::Error) -> bool {
     )
 }
 
-async fn stage_create(db: &Arc<DB<RegolithStore>>, collection: &str) -> db::DbTxn<RegolithStore> {
+async fn stage_create(db: &Arc<DB>, collection: &str) -> db::DbTxn {
     let mutator = DbDocMutator::new(db.clone(), db.new_txn(false).await.unwrap());
     let mut doc = Document::new(schema(collection));
     doc.set("value", "staged").unwrap();
@@ -30,7 +30,7 @@ async fn stage_create(db: &Arc<DB<RegolithStore>>, collection: &str) -> db::DbTx
     mutator.take_txn().await.unwrap()
 }
 
-async fn open() -> Arc<DB<RegolithStore>> {
+async fn open() -> Arc<DB> {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     Arc::new(DB::from_arc(store).unwrap())
 }

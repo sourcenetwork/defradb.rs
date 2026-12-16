@@ -105,7 +105,18 @@ fn status(expected: Value, common: Common) -> Actions {
 
 /// Waits until `node` owes no chunk a vector.
 pub fn vectors_written(node: Option<&str>) -> Actions {
-    embedding_status_becomes(json!({ "pending": 0, "failing": 0 }), node)
+    vectors_written_as(None, node)
+}
+
+/// Waits until `node` owes no chunk a vector, reading the status as `identity` since NAC requires it.
+pub fn vectors_written_as(identity: Option<u64>, node: Option<&str>) -> Actions {
+    let mut common = on(node);
+    common.identity_seed = identity;
+    common.eventually = Some(Eventually {
+        timeout_millis: Some(EMBED_TIMEOUT_MILLIS),
+        ..Default::default()
+    });
+    status(json!({ "pending": 0, "failing": 0 }), common)
 }
 
 pub fn model_holds(holding: bool) -> Actions {

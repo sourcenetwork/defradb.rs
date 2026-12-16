@@ -7,7 +7,6 @@ use query::mutator::DerivedWrite;
 use query::prepared::{PreparedInputKind, PreparedInputRequest};
 use rapidhash::RapidHashSet;
 use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
-use storage::corekv::Store;
 
 use storage::keys::doc_id_index::DocRef;
 
@@ -41,10 +40,7 @@ pub(crate) fn chunk_document(
     Ok(doc)
 }
 
-impl<S> ChunkWrites<'_, S>
-where
-    S: Store + 'static,
-{
+impl ChunkWrites<'_> {
     // Take the short ID from the memo when there is one, so a retried attempt
     // gives the chunk the same ID, keys and blocks as the first try.
     // The key names the collection and the commit: two fields can share a text,

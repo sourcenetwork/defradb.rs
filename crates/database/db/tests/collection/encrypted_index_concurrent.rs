@@ -36,7 +36,7 @@ fn put_conflicts(store: &RegolithStore) -> u64 {
         .sum()
 }
 
-async fn listed(db: &Arc<DB<RegolithStore>>, collection: &str) -> Vec<String> {
+async fn listed(db: &Arc<DB>, collection: &str) -> Vec<String> {
     let txn = db.new_txn(true).await.unwrap();
     let mut fields = db.encrypted_indexes_in(&txn, collection).await.unwrap();
     fields.sort();

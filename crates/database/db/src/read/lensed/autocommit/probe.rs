@@ -1,7 +1,6 @@
 //! Index reads of LensedAutoCommitFetcher that return counts and entries, not documents.
 
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 
 use crate::error::index_read_query_error;
 use crate::index::IndexManager;
@@ -9,10 +8,7 @@ use query::planner::index_selection::IndexScanParams;
 
 use super::LensedAutoCommitFetcher;
 
-impl<S> LensedAutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedAutoCommitFetcher {
     /// Count the index entries `params` would visit, stopping at `cap`.
     pub(super) async fn estimate_index_scan_inner(
         &self,

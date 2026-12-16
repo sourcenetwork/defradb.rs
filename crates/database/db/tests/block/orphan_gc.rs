@@ -19,7 +19,7 @@ const CUTOFF: u64 = 1_800_000_000;
 const HOUR: u64 = 3600;
 
 /// A node's database and its P2P blockstore over one store.
-fn node() -> (Arc<DB<RegolithStore>>, DefraBlockstore<RegolithStore>) {
+fn node() -> (Arc<DB>, DefraBlockstore) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     (db, DefraBlockstore::new(store, true))
@@ -30,7 +30,7 @@ fn cid(name: &str) -> Cid {
 }
 
 /// Store block `name` as a fetch would, with its mark set to `mark`.
-async fn fetched(blockstore: &DefraBlockstore<RegolithStore>, name: &str, mark: &[u8]) -> Cid {
+async fn fetched(blockstore: &DefraBlockstore, name: &str, mark: &[u8]) -> Cid {
     let block = cid(name);
     blockstore.put(&block, name.as_bytes()).await.unwrap();
     let mut txn = blockstore.new_store_txn(false).await.unwrap();
@@ -45,7 +45,7 @@ async fn fetched(blockstore: &DefraBlockstore<RegolithStore>, name: &str, mark: 
 }
 
 /// The fetch time `block`'s mark holds, or `None` when it has no mark.
-async fn mark_of(blockstore: &DefraBlockstore<RegolithStore>, block: &Cid) -> Option<Option<u64>> {
+async fn mark_of(blockstore: &DefraBlockstore, block: &Cid) -> Option<Option<u64>> {
     let txn = blockstore.new_store_txn(true).await.unwrap();
     let mark = storage::corekv::Reader::get(&*txn, &ToMergeIndexKey::new(*block).bytes())
         .await
@@ -53,7 +53,7 @@ async fn mark_of(blockstore: &DefraBlockstore<RegolithStore>, block: &Cid) -> Op
     mark.map(|value| marker_time(&value))
 }
 
-async fn sweep(db: &Arc<DB<RegolithStore>>, start: Option<Vec<u8>>, limit: usize) -> SweepReport {
+async fn sweep(db: &Arc<DB>, start: Option<Vec<u8>>, limit: usize) -> SweepReport {
     db.reclaim_orphan_blocks(CUTOFF, start, limit, &AtomicBool::new(false))
         .await
         .unwrap()

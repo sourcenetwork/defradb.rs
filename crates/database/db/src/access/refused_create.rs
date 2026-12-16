@@ -4,21 +4,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acp::{DocumentACP as _, ExternalDocumentAcp};
-use storage::corekv::Store;
 
 use crate::{Error, Result, DB};
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(60);
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Recover refused creates on startup and handle new refusals on the database pool.
     pub fn start_refused_create_cleanup(
         self: &Arc<Self>,
-        gate: Arc<ExternalDocumentAcp<S>>,
+        gate: Arc<ExternalDocumentAcp>,
     ) -> crate::Background {
         let database = Arc::clone(self);
         workers::spawn_background(self.pool(), "db::purge_refused_creates", move || {
@@ -120,10 +116,7 @@ where
 
 /// Scan at startup and after final refusals. A failed purge leaves its
 /// registration in place for the next pass.
-async fn purge_refused_creates<S>(gate: Arc<ExternalDocumentAcp<S>>, database: Arc<DB<S>>)
-where
-    S: Store + 'static,
-{
+async fn purge_refused_creates(gate: Arc<ExternalDocumentAcp>, database: Arc<DB>) {
     let mut delay = FIRST_RETRY;
     loop {
         if purge_refused_pass(&gate, &database).await {
@@ -136,10 +129,7 @@ where
     }
 }
 
-async fn purge_refused_pass<S>(gate: &ExternalDocumentAcp<S>, database: &Arc<DB<S>>) -> bool
-where
-    S: Store + 'static,
-{
+async fn purge_refused_pass(gate: &ExternalDocumentAcp, database: &Arc<DB>) -> bool {
     let mut start = None;
     let mut complete = true;
     loop {

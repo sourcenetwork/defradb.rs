@@ -350,7 +350,7 @@ pub enum QueryError {
     #[error("collection '{0}' owes a reindex since this query planned its index")]
     IndexOwed(String),
 
-    /// A dynamic full-text index is unavailable while its entries are incomplete.
+    /// A full-text index is unavailable while its build or rebuild is incomplete.
     #[error("fulltext index for field '{field}' is not ready on collection '{collection}'")]
     FullTextIndexNotReady { field: String, collection: String },
 
@@ -396,6 +396,12 @@ pub enum QueryError {
     /// Permission denied (ACP check failed)
     #[error("permission denied: {0}")]
     PermissionDenied(String),
+
+    /// A read of a collection the request's access walk did not allow, in the
+    /// walk's own words: a refusal stands until the caller is granted the
+    /// permission, so it is an invalid request as the walk's refusal is.
+    #[error("{0}")]
+    AccessRefused(String),
 
     /// A verified write was not staged: the node cannot send the document
     /// ACP provider what the write owes it as the write's signer.
@@ -468,6 +474,7 @@ impl QueryError {
             | Self::InvalidMutationInput(_)
             | Self::HistoryPruned { .. }
             | Self::PermissionDenied(_)
+            | Self::AccessRefused(_)
             | Self::DelegationOutsideWindow { .. }
             | Self::Introspection(_)
             | Self::DocumentAlreadyExists(_)
@@ -627,6 +634,12 @@ impl QueryError {
     /// Create a permission denied error
     pub fn permission_denied(msg: impl Into<String>) -> Self {
         Self::PermissionDenied(msg.into())
+    }
+
+    /// Create the refusal a read of a collection the walk did not decide
+    /// answers, in the walk's own words.
+    pub fn access_refused(msg: impl Into<String>) -> Self {
+        Self::AccessRefused(msg.into())
     }
 
     /// Create an ACP registration failed error

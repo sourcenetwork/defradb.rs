@@ -4,22 +4,17 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
-use storage::corekv::Store;
-
 use super::crowd::Router;
 use super::crowd::{OpensDatabase, SaysOver, StartsTimer};
 use super::task::Drain;
 use super::Timer;
 use crate::database::DB;
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Runs every lane, until `db` is gone or no timer can start here.
     async fn run_lanes<D, F>(db: D, timer: F)
     where
-        D: OpensDatabase<S> + Clone + 'static,
+        D: OpensDatabase + Clone + 'static,
         F: StartsTimer,
     {
         let Some(open) = db() else { return };
@@ -68,24 +63,20 @@ where
 }
 
 /// One drain with the kinds it does.
-pub(super) struct Lane<S, T>
-where
-    S: Store,
-{
+pub(super) struct Lane<T> {
     pub(super) drain: Drain<T>,
-    pub(super) kinds: Vec<Box<dyn super::Drive<S>>>,
+    pub(super) kinds: Vec<Box<dyn super::Drive>>,
 }
 
-impl<S, T> Lane<S, T>
+impl<T> Lane<T>
 where
-    S: Store + 'static,
     T: Timer,
 {
     /// Drains until `over` says so after a pass, `db` is gone or no timer can
     /// start here.
     pub(super) async fn run<D, O>(self, db: D, over: O)
     where
-        D: OpensDatabase<S>,
+        D: OpensDatabase,
         O: SaysOver,
     {
         let Self { mut drain, kinds } = self;

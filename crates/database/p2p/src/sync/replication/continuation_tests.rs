@@ -6,11 +6,11 @@ use crate::sync::pending_store::{
 };
 use defra_core::{Block, CompositeDeltaPayload, CrdtDelta, DAGLink, LwwDeltaPayload};
 
-type TestCoordinator = SyncCoordinator<DefraBlockstore<RegolithStore>, NoopTransport>;
+type TestCoordinator = SyncCoordinator<DefraBlockstore, NoopTransport>;
 
 async fn restart(
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
-    pending: Arc<PendingDagStore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
+    pending: Arc<PendingDagStore>,
 ) -> (TestCoordinator, crate::sync::SyncEventReceiver) {
     let (coordinator, events) = SyncCoordinator::with_access_control(
         NoopTransport::new(),
@@ -31,11 +31,7 @@ async fn restart(
     (coordinator, events)
 }
 
-async fn seed(
-    blockstore: &DefraBlockstore<RegolithStore>,
-    pending: &PendingDagStore<RegolithStore>,
-    doc: &str,
-) -> Cid {
+async fn seed(blockstore: &DefraBlockstore, pending: &PendingDagStore, doc: &str) -> Cid {
     let child = Block::new(
         CrdtDelta::Lww(LwwDeltaPayload {
             field_name: "name".to_string(),
@@ -84,10 +80,7 @@ async fn seed(
     cid
 }
 
-fn stores() -> (
-    Arc<DefraBlockstore<RegolithStore>>,
-    Arc<PendingDagStore<RegolithStore>>,
-) {
+fn stores() -> (Arc<DefraBlockstore>, Arc<PendingDagStore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     (
         Arc::new(DefraBlockstore::new(store.clone(), true)),

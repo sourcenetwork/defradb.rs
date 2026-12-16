@@ -32,11 +32,11 @@ const CORPUS: [usize; 3] = [100, 1_000, 5_000];
 
 const COLLECTION_SDL: &str = "type User { name: String city: String }";
 
-type Fetcher = db::AutoCommitFetcher<RegolithStore>;
-type LensedFetcher = db::LensedAutoCommitFetcher<RegolithStore>;
+type Fetcher = db::AutoCommitFetcher;
+type LensedFetcher = db::LensedAutoCommitFetcher;
 
 /// A database holding `count` documents and the ids it wrote.
-async fn seeded_db(count: usize, with_lens_store: bool) -> (Arc<DB<RegolithStore>>, Vec<String>) {
+async fn seeded_db(count: usize, with_lens_store: bool) -> (Arc<DB>, Vec<String>) {
     let store = Arc::new(RegolithStore::in_memory().expect("an in-memory store"));
     let mut raw = DB::open_from_arc(store).await.expect("a database");
     if with_lens_store {
