@@ -170,24 +170,6 @@ pub(crate) const ACCESS_REFUSED: &str =
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl DocFetcher for ScopedFetcher {
-    async fn change_node_admin_relationship(
-        &self,
-        provider: Arc<dyn acp::DocumentACP>,
-        actor: &identity::Did,
-        target: acp::Subject,
-        policy_id: &str,
-        resource: &str,
-        doc_id: &str,
-        relation: &str,
-        delete: bool,
-    ) -> crate::Result<bool> {
-        self.inner
-            .change_node_admin_relationship(
-                provider, actor, target, policy_id, resource, doc_id, relation, delete,
-            )
-            .await
-    }
-
     async fn check_verified_node_permissions(
         &self,
         identity: &identity::Did,

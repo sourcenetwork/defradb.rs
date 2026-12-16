@@ -75,10 +75,6 @@ pub enum Error {
     #[error("deciding a relationship change without making it is unsupported by this backend")]
     UnsupportedRelationshipDecision,
 
-    /// This provider cannot bind native node-administrator relationship writes.
-    #[error("transactional node-administrator relationship management is unsupported")]
-    UnsupportedAdministrativeRelationship,
-
     /// The provider refused to register a document because its creator may
     /// not create it in its collection (the policy resource's
     /// `collection.create`). Final: sending the registration again cannot

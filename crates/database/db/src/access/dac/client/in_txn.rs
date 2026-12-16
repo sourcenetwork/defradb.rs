@@ -13,15 +13,6 @@ use storage::corekv::Store;
 use super::logged::{heads_in, PreparedChange};
 use super::{DocRelationship, DocumentRelationships, RelationshipChange, Result};
 
-/// Whether a native node administrator may change a relationship it does not
-/// manage. Go's public routes refuse one; only a trusted embedder's route
-/// admits it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum NodeAdmin {
-    Refused,
-    Admitted,
-}
-
 impl<S> DocumentRelationships<S>
 where
     S: Store + 'static,
@@ -96,8 +87,7 @@ where
         let prepared = self
             .prepare_autocommit(context, identity, &relationship, delete)
             .await;
-        let write =
-            Arc::new(self.write(identity, relationship, delete, NodeAdmin::Refused, prepared)?);
+        let write = Arc::new(self.write(identity, relationship, delete, prepared)?);
         let database = Arc::clone(self.registry.db());
         database
             .transact_with_context(move |ctx| {
@@ -114,7 +104,6 @@ where
         identity: &str,
         relationship: DocRelationship<'_>,
         delete: bool,
-        node_admin: NodeAdmin,
     ) -> Result<RelationshipChange> {
         if !transaction_context.authorization_valid_now()
             || !actor_context.authorization_valid_now()
@@ -145,7 +134,7 @@ where
                 delete,
             )
             .await?;
-        let write = Arc::new(self.write(identity, relationship, delete, node_admin, prepared)?);
+        let write = Arc::new(self.write(identity, relationship, delete, prepared)?);
         let authorization = actor_context.clone();
         let transaction_authorization = transaction_context.clone();
         let job = txn_job(move |turn| {

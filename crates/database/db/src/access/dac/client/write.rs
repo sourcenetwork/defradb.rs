@@ -6,7 +6,6 @@ use std::sync::Arc;
 use query::txn::TransactionContext;
 use storage::corekv::{OnCommit, Store};
 
-use super::in_txn::NodeAdmin;
 use super::logged::{record_change, PreparedChange};
 use super::settle::publish_document_update;
 use super::{
@@ -24,7 +23,6 @@ where
     relation: String,
     target: String,
     delete: bool,
-    node_admin: NodeAdmin,
     prepared: PreparedChange,
 }
 
@@ -37,7 +35,6 @@ where
         identity: &str,
         relationship: DocRelationship<'_>,
         delete: bool,
-        node_admin: NodeAdmin,
         prepared: PreparedChange,
     ) -> Result<RelationshipWrite<S>> {
         Ok(RelationshipWrite {
@@ -48,7 +45,6 @@ where
             relation: relationship.relation.to_owned(),
             target: relationship.target.to_owned(),
             delete,
-            node_admin,
             prepared,
         })
     }
@@ -67,7 +63,6 @@ where
             relation,
             target,
             delete,
-            node_admin,
             prepared,
         } = self;
         let change = ChangeKind::of(*delete);
@@ -166,37 +161,7 @@ where
             )
             .await
         };
-        let changed = match ordinary {
-            Ok(changed) => changed,
-            Err(original @ (acp::Error::NotOwner { .. } | acp::Error::NotManager { .. }))
-                if *node_admin == NodeAdmin::Admitted =>
-            {
-                match fetcher
-                    .change_node_admin_relationship(
-                        acp.clone(),
-                        &actor,
-                        resolved.target,
-                        &resolved.policy_id,
-                        &resolved.resource_name,
-                        doc_id,
-                        relation,
-                        *delete,
-                    )
-                    .await
-                {
-                    Ok(changed) => changed,
-                    Err(query::QueryError::Acp(error)) => match *error {
-                        acp::Error::PermissionDenied(_)
-                        | acp::Error::UnsupportedAdministrativeRelationship => {
-                            return Err(wrap(original.into()));
-                        }
-                        error => return Err(wrap(error.into())),
-                    },
-                    Err(error) => return Err(wrap(error.into())),
-                }
-            }
-            Err(error) => return Err(wrap(error.into())),
-        };
+        let changed = ordinary.map_err(|error| wrap(error.into()))?;
         if changed && !*delete {
             let collection_id = resolved.collection_id;
             let doc = doc_id.clone();

@@ -216,32 +216,6 @@ impl<S> DocFetcher for LensedDocFetcher<S>
 where
     S: Store + 'static,
 {
-    #[allow(clippy::too_many_arguments)]
-    async fn change_node_admin_relationship(
-        &self,
-        provider: Arc<dyn acp::DocumentACP>,
-        actor: &identity::Did,
-        target: acp::Subject,
-        policy_id: &str,
-        resource: &str,
-        doc_id: &str,
-        relation: &str,
-        delete: bool,
-    ) -> query::Result<bool> {
-        let txn = &*self
-            .shared_txn()
-            .map_err(|error| acp::Error::Storage(error.to_string()))?;
-        let view = txn
-            .acpstore()
-            .map_err(|error| acp::Error::Storage(error.to_string()))?;
-        provider
-            .change_node_admin_relationship(
-                view, actor, target, policy_id, resource, doc_id, relation, delete,
-            )
-            .await
-            .map_err(query::error::QueryError::from)
-    }
-
     async fn check_verified_node_permissions(
         &self,
         identity: &identity::Did,

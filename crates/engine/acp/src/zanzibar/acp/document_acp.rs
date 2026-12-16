@@ -26,24 +26,6 @@ impl<S> DocumentACP for ZanzibarDocumentACP<S>
 where
     S: ZanzibarStore + ?Sized + 'static,
 {
-    #[allow(clippy::too_many_arguments)]
-    async fn change_node_admin_relationship(
-        &self,
-        view: datastore::NamespaceView,
-        actor: &Did,
-        target: Subject,
-        policy_id: &str,
-        resource: &str,
-        doc_id: &str,
-        relation: &str,
-        delete: bool,
-    ) -> Result<bool> {
-        self.change_administrative_relationship(
-            view, actor, target, policy_id, resource, doc_id, relation, delete,
-        )
-        .await
-    }
-
     fn supports_transactions(&self) -> bool {
         self.store.supports_transactions()
     }

@@ -26,7 +26,13 @@ fn signed_identity() -> (identity::RawIdentity, SigningConfig) {
     )
 }
 
-fn exercise_native_admin() -> Vec<bool> {
+/// A node administrator holding the DAC bypass and both relationship node
+/// permissions changes a document's relationships only as its owner or a
+/// manager would: on another identity's document it is refused with the
+/// outsider's error, adding or deleting, through the embedder's route.
+#[test]
+#[mantra_macros::req_test("defra.acp.relationship_collection.no_node_admin")]
+fn a_node_administrator_changes_no_relationship_it_neither_owns_nor_manages() {
     edge::testing::edge().block_on(async {
         let admin = identity();
         let (user, user_signing) = signed_identity();
@@ -38,107 +44,52 @@ fn exercise_native_admin() -> Vec<bool> {
         let outsider_did = outsider.did().unwrap().to_string();
         let node = Node::builder().enable_signing().with_node_acp_owner(admin_did.clone()).build().await.unwrap();
         let node_did = node.node_identity_did().unwrap().to_owned();
+        let as_admin = || node.with_identity(identity::Did::new(&admin_did).unwrap());
         for did in [&node_did, &user_did, &agent_did, &outsider_did] {
             for permission in [acp::nac::NodePermission::DocumentRead, acp::nac::NodePermission::DocumentUpdate,
                 acp::nac::NodePermission::CollectionGet, acp::nac::NodePermission::DacRelationAdd,
                 acp::nac::NodePermission::DacRelationDelete] {
-                node.with_identity(identity::Did::new(&admin_did).unwrap()).add_nac_actor_relationship(permission.as_str(), did).await.unwrap();
+                as_admin().add_nac_actor_relationship(permission.as_str(), did).await.unwrap();
             }
         }
-        let policy = node.with_identity(identity::Did::new(&admin_did).unwrap()).add_dac_policy("name: Admin fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
-        node.with_identity(identity::Did::new(&admin_did).unwrap()).add_collection(&format!("type AdminRecord @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
+        as_admin().add_nac_actor_relationship(acp::nac::NodePermission::DacBypass.as_str(), &node_did).await.unwrap();
+        let policy = as_admin().add_dac_policy("name: Admin fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
+        as_admin().add_collection(&format!("type AdminRecord @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let created = node.execute_request(EmbeddedSigner::from_config(user_signing).unwrap().attach(query::QueryRequest::new("mutation($input:AdminRecordMutationInputArg!) { create_AdminRecord(input:$input) {_docID} }")
             .with_variables(json!({"input":{"name":"foreign"}})).with_identity(Some(user.did().unwrap())))).await;
         assert!(!created.has_errors(), "{:?}", created.errors);
         let doc = created.data.unwrap()["create_AdminRecord"][0]["_docID"].as_str().unwrap().to_owned();
+
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         assert!(!node.with_transaction(txn).acting_for(identity::Did::new(&user_did).unwrap()).add_dac_actor_relationship("AdminRecord", &doc, "reader", &agent_did).await.unwrap());
         node.with_transaction(txn).commit().await.unwrap();
-        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
-        assert!(node.with_transaction(txn).acting_for(identity::Did::new(&user_did).unwrap()).delete_dac_actor_relationship("AdminRecord", &doc, "reader", &agent_did).await.unwrap());
-        node.with_transaction(txn).commit().await.unwrap();
-        let mut decisions = Vec::new();
-        for did in [&node_did, &agent_did, &outsider_did] {
-            let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
-            let allowed = node.with_transaction(txn).acting_for(identity::Did::new(did).unwrap()).add_dac_actor_relationship("AdminRecord", &doc, "reader", "*").await.is_ok();
-            decisions.push(allowed);
-            assert!(!allowed);
-            node.with_transaction(txn).discard().await.unwrap();
+
+        let refusal = |actor: String, delete: bool| {
+            let node = &node;
+            let doc = &doc;
+            let target = if delete { agent_did.clone() } else { "*".to_owned() };
+            async move {
+                let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
+                let acting = node.with_transaction(txn).acting_for(identity::Did::new(&actor).unwrap());
+                let result = match delete {
+                    true => acting.delete_dac_actor_relationship("AdminRecord", doc, "reader", &target).await,
+                    false => acting.add_dac_actor_relationship("AdminRecord", doc, "reader", &target).await,
+                };
+                node.with_transaction(txn).discard().await.unwrap();
+                result.expect_err("only the owner or a manager changes the relationship").to_string()
+            }
+        };
+        for delete in [false, true] {
+            let expected = refusal(outsider_did.clone(), delete).await;
+            assert!(expected.contains("not document owner"), "{expected}");
+            assert_eq!(refusal(admin_did.clone(), delete).await, expected);
+            assert_eq!(refusal(node_did.clone(), delete).await, expected);
         }
-        node.with_identity(identity::Did::new(&admin_did).unwrap()).add_nac_actor_relationship(acp::nac::NodePermission::DacBypass.as_str(), &node_did).await.unwrap();
-        node.with_identity(identity::Did::new(&admin_did).unwrap()).delete_nac_actor_relationship(acp::nac::NodePermission::DacRelationAdd.as_str(), &node_did).await.unwrap();
-        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
-        let allowed = node.with_transaction(txn).acting_for(identity::Did::new(&node_did).unwrap()).add_dac_actor_relationship("AdminRecord", &doc, "reader", "*").await.is_ok();
-        decisions.push(allowed);
-        assert!(!allowed);
-        node.with_transaction(txn).discard().await.unwrap();
-        node.with_identity(identity::Did::new(&admin_did).unwrap()).add_nac_actor_relationship(acp::nac::NodePermission::DacRelationAdd.as_str(), &node_did).await.unwrap();
-        node.with_identity(identity::Did::new(&admin_did).unwrap()).disable_nac().await.unwrap();
-        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
-        assert!(node.with_transaction(txn).acting_for(identity::Did::new(&node_did).unwrap()).add_dac_actor_relationship("AdminRecord", &doc, "reader", "*").await.is_err());
-        node.with_transaction(txn).discard().await.unwrap();
-        node.with_identity(identity::Did::new(&admin_did).unwrap()).re_enable_nac().await.unwrap();
-        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
-        assert!(node.with_transaction(txn).acting_for(identity::Did::new(&node_did).unwrap()).add_dac_actor_relationship("AdminRecord", &doc, "owner", "*").await.is_err());
-        node.with_transaction(txn).discard().await.unwrap();
-        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
-        let added = node.with_transaction(txn).acting_for(identity::Did::new(&node_did).unwrap()).add_dac_actor_relationship("AdminRecord", &doc, "reader", "*").await;
-        decisions.push(added.is_ok());
-        assert!(!added.unwrap());
-        node.with_transaction(txn).commit().await.unwrap();
-        let visible = node.execute_request(query::QueryRequest::new("{ AdminRecord {_docID} }").with_identity(Some(outsider.did().unwrap()))).await;
-        assert_eq!(visible.data.unwrap()["AdminRecord"].as_array().unwrap().len(), 1);
-        let allowed = node.with_identity(identity::Did::new(&node_did).unwrap()).add_dac_actor_relationship("AdminRecord", &doc, "reader", &agent_did).await.is_ok();
-        decisions.push(allowed);
-        assert!(!allowed, "Go's public route admits only the document's managers");
-        assert!(node.with_identity(identity::Did::new(&node_did).unwrap()).delete_dac_actor_relationship("AdminRecord", &doc, "reader", "*").await.is_err());
-        node.with_identity(identity::Did::new(&admin_did).unwrap()).delete_nac_actor_relationship(acp::nac::NodePermission::DacRelationDelete.as_str(), &node_did).await.unwrap();
-        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
-        assert!(node.with_transaction(txn).acting_for(identity::Did::new(&node_did).unwrap()).delete_dac_actor_relationship("AdminRecord", &doc, "reader", "*").await.is_err());
-        node.with_transaction(txn).discard().await.unwrap();
-        node.with_identity(identity::Did::new(&admin_did).unwrap()).add_nac_actor_relationship(acp::nac::NodePermission::DacRelationDelete.as_str(), &node_did).await.unwrap();
-        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
-        assert!(node.with_transaction(txn).acting_for(identity::Did::new(&node_did).unwrap()).delete_dac_actor_relationship("AdminRecord", &doc, "reader", "*").await.unwrap());
-        node.with_transaction(txn).discard().await.unwrap();
-        let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
-        assert!(node.with_transaction(txn).acting_for(identity::Did::new(&node_did).unwrap()).delete_dac_actor_relationship("AdminRecord", &doc, "reader", "*").await.unwrap());
-        node.with_identity(identity::Did::new(&admin_did).unwrap()).delete_nac_actor_relationship(acp::nac::NodePermission::DacBypass.as_str(), &node_did).await.unwrap();
-        assert!(node.with_transaction(txn).commit().await.is_err());
-        let visible = node.execute_request(query::QueryRequest::new("{ AdminRecord {_docID} }").with_identity(Some(outsider.did().unwrap()))).await;
-        assert_eq!(visible.data.unwrap()["AdminRecord"].as_array().unwrap().len(), 1);
+
+        let agent_reads = node.execute_request(query::QueryRequest::new("{ AdminRecord {_docID} }").with_identity(Some(agent.did().unwrap()))).await;
+        assert_eq!(agent_reads.data.unwrap()["AdminRecord"].as_array().unwrap().len(), 1);
+        let outsider_reads = node.execute_request(query::QueryRequest::new("{ AdminRecord {_docID} }").with_identity(Some(outsider.did().unwrap()))).await;
+        assert_eq!(outsider_reads.data.unwrap()["AdminRecord"].as_array().unwrap().len(), 0);
         node.shutdown().await.unwrap();
-        decisions
-    }).unwrap()
-}
-
-#[test]
-#[ignore = "on a node whose relationships are its policies' logs a change is an operation its author must be entitled to in the log; the node administrator route has no operation to record (stage 4 of the document ACP replacement, an open question)"]
-fn native_node_admin_manages_foreign_relationships_and_rechecks_revocation() {
-    exercise_native_admin();
-}
-
-#[test]
-#[ignore = "Requires Lean; run in the Lean Conformance job"]
-fn administrative_relationship_admission_matches_executed_lean_model() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let decisions = exercise_native_admin();
-    let inputs = decisions.iter().enumerate().map(|(index, _)| json!({
-        "embedderRoute":index != 5, "actorMatches":true, "nacActive":true, "nacBound":true, "bypassAllowed":index >= 3,
-        "operationAllowed":index != 3, "dacBound":true, "registered":true, "relationValid":true
-    })).collect::<Vec<_>>();
-    let mut child = Command::new("lake")
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../proofs/lean"))
-        .args(["env", "lean", "--run", "AdministrativeRelationship.lean"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writeln!(child.stdin.take().unwrap(), "{}", json!(inputs)).unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let modeled: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
-    for (observed, expected) in decisions.into_iter().zip(modeled) {
-        assert_eq!(observed, expected["mayAdmin"].as_bool().unwrap());
-    }
+    }).unwrap();
 }

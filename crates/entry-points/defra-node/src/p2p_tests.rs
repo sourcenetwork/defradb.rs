@@ -2550,7 +2550,7 @@ impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
                 .sibling(storage::namespace::Namespace::Acpstore);
             let scoped = context
                 .document_acp
-                .bind_transaction(acp_view.clone())
+                .bind_transaction(acp_view)
                 .ok_or_else(|| storage::corekv::Error::Other("ACP cannot bind".into()))?;
             let owner = scoped
                 .get_doc_owner(&policy.id, &policy.resource_name, doc_id)
@@ -2564,17 +2564,15 @@ impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
                     storage::corekv::Error::Other("expected foreign creator".into()).into(),
                 );
             }
-            context
-                .document_acp
-                .change_node_admin_relationship(
-                    acp_view,
+            scoped
+                .add_relationship(
                     context.node_did,
                     acp::Subject::wildcard(),
                     &policy.id,
                     &policy.resource_name,
                     doc_id,
                     "reader",
-                    false,
+                    &[],
                 )
                 .await
                 .map_err(|e| storage::corekv::Error::Other(e.to_string()))?;
@@ -2584,7 +2582,7 @@ impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
 }
 
 #[test]
-#[ignore = "a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"]
+#[ignore = "a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6); its projector also grants on a foreign creator's document, which a node administrator may no longer do (defra.acp.relationship_collection.no_node_admin)"]
 fn accepted_replicated_document_runs_transactional_projector() {
     edge::testing::edge().block_on(async {
         let node0 = Node::builder().enable_signing().with_node_acp_enabled().with_pinc(test_p2p_config()).build().await.unwrap();

@@ -22,7 +22,6 @@ use storage::corekv::Store;
 
 use crate::DbTransactionRegistry;
 use checks::ChangeKind;
-use in_txn::NodeAdmin;
 use observe::Observation;
 
 pub use change::{DocRelationship, RelationshipChange};
@@ -82,14 +81,7 @@ where
     ) -> crate::Result<bool> {
         if context.txn().is_some() {
             return self
-                .in_txn(
-                    context,
-                    context,
-                    identity,
-                    relationship,
-                    false,
-                    NodeAdmin::Refused,
-                )
+                .in_txn(context, context, identity, relationship, false)
                 .await
                 .map(RelationshipChange::existed_already)
                 .map_err(Into::into);
@@ -111,14 +103,7 @@ where
     ) -> crate::Result<bool> {
         if context.txn().is_some() {
             return self
-                .in_txn(
-                    context,
-                    context,
-                    identity,
-                    relationship,
-                    true,
-                    NodeAdmin::Refused,
-                )
+                .in_txn(context, context, identity, relationship, true)
                 .await
                 .map(RelationshipChange::record_found)
                 .map_err(Into::into);
@@ -139,14 +124,7 @@ where
     ) -> crate::Result<RelationshipChange> {
         if context.txn().is_some() {
             return self
-                .in_txn(
-                    context,
-                    context,
-                    identity,
-                    relationship,
-                    delete,
-                    NodeAdmin::Refused,
-                )
+                .in_txn(context, context, identity, relationship, delete)
                 .await
                 .map_err(Into::into);
         }
@@ -158,8 +136,9 @@ where
 
     /// A trusted embedder's change in the transaction
     /// `transaction_context` names, made as the actor `actor_context`
-    /// carries. A native node administrator may change a relationship it
-    /// does not manage on this route only.
+    /// carries, and checked as that actor's own change is: a node
+    /// administrator's node permissions do not let it change a relationship
+    /// it neither owns nor manages.
     pub async fn change_for_in_txn(
         &self,
         transaction_context: &RequestContext,
@@ -185,7 +164,6 @@ where
             identity,
             relationship,
             delete,
-            NodeAdmin::Admitted,
         )
         .await
         .map_err(Into::into)

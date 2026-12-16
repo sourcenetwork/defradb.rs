@@ -1,6 +1,5 @@
 //! Zanzibar-based DocumentACP implementation.
 
-mod administrative_relationship;
 mod create_gate;
 mod document_acp;
 mod transfer;

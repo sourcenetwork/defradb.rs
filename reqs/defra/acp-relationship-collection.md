@@ -22,6 +22,14 @@ An operation is two content-addressed blocks: an operation document, naming the 
 
 `DeleteDACActorRelationship` runs the same checks and then records a revoke operation by the caller; a relationship not held records nothing and answers `recordFound: false`. A revocation cancels every grant of the same relationship that it had seen, so the relationship stops holding; granting it again afterwards restores it. A revocation also voids what the revoked actor did on the strength of the relation without the revocation having seen it, such as a manager's later grants. A revocation the log does not count is refused as a grant is, with `delete` in place of `add`.
 
+# `defra.acp.relationship_collection.no_node_admin`: A node administrator changes relationships as anyone does
+
+- **Parents:** ["defra.acp.relationship_collection"]
+- **Scenarios:** ["administrative_relationship_tests::a_node_administrator_changes_no_relationship_it_neither_owns_nor_manages", "document_projector_tests::a_projector_with_the_node_bypass_cannot_grant_on_a_foreign_creators_document"]
+- **Scope:** "crate test, not testo: the routes a node administrator once had are an embedder's Rust API (`ActingFor`, a document projector) that no testo client reaches; HTTP, the CLI and FFI never had them"
+
+Only an author the relationship log admits records a grant or a revocation (`defra.acp.relationship_collection.grant`, `.revoke`), and no node permission makes one. A node administrator, an identity holding the node permissions `dac-bypass`, `dac-relation-add` and `dac-relation-delete`, the node's own identity included, that adds or deletes a relationship on a document it neither owns nor manages is refused as any other identity is, with the same error, `UNAUTHORIZED: not document owner, cannot add actor relationship` (`delete` for a delete), wrapped as `defra.acp.dac.relationship_checks` wraps it. This holds on every route: the public relationship routes, an embedder's change made for an actor in a node-owned transaction (`ActingFor`), and a document projector, which has no administrator's write to call. Nothing is written. A node administrator's DAC bypass for reading documents is unchanged.
+
 # `defra.acp.relationship_collection.create`: Creating a document records its create
 
 - **Parents:** ["defra.acp.relationship_collection"]

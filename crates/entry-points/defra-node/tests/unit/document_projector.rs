@@ -192,6 +192,8 @@ fn refused_projection_rolls_back_document_and_staged_native_changes() {
     .unwrap();
 }
 
+/// Grants every actor `reader`, as the node, on a document another identity
+/// created.
 struct ForeignOwnerProjector;
 
 struct ScopedOwnerProjector {
@@ -360,7 +362,7 @@ impl db::DocumentMutationProjector for ForeignOwnerProjector {
         let acp_view = context.view.sibling(Namespace::Acpstore);
         let scoped = context
             .document_acp
-            .bind_transaction(acp_view.clone())
+            .bind_transaction(acp_view)
             .ok_or_else(|| storage::corekv::Error::Other("configured ACP cannot bind".into()))?;
         let owner = scoped
             .get_doc_owner(&policy.id, &policy.resource_name, doc_id)
@@ -372,17 +374,15 @@ impl db::DocumentMutationProjector for ForeignOwnerProjector {
                 storage::corekv::Error::Other("expected foreign document owner".into()).into(),
             );
         }
-        context
-            .document_acp
-            .change_node_admin_relationship(
-                acp_view,
+        scoped
+            .add_relationship(
                 context.node_did,
                 acp::Subject::wildcard(),
                 &policy.id,
                 &policy.resource_name,
                 doc_id,
                 "reader",
-                false,
+                &[],
             )
             .await
             .map_err(|e| storage::corekv::Error::Other(e.to_string()))?;
@@ -391,7 +391,8 @@ impl db::DocumentMutationProjector for ForeignOwnerProjector {
 }
 
 #[test]
-fn local_signed_foreign_creator_is_registered_before_projector_admin_grant() {
+#[mantra_macros::req_test("defra.acp.relationship_collection.no_node_admin")]
+fn a_projector_with_the_node_bypass_cannot_grant_on_a_foreign_creators_document() {
     use crypto::{Key as _, PrivateKey as _};
     use identity::Identity as _;
     workers::block_on(async {
@@ -417,10 +418,14 @@ fn local_signed_foreign_creator_is_registered_before_projector_admin_grant() {
         node.with_identity(identity::Did::new(node_did).unwrap()).add_collection(&format!("type ForeignProjected @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let response = node.execute_request(crate::EmbeddedSigner::from_config(signing).unwrap().attach(QueryRequest::new("mutation { add_ForeignProjected(input:{name:\"one\"}) { _docID } }")
                 .with_identity(Some(user_did.clone())))).await;
-        assert!(!response.has_errors(), "{:?}", response.errors);
-        let doc_id = response.data.unwrap()["add_ForeignProjected"][0]["_docID"].as_str().unwrap().to_owned();
-        assert_eq!(node.document_acp().get_doc_owner(&policy, "records", &doc_id).await.unwrap(), Some(user_did));
-        assert!(node.document_acp().check_named_permission(&Did::new("did:key:reader").unwrap(), "read", &policy, "records", &doc_id).await.unwrap());
+        let node_did = Did::new(node.node_identity_did().unwrap()).unwrap();
+        assert!(node.nac_manager().check_permission(&node_did, NodePermission::DacBypass).await.unwrap());
+        assert!(
+            format!("{:?}", response.errors).contains("not document owner"),
+            "a node administrator's projector must be refused as anyone else's: {:?}", response.errors
+        );
+        let listed = node.execute_request(QueryRequest::new("{ ForeignProjected {_docID} }").with_identity(Some(user_did))).await;
+        assert_eq!(listed.data.unwrap()["ForeignProjected"].as_array().unwrap().len(), 0);
         node.shutdown().await.unwrap();
     }).unwrap();
 }
@@ -455,7 +460,7 @@ fn foreign_owner_projection_without_node_bypass_is_refused() {
             QueryRequest::new("mutation { add_ForeignProjected(input:{name:\"one\"}) { _docID } }")
                 .with_identity(Some(user_did)))).await;
         assert!(
-            format!("{:?}", response.errors).contains("native node-administrator relationship authority is required"),
+            format!("{:?}", response.errors).contains("not document owner"),
             "unexpected error: {:?}", response.errors
         );
         node.shutdown().await.unwrap();
