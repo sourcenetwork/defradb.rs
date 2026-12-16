@@ -2,12 +2,15 @@ name: Cancel PR CI on close
 
 # When a PR is merged or closed without merge, any still-queued / in-progress
 # CI runs for that head branch keep consuming runner capacity because GitHub
-# does not invalidate them. Cancel them so capacity is free for tip-of-main
+# does not invalidate them. Removing a PR from the merge queue likewise leaves
+# its merge_group run building. Cancel both so capacity is free for tip-of-main
 # and open PRs. Complements concurrency.cancel-in-progress in ci.yml (which
 # only covers same-ref supersession while the PR is open).
+# pull_request_target, because a fork's pull_request token is read-only and
+# cancels nothing; this job checks out no code and reads only the event.
 on:
-  pull_request:
-    types: [closed]
+  pull_request_target:
+    types: [closed, dequeued]
 
 permissions:
   actions: write
@@ -17,33 +20,55 @@ jobs:
     name: Cancel outstanding CI
     runs-on: ubuntu-latest
     steps:
-      - name: Cancel queued and in-progress CI runs for this branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.head_ref }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [ -z "$BRANCH" ]; then
-            echo "No head_ref; nothing to cancel"
-            exit 0
-          fi
-          cancelled=0
-          for workflow in CI "Performance (pull request)"; do
-            for status in in_progress queued; do
-              ids=$(gh run list \
-                --repo "$REPO" \
-                --branch "$BRANCH" \
-                --workflow "$workflow" \
-                --status "$status" \
-                --limit 50 \
-                --json databaseId \
-                --jq '.[].databaseId' || true)
-              for id in $ids; do
-                echo "Cancelling $status $workflow run $id on $BRANCH"
-                gh run cancel "$id" --repo "$REPO" || true
-                cancelled=$((cancelled + 1))
-              done
-            done
-          done
-          echo "Cancelled $cancelled run(s) for branch $BRANCH"
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const cancel = async (runs) => {
+              for (const run of runs) {
+                try {
+                  await github.rest.actions.cancelWorkflowRun({ ...context.repo, run_id: run.id });
+                  core.info(`Cancelled ${run.status} ${run.name} run ${run.id} on ${run.head_branch}`);
+                } catch (error) {
+                  // The run finished between listing and cancelling; nothing left to stop.
+                  if (error.status === 409 || /completed/i.test(error.message)) {
+                    core.info(`Already finished ${run.name} run ${run.id} on ${run.head_branch}`);
+                  } else {
+                    throw error;
+                  }
+                }
+              }
+            };
+            // Runs created after this one belong to a later event (a re-enqueue), not to this one.
+            const since = new Date((await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: context.runId })).data.created_at);
+            // Listed in lifecycle order, so a run that moves on between two lists is
+            // seen again in a later one.
+            const unfinished = ['pending', 'requested', 'queued', 'waiting', 'in_progress'];
+            const seen = new Set();
+            const once = (run) => !seen.has(run.id) && seen.add(run.id);
+            if (context.payload.action === 'dequeued') {
+              const prefix = `gh-readonly-queue/${pr.base.ref}/pr-${pr.number}-`;
+              const runs = [];
+              for (const status of unfinished) {
+                runs.push(...await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+                  ...context.repo, event: 'merge_group', status, per_page: 100,
+                }));
+              }
+              await cancel(runs.filter((run) => (run.head_branch || '').startsWith(prefix) && new Date(run.created_at) < since && once(run)));
+            } else {
+              const runs = [];
+              for (const workflow_id of ['ci.yml', 'perf-pr.yml']) {
+                for (const status of unfinished) {
+                  runs.push(...await github.paginate(github.rest.actions.listWorkflowRuns, {
+                    ...context.repo, workflow_id, branch: pr.head.ref, event: 'pull_request', status, per_page: 100,
+                  }));
+                }
+              }
+              // A fork's branch may share its name with one here (main, say): only runs
+              // from this pull request's head repository, or of its head commit when that
+              // fork was deleted; and not those of a reopen that came after the close.
+              const repo = pr.head.repo?.full_name;
+              await cancel(runs.filter((run) =>
+                (repo ? run.head_repository?.full_name === repo : run.head_sha === pr.head.sha) &&
+                new Date(run.created_at) < since && once(run)));
+            }
