@@ -22,6 +22,14 @@ const NODES: [&str; 2] = ["db0", "db1"];
 /// registered to `db0`'s node identity on `db1`, not to Alice.
 const CLIENTS: &[ClientType] = &[ClientType::InProcess];
 
+/// Why the encrypted forms wait: encrypted documents under a policy are left
+/// out of acp1.5's exchange between nodes for now (key release and the
+/// binding of a key to its document are not settled).
+const ENCRYPTED: &str = "encrypted documents under a document policy are not exchanged between nodes yet (acp1.5: key release and key-to-document binding are out of stage 6)";
+
+/// Why the plain forms wait.
+const CHUNK_WAIT: &str = "a peer's chunk of a protected parent is decided against the parent's owner and writers when it arrives, but under acp1.5 the parent's create reaches the receiver through the policy exchange, often after the chunk, and a chunk is not held back until the parent's create counts: chunks go missing on the receiver depending on arrival order (acp1.5 stage 6 left the chunk wait)";
+
 const POLICY: &str = r#"
 name: Test Policy
 description: A Policy
@@ -127,7 +135,7 @@ fn alice_writes_on_db0(encrypted: bool) -> Vec<Actions> {
             .into(),
             AddCollection {
                 sdl: schema(node),
-                common: on(node, None),
+                common: on(node, Some(ALICE)),
                 ..Default::default()
             }
             .into(),
@@ -301,7 +309,7 @@ fn peer_chunk_requires_parent_update_permission(encrypted: bool) {
     actions.extend((0..PARAGRAPHS).map(db0_has_no_commits_of_bob));
     let mut case = without_default_node(actions);
     case.client_types = Some(CLIENTS);
-    case.skip = Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)");
+    case.skip = Some(if encrypted { ENCRYPTED } else { CHUNK_WAIT });
     case.execute();
 }
 
@@ -318,7 +326,7 @@ fn a_chunk_that_arrives_before_its_parent_merges_when_the_parent_arrives() {
     ]);
     let mut case = without_default_node(actions);
     case.client_types = Some(CLIENTS);
-    case.skip = Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)");
+    case.skip = Some(CHUNK_WAIT);
     case.execute();
 }
 
@@ -335,6 +343,6 @@ fn an_encrypted_protected_chunk_merges_after_its_parent() {
     ]);
     let mut case = without_default_node(actions);
     case.client_types = Some(CLIENTS);
-    case.skip = Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)");
+    case.skip = Some(ENCRYPTED);
     case.execute();
 }

@@ -3,7 +3,9 @@ use integration_test::actions::{
     ObserveDocumentAccess, Start, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
-use integration_test::scenario::{captures, identity::NODE_IDENTITY_BASE, Common, Text};
+use integration_test::scenario::{
+    captures, identity::NODE_IDENTITY_BASE, Common, Eventually, Text,
+};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
@@ -233,10 +235,9 @@ fn peer_document_is_unknown_until_replication_makes_it_visible() {
             ..Default::default()
         }
         .into(),
-        // Replication copies the signed blocks without registering the row on
-        // the replica. This `Visible` comes from the public rule for
-        // unregistered documents, not from the writer owning the row: on the
-        // replica any actor holding `DocumentRead` sees it too.
+        // The replica takes the document's create from the policy's log,
+        // which the source exchanges with it: the writer owns the row there
+        // too once the create arrives.
         ObserveDocumentAccess {
             doc_ids: ids,
             ..observe("replica", writer, json!(["Visible", "Denied"]))
@@ -245,7 +246,7 @@ fn peer_document_is_unknown_until_replication_makes_it_visible() {
     ]);
     TestCase {
         id: integration_test::scenario_id!(),
-        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
+        skip: Some("the source writes as the replica's node identity, whose key it does not hold: it attests the block, and the replica refuses attested blocks (defra.acp.exchange.attested, decision 16)"),
         client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         actions,

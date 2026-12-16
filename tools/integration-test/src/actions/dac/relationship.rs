@@ -80,7 +80,10 @@ impl Relationship<'_> {
     pub fn in_process(&self, state: &State, race: bool) -> Result<Value, Failure> {
         let identity = self.common.acting_identity(self.op, state)?;
         let node = state.node_on(self.common.node())?;
-        let scope = state.scope_as(None, identity);
+        // The acting identity signs its own operation where the node signs,
+        // as a client holding its key does: a peer takes no operation a
+        // node attested for it.
+        let scope = state.scope_on(self.common.node(), None, identity, None);
         state.block_on(replies(race, || async {
             let scoped = scope.scoped(&node);
             let (collection, doc_id, relation) = (self.collection, self.doc_id, self.relation);

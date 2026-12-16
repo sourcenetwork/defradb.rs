@@ -6,7 +6,7 @@ use integration_test::actions::{
     ConnectPeers, GetCollections, NewNode, Request, SyncDocs, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
-use integration_test::scenario::{captures, Common, Text};
+use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
@@ -15,11 +15,11 @@ use serde_json::json;
 fn acp_p2_p_sync_shared_field_block_access_to_first_doc() {
     TestCase {
         id: integration_test::scenario_id!(),
-        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
         actions: vec![
             NewNode {
                 network: true,
                 with_identity: true,
+                enable_signing: true,
                 common: Common {
                     node: Some("db0".into()),
                     ..Default::default()
@@ -30,6 +30,7 @@ fn acp_p2_p_sync_shared_field_block_access_to_first_doc() {
             NewNode {
                 network: true,
                 with_identity: true,
+                enable_signing: true,
                 common: Common {
                     node: Some("db1".into()),
                     ..Default::default()
@@ -153,6 +154,7 @@ resources:
                     ),
                 ]),
                 common: Common {
+                    identity_seed: Some(2),
                     node: Some("db0".into()),
                     ..Default::default()
                 },
@@ -198,6 +200,7 @@ resources:
                     ),
                 ]),
                 common: Common {
+                    identity_seed: Some(2),
                     node: Some("db1".into()),
                     ..Default::default()
                 },
@@ -338,6 +341,10 @@ resources:
                 common: Common {
                     node: Some("db1".into()),
                     identity_seed: Some(2),
+                    eventually: Some(Eventually {
+                        timeout_millis: Some(30_000),
+                        interval_millis: Some(100),
+                    }),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -355,11 +362,11 @@ resources:
 fn acp_p2_p_sync_shared_field_block_access_to_second_doc() {
     TestCase {
         id: integration_test::scenario_id!(),
-        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
         actions: vec![
             NewNode {
                 network: true,
                 with_identity: true,
+                enable_signing: true,
                 common: Common {
                     node: Some("db0".into()),
                     ..Default::default()
@@ -370,6 +377,7 @@ fn acp_p2_p_sync_shared_field_block_access_to_second_doc() {
             NewNode {
                 network: true,
                 with_identity: true,
+                enable_signing: true,
                 common: Common {
                     node: Some("db1".into()),
                     ..Default::default()
@@ -493,6 +501,7 @@ resources:
                     ),
                 ]),
                 common: Common {
+                    identity_seed: Some(2),
                     node: Some("db0".into()),
                     ..Default::default()
                 },
@@ -538,6 +547,7 @@ resources:
                     ),
                 ]),
                 common: Common {
+                    identity_seed: Some(2),
                     node: Some("db1".into()),
                     ..Default::default()
                 },
@@ -678,6 +688,10 @@ resources:
                 common: Common {
                     node: Some("db1".into()),
                     identity_seed: Some(2),
+                    eventually: Some(Eventually {
+                        timeout_millis: Some(30_000),
+                        interval_millis: Some(100),
+                    }),
                     ..Default::default()
                 },
                 ..Default::default()

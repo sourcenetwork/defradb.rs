@@ -9,7 +9,7 @@ use integration_test::actions::{
     AddDoc, ConnectPeers, NewNode, Request, Wait, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
-use integration_test::scenario::{captures, Common, Text};
+use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 use testo::action::ActionInstance;
@@ -49,7 +49,10 @@ fn users_collection(node: &str, policy: &str) -> ActionInstance<Actions> {
             Text::reference(policy),
             Text::from("\", resource: \"users\") { name: String age: Int }"),
         ]),
-        common: on(node),
+        common: Common {
+            identity_seed: Some(2),
+            ..on(node)
+        },
         ..Default::default()
     }
     .into()
@@ -74,11 +77,11 @@ fn add_policy(node: &str, capture: &str) -> ActionInstance<Actions> {
 fn a_subscribed_peer_never_receives_a_document_its_node_cannot_read() {
     TestCase {
         id: integration_test::scenario_id!(),
-        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
         actions: vec![
             NewNode {
                 network: true,
                 with_identity: true,
+                enable_signing: true,
                 common: on("db0"),
                 ..Default::default()
             }
@@ -86,6 +89,7 @@ fn a_subscribed_peer_never_receives_a_document_its_node_cannot_read() {
             NewNode {
                 network: true,
                 with_identity: true,
+                enable_signing: true,
                 common: on("db1"),
                 ..Default::default()
             }
@@ -200,6 +204,10 @@ fn a_subscribed_peer_never_receives_a_document_its_node_cannot_read() {
                 expected_data: json!({ "Users": [{ "age": 20, "name": "Granted" }] }),
                 common: Common {
                     identity_seed: Some(2),
+                    eventually: Some(Eventually {
+                        timeout_millis: Some(30_000),
+                        interval_millis: Some(100),
+                    }),
                     ..on("db1")
                 },
                 ..Default::default()

@@ -167,7 +167,7 @@ fn an_unsigned_update_to_a_public_document_replicates_between_local_dac_nodes() 
     actions.extend(collection("db1", "policy1"));
     TestCase {
         id: integration_test::scenario_id!(),
-        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
+        skip: Some("superseded by acp1.5: a document created without an identity under a policy is the node's own (defra.acp.relationship_collection.create), not public, and every block under a policy is signed"),
         without_db: true,
         ..TestCase::from_actions(replicate_public_update(actions))
     }

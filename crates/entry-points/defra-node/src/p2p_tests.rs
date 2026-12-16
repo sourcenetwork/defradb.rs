@@ -2582,7 +2582,7 @@ impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
 }
 
 #[test]
-#[ignore = "a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6); its projector also grants on a foreign creator's document, which a node administrator may no longer do (defra.acp.relationship_collection.no_node_admin)"]
+#[ignore = "its projector grants on a foreign creator's document, which a node administrator may no longer do (defra.acp.relationship_collection.no_node_admin)"]
 fn accepted_replicated_document_runs_transactional_projector() {
     edge::testing::edge().block_on(async {
         let node0 = Node::builder().enable_signing().with_node_acp_enabled().with_pinc(test_p2p_config()).build().await.unwrap();

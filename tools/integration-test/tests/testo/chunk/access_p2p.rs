@@ -13,6 +13,8 @@ use serde_json::json;
 use super::support::{body, chunk_texts_are, eventually, on, CHUNKS};
 
 const OWNER: u64 = 2;
+
+const CHUNK_WAIT: &str = "a peer's chunk of a protected parent is decided against the parent's owner and writers when it arrives, but under acp1.5 the parent's create reaches the receiver through the policy exchange, often after the chunk, and a chunk is not held back until the parent's create counts: chunks go missing on the receiver depending on arrival order (acp1.5 stage 6 left the chunk wait)";
 const STRANGER: u64 = 3;
 
 fn with_identity(mut common: Common, seed: u64) -> Common {
@@ -26,6 +28,7 @@ fn node_with_articles(node: &str) -> Vec<Actions> {
         NewNode {
             network: true,
             with_identity: true,
+            enable_signing: true,
             common: on(Some(node)),
             ..Default::default()
         }
@@ -51,7 +54,7 @@ fn node_with_articles(node: &str) -> Vec<Actions> {
                     }"#,
                 ),
             ]),
-            common: on(Some(node)),
+            common: with_identity(on(Some(node)), OWNER),
             ..Default::default()
         }
         .into(),
@@ -200,8 +203,10 @@ fn a_peer_gets_chunk_blocks_only_for_parents_its_node_can_read() {
     ]);
     let mut case = TestCase::from_actions(actions);
     case.without_db = true;
-    // Document sync is defradb.rs only.
-    case.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
-    case.skip = Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)");
+    // Document sync is defradb.rs only, and only in process does the owner
+    // sign its own policy and collection on both nodes: over HTTP or the CLI
+    // each node attests them, so each defines a policy of its own.
+    case.client_types = Some(&[ClientType::InProcess]);
+    case.skip = Some(CHUNK_WAIT);
     case.execute();
 }

@@ -433,6 +433,7 @@ fn a_deleted_documents_history_stays_hidden_after_peer_replication() {
                 ]),
                 common: Common {
                     node: Some(node.into()),
+                    identity_seed: Some(OWNER),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -565,7 +566,6 @@ fn a_deleted_documents_history_stays_hidden_after_peer_replication() {
     case.id = integration_test::scenario_id!();
     case.client_types = Some(&[ClientType::InProcess]);
     case.without_db = true;
-    case.skip = Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)");
     case.execute();
 }
 

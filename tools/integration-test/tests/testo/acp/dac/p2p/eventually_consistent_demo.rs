@@ -225,6 +225,13 @@ fn part() -> Vec<Actions> {
         unreplicate(F, W),
         disconnect(W, O),
         disconnect(W, F),
+        WaitForPeersEvents {
+            stays_disconnected: Some(vec![O.into(), F.into()]),
+            millis: Some(500),
+            common: on(W),
+            ..Default::default()
+        }
+        .into(),
     ]
 }
 

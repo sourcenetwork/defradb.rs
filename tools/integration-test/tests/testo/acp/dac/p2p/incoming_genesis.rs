@@ -164,7 +164,7 @@ fn reads(seed: Option<u64>, users: Value) -> Actions {
 fn run(id: &'static str, actions: Vec<Actions>) {
     TestCase {
         id,
-        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
+        skip: Some("superseded by acp1.5: a node takes a replicated document's owner and readers from its policy's relationship log, which travels with the documents (defra.acp.exchange); genesis read access registers nothing there, and nothing under a policy is public"),
         // Only the in-process client signs the owner's write with the
         // owner's own key, so only there does the genesis name the owner.
         client_types: Some(&[ClientType::InProcess]),
@@ -179,7 +179,7 @@ fn run(id: &'static str, actions: Vec<Actions>) {
 fn run_on_rust_clients(id: &'static str, actions: Vec<Actions>) {
     TestCase {
         id,
-        skip: Some("a collection with a policy defined on two nodes is two collections until policies and collection versions are exchanged (acp1.5 stage 6)"),
+        skip: Some("superseded by acp1.5: a node takes a replicated document's owner and readers from its policy's relationship log, which travels with the documents (defra.acp.exchange); genesis read access registers nothing there, and nothing under a policy is public"),
         client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         without_db: true,
         ..TestCase::from_actions(actions)
