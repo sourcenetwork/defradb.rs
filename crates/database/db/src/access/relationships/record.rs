@@ -96,7 +96,10 @@ pub(crate) async fn record(
             }
             Placed::Rejected(reason) => {
                 let cid = verified.cid;
-                rejected.push((cid.to_string(), format!("operation {cid} is refused: {reason}")));
+                rejected.push((
+                    cid.to_string(),
+                    format!("operation {cid} is refused: {reason}"),
+                ));
             }
         }
     }
@@ -108,7 +111,10 @@ pub(crate) async fn record(
                 Placed::Waits => continue,
                 Placed::Rejected(reason) => {
                     store::release(stores, policy_id, &cid).await?;
-                    rejected.push((cid.to_string(), format!("operation {cid} is refused: {reason}")));
+                    rejected.push((
+                        cid.to_string(),
+                        format!("operation {cid} is refused: {reason}"),
+                    ));
                 }
                 Placed::Held(held) => {
                     store::put(stores, policy_id, &cid, &blocks, &held, true).await?;

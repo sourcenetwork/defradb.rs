@@ -225,19 +225,18 @@ pub(crate) fn read_first_block(
     let signer = crate::block::verify::verified_signature_signer_did(&block, &signature)
         .map_err(|e| format!("the signature of first block {cid} does not verify: {e}"))?;
     let doc_id = crate::block::builder::derive_doc_id(&cid);
-    let Some(author) = crate::access::authorship::read_author(&signer, block.attested.as_deref(), node)
+    let Some(author) =
+        crate::access::authorship::read_author(&signer, block.attested.as_deref(), node)
     else {
-        return Err(crate::access::documents::DocumentError::ForeignAttestation {
-            doc_id,
-            cid: cid.to_string(),
-            attested: block.attested.clone().unwrap_or_default(),
-            signer,
-        }
-        .to_string());
+        return Err(
+            crate::access::documents::DocumentError::ForeignAttestation {
+                doc_id,
+                cid: cid.to_string(),
+                attested: block.attested.clone().unwrap_or_default(),
+                signer,
+            }
+            .to_string(),
+        );
     };
-    Ok((
-        doc_id,
-        author,
-        payload.collection_version_id.clone(),
-    ))
+    Ok((doc_id, author, payload.collection_version_id.clone()))
 }

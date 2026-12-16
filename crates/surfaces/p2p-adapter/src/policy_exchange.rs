@@ -127,7 +127,10 @@ where
 
     /// Take `bundle` in on the database's pool and re-drive the blocks held
     /// back for what it stored.
-    async fn take_in(&self, bundle: db::access::exchange::PolicyBundle) -> Result<(), ExchangeError> {
+    async fn take_in(
+        &self,
+        bundle: db::access::exchange::PolicyBundle,
+    ) -> Result<(), ExchangeError> {
         let (db, merge) = (Arc::clone(&self.db), Arc::clone(&self.merge));
         let policy = bundle.policy_id.clone();
         let received = workers::run_on(
@@ -276,8 +279,10 @@ where
                 header.policy_id
             ));
         }
-        self.askers
-            .insert((stream.peer.as_str().to_owned(), header.policy_id.clone()), ());
+        self.askers.insert(
+            (stream.peer.as_str().to_owned(), header.policy_id.clone()),
+            (),
+        );
         if !body.is_empty() {
             match db::access::exchange::PolicyBundle::decode(&body) {
                 Ok(bundle) if bundle.policy_id == header.policy_id => {

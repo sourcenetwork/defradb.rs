@@ -735,7 +735,10 @@ fn a_signed_operation_is_not_built_on_an_attested_one() {
         let attested = db.relationship_heads(&policy, true).await.unwrap();
         assert_eq!(attested.len(), 1, "the attested grant is a head");
         assert!(
-            db.relationship_heads(&policy, false).await.unwrap().is_empty(),
+            db.relationship_heads(&policy, false)
+                .await
+                .unwrap()
+                .is_empty(),
             "a signed write builds on no attested operation"
         );
 
@@ -757,7 +760,11 @@ fn a_signed_operation_is_not_built_on_an_attested_one() {
                 (document.body.author == node_did).then_some(block.body.parents)
             })
             .collect();
-        assert_eq!(signed, [Vec::<cid::Cid>::new()], "the node's create names no parent");
+        assert_eq!(
+            signed,
+            [Vec::<cid::Cid>::new()],
+            "the node's create names no parent"
+        );
         node.shutdown().await.unwrap();
     })
     .unwrap()
