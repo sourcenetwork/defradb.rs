@@ -3,9 +3,7 @@ use integration_test::actions::{
     ObserveDocumentAccess, Start, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
-use integration_test::scenario::{
-    captures, identity::NODE_IDENTITY_BASE, Common, Eventually, Text,
-};
+use integration_test::scenario::{captures, identity::NODE_IDENTITY_BASE, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
