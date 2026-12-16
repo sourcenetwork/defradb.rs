@@ -2,7 +2,6 @@
 //! (`proofs/tla/EmbedPage.tla`).
 
 use inputs::embeddings::EmbeddingFailure;
-use storage::corekv::Store;
 
 use super::pace::Pace;
 use super::plan::Plan;
@@ -41,10 +40,7 @@ fn halves(request: &[u64]) -> (Vec<u64>, Vec<u64>) {
 /// never failed, oldest note first, then those that did. A request the model
 /// refuses is cut in two until the refused texts are alone. One it does not
 /// answer ends the asking.
-pub(super) async fn ask<S>(db: &DB<S>, plan: &mut Plan, mut pace: Pace) -> Asked
-where
-    S: Store + 'static,
-{
+pub(super) async fn ask(db: &DB, plan: &mut Plan, mut pace: Pace) -> Asked {
     let items = asking_order(plan, pace);
     let mut rest = items.as_slice();
     // What is left of refused requests, the next one last.
@@ -120,10 +116,7 @@ pub(super) fn asking_order(plan: &Plan, pace: Pace) -> Vec<u64> {
 
 /// Asks for the vectors of `request` at once, as few requests as the model's API
 /// allows and several in flight.
-async fn send<S>(db: &DB<S>, plan: &mut Plan, request: &[u64]) -> Sent
-where
-    S: Store + 'static,
-{
+async fn send(db: &DB, plan: &mut Plan, request: &[u64]) -> Sent {
     let keys = request
         .iter()
         .filter_map(|item| plan.waiting.get(item))

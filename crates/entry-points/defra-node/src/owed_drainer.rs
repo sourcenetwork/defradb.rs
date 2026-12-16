@@ -33,9 +33,6 @@ impl acp::OwedRefusalListener for PublishRefusals {
 /// creates, then it submits owed registrations and relationship
 /// changes after each commit that staged one and after a bounded back-off
 /// while the provider is away or a submission fails transiently.
-pub(crate) async fn redrive<S>(gate: Arc<acp::ExternalDocumentAcp<S>>)
-where
-    S: storage::corekv::Store + 'static,
-{
+pub(crate) async fn redrive(gate: Arc<acp::ExternalDocumentAcp>) {
     acp::drain_owed_changes(gate).await;
 }

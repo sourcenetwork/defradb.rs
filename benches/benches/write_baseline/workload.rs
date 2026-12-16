@@ -166,7 +166,7 @@ pub struct Measurement {
 struct Fixture {
     state: Arc<AppState>,
     store: Arc<RegolithStore>,
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     ids: Vec<String>,
     _directory: tempfile::TempDir,
 }

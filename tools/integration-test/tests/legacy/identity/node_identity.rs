@@ -21,4 +21,4 @@ async fn node_identity_test(cluster: TestCluster) {
     );
 }
 
-for_each_runtime!(node_identity, node_identity_test);
+for_each_runtime!(node_identity, node_identity_test, .with_identity("01".repeat(32)));

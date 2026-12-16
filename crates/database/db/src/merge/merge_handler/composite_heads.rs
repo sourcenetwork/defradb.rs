@@ -2,9 +2,8 @@ use super::composite::{CompositeMergeContext, CompositeMergeState};
 use super::*;
 use storage::keys::headstore::HeadstoreDocKey;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Publish the composite and each field block it merged into the

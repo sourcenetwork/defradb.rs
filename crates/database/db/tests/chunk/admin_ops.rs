@@ -7,7 +7,6 @@ use defra_core::RequestContext;
 use lens::{LensConfig, LensModule};
 use query::txn::TransactionRegistry;
 use schema::IndexedFieldDescription;
-use storage::RegolithStore;
 
 use crate::common::fixture::make_test_db_with_bus;
 
@@ -23,7 +22,7 @@ const CHUNKS: &str = "Article__body_chunk";
 const REFUSED: &str =
     "Article__body_chunk holds the chunks of Article.body and is changed only through Article";
 
-async fn chunked_db() -> Arc<DB<RegolithStore>> {
+async fn chunked_db() -> Arc<DB> {
     let (db, _bus) = make_test_db_with_bus().await;
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
@@ -38,7 +37,7 @@ fn field(name: &str) -> IndexedFieldDescription {
     }
 }
 
-fn chunk_version(db: &DB<RegolithStore>) -> schema::CollectionVersion {
+fn chunk_version(db: &DB) -> schema::CollectionVersion {
     db.get_collection(CHUNKS).unwrap().unwrap().schema().clone()
 }
 

@@ -1,45 +1,50 @@
 use crate::corekv::{Result, Store, Txn};
-use async_trait::async_trait;
+use crate::dyn_store::{DynStore, StoreFuture};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// RootStore wraps a backend store and provides the foundation for
 /// all specialized stores
-pub struct RootStore<S>
-where
-    S: Store,
-{
-    store: Arc<S>,
+#[derive(Clone)]
+pub struct RootStore {
+    store: DynStore,
 }
 
-impl<S> RootStore<S>
-where
-    S: Store,
-{
+impl RootStore {
     /// Create a new RootStore
-    pub fn new(store: Arc<S>) -> Self {
-        Self { store }
+    pub fn new<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
+        Self {
+            store: DynStore::from_arc(store),
+        }
     }
 
     /// Get the underlying store
-    pub fn inner(&self) -> &Arc<S> {
+    pub fn inner(&self) -> &DynStore {
         &self.store
     }
 }
 
-impl<S> crate::corekv::private::Sealed for RootStore<S> where S: Store {}
+impl crate::corekv::private::Sealed for RootStore {}
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> Store for RootStore<S>
-where
-    S: Store,
-{
+impl Store for RootStore {
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }
 
-    async fn allocate(&self, key: &[u8], count: u64) -> Result<std::ops::Range<u64>> {
-        self.store.allocate(key, count).await
+    fn allocate<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        key: &'life1 [u8],
+        count: u64,
+    ) -> StoreFuture<'async_trait, Result<Range<u64>>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.store.allocate(key, count)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -47,21 +52,38 @@ where
         self.store.transaction_stats_handle()
     }
 
-    async fn new_txn(&self, readonly: bool) -> Result<Box<dyn Txn>> {
-        self.store.new_txn(readonly).await
+    fn new_txn<'life0, 'async_trait>(
+        &'life0 self,
+        readonly: bool,
+    ) -> StoreFuture<'async_trait, Result<Box<dyn Txn>>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.store.new_txn(readonly)
     }
 
-    async fn transact_retry(
-        &self,
+    fn transact_retry<'life0, 'async_trait>(
+        &'life0 self,
         options: crate::corekv::RetryOptions,
         attempt: crate::corekv::RetryAttempt,
-    ) -> std::result::Result<crate::corekv::RetryAttemptValue, crate::corekv::RetryAttemptError>
+    ) -> StoreFuture<
+        'async_trait,
+        std::result::Result<crate::corekv::RetryAttemptValue, crate::corekv::RetryAttemptError>,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
     {
-        self.store.transact_retry(options, attempt).await
+        self.store.transact_retry(options, attempt)
     }
 
-    async fn close(&self) -> Result<()> {
-        self.store.close().await
+    fn close<'life0, 'async_trait>(&'life0 self) -> StoreFuture<'async_trait, Result<()>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.store.close()
     }
 }
 

@@ -13,7 +13,6 @@ use query::error::{QueryError, Result as QueryResult};
 use query::fetcher::{CollectionProvider, SchemaEpoch, ViewStamp};
 use schema::{CollectionVersion, PolicyDescription};
 use std::sync::Arc;
-use storage::corekv::Store;
 
 use crate::collection;
 use crate::database::DB;
@@ -23,34 +22,25 @@ use crate::txn::{DbTxn, LentTxn};
 ///
 /// This enables the QueryRunner to resolve collections from the database
 /// at query time, ensuring newly added schemas are immediately available.
-pub struct DbCollectionProvider<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+pub struct DbCollectionProvider {
+    db: Arc<DB>,
 }
 
-impl<S> DbCollectionProvider<S>
-where
-    S: Store + 'static,
-{
+impl DbCollectionProvider {
     /// Create a new database collection provider.
-    pub fn new(db: Arc<DB<S>>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         Self { db }
     }
 
     /// Create a new provider wrapped in an Arc.
-    pub fn new_arc(db: Arc<DB<S>>) -> Arc<Self> {
+    pub fn new_arc(db: Arc<DB>) -> Arc<Self> {
         Arc::new(Self::new(db))
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> CollectionProvider for DbCollectionProvider<S>
-where
-    S: Store + 'static,
-{
+impl CollectionProvider for DbCollectionProvider {
     async fn get_collection(&self, name: &str) -> QueryResult<Option<Arc<CollectionVersion>>> {
         Ok(self.db.query_schema(name))
     }
@@ -67,6 +57,16 @@ where
     /// `TxnCollectionProvider` reports, which is a `SchemaEpoch::Committed`.
     fn schema_epoch(&self) -> Option<SchemaEpoch> {
         Some(SchemaEpoch::Process(self.db.schema_epoch()))
+    }
+
+    async fn get_collection_by_collection_id(
+        &self,
+        collection_id: &str,
+    ) -> QueryResult<Option<Arc<CollectionVersion>>> {
+        Ok(self
+            .db
+            .collections
+            .peek(|map| map.by_id(collection_id).map(|c| c.schema_for_queries())))
     }
 
     async fn get_collection_by_version_id(
@@ -93,13 +93,10 @@ where
 /// Transaction-aware collection provider.
 ///
 /// Reads from the transaction's systemstore, including uncommitted definitions.
-pub struct TxnCollectionProvider<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+pub struct TxnCollectionProvider {
+    db: Arc<DB>,
     /// The transaction lent to it; whoever lent it keeps it.
-    shared_txn: std::sync::Weak<DbTxn<S>>,
+    shared_txn: std::sync::Weak<DbTxn>,
     /// The committed view this transaction answers from, resolved once per
     /// provider. A read-only transaction's snapshot never moves, so the view
     /// is fixed for its whole life: every statement after the first is one
@@ -108,12 +105,9 @@ where
     view: regolith::sync::OnceCell<Option<Arc<collection::views::SchemaView>>>,
 }
 
-impl<S> TxnCollectionProvider<S>
-where
-    S: Store + 'static,
-{
+impl TxnCollectionProvider {
     /// Create a new transaction-aware collection provider.
-    pub fn new(db: Arc<DB<S>>, shared_txn: &LentTxn<S>) -> Self {
+    pub fn new(db: Arc<DB>, shared_txn: &LentTxn) -> Self {
         Self {
             db,
             shared_txn: Arc::downgrade(shared_txn),
@@ -121,7 +115,7 @@ where
         }
     }
 
-    fn txn(&self) -> QueryResult<LentTxn<S>> {
+    fn txn(&self) -> QueryResult<LentTxn> {
         self.shared_txn
             .upgrade()
             .ok_or_else(|| QueryError::execution("transaction already consumed"))
@@ -135,7 +129,7 @@ where
     /// read-only or pinned a version: those answer their own view.
     async fn committed_view(
         &self,
-        txn: &LentTxn<S>,
+        txn: &LentTxn,
     ) -> QueryResult<Option<Arc<collection::views::SchemaView>>> {
         if let Some(view) = self.view.get() {
             return Ok(view.clone());
@@ -149,7 +143,7 @@ where
 
     async fn resolve_view(
         &self,
-        txn: &LentTxn<S>,
+        txn: &LentTxn,
     ) -> QueryResult<Option<Arc<collection::views::SchemaView>>> {
         if !txn.is_readonly().map_err(snapshot_error)? || txn.pinned_version().is_some() {
             return Ok(None);
@@ -168,10 +162,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> CollectionProvider for TxnCollectionProvider<S>
-where
-    S: Store + 'static,
-{
+impl CollectionProvider for TxnCollectionProvider {
     async fn get_collection(&self, name: &str) -> QueryResult<Option<Arc<CollectionVersion>>> {
         let txn = self.txn()?;
         if txn.is_readonly().map_err(snapshot_error)? {
@@ -292,6 +283,64 @@ where
         Ok(names.into_iter().collect())
     }
 
+    async fn get_collection_by_collection_id(
+        &self,
+        collection_id: &str,
+    ) -> QueryResult<Option<Arc<CollectionVersion>>> {
+        let txn = self.txn()?;
+        if txn.is_readonly().map_err(snapshot_error)? {
+            if let Some(view) = self.committed_view(&txn).await? {
+                for name in view.names() {
+                    if let Some(schema) = view.get(&name) {
+                        if schema.collection_id == collection_id {
+                            return Ok(Some(schema));
+                        }
+                    }
+                }
+                return Ok(None);
+            }
+        }
+        let systemstore = txn.systemstore().map_err(snapshot_error)?;
+        let prefix =
+            storage::keys::systemstore::CollectionVersionKey::collection_prefix(collection_id);
+        let opts = storage::corekv::IterOptions::new().with_prefix(prefix);
+        let mut iter = systemstore.iterator(opts).await.map_err(snapshot_error)?;
+        let mut fallback: Option<Arc<CollectionVersion>> = None;
+        while let Some(pair) = iter.next().await.map_err(snapshot_error)? {
+            let key_str = String::from_utf8_lossy(&pair.key);
+            let Some(version_id) = key_str.rsplit('/').next() else {
+                continue;
+            };
+            let shared = txn.shared_collection_by_version_id(version_id);
+            if let Some(schema) = collection::loader::load_query_schema_by_version_id(
+                &systemstore,
+                version_id,
+                shared.as_ref(),
+            )
+            .await?
+            {
+                if schema.is_active {
+                    iter.close().await.map_err(snapshot_error)?;
+                    return Ok(Some(schema));
+                }
+                if fallback.is_none() {
+                    fallback = Some(schema);
+                }
+            }
+        }
+        iter.close().await.map_err(snapshot_error)?;
+        if fallback.is_some() {
+            return Ok(fallback);
+        }
+        if !txn.is_readonly().map_err(snapshot_error)? {
+            return Ok(self
+                .db
+                .collections
+                .peek(|map| map.by_id(collection_id).map(|c| c.schema_for_queries())));
+        }
+        Ok(None)
+    }
+
     async fn get_collection_by_version_id(
         &self,
         version_id: &str,
@@ -310,13 +359,30 @@ where
         .await
     }
 
+    /// The policy that governs `version` at this transaction's snapshot.
+    ///
+    /// Resolved from the transaction's own systemstore, so the policy a read
+    /// decides by is the one its rows are read at: a read whose snapshot
+    /// predates a `@policy` binding must not decide by the newer policy.
+    /// The process-wide binding map is deliberately not consulted here. It
+    /// exists to cover the window between a binding's commit and the
+    /// collection cache publishing the new active version, and a transaction
+    /// reads the committed definition directly, so that window does not
+    /// exist for it; consulting it would only reintroduce the skew.
     async fn effective_policy_for_version(
         &self,
         version: &CollectionVersion,
     ) -> QueryResult<Option<PolicyDescription>> {
-        self.db
-            .effective_policy_for_version(version)
-            .map_err(snapshot_error)
+        let txn = self.txn()?;
+        let systemstore = txn.systemstore().map_err(snapshot_error)?;
+        let active_policy =
+            crate::get_collections_by_collection_id(&systemstore, &version.collection_id)
+                .await
+                .map_err(snapshot_error)?
+                .into_iter()
+                .find(|candidate| candidate.is_active)
+                .and_then(|active| active.policy.clone());
+        Ok(active_policy.or_else(|| version.policy.clone()))
     }
 }
 
@@ -331,3 +397,7 @@ mod schema_reuse_tests;
 #[cfg(test)]
 #[path = "provider_view_stamp_tests.rs"]
 mod view_stamp_tests;
+
+#[cfg(test)]
+#[path = "provider_policy_snapshot_tests.rs"]
+mod policy_snapshot_tests;

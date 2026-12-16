@@ -20,7 +20,7 @@ fn note_collection_id() -> String {
     crate::common::schema::parsed(NOTE_SDL).collection_id
 }
 
-async fn fixture<S>(store: Arc<S>) -> (Arc<DB<S>>, Vec<(String, String)>, PeerId)
+async fn fixture<S>(store: Arc<S>) -> (Arc<DB>, Vec<(String, String)>, PeerId)
 where
     S: Store + 'static,
 {
@@ -48,15 +48,12 @@ where
     (db, docs, PeerId::new("receiver".into()))
 }
 
-async fn select<S>(
-    db: &DB<S>,
+async fn select(
+    db: &DB,
     transport: &ConnectedPeerTransport,
     peer: &PeerId,
     docs: &[(String, String)],
-) -> db::Result<()>
-where
-    S: Store + 'static,
-{
+) -> db::Result<()> {
     push_existing_docs_by_id(
         transport,
         db,
@@ -72,10 +69,7 @@ where
     .await
 }
 
-async fn subscribe<S>(db: &DB<S>, peer: &PeerId)
-where
-    S: Store + 'static,
-{
+async fn subscribe(db: &DB, peer: &PeerId) {
     let info =
         p2p::ReplicatorInfo::from_raw(peer.as_str().to_owned(), vec![note_collection_id()], vec![]);
     db.peerstore()

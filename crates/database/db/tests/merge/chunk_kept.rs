@@ -237,10 +237,7 @@ fn a_backup_import_owes_the_chunks_that_arrived_before_it() {
 
 fn runner(
     node: &Node,
-) -> query::QueryRunner<
-    db::LensedAutoCommitFetcher<storage::RegolithStore>,
-    db::DbTransactionRegistry<storage::RegolithStore>,
-> {
+) -> query::QueryRunner<db::LensedAutoCommitFetcher, db::DbTransactionRegistry> {
     query::QueryRunner::with_arc_registry_and_provider(
         db::LensedAutoCommitFetcher::new(Arc::clone(&node.db)),
         db::DbCollectionProvider::new_arc(Arc::clone(&node.db)),

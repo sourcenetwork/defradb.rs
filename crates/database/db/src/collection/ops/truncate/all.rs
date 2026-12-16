@@ -4,28 +4,30 @@ use super::*;
 
 const CHUNK_SIZE: usize = 1000;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Delete every document of `collection`, with its heads, blocks and
     /// index entries, keeping the collection; the number of documents.
     ///
     /// Deletes run in chunks, so no one transaction holds the whole write set.
-    pub(super) async fn truncate_all(self: &Arc<Self>, collection: &Collection) -> Result<usize>
-    where
-        S: 'static,
-    {
+    pub(super) async fn truncate_all(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        collection: &Collection,
+    ) -> Result<usize> {
         // `@chunk` collections go first. If a parent is written meanwhile, the worst
-        // case is stray chunks no parent shows.
+        // case is stray chunks no parent shows. Each chunk write still authorizes
+        // against the parent collection's ID inside its write transaction.
+        let auth_collection_id = collection.collection_id();
         for chunked in &collection.schema().chunked_fields {
             let name = chunked.collection(collection.name());
             let chunks_col = self
                 .get_collection(&name)?
                 .ok_or(Error::CollectionNotFound(name))?;
-            self.truncate_documents(&chunks_col).await?;
+            self.truncate_documents(context, auth_collection_id, &chunks_col)
+                .await?;
         }
-        self.truncate_documents(collection).await
+        self.truncate_documents(context, auth_collection_id, collection)
+            .await
     }
 
     /// Every document is marked deleted before any chunk is purged. A purge
@@ -34,19 +36,32 @@ where
     /// local writer of these documents can commit, and each purge attempt
     /// meets only creates, deletes and merges from peers
     /// (proofs/tla/TruncateUnderWriters.tla).
-    async fn truncate_documents(self: &Arc<Self>, collection: &Collection) -> Result<usize>
-    where
-        S: 'static,
-    {
+    async fn truncate_documents(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        auth_collection_id: &str,
+        collection: &Collection,
+    ) -> Result<usize> {
         let doc_ids = self.collect_doc_short_ids(collection).await?;
         for chunk in doc_ids.chunks(CHUNK_SIZE) {
-            self.mark_chunk_deleted(collection, chunk).await?;
+            self.mark_chunk_deleted(context, auth_collection_id, collection, chunk)
+                .await?;
         }
         for chunk in doc_ids.chunks(CHUNK_SIZE) {
             self.truncate_chunk(collection, chunk).await?;
         }
+        // When there were no documents to mark (e.g. a materialized view cache
+        // or SE-only replicator entries), authorize the metadata write inside
+        // its committing transaction. When deletion markers already committed
+        // above, finish purging the already-authorized delete without stranding
+        // marked documents' blocks.
+        let metadata_auth = doc_ids.is_empty().then_some((context, auth_collection_id));
+        self.truncate_collection_metadata(metadata_auth, collection)
+            .await?;
+        // Deferred state last, and only for documents that no longer exist:
+        // each page asks that in its own transaction, so a create that
+        // committed while the chunks went keeps the work it owes.
         self.truncate_deferred_indexes(collection).await?;
-        self.truncate_collection_metadata(collection).await?;
         // The rows name blocks this truncate deleted; a reader holding a
         // cursor before them is told to resync instead.
         crate::event::update_retention::drop_rows(self, collection.resolved_root_id()).await?;
@@ -83,18 +98,30 @@ where
     /// writes, so an update never makes it run again.
     async fn mark_chunk_deleted(
         self: &Arc<Self>,
+        context: &RequestContext,
+        auth_collection_id: &str,
         collection: &Collection,
         doc_short_ids: &[u64],
-    ) -> Result<()>
-    where
-        S: 'static,
-    {
+    ) -> Result<()> {
+        let db = Arc::clone(self);
+        let context = context.clone();
+        let auth_collection_id = auth_collection_id.to_owned();
         let collection = collection.clone();
         let doc_short_ids = doc_short_ids.to_vec();
         self.transact_db(move |txn| {
+            let db = Arc::clone(&db);
+            let context = context.clone();
+            let auth_collection_id = auth_collection_id.clone();
             let collection = collection.clone();
             let doc_short_ids = doc_short_ids.clone();
             Box::pin(async move {
+                db.check_collection_access_in_txn(
+                    &context,
+                    txn.acpstore()?,
+                    &auth_collection_id,
+                    acp::nac::NodePermission::CollectionTruncate,
+                )
+                .await?;
                 let datastore = txn.datastore()?;
                 for &doc_short_id in &doc_short_ids {
                     collection
@@ -113,10 +140,7 @@ where
         self: &Arc<Self>,
         collection: &Collection,
         doc_short_ids: &[u64],
-    ) -> Result<()>
-    where
-        S: 'static,
-    {
+    ) -> Result<()> {
         let collection = collection.clone();
         let doc_short_ids = doc_short_ids.to_vec();
         self.transact_db(move |txn| {
@@ -128,7 +152,7 @@ where
     }
 
     async fn truncate_chunk_in(
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection: &Collection,
         doc_short_ids: &[u64],
     ) -> Result<()> {
@@ -186,19 +210,36 @@ where
 
     /// Delete collection-level metadata (index entries, collection heads and
     /// the collection DAG) in one engine-retried write transaction.
-    async fn truncate_collection_metadata(self: &Arc<Self>, collection: &Collection) -> Result<()>
-    where
-        S: 'static,
-    {
+    async fn truncate_collection_metadata(
+        self: &Arc<Self>,
+        auth: Option<(&RequestContext, &str)>,
+        collection: &Collection,
+    ) -> Result<()> {
+        let db = Arc::clone(self);
+        let auth = auth.map(|(ctx, cid)| (ctx.clone(), cid.to_owned()));
         let collection = collection.clone();
         self.transact_db(move |txn| {
+            let db = Arc::clone(&db);
+            let auth = auth.clone();
             let collection = collection.clone();
-            Box::pin(async move { Self::truncate_metadata_in(txn, &collection).await })
+            Box::pin(async move {
+                if let Some((context, auth_collection_id)) = auth {
+                    db.check_collection_access_in_txn(
+                        &context,
+                        txn.acpstore()?,
+                        &auth_collection_id,
+                        acp::nac::NodePermission::CollectionTruncate,
+                    )
+                    .await?;
+                }
+                Self::truncate_metadata_in(txn, &collection).await
+            })
         })
         .await
     }
 
-    async fn truncate_metadata_in(txn: &DbTxn<S>, collection: &Collection) -> Result<()> {
+    async fn truncate_metadata_in(txn: &DbTxn, collection: &Collection) -> Result<()> {
+        use storage::index::FullTextIndex;
         use storage::keys::datastore::ViewCacheKey;
         use storage::keys::{
             DatastoreSE, HeadstoreColPublishedKey, HeadstoreColSetKey, IndexDataStoreKey,
@@ -222,25 +263,73 @@ where
             collection_id,
         )
         .await?;
-        let mut index_ids: Vec<u32> = versions
+        let mut ordered_ids: Vec<u32> = versions
             .iter()
             .flat_map(|version| version.indexes.iter())
-            .filter(|index| !index.is_vector())
+            .filter(|index| index.is_ordered())
             .map(|index| index.id)
             .collect();
-        index_ids.sort_unstable();
-        index_ids.dedup();
+        ordered_ids.sort_unstable();
+        ordered_ids.dedup();
+        // A full-text index reaches the definition two ways: an SDL directive
+        // keeps it in `fulltext_indexes` under a field-derived ID, an index
+        // created through the API records it in `indexes` under an allocated
+        // one. Both key their entries the same way, so both are swept.
+        let mut fulltext_ids: Vec<u32> = versions
+            .iter()
+            .flat_map(|version| {
+                version
+                    .fulltext_indexes
+                    .iter()
+                    .map(|fulltext| crate::index::fulltext_index_id(&fulltext.field_name))
+                    .chain(
+                        version
+                            .indexes
+                            .iter()
+                            .filter(|index| index.fulltext().is_some())
+                            .map(|index| index.id),
+                    )
+            })
+            .collect();
+        fulltext_ids.sort_unstable();
+        fulltext_ids.dedup();
+        let mut vector_indexes: Vec<&schema::IndexDescription> = Vec::new();
+        for index in versions
+            .iter()
+            .flat_map(|version| version.indexes.iter())
+            .filter(|index| index.is_vector())
+        {
+            if !vector_indexes.iter().any(|seen| seen.id == index.id) {
+                vector_indexes.push(index);
+            }
+        }
 
         // Index entries go one declared index at a time, failed builds
         // included: a short ID below 240 is one raw byte, so the collection's
         // own prefix can be the start of another family (`/d/` for short ID
         // 100) and cover every collection's keys (proofs/lean/IndexPrefix.lean).
-        for index_id in index_ids {
+        for index_id in ordered_ids {
             delete_prefix(
                 &datastore,
                 IndexDataStoreKey::index_prefix(short_id, index_id),
             )
             .await?;
+        }
+        // A full-text prefix covers its postings, its legacy `_stats` key and
+        // every statistics shard, so one sweep resets the corpus a later BM25
+        // score is computed over.
+        for index_id in fulltext_ids {
+            delete_prefix(&datastore, FullTextIndex::prefix_for(short_id, index_id)).await?;
+        }
+        // A vector index keeps its graph, its meta singleton, its trained
+        // state and its pending log positions; clearing the epoch clears them
+        // and truncates the log through what it kept. This is the storage
+        // operation, not a constructed engine: deleting stored keys needs an
+        // ID, not parameters a legacy definition may hold as invalid.
+        for index in vector_indexes {
+            let mut datastore = datastore.clone();
+            crate::index::vector::index::clear_index_epoch(&mut datastore, short_id, index.id)
+                .await?;
         }
         // Searchable-encryption artifacts, including those a replicator
         // received for documents it may not hold (Go collection_truncate.go).

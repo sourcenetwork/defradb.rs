@@ -3,7 +3,6 @@
 use defra_core::RequestContext;
 use rapidhash::RapidHashSet;
 use serde::{Deserialize, Serialize};
-use storage::corekv::Store;
 use storage::keys::chunk_embed_log;
 
 use super::plan::without_vector;
@@ -26,10 +25,7 @@ pub struct EmbeddingStatus {
     pub error: Option<String>,
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// [`Self::embedding_status_as`] in [`RequestContext::ambient`].
     pub async fn embedding_status(&self, name: &str) -> Result<EmbeddingStatus> {
         self.embedding_status_as(&RequestContext::ambient(), name)

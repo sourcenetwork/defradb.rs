@@ -30,9 +30,20 @@
 \*     register (greater value wins), and end up with ONE chunk document per
 \*     paragraph and the exact same vector on both nodes.
 \*
+\* A protected source's switch also decides node access: the caller must be
+\* the node identity or hold NAC `bypass-dac`, and NAC must be enabled. That
+\* decision reads the NAC status and the grant from the switch transaction's
+\* own snapshot, and the commit validates those reads, so a status change or
+\* a grant or revoke that commits first fails the commit and the switch runs
+\* again and decides on what committed. A snapshot without an active NAC
+\* answers no `bypass-dac`, so the switch is refused there, as Go's DAC bypass
+\* is off whenever NAC is off.
+\*
 \* What must never happen:
 \*   - a node prepares vectors for a protected source without read authority
 \*     (INV_AuthorizedPreparation);
+\*   - a protected source's switch commits on a NAC status the switch
+\*     transaction did not read (INV_SnapshotAuthority);
 \*   - a node activates generation 1 before its vectors are prepared
 \*     (INV_Prepared);
 \*   - a node holds live chunks from a generation other than its active one
@@ -56,6 +67,7 @@
 \*   crates/database/db/src/chunk/peer_delete.rs                     delete_verdict
 \*   crates/database/db/src/chunk/replace_late.rs                    replace_late_old_gen_chunk
 \*   crates/database/db/src/definition/patch/embedding_switch.rs     DB::switch_chunk_embeddings, DB::authorize_embedding_switch
+\*                                                                    (NacManagerApi::decide_bound_in_txn, require_active)
 \*   crates/database/db/src/collection/ops/version.rs                DB::set_active_collection_version_as
 \*   crates/database/db/src/merge/merge_handler/chunk_identity.rs    DbMergeHandler::genesis_doc_id
 \*   crates/database/db/src/merge/merge_handler/composite_persist.rs DbMergeHandler::persist_merged_document
@@ -67,6 +79,10 @@ EXTENDS Integers, FiniteSets, TLC \* numbers, finite sets, and TLC function oper
 CONSTANTS             \* each constant enables one guard (TRUE) or plants its bug (FALSE)
   Authorized,         \* TRUE when the caller has read authority on the protected source
   CheckAccess,        \* TRUE: authorize before preparing vectors
+  ReadInSnapshot,     \* TRUE: the decision reads NAC's status in the switch transaction;
+                      \* FALSE: the status gate reads the manager's copy outside it
+  ValidateRead,       \* TRUE: the commit validates the status and grant the decision read,
+                      \* so a change that commits first aborts the switch
   NeedVectors,        \* TRUE: prepare vectors before switching to generation 1
   RemoveOld,          \* TRUE: delete generation-0 chunks atomically on switch
   IdWithoutVector,    \* TRUE: chunk DocID leaves the vector out
@@ -87,9 +103,17 @@ VARIABLES             \* state of both nodes and every replicated message betwee
   creates,            \* set of create messages: [from, chunk, gen, vec, id]
   deletes,            \* set of delete messages: [from, chunk, gen, id]
   handled,            \* handled[p]: messages node p has finished processing
+  enabled,            \* whether NAC is enabled in the committed store
+  cached,             \* the status the manager's in-memory copy answers (may lag `enabled`)
+  granted,            \* whether the caller holds `bypass-dac` in the committed store
+  flips,              \* how many storeside NAC changes have committed, to keep the model finite
+  read_grant,         \* read_grant[p]: the authority node p's decision established
+  decided,            \* decided[p]: the NAC status node p's switch decision read
+  leak,               \* TRUE once a protected switch committed on a status or grant its transaction did not read
   refused             \* refused[p]: blocks node p refused to merge (a refused block fails its batch)
 
-vars == <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, refused>> \* all state variables for stuttering
+vars == <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled,
+          enabled, cached, granted, flips, read_grant, decided, leak, refused>> \* all state variables for stuttering
 
 Peers == {"p1", "p2"} \* the two nodes in the cluster
 
@@ -131,14 +155,40 @@ Init == \* both nodes start on gen 0 holding the shared article "cA"
   /\ creates = {}                                                      \* no create messages yet
   /\ deletes = {}                                                      \* no delete messages yet
   /\ handled = [p \in Peers |-> {}]                                    \* no messages processed yet
+  /\ enabled = TRUE                                                   \* NAC is on
+  /\ cached = TRUE                                                    \* the manager read it as on
+  /\ granted = Authorized                                             \* the caller's `bypass-dac`
+  /\ flips = 0                                                        \* nothing changed store-side yet
+  /\ read_grant = [p \in Peers |-> TRUE]                              \* no decision yet
+  /\ decided = [p \in Peers |-> TRUE]                                 \* no decision yet: the status it would read
+  /\ leak = FALSE                                                     \* nothing committed on an unread status
   /\ refused = [p \in Peers |-> {}]                                    \* no block refused yet
+
+\* The NAC status gate p's decision passes: the transaction's snapshot when the
+\* decision is bound to it, else the manager's copy, which can lag the store.
+StatusGate == IF ReadInSnapshot THEN enabled ELSE cached
+
+\* The authority p's decision establishes for the protected text: the caller's
+\* `bypass-dac` while NAC is on, and anyone's while it is off (DAC is off with
+\* it). Read in the transaction, the status decides first: an inactive NAC
+\* establishes nothing, so the switch is refused there (Rust's
+\* `require_active`); read outside it, the gate passes on the stale copy and
+\* the transaction's own grant check answers.
+Authority ==
+  IF ReadInSnapshot THEN enabled /\ granted         \* the snapshot's status gates, then the grant
+  ELSE IF enabled THEN granted ELSE TRUE            \* a stale gate, then the transaction's own check
+
+\* Whether p may prepare: the gate passed and the decision established authority.
+Allowed == StatusGate /\ Authority
 
 Prepare(p) == \* node p authorizes and prepares gen-1 vectors outside its transaction
   /\ gen[p] = 0                                      \* only before switching
-  /\ ~ready[p]                                       \* prepare once
-  /\ (~CheckAccess \/ Authorized)                    \* bulk-read authority gate
+  /\ ~ready[p] \/ decided[p] # enabled               \* prepare once, or again after a NAC status change
+  /\ (~CheckAccess \/ Allowed)                       \* node access gate
   /\ ready' = [ready EXCEPT ![p] = TRUE]             \* vectors are now memoized locally
-  /\ UNCHANGED <<gen, docs, tombstones, wroteLate, creates, deletes, handled, refused>> \* only readiness changes
+  /\ read_grant' = [read_grant EXCEPT ![p] = Authority] \* the authority this attempt established
+  /\ decided' = [decided EXCEPT ![p] = enabled]      \* the status the transaction's grant check read
+  /\ UNCHANGED <<gen, docs, tombstones, wroteLate, creates, deletes, handled, enabled, cached, granted, flips, leak, refused>> \* only readiness changes
 
 WriteLate(p) == \* a peer still on gen 0 writes a new article "cB" after the other switched
   /\ ~wroteLate                                      \* write the late article at most once
@@ -151,13 +201,13 @@ WriteLate(p) == \* a peer still on gen 0 writes a new article "cB" after the oth
         /\ docs' = [docs EXCEPT ![p] = (id :> rec) @@ @] \* store gen-0 chunk locally
         /\ creates' = creates \cup {msg}             \* replicate it to peers
         /\ wroteLate' = TRUE                         \* mark late article written
-  /\ UNCHANGED <<gen, ready, tombstones, deletes, handled, refused>> \* gen, readiness, tombstones, deletes, handled, refused stay put
+  /\ UNCHANGED <<gen, ready, tombstones, deletes, handled, enabled, cached, granted, flips, read_grant, decided, leak, refused>> \* gen, readiness, tombstones, deletes, handled, NAC and refused stay put
 
 WriteLateVector(q) == \* the late writer's vector write commits right after its chunk's own write
   /\ LateCreateOf(q) \in creates            \* only after the chunk's create committed
   /\ LateVectorOf(q) \notin creates         \* the vector write happens once
   /\ creates' = creates \cup {LateVectorOf(q)} \* its block replicates on its own commit
-  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, deletes, handled, refused>> \* only the message set changes
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, deletes, handled, enabled, cached, granted, flips, read_grant, decided, leak, refused>> \* only the message set changes
 
 RemoveKeys(f, ks) == [k \in (DOMAIN f \ ks) |-> f[k]] \* helper: drop a set of keys from map f
 
@@ -171,6 +221,7 @@ PutDoc(m, tombs, id, rec) == \* helper: merge entry (id -> rec) into map m if no
 Switch(p) == \* node p atomically switches from gen 0 to gen 1 in one transaction
   /\ gen[p] = 0                                      \* switch once from gen 0 to gen 1
   /\ (~NeedVectors \/ ready[p])                      \* vectors must be prepared first
+  /\ (ValidateRead => decided[p] = enabled /\ granted) \* the commit validates the status and grant read
   /\ LET oldIds == {i \in DOMAIN docs[p] : docs[p][i].gen = 0} \* local gen-0 DocIDs
          liveChunks == {docs[p][i].chunk : i \in oldIds}       \* chunk texts being replaced
          newTombs == IF RemoveOld THEN tombstones[p] \cup oldIds ELSE tombstones[p] \* tombstoned old IDs
@@ -194,7 +245,8 @@ Switch(p) == \* node p atomically switches from gen 0 to gen 1 in one transactio
                 ELSE baseDocs[id]]]                  \* unchanged surviving entry
         /\ deletes' = deletes \cup (IF RemoveOld THEN delMsgs ELSE {}) \* broadcast gen-0 deletes
         /\ creates' = creates \cup creMsgs           \* broadcast gen-1 replacements
-  /\ UNCHANGED <<ready, wroteLate, handled, refused>> \* readiness, late flag, handled and refused stay put
+        /\ leak' = (leak \/ ~(enabled /\ granted))  \* committed without the snapshot's authority
+  /\ UNCHANGED <<ready, wroteLate, handled, enabled, cached, granted, flips, read_grant, decided, refused>> \* readiness, late flag, handled, NAC and refused stay put
 
 ReceiveCreate(p, m) == \* node p receives a replicated chunk create message m from the other peer
   /\ m \in creates                                   \* message was sent
@@ -245,7 +297,7 @@ ReceiveCreate(p, m) == \* node p receives a replicated chunk create message m fr
                                [chunk |-> m.chunk, gen |-> m.gen, vec |-> m.vec])] \* future-gen record
                  /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* mark processed early
                  /\ UNCHANGED <<creates, refused>>   \* no new create emitted, nothing refused
-  /\ UNCHANGED <<gen, ready, tombstones, wroteLate, deletes>> \* gen, readiness, tombstones, late flag, deletes stay put
+  /\ UNCHANGED <<gen, ready, tombstones, wroteLate, deletes, enabled, cached, granted, flips, read_grant, decided, leak>> \* gen, readiness, tombstones, late flag, deletes and NAC stay put
 
 ReceiveDelete(p, m) == \* node p receives a replicated chunk delete message m from the other peer
   /\ m \in deletes                                   \* delete message was sent
@@ -258,7 +310,40 @@ ReceiveDelete(p, m) == \* node p receives a replicated chunk delete message m fr
        /\ tombstones' = [tombstones EXCEPT ![p] =    \* record tombstone if DocID was live
             IF m.id \in DOMAIN docs[p] THEN @ \cup {m.id} ELSE @] \* leave tombstones unchanged if already gone
        /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* mark delete message handled
-  /\ UNCHANGED <<gen, ready, wroteLate, creates, deletes, refused>> \* gen, readiness, late flag, creates, deletes, refused stay put
+  /\ UNCHANGED <<gen, ready, wroteLate, creates, deletes, enabled, cached, granted, flips, read_grant, decided, leak, refused>> \* gen, readiness, late flag, creates, deletes, NAC and refused stay put
+
+\* A NAC change commits in the store while a manager's copy may still lag it:
+\* NAC is turned off or back on, and the caller's `bypass-dac` is revoked or
+\* granted. Each keeps the model finite by counting its flips.
+Disable ==
+  /\ enabled /\ flips < 2                            \* from on, at most twice
+  /\ enabled' = FALSE                               \* the store's status is off
+  /\ flips' = flips + 1                             \* count the change
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, granted, read_grant, decided, leak, refused>> \* nothing else moves
+
+Enable ==
+  /\ ~enabled /\ flips < 2                          \* from off, at most twice
+  /\ enabled' = TRUE                                \* the store's status is on again
+  /\ flips' = flips + 1                             \* count the change
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, granted, read_grant, decided, leak, refused>> \* nothing else moves
+
+Revoke ==
+  /\ granted /\ flips < 2                           \* the caller holds it
+  /\ granted' = FALSE                               \* a revoke commits
+  /\ flips' = flips + 1                             \* count the change
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, enabled, read_grant, decided, leak, refused>> \* nothing else moves
+
+Grant ==
+  /\ ~granted /\ flips < 2                          \* the caller lacks it
+  /\ granted' = TRUE                                \* a grant commits
+  /\ flips' = flips + 1                             \* count the change
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, enabled, read_grant, decided, leak, refused>> \* nothing else moves
+
+\* The manager finally reloads, and its copy matches the store.
+Reload ==
+  /\ cached # enabled                                \* a copy that lags
+  /\ cached' = enabled                               \* the reload reads the store
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, enabled, granted, flips, read_grant, decided, leak, refused>> \* nothing else moves
 
 Next == \* any enabled action on either peer may step next
   \/ \E p \in Peers : Prepare(p)                     \* authorize and prepare vectors
@@ -267,6 +352,8 @@ Next == \* any enabled action on either peer may step next
   \/ \E p \in Peers : Switch(p)                      \* atomically switch to generation 1
   \/ \E p \in Peers, m \in creates : ReceiveCreate(p, m) \* deliver a replicated chunk create
   \/ \E p \in Peers, m \in deletes : ReceiveDelete(p, m) \* deliver a replicated chunk delete
+  \/ Disable \/ Enable \/ Revoke \/ Grant              \* a NAC change commits in the store
+  \/ Reload                                           \* the manager's copy catches up
 
 Spec == Init /\ [][Next]_vars \* full temporal specification starting from Init
 
@@ -278,7 +365,10 @@ Settled == \* both nodes switched to gen 1 and finished processing every message
 ExpectedChunks == IF wroteLate THEN {"cA", "cB"} ELSE {"cA"} \* chunks that must exist once settled
 
 INV_AuthorizedPreparation == \* only callers authorized to read the source ever prepare vectors
-  \A p \in Peers : ready[p] => Authorized \* readiness implies caller authorization
+  \A p \in Peers : ready[p] => read_grant[p] \* readiness implies the decision's authority
+
+INV_SnapshotAuthority == \* a protected switch commits only on the status and grant its transaction read
+  ~leak \* no switch committed with NAC off or the caller unauthorized in that snapshot
 
 INV_Prepared == \* every node that activates generation 1 prepared its vectors first
   \A p \in Peers : gen[p] = 1 => ready[p] \* gen 1 implies prepared
@@ -315,6 +405,13 @@ TypeOK == \* every state variable stays inside its declared domain
   /\ \A p \in Peers : \A id \in DOMAIN docs[p] : docs[p][id] \in DocRecord \* every live value is a valid record
   /\ \A p \in Peers : tombstones[p] \subseteq AllIds \* every tombstone is a valid DocID
   /\ wroteLate \in BOOLEAN \* late-write flag is boolean
+  /\ enabled \in BOOLEAN \* the store's NAC status is a flag
+  /\ cached \in BOOLEAN \* so is the manager's copy
+  /\ granted \in BOOLEAN \* so is the caller's `bypass-dac`
+  /\ flips \in 0..2 \* the store-side NAC changes are bounded
+  /\ read_grant \in [Peers -> BOOLEAN] \* each decision's authority is a flag
+  /\ decided \in [Peers -> BOOLEAN] \* each decision's status is a flag
+  /\ leak \in BOOLEAN \* the unread-status flag
   /\ \A p \in Peers : refused[p] \subseteq creates \* every refused block was a real create message
 
 ====

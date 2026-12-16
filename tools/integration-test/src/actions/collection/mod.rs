@@ -1,5 +1,6 @@
 mod add;
 mod await_patch;
+mod corrupt_definition;
 mod delete;
 mod embedding_status;
 mod get;
@@ -12,6 +13,7 @@ mod truncate;
 
 pub use add::AddCollection;
 pub use await_patch::Await;
+pub use corrupt_definition::CorruptCollectionDefinition;
 pub use delete::DeleteCollection;
 pub use embedding_status::EmbeddingStatus;
 pub use get::GetCollections;

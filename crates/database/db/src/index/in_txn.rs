@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use schema::{IndexDescription, IndexKind, IndexedFieldDescription};
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::OnCommit;
 
 use crate::database::spawn::spawn_reported;
 use crate::error::{Error, Result};
@@ -18,15 +18,12 @@ use crate::index::duplicate::refuse_duplicate_index;
 use crate::txn::DbTxn;
 use crate::DB;
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Go's `Collection.CreateIndex` in `txn`: the definition as `txn` sees
     /// the collection, and its backfill once `txn` commits.
     pub(crate) async fn create_index_in(
         self: &Arc<Self>,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection_name: &str,
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
@@ -90,7 +87,7 @@ where
     /// `txn` sees, and its entries go once `txn` commits.
     pub(crate) async fn drop_index_in(
         self: &Arc<Self>,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection_name: &str,
         index_name: &str,
     ) -> Result<()> {

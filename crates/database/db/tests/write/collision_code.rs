@@ -32,7 +32,7 @@ fn collection() -> CollectionVersion {
     )
 }
 
-async fn mutator() -> AutoCommitMutator<RegolithStore> {
+async fn mutator() -> AutoCommitMutator {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).expect("create db"));
     db.add_collection(
         &defra_core::RequestContext::ambient(),

@@ -27,13 +27,9 @@ fn collection_id() -> String {
 
 const LEDGER_SDL: &str = "type Ledger @branchable { body: String }";
 
-type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+type Handler = DbMergeHandler<DefraBlockstore>;
 
-async fn node() -> (
-    Arc<DB<RegolithStore>>,
-    Handler,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+async fn node() -> (Arc<DB>, Handler, Arc<DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), LEDGER_SDL)
@@ -111,7 +107,7 @@ async fn merge(handler: &Handler, cid: &Cid, bytes: &[u8]) -> MergeOutcome {
 }
 
 /// The collection's live heads, as CID text.
-async fn collection_heads(db: &Arc<DB<RegolithStore>>) -> Vec<String> {
+async fn collection_heads(db: &Arc<DB>) -> Vec<String> {
     let collection = db.get_collection("Ledger").unwrap().unwrap();
     let txn = db.new_txn(true).await.unwrap();
     let heads = db::block::heads::live_collection_heads(
@@ -304,11 +300,7 @@ fn an_incomplete_ancestor_merges_once_its_missing_link_arrives() {
 
 /// Once merged, the ancestor is a superseded head: the root names it, so the
 /// live head is the root alone, and the merge reclaimed the ancestor's keys.
-async fn assert_ancestor_superseded_by_root(
-    db: &Arc<DB<RegolithStore>>,
-    root: &Cid,
-    ancestor: &Cid,
-) {
+async fn assert_ancestor_superseded_by_root(db: &Arc<DB>, root: &Cid, ancestor: &Cid) {
     let collection = db.get_collection("Ledger").unwrap().unwrap();
     let txn = db.new_txn(true).await.unwrap();
     let live = db::block::heads::live_collection_heads(

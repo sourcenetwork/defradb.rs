@@ -24,7 +24,7 @@ const COLLECTION: &str = "Tallies";
 const COLLECTION_SDL: &str = r#"type Tallies { count: Int @crdt(type: "pcounter") name: String }"#;
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     queries: Arc<dyn QueryExecutor>,
     index_id: u32,
 }
@@ -36,11 +36,11 @@ impl Node {
     }
 
     /// A node on `db`, whose collection and index already exist.
-    async fn on_db(db: Arc<DB<RegolithStore>>) -> Self {
+    async fn on_db(db: Arc<DB>) -> Self {
         Self::with(db, false).await
     }
 
-    async fn with(db: Arc<DB<RegolithStore>>, fresh: bool) -> Self {
+    async fn with(db: Arc<DB>, fresh: bool) -> Self {
         let index_id = if fresh {
             db.add_collection(&defra_core::RequestContext::ambient(), COLLECTION_SDL)
                 .await
@@ -145,7 +145,7 @@ impl Node {
     }
 }
 
-async fn count_keys(db: &DB<RegolithStore>, prefix: Vec<u8>) -> usize {
+async fn count_keys(db: &DB, prefix: Vec<u8>) -> usize {
     let txn = db.new_txn(true).await.unwrap();
     let datastore = txn.datastore().unwrap();
     let mut iter = datastore
@@ -540,7 +540,7 @@ impl lens::TransformStore for TimesTen {
 /// Stores a document at the collection version `version`, owed to the index,
 /// as a peer's increment of a document no one migrated leaves it. Returns its
 /// short ID.
-async fn seed_owed_at(db: &Arc<DB<RegolithStore>>, version: &str, name: &str, count: i64) -> u64 {
+async fn seed_owed_at(db: &Arc<DB>, version: &str, name: &str, count: i64) -> u64 {
     let collection = db.require_collection(COLLECTION).unwrap();
     let manager = db::index::IndexManager::from_collection(
         collection.resolved_root_id(),

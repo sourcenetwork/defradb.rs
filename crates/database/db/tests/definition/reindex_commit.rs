@@ -254,7 +254,7 @@ impl TransformStore for CollapsingNames {
     }
 }
 
-async fn seed_document_at(db: &Arc<DB<RegolithStore>>, version: &str, name: &str) {
+async fn seed_document_at(db: &Arc<DB>, version: &str, name: &str) {
     let collection = db.require_collection("Users").unwrap();
     let manager = crate::index::IndexManager::from_collection(
         collection.resolved_root_id(),

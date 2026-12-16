@@ -19,7 +19,7 @@ use rapidhash::RapidHashMap;
 use crdt::stored::{StoredDocument, StoredField, ValueKind};
 use datastore::NamespaceView;
 use document::NormalValue;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 
 use crate::collection::Collection;
 use crate::database::DB;
@@ -40,10 +40,7 @@ enum Move {
     Drop,
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Move every counter accumulator into its document value, once.
     pub(crate) async fn maybe_migrate_counter_accumulators(&self) -> Result<()> {
         {

@@ -24,7 +24,7 @@ use schema::{
     CollectionVersion, CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD,
     CHUNK_TEXT_FIELD,
 };
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 use storage::keys::blockstore::ToMergeIndexKey;
 use storage::keys::doc_id_index::DocRef;
 use storage::keys::peerstore::ReplicatorKey;
@@ -127,9 +127,8 @@ enum LateChunkRead {
     Encrypted,
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Replaces a late old-generation chunk create block on arrival under the
@@ -572,7 +571,7 @@ where
                 let db_peerstore = self.db.peerstore();
                 let schedule = db_peerstore.retry_schedule();
                 for (peer_id, generation) in gens {
-                    Peerstore::<S>::record_doc_retry_in(
+                    Peerstore::record_doc_retry_in(
                         &mut peerstore,
                         &peer_id,
                         &removed_doc_id,
@@ -687,7 +686,7 @@ where
             let db_peerstore = self.db.peerstore();
             let schedule = db_peerstore.retry_schedule();
             for (peer_id, generation) in retry_generations {
-                Peerstore::<S>::record_doc_retry_in(
+                Peerstore::record_doc_retry_in(
                     &mut peerstore,
                     &peer_id,
                     &doc_id_str,
@@ -1172,7 +1171,7 @@ mod tests {
         )
     }
 
-    async fn put(blocks: &DefraBlockstore<RegolithStore>, block: &Block) -> Cid {
+    async fn put(blocks: &DefraBlockstore, block: &Block) -> Cid {
         let cid = block.generate_cid().unwrap();
         blocks
             .put(&cid, &block.to_dag_cbor().unwrap())
@@ -1182,7 +1181,7 @@ mod tests {
     }
 
     /// The write that carries the text, as the old-generation peer cuts it.
-    async fn create_revision(blocks: &DefraBlockstore<RegolithStore>) -> (Cid, Vec<DAGLink>) {
+    async fn create_revision(blocks: &DefraBlockstore) -> (Cid, Vec<DAGLink>) {
         let source_id = put(blocks, &string_field(CHUNK_SOURCE_ID_FIELD, "parent")).await;
         let source_cid = put(blocks, &string_field(CHUNK_SOURCE_CID_FIELD, "source")).await;
         let text = put(blocks, &string_field(CHUNK_TEXT_FIELD, "hello")).await;
@@ -1206,7 +1205,7 @@ mod tests {
     }
 
     /// A later write that restates only the vector and heads the create.
-    async fn vector_only_revision(blocks: &DefraBlockstore<RegolithStore>, head: Cid) -> Block {
+    async fn vector_only_revision(blocks: &DefraBlockstore, head: Cid) -> Block {
         let vector = put(blocks, &string_field("body_v", "[1,2]")).await;
         Block::new(
             CrdtDelta::Composite(defra_core::block::CompositeDeltaPayload {
@@ -1219,7 +1218,7 @@ mod tests {
         )
     }
 
-    fn handler() -> DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>> {
+    fn handler() -> DbMergeHandler<DefraBlockstore> {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let blocks = Arc::new(DefraBlockstore::new(db.store().clone(), false));
         DbMergeHandler::new(db, blocks)

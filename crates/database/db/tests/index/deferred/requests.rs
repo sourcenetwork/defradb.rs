@@ -16,12 +16,9 @@ use crate::common::counting_store::CountingStore;
 
 type Store = CountingStore<RegolithStore>;
 
-async fn open() -> Arc<DB<Store>> {
-    let db = Arc::new(
-        DB::open(CountingStore::new(RegolithStore::in_memory().unwrap()))
-            .await
-            .unwrap(),
-    );
+async fn open() -> (Arc<DB>, Arc<Store>) {
+    let store = Arc::new(CountingStore::new(RegolithStore::in_memory().unwrap()));
+    let db = Arc::new(DB::open_from_arc(Arc::clone(&store)).await.unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), COLLECTION_SDL)
         .await
         .unwrap();
@@ -36,12 +33,12 @@ async fn open() -> Arc<DB<Store>> {
     )
     .await
     .unwrap();
-    db
+    (db, store)
 }
 
 /// Owes the index `docs` documents in one transaction through one manager,
 /// and returns how many commit callbacks the transaction registered.
-async fn owe(db: &DB<Store>, drains: &Requests, docs: u64, commit: bool) -> usize {
+async fn owe(db: &DB, store: &Store, drains: &Requests, docs: u64, commit: bool) -> usize {
     let collection = db.require_collection(COLLECTION).unwrap();
     let manager = IndexManager::from_collection(
         collection.resolved_root_id(),
@@ -50,7 +47,7 @@ async fn owe(db: &DB<Store>, drains: &Requests, docs: u64, commit: bool) -> usiz
     )
     .unwrap()
     .with_drains(Some(drains));
-    let before = db.store().on_commits();
+    let before = store.on_commits();
     let txn = db.new_txn(false).await.unwrap();
     let datastore = txn.datastore().unwrap();
     for short_id in 1..=docs {
@@ -68,15 +65,15 @@ async fn owe(db: &DB<Store>, drains: &Requests, docs: u64, commit: bool) -> usiz
     } else {
         txn.discard().unwrap();
     }
-    db.store().on_commits() - before
+    store.on_commits() - before
 }
 
 #[test]
 fn a_batch_registers_one_drain_callback_however_many_documents_it_owes() {
     workers::block_on(async {
-        let db = open().await;
-        let one = owe(&db, &Requests::default(), 1, true).await;
-        let many = owe(&db, &Requests::default(), 200, true).await;
+        let (db, store) = open().await;
+        let one = owe(&db, &store, &Requests::default(), 1, true).await;
+        let many = owe(&db, &store, &Requests::default(), 200, true).await;
         assert_eq!(many, one);
     })
     .unwrap();
@@ -85,10 +82,10 @@ fn a_batch_registers_one_drain_callback_however_many_documents_it_owes() {
 #[test]
 fn asks_for_one_index_wait_as_one_entry() {
     workers::block_on(async {
-        let db = open().await;
+        let (db, store) = open().await;
         let drains = Requests::default();
-        owe(&db, &drains, 50, true).await;
-        owe(&db, &drains, 50, true).await;
+        owe(&db, &store, &drains, 50, true).await;
+        owe(&db, &store, &drains, 50, true).await;
         assert_eq!(drains.len(), 1);
     })
     .unwrap();
@@ -97,11 +94,11 @@ fn asks_for_one_index_wait_as_one_entry() {
 #[test]
 fn an_attempt_after_an_aborted_one_still_asks() {
     workers::block_on(async {
-        let db = open().await;
+        let (db, store) = open().await;
         let drains = Requests::default();
-        owe(&db, &drains, 3, false).await;
+        owe(&db, &store, &drains, 3, false).await;
         assert!(drains.is_empty());
-        owe(&db, &drains, 3, true).await;
+        owe(&db, &store, &drains, 3, true).await;
         assert_eq!(drains.len(), 1);
     })
     .unwrap();

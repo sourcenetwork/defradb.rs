@@ -48,9 +48,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Custom CRDT types",
         name: "native_unchanged / custom_not_native / decode_encode / encode_injective / old_codes_read_back: custom types leave native definitions byte-identical and round-trip",
         axis: Lean,
-        anchor: "crates/foundation/schema/src/ctype.rs CType::to_u8, CType::custom_name, CType::from_definition; crates/foundation/schema/src/cid.rs field_to_delta_with_priority; crates/foundation/defra-core/src/block_delta.rs FieldDefinitionDeltaPayload; crates/entry-points/defra-node/tests/definition_cids.rs",
+        anchor: "crates/foundation/schema/src/ctype.rs CType::to_u8, CType::custom_name, CType::from_definition; crates/foundation/schema/src/cid.rs field_to_delta_with_priority; crates/foundation/defra-core/src/block_delta.rs FieldDefinitionDeltaPayload; crates/entry-points/defra-node/tests/integration/definition_cids.rs",
         model_ref: "CustomCrdtCode (lake build)",
         tiers: &[Contract],
-        bound_by: "crates/entry-points/defra-node/tests/definition_cids.rs native_definitions_keep_their_ids",
+        bound_by: "crates/entry-points/defra-node/tests/integration/definition_cids.rs native_definitions_keep_their_ids",
     },
 ];

@@ -8,7 +8,7 @@ use super::DbBlockClassifier;
 
 const CHUNKS: &str = "Article__body_chunk";
 
-async fn chunked_db() -> Arc<db::DB<RegolithStore>> {
+async fn chunked_db() -> Arc<db::DB> {
     let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     // The parent is under the policy; its chunk collection takes none.
     db.add_collection(
@@ -23,7 +23,7 @@ async fn chunked_db() -> Arc<db::DB<RegolithStore>> {
 }
 
 /// Stores a chunk of `parent` as a merge would, and returns its composite block.
-async fn plant_chunk(db: &db::DB<RegolithStore>, parent: &str) -> (cid::Cid, Vec<u8>) {
+async fn plant_chunk(db: &db::DB, parent: &str) -> (cid::Cid, Vec<u8>) {
     let chunks = db.get_collection(CHUNKS).unwrap().unwrap();
     let mut chunk = Document::new(chunks.schema_arc());
     chunk
@@ -81,7 +81,7 @@ async fn plant_chunk(db: &db::DB<RegolithStore>, parent: &str) -> (cid::Cid, Vec
     (created.cid, bytes.to_vec())
 }
 
-async fn plant_parent(db: &db::DB<RegolithStore>, parent: &str) {
+async fn plant_parent(db: &db::DB, parent: &str) {
     let articles = db.get_collection("Article").unwrap().unwrap();
     let txn = db.new_txn(false).await.unwrap();
     let short_id = db.next_doc_short_id().await.unwrap();

@@ -10,12 +10,11 @@ use p2p::transport::PeerId;
 const SDL: &str = "type Article { kind: String @immutable body: String @chunk(maxChars: 64) } type Note { text: String }";
 const PEER: &str = "remote-peer";
 
-type Coordinator =
-    p2p::sync::SyncCoordinator<blockstore::DefraBlockstore<storage::RegolithStore>, FakeTransport>;
+type Coordinator = p2p::sync::SyncCoordinator<blockstore::DefraBlockstore, FakeTransport>;
 
 struct Node {
     pusher: Arc<dyn TransportDocPusher>,
-    store: Arc<storage::RegolithStore>,
+    store: Arc<storage::DynStore>,
     transport: FakeTransport,
     coordinator: Arc<Coordinator>,
     article: String,

@@ -3,10 +3,7 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// Apply a collection patch within an existing transaction, through the
     /// same checks and writes as [`DB::patch_collection`]. The patched
     /// definitions are visible to this transaction alone until it commits,
@@ -20,20 +17,26 @@ where
         patch: &str,
         migration: Option<lens::LensConfig>,
     ) -> Result<()> {
-        let raw = crate::definition::patch::validate_operations(patch)?;
+        let parsed = crate::definition::patch::validate_operations(patch);
         let db = self.db.clone();
         let request = context.clone();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
+                let raw = match parsed {
+                    Ok(raw) => raw,
+                    Err(error) => {
+                        let txn = owned.alone()?;
+                        db.check_node_access_in_txn(
+                            &request,
+                            txn.acpstore()?,
+                            acp::nac::NodePermission::CollectionPatch,
+                        )
+                        .await?;
+                        return Err(error);
+                    }
+                };
                 let lens_store = owned.lens_store();
                 let caches = owned.caches();
-                let txn = owned.alone()?;
-                db.check_node_access_in_txn(
-                    &request,
-                    txn.acpstore()?,
-                    acp::nac::NodePermission::CollectionPatch,
-                )
-                .await?;
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
                 let commit_token = txn.commit_token();
