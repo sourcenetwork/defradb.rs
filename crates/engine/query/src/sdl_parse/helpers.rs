@@ -434,13 +434,38 @@ pub(super) fn generate_collection_id(
 ///
 /// Uses the same CID format as Go DefraDB for interoperability.
 pub(super) fn generate_field_id(field_name: &str, kind: &FieldKind, crdt_type: CType) -> String {
+    generate_field_id_for(field_name, kind, crdt_type, None)
+}
+
+/// [`generate_field_id`] for a field that carries `function`: the transform is
+/// part of the field's block, so it is part of the ID the block hashes to.
+/// A peer derives its FieldID from the block CID, and a patch names the
+/// origin's ID as its head, so the two must agree from the first definition.
+pub(super) fn generate_function_field_id(
+    field_name: &str,
+    kind: &FieldKind,
+    crdt_type: CType,
+    transform: &str,
+) -> String {
+    generate_field_id_for(field_name, kind, crdt_type, Some(transform))
+}
+
+fn generate_field_id_for(
+    field_name: &str,
+    kind: &FieldKind,
+    crdt_type: CType,
+    transform: Option<&str>,
+) -> String {
     // Build a temporary FieldDescription to get the CID
-    let field = FieldDescription::new(
+    let mut field = FieldDescription::new(
         String::new(), // ID will be generated
         field_name.to_string(),
         kind.clone(),
         crdt_type,
     );
+    if let Some(transform) = transform {
+        field = field.with_function(transform);
+    }
 
     match schema::generate_field_cid(&field) {
         Ok(cid) => cid.to_string(),

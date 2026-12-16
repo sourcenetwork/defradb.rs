@@ -21,7 +21,8 @@ use schema::{
 use super::directives::IndexDirection;
 use super::field_type_refusal::{unlisted, FieldTypeRefusal, FieldTypeRefusals};
 use super::helpers::{
-    generate_collection_id, generate_field_id, generate_index_name, generate_relation_name,
+    generate_collection_id, generate_field_id, generate_function_field_id, generate_index_name,
+    generate_relation_name,
 };
 use super::parser::{ParsedTypeDef, SdlParser};
 
@@ -457,6 +458,33 @@ impl<'a> SdlParser<'a> {
                 known_collection_ids,
             )?;
 
+            if parsed_field.directives.function_transform.is_some() {
+                if parsed_field.directives.is_primary
+                    || parsed_field.directives.relation_name.is_some()
+                    || parsed_field.directives.crdt_type.is_some()
+                    || parsed_field.directives.default_value.is_some()
+                    || !parsed_field.directives.index.is_empty()
+                    || !parsed_field.directives.vector_index.is_empty()
+                    || parsed_field.directives.encrypted_index
+                    || parsed_field.directives.embedding.is_some()
+                    || parsed_field.directives.fulltext.is_some()
+                    || parsed_field.directives.immutable
+                    || parsed_field.directives.policy_relation.is_some()
+                    || parsed_field.directives.chunk.is_some()
+                {
+                    return Err(QueryError::parse(format!(
+                        "@function cannot be combined with storage directives. Field: {}.{}",
+                        type_def.name, parsed_field.name
+                    )));
+                }
+                if kind.is_relation() {
+                    return Err(QueryError::parse(format!(
+                        "@function requires a scalar or scalar-array field. Field: {}.{}",
+                        type_def.name, parsed_field.name
+                    )));
+                }
+            }
+
             // Determine if this relation creates an implicit _id field (FK):
             // - Single-object relations (not arrays) get an implicit {field}_id field
             // - But only on the PRIMARY side (the side with @primary OR the default primary)
@@ -521,14 +549,22 @@ impl<'a> SdlParser<'a> {
             // - Secondary (non-primary) relation object fields
             // - Self-referencing relation object fields with empty RelativeID
             //   (Go's Delta() skips them because strconv.Atoi("") fails)
+            // A function field's ID covers its transform link: a peer derives
+            // the same ID from the field's block, so a later patch of the
+            // transform keeps its identity on both sides.
             let field_id = if is_self_ref_relation || (kind.is_relation() && !is_primary) {
                 String::new()
+            } else if let Some(ref transform) = parsed_field.directives.function_transform {
+                generate_function_field_id(&parsed_field.name, &kind, crdt_type, transform)
             } else {
                 generate_field_id(&parsed_field.name, &kind, crdt_type)
             };
 
             let mut field =
                 FieldDescription::new(&field_id, &parsed_field.name, kind.clone(), crdt_type);
+            if let Some(ref transform) = parsed_field.directives.function_transform {
+                field = field.with_function(transform);
+            }
 
             // Set is_primary based on our earlier computation
             if is_primary {
@@ -779,6 +815,22 @@ impl<'a> SdlParser<'a> {
                 kind: None,
                 auto_generated: false,
             });
+        }
+
+        // A function field stores nothing, so an index naming it, as a field
+        // of a type-level index or in a field-level index's `includes`, would
+        // answer every filter from an empty value.
+        for index in &indexes {
+            if let Some(indexed) = index.fields.iter().find(|indexed| {
+                fields
+                    .iter()
+                    .any(|field| field.name == indexed.name && field.function.is_some())
+            }) {
+                return Err(QueryError::parse(format!(
+                    "@function cannot be combined with storage directives. Field: {}.{}",
+                    type_def.name, indexed.name
+                )));
+            }
         }
 
         // Create auto-indexes for primary FK fields that aren't covered by user indexes.

@@ -211,9 +211,13 @@ where
             plan::ScanSource::Docs(vec![]),
             mapping,
             collection,
-            None,
-            None,
-            self.query_limits,
+            plan::PlanAccess {
+                acp_filter: None,
+                app_read: None,
+                query_limits: self.query_limits,
+                function_fields: &crate::function_fields::FunctionFields::None,
+                computing: None,
+            },
         )?;
 
         // Get the plan explanation based on type

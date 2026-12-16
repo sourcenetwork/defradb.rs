@@ -39,6 +39,7 @@
 //! node-wide `get-collection`, so a node-grant caller pays nothing and no
 //! request that the node arm already allows can be refused here.
 
+use std::ops::Deref;
 use std::sync::Arc;
 
 use rapidhash::RapidHashSet;
@@ -46,6 +47,7 @@ use rapidhash::RapidHashSet;
 use bytes::Bytes;
 use document::{CommitRow, Document, NormalValue};
 use identity::Did;
+use storage::corekv::MaybeSendSync;
 
 use crate::doc_stream::DocStream;
 use crate::error::{QueryError, Result};
@@ -136,13 +138,13 @@ pub(crate) fn guarded(
 
 /// A request's fetcher with the walk's decision enforced: a read of a
 /// collection the walk did not decide is refused before it reaches storage.
-pub(crate) struct ScopedFetcher {
-    inner: Arc<dyn DocFetcher>,
+pub(crate) struct ScopedFetcher<B = Arc<dyn DocFetcher>> {
+    inner: B,
     decided: Arc<DecidedCollections>,
 }
 
-impl ScopedFetcher {
-    pub(crate) fn new(inner: Arc<dyn DocFetcher>, decided: Arc<DecidedCollections>) -> Self {
+impl<B> ScopedFetcher<B> {
+    pub(crate) fn new(inner: B, decided: Arc<DecidedCollections>) -> Self {
         Self { inner, decided }
     }
 
@@ -169,7 +171,33 @@ pub(crate) const ACCESS_REFUSED: &str =
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl DocFetcher for ScopedFetcher {
+impl<B> DocFetcher for ScopedFetcher<B>
+where
+    B: Deref + MaybeSendSync,
+    B::Target: DocFetcher,
+{
+    fn computing<'a>(
+        &'a self,
+        fields: &crate::function_fields::FunctionFields,
+    ) -> Option<Box<dyn DocFetcher + 'a>> {
+        let inner = self.inner.computing(fields)?;
+        Some(Box::new(ScopedFetcher::new(
+            inner,
+            Arc::clone(&self.decided),
+        )))
+    }
+
+    async fn compute_function_fields(
+        &self,
+        collection_name: &str,
+        document: Document,
+    ) -> Result<Document> {
+        self.allowed(collection_name)?;
+        self.inner
+            .compute_function_fields(collection_name, document)
+            .await
+    }
+
     async fn change_node_admin_relationship(
         &self,
         provider: Arc<dyn acp::DocumentACP>,

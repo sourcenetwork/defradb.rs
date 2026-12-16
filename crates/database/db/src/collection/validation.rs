@@ -4,6 +4,9 @@ impl Collection {
     /// Matches Go's validateCollectionFieldDefaultValue.
     pub(crate) fn validate_default_values(schema: &CollectionVersion) -> Result<()> {
         for field in &schema.fields {
+            if field.function.is_some() {
+                continue;
+            }
             let Some(default) = &field.default_value else {
                 continue;
             };
@@ -32,6 +35,23 @@ impl Collection {
     /// Unknown fields (not in schema) are allowed for flexibility.
     pub fn validate_document(&self, doc: &Document) -> Result<()> {
         for field_def in &self.def.fields {
+            if field_def.function.is_some() {
+                // A function field stores nothing, and `Document::set` refuses
+                // one. A value loaded from storage or computed for a read is
+                // clean, but a caller holding a document can stage a write of
+                // one through `get_mut` and name it in `modified_fields`, which
+                // skips `set`. Such a value is refused here, as `set` refuses
+                // it: only a dirty one is a write.
+                if doc
+                    .get_field_value(&field_def.name)
+                    .is_some_and(|value| value.is_dirty())
+                {
+                    return Err(Error::Document(document::Error::FunctionFieldWrite(
+                        field_def.name.clone(),
+                    )));
+                }
+                continue;
+            }
             // Skip _docID field - it's handled separately
             if field_def.name == "_docID" {
                 continue;
