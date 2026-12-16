@@ -19,6 +19,7 @@ mod declare_unknown_argument;
 mod embed_backup;
 mod embed_batches;
 mod embed_chunks;
+mod embed_credentials;
 mod embed_declare;
 mod embed_failure;
 mod embed_input_limit;

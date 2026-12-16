@@ -176,6 +176,12 @@ pub struct NewNode {
     /// gives no URL, every vector moved by this much in each dimension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_shift: Option<u32>,
+    /// The trusted endpoint for the node's embedding credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_endpoint: Option<String>,
+    /// A test credential for the node's embedding endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_api_key: Option<String>,
     /// Install an in-process validator that accepts (`true`) or refuses (`false`)
     /// truncate requests. `None` leaves truncate without a validator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +328,8 @@ impl Op for NewNode {
         probe.refuse_reads = None;
         probe.genesis_read_access = None;
         probe.embedding_shift = None;
+        probe.embedding_endpoint = None;
+        probe.embedding_api_key = None;
         probe.accept_truncate = None;
         probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
@@ -515,6 +523,7 @@ impl Op for NewNode {
             refused_reads: self.refuse_reads.clone(),
             genesis_read_access: self.genesis_read_access.as_deref().cloned(),
             embedding_url,
+            embedding_api_key: self.embedding_api_key.clone(),
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
@@ -844,6 +853,9 @@ impl NewNode {
     /// The model URL the node embeds with when an `@embedding` gives none.
     /// Go has no chunk vectors to compare.
     fn embedding_url(&self, client: ClientType) -> Result<Option<String>, Failure> {
+        if let Some(url) = &self.embedding_endpoint {
+            return Ok(Some(url.clone()));
+        }
         match (self.embedding_shift, client) {
             (None, _) => Ok(None),
             (Some(_), ClientType::GoHttp) => Err(Failure::unsupported(format!(

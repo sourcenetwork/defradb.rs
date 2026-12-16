@@ -332,6 +332,13 @@ Accepting a form the table refuses, refusing one it accepts, or changing a refus
 
 Every refusal in `go.collection_version.define.field_type_forms` reaches an in-process or HTTP client of a Rust node with the code `UNSUPPORTED_FIELD_TYPE` beside Go's text, in autocommit and inside an explicit transaction alike: the in-process error's `code()` (`AddCollectionError::UnsupportedFieldType`), and the `code` member of the HTTP error body (`{"error": "NonNull fields are not currently supported", "code": "UNSUPPORTED_FIELD_TYPE"}`, status 400). An SDL whose fields include such a refusal keeps the code when other fields have unknown types; an SDL whose only bad fields have unknown types fails with no code. `defradb client collection add` prints Go's text alone (`Error: server returned error: <message>`): the refusal is no GraphQL error, and only `client query` prints a GraphQL error's code (`defra.cli.query.error_code`). A Go node sends no code.
 
+# `defra.collection.embedding.write_api_key`: Writes scope the node embedding key to the node endpoint
+
+- **Parents:** ["go.collection_version.define.embeddings"]
+- **Scenarios:** ["chunk::embed_credentials::a_schema_endpoint_receives_no_node_key_on_create_or_update", "chunk::embed_credentials::the_node_endpoint_receives_its_key_on_create_and_update"]
+
+When a create or update asks for an embedding, the node's configured API key is sent only to its single configured endpoint, or to the selected provider's default URL when the node configured none. A different URL introduced by the collection or field schema receives no node API key. URL comparison ignores surrounding whitespace and trailing slashes, as query embeddings already do; an empty endpoint is never trusted. This deliberately differs from Go, which forwards its environment API key to the schema-selected URL.
+
 # `go.collection_version.define.embeddings`: `@embedding` vector field definitions
 
 - **Parents:** ["go.collection_version.define"]
