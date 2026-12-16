@@ -20,7 +20,8 @@ where
 {
     /// One bounded pass over the composites of governed collections, and of
     /// collections under a document policy whose blocks wait for its
-    /// relationship operations, that this node holds unmerged, re-driving
+    /// relationship operations or whose chunks wait for their parents to
+    /// count, that this node holds unmerged, re-driving
     /// each through the normal verifying merge path. Returns how many were
     /// enqueued.
     ///
@@ -113,7 +114,9 @@ where
             .block_collection(&payload.collection_version_id, None)
             .await?
             .filter(|collection| {
-                self.is_governed(collection.schema()) || self.db.judged_policy(collection).is_some()
+                self.is_governed(collection.schema())
+                    || self.db.judged_policy(collection).is_some()
+                    || self.chunks_of_judged_parent(collection)
             })
         else {
             return Ok(None);
@@ -135,6 +138,15 @@ where
             explicit_replay_authorization: None,
             verified_creator: None,
         }))
+    }
+
+    /// Whether `collection` holds the chunks of a collection under a policy
+    /// this node judges: a peer's chunk of it waits until its parent counts.
+    fn chunks_of_judged_parent(&self, collection: &crate::collection::Collection) -> bool {
+        crate::chunk::access::parent_collection(&self.db, collection.schema())
+            .ok()
+            .flatten()
+            .is_some_and(|parent| self.db.judged_policy(&parent).is_some())
     }
 }
 

@@ -50,6 +50,16 @@ pub(super) async fn node() -> Node {
 
 /// [`node`] on a database opened with `options`.
 pub(super) async fn node_with(options: db::DbOptions) -> Node {
+    node_defining(
+        options,
+        r#"type Users @policy(id: "{policy}", resource: "doc") { name: String }"#,
+    )
+    .await
+}
+
+/// [`node_with`] defining `sdl`, where `{policy}` stands for the policy's ID.
+/// The node's collection is the first `sdl` defines.
+pub(super) async fn node_defining(options: db::DbOptions, sdl: &str) -> Node {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc_with_options(store.clone(), options).unwrap());
     let acp: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
@@ -61,7 +71,7 @@ pub(super) async fn node_with(options: db::DbOptions) -> Node {
     ))));
     assert!(db.relationships_logged());
     let policy = db.add_dac_policy_as(&signed_by(1), POLICY).await.unwrap();
-    let sdl = format!(r#"type Users @policy(id: "{policy}", resource: "doc") {{ name: String }}"#);
+    let sdl = sdl.replace("{policy}", &policy);
     let added = db.add_collection(&signed_by(1), &sdl).await.unwrap();
     let collection = added[0].collection_id.clone();
     Node {

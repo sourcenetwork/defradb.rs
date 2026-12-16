@@ -8,6 +8,7 @@ mod batch;
 mod block_reads;
 mod chunk_identity;
 mod chunk_signer;
+mod chunk_wait;
 mod collection;
 pub mod composite;
 mod composite_fields;

@@ -2,6 +2,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod chunk_wait;
 mod context_enforcement;
 mod coverage;
 mod dac_bypass_writes;

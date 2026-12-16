@@ -8,7 +8,7 @@ use crate::merge::governance::{Deferral, WaitKey};
 use schema::CHUNK_SOURCE_ID_FIELD;
 
 /// The status a chunk is judged with: an update of its parent.
-const UPDATE_STATUS: u8 = 1;
+pub(super) const UPDATE_STATUS: u8 = 1;
 
 /// The composite frame a chunk merge prepares.
 pub(super) struct ChunkFrame<'a, 'b> {
@@ -48,20 +48,21 @@ where
         else {
             return Ok(());
         };
-        let Some(hook) = self
+        let hook = self
             .composite_merge_hook()
-            .filter(|hook| hook.guards_protected_updates())
-        else {
-            return Ok(());
-        };
+            .filter(|hook| hook.guards_protected_updates());
         let Some(parent) = crate::chunk::access::parent_collection(&self.db, chunks.schema())
             .map_err(MergeError::Database)?
         else {
+            if hook.is_none() {
+                return Ok(());
+            }
             return Err(MergeError::MergeFailed(
                 "the chunk's parent collection is not known here".into(),
             ));
         };
-        if parent.schema().policy.is_none() {
+        let judged = self.db.judged_policy(&parent).is_some();
+        if (hook.is_none() && !judged) || parent.schema().policy.is_none() {
             return Ok(());
         }
         match parent_state(datastore, systemstore, &parent, &parent_id).await? {
@@ -72,8 +73,10 @@ where
             }
             // A deleted parent shows no chunk, so its chunks decide nothing.
             ParentState::Deleted => return Ok(()),
-            ParentState::Live if !hook.supports_transactions() => return Ok(()),
             ParentState::Live => {}
+        }
+        if !hook.is_some_and(|hook| hook.supports_transactions()) {
+            return Ok(());
         }
         let view = systemstore.sibling(storage::namespace::Namespace::Acpstore);
         let refusal = self
@@ -88,6 +91,12 @@ where
             .await?;
         match refusal {
             None => Ok(()),
+            // Under a policy this node judges, a later operation may let the
+            // signer update the parent: the chunk is merged again then, so
+            // this attempt fails without refusing it for good.
+            Some(MergeOutcome::Rejected { .. }) if judged => Err(MergeError::MergeFailed(
+                super::chunk_wait::SIGNER_WAITS.into(),
+            )),
             Some(MergeOutcome::Rejected { reason }) => Err(MergeError::ChunkRejected(format!(
                 "its signer may not update its parent: {reason}"
             ))),
@@ -99,8 +108,14 @@ where
 
     /// Before its transaction opens, a peer's new chunk of a protected parent
     /// that has not arrived waits for it, indexed under the parent's DocID so
-    /// the parent's first merge re-drives it. A provider that cannot join the
-    /// transaction judges the chunk's signer here. The parent is the one the
+    /// the parent's first merge re-drives it. Under a policy this node
+    /// judges, the parent has arrived only once its create counts, which a
+    /// later judgement may decide: that judgement's commit re-drives it
+    /// ([`release_judged_document`](Self::release_judged_document)), and the
+    /// chunk also waits for its signer to be let update the parent
+    /// ([`wait_for_signer_standing`](Self::wait_for_signer_standing)).
+    /// Elsewhere a provider that cannot join the transaction judges the
+    /// chunk's signer here. The parent is the one the
     /// chunk's first block names, decrypted when the chunk is encrypted.
     pub(super) async fn prepare_chunk_merge(
         &self,
@@ -194,15 +209,16 @@ where
                 }
             }
         }
-        let Some(hook) = self
+        let hook = self
             .composite_merge_hook()
-            .filter(|hook| hook.guards_protected_updates())
-        else {
+            .filter(|hook| hook.guards_protected_updates());
+        // Under a policy this node judges, a parent counts only once its
+        // create does: until then its state holds nothing, and the chunk
+        // waits for it as a document block waits for what it pins.
+        let judged = self.db.judged_policy(&parent).is_some();
+        if (hook.is_none() && !judged) || parent.schema().policy.is_none() {
             return Ok(None);
-        };
-        let Some(_policy) = parent.schema().policy.as_ref() else {
-            return Ok(None);
-        };
+        }
         let Some(parent_id) = self.linked_parent(block, metadata).await? else {
             return Ok(None);
         };
@@ -219,9 +235,25 @@ where
             if self.parent_held(&parent, &parent_id).await? {
                 self.deferred.release([awaited]);
             }
+            let reason = if judged {
+                self.db
+                    .access_waits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                "the chunk's parent does not count here yet"
+            } else {
+                "the chunk's parent has not arrived"
+            };
             return Ok(Some(CompositeMergePreparation::Complete(
-                MergeOutcome::retryable_skip("the chunk's parent has not arrived"),
+                MergeOutcome::retryable_skip(reason),
             )));
+        }
+        let Some(hook) = hook else {
+            return Ok(None);
+        };
+        if judged {
+            return self
+                .wait_for_signer_standing(cid, block, metadata, doc_id, &parent, &parent_id)
+                .await;
         }
         if hook.supports_transactions() {
             return Ok(None);
