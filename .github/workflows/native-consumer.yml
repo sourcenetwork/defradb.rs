@@ -2,6 +2,9 @@ name: Native consumer
 
 on:
   pull_request:
+    # labeled: a ci: label makes the pull request more than a single one, and its
+    # qualification has to come back without waiting for the next push.
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   # Warms the release-fast Rust cache on main, the only branch whose cache every pull request
@@ -25,9 +28,11 @@ permissions:
   contents: read
 
 # One group per event, so a nightly or manual run on main never cancels a main push's
-# fat-LTO qualification (or the reverse).
+# fat-LTO qualification (or the reverse). A label that is not a ci: one qualifies
+# nothing again, so it gets a group of its own: in the run's group it would cancel
+# the qualification in flight and leave the head unqualified until the next push.
 concurrency:
-  group: native-consumer-${{ github.event_name }}-${{ github.ref }}
+  group: native-consumer-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'labeled' && !startsWith(github.event.label.name, 'ci:') && '-label' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -49,6 +54,20 @@ jobs:
               core.setOutput('run', 'true');
               return;
             }
+            // Only a ci: label changes whether this runs: any other label leaves
+            // the pull request as it was, and nothing is qualified again for it.
+            const labelled = context.payload.action === 'labeled' && context.payload.label.name;
+            if (labelled && !labelled.startsWith('ci:')) {
+              core.info(`#${context.payload.pull_request.number}: ${context.payload.action} ${labelled}, which qualifies nothing again`);
+              core.setOutput('run', 'false');
+              return;
+            }
+            // A single pull request runs no suite: its batch, or the merge queue,
+            // qualifies it once with everything else (ci.yml's `single`). The live Vera
+            // cases are the exception: nothing else runs them, the queue included, so a
+            // single pull request that changes what they test is qualified here anyway.
+            const pr = context.payload.pull_request;
+            const single = !/^fredcarle\/chore\/batch-/.test(pr.head.ref) && !pr.labels.some((l) => l.name.startsWith('ci:'));
             const own = [
               '.github/workflows/native-consumer.yml',
               '.github/scripts/native-consumer.py',
@@ -67,13 +86,37 @@ jobs:
             const files = await github.paginate(github.rest.pulls.listFiles, {
               ...context.repo, pull_number: context.payload.pull_request.number, per_page: 100,
             });
-            // The API lists at most 3000 files; a longer list may hide a relevant one.
             const names = files.flatMap((f) => [f.filename, f.previous_filename].filter(Boolean));
-            const run = files.length >= 3000 || names.some((file) => !irrelevant(file));
-            core.info(`${files.length} changed files; run=${run}`);
+            // The live Vera cases run nowhere else: the queue takes only create_gate out
+            // of that binary, and this workflow has no merge-queue trigger. So a single
+            // pull request that reaches the provider crates themselves, the node builder
+            // the live cases build through, the CLI the smoke case starts with
+            // --document-acp-type vera, the binary that holds the cases, or the driver
+            // and manifests that pin and build them keeps the qualification; the queue
+            // covers the rest of what this job builds. The root Cargo.toml pins vera.rs
+            // under its [patch] section and Cargo.lock locks it for the --frozen builds,
+            // so an edit to either that touches vera counts too. GitHub leaves out the
+            // patch of a very large diff: that one counts.
+            const pins = new Set(files
+              .filter((f) => ['Cargo.toml', 'Cargo.lock'].includes(f.filename) && (!f.patch || /vera/i.test(f.patch)))
+              .map((f) => f.filename));
+            const provider = (file) =>
+              /^crates\/engine\/vera(-embedded|-delegation)?\//.test(file) ||
+              /^crates\/entry-points\/(cli|defra-node)\/(src\/|Cargo\.toml$)/.test(file) ||
+              /^tools\/integration-test\/(tests\/vera\/|Cargo\.toml$)/.test(file) ||
+              pins.has(file) ||
+              own.includes(file);
+            // The API lists at most 3000 files; a longer list may hide a relevant one.
+            const run = files.length >= 3000
+              || names.some((file) => !irrelevant(file) && (!single || provider(file)));
+            core.info(`${files.length} changed files; single=${single} run=${run}`);
             core.setOutput('run', run ? 'true' : 'false');
 
   # A pull request run that would qualify waits for CI's approval (ci-approved.yml).
+  # A single pull request's CI run asks for none, so it waits on its own. The
+  # test repeats ci.yml's `approval` condition rather than reading the scope, so
+  # a failed scope leaves the two in step. A fork's run already had GitHub's fork
+  # approval.
   approval:
     name: Wait for CI approval
     needs: scope
@@ -81,6 +124,11 @@ jobs:
     permissions:
       actions: read
     uses: ./.github/workflows/ci-approved.yml
+    with:
+      gate: >-
+        ${{ github.event.pull_request.head.repo.full_name == github.repository &&
+        !startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') &&
+        !contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') }}
 
   native-consumer:
     name: Native ACP consumer
