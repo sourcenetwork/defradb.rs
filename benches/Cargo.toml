@@ -27,6 +27,8 @@ cid.workspace = true
 multihash.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+thiserror.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tempfile = "3.8"
 tower = { workspace = true, features = ["util"] }
 telemetry = { path = "../crates/building-blocks/telemetry" }
@@ -298,6 +300,10 @@ harness = false
 [[bench]]
 name = "subscription_fanout"
 harness = false
+
+[[example]]
+name = "coding-session-bench"
+path = "examples/coding_session_bench.rs"
 
 [lints]
 workspace = true

@@ -9,7 +9,7 @@ fn head(field: &str) -> (Cid, Vec<u8>) {
 }
 
 async fn offer(
-    manager: &SyncManager<DefraBlockstore<RegolithStore>>,
+    manager: &SyncManager<DefraBlockstore>,
     field: &str,
     peer: &str,
 ) -> (Cid, crate::error::Result<()>) {

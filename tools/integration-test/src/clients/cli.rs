@@ -161,18 +161,18 @@ fn query_result(output: &Output) -> crate::Result<Value> {
     let reported = format!("Error: server returned error: {}", messages.join("; "));
     match (messages.is_empty(), output.status.success()) {
         (true, true) => Ok(response),
-        (true, false) => Err(crate::Error::operation(stderr.trim().to_owned())),
+        (true, false) => Err(crate::Error::operation(server_message(&stderr))),
         (false, true) => Err(crate::Error::CliQueryExitedZero(response)),
         (false, false) if stderr.contains(&reported) => Ok(response),
         (false, false) => Err(crate::Error::CliQueryStderr {
             expected: reported,
-            stderr: stderr.trim().to_owned(),
+            stderr: server_message(&stderr),
         }),
     }
 }
 
 /// What a `defra client` command printed as JSON (null when it printed
-/// nothing, its text when that is not JSON), or what it printed to stderr
+/// nothing, its text when that is not JSON), or the server's error message
 /// when it failed.
 fn client_result(output: &Output) -> Result<Value, String> {
     match output.status.success() {
@@ -180,8 +180,102 @@ fn client_result(output: &Output) -> Result<Value, String> {
         true => Ok(serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
             Value::String(String::from_utf8_lossy(&output.stdout).trim().to_owned())
         })),
-        false => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+        false => Err(server_message(&String::from_utf8_lossy(&output.stderr))),
     }
+}
+
+/// The server's error message inside a failed run's stderr, without the text
+/// the CLI adds around it.
+///
+/// The CLI logs a failed command (`<timestamp> ERROR defradb: <message>`),
+/// then echoes the failure to stderr (`Error: <message>`). The log line
+/// carries a timestamp, so the raw text differs between two identical
+/// refusals; the message the node returned does not. The echo is read when it
+/// is there, and otherwise the logged message; either can run over several
+/// lines, so both are followed to the next line the CLI added around them.
+fn server_message(stderr: &str) -> String {
+    const ECHO: &str = "Error: ";
+    let mut lines: Vec<String> = stderr.lines().map(strip_ansi).collect();
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    let (start, first) = if let Some(at) = lines
+        .iter()
+        .rposition(|line| line.trim_start().starts_with(ECHO))
+    {
+        let line = lines[at].trim_start();
+        (at, line[ECHO.len()..].to_owned())
+    } else if let Some(at) = lines.iter().position(|line| is_log_line(line)) {
+        (at, tracing_message(&lines[at]).unwrap_or_default())
+    } else {
+        return lines.join("\n").trim().to_owned();
+    };
+    let mut message = first;
+    for line in &lines[start + 1..] {
+        if is_log_line(line) {
+            break;
+        }
+        message.push('\n');
+        message.push_str(line);
+    }
+    message
+}
+
+/// Whether `line` starts a tracing log line.
+fn is_log_line(line: &str) -> bool {
+    tracing_message(line).is_some()
+}
+
+/// `line` without its ANSI escape sequences.
+fn strip_ansi(line: &str) -> String {
+    let mut text = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            text.push(c);
+            continue;
+        }
+        // CSI: `ESC [ parameters… final-byte`, the only kind tracing uses.
+        if chars.next() != Some('[') {
+            continue;
+        }
+        for next in chars.by_ref() {
+            if ('\u{40}'..='\u{7e}').contains(&next) {
+                break;
+            }
+        }
+    }
+    text
+}
+
+/// The message of a tracing log line (`<prefix> <LEVEL> <target>: <message>`),
+/// with the prefix — a timestamp, say — skipped without being parsed. Only
+/// the first few tokens are read, so prose is not mistaken for a log line.
+fn tracing_message(line: &str) -> Option<String> {
+    const LEVELS: [&str; 5] = ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"];
+    // A log line's prefix is a timestamp, a few tokens at most. Reading no
+    // further keeps a sentence that happens to hold one of these words from
+    // being read as a log line.
+    const PREFIX_TOKENS: usize = 8;
+    let mut rest = line;
+    for _ in 0..PREFIX_TOKENS {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let token = &rest[..end];
+        rest = &rest[end..];
+        if LEVELS.contains(&token) {
+            // `<target>: <message>`; a target holds no space, and the
+            // message is kept as printed, trailing spaces and all.
+            return rest
+                .trim_start()
+                .split_once(": ")
+                .map(|(_, message)| message.to_owned());
+        }
+    }
+    None
 }
 
 #[cfg(all(test, unix))]
@@ -191,7 +285,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::query_result;
+    use super::{client_result, query_result, server_message};
 
     const REFUSED: &str = r#"{"errors": [{"message": "a"}, {"message": "b"}], "data": null}"#;
 
@@ -229,12 +323,101 @@ mod tests {
     }
 
     #[test]
-    fn data_with_a_failed_exit_fails_with_its_stderr() {
+    fn data_with_a_failed_exit_fails_with_the_servers_message() {
         let printed = output(1, r#"{"data": {"User": []}}"#, "Error: boom\n");
+        assert_eq!(query_result(&printed).unwrap_err().to_string(), "boom");
+    }
+
+    /// The CLI logs the failure with a timestamp and then echoes it; two
+    /// identical refusals differ in the first line alone, and a test that
+    /// compares them byte for byte needs only the node's message.
+    #[test]
+    fn two_identical_refusals_have_the_same_server_message() {
+        let log = |at: &str| {
+            format!(
+                "\u{1b}[2m{at}\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m \u{1b}[2mdefradb\u{1b}[0m\u{1b}[2m:\u{1b}[0m server returned error: not authorized to perform operation. Permission: add-nac-relation\nError: server returned error: not authorized to perform operation. Permission: add-nac-relation\n"
+            )
+        };
+        let first = output(1, r#"{"data": null}"#, &log("2026-12-13T16:23:07.207126Z"));
+        let second = output(1, r#"{"data": null}"#, &log("2026-12-13T16:23:08.991001Z"));
         assert_eq!(
-            query_result(&printed).unwrap_err().to_string(),
-            "Error: boom"
+            client_result(&first).unwrap_err(),
+            client_result(&second).unwrap_err()
         );
+        assert_eq!(
+            client_result(&first).unwrap_err(),
+            "server returned error: not authorized to perform operation. Permission: add-nac-relation"
+        );
+    }
+
+    /// A message that runs over several lines keeps all of them: the cause
+    /// below the refusal is matched like the refusal is.
+    #[test]
+    fn a_multi_line_message_keeps_every_line() {
+        let stderr = concat!(
+            "2026-12-13T16:52:23.021151Z ERROR defradb: server returned error: ",
+            "invalid patch: collection name cannot be mutated. NewName: , OldName: Users\n",
+            "collection name can't be empty\n",
+            "Error: server returned error: invalid patch: ",
+            "collection name cannot be mutated. NewName: , OldName: Users\n",
+            "collection name can't be empty\n",
+        );
+        assert_eq!(
+            server_message(stderr),
+            concat!(
+                "server returned error: invalid patch: ",
+                "collection name cannot be mutated. NewName: , OldName: Users\n",
+                "collection name can't be empty",
+            )
+        );
+        let without_echo = concat!(
+            "2026-12-13T16:52:23.021151Z ERROR defradb: server returned error: boom\n",
+            "collection name can't be empty\n",
+        );
+        assert_eq!(
+            server_message(without_echo),
+            "server returned error: boom\ncollection name can't be empty"
+        );
+    }
+
+    /// What the node returned is kept as printed: a reason can end in a space
+    /// (`ProposedName: `), and a test matches that space.
+    #[test]
+    fn the_message_keeps_its_trailing_space() {
+        let stderr = "\u{1b}[2m2026-12-13T16:23:07Z\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m defradb: mutating an existing field is not supported. ProposedName: \nError: mutating an existing field is not supported. ProposedName: \n";
+        assert_eq!(
+            server_message(stderr),
+            "mutating an existing field is not supported. ProposedName: "
+        );
+    }
+
+    /// Without the `Error:` echo the logged line still yields the message:
+    /// the timestamp and level are dropped by position, not by format.
+    #[test]
+    fn a_logged_failure_without_an_echo_yields_its_message() {
+        let stderr =
+            "\u{1b}[2m2026-12-13T16:23:07Z\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m defradb: boom\n";
+        assert_eq!(server_message(stderr), "boom");
+        let plain =
+            "\u{1b}[2msome future stamp\u{1b}[0m   \u{1b}[31mERROR\u{1b}[0m defradb: boom\n";
+        assert_eq!(server_message(plain), "boom");
+    }
+
+    /// A failed run with no log line and no echo keeps all it printed, so a
+    /// reason a test can still match is never thrown away.
+    #[test]
+    fn a_failure_without_a_log_line_keeps_its_text() {
+        assert_eq!(
+            server_message("refused: no such collection\n"),
+            "refused: no such collection"
+        );
+    }
+
+    /// Standard output is the command's own output and is never rewritten.
+    #[test]
+    fn success_output_is_left_alone() {
+        let printed = output(0, "collection: Users\n", "a warning\n");
+        assert_eq!(client_result(&printed).unwrap(), json!("collection: Users"));
     }
 
     #[test]

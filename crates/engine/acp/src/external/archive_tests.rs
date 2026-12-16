@@ -138,7 +138,7 @@ fn did(value: &str) -> Did {
     Did::new(value).unwrap()
 }
 
-fn gate() -> (Arc<Recording>, ExternalDocumentAcp<RegolithStore>) {
+fn gate() -> (Arc<Recording>, ExternalDocumentAcp) {
     let provider = Arc::new(Recording::default());
     let gate = ExternalDocumentAcp::new(
         provider.clone(),
@@ -148,7 +148,7 @@ fn gate() -> (Arc<Recording>, ExternalDocumentAcp<RegolithStore>) {
 }
 
 /// Stage in one transaction what `stage` asks of its outbox, and commit.
-async fn in_transaction<F, Fut, T>(gate: &ExternalDocumentAcp<RegolithStore>, stage: F) -> Result<T>
+async fn in_transaction<F, Fut, T>(gate: &ExternalDocumentAcp, stage: F) -> Result<T>
 where
     F: super::StageOutbox<Fut>,
     Fut: std::future::Future<Output = Result<T>>,
@@ -199,7 +199,7 @@ fn grant(actor: &Did) -> StageRelationship<'_> {
     }
 }
 
-async fn reads(gate: &ExternalDocumentAcp<RegolithStore>, who: Identity) -> bool {
+async fn reads(gate: &ExternalDocumentAcp, who: Identity) -> bool {
     gate.check_doc_access(&who, DocumentPermission::Read, "policy", "users", "bae-1")
         .await
         .unwrap()

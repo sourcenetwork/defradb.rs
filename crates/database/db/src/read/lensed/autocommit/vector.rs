@@ -1,13 +1,8 @@
 //! Vector index lookup for LensedAutoCommitFetcher.
 
-use storage::corekv::Store;
-
 use super::LensedAutoCommitFetcher;
 
-impl<S> LensedAutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedAutoCommitFetcher {
     pub(super) async fn vector_search_impl(
         &self,
         collection_name: &str,

@@ -16,7 +16,7 @@ use schema::{CType, CollectionVersion, FieldDescription, FieldKind, ScalarKind};
 use std::collections::VecDeque;
 use std::str::FromStr;
 use std::sync::Arc;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 use storage::keys::doc_id_index::decode_doc_short_id;
 use storage::keys::{DELETED_KEY_PREFIX, DOC_KEY_PREFIX};
 
@@ -31,24 +31,18 @@ const BLOCK_NOT_FOUND: &str =
 /// Given a CID, this fetcher walks backwards through the merkle DAG,
 /// collects all blocks from the target CID to genesis, then replays
 /// the CRDT deltas in forward order to reconstruct the document state.
-pub struct VersionedFetcher<S>
-where
-    S: Store,
-{
+pub struct VersionedFetcher {
     /// The transaction it reads, when it has one; a fetcher without one only
     /// decrypts through a transaction it is given.
-    txn: Option<LentTxn<S>>,
+    txn: Option<LentTxn>,
     kms: Option<Arc<dyn kms::KmsService>>,
     caller_identity: Option<identity::Did>,
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
 }
 
-impl<S> VersionedFetcher<S>
-where
-    S: Store,
-{
+impl VersionedFetcher {
     /// Create a new versioned fetcher with a shared transaction
-    pub fn new(txn: LentTxn<S>) -> Self {
+    pub fn new(txn: LentTxn) -> Self {
         Self {
             txn: Some(txn),
             kms: None,
@@ -59,7 +53,7 @@ where
 
     /// Create a versioned fetcher that resolves encrypted deltas through the KMS.
     pub fn with_kms(
-        txn: Option<LentTxn<S>>,
+        txn: Option<LentTxn>,
         kms: Option<Arc<dyn kms::KmsService>>,
         caller_identity: Option<identity::Did>,
     ) -> Self {
@@ -235,7 +229,7 @@ where
     /// Whether `doc_id` belongs to `collection_short_id` (`None` skips the gate).
     async fn is_member(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection_short_id: Option<u32>,
         doc_id: &str,
     ) -> Result<bool> {
@@ -257,7 +251,7 @@ where
     /// the target collection state.
     async fn get_documents_at_collection_cid(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         start_cid: &Cid,
         start_block: &Block,
         collection_short_id: Option<u32>,
@@ -391,7 +385,7 @@ where
     /// index (`/d/b`). Deltas no longer carry docIDs (Go #4838).
     async fn resolve_doc_ids(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         cid: &Cid,
         block: &Block,
     ) -> Result<Option<Vec<String>>> {
@@ -399,7 +393,7 @@ where
         crate::docid::map::resolve_block_doc_ids(&systemstore, cid, block).await
     }
 
-    async fn canonical_doc_id(&self, txn: &DbTxn<S>, doc_id: &str) -> Result<String> {
+    async fn canonical_doc_id(&self, txn: &DbTxn, doc_id: &str) -> Result<String> {
         let systemstore = txn.systemstore()?;
         let Some(doc_ref) = crate::docid::map::get_doc_ref(&systemstore, doc_id).await? else {
             return Ok(doc_id.to_string());
@@ -510,7 +504,7 @@ where
     /// names a commit a history prune deleted.
     async fn pruned_target(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         cid: &Cid,
         expected_doc_id: Option<&str>,
         collection_short_id: Option<u32>,
@@ -562,7 +556,7 @@ where
     /// cannot be rebuilt without it.
     async fn collect_blocks_to_genesis(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         start_cid: &Cid,
         start_block: &Block,
         doc_ids: &[String],
@@ -638,7 +632,7 @@ where
     /// blockstore does not hold go into `missing`.
     async fn collect_history(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         start: Cid,
         block: Block,
         blocks: &mut RapidHashMap<Cid, Block>,
@@ -670,12 +664,7 @@ where
     /// Fail when a block the walk did not find is one of `doc_ids`' commits:
     /// its priority index entry outlives the block only when a history prune
     /// deleted it.
-    async fn refuse_pruned(
-        &self,
-        txn: &DbTxn<S>,
-        doc_ids: &[String],
-        missing: &[Cid],
-    ) -> Result<()> {
+    async fn refuse_pruned(&self, txn: &DbTxn, doc_ids: &[String], missing: &[Cid]) -> Result<()> {
         if missing.is_empty() {
             return Ok(());
         }
@@ -699,7 +688,7 @@ where
 
     /// A block from the blockstore by CID, its payload as stored, or `None`
     /// when the blockstore has none.
-    async fn find_block(&self, txn: &DbTxn<S>, cid: &Cid) -> Result<Option<Block>> {
+    async fn find_block(&self, txn: &DbTxn, cid: &Cid) -> Result<Option<Block>> {
         let blockstore = txn.blockstore()?;
         let Some(data) = blockstore.get(&cid.to_bytes()).await? else {
             return Ok(None);
@@ -710,7 +699,7 @@ where
     }
 
     /// Load a block from blockstore by CID, its payload as stored.
-    async fn load_block(&self, txn: &DbTxn<S>, cid: &Cid) -> Result<Block> {
+    async fn load_block(&self, txn: &DbTxn, cid: &Cid) -> Result<Block> {
         let blockstore = txn.blockstore()?;
 
         let key = cid.to_bytes();
@@ -730,7 +719,7 @@ where
     /// is; the walk's own `start` block fails the read instead.
     async fn decrypt_blocks(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         start: &Cid,
         blocks: &mut RapidHashMap<Cid, Block>,
     ) -> Result<()> {
@@ -782,7 +771,7 @@ where
     #[cfg(test)]
     async fn decrypt_block_data(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         data: &[u8],
         encryption_cid: &Cid,
     ) -> Result<Vec<u8>> {
@@ -801,7 +790,7 @@ where
     /// encryption blocks this node stores.
     async fn read_keys(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         cids: &[Cid],
     ) -> Result<RapidHashMap<Cid, std::result::Result<[u8; 32], String>>> {
         let Some(kms) = &self.kms else {
@@ -866,7 +855,7 @@ where
     /// first, then the blockstore.
     async fn stored_key(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         encryption_cid: &Cid,
     ) -> Result<std::result::Result<[u8; 32], String>> {
         let encryption_key = encryption_cid.to_bytes();

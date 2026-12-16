@@ -31,26 +31,51 @@ pub use add::AddCollectionError;
 use datastore::NamespaceView;
 use rapidhash::HashMapExt;
 use schema::CollectionVersion;
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 use storage::keys::systemstore::{
     CollectionKey, CollectionNameKey, CollectionVersionKey, IndexIDSequenceKey,
 };
 use tracing::instrument;
 pub use truncate::TruncateError;
 
-/// Helper to delete all keys with a given prefix from a namespace view.
+/// Helper to delete all keys with a given prefix from a namespace view, a
+/// bounded page at a time, from one validated scan.
+///
+/// One iterator serves the whole sweep, so every key it holds came from one
+/// snapshot and the deletion is one decision rather than a fresh one per
+/// page; the page only bounds what is held before the keys are deleted. The
+/// range is validated, so a write committed into it before this transaction
+/// commits reruns the sweep instead of being missed between pages: the rerun
+/// reads the new key and deletes it with the rest (AGENTS.md, "a set that
+/// decides").
 pub(super) async fn delete_prefix(store: &NamespaceView, prefix: Vec<u8>) -> Result<()> {
-    let opts = IterOptions::new().with_prefix(prefix);
+    let opts = IterOptions::new()
+        .with_prefix(prefix)
+        .with_keys_only(true)
+        .with_validation(true);
     let mut iter = store.iterator(opts).await.map_err(Error::from)?;
-    let mut keys_to_delete = Vec::new();
-    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-        keys_to_delete.push(pair.key.to_vec());
+    loop {
+        let mut keys_to_delete = Vec::with_capacity(crate::index::pages::PAGE_ITEMS);
+        while keys_to_delete.len() < crate::index::pages::PAGE_ITEMS {
+            match iter.next().await.map_err(Error::Storage)? {
+                Some(pair) => keys_to_delete.push(pair.key.to_vec()),
+                None => break,
+            }
+        }
+        if keys_to_delete.is_empty() {
+            break;
+        }
+        for key in &keys_to_delete {
+            store.delete(key).await.map_err(Error::from)?;
+        }
+        if keys_to_delete.len() < crate::index::pages::PAGE_ITEMS {
+            break;
+        }
+        // A large index is several pages, so let another task run rather than
+        // holding one worker for the whole sweep.
+        workers::yield_now().await;
     }
-    iter.close().await.map_err(Error::Storage)?;
-    for key in keys_to_delete {
-        store.delete(&key).await.map_err(Error::from)?;
-    }
-    Ok(())
+    iter.close().await.map_err(Error::Storage)
 }
 
 /// Helper to extract the last path segment as a string.
@@ -59,10 +84,7 @@ pub(super) fn extract_last_path_segment_str(key: &[u8]) -> Option<String> {
     key_str.rsplit('/').next().map(|s| s.to_string())
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Load all collections from the SystemStore into the in-memory cache.
     ///
     /// This also finalizes relations by:

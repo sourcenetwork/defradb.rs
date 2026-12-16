@@ -204,8 +204,8 @@ use network::NodeEdge;
 
 /// An embedded DefraDB node with query execution and event subscription.
 pub struct Node {
-    database: Arc<db::DB<storage::RegolithStore>>,
-    txn_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+    database: Arc<db::DB>,
+    txn_registry: Arc<db::DbTransactionRegistry>,
     nac_manager: Arc<dyn db::NacManagerApi>,
     local_zanzibar_store: Option<Arc<dyn acp::ZanzibarStore>>,
     #[cfg(feature = "vera")]
@@ -731,12 +731,12 @@ impl Node {
     }
 
     /// The database the node runs on.
-    pub fn database(&self) -> &Arc<db::DB<storage::RegolithStore>> {
+    pub fn database(&self) -> &Arc<db::DB> {
         &self.database
     }
 
     /// The registry of the node's explicit transactions.
-    pub fn txn_registry(&self) -> &Arc<db::DbTransactionRegistry<storage::RegolithStore>> {
+    pub fn txn_registry(&self) -> &Arc<db::DbTransactionRegistry> {
         &self.txn_registry
     }
 

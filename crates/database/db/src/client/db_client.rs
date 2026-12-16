@@ -7,7 +7,6 @@ use defra_core::RequestContext;
 use identity::Did;
 use query::{QueryExecutor, QueryLimits};
 use schema::{CollectionSelector, CollectionVersion};
-use storage::corekv::Store;
 
 use super::Client;
 use crate::backup::{ImportHost, ImportStats};
@@ -17,28 +16,22 @@ use crate::{
 };
 
 /// The client API of one node.
-pub struct DbClient<S>
-where
-    S: Store + 'static,
-{
-    registry: Arc<DbTransactionRegistry<S>>,
+pub struct DbClient {
+    registry: Arc<DbTransactionRegistry>,
     runner: Arc<dyn QueryExecutor>,
     document_acp: Arc<dyn acp::DocumentACP>,
     /// `None` on a node that runs without document ACP.
-    relationships: Option<DocumentRelationships<S>>,
+    relationships: Option<DocumentRelationships>,
     query_limits: QueryLimits,
 }
 
-impl<S> DbClient<S>
-where
-    S: Store + 'static,
-{
+impl DbClient {
     /// The client API over `registry`, exporting through `runner`, deciding
     /// document access through `document_acp`, the document ACP the node
     /// installed on its database, and parsing view queries within
     /// `query_limits`.
     pub fn new(
-        registry: Arc<DbTransactionRegistry<S>>,
+        registry: Arc<DbTransactionRegistry>,
         runner: Arc<dyn QueryExecutor>,
         document_acp: Arc<dyn acp::DocumentACP>,
         query_limits: QueryLimits,
@@ -62,7 +55,7 @@ where
         self
     }
 
-    fn relationships(&self) -> crate::Result<&DocumentRelationships<S>> {
+    fn relationships(&self) -> crate::Result<&DocumentRelationships> {
         self.relationships
             .as_ref()
             .ok_or_else(|| DocAcpError::NotEnabled.into())
@@ -87,10 +80,7 @@ fn block_caller(context: &RequestContext) -> crate::Result<acp::Identity> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S> Client for DbClient<S>
-where
-    S: Store + 'static,
-{
+impl Client for DbClient {
     async fn add_collection(
         &self,
         context: &RequestContext,

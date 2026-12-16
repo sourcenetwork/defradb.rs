@@ -15,10 +15,7 @@ pub use error::TruncateError;
 
 use super::*;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// Permanently remove the documents of collection `name` that `filter`
     /// matches, or every document without one, keeping the collection, as
     /// the caller `context` names. Go's `Collection.Truncate`.

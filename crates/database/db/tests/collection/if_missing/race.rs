@@ -28,7 +28,7 @@ enum Other {
 
 #[derive(Default)]
 struct Script {
-    db: OnceCell<std::sync::Weak<DB<RacingStore>>>,
+    db: OnceCell<std::sync::Weak<DB>>,
     /// Committed together while an add stages what it creates.
     while_staging: SegQueue<Vec<Other>>,
     /// Committed together just before an add's engine transaction begins.
@@ -119,7 +119,7 @@ impl Store for RacingStore {
     }
 }
 
-fn racing_with(options: db::DbOptions) -> (Arc<DB<RacingStore>>, Arc<Script>) {
+fn racing_with(options: db::DbOptions) -> (Arc<DB>, Arc<Script>) {
     let script = Arc::new(Script::default());
     let store = RacingStore {
         inner: RegolithStore::in_memory().unwrap(),
@@ -130,7 +130,7 @@ fn racing_with(options: db::DbOptions) -> (Arc<DB<RacingStore>>, Arc<Script>) {
     (db, script)
 }
 
-fn racing() -> (Arc<DB<RacingStore>>, Arc<Script>) {
+fn racing() -> (Arc<DB>, Arc<Script>) {
     racing_with(db::DbOptions::default())
 }
 
@@ -537,7 +537,7 @@ impl DocumentACP for OutsideAcp {
     }
 }
 
-fn outside_acp(db: &DB<RacingStore>, script: &Arc<Script>) -> Arc<OutsideAcp> {
+fn outside_acp(db: &DB, script: &Arc<Script>) -> Arc<OutsideAcp> {
     let acp = Arc::new(OutsideAcp {
         inner: acp::LocalDocumentACP::new(Arc::new(acp::MemoryAcpStore::new())),
         script: Arc::clone(script),

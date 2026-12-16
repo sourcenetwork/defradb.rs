@@ -42,7 +42,7 @@ fn acting(value: &str) -> RequestContext {
 fn manager(
     store: &Arc<RegolithStore>,
     config: NacConfig,
-) -> Arc<NacManager<PersistentZanzibarStore<RegolithStore>>> {
+) -> Arc<NacManager<PersistentZanzibarStore>> {
     Arc::new(NacManager::new_bound(
         Arc::new(PersistentZanzibarStore::from_store(Arc::clone(store))),
         config,
@@ -122,7 +122,7 @@ fn switch_patch(url: &str) -> String {
 /// The node the switch runs on: its store, the database over it with
 /// `database_nac` installed, and the model.
 struct Node {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     server: HttpServer,
     requests: Arc<AtomicUsize>,
 }
@@ -167,10 +167,7 @@ impl Node {
 
 /// Whether the switch committed: the active chunk collection now embeds with
 /// `m2` at 2 dimensions.
-fn switched<S>(db: &Arc<DB<S>>) -> bool
-where
-    S: Store,
-{
+fn switched(db: &Arc<DB>) -> bool {
     let chunks = db
         .get_collection("Article__body_chunk")
         .unwrap()
@@ -185,7 +182,7 @@ where
 /// A grant on `subject` for each of `permissions`, made by the owner through
 /// the handle that holds the store's committed state.
 async fn grant(
-    nac: &NacManager<PersistentZanzibarStore<RegolithStore>>,
+    nac: &NacManager<PersistentZanzibarStore>,
     subject: &str,
     permissions: &[NodePermission],
 ) {
@@ -340,7 +337,7 @@ enum Change {
 }
 
 struct Script {
-    nac: Arc<NacManager<PersistentZanzibarStore<RegolithStore>>>,
+    nac: Arc<NacManager<PersistentZanzibarStore>>,
     change: Change,
     armed: AtomicBool,
 }
@@ -375,10 +372,10 @@ impl Script {
 /// commit `change` at the switch's first allocation. Returns the database and
 /// the model.
 async fn racing_node(
-    owner_nac: Arc<NacManager<PersistentZanzibarStore<RegolithStore>>>,
+    owner_nac: Arc<NacManager<PersistentZanzibarStore>>,
     store: &Arc<RegolithStore>,
     change: Change,
-) -> (Arc<DB<RacingStore>>, HttpServer, Arc<Script>) {
+) -> (Arc<DB>, HttpServer, Arc<Script>) {
     let script = Arc::new(Script {
         nac: Arc::clone(&owner_nac),
         change,

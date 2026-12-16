@@ -8,7 +8,6 @@ use defra_core::block::Block;
 use defra_core::merge::{BlockMetadata, MergeHandler};
 use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
-use storage::RegolithStore;
 
 use super::embedding::{run, setup, Provider};
 use super::sync::{modified, CHUNKS};
@@ -17,7 +16,7 @@ const BODY: &str = "First paragraph of the story.\n\nSecond paragraph, a little 
 
 /// A peer that merged an article with an embedded chunked body, and the
 /// article's DocID. A merge never makes an embedded chunk, so it has none.
-async fn peer_without_chunks() -> (Arc<db::DB<RegolithStore>>, String) {
+async fn peer_without_chunks() -> (Arc<db::DB>, String) {
     let provider = Provider::start();
     let sdl = provider.sdl("title: String");
     let (author, runner) = setup(&sdl).await;
@@ -71,7 +70,7 @@ async fn peer_without_chunks() -> (Arc<db::DB<RegolithStore>>, String) {
 }
 
 /// An update of the title that sends the same body back.
-fn new_title_same_body(peer: &db::DB<RegolithStore>, doc_id: &str) -> Document {
+fn new_title_same_body(peer: &db::DB, doc_id: &str) -> Document {
     let articles = peer.get_collection("Article").unwrap().unwrap();
     let mut doc = Document::new(articles.schema_arc());
     doc.set_id(DocID::from_string(doc_id).unwrap());

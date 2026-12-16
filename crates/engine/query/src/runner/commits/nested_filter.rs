@@ -116,22 +116,23 @@ where
                 (None, _) => true,
                 _ => true,
             },
-            FilterOp::Gt => match (item_value.and_then(|v| v.as_f64()), expected.as_f64()) {
-                (Some(a), Some(b)) => a > b,
-                _ => false,
-            },
-            FilterOp::Gte => match (item_value.and_then(|v| v.as_f64()), expected.as_f64()) {
-                (Some(a), Some(b)) => a >= b,
-                _ => false,
-            },
-            FilterOp::Lt => match (item_value.and_then(|v| v.as_f64()), expected.as_f64()) {
-                (Some(a), Some(b)) => a < b,
-                _ => false,
-            },
-            FilterOp::Lte => match (item_value.and_then(|v| v.as_f64()), expected.as_f64()) {
-                (Some(a), Some(b)) => a <= b,
-                _ => false,
-            },
+            // Numbers compare exactly: upcasting ties any pair above 2^53.
+            FilterOp::Gt => matches!(
+                numeric_order(item_value, expected),
+                Some(std::cmp::Ordering::Greater)
+            ),
+            FilterOp::Gte => matches!(
+                numeric_order(item_value, expected),
+                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+            ),
+            FilterOp::Lt => matches!(
+                numeric_order(item_value, expected),
+                Some(std::cmp::Ordering::Less)
+            ),
+            FilterOp::Lte => matches!(
+                numeric_order(item_value, expected),
+                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+            ),
             FilterOp::In => {
                 if let JsonValue::Array(values) = expected {
                     item_value.map(|v| values.contains(v)).unwrap_or(false)
@@ -148,5 +149,15 @@ where
             }
             _ => true, // For unsupported operators, default to matching
         }
+    }
+}
+
+/// `value`'s order against `expected` when both are numbers.
+fn numeric_order(value: Option<&JsonValue>, expected: &JsonValue) -> Option<std::cmp::Ordering> {
+    match (value?.as_number(), expected.as_number()) {
+        (Some(value), Some(expected)) => {
+            Some(crate::plan::aggregate::compare_numbers(value, expected))
+        }
+        _ => None,
     }
 }

@@ -12,6 +12,7 @@ mod ml_dsa_cli_key;
 mod ml_dsa_remote_signer;
 mod peer;
 mod per_op_signing;
+mod public_key;
 mod query;
 mod txn_acp;
 mod verify;

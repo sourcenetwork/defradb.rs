@@ -89,9 +89,6 @@ defra-node = { path = "../../entry-points/defra-node", default-features = false,
 # IPLD
 cid.workspace = true
 
-[target.'cfg(not(target_env = "msvc"))'.dependencies]
-sha2 = { workspace = true, features = ["asm"] }
-
 [dev-dependencies]
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 futures-lite.workspace = true

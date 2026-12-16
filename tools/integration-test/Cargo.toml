@@ -103,6 +103,8 @@ path = "src/bin/gen_scenarios/main.rs"
 required-features = ["generator"]
 
 [dev-dependencies]
+# The native SQL Testo scenario runs the CLI node's PostgreSQL listener in process.
+cli = { path = "../../crates/entry-points/cli", features = ["postgres"] }
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }
 rustls.workspace = true
 defra-node = { path = "../../crates/entry-points/defra-node", features = ["embedded-vera"] }
