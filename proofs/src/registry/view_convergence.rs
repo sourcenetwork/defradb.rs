@@ -8,10 +8,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // Every node serves the same head once settled, and a node holding
         // every source write serves the view over the merged sources.
         family: "View convergence",
-        name: "Convergence / MergedOutput: settled nodes serve the same head, the view over the merged sources when a maintainer holds every write",
+        name: "Convergence / MergedOutput / AncestorNeverServed: settled nodes whose current versions all of them can get serve the same head, never an ancestor of another head, the view over the merged sources when a maintainer holds every write",
         axis: Tla,
         anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache; crates/building-blocks/crdt/src/field/lww.rs LwwField",
-        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Red_StringCidOrder,Red_CoverByRootAlone,Red_ReuseAncestor,Red_AdmissionOwesNothing,Red_StaleDropAlone,Red_SettledReachable,Red_SettledReachable_OneWay,Red_SettledReachable_ReExecute,Red_SettledReachable_ReExecuteBoth,Red_SettledReachable_SplitPersists}.cfg",
+        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Green_NoHistoryPeer,Green_NoHistoryMaintainer,Red_LaggingHeadReachable,Red_StringCidOrder,Red_CoverByRootAlone,Red_ReuseAncestor,Red_AdmissionOwesNothing,Red_StaleDropAlone,Red_SettledReachable,Red_SettledReachable_OneWay,Red_SettledReachable_ReExecute,Red_SettledReachable_ReExecuteBoth,Red_SettledReachable_SplitPersists}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -44,7 +44,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "PROP_Settles / PrioBoundUnreached: nodes settle once writes stop; a head whose history has the node's own root owes no drain",
         axis: Tla,
         anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache",
-        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Red_AdmitAnyRoot}.cfg",
+        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Green_NoHistoryPeer,Green_NoHistoryMaintainer,Red_AdmitAnyRoot}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
