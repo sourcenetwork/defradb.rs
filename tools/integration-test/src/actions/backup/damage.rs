@@ -43,6 +43,9 @@ use crate::test_case::State;
 ///   no genesis replaced by a commit merging it with a parent the file does
 ///   not hold, written right after that head; the commit and the parent kept
 ///   as the captures `forged` and `ghost`;
+/// - `missing_later_genesis`: the last document record's genesis replaced by
+///   a block the file does not hold, so its head lookup fails after the
+///   earlier documents' heads are queued to merge;
 /// - `cut_before_trailer`: each section a frame of its own, and the file
 ///   ended before the trailer, the section before it left out with it, so
 ///   an import reads every frame but the last and stops for want of a
@@ -92,6 +95,8 @@ pub struct DamageBackup {
     #[serde(default)]
     pub forge_parent: bool,
     #[serde(default)]
+    pub missing_later_genesis: bool,
+    #[serde(default)]
     pub cut_before_trailer: bool,
 }
 
@@ -110,6 +115,7 @@ impl DamageBackup {
             || self.forge_genesis
             || self.forge_coll
             || self.forge_parent
+            || self.missing_later_genesis
             || self.cut_before_trailer
     }
 }
@@ -337,6 +343,14 @@ fn rewrite(
             })
         });
     let mut forged_block: Option<(Cid, Vec<u8>)> = None;
+    let last_document = all
+        .iter()
+        .filter(|event| matches!(event, Event::Record(Record::Doc(_))))
+        .count();
+    let mut documents = 0usize;
+    let missing_genesis = damage.missing_later_genesis.then(|| {
+        generate_cid_from_bytes(b"a genesis the backup leaves out").expect("a CID for the genesis")
+    });
     let forged = damage.forge_parent.then(|| forge_parent(&all)).flatten();
     if let Some(forged) = &forged {
         captured.extend([("forged", forged.cid), ("ghost", forged.ghost)]);
@@ -384,6 +398,14 @@ fn rewrite(
                 if let (Record::Doc(doc), Some(forged)) = (&mut record, &forged) {
                     for head in doc.heads.iter_mut().filter(|head| **head == forged.head) {
                         *head = forged.cid;
+                    }
+                }
+                if let Record::Doc(doc) = &mut record {
+                    documents += 1;
+                    if documents == last_document {
+                        if let Some(genesis) = missing_genesis {
+                            doc.genesis = genesis;
+                        }
                     }
                 }
                 match &mut record {

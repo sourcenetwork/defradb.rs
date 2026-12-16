@@ -697,6 +697,55 @@ fn an_import_whose_keys_are_missing_stops_on_its_first_document() {
     ]);
 }
 
+/// An earlier document whose head names a parent the file does not hold
+/// fails its merge, and a later document's head lookup fails for a genesis
+/// the file does not hold: the import answers the earlier document's error,
+/// the first failure in file order (`defra.backup.car.import`, the first
+/// failure in file order; `INV_OwnError`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.batched")]
+#[mantra_macros::req_test("defra.backup.car.import.integrity")]
+fn an_import_answers_the_first_failure_in_file_order_over_a_later_missing_head() {
+    let update = |name: &str| -> Actions {
+        UpdateDoc {
+            collection: "Users".into(),
+            doc_id: Text::reference(name),
+            doc_map: json!({ "age": 37 }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into()
+    };
+    let add = |name: &str| -> Actions {
+        let mut common = on("db0");
+        common.capture = captures([(name, "/docID")]);
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": name, "age": 36 })),
+            common,
+            ..Default::default()
+        }
+        .into()
+    };
+    run(vec![
+        node("db0"),
+        collection("db0", "type Users { name: String age: Int }"),
+        add("ada"),
+        add("grace"),
+        update("ada"),
+        update("grace"),
+        export("db0", ""),
+        DamageBackup {
+            forge_parent: true,
+            missing_later_genesis: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole("db1", left_out_parent()),
+    ]);
+}
+
 /// A node whose HTTP server caps a backup import at a few bytes refuses a
 /// larger backup before it restores anything; the embedded node has no cap.
 #[test]

@@ -114,6 +114,8 @@ struct Span {
     /// held before is merged as a peer's change would be
     /// (`defra.backup.car.import.populated`).
     created: bool,
+    /// Where the span is in the file, before every later span.
+    place: u64,
 }
 
 /// The document or collection a head the file holds later belongs to.
@@ -186,6 +188,10 @@ pub(super) struct Restore {
     /// Heads a shared transaction deferred, to merge one by one once it
     /// committed and the runs before them ended.
     deferred: Vec<batch::DeferredHead>,
+    /// The place in the file of the next span: every span gets one higher
+    /// than the span before it, so the earliest failure in file order
+    /// answers (`defra.backup.car.import`).
+    next_place: u64,
     /// Documents this backup creates, whose mark is published once one of
     /// their heads merges: a document no head of which merges is not created,
     /// and a relationship on it is not restored.
@@ -268,6 +274,7 @@ impl Restore {
             pending_heads: RapidHashSet::new(),
             pending_head_count: 0,
             deferred: Vec::new(),
+            next_place: 0,
             creating: RapidHashSet::new(),
             awaited: RapidHashMap::new(),
             #[cfg(test)]
@@ -430,6 +437,7 @@ impl Restore {
                     genesis: Some(doc.genesis),
                     heads: doc.heads,
                     created,
+                    place: 0,
                 });
             }
             Record::Coll(coll) => {
@@ -442,6 +450,7 @@ impl Restore {
                     genesis: None,
                     heads: coll.heads,
                     created: true,
+                    place: 0,
                 });
             }
             Record::Header(_) | Record::Trailer(_) => {}
@@ -1061,6 +1070,7 @@ mod tests {
                     genesis: None,
                     heads,
                     created: true,
+                    place: 0,
                 });
                 restore.end_span().await.unwrap();
             }
@@ -1106,6 +1116,7 @@ mod tests {
                 genesis: None,
                 heads: heads("over", 70_000),
                 created: true,
+                place: 0,
             });
             restore.end_span().await.unwrap();
             // Over the bound alone, the span is kept pending whole.
@@ -1118,6 +1129,7 @@ mod tests {
                 genesis: None,
                 heads: heads("next", 3),
                 created: true,
+                place: 0,
             });
             restore.end_span().await.unwrap();
             // The next record's span did not join it: the over-bound batch

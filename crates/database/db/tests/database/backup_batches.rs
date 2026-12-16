@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use car::{ArchiveReader, ArchiveWriter, Event, ReaderOptions, Record, WriterOptions};
 use cid::Cid;
 use db::merge::governance::{
     MergeCandidate, MergeGovernance, MergeValidator, MergeVerdict, MergeView,
@@ -118,6 +119,53 @@ fn an_import_syncs_its_log_a_few_times_a_batch_not_per_document() {
     .unwrap();
 }
 
+/// Every event of the backup `file`.
+fn events(file: &[u8]) -> Vec<Event> {
+    let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
+    let mut events = Vec::new();
+    let mut rest = file;
+    while !rest.is_empty() {
+        let (now, later) = rest.split_at(reader.input_room().clamp(1, rest.len()));
+        reader.feed(now).unwrap();
+        while let Some(event) = reader.next_event().unwrap() {
+            events.push(event);
+        }
+        rest = later;
+    }
+    events.extend(reader.finish().unwrap());
+    events
+}
+
+/// `file` written again with the second document record's genesis replaced
+/// by a block the file does not hold, so that document's head lookup fails
+/// after the first document's head is queued to merge.
+fn with_a_missing_second_genesis(file: &[u8]) -> (Vec<u8>, Cid) {
+    let ghost =
+        defra_core::block::generate_cid_from_bytes(b"a genesis the backup leaves out").unwrap();
+    let mut writer = ArchiveWriter::new(WriterOptions::default()).unwrap();
+    let mut out = Vec::new();
+    let mut documents = 0;
+    for event in events(file) {
+        let chunks = match event {
+            Event::Header(header) => writer.header(&header).unwrap(),
+            Event::Block { cid, bytes } => writer.block(&cid, &bytes).unwrap(),
+            Event::Record(mut record) => {
+                if let Record::Doc(doc) = &mut record {
+                    documents += 1;
+                    if documents == 2 {
+                        doc.genesis = ghost;
+                    }
+                }
+                writer.record(&record).unwrap()
+            }
+            Event::Trailer { .. } => writer.finish().unwrap().chunks,
+            Event::Unknown { .. } | Event::End => continue,
+        };
+        out.extend(chunks.concat());
+    }
+    (out, ghost)
+}
+
 /// Defers each composite it judges the first time and accepts it after: a
 /// validator that settles once what it waited for committed, whichever path
 /// it is judged on. Each deferred head is recorded, so a test can assert
@@ -127,7 +175,7 @@ struct DeferOnce {
     /// and accepts the rest. A lock-free map's insert-if-absent is the
     /// atomic first-sighting test, so no lock makes it `Sync` (house rule:
     /// `regolith::sync`, never `std::sync::{Mutex, RwLock}`).
-    seen: regolith::sync::HopscotchMap<Cid, ()>,
+    seen: regolith::sync::HopscotchMap<Cid, (), rapidhash::fast::RandomState>,
     deferred: std::sync::atomic::AtomicUsize,
     retried: std::sync::atomic::AtomicUsize,
 }
@@ -135,7 +183,7 @@ struct DeferOnce {
 impl DeferOnce {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            seen: regolith::sync::HopscotchMap::new(),
+            seen: regolith::sync::HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
             deferred: std::sync::atomic::AtomicUsize::new(0),
             retried: std::sync::atomic::AtomicUsize::new(0),
         })
@@ -265,6 +313,36 @@ fn an_import_that_refuses_every_document_merges_none_of_them() {
             "the import did not answer the refusal: {refused}"
         );
         assert_eq!(users(&target).await, 0, "a refused document merged anyway");
+    })
+    .unwrap();
+}
+
+/// An import whose earlier document's merge fails and whose later document's
+/// head lookup fails answers the earlier document's own error
+/// (`defra.backup.car.import`, the first failure in file order):
+/// `INV_OwnError` and the model's `Red_MissingHead`.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.batched")]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn an_import_answers_an_earlier_merge_failure_over_a_later_missing_head() {
+    workers::block_on(async {
+        let file = backup_of("type User { name: String, team: String }", 2).await;
+        let (file, ghost) = with_a_missing_second_genesis(&file);
+        let target = database(RegolithStore::in_memory().unwrap()).await;
+        target.set_merge_governance(
+            MergeGovernance::new(["User"]).with_validator(Arc::new(RefuseAll) as Arc<_>),
+        );
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(file).await.unwrap();
+        let refused = upload.finish().await.unwrap_err().to_string();
+        assert!(
+            refused.contains("every document is refused"),
+            "the import answered the later missing head instead of the earlier refusal: {refused}"
+        );
+        assert!(
+            !refused.contains(&ghost.to_string()),
+            "the import answered the later missing head: {refused}"
+        );
     })
     .unwrap();
 }

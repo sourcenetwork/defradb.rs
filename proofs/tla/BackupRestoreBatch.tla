@@ -53,9 +53,10 @@
 \*      INV_Complete;
 \*   4. a late head merged before a document the file holds before it -
 \*      INV_LateAfterBefore;
-\*   5. an import that fails with anything but the error of the first refused
+\*   5. an import that fails with anything but the error of the first failed
 \*      document in file order: not a batch's error, not whichever merge ended
-\*      first - INV_OwnError;
+\*      first, and not a later document whose head lookup failed over an
+\*      earlier document whose merge failed - INV_OwnError;
 \*   6. a refused head merged - INV_RefusedNeverMerged: each head of a batch
 \*      meets its own checks;
 \*   7. more than Cap documents pending - INV_Bounded.
@@ -66,9 +67,11 @@
 \*     (INV_MarkAfterData).
 \*   - SettleBeforeLate: a late head merges the pending batch first.
 \*     Red_LateUnsettled merges it at once (INV_LateAfterBefore).
-\*   - OwnError: the import fails with the first refused document of the batch
-\*     in file order. Red_BatchError fails with whichever refusal it met first
-\*     in time (INV_OwnError).
+\*   - OwnError: the import fails with the first failed document of the batch
+\*     in file order, a document whose head lookup failed included.
+\*     Red_BatchError fails with whichever refusal it met first in time;
+\*     Red_MissingHead lets a later document's missing head answer over an
+\*     earlier document's refusal (INV_OwnError).
 \*   - PerHeadCheck: every head meets its own checks. Red_SharedCheck checks a
 \*     batch's first head and lets the others through (INV_RefusedNeverMerged).
 \*   - Capped: a batch merges at Cap documents, and its blocks are stored at
@@ -88,6 +91,11 @@
 \*                             which merges the batch at BATCH_DOCUMENTS
 \*   - StoreWrite          <-> Restore::flush_when_full's Restore::flush
 \*   - Flush               <-> Restore::flush, first in Restore::merge_pending
+\*   - Assemble            <-> Restore::merge_pending's loop calling
+\*                             Restore::heads: each pending document's head
+\*                             lookup runs in file order, and a document
+\*                             whose head lookup fails stops the loop at
+\*                             itself, keeping the documents before it
 \*   - Merge(h)            <-> Restore::merge_run: up to MERGES heads of
 \*                             single-head documents this backup creates in
 \*                             one transaction (DbMergeHandler::
@@ -95,8 +103,9 @@
 \*                             head, in file order), and Restore::merge_head
 \*                             head by head for the rest and for a run whose
 \*                             transaction failed
-\*   - Finish              <-> Restore::merge_run's first error in file
-\*                             order, after the heads that merged are walked
+\*   - Finish              <-> Restore::merge_pending's first failure in
+\*                             file order, a head lookup failure included,
+\*                             after the heads that merged are walked
 \*   - Mark                <-> Restore::settle's walk and Restore::mark_merged
 \*   - Shared              <-> Restore::block for a pending head
 \*                             Restore::holds already
@@ -122,7 +131,7 @@
 
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Cap, WriteCap, MaxCrashes, Refused, RetryRefused,
+CONSTANTS Cap, WriteCap, MaxCrashes, Refused, RetryRefused, Missing,
           MarkAfterMerge, SettleBeforeLate, OwnError, PerHeadCheck, Capped,
           HeldNotLate, DeferRetried, Deferring
 
@@ -136,8 +145,13 @@ Heads == Docs \cup {"L"}
 \* Where each head is in the file.
 Place(h) == CHOOSE i \in 1..Len(Stream) : Stream[i] = h
 Range(s) == {s[i] : i \in DOMAIN s}
+\* The earliest document of a set in file order.
+First(S) == CHOOSE h \in S : \A o \in S : Place(h) <= Place(o)
 
 ASSUME Refused \subseteq Docs
+\* A document whose record names a block the file does not hold fails its
+\* head lookup before any of its heads merges.
+ASSUME Missing \subseteq Docs
 \* A head the retry refuses is one that deferred, and that refusal is the
 \* head's: it never merges.
 ASSUME RetryRefused \subseteq Deferring
@@ -155,11 +169,13 @@ VARIABLES pos,       \* records read this run
           applies,   \* durable: how often each head's delta was applied
           marked,    \* durable: heads whose merged marks are written
           checked,   \* heads whose own checks ran
+          assembled, \* heads of the batch looked up and queued to merge
+          lookup_failed, \* the document whose head lookup failed, if any
           error,     \* the document the failed import names
           crashes,
           atLate     \* the heads merged when the late head merged
 vars == <<pos, pending, unflushed, held, phase, done, deferred, stored, merged,
-          applies, marked, checked, error, crashes, atLate>>
+          applies, marked, checked, assembled, lookup_failed, error, crashes, atLate>>
 
 Init ==
     /\ pos = 0
@@ -174,6 +190,8 @@ Init ==
     /\ applies = [h \in Heads |-> 0]
     /\ marked = {}
     /\ checked = {}
+    /\ assembled = {}
+    /\ lookup_failed = {}
     /\ error = "none"
     /\ crashes = 0
     /\ atLate = {}
@@ -190,13 +208,13 @@ Read ==
                       [] Capped /\ Cardinality(unflushed) + 1 >= WriteCap -> "write"
                       [] OTHER -> "read"
     /\ pos' = pos + 1
-    /\ UNCHANGED <<held, done, stored, merged, applies, marked, checked, error, crashes, atLate, deferred>>
+    /\ UNCHANGED <<held, done, stored, merged, applies, marked, checked, assembled, lookup_failed, error, crashes, atLate, deferred>>
 
 \* The end of the file merges what is pending, and then the run is done.
 End ==
     /\ phase = "read" /\ pos = Len(Stream)
     /\ phase' = IF pending # <<>> THEN "flush" ELSE "done"
-    /\ UNCHANGED <<pos, pending, unflushed, held, done, stored, merged, applies, marked, checked, error, crashes, atLate, deferred>>
+    /\ UNCHANGED <<pos, pending, unflushed, held, done, stored, merged, applies, marked, checked, assembled, lookup_failed, error, crashes, atLate, deferred>>
 
 \* Step 1: the batch's blocks stored, unmerged and pending.
 Flush ==
@@ -204,8 +222,29 @@ Flush ==
     /\ stored' = stored \cup unflushed
     /\ unflushed' = {}
     /\ marked' = marked \cup (IF MarkAfterMerge THEN {} ELSE Range(pending))
-    /\ phase' = "merging"
+    /\ phase' = "assemble"
+    /\ assembled' = {}
+    /\ lookup_failed' = {}
     /\ UNCHANGED <<pos, pending, held, done, merged, applies, checked, error, crashes, atLate, deferred>>
+
+\* The batch's heads are looked up in file order: a document whose head the
+\* file does not hold fails its lookup and stops the batch at itself, so only
+\* the documents before it are queued to merge. The failure is at its file
+\* position, weighed against the merge failures of the documents before it.
+MissingInBatch(S) == {d \in S : d \in Missing}
+Assembled(S) ==
+    LET missings == MissingInBatch(S)
+    IN IF missings = {} THEN S ELSE {d \in S : Place(d) < Place(First(missings))}
+LookupFailed(S) ==
+    LET missings == MissingInBatch(S)
+    IN IF missings = {} THEN {} ELSE {First(missings)}
+
+Assemble ==
+    /\ phase = "assemble"
+    /\ assembled' = Assembled(Range(pending))
+    /\ lookup_failed' = LookupFailed(Range(pending))
+    /\ phase' = "merging"
+    /\ UNCHANGED <<pos, pending, unflushed, held, done, stored, merged, applies, marked, checked, error, crashes, atLate, deferred>>
 
 \* The blocks held fill a store write before the batch is full: they are
 \* stored, unmerged and pending, and the batch goes on.
@@ -214,7 +253,7 @@ StoreWrite ==
     /\ stored' = stored \cup unflushed
     /\ unflushed' = {}
     /\ phase' = "read"
-    /\ UNCHANGED <<pos, pending, held, done, merged, applies, marked, checked, error, crashes, atLate, deferred>>
+    /\ UNCHANGED <<pos, pending, held, done, merged, applies, marked, checked, assembled, lookup_failed, error, crashes, atLate, deferred>>
 
 \* Whether the merge of `h` meets its own checks.
 Checks(h) == PerHeadCheck \/ h = pending[1]
@@ -223,7 +262,7 @@ Checks(h) == PerHeadCheck \/ h = pending[1]
 \* a crash stopped) applies nothing; a refused head merges nothing.
 Merge(h) ==
     /\ phase = "merging"
-    /\ h \in Range(pending) \ done
+    /\ h \in assembled \ done
     /\ done' = done \cup {h}
     /\ checked' = IF Checks(h) THEN checked \cup {h} ELSE checked
     \* A head the shared transaction cannot judge - its validator's view is a
@@ -240,27 +279,29 @@ Merge(h) ==
                ELSE /\ merged' = merged \cup {h}
                     /\ applies' = IF h \in merged THEN applies
                                   ELSE [applies EXCEPT ![h] = @ + 1]
-    /\ UNCHANGED <<pos, pending, unflushed, held, phase, stored, marked, error, crashes, atLate>>
+    /\ UNCHANGED <<pos, pending, unflushed, held, phase, stored, marked, assembled, lookup_failed, error, crashes, atLate>>
 
-\* The refusals of the batch, and the first of them in file order.
+\* The failures of the batch, each at its document's place in the file: the
+\* refusals of its heads and the head lookup failure that stopped its
+\* assembly, if any.
 Refusals == {h \in done : (h \in Refused \/ h \in RetryRefused) /\ h \notin merged}
-First(S) == CHOOSE h \in S : \A o \in S : Place(h) <= Place(o)
+FailedDocs == Refusals \cup lookup_failed
 
 \* Step 3: once every merge ended, the heads that merged wait for their
 \* merged marks; a refusal fails the import with its document's error once
 \* they are written.
 Finish ==
     /\ phase = "merging"
-    /\ Range(pending) \subseteq done
+    /\ assembled \subseteq done
     /\ DeferRetried => deferred = {}
     /\ held' = (Range(pending) \cap merged) \ marked
     /\ phase' = "mark"
-    /\ IF Refusals = {}
+    /\ IF FailedDocs = {}
        THEN /\ pending' = <<>> /\ done' = {}
             /\ UNCHANGED error
        ELSE /\ UNCHANGED <<pending, done>>
-            /\ \E r \in Refusals : error' = IF OwnError THEN First(Refusals) ELSE r
-    /\ UNCHANGED <<pos, unflushed, stored, merged, applies, marked, checked, crashes, atLate, deferred>>
+            /\ \E r \in FailedDocs : error' = IF OwnError THEN First(FailedDocs) ELSE r
+    /\ UNCHANGED <<pos, unflushed, stored, merged, applies, marked, checked, assembled, lookup_failed, crashes, atLate, deferred>>
 
 \* The batch's deferred heads merge again, each alone in a transaction of its
 \* own, now that the documents they waited for have committed.
@@ -270,7 +311,7 @@ Finish ==
 Retry ==
     /\ DeferRetried
     /\ phase = "merging"
-    /\ Range(pending) \subseteq done
+    /\ assembled \subseteq done
     /\ deferred # {}
     /\ LET retried == deferred \cap RetryRefused
            merged_here == deferred \ retried IN
@@ -279,7 +320,7 @@ Retry ==
                                         THEN applies[h] + 1 ELSE applies[h]]
        /\ checked' = checked \cup deferred
        /\ deferred' = {}
-       /\ UNCHANGED <<pos, pending, unflushed, held, phase, done, stored, marked, error, crashes, atLate>>
+       /\ UNCHANGED <<pos, pending, unflushed, held, phase, done, stored, marked, assembled, lookup_failed, error, crashes, atLate>>
 
 \* The merged marks of the heads that merged are written, in a write of their
 \* own after the merges committed.
@@ -288,7 +329,7 @@ Mark ==
     /\ marked' = marked \cup held
     /\ held' = {}
     /\ phase' = IF error = "none" THEN "read" ELSE "failed"
-    /\ UNCHANGED <<pos, pending, unflushed, done, stored, merged, applies, checked, error, crashes, atLate, deferred>>
+    /\ UNCHANGED <<pos, pending, unflushed, done, stored, merged, applies, checked, assembled, lookup_failed, error, crashes, atLate, deferred>>
 
 \* A block the import holds already arrives: it is no late head, and the
 \* batch goes on. Without HeldNotLate (the bug) a block whose CID is a
@@ -298,7 +339,7 @@ Shared ==
     /\ phase = "read" /\ pos < Len(Stream) /\ Stream[pos + 1] = "S"
     /\ pos' = pos + 1
     /\ phase' = IF ~HeldNotLate /\ pending # <<>> THEN "flush" ELSE "read"
-    /\ UNCHANGED <<pending, unflushed, held, done, stored, merged, applies, marked, checked, error, crashes, atLate, deferred>>
+    /\ UNCHANGED <<pending, unflushed, held, done, stored, merged, applies, marked, checked, assembled, lookup_failed, error, crashes, atLate, deferred>>
 
 \* The late head arrives: the pending batch merges first, then the head is
 \* stored and merged alone, and its merged marks written.
@@ -306,7 +347,7 @@ LateSettles ==
     /\ phase = "read" /\ pos < Len(Stream) /\ Stream[pos + 1] = "L"
     /\ SettleBeforeLate /\ pending # <<>>
     /\ phase' = "flush"
-    /\ UNCHANGED <<pos, pending, unflushed, held, done, stored, merged, applies, marked, checked, error, crashes, atLate, deferred>>
+    /\ UNCHANGED <<pos, pending, unflushed, held, done, stored, merged, applies, marked, checked, assembled, lookup_failed, error, crashes, atLate, deferred>>
 
 Late ==
     /\ phase = "read" /\ pos < Len(Stream) /\ Stream[pos + 1] = "L"
@@ -320,7 +361,7 @@ Late ==
     /\ held' = {"L"}
     /\ phase' = "mark"
     /\ pos' = pos + 1
-    /\ UNCHANGED <<pending, unflushed, done, marked, error, crashes, deferred>>
+    /\ UNCHANGED <<pending, unflushed, done, marked, assembled, lookup_failed, error, crashes, deferred>>
 
 \* A crash: what the run held is gone, merged marks not written included,
 \* and a new run starts the file again. The new run carries no error: a
@@ -330,20 +371,22 @@ Crash ==
     /\ phase \notin {"done", "failed"}
     /\ crashes' = crashes + 1
     /\ pos' = 0 /\ pending' = <<>> /\ unflushed' = {} /\ held' = {} /\ done' = {}
-    /\ deferred' = {}
+    /\ deferred' = {} /\ assembled' = {} /\ lookup_failed' = {}
     /\ phase' = "read"
     /\ error' = "none"
     /\ UNCHANGED <<stored, merged, applies, marked, checked, atLate>>
 
 Stop == phase \in {"done", "failed"} /\ UNCHANGED vars
 
-Next == Read \/ End \/ StoreWrite \/ Flush \/ (\E h \in Heads : Merge(h)) \/ Retry
+Next == Read \/ End \/ StoreWrite \/ Flush \/ Assemble \/ (\E h \in Heads : Merge(h)) \/ Retry
         \/ Finish \/ Mark \/ Shared \/ LateSettles \/ Late \/ Crash \/ Stop
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK == /\ pos \in 0..Len(Stream)
           /\ Range(pending) \subseteq Docs
+          /\ assembled \subseteq Docs
+          /\ lookup_failed \subseteq Docs
           /\ held \subseteq Heads
           /\ deferred \subseteq Heads
           /\ marked \subseteq Heads /\ merged \subseteq Heads
@@ -356,7 +399,7 @@ INV_Complete == phase = "done" =>
                     /\ \A h \in Heads : applies[h] = 1
 INV_LateAfterBefore == "L" \in merged => Docs \ Refused \subseteq atLate
 INV_OwnError == phase = "failed" =>
-                    error = First({d \in Range(pending) : d \in Refused \/ d \in RetryRefused})
+                    error = First(FailedDocs)
 INV_RefusedNeverMerged == merged \cap (Refused \cup RetryRefused) = {}
 \* A deferred head is merged, never dropped: the batch it belonged to ends with
 \* it applied exactly once, and a batch that had one is not marked done with
