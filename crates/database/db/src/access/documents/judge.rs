@@ -21,6 +21,11 @@ pub(crate) struct DocumentJudged {
     pub(crate) before: BTreeSet<Cid>,
     /// The blocks whose data counts now.
     pub(crate) after: BTreeSet<Cid>,
+    /// Whether a block left waiting, or the blocks that count changed: what
+    /// waits on the document (blocks built on its first block, its chunks,
+    /// which wait for it to count and for their signer to write it) may now
+    /// be judged.
+    pub(crate) released: bool,
 }
 
 impl DocumentJudged {
@@ -172,10 +177,12 @@ pub(crate) async fn judge_document(
             .insert(cid, Outcome::Waiting(relationship_log::Wait::Block(cid)));
     }
     let before = valid_blocks(stores, policy_id, doc_id).await?;
+    let mut left_waiting = false;
     for (cid, outcome) in &judgement.blocks {
         let wanted = verdict_bytes(outcome);
         let had = kept(stores, policy_id, doc_id, cid).await?;
         if had.as_deref() != Some(wanted.as_slice()) {
+            left_waiting |= had.as_deref().is_some_and(|had| had.starts_with(WAITING));
             stores
                 .systemstore
                 .set(&keys::verdict(policy_id, doc_id, cid), &wanted)
@@ -186,11 +193,13 @@ pub(crate) async fn judge_document(
             }
         }
     }
-    let after = judgement.valid().copied().collect();
+    let after: BTreeSet<Cid> = judgement.valid().copied().collect();
+    let released = left_waiting || before != after;
     Ok(DocumentJudged {
         judgement,
         before,
         after,
+        released,
     })
 }
 

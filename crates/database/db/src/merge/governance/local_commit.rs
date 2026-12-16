@@ -27,6 +27,12 @@ pub trait LocalCommitRelease: MaybeSendSync {
     /// Composites deferred awaiting that version are released and re-driven off
     /// the caller's task.
     fn version_activated(&self, _version_id: String) {}
+
+    /// A commit changed the verdicts of `doc_id`, a document under a policy,
+    /// so that a block of it left waiting or the blocks that count changed.
+    /// What waits on it (blocks built on its first block, a peer's chunks of
+    /// it) is released and re-driven off the caller's task.
+    fn document_judged(&self, _doc_id: String) {}
 }
 
 /// [`LocalCommitRelease`] backed by the node's merge handler, which owns the
@@ -70,6 +76,19 @@ where
         spawn_task(pool.as_ref(), "db::version_activated_redrive", async move {
             handler.release_collection_version(&version_id);
             handler.redrive_deferred().await;
+        });
+    }
+
+    fn document_judged(&self, doc_id: String) {
+        let Some(handler) = self.handler.upgrade() else {
+            return;
+        };
+        if !handler.deferred.has_waiters() {
+            return;
+        }
+        let pool = handler.db.pool().cloned();
+        spawn_task(pool.as_ref(), "db::document_judged_redrive", async move {
+            handler.release_judged_document(doc_id).await;
         });
     }
 }

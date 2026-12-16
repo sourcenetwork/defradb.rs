@@ -188,4 +188,13 @@ where
         self.deferred.release(keys);
         self.redrive_deferred().await;
     }
+
+    /// Re-drive what waits on `doc_id`, whose verdicts a commit changed so
+    /// that a block of it left waiting or the blocks that count changed: the
+    /// blocks built on its first block, and a peer's chunks of it.
+    pub(crate) async fn release_judged_document(&self, doc_id: String) {
+        self.deferred
+            .release([WaitKey::Created(doc_id.clone()), WaitKey::Document(doc_id)]);
+        self.redrive_deferred().await;
+    }
 }

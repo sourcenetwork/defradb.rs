@@ -12,6 +12,7 @@ use super::error::{DocumentError, Result};
 use super::judge::judge_document;
 use super::rebuild::{rebuild, Rebuilt, Views};
 use super::record::{put_record, BlockRecord};
+use super::release::{release_on_commit, Release};
 use crate::access::relationships::Stores;
 use crate::collection::Collection;
 use crate::database::DB;
@@ -57,15 +58,23 @@ where
         systemstore: &datastore::NamespaceView,
         incoming: Incoming<'_>,
     ) -> Result<bool> {
-        settle(systemstore, incoming, Some(&self.owed.requests)).await
+        settle(
+            systemstore,
+            incoming,
+            Some(&self.owed.requests),
+            self.local_commit_release(),
+        )
+        .await
     }
 }
 
-/// [`DB::settle_block`], draining deferred indexes through `requests`.
+/// [`DB::settle_block`], draining deferred indexes through `requests` and
+/// releasing what waits on the document through `release`.
 pub(crate) async fn settle(
     systemstore: &datastore::NamespaceView,
     incoming: Incoming<'_>,
     requests: Option<&crate::owed::Requests>,
+    release: Option<&Release>,
 ) -> Result<bool> {
     {
         let stores = Stores::of(systemstore);
@@ -101,6 +110,7 @@ pub(crate) async fn settle(
             }
         }
         let judged = judge_document(&stores, incoming.policy_id, incoming.doc_id).await?;
+        release_on_commit(systemstore, release, &judged, incoming.doc_id).await?;
         let refused = |reason: String| DocumentError::Refused {
             doc_id: incoming.doc_id.to_owned(),
             cid: incoming.cid.to_string(),

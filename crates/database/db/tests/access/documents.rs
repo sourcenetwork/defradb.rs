@@ -14,15 +14,36 @@ use document::{DocID, NormalValue};
 use storage::RegolithStore;
 
 use super::policy_store::key;
-use super::relationships::{did, node, node_with, op, Node};
+use super::relationships::{did, node, node_with, op, state_of, Node};
 
 type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
 
 struct Peer {
     node: Node,
-    handler: Handler,
+    handler: Arc<Handler>,
     blockstore: Arc<DefraBlockstore<RegolithStore>>,
     version: String,
+    forwarded: Arc<Forwarded>,
+}
+
+/// Stands in for the replication layer: told of each composite a re-drive
+/// merged.
+#[derive(Default)]
+struct Forwarded {
+    cids: kovan::Atom<Vec<Cid>>,
+    changed: regolith::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl db::merge::governance::RedrivenMergeSink for Forwarded {
+    async fn forward(&self, merged: db::merge::governance::RedrivenMerge) {
+        self.cids.rcu(|cids| {
+            let mut next = cids.clone();
+            next.push(merged.cid);
+            next
+        });
+        self.changed.notify_one();
+    }
 }
 
 async fn peer() -> Peer {
@@ -53,11 +74,16 @@ fn peer_on(node: Node) -> Peer {
         .unwrap()
         .version_id()
         .to_owned();
+    let handler = Arc::new(DbMergeHandler::new(node.db.clone(), blockstore.clone()));
+    handler.install_local_commit_release();
+    let forwarded = Arc::new(Forwarded::default());
+    handler.set_redriven_merge_sink(forwarded.clone());
     Peer {
-        handler: DbMergeHandler::new(node.db.clone(), blockstore.clone()),
+        handler,
         node,
         blockstore,
         version,
+        forwarded,
     }
 }
 
@@ -139,6 +165,21 @@ impl Peer {
         self.blockstore.put(&sig_cid, &sig).await.unwrap();
         composite.signature = Some(sig_cid);
         self.put(&composite).await
+    }
+
+    /// Wait until a re-drive merged `cid`.
+    async fn merged_later(&self, cid: &Cid) {
+        workers::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let changed = self.forwarded.changed.notified();
+                if self.forwarded.cids.load_clone().contains(cid) {
+                    return;
+                }
+                changed.await;
+            }
+        })
+        .await
+        .expect("the waiting block was never merged");
     }
 
     /// The document's composite heads.
@@ -426,6 +467,109 @@ fn a_block_pinning_an_unheld_operation_is_held_back_and_released_when_it_arrives
         let mut expected = vec![own, early];
         expected.sort();
         assert_eq!(heads, expected, "the held-back block merged");
+    })
+    .unwrap()
+}
+
+/// A block built on a first block whose create the node does not hold waits
+/// for the create. The create arrives, and releases it at once, but the
+/// first block is judged only later, as owed work: that judgement's commit
+/// merges the block, with no other arrival and no sweep.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.waiting")]
+fn a_block_on_a_waiting_first_block_merges_when_a_later_judgement_counts_the_create() {
+    workers::block_on(async {
+        let peer = peer().await;
+        let node = &peer.node;
+        let (first, first_bytes) = peer.block(1, "created", 1, &[], None).await;
+        let doc = db::block::builder::derive_doc_id(&first);
+        assert!(peer.merge(&first, &first_bytes, &doc, 1).await.is_merged());
+        let (c, created) = op(
+            node,
+            1,
+            ActionBody::Create(CreateBody {
+                object: doc.clone(),
+                collection: node.collection.clone(),
+                links: vec![],
+            }),
+            &[],
+        );
+        let (next, next_bytes) = peer.block(1, "next", 2, &[first], Some(&[c])).await;
+        let held_back = peer.merge(&next, &next_bytes, &doc, 1).await;
+        assert!(
+            matches!(
+                &held_back,
+                MergeOutcome::Skipped {
+                    terminal: false,
+                    ..
+                }
+            ),
+            "{held_back:?}"
+        );
+
+        let received = node
+            .db
+            .receive_relationship_operations(&node.policy, vec![created])
+            .await
+            .unwrap();
+        assert_eq!(received.stored, [c]);
+        peer.handler
+            .release_access(&received.stored, std::slice::from_ref(&doc), &[])
+            .await;
+        assert_eq!(
+            peer.handler.deferred_composites(),
+            1,
+            "its first block still waits for a judgement"
+        );
+        assert_eq!(peer.heads(&doc).await, vec![first]);
+
+        node.db.drain_document_judgements().await.unwrap();
+        peer.merged_later(&next).await;
+        assert_eq!(peer.heads(&doc).await, vec![next]);
+        assert_eq!(peer.name(&doc).await.as_deref(), Some("next"));
+    })
+    .unwrap()
+}
+
+/// A revocation by an actor who may not revoke is kept, refused, and
+/// withdraws nothing: it owes no document of the policy a judgement. The
+/// owner's own revocation owes every one.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.refused_withdrawal")]
+fn a_refused_revocation_owes_no_document_a_judgement() {
+    workers::block_on(async {
+        let peer = peer().await;
+        let node = &peer.node;
+        let (_, c, doc) = owned_document(&peer).await;
+        let (g, granted) = op(node, 1, ActionBody::Grant(admin(&doc, 2)), &[c]);
+        node.db
+            .receive_relationship_operations(&node.policy, vec![granted])
+            .await
+            .unwrap();
+        node.db.drain_document_judgements().await.unwrap();
+        assert_eq!(node.db.documents_owed_judgement("Users").await.unwrap(), 0);
+
+        let (r, refused) = op(node, 3, ActionBody::Revoke(admin(&doc, 2)), &[g]);
+        let received = node
+            .db
+            .receive_relationship_operations(&node.policy, vec![refused])
+            .await
+            .unwrap();
+        assert_eq!(received.stored, [r], "it is kept");
+        assert_eq!(state_of(node, &r).await, acp::OperationState::Refused);
+        assert_eq!(state_of(node, &g).await, acp::OperationState::Valid);
+        assert_eq!(
+            node.db.documents_owed_judgement("Users").await.unwrap(),
+            0,
+            "a refused revocation owes nothing"
+        );
+
+        let (_, revoked) = op(node, 1, ActionBody::Revoke(admin(&doc, 2)), &[g]);
+        node.db
+            .receive_relationship_operations(&node.policy, vec![revoked])
+            .await
+            .unwrap();
+        assert_eq!(node.db.documents_owed_judgement("Users").await.unwrap(), 1);
     })
     .unwrap()
 }

@@ -17,6 +17,7 @@ mod keys;
 pub(crate) mod owed;
 mod rebuild;
 mod record;
+mod release;
 mod settle;
 mod wait;
 mod write;

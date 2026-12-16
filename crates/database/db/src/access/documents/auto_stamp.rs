@@ -25,6 +25,7 @@ use query::prepared::PreparedInputMemo;
 use storage::corekv::{AppendLog, Store};
 
 use super::error::{DocumentError, Result};
+use super::release::Release;
 use super::settle::{settle, Incoming};
 use crate::access::relationships::{current, writing_heads, Stores};
 use crate::access::signed::{signature_request, Signer};
@@ -101,6 +102,8 @@ pub(crate) struct Plan {
     context: RequestContext,
     author: String,
     requests: Requests,
+    /// Where a stamp that releases what waits on a document reports it.
+    release: Option<Release>,
     /// The signatures of the stamps on the heads the plan read.
     signatures: PreparedInputMemo,
 }
@@ -185,6 +188,7 @@ where
             context,
             author,
             requests: db.owed.requests.clone(),
+            release: db.local_commit_release().cloned(),
             signatures,
         }))
     }
@@ -283,6 +287,7 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
                     se_key: None,
                 },
                 Some(&plan.requests),
+                plan.release.as_ref(),
             )
             .await?;
         }

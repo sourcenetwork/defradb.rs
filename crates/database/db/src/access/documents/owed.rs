@@ -18,12 +18,13 @@ use storage::keys::document_judgement_log;
 use super::error::{DocumentError, Result};
 use super::judge::{documents, judge_document};
 use super::rebuild::{rebuild, Rebuilt, Views};
+use super::release::{release_on_commit, Release};
 use crate::access::relationships::Stores;
 use crate::collection::loader::load_collection_from_systemstore;
 use crate::database::DB;
 use crate::owed::{
-    drain_all, first_page, owe, Asks, Drive, Driven, Kind, Page, PageSize, Planned, Requests,
-    Target, Worked,
+    drain_all, first_page, owe, waiting, Asks, Drive, Driven, Kind, Page, PageSize, Planned,
+    Requests, Target, Worked,
 };
 
 /// The name document judgement targets carry.
@@ -126,6 +127,8 @@ pub(crate) struct Plan {
     /// Where a document whose state a verdict changed is announced, as an
     /// ordinary update, once the judgement commits.
     bus: Option<std::sync::Arc<dyn events::Bus>>,
+    /// Where a judgement that releases what waits on a document reports it.
+    release: Option<Release>,
 }
 
 impl<S> Kind<S> for DocumentJudgement
@@ -190,6 +193,7 @@ where
             requests: db.owed.requests.clone(),
             se_key: db.se_key().map(|key| zeroize::Zeroizing::new(key.to_vec())),
             bus: db.event_bus().cloned(),
+            release: db.local_commit_release().cloned(),
         }))
     }
 
@@ -230,6 +234,7 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
                 continue;
             };
             let judged = judge_document(&stores, &policy.id, &doc_id).await?;
+            release_on_commit(&systemstore, plan.release.as_ref(), &judged, &doc_id).await?;
             if judged.changed() || super::rebuild::waiting(&systemstore, &doc_id).await? {
                 let outcome = rebuild(
                     &Views::of(&systemstore),
@@ -334,5 +339,26 @@ where
     /// but what fails.
     pub async fn drain_document_judgements(&self) -> Result<()> {
         drain_all(self, Arc::new(DocumentJudgement)).await
+    }
+
+    /// How many documents of the collection named `collection` are owed a
+    /// judgement now.
+    pub async fn documents_owed_judgement(&self, collection: &str) -> Result<usize> {
+        let Some(collection) = self.get_collection(collection)? else {
+            return Ok(0);
+        };
+        let snapshot = self.new_txn(true).await?;
+        let owed = async {
+            let datastore = snapshot.datastore()?;
+            waiting(
+                &datastore,
+                &document_judgement_log(collection.resolved_root_id()),
+            )
+            .await
+            .map_err(|e| crate::Error::Other(e.to_string()))
+        }
+        .await;
+        let _ = snapshot.discard();
+        Ok(owed?.len())
     }
 }
