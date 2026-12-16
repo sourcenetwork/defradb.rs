@@ -138,6 +138,49 @@ jobs:
               core.info(`re-ran ${workflow} run ${found.id}`);
             }
 
+  # One failed job ejects a merge-queue entry, but Merge gate waits for every job,
+  # so the rest of the run kept building for nothing. This watches the run on a
+  # hosted runner and cancels it at the first failed job; Merge gate then fails and
+  # ejects the entry, and queue-failure-labels.yml still labels the failed jobs.
+  queue-fail-fast:
+    name: Stop at the first failure
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const self = 'Stop at the first failure';
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+            for (;;) {
+              try {
+                const jobs = (await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+                  ...context.repo, run_id: context.runId, attempt_number: attempt, per_page: 100,
+                })).filter((j) => j.name !== self);
+                // A job waiting on its needs is not listed until they finish, so every
+                // listed job being done says nothing; Merge gate runs last, whatever failed.
+                if (jobs.some((j) => j.name === 'Merge gate' && j.status === 'completed')) return;
+                // A job past its timeout-minutes ends cancelled, not timed_out. Nothing
+                // else cancels one job of a queue run: removing the entry cancels this job too.
+                const failed = jobs.filter((j) => ['failure', 'timed_out', 'cancelled'].includes(j.conclusion));
+                if (failed.length) {
+                  core.notice(`${failed.map((j) => j.name).join(', ')} failed; cancelling the rest of the run`, { title: 'Queue entry failed' });
+                  await github.rest.actions.cancelWorkflowRun({ ...context.repo, run_id: context.runId });
+                  return;
+                }
+              } catch (error) {
+                // The run already ended: nothing left to stop.
+                if (error.status === 409) return;
+                // A failed call stops nothing: the next poll tries again.
+                core.warning(`watching this run failed (${error.status ?? error.message}); retrying`);
+              }
+              await sleep(30 * 1000);
+            }
+
   ci-scope:
     name: CI scope
     needs: approval
@@ -310,7 +353,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts
       - run: python3 .github/scripts/test-ci-timings.py
       - run: cargo fmt --all -- --check
 

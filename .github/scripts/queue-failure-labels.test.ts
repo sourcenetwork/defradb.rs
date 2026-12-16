@@ -193,3 +193,13 @@ test("only the labels whose own job passed are removed", async () => {
   });
   expect(calls.removed).toEqual(["ci:integration"]);
 });
+
+test("a queue run cancelled at its first failure labels the failed job", async () => {
+  const calls = await run({
+    event: "merge_group",
+    conclusion: "cancelled",
+    head_branch: "gh-readonly-queue/main/pr-77-abc",
+    jobs: [{ name: "Integration (linux)", conclusion: "failure" }, { name: "Testo (cli)", conclusion: "cancelled" }],
+  });
+  expect(calls.added).toEqual([["ci:integration"]]);
+});

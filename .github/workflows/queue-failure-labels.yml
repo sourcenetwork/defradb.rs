@@ -19,8 +19,10 @@ permissions:
 jobs:
   label:
     name: Update queue failure labels
+    # ci.yml's queue-fail-fast cancels a queue run at its first failed job, so a
+    # cancelled queue run is read too; one cancelled for any other reason has no failed job.
     if: >-
-      (github.event.workflow_run.event == 'merge_group' && github.event.workflow_run.conclusion == 'failure') ||
+      (github.event.workflow_run.event == 'merge_group' && contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)) ||
       (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     steps:
@@ -46,7 +48,7 @@ jobs:
             ];
             const labelsFor = (list) => [...new Set(list.flatMap((j) => rules.filter(([re]) => re.test(j.name)).map(([, l]) => l)))];
 
-            if (run.event === 'merge_group' && run.conclusion === 'failure') {
+            if (run.event === 'merge_group' && ['failure', 'cancelled'].includes(run.conclusion)) {
               const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
                 ...context.repo, run_id: run.id, attempt_number: run.run_attempt,
               });
