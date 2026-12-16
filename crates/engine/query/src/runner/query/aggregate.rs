@@ -367,10 +367,12 @@ where
         let fetcher_arc = FetcherWrapper::new(fetcher);
         let collections: Vec<CollectionVersion> =
             collections_map.values().map(|c| (**c).clone()).collect();
+        let function_fields = self.function_fields_of(&filter_select).await;
 
         let mut planner = Planner::new(collections)
             .with_query_limits(self.query_limits)
             .with_fetcher(Arc::new(fetcher_arc))
+            .with_function_fields(function_fields)
             .with_acp(self.acp.clone(), identity)
             .with_dac_bypass(self.context().dac_bypass())
             .with_strict_access(self.context().strict_access_reads())
