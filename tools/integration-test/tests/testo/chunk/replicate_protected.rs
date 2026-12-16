@@ -3,7 +3,7 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, ConnectPeers,
-    GenesisReadAccessSpec, NewNode, Request, SyncDocs, WaitForPeersEvents,
+    GenesisReadAccessSpec, NewNode, ObserveAccessWaits, Request, SyncDocs, WaitForPeersEvents,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -27,8 +27,8 @@ const CLIENTS: &[ClientType] = &[ClientType::InProcess];
 /// binding of a key to its document are not settled).
 const ENCRYPTED: &str = "encrypted documents under a document policy are not exchanged between nodes yet (acp1.5: key release and key-to-document binding are out of stage 6)";
 
-/// Why the plain forms wait.
-const CHUNK_WAIT: &str = "a peer's chunk of a protected parent is decided against the parent's owner and writers when it arrives, but under acp1.5 the parent's create reaches the receiver through the policy exchange, often after the chunk, and a chunk is not held back until the parent's create counts: chunks go missing on the receiver depending on arrival order (acp1.5 stage 6 left the chunk wait)";
+/// Why the plain form of the signer scenario waits.
+const SHARED_GRANT: &str = "the scenario needs Bob to be an updater on db1 only, but under acp1.5 Alice's grant of updater to Bob on db1 is a signed operation of the article's relationship log, which the policy exchange carries to db0: db0 lets Bob update the article too, so it rightly merges his text and chunks (defra.acp.exchange.converge)";
 
 const POLICY: &str = r#"
 name: Test Policy
@@ -309,12 +309,13 @@ fn peer_chunk_requires_parent_update_permission(encrypted: bool) {
     actions.extend((0..PARAGRAPHS).map(db0_has_no_commits_of_bob));
     let mut case = without_default_node(actions);
     case.client_types = Some(CLIENTS);
-    case.skip = Some(if encrypted { ENCRYPTED } else { CHUNK_WAIT });
+    case.skip = Some(if encrypted { ENCRYPTED } else { SHARED_GRANT });
     case.execute();
 }
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.replicate.protected")]
+#[mantra_macros::req_test("defra.acp.exchange.chunks")]
 fn a_chunk_that_arrives_before_its_parent_merges_when_the_parent_arrives() {
     let alice = body(PARAGRAPHS, "plans");
     let mut actions = alice_writes_on_db0(false);
@@ -326,7 +327,6 @@ fn a_chunk_that_arrives_before_its_parent_merges_when_the_parent_arrives() {
     ]);
     let mut case = without_default_node(actions);
     case.client_types = Some(CLIENTS);
-    case.skip = Some(CHUNK_WAIT);
     case.execute();
 }
 
@@ -344,5 +344,55 @@ fn an_encrypted_protected_chunk_merges_after_its_parent() {
     let mut case = without_default_node(actions);
     case.client_types = Some(CLIENTS);
     case.skip = Some(ENCRYPTED);
+    case.execute();
+}
+
+/// `node`'s count of received items held back so far, captured as `held`.
+fn held_so_far(node: &str) -> Actions {
+    ObserveAccessWaits {
+        common: Common {
+            capture: captures([("held", "/held")]),
+            ..on(node, None)
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `node` held back more received items since `held_so_far`.
+fn held_more(node: &str) -> Actions {
+    ObserveAccessWaits {
+        expected_data: json!({ "held": m::not(m::r("held")) }),
+        common: on(node, None),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// Alice's chunks reach `db1` before her article: they wait, are not shown,
+/// and are merged once the article arrives and its create counts there,
+/// whether the create arrived before the article's first block or after it.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.chunks")]
+fn a_chunk_waits_while_its_parent_does_not_count() {
+    let alice = body(PARAGRAPHS, "plans");
+    let mut actions = alice_writes_on_db0(false);
+    actions.extend([
+        capture_chunks(),
+        held_so_far("db1"),
+        sync(CHUNKS, alice_chunks(), "db1"),
+        held_more("db1"),
+        Request {
+            request: format!("query {{ {CHUNKS} {{ text }} }}").into(),
+            expected_data: json!({ CHUNKS: [] }),
+            common: on("db1", Some(ALICE)),
+            ..Default::default()
+        }
+        .into(),
+        sync("Article", vec![Text::reference("article")], "db1"),
+        alice_sees("db1", &alice),
+    ]);
+    let mut case = without_default_node(actions);
+    case.client_types = Some(CLIENTS);
     case.execute();
 }

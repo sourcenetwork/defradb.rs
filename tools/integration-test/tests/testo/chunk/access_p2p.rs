@@ -14,7 +14,6 @@ use super::support::{body, chunk_texts_are, eventually, on, CHUNKS};
 
 const OWNER: u64 = 2;
 
-const CHUNK_WAIT: &str = "a peer's chunk of a protected parent is decided against the parent's owner and writers when it arrives, but under acp1.5 the parent's create reaches the receiver through the policy exchange, often after the chunk, and a chunk is not held back until the parent's create counts: chunks go missing on the receiver depending on arrival order (acp1.5 stage 6 left the chunk wait)";
 const STRANGER: u64 = 3;
 
 fn with_identity(mut common: Common, seed: u64) -> Common {
@@ -207,6 +206,5 @@ fn a_peer_gets_chunk_blocks_only_for_parents_its_node_can_read() {
     // sign its own policy and collection on both nodes: over HTTP or the CLI
     // each node attests them, so each defines a policy of its own.
     case.client_types = Some(&[ClientType::InProcess]);
-    case.skip = Some(CHUNK_WAIT);
     case.execute();
 }
