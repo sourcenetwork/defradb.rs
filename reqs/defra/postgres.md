@@ -12,3 +12,10 @@ AVG returns Float8 and must not reject valid finite inputs merely because their 
 An aggregate window call fails with `unsupported SQL: aggregate window functions are not supported in HAVING queries`. Invalid aggregate arity fails with `unsupported SQL: aggregate functions require exactly one argument`. A non-Boolean HAVING fails with `argument of HAVING must be type boolean`. A non-finite numeric literal fails with `numeric value out of range: <literal>`. No error response may be mistaken for a successful empty result: successful queries retain RowDescription and CommandComplete even with no rows.
 
 A prepared HAVING query can describe an unbound numeric threshold and returns the same projected names and types that execution uses after binding it. Describing the query does not execute the predicate or consume any groups.
+
+# `defra.postgres.group.join.having`: HAVING filters complete joined groups
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::having::join::grouped_joins_keep_count_and_group_identity"]
+
+Inner and left joins apply the aggregate HAVING semantics above to complete joined groups before output pagination. COUNT(column) excludes null-extended left-join cells, COUNT(DISTINCT expression) deduplicates its non-null values, and FILTER and expression arguments retain their meanings. Grouping by input columns, output aliases, positions or supported scalar expressions keeps the correct source occurrence, even when labels repeat. HAVING can refer to an unprojected aggregate, and SUM, AVG, MIN and MAX use their actual joined values instead of the row count. Errors have the same SQLSTATE and exact text as single-table HAVING queries.

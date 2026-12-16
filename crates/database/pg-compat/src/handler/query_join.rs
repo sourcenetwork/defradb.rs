@@ -1,4 +1,5 @@
 mod bind;
+mod having;
 
 use std::sync::Arc;
 

@@ -19,7 +19,7 @@ struct Group {
     states: Vec<Accumulator>,
 }
 
-pub(super) struct Plan {
+pub(in crate::handler) struct Plan {
     pub fields: Vec<FieldInfo>,
     keys: Vec<Expression>,
     aggregates: Vec<Aggregate>,

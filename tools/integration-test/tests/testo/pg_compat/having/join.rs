@@ -1,0 +1,95 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct Joined;
+
+impl Action for Joined {
+    type TState = State;
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        state
+            .block_on(edge.spawn(run_session(edge.clone(), *self)))
+            .unwrap();
+    }
+}
+
+impl Session for Joined {
+    type Output = ();
+    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+        sql(&mut client, "CREATE TABLE Persons (id TEXT, name TEXT)").await?;
+        sql(
+            &mut client,
+            "CREATE TABLE Orders (owner TEXT, amount INTEGER)",
+        )
+        .await?;
+        sql(
+            &mut client,
+            "INSERT INTO Persons (id,name) VALUES ('u1','Alice'),('u2','Bob'),('u3','Cara')",
+        )
+        .await?;
+        sql(
+            &mut client,
+            "INSERT INTO Orders (owner,amount) VALUES ('u1',10),('u1',20),('u2',30)",
+        )
+        .await?;
+        let join = "FROM Persons p LEFT JOIN Orders o ON p.id=o.owner";
+        prepared(
+            &mut client,
+            &format!("SELECT p.name,COUNT(*) {join} GROUP BY p.name HAVING COUNT(*)>$1"),
+            &["name", "count"],
+            &[25, 20],
+            &[&[Some("Alice"), Some("2")]],
+        )
+        .await?;
+        for group in ["p.name", "1", "user_name", "p.name,1"] {
+            let text=format!("SELECT p.name AS user_name,COUNT(*) AS n {join} GROUP BY {group} HAVING COUNT(*)>1 LIMIT 1");
+            let response = rows(&mut client, &text, &[&[Some("Alice"), Some("2")]]).await?;
+            assert_eq!(response.labels, ["user_name", "n"]);
+        }
+        rows(&mut client,&format!("SELECT p.name,COUNT(*),COUNT(o.owner) {join} GROUP BY p.name HAVING COUNT(o.owner)=0"),&[&[Some("Cara"),Some("1"),Some("0")]]).await?;
+        rows(&mut client,&format!("SELECT p.name,COUNT(DISTINCT o.owner) {join} GROUP BY p.name HAVING COUNT(DISTINCT o.owner)>1"),&[]).await?;
+        rows(&mut client,&format!("SELECT p.name,COUNT(DISTINCT o.owner) {join} GROUP BY p.name HAVING COUNT(DISTINCT o.owner)=1 ORDER BY p.name"),&[&[Some("Alice"),Some("1")],&[Some("Bob"),Some("1")]]).await?;
+        rows(&mut client,&format!("SELECT p.name,COUNT(CASE WHEN o.amount>10 THEN 1 END),COUNT(NULL) {join} GROUP BY p.name HAVING COUNT(*)>1"),&[&[Some("Alice"),Some("1"),Some("0")]]).await?;
+        rows(&mut client,&format!("SELECT p.name,SUM(o.amount),AVG(o.amount),MIN(o.amount),MAX(o.amount) {join} GROUP BY p.name HAVING SUM(o.amount)>20 ORDER BY p.name"),&[&[Some("Alice"),Some("30"),Some("15.0"),Some("10"),Some("20")],&[Some("Bob"),Some("30"),Some("30.0"),Some("30"),Some("30")]]).await?;
+        rows(&mut client,&format!("SELECT p.name,COUNT(*) {join} GROUP BY p.name HAVING COUNT(*) FILTER (WHERE o.amount>15)=1 ORDER BY p.name"),&[&[Some("Alice"),Some("2")],&[Some("Bob"),Some("1")]]).await?;
+        rows(&mut client,&format!("SELECT LOWER(p.name) AS who,COUNT(*) {join} GROUP BY LOWER(p.name) HAVING COUNT(*)>1"),&[&[Some("alice"),Some("2")]]).await?;
+        rows(
+            &mut client,
+            &format!("SELECT p.name AS x,COUNT(*) AS x {join} GROUP BY p.name HAVING COUNT(*)>1"),
+            &[&[Some("Alice"), Some("2")]],
+        )
+        .await?;
+        rows(&mut client,&format!("SELECT p.name,COUNT(*) {join} GROUP BY p.name HAVING SUM(o.amount)>0 ORDER BY p.name LIMIT 1 OFFSET 1"),&[&[Some("Bob"),Some("1")]]).await?;
+        rows(
+            &mut client,
+            &format!("SELECT p.name,COUNT(*) {join} GROUP BY p.name HAVING SUM(o.amount)>40"),
+            &[],
+        )
+        .await?;
+        rows(&mut client,&format!("SELECT p.name,COUNT(*) {join} WHERE o.amount>15 GROUP BY p.name HAVING COUNT(*)=1 ORDER BY p.name"),&[&[Some("Alice"),Some("1")],&[Some("Bob"),Some("1")]]).await?;
+        let response = query(
+            &mut client,
+            &format!("SELECT p.name,COUNT(*) {join} GROUP BY p.name HAVING COUNT(*) OVER ()>1"),
+        )
+        .await?;
+        assert_eq!(
+            response.error,
+            Some((
+                "42601".into(),
+                "unsupported SQL: aggregate window functions are not supported in HAVING queries"
+                    .into()
+            ))
+        );
+        assert_eq!(response.kinds, b"EZ");
+        Ok(())
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.postgres.group.join.having")]
+fn grouped_joins_keep_count_and_group_identity() {
+    testo::action::execute::<State, Joined, Joined>(
+        State::default(),
+        &[ActionInstance::Sync(Joined)],
+    );
+}

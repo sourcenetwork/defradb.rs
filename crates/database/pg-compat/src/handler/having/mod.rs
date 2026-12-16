@@ -2,7 +2,7 @@ mod aggregate;
 mod average;
 mod bind;
 mod expression;
-mod plan;
+pub(super) mod plan;
 mod value;
 
 use crate::identifier::FoldedIdent as _;
@@ -58,6 +58,11 @@ impl DefraQueryHandler {
     }
 
     pub(super) async fn describe_having(&self, query: &Query) -> PgWireResult<Vec<FieldInfo>> {
+        if let SetExpr::Select(select) = query.body.as_ref() {
+            if crate::bridge::join::has_joins(select) {
+                return self.describe_join_having(query).await;
+            }
+        }
         let (_, inputs) = self.having_inputs(query).await?;
         Plan::describe(query, &inputs)
     }
@@ -68,6 +73,11 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
+        if let SetExpr::Select(select) = query.body.as_ref() {
+            if crate::bridge::join::has_joins(select) {
+                return self.handle_join_having(query, txn_id, caller).await;
+            }
+        }
         let (table, inputs) = self.having_inputs(query).await?;
         let mut plan = Plan::bind(query, &inputs)?;
         let slots = plan.input_slots();

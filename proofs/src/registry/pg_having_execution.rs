@@ -9,7 +9,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/pg-compat/src/handler/having/bind.rs Binder::expression; crates/database/pg-compat/src/handler/having/aggregate.rs Aggregate::accumulate; crates/database/pg-compat/src/handler/having/plan.rs Plan::finish",
         model_ref: "PgHavingExecution.tla; MC_PgHavingExecution_{Green,Red_*}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/pg_compat/having.rs implicit_groups_keep_expression_identity, grouped_values_are_filtered_before_pagination",
+        bound_by: "tools/integration-test/tests/testo/pg_compat/having.rs implicit_groups_keep_expression_identity, grouped_values_are_filtered_before_pagination; tools/integration-test/tests/testo/pg_compat/having/join.rs grouped_joins_keep_count_and_group_identity",
     },
     Property {
         family: "Postgres HAVING execution",
@@ -18,6 +18,6 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/pg-compat/src/handler/having/bind.rs Binder::expression, Binder::function; crates/database/pg-compat/src/handler/having/aggregate.rs Aggregate::accumulate; crates/database/pg-compat/src/handler/having/value.rs compare, key, truth; crates/database/pg-compat/src/handler/having/plan.rs Plan::describe, Plan::finish",
         model_ref: "PgHavingExecution (lake build)",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/pg_compat/having.rs implicit_groups_keep_expression_identity, grouped_values_are_filtered_before_pagination",
+        bound_by: "tools/integration-test/tests/testo/pg_compat/having.rs implicit_groups_keep_expression_identity, grouped_values_are_filtered_before_pagination; tools/integration-test/tests/testo/pg_compat/having/join.rs grouped_joins_keep_count_and_group_identity",
     },
 ];

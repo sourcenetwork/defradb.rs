@@ -2,6 +2,7 @@
 -- Nulls are removed before COUNT(column), and HAVING precedes the output window.
 -- Rust: crates/database/pg-compat/src/handler/having/aggregate.rs accumulate.
 -- Rust: crates/database/pg-compat/src/handler/having/plan.rs finish.
+-- Joined paths use the same values through crates/database/pg-compat/src/handler/query_join/having.rs.
 import Lean.Elab.Tactic.Omega -- Check exact integer order without floating conversion.
 namespace PgHavingExecution -- Keep these SQL laws together.
 -- An expression identity includes its argument, distinct flag and filter.
