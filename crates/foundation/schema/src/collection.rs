@@ -187,6 +187,15 @@ pub struct CollectionVersion {
     #[serde(rename = "IsBranchable", default)]
     pub is_branchable: bool,
 
+    /// Whether this collection is restricted to this node. Left out when it
+    /// is false, so a shared collection's description is what Go's is.
+    #[serde(
+        rename = "IsLocal",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_local: bool,
+
     /// Whether this collection exists only as embedded child objects
     #[serde(rename = "IsEmbeddedOnly", default)]
     pub is_embedded_only: bool,
@@ -282,6 +291,7 @@ impl CollectionVersion {
             downsample_source: None,
             retention_max_depth: None,
             is_branchable: false,
+            is_local: false,
             is_embedded_only: false,
             is_placeholder: false,
             vector_embeddings: Vec::new(),
@@ -398,6 +408,12 @@ impl CollectionVersion {
     /// Mark as branchable (history tracked as verifiable entity).
     pub fn as_branchable(mut self) -> Self {
         self.is_branchable = true;
+        self
+    }
+
+    /// Mark as local-only (never replicated).
+    pub fn as_local(mut self) -> Self {
+        self.is_local = true;
         self
     }
 

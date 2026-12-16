@@ -582,12 +582,15 @@ impl crate::database::DB {
         {
             return Ok(Some(c));
         }
-        // Search all stored versions (including inactive)
-        let all_versions = self.get_all_collection_versions().await?;
-        Ok(all_versions
-            .into_iter()
-            .find(|v| v.version_id == version_id)
-            .map(|schema| Collection::new(schema, self.crdts().clone())))
+        // Inactive versions are stored under a key that names the version.
+        let txn = self.new_txn(true).await?;
+        let stored = {
+            let systemstore = txn.systemstore()?;
+            crate::definition::loader::get_collection_by_version_id(&systemstore, version_id)
+                .await?
+        };
+        let _ = txn.discard();
+        Ok(stored.map(|schema| Collection::new(schema, self.crdts().clone())))
     }
 
     /// Get the active collection versions, from the in-memory cache.
@@ -816,7 +819,7 @@ impl crate::database::DB {
         );
 
         // Validate: no documents exist
-        if target_schema.is_active {
+        if target_schema.is_active || target_schema.is_local {
             let has_data = self
                 .collection_has_data_with_txn(txn, &target_schema)
                 .await?;
@@ -825,6 +828,10 @@ impl crate::database::DB {
                     "cannot delete a collection that has documents, first delete the documents and then delete the version".to_string(),
                 ));
             }
+        }
+
+        if target_schema.is_local && is_deleting_last_local_version {
+            super::local_history::clear_local_history(txn, &target_schema).await?;
         }
 
         // Perform the actual deletion
@@ -1266,13 +1273,14 @@ impl crate::database::DB {
 
             let prefix = if version.query.is_some() {
                 // View: check view cache prefix using short ID
-                storage::keys::datastore::ViewCacheKey::collection_prefix(version.root_id)
+                storage::keys::datastore::ViewCacheKey::collection_prefix(
+                    version.resolved_root_id(),
+                )
             } else {
-                // Regular collection: check document prefix
-                format!("/d/{}/", version.collection_id).as_bytes().to_vec()
+                format!("/d/{}/", version.collection_id).into_bytes()
             };
 
-            let opts = IterOptions::new().with_prefix(prefix);
+            let opts = IterOptions::new().with_validation(true).with_prefix(prefix);
             let mut iter = datastore.iterator(opts).await.map_err(Error::from)?;
             let has_any = iter.next().await.map_err(Error::Storage)?.is_some();
             iter.close().await.map_err(Error::Storage)?;

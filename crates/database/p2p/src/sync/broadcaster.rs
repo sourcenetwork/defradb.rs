@@ -20,6 +20,8 @@ use crate::transport::{MessageId, P2PTransport};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BroadcastResult {
+    /// The collection is local-only, so no network announcement was attempted.
+    LocalOnly,
     /// Both document and collection topics received the message.
     Success,
     /// Only the document topic received the message.

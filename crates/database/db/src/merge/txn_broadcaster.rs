@@ -233,6 +233,7 @@ async fn broadcast<B, T>(
                 doc_id: doc_id.clone(),
                 field_cids: vec![],
                 encryption_cids: vec![],
+                signature_cids: vec![],
             };
             log_broadcast_failure(
                 &broadcast_with_creator(
@@ -253,6 +254,7 @@ async fn broadcast<B, T>(
                     doc_id: String::new(),
                     field_cids: vec![],
                     encryption_cids: vec![],
+                    signature_cids: vec![],
                 };
                 log_broadcast_failure(
                     &broadcast_with_creator(

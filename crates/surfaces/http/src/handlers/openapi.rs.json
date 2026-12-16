@@ -330,6 +330,9 @@
           "IsEmbeddedOnly": {
             "type": "boolean"
           },
+          "IsLocal": {
+            "type": "boolean"
+          },
           "IsMaterialized": {
             "type": "boolean"
           },

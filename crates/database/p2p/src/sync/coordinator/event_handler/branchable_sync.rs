@@ -52,6 +52,24 @@ where
         request: crate::message::BranchableSyncRequest,
         token: Option<T::ResponseToken>,
     ) -> Result<()> {
+        if self.collection_is_local(&request.collection_id) {
+            tracing::debug!(
+                peer_id = %peer_id,
+                collection_id = %request.collection_id,
+                "Refusing BranchableSync heads for local-only collection"
+            );
+            return self
+                .send_branchable_sync_reply(
+                    &peer_id,
+                    token,
+                    BranchableSyncReply::success(
+                        &request.message_id,
+                        &request.collection_id,
+                        Vec::new(),
+                    ),
+                )
+                .await;
+        }
         self.check_access_str(peer_id.as_str(), &request.collection_id)
             .await?;
 

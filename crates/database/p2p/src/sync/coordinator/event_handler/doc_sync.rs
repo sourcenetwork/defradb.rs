@@ -59,15 +59,16 @@ where
         doc_id: &str,
         heads: Vec<Cid>,
     ) -> Vec<Cid> {
-        if self.access.access_mode.is_open() {
-            return heads;
-        }
-
+        let open = self.access.access_mode.is_open();
         let mut authorized = Vec::with_capacity(heads.len());
         for cid in heads {
             let block_data = match self.manager.blockstore().get(&cid).await {
                 Ok(Some(data)) => data,
                 Ok(None) => {
+                    if open {
+                        authorized.push(cid);
+                        continue;
+                    }
                     tracing::debug!(
                         peer_id = %peer_id,
                         doc_id = %doc_id,
@@ -88,7 +89,12 @@ where
                 }
             };
 
-            let Some(collection_id) = block_context_from_data(&block_data).collection_id else {
+            let Some(collection_version_id) = block_context_from_data(&block_data).collection_id
+            else {
+                if open {
+                    authorized.push(cid);
+                    continue;
+                }
                 tracing::debug!(
                     peer_id = %peer_id,
                     doc_id = %doc_id,
@@ -98,14 +104,32 @@ where
                 continue;
             };
 
+            if self
+                .collection_version_is_local(&collection_version_id)
+                .await
+            {
+                tracing::debug!(
+                    peer_id = %peer_id,
+                    doc_id = %doc_id,
+                    cid = %cid,
+                    collection_version_id = %collection_version_id,
+                    "Skipping DocSync head for local-only collection"
+                );
+                continue;
+            }
+            if open {
+                authorized.push(cid);
+                continue;
+            }
+
             let is_collection_replicator = self
                 .authorizer
-                .peer_authorized_for_collection(peer_id.as_str(), &collection_id)
+                .peer_authorized_for_collection(peer_id.as_str(), &collection_version_id)
                 .await;
             let is_collection_subscriber = self
                 .access
                 .peer_state
-                .peer_subscribed_to_collection(peer_id.as_str(), &collection_id);
+                .peer_subscribed_to_collection(peer_id.as_str(), &collection_version_id);
             let is_connected_peer = self.access.peer_state.is_connected(peer_id.as_str());
 
             if is_connected_peer || is_collection_replicator || is_collection_subscriber {
@@ -115,7 +139,7 @@ where
                     peer_id = %peer_id,
                     doc_id = %doc_id,
                     cid = %cid,
-                    collection_id = %collection_id,
+                    collection_version_id = %collection_version_id,
                     is_connected_peer,
                     is_collection_replicator,
                     is_collection_subscriber,

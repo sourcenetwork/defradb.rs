@@ -24,8 +24,8 @@ impl ReceiveGate for SignedOnly {
         _doc_id: &str,
         _head: &[u8],
         _blocks: &dyn GateBlocks,
-    ) -> bool {
-        true
+    ) -> crate::error::Result<bool> {
+        Ok(true)
     }
 
     async fn refusal(
@@ -53,6 +53,22 @@ fn coordinator(
         .collections
         .insert_live(COLLECTION);
     coordinator
+}
+
+/// A gate whose catalog read fails, so it can neither allow nor refuse.
+struct Unavailable;
+
+#[async_trait]
+impl ReceiveGate for Unavailable {
+    async fn allows(
+        &self,
+        _collection_id: &str,
+        _doc_id: &str,
+        _head: &[u8],
+        _blocks: &dyn GateBlocks,
+    ) -> crate::error::Result<bool> {
+        Err(Error::ReceiveGateUnavailable("catalog read failed".into()))
+    }
 }
 
 fn request(cid: Cid, block: Vec<u8>) -> PushLogRequest {
@@ -218,4 +234,61 @@ async fn a_gossip_head_refused_as_unsigned_is_dropped_and_counted() {
     assert_eq!(refused_count(&coordinator).await, 1);
     assert!(kept_nothing(&coordinator, &head_cid).await);
     assert!(coordinator.runtime.transport.pushlog_replies().is_empty());
+}
+
+/// A gate that cannot decide still answers its sender: the error goes back
+/// as a document failure on both push streams, so the push stays retryable
+/// instead of being dropped with the reply token.
+#[nuclei::test(threads = 0)]
+async fn an_undecided_gate_answers_both_push_streams() {
+    let (coordinator, _events) = create_test_coordinator(
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(PeerStateTracker::new()),
+    );
+    coordinator.set_receive_gate(Arc::new(Unavailable));
+    coordinator
+        .subscriptions
+        .collections
+        .insert_live(COLLECTION);
+    let ((head_cid, head), _) = gated_document();
+
+    let two_stream = coordinator
+        .handle_transport_event(two_stream(head_cid, head.clone()))
+        .await;
+    assert!(
+        matches!(two_stream, Err(Error::ReceiveGateUnavailable(_))),
+        "{two_stream:?}"
+    );
+    let replies = coordinator.runtime.transport.two_stream_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0].err_message.as_deref(),
+        Some("receive gate unavailable: catalog read failed")
+    );
+    assert!(replies[0].signature.is_some(), "the failure is signed");
+
+    let pushlog = coordinator
+        .handle_transport_event(TransportEvent::PushLogRequest {
+            peer_id: random_peer_id(),
+            request: request(head_cid, head),
+            token: 0,
+        })
+        .await;
+    assert!(
+        matches!(pushlog, Err(Error::ReceiveGateUnavailable(_))),
+        "{pushlog:?}"
+    );
+    let replies = coordinator.runtime.transport.pushlog_replies();
+    assert_eq!(replies.len(), 2, "both streams are answered");
+    assert_eq!(
+        replies[1].err_message.as_deref(),
+        Some("receive gate unavailable: catalog read failed")
+    );
+    assert_eq!(
+        coordinator.sync_status().await.unsigned_documents_refused,
+        0,
+        "a gate that cannot decide counts no refusal"
+    );
+    assert!(kept_nothing(&coordinator, &head_cid).await);
 }

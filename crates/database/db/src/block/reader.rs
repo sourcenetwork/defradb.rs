@@ -138,5 +138,6 @@ pub async fn read_latest_composite_block(
         doc_id: doc_id.to_string(),
         field_cids: vec![],
         encryption_cids: vec![],
+        signature_cids: vec![],
     })
 }

@@ -240,7 +240,27 @@ impl crate::database::DB {
             )
             .await?;
 
+            if collection.schema().is_local {
+                crate::block::cleanup::deny_dag(&blockstore, &systemstore, &block_cids).await?;
+            }
             if collection.schema().is_branchable {
+                let collection_blocks = crate::block::heads::live_collection_heads(
+                    &headstore,
+                    collection.resolved_root_id(),
+                )
+                .await?
+                .live;
+                if collection.schema().is_local {
+                    crate::block::cleanup::deny_dag(&blockstore, &systemstore, &collection_blocks)
+                        .await?;
+                }
+                crate::block::cleanup::drop_dag_signature_owners(
+                    &blockstore,
+                    &systemstore,
+                    &collection_blocks,
+                    aliases,
+                )
+                .await?;
                 crate::block::cleanup::drop_dag_owners(
                     &blockstore,
                     &systemstore,

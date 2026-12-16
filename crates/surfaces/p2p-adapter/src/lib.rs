@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 
 #[cfg(feature = "pinc")]
 mod bootstrap;
+mod collection_policy;
 #[cfg(feature = "pinc")]
 mod doc_sync;
 pub mod manage;
@@ -55,6 +56,7 @@ mod transport_version_syncer;
 mod compiled_query_sharing;
 #[cfg(feature = "pinc")]
 pub use bootstrap::{bootstrap_dials, BootstrapDials};
+pub use collection_policy::DbCollectionReplicationPolicy;
 #[cfg(feature = "pinc")]
 pub use compiled_query_sharing::spawn_compiled_query_sharing;
 pub use peer_details::PeerPushRetries;
@@ -269,6 +271,25 @@ where
         pairs.extend(stored);
     }
     info.set_chunk_sources(pairs);
+    Ok(())
+}
+
+/// Reject explicitly named local-only collections. An empty selection means
+/// "all replicable collections", so it never reaches this check.
+pub fn reject_explicit_local_collections(
+    pusher: Option<&Arc<dyn TransportDocPusher>>,
+    names: &[String],
+) -> P2PResult<()> {
+    let Some(pusher) = pusher else {
+        return Ok(());
+    };
+    for name in names {
+        if pusher.collection_is_local(name)? {
+            return Err(P2PError::invalid_input(format!(
+                "collection is local-only. Name: {name}"
+            )));
+        }
+    }
     Ok(())
 }
 

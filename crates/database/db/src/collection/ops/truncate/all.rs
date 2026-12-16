@@ -193,6 +193,27 @@ impl crate::database::DB {
                 })?;
             crate::document_projection::project_document(&(datastore), collection.name(), &doc_id)
                 .await?;
+            let collection_blocks = crate::block::heads::live_collection_heads(
+                &headstore,
+                collection.resolved_root_id(),
+            )
+            .await?
+            .live;
+            if collection.schema().is_local {
+                let roots: Vec<_> = collection_blocks
+                    .iter()
+                    .chain(&block_cids)
+                    .copied()
+                    .collect();
+                crate::block::cleanup::deny_dag(&blockstore, &systemstore, &roots).await?;
+            }
+            crate::block::cleanup::drop_dag_signature_owners(
+                &blockstore,
+                &systemstore,
+                &collection_blocks,
+                std::slice::from_ref(&doc_id),
+            )
+            .await?;
             crate::block::cleanup::delete_owned_dag(
                 &blockstore,
                 &systemstore,
@@ -352,7 +373,7 @@ impl crate::database::DB {
         )
         .await?;
 
-        crate::block::cleanup::delete_owned_dag(&blockstore, &systemstore, &block_cids, "").await?;
+        crate::block::cleanup::delete_unowned_dag(&blockstore, &systemstore, &block_cids).await?;
 
         for prefix in ["/d/", "/del/", "/v/"] {
             delete_prefix(&datastore, format!("{prefix}{collection_id}/").into_bytes()).await?;

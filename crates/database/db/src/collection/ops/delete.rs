@@ -57,6 +57,16 @@ impl crate::database::DB {
         let version_id = collection.version_id().to_string();
         let collection_id = collection.collection_id().to_string();
 
+        if collection.schema().is_local
+            && self
+                .collection_has_data_with_txn(txn, collection.schema())
+                .await?
+        {
+            return Err(Error::InvalidPatch(
+                "cannot delete a collection that has documents, first delete the documents and then delete the version".into(),
+            ));
+        }
+
         let systemstore = txn.systemstore()?;
 
         // 1. Delete the full schema from /collection/id/{version_id}
@@ -100,6 +110,9 @@ impl crate::database::DB {
         }
         remaining.close().await.map_err(Error::Storage)?;
         if !has_other_version {
+            if collection.schema().is_local {
+                super::local_history::clear_local_history(txn, collection.schema()).await?;
+            }
             let ids = [collection_id.clone()];
             self.clear_collection_relations_in_txn(txn.acpstore()?, &ids)
                 .await?;

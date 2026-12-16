@@ -249,6 +249,12 @@ where
         self.query_to_root.remove(&query_id)
     }
 
+    /// Return the root CID associated with a block-sync query without
+    /// consuming the registration.
+    pub fn query_root(&self, query_id: QueryId) -> Option<Cid> {
+        self.query_to_root.get(&query_id)
+    }
+
     /// Store a block received via block sync and check if pending DAGs can now proceed.
     ///
     /// This is called when blocks are fetched during block synchronization.

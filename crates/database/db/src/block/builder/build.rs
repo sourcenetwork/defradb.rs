@@ -133,5 +133,6 @@ where
         doc_id: derive_doc_id(&composite_cid),
         field_cids,
         encryption_cids: vec![],
+        signature_cids: vec![],
     })
 }
