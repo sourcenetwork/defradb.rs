@@ -45,6 +45,9 @@ mod bm25 {
     mod simple;
 }
 mod cyclic_fragments;
+mod docid_bitmap;
+mod docid_bitmap_lifecycle;
+mod docid_bitmap_patch;
 mod exact_sum;
 mod export_directive;
 mod float_json_boundary;

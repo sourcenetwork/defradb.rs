@@ -67,6 +67,34 @@ where
         collection: &Arc<CollectionVersion>,
         identity: Option<Did>,
     ) -> Result<JsonValue> {
+        let count_only = matches!(
+            select.fields.as_slice(),
+            [Requestable::Aggregate(agg)]
+                if matches!(agg.aggregate_type, crate::mapper::AggregateType::Count)
+                    && agg.targets.as_slice().iter().all(|target| {
+                        target.filter.is_none()
+                            && target.limit.is_none()
+                            && target.order.is_none()
+                            && target.group_by.is_none()
+                    })
+        ) && select.filter.is_none()
+            && select.limit.is_none()
+            && select.doc_ids.is_none()
+            && select.cid.is_none()
+            && !select.show_deleted
+            && collection.query.is_none()
+            && collection.policy.is_none()
+            // The flag is read from the version the planner already holds: an
+            // unflagged collection must not pay a transaction and a lookup for
+            // a count it will scan anyway.
+            && collection.docid_bitmap
+            && self.app_read_check(identity.clone(), collection).is_none();
+        if count_only {
+            if let Some(count) = fetcher.count_all_live(&select.collection_name).await? {
+                return Ok(JsonValue::Number(count.into()));
+            }
+        }
+
         // Fetch all documents from the collection
         let docs = fetcher.get_all(&select.collection_name).await?;
 

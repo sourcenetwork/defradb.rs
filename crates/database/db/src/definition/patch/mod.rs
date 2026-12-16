@@ -8,6 +8,7 @@
 //! validated together before each changed collection is stored.
 
 mod added;
+mod docid_bitmap;
 pub(crate) mod embedding_switch;
 mod in_place;
 mod outcome;
@@ -21,6 +22,7 @@ mod version;
 #[path = "../../../tests/definition/patch_publication.rs"]
 mod patch_publication;
 
+use self::docid_bitmap::apply_docid_bitmap_to_every_version;
 use self::store::VersionWriteOptions;
 use crate::collection::Collection;
 use crate::error::{Error, Result};
@@ -164,6 +166,7 @@ impl crate::database::DB {
         // field or collection an earlier operation added.
         let mut patched = versions.clone();
         let mut ops = Vec::with_capacity(raw.len());
+        let mut bitmap_versions = RapidHashSet::default();
         let registered_names = {
             let systemstore = txn.systemstore()?;
             crate::collection::ops::registered_collection_names(&systemstore).await?
@@ -206,11 +209,15 @@ impl crate::database::DB {
             }
             let (raw_op, op) = (std::slice::from_ref(raw_op), std::slice::from_ref(&op));
             validate::check_operation(&raw_op[0], &op[0], &patched)?;
-            patched = patch_slop::apply_patch(&Value::Array(op.to_vec()), &patched)
+            let next = patch_slop::apply_patch(&Value::Array(op.to_vec()), &patched)
                 .map_err(|e| without_substituted_ids(e, raw_op, op))?;
+            docid_bitmap::track(&op[0], &patched, &next, &mut bitmap_versions);
+            patched = next;
             ops.push(op[0].clone());
         }
 
+        let disabled_roots =
+            apply_docid_bitmap_to_every_version(&mut patched, &versions, &bitmap_versions)?;
         let explicitly_active = explicitly_activated(&ops);
         let explicitly_bound = explicitly_bound(&ops);
         let mut new_versions = Vec::with_capacity(patched.len());
@@ -241,6 +248,14 @@ impl crate::database::DB {
                     new_versions.push(new_schema);
                 }
             }
+        }
+        // A patch that turns the bitmap off deletes the root's value and its
+        // built marker now, in the patch's transaction: a count from the next
+        // request on checks the flag and scans. Enabling only takes effect at
+        // the next open, which rebuilds the bitmap before any writer exists.
+        for collection_short_id in disabled_roots {
+            let datastore = txn.datastore()?;
+            let _ = crate::docid::bitmap::disable(&datastore, collection_short_id).await?;
         }
         let present: RapidHashSet<&str> = new_versions
             .iter()

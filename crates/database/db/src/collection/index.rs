@@ -36,6 +36,8 @@ impl Collection {
             .on_document_create(datastore, doc, doc_short_id, &self.def)
             .await?;
 
+        crate::docid::bitmap::add(datastore, self.schema(), doc_short_id).await?;
+
         crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
             .await?;
 
@@ -266,6 +268,8 @@ impl Collection {
             .set(&deleted_key, &[DELETED_MARKER])
             .await
             .map_err(Error::from)?;
+
+        crate::docid::bitmap::remove(datastore, self.schema(), doc_short_id).await?;
 
         // Update indexes (remove from indexes since doc is now "deleted")
         index_manager

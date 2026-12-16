@@ -103,6 +103,14 @@ impl crate::database::DB {
             let ids = [collection_id.clone()];
             self.clear_collection_relations_in_txn(txn.acpstore()?, &ids)
                 .await?;
+            // The root's bitmap and built marker go with its last version: the
+            // short ID comes from the collection ID, which comes from the name,
+            // so a later add of the same schema reuses the root.
+            crate::docid::bitmap::disable(
+                &txn.datastore()?,
+                collection.schema().resolved_root_id(),
+            )
+            .await?;
         }
 
         crate::document_projection::project_document(&(txn.datastore()?), name, "").await?;
