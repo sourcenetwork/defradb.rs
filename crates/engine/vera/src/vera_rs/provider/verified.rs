@@ -115,8 +115,19 @@ impl Pace for WallPace<'_> {
     }
 
     async fn fresh(&self, within: Duration) -> bool {
+        let start = Instant::now();
         let next = self.heads.latest_height().saturating_add(1);
-        self.heads.wait_for_height(next, within).await.is_ok()
+        let refresh = self.heads.refresh_local_home();
+        let timeout = nuclei::time::sleep(within);
+        match futures::future::select(std::pin::pin!(refresh), std::pin::pin!(timeout)).await {
+            futures::future::Either::Left((Ok(_), _)) => true,
+            futures::future::Either::Left((Err(_), _)) => self
+                .heads
+                .wait_for_height(next, within.saturating_sub(start.elapsed()))
+                .await
+                .is_ok(),
+            futures::future::Either::Right(_) => false,
+        }
     }
 }
 
@@ -124,7 +135,7 @@ impl Pace for WallPace<'_> {
 /// [`ATTEMPTS`] times in all, and while the node answers it is busy or the
 /// revision `heads` holds is stale, for at most [`BUSY_PATIENCE`]; any other
 /// outcome is returned as it is.
-pub(super) async fn verified<T, E, F, Fut>(heads: &HeaderChain, read: F) -> Result<T, E>
+pub(in crate::vera_rs) async fn verified<T, E, F, Fut>(heads: &HeaderChain, read: F) -> Result<T, E>
 where
     E: AsRef<dyn Error + Send + Sync + 'static> + Display,
     F: VerifiedCallback<T, E, Fut>,
@@ -174,7 +185,9 @@ where
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ProofReadError {
+pub(in crate::vera_rs) enum ProofReadError {
+    #[error("{0}")]
+    Current(#[from] acp_light_client::CurrentRecordError),
     #[error("{0}")]
     Provider(#[from] crate::ProviderError),
     #[error("{0}")]
@@ -212,6 +225,7 @@ impl ProofReadError {
 impl AsRef<dyn Error + Send + Sync> for ProofReadError {
     fn as_ref(&self) -> &(dyn Error + Send + Sync + 'static) {
         match self {
+            Self::Current(error) => error,
             Self::Provider(error) => error,
             Self::Assignment(error) => error,
             Self::Permission(error) => error,
@@ -274,7 +288,8 @@ where
     !has_rpc_transport_error(error.as_ref()) && error.to_string().starts_with(OVERTAKEN)
 }
 
-pub(super) trait VerifiedCallback<T, E, Fut>: FnMut() -> Fut
+pub(in crate::vera_rs) trait VerifiedCallback<T, E, Fut>:
+    FnMut() -> Fut
 where
     Fut: Future<Output = Result<T, E>>,
 {
@@ -357,8 +372,8 @@ impl RootCacheSync for AcpLightClient {
 
     fn certified_term(&self) -> u64 {
         self.header_chain()
-            .term_certificate()
-            .map_or(0, |certificate| certificate.change.term)
+            .certified_term_change()
+            .map_or(0, |certificate| certificate.term)
     }
 
     fn invalidate_stale(&self, current_root: B256) {

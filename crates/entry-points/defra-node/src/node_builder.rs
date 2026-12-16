@@ -382,6 +382,17 @@ impl NodeBuilder {
         self
     }
 
+    /// Configure remote Vera ACP with an operator-pinned ML-DSA transition.
+    #[cfg(feature = "vera")]
+    pub fn with_vera_transition(
+        mut self,
+        config: crate::VeraConfig,
+        finality: crate::Mldsa65FinalityConfig,
+    ) -> Self {
+        self.config.document_acp = DocumentAcpConfig::VeraTransition(config, finality);
+        self
+    }
+
     /// Use a document ACP provider the host built, for example one over a
     /// Vera node it runs itself. The node wires it as it wires
     /// [`with_vera`](Self::with_vera): verified access decisions without
@@ -933,7 +944,9 @@ impl NodeBuilder {
                 // without the management routes answers 503.
                 let server = server.with_purge_arc(node.purge.clone());
                 match http_cfg.collection_management {
-                    true => server.with_collection_mgmt_arc(collections),
+                    true => server
+                        .with_collection_mgmt_arc(collections)
+                        .with_purge_arc(node.purge.clone()),
                     false => server,
                 }
             };

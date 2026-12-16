@@ -128,18 +128,17 @@ fn open_with_steps(
 /// when there is no store yet or its files are sealed: only this release
 /// seals them, and it never writes wrapper values.
 fn look(path: &Path, engine: &Options) -> Result<Option<Db>> {
-    match std::fs::read_dir(path) {
-        Ok(entries) => {
-            if entries.into_iter().next().is_none() {
-                return Ok(None);
-            }
-        }
+    // Embedders can place their own metadata in the data directory before
+    // creating the database. Only the engine manifest identifies a store.
+    let manifest = path.join("MANIFEST");
+    match std::fs::symlink_metadata(&manifest) {
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(Error::Io(
                 crate::corekv::IoFailure::from(error).with_context(format!(
-                    "failed to read the store folder '{}'",
-                    path.display()
+                    "failed to inspect the store manifest '{}'",
+                    manifest.display()
                 )),
             ))
         }
