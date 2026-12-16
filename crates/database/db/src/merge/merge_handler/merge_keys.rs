@@ -16,7 +16,6 @@ use defra_core::merge::BlockMetadata;
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 use zeroize::Zeroizing;
 
 use super::{DbMergeHandler, RetryDecryptionKeys};
@@ -27,9 +26,8 @@ pub(crate) type MergeKeyAnswer = Result<Zeroizing<[u8; 32]>, kms::Error>;
 /// The answers fetched for one merge, by encryption CID.
 pub(crate) type PreparedMergeKeys = Arc<HopscotchMap<Cid, MergeKeyAnswer, RandomState>>;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// The encryption CIDs merging `block` decrypts with, each once. A link

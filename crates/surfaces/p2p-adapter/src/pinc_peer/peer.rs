@@ -17,9 +17,9 @@ use crate::{
     P2POperations, PincP2PAdapter, TransportDocPusher,
 };
 
-pub type PincBlockstore<S> = blockstore::DefraBlockstore<S>;
-pub type PincCoordinator<S> = defra_pinc::PincSyncCoordinator<PincBlockstore<S>>;
-pub type PincReplicationStack<S> = db::merge::ReplicationStack<S, PincBlockstore<S>, PincTransport>;
+pub type PincBlockstore = blockstore::DefraBlockstore;
+pub type PincCoordinator = defra_pinc::PincSyncCoordinator<PincBlockstore>;
+pub type PincReplicationStack = db::merge::ReplicationStack<PincBlockstore, PincTransport>;
 
 /// A non-default sync value is an explicit coordinator choice; otherwise the
 /// endpoint timeout, which the node configuration fills, is authoritative.
@@ -55,13 +55,10 @@ pub struct PincManageChannel {
 }
 
 /// A running pinc peer. Stop it with [`PincPeerShutdown::shutdown`].
-pub struct PincPeer<S>
-where
-    S: Store + 'static,
-{
+pub struct PincPeer {
     pub transport: PincTransport,
-    pub coordinator: Arc<PincCoordinator<S>>,
-    pub replication: PincReplicationStack<S>,
+    pub coordinator: Arc<PincCoordinator>,
+    pub replication: PincReplicationStack,
     pub doc_pusher: Arc<dyn TransportDocPusher>,
     pub ops: Arc<dyn P2POperations>,
     pub manage: PincManageChannel,
@@ -74,27 +71,28 @@ where
     se_correlator: p2p::SeQueryCorrelator,
 }
 
-impl<S> PincPeer<S>
-where
-    S: Store + 'static,
-{
+impl PincPeer {
     /// Binds the endpoint and starts every peer task on `config.edge`, so
     /// the caller may be on any thread or executor.
-    pub async fn start(
+    pub async fn start<S>(
         store: Arc<S>,
-        database: Arc<db::DB<S>>,
+        database: Arc<db::DB>,
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
-    ) -> crate::Result<Self> {
+    ) -> crate::Result<Self>
+    where
+        S: Store + 'static,
+    {
         let edge = config.edge.clone();
+        let store = Arc::new(storage::DynStore::from_arc(store));
         edge.spawn(Self::assemble(store, database, event_bus, config))
             .await
             .map_err(crate::Error::PeerStart)?
     }
 
     async fn assemble(
-        store: Arc<S>,
-        database: Arc<db::DB<S>>,
+        store: Arc<storage::DynStore>,
+        database: Arc<db::DB>,
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
     ) -> crate::Result<Self> {

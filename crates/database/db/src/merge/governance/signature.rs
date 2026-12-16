@@ -1,6 +1,5 @@
 use cid::Cid;
 use defra_core::block::Block;
-use storage::corekv::Store;
 
 use crate::merge::merge_handler::{verify_signature_data, DbMergeHandler, MergeError};
 
@@ -17,9 +16,8 @@ pub enum SignatureStatus {
     NotHeld(Cid),
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// A storage read failure is an error, not an invalid signature, so it

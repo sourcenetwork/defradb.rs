@@ -1,7 +1,6 @@
 //! Whether a replicator peer has acknowledged a document's current heads.
 
 use document::DocID;
-use storage::corekv::Store;
 use storage::stores::Peerstore;
 
 use crate::merge::push_docs_common::{load_collection_head_cids, load_latest_composite_head_cids};
@@ -16,15 +15,12 @@ use crate::DB;
 /// again; a missing document is never acknowledged. The scope is the one
 /// [`p2p::ReplicatorInfo::ack_scope`] gives the push, so a filtered replicator
 /// is read per document even for a `@branchable` collection.
-pub async fn replication_acknowledged<S>(
-    db: &DB<S>,
+pub async fn replication_acknowledged(
+    db: &DB,
     peer_id: &str,
     collection_name: &str,
     doc_ids: &[String],
-) -> crate::Result<Vec<bool>>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<Vec<bool>> {
     Ok(acknowledged_heads(
         db,
         peer_id,
@@ -38,15 +34,12 @@ where
 /// Checks only the selected documents' current composite heads, including in
 /// branchable collections. Selective replay does not acknowledge unrelated
 /// collection heads.
-pub async fn document_heads_acknowledged<S>(
-    db: &DB<S>,
+pub async fn document_heads_acknowledged(
+    db: &DB,
     peer_id: &str,
     collection_name: &str,
     doc_ids: &[String],
-) -> crate::Result<Vec<bool>>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<Vec<bool>> {
     Ok(acknowledged_heads(
         db,
         peer_id,
@@ -64,16 +57,13 @@ enum AcknowledgmentScope {
     Document,
 }
 
-async fn acknowledged_heads<S>(
-    db: &DB<S>,
+async fn acknowledged_heads(
+    db: &DB,
     peer_id: &str,
     collection_name: &str,
     doc_ids: &[String],
     scope: AcknowledgmentScope,
-) -> Result<Vec<bool>, String>
-where
-    S: Store + 'static,
-{
+) -> Result<Vec<bool>, String> {
     let collection = db
         .get_collection(collection_name)
         .map_err(|error| error.to_string())?
@@ -88,7 +78,7 @@ where
     let branchable = collection.schema().is_branchable;
     let scope = match scope {
         AcknowledgmentScope::Document => p2p::AckScope::Document,
-        AcknowledgmentScope::Pushed => match Peerstore::<S>::replicator_in(&peerstore, peer_id)
+        AcknowledgmentScope::Pushed => match Peerstore::replicator_in(&peerstore, peer_id)
             .await
             .map_err(|error| error.to_string())?
         {
@@ -104,10 +94,9 @@ where
                 .await
                 .map_err(|error| error.to_string())?;
         let current = sorted(load_collection_head_cids(&headstore, short_id).await?);
-        let acked =
-            Peerstore::<S>::acknowledged_heads_in(&peerstore, peer_id, &collection_id, true)
-                .await
-                .map_err(|error| error.to_string())?;
+        let acked = Peerstore::acknowledged_heads_in(&peerstore, peer_id, &collection_id, true)
+            .await
+            .map_err(|error| error.to_string())?;
         Some(acked == Some(current))
     } else {
         None
@@ -133,14 +122,10 @@ where
         }
         let current =
             sorted(load_latest_composite_head_cids(&headstore, &blockstore, doc_short_id).await);
-        let acked = Peerstore::<S>::acknowledged_heads_in(
-            &peerstore,
-            peer_id,
-            &canonical.to_string(),
-            false,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+        let acked =
+            Peerstore::acknowledged_heads_in(&peerstore, peer_id, &canonical.to_string(), false)
+                .await
+                .map_err(|error| error.to_string())?;
         acknowledged.push(acked == Some(current));
     }
     Ok(acknowledged)

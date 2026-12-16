@@ -9,7 +9,7 @@ use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::{Block, CrdtDelta};
 use document::DocID;
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 use storage::keys::doc_id_index::encode_doc_short_id;
 use storage::keys::{
     DataStoreKey, HeadstoreDocKey, HeadstorePriorityKey, InstanceType, PrimaryDataStoreKey,
@@ -34,10 +34,7 @@ struct LegacyDocument {
     owned_block_cids: RapidHashSet<Cid>,
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Upgrade pre-v0.16 document storage to the genesis-CID/short-ID layout.
     ///
     /// Every key rewrite, identity mapping, ACP rewrite, and index rebuild is

@@ -3,7 +3,6 @@
 use datastore::NamespaceView;
 use document::{Document, NormalValue};
 use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD};
-use storage::corekv::Store;
 
 use crate::chunk::peer_delete::{parent_state, ParentState};
 use crate::chunk::sync::ChunkCollection;
@@ -14,16 +13,13 @@ use crate::index::IndexManager;
 
 /// Why a peer's new, unencrypted chunk is dropped, or `None` when it is stored.
 // A merge makes any dropped chunk a later text needs, so dropping loses nothing.
-pub(crate) async fn create_is_stale<S>(
-    db: &DB<S>,
+pub(crate) async fn create_is_stale(
+    db: &DB,
     datastore: &NamespaceView,
     systemstore: &NamespaceView,
     chunks_col: &Collection,
     chunk: &Document,
-) -> Result<Option<&'static str>>
-where
-    S: Store,
-{
+) -> Result<Option<&'static str>> {
     let (Some(NormalValue::String(parent_id)), Some(NormalValue::String(hash))) = (
         chunk.get(CHUNK_SOURCE_ID_FIELD),
         chunk.get(CHUNK_HASH_FIELD),

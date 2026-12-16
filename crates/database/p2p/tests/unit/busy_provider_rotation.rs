@@ -2,7 +2,7 @@ use super::*;
 use crate::sync::manager::BlockSyncCompletionTracker;
 
 struct Fixture {
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
     root: Cid,
     child: Cid,
     completions: BlockSyncCompletionTracker,

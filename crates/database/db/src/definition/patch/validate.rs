@@ -7,7 +7,6 @@ use crate::txn::DbTxn;
 use rapidhash::RapidHashMap;
 use schema::{CollectionVersion, FieldKind, ScalarKind};
 use serde_json::Value;
-use storage::corekv::Store;
 
 const VERSION_ID: &str = "VersionID";
 const FIELDS: &str = "Fields";
@@ -50,10 +49,7 @@ pub(super) fn check_operation(
 /// are the CIDs of blocks already in the blockstore, so a version the
 /// patch adds under an ID it made up is refused. Stored versions always
 /// pass, so only added ones are checked; placeholders have no block.
-pub(super) async fn check_added_ids<S>(txn: &DbTxn<S>, version: &CollectionVersion) -> Result<()>
-where
-    S: Store,
-{
+pub(super) async fn check_added_ids(txn: &DbTxn, version: &CollectionVersion) -> Result<()> {
     if version.is_placeholder {
         return Ok(());
     }

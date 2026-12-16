@@ -7,10 +7,7 @@ use db::{AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry, LensedA
 use query::{QueryExecutor, QueryRequest, QueryRunner};
 use std::sync::Arc;
 
-type Runner = QueryRunner<
-    LensedAutoCommitFetcher<storage::RegolithStore>,
-    DbTransactionRegistry<storage::RegolithStore>,
->;
+type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
 
 /// A node with a KMS and the `Secrets` collection, and a runner over it.
 async fn node() -> (super::kms::Fixture, Runner) {

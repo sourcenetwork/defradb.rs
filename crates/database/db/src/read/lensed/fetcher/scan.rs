@@ -4,7 +4,6 @@ use rapidhash::{HashSetExt, RapidHashSet};
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
-use storage::corekv::Store;
 use storage::index::IndexIterator;
 
 use crate::collection::loader::get_collection_with_lazy_load_query;
@@ -14,10 +13,7 @@ use crate::read::seek::apply_cursor_seek_to_iterator;
 
 use super::LensedDocFetcher;
 
-impl<S> LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedDocFetcher {
     /// Count the index entries `params` would visit, stopping at `cap`.
     pub(super) async fn estimate_index_scan_inner(
         &self,

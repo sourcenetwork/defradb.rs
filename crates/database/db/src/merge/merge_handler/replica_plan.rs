@@ -5,9 +5,8 @@
 use super::*;
 use crate::merge::replica::ReplicaStep;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Plan one frame before its transaction opens. A genesis is judged by

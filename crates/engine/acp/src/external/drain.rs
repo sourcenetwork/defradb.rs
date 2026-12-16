@@ -22,7 +22,6 @@
 //! [`recover_marked`]: ExternalDocumentAcp::recover_marked
 
 use rapidhash::{HashSetExt, RapidHashSet};
-use storage::corekv::Store;
 
 use super::settle::{object_of, Handled, ObjectKey, Step, Write};
 use super::ExternalDocumentAcp;
@@ -42,10 +41,7 @@ fn submission(error: Error) -> Submission {
     }
 }
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl ExternalDocumentAcp {
     /// Decide `change`, found marked in flight, by what the provider knows
     /// of its request. `None` when it is to be sent again, its mark
     /// cleared; else what became of it.

@@ -39,11 +39,8 @@ pub(super) struct IndexCreation<'name> {
 }
 
 /// One attempt of [`DB::define_index`]'s definition change.
-struct DefineIndexAttempt<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+struct DefineIndexAttempt {
+    db: Arc<DB>,
     collection: Option<Collection>,
     collection_name: String,
     name: Option<String>,
@@ -52,10 +49,7 @@ where
     context: Option<RequestContext>,
 }
 
-impl<S> RetryAttemptFn for DefineIndexAttempt<S>
-where
-    S: Store + 'static,
-{
+impl RetryAttemptFn for DefineIndexAttempt {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;
@@ -136,10 +130,7 @@ where
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Create an index of `kind` over `fields` on `collection_name`, then
     /// index every document the collection already holds. A missing or empty
     /// `name` is generated.
@@ -159,10 +150,7 @@ where
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
+    ) -> Result<IndexDescription> {
         let (index, lease, plan) = self
             .define_index(collection_name, name, fields, kind)
             .await?;
@@ -179,10 +167,7 @@ where
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
+    ) -> Result<IndexDescription> {
         let (index, lease, plan) = self
             .define_index(collection_name, name, fields, kind)
             .await?;
@@ -211,10 +196,7 @@ where
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
+    ) -> Result<IndexDescription> {
         let (index, lease, plan) = self
             .define_index_inner(Some(context), collection_name, name, fields, kind)
             .await?;
@@ -228,10 +210,7 @@ where
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
+    ) -> Result<IndexDescription> {
         let (index, lease, plan) = self
             .define_index_inner(Some(context), collection_name, name, fields, kind)
             .await?;
@@ -264,10 +243,7 @@ where
         collection_name: &str,
         name: &str,
         fields: Vec<IndexedFieldDescription>,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
+    ) -> Result<IndexDescription> {
         self.ensure_ordinary_index_inner(None, collection_name, name, fields)
             .await
     }
@@ -280,10 +256,7 @@ where
         collection_name: &str,
         name: &str,
         fields: Vec<IndexedFieldDescription>,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
+    ) -> Result<IndexDescription> {
         self.ensure_ordinary_index_inner(Some(context), collection_name, name, fields)
             .await
     }
@@ -294,10 +267,7 @@ where
         collection_name: &str,
         name: &str,
         fields: Vec<IndexedFieldDescription>,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
+    ) -> Result<IndexDescription> {
         if name.is_empty() {
             if let Some(context) = context {
                 let target = self.get_collection(collection_name)?;
@@ -357,10 +327,7 @@ where
         index: IndexDescription,
         lease: ActionExecutionLease,
         plan: BackfillPlan,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
+    ) -> Result<IndexDescription> {
         let db = Arc::clone(self);
         spawn_reported(self.pool(), "db::index_backfill", async move {
             db.backfill_index(lease, plan).await
@@ -376,10 +343,7 @@ where
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
-    ) -> Result<(IndexDescription, ActionExecutionLease, BackfillPlan)>
-    where
-        S: 'static,
-    {
+    ) -> Result<(IndexDescription, ActionExecutionLease, BackfillPlan)> {
         self.define_index_inner(None, collection_name, name, fields, kind)
             .await
     }
@@ -391,10 +355,7 @@ where
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
-    ) -> Result<(IndexDescription, ActionExecutionLease, BackfillPlan)>
-    where
-        S: 'static,
-    {
+    ) -> Result<(IndexDescription, ActionExecutionLease, BackfillPlan)> {
         let collection = if context.is_some() {
             self.get_collection(collection_name)?
         } else {
@@ -438,7 +399,7 @@ where
     /// hooks hold back ordered events.
     pub(super) async fn stage_index_definition(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection: &Collection,
         collection_name: &str,
         creation: IndexCreation<'_>,
@@ -570,7 +531,7 @@ where
     /// definition staged in `txn` when it has none.
     async fn reconcile_ordinary_index(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: Option<&RequestContext>,
         expected: Option<&Collection>,
         collection_name: &str,
@@ -645,11 +606,8 @@ where
     }
 }
 
-struct EnsureIndexAttempt<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+struct EnsureIndexAttempt {
+    db: Arc<DB>,
     collection_name: String,
     collection: Option<Collection>,
     name: String,
@@ -657,10 +615,7 @@ where
     context: Option<RequestContext>,
 }
 
-impl<S> RetryAttemptFn for EnsureIndexAttempt<S>
-where
-    S: Store + 'static,
-{
+impl RetryAttemptFn for EnsureIndexAttempt {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;

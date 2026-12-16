@@ -9,16 +9,12 @@ pub use error::ViewError;
 use defra_core::RequestContext;
 use identity::Did;
 use schema::{CollectionVersion, QuerySource};
-use storage::corekv::Store;
 
 use crate::DbTransactionRegistry;
 
 type Result<T> = std::result::Result<T, ViewError>;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// Go's `AddView`: the views `target_sdl` defines over the one source
     /// `source_query` selects, read through lens `transform` when it names
     /// one. In the transaction `context` carries if it carries one. Once the

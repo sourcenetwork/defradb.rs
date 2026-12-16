@@ -3,7 +3,6 @@
 use rapidhash::{HashSetExt, RapidHashSet};
 use schema::CollectionSelector;
 use schema::CollectionVersion;
-use storage::corekv::Store;
 
 use crate::error::{Error, Result};
 
@@ -129,10 +128,7 @@ pub(crate) fn selector_access_targets(
     targets
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// The committed collection versions `selector` picks for `context`'s
     /// caller, in Go's order (see [`CollectionSelector::select`]).
     pub async fn get_collections_as(

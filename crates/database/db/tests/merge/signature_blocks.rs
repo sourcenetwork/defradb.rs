@@ -22,7 +22,7 @@ use super::replicated::{log_collection_id, logs, merge, stored, LOG_SDL};
 async fn signed(
     mut block: Block,
     key: &crypto::Ed25519PrivateKey,
-    blockstore: &DefraBlockstore<RegolithStore>,
+    blockstore: &DefraBlockstore,
 ) -> (Cid, Vec<u8>, Cid) {
     let public_hex = hex::encode(key.public_key().raw());
     let signature = Signature::new(
