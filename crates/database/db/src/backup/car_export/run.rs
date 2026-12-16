@@ -445,7 +445,7 @@ async fn write_collections(
             CollectionHistory::Segmented(checkpoints) => {
                 for index in (0..checkpoints.len()).rev() {
                     for block in dag::segment(&snapshot.blocks, &checkpoints, index).await? {
-                        for (cid, bytes) in purged.before(&block.recorded).await? {
+                        for (cid, bytes) in purged.before(&block.recorded, output, None).await? {
                             output.push(writer.block(&cid, &bytes)?).await?;
                         }
                         if let Some(signature) = &block.signature {
@@ -461,7 +461,7 @@ async fn write_collections(
                         .await?;
                 for cid in order {
                     let recorded = dag::recorded(&snapshot.blocks, &cid).await?;
-                    for (cid, bytes) in purged.before(&recorded).await? {
+                    for (cid, bytes) in purged.before(&recorded, output, None).await? {
                         output.push(writer.block(&cid, &bytes)?).await?;
                     }
                     write_block(&snapshot.blocks, writer, output, &cid).await?;

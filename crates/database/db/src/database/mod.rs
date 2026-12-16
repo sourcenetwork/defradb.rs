@@ -83,9 +83,11 @@ pub struct DbOptions {
     /// [`DEFAULT_VECTOR_MEMORY_BUDGET`](crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET).
     pub vector_memory_budget: Option<u64>,
     /// Development mode, the node's `development` option: only then does the
-    /// database serve a dump, a backup export or import, or a lens read from
-    /// a file on the node's disk, whatever the caller. A store purge is the
-    /// node's, and its gate reads the same option where the node is built.
+    /// database serve a dump, a backup import, or a lens read from a file on
+    /// the node's disk, whatever the caller. A backup export needs it unless
+    /// node access control is enabled, where the caller's `backup-export`
+    /// permission decides instead. A store purge is the node's, and its gate
+    /// reads the same option where the node is built.
     pub development: bool,
 }
 
