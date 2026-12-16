@@ -18,6 +18,7 @@ use storage::corekv::{IterOptions, Store};
 use storage::RegolithStore;
 
 const BRANCHABLE_SDL: &str = "type Transcript @branchable { body: String }";
+const LOCAL_BRANCHABLE_SDL: &str = "type LocalTranscript @local @branchable { body: String }";
 
 fn branchable_schema() -> CollectionVersion {
     parsed(BRANCHABLE_SDL)
@@ -68,6 +69,37 @@ fn branchable_collection_writes_expose_collection_heads() {
             "a branchable collection with one committed document must expose \
          collection heads to BranchableSync; raw '/hc/' keys in the store: {raw:?}"
         );
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn local_only_collections_have_no_collection_heads() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), LOCAL_BRANCHABLE_SDL)
+            .await
+            .unwrap();
+
+        let mutator = AutoCommitMutator::new(db.clone());
+        let transcript = db
+            .get_collection("LocalTranscript")
+            .unwrap()
+            .unwrap()
+            .schema_arc();
+        let mut doc = Document::new(transcript);
+        doc.set("body", "private".to_string()).unwrap();
+        mutator.create("LocalTranscript", doc).await.unwrap();
+
+        let collection = db.get_collection("LocalTranscript").unwrap().unwrap();
+        let provider = DbHeadProvider::new(db);
+        let heads = provider
+            .get_collection_heads(collection.collection_id())
+            .await
+            .unwrap();
+        assert!(heads.is_empty());
     })
     .unwrap()
 }

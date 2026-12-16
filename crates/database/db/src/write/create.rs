@@ -316,13 +316,13 @@ pub(crate) async fn persist(
     )
     .await?;
     let collection_block = write_branchable_collection_block(
-        db,
+        stores.systemstore,
         collection_name,
         collection,
         stores.blockstore,
         stores.headstore,
         block_result.cid,
-        computed.doc_short_id,
+        &block_result.doc_id,
         context,
         inputs,
     )

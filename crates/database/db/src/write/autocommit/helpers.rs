@@ -9,13 +9,13 @@ use datastore::NamespaceView;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn write_branchable_collection_block(
-    _db: &crate::database::DB,
+    systemstore: &NamespaceView,
     collection_name: &str,
     collection: &Collection,
     blockstore: &NamespaceView,
     headstore: &NamespaceView,
     doc_cid: Cid,
-    _doc_short_id: u64,
+    doc_id: &str,
     context: &RequestContext,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
 ) -> query::error::Result<Option<(Cid, Bytes)>> {
@@ -23,7 +23,7 @@ pub(crate) async fn write_branchable_collection_block(
         return Ok(None);
     }
 
-    let written = write_collection_block_with_inputs(
+    let (cid, bytes) = write_collection_block_with_inputs(
         blockstore,
         headstore,
         collection.resolved_root_id(),
@@ -34,10 +34,32 @@ pub(crate) async fn write_branchable_collection_block(
         prepared_inputs,
     )
     .await
-    .map(Some)
     .map_err(|error| error.into_query_error_in(&format!("failed to write collection block for branchable mutation on collection {collection_name}")))?;
-
-    Ok(written)
+    let block = defra_core::Block::from_dag_cbor(&bytes)
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    if collection.schema().is_local {
+        crate::block::attribution::deny(systemstore, &cid)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    }
+    if let Some(owned) = block.signature.as_ref() {
+        crate::block::attribution::record_collection_signature(
+            systemstore,
+            owned,
+            collection.version_id(),
+        )
+        .await
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        if collection.schema().is_local {
+            crate::block::attribution::deny(systemstore, owned)
+                .await
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        }
+        crate::docid::map::set_block_doc_id_mapping(systemstore, &CidText::new(owned), doc_id)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    }
+    Ok(Some((cid, bytes)))
 }
 
 /// Persist a local UPDATE: write the document's changed parts and maintain
@@ -320,7 +342,7 @@ pub(crate) async fn register_created_doc(
         }
     }
 
-    register_block_doc_id_mappings(systemstore, block_result, doc_id_str).await?;
+    register_block_doc_id_mappings(systemstore, collection, block_result, doc_id_str).await?;
     crate::event::arrivals::record(systemstore, collection.resolved_root_id(), doc_id_str)
         .await
         .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
@@ -330,18 +352,24 @@ pub(crate) async fn register_created_doc(
 }
 
 /// Record block ownership (`/d/b/{cid}/{docID}`) for every block produced by
-/// a mutation: the composite, each field block, and each encryption block.
+/// a mutation: the composite, fields, encryption blocks, and detached signatures.
 pub(crate) async fn register_block_doc_id_mappings(
     systemstore: &NamespaceView,
+    collection: &Collection,
     block_result: &BlockResult,
     doc_id: &str,
 ) -> query::error::Result<()> {
-    let mut cids = Vec::with_capacity(1 + block_result.field_cids.len());
-    cids.push(block_result.cid);
-    cids.extend(block_result.field_cids.iter().copied());
-    cids.extend(block_result.encryption_cids.iter().copied());
-    for cid in cids {
-        crate::docid::map::set_block_doc_id_mapping(systemstore, &CidText::new(&cid), doc_id)
+    for cid in std::iter::once(&block_result.cid)
+        .chain(&block_result.field_cids)
+        .chain(&block_result.encryption_cids)
+        .chain(&block_result.signature_cids)
+    {
+        if collection.schema().is_local {
+            crate::block::attribution::deny(systemstore, cid)
+                .await
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        }
+        crate::docid::map::set_block_doc_id_mapping(systemstore, &CidText::new(cid), doc_id)
             .await
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
     }

@@ -477,7 +477,8 @@ where
                     .await
                 {
                     Ok(
-                        crate::sync::BroadcastResult::Success
+                        crate::sync::BroadcastResult::LocalOnly
+                        | crate::sync::BroadcastResult::Success
                         | crate::sync::BroadcastResult::NoSubscribers,
                     ) => {
                         // Both topics succeeded, or had no one to reach - nothing to report
@@ -1017,7 +1018,8 @@ where
                 .await
             {
                 Ok(
-                    crate::sync::BroadcastResult::Success
+                    crate::sync::BroadcastResult::LocalOnly
+                    | crate::sync::BroadcastResult::Success
                     | crate::sync::BroadcastResult::NoSubscribers,
                 ) => {}
                 Ok(crate::sync::BroadcastResult::PartialDocumentOnly {

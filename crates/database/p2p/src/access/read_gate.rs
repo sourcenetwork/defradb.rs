@@ -12,6 +12,7 @@ use crate::peer_identity::PeerIdentityResolver;
 pub struct BlockAcpMeta {
     pub collection_id: String,
     pub is_branchable: bool,
+    pub is_local: bool,
     pub policy: Option<(String, String)>,
     pub doc_ids: Vec<String>,
 }
@@ -20,6 +21,7 @@ pub struct BlockAcpMeta {
 pub enum BlockClass {
     Allow,
     Data(BlockAcpMeta),
+    Local,
     Deny,
 }
 
@@ -89,6 +91,13 @@ impl BlockClassifier for DefaultBlockClassifier {
 
         match DefraBlock::from_dag_cbor(data) {
             Ok(block) => {
+                if matches!(
+                    block.delta,
+                    defra_core::block::CrdtDelta::CollectionDefinition(ref payload)
+                        if payload.is_local
+                ) {
+                    return BlockClass::Local;
+                }
                 if block.delta.is_definition() {
                     return BlockClass::Allow;
                 }

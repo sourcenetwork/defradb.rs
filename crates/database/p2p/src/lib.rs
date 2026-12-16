@@ -74,9 +74,10 @@ pub use transport::{
 
 // Re-export sync types
 pub use sync::{
-    Broadcaster, CreateReplicatorResult, DagSync, DagSyncConfig, DagSyncState,
-    LoadReplicatorsResult, NeedsFetchData, PeerHistory, PeerStateTracker, PeerSummary,
-    ProcessQueue, SyncConfig, SyncCoordinator, SyncEvent, SyncManager, SyncPlan,
+    Broadcaster, CollectionReplicationPolicy, CreateReplicatorResult, DagSync, DagSyncConfig,
+    DagSyncState, LoadReplicatorsResult, NeedsFetchData, PeerHistory, PeerStateTracker,
+    PeerSummary, ProcessQueue, SharedCollectionReplicationPolicy, SyncConfig, SyncCoordinator,
+    SyncEvent, SyncManager, SyncPlan,
 };
 pub use sync::{
     BLOCK_SYNC_COMPLETION_WATCHDOG, CLOCK_ATTEMPT_QUANTUM, PENDING_RECOVERY_WORST_CASE_SECS,

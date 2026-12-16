@@ -285,6 +285,7 @@ where
                         max_car_serves,
                     )),
                     filter_matcher,
+                    collection_policy: regolith::sync::OnceCell::new(),
                 },
                 manager,
                 access: SyncAccessState {

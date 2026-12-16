@@ -139,6 +139,10 @@ where
         collection_id: &str,
         creator_override: Option<&str>,
     ) -> Result<BroadcastResult> {
+        if self.collection_is_local(collection_id) {
+            tracing::debug!(collection_id, "Skipping gossip for local-only collection");
+            return Ok(BroadcastResult::LocalOnly);
+        }
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
         let mut broadcast =
             Broadcaster::<T>::create_broadcast(cid, block, doc_id, collection_id, creator);
@@ -203,6 +207,13 @@ where
         collection_id: &str,
         creator_override: Option<&str>,
     ) -> Result<()> {
+        if self.collection_is_local(collection_id) {
+            tracing::debug!(
+                collection_id,
+                "Skipping replicator push for local-only collection"
+            );
+            return Ok(());
+        }
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
         self.admit_replicator_push(PendingPush {
             cid: *cid,
@@ -228,6 +239,13 @@ where
         document: &JsonValue,
         creator_override: Option<&str>,
     ) -> Result<()> {
+        if self.collection_is_local(collection_id) {
+            tracing::debug!(
+                collection_id,
+                "Skipping document push for local-only collection"
+            );
+            return Ok(());
+        }
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
         crate::model_trace!(Commit {
             doc: doc_id,
@@ -259,6 +277,15 @@ where
         parent_document: Option<&Arc<JsonValue>>,
         creator_override: Option<&str>,
     ) -> Result<()> {
+        if self.collection_is_local(collection_id) || self.collection_is_local(parent_collection_id)
+        {
+            tracing::debug!(
+                collection_id,
+                parent_collection_id,
+                "Skipping followed push for local-only collection"
+            );
+            return Ok(());
+        }
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
         crate::model_trace!(Commit {
             doc: doc_id,
@@ -278,6 +305,11 @@ where
     }
 
     async fn admit_replicator_push(&self, push: PendingPush) -> Result<()> {
+        if self.collection_is_local(&push.collection_id)
+            || self.collection_is_local(&push.decided_in)
+        {
+            return Ok(());
+        }
         // Register every peer/scope obligation before queueing. The bounded
         // backlog owns newest-head coalescing; a second debounce owner here
         // would hold every local commit open even with no replication peers.
@@ -450,6 +482,9 @@ where
         collection_id: &str,
         artifacts: Vec<SEArtifact>,
     ) {
+        if self.collection_is_local(collection_id) {
+            return;
+        }
         if artifacts.is_empty() {
             return;
         }
@@ -539,6 +574,9 @@ where
         artifacts: Vec<SEArtifact>,
         document: &JsonValue,
     ) {
+        if self.collection_is_local(collection_id) {
+            return;
+        }
         if artifacts.is_empty() {
             return;
         }

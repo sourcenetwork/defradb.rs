@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use cid::Cid;
+use crypto::{Key, PrivateKey};
 use db::{AutoCommitMutator, DB};
+use defra_core::signing::{SigningConfig, SigningKeyType};
 use document::{DocID, Document, NormalValue};
 use query::txn::TransactionRegistry;
 use query::DocMutator;
@@ -30,6 +32,36 @@ async fn create(db: &Arc<DB>, name: &str, age: i64) -> DocID {
     doc.set("age", NormalValue::Int(age)).unwrap();
     AutoCommitMutator::new(db.clone())
         .create("Users", doc)
+        .await
+        .unwrap()
+        .doc_id
+}
+
+fn signing() -> defra_core::RequestContext {
+    let key = crypto::generate_ed25519().unwrap();
+    let public_key = key.public_key();
+    defra_core::RequestContext::ambient().with_signing(Some(SigningConfig {
+        key_type: SigningKeyType::Ed25519,
+        private_key_bytes: key.raw_owned(),
+        public_key_bytes: public_key.raw_owned(),
+        public_key_hex: hex::encode(public_key.raw()),
+        remote_signer: None,
+        signing_authorization: None,
+    }))
+}
+
+async fn create_signed(
+    db: &Arc<DB>,
+    context: &defra_core::RequestContext,
+    name: &str,
+    age: i64,
+) -> DocID {
+    let mut doc = Document::new(users_schema());
+    doc.set("name", NormalValue::String(name.to_owned()))
+        .unwrap();
+    doc.set("age", NormalValue::Int(age)).unwrap();
+    AutoCommitMutator::new(db.clone())
+        .create_as(context, "Users", doc)
         .await
         .unwrap()
         .doc_id
@@ -136,6 +168,50 @@ fn purge_deletes_history_and_keeps_a_block_another_document_owns() {
             .await
             .unwrap();
         assert!(!held(&db, &shared[0]).await);
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.purge.history")]
+fn purge_drops_a_purged_document_from_a_shared_signature() {
+    workers::block_on(async {
+        let db = users().await;
+        let context = signing();
+        let alice = create_signed(&db, &context, "Alice", 40).await;
+        let carol = create_signed(&db, &context, "Alice", 7).await;
+        let shared: Vec<Cid> = history(&db, &alice)
+            .await
+            .intersection(&history(&db, &carol).await)
+            .copied()
+            .collect();
+        assert_eq!(shared.len(), 1, "the name block is shared");
+        let txn = db.new_txn(true).await.unwrap();
+        let bytes = txn
+            .blockstore()
+            .unwrap()
+            .get(&shared[0].to_bytes())
+            .await
+            .unwrap()
+            .expect("the shared field block is stored");
+        let signature = defra_core::Block::from_dag_cbor(&bytes)
+            .unwrap()
+            .signature
+            .expect("signed writes carry signatures");
+        let _ = txn.discard();
+        let before = owners(&db, &signature).await;
+        assert!(before.contains(&alice.to_string()));
+        assert!(before.contains(&carol.to_string()));
+
+        db.purge_by_doc_ids("Users", std::slice::from_ref(&alice), None)
+            .await
+            .unwrap();
+
+        assert_eq!(owners(&db, &signature).await, vec![carol.to_string()]);
+        assert!(
+            held(&db, &signature).await,
+            "Carol still needs the signature"
+        );
     })
     .unwrap()
 }
@@ -580,4 +656,63 @@ fn a_truncate_chunk_reruns_after_a_conflicting_owner_write() {
         }
     })
     .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.purge.history")]
+fn a_block_adopted_before_the_metadata_sweep_commits_is_kept() {
+    workers::block_on(async {
+        let db = users().await;
+        let alice = create(&db, "Alice", 40).await;
+        let bob = create(&db, "Bob", 20).await;
+        let adopted = *history(&db, &alice).await.iter().next().unwrap();
+        let release = db.new_txn(false).await.unwrap();
+        db::docid::map::delete_block_doc_id_mapping(
+            &release.systemstore().unwrap(),
+            &adopted.to_string(),
+            &alice.to_string(),
+        )
+        .await
+        .unwrap();
+        release.commit().await.unwrap();
+
+        let sweep = db.new_txn(false).await.unwrap();
+        db::block::cleanup::delete_unowned_dag(
+            &sweep.blockstore().unwrap(),
+            &sweep.systemstore().unwrap(),
+            &[adopted],
+        )
+        .await
+        .unwrap();
+        let merge = db.new_txn(false).await.unwrap();
+        db::docid::map::set_block_doc_id_mapping(
+            &merge.systemstore().unwrap(),
+            &adopted.to_string(),
+            &bob.to_string(),
+        )
+        .await
+        .unwrap();
+        merge.commit().await.unwrap();
+        let conflict = sweep.commit().await.unwrap_err();
+        assert!(
+            conflict.is_txn_conflict(),
+            "validated ownership refuses the stale cleanup: {conflict}"
+        );
+
+        let sweep = db.new_txn(false).await.unwrap();
+        db::block::cleanup::delete_unowned_dag(
+            &sweep.blockstore().unwrap(),
+            &sweep.systemstore().unwrap(),
+            &[adopted],
+        )
+        .await
+        .unwrap();
+        sweep.commit().await.unwrap();
+        assert!(
+            held(&db, &adopted).await,
+            "the concurrently adopted block survives metadata cleanup"
+        );
+        assert_eq!(owners(&db, &adopted).await, vec![bob.to_string()]);
+    })
+    .unwrap();
 }

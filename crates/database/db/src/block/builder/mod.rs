@@ -403,6 +403,8 @@ pub struct BlockResult {
     /// CIDs of all Encryption blocks created (mapped to the owning DocID
     /// alongside composite + field blocks, mirroring Go's save()).
     pub encryption_cids: Vec<Cid>,
+    /// CIDs of detached signatures created for the composite and field blocks.
+    pub signature_cids: Vec<Cid>,
 }
 
 /// The CRDT type of a document field, which decides what its block carries.

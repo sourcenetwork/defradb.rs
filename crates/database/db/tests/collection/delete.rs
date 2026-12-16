@@ -1,7 +1,10 @@
 //! Tests for the multi-collection delete orchestrator (Go #4688 parity).
 
-use db::database::DB;
+use db::{AutoCommitMutator, DB};
+use document::{Document, NormalValue};
+use query::DocMutator;
 use std::sync::Arc;
+use storage::corekv::IterOptions;
 use storage::RegolithStore;
 
 const USERS: &str = "type Users { name: String }";
@@ -140,6 +143,72 @@ fn delete_collections_dedupes_repeated_names() {
             db.get_collection("Users").unwrap().is_none(),
             "Users collection should be gone"
         );
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.local_only.lifecycle")]
+fn deleting_a_truncated_local_collection_leaves_no_blocks() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let context = defra_core::RequestContext::ambient();
+        db.add_collection(
+            &context,
+            "type LocalUser @local @branchable { name: String }",
+        )
+        .await
+        .unwrap();
+        let schema = db
+            .get_collection("LocalUser")
+            .unwrap()
+            .expect("collection is active")
+            .schema_arc();
+        let mut doc = Document::new(schema);
+        doc.set("name", NormalValue::String("Alice".into()))
+            .unwrap();
+        let created = AutoCommitMutator::new(Arc::clone(&db))
+            .create("LocalUser", doc)
+            .await
+            .unwrap();
+
+        assert!(db
+            .delete_collection_as(&context, "LocalUser")
+            .await
+            .is_err());
+        db.purge_by_doc_ids("LocalUser", &[created.doc_id], None)
+            .await
+            .unwrap();
+        let txn = db.new_txn(true).await.unwrap();
+        let mut before = txn
+            .blockstore()
+            .unwrap()
+            .iterator(IterOptions::new())
+            .await
+            .unwrap();
+        assert!(
+            before.next().await.unwrap().is_some(),
+            "the delete must remove retained branchable history"
+        );
+        before.close().await.unwrap();
+        txn.discard().unwrap();
+        db.delete_collection_as(&context, "LocalUser")
+            .await
+            .unwrap();
+
+        let txn = db.new_txn(true).await.unwrap();
+        let mut iter = txn
+            .blockstore()
+            .unwrap()
+            .iterator(IterOptions::new())
+            .await
+            .unwrap();
+        assert!(
+            iter.next().await.unwrap().is_none(),
+            "a deleted local collection keeps no block that open mode can serve"
+        );
+        iter.close().await.unwrap();
+        let _ = txn.discard();
     })
     .unwrap()
 }
