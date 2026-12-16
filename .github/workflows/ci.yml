@@ -56,12 +56,17 @@ env:
 # merge-queue run ejects the pull request before that retry, so merge-queue
 # runs take on-demand instances.
 jobs:
-  # Every pull request run from this repository waits until a maintainer
-  # approves it in the ci-approval environment, as a fork's run waits for its
-  # approval. Main, the queue and forks never wait here.
+  # A pull request run from this repository that starts runner-billed jobs (a
+  # ci: label, or a batch's branch) waits until a maintainer approves it in the
+  # ci-approval environment, as a fork's run waits for its approval. A single
+  # pull request runs only jobs on GitHub's hosted runners, so it starts at
+  # once. Main, the queue and forks never wait here.
   approval:
     name: Approve run
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      (startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') ||
+      contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:'))
     runs-on: ubuntu-latest
     environment: ci-approval
     steps:

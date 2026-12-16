@@ -43,6 +43,7 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      single: ${{ steps.decide.outputs.single }}
     steps:
       - id: decide
         uses: actions/github-script@v9
@@ -111,8 +112,10 @@ jobs:
               || names.some((file) => !irrelevant(file) && (!single || provider(file)));
             core.info(`${files.length} changed files; single=${single} run=${run}`);
             core.setOutput('run', run ? 'true' : 'false');
+            core.setOutput('single', single ? 'true' : 'false');
 
   # A pull request run that would qualify waits for CI's approval (ci-approved.yml).
+  # A single pull request's CI run asks for none, so it waits on its own.
   approval:
     name: Wait for CI approval
     needs: scope
@@ -120,6 +123,8 @@ jobs:
     permissions:
       actions: read
     uses: ./.github/workflows/ci-approved.yml
+    with:
+      gate: ${{ needs.scope.outputs.single == 'true' }}
 
   native-consumer:
     name: Native ACP consumer
