@@ -8,6 +8,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 #[test]
@@ -15,6 +16,10 @@ use serde_json::json;
 fn acp_p2_p_sync_shared_field_block_access_to_first_doc() {
     TestCase {
         id: integration_test::scenario_id!(),
+        // Only in process does the owner sign its policy and collection on
+        // both nodes; over HTTP or the CLI each node attests them, so each
+        // defines a policy of its own and peers take none of the other's.
+        client_types: Some(&[ClientType::InProcess]),
         actions: vec![
             NewNode {
                 network: true,
@@ -362,6 +367,10 @@ resources:
 fn acp_p2_p_sync_shared_field_block_access_to_second_doc() {
     TestCase {
         id: integration_test::scenario_id!(),
+        // Only in process does the owner sign its policy and collection on
+        // both nodes; over HTTP or the CLI each node attests them, so each
+        // defines a policy of its own and peers take none of the other's.
+        client_types: Some(&[ClientType::InProcess]),
         actions: vec![
             NewNode {
                 network: true,

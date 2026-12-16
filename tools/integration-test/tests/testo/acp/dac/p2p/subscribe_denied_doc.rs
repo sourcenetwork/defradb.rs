@@ -11,6 +11,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 use testo::action::ActionInstance;
 
@@ -77,6 +78,10 @@ fn add_policy(node: &str, capture: &str) -> ActionInstance<Actions> {
 fn a_subscribed_peer_never_receives_a_document_its_node_cannot_read() {
     TestCase {
         id: integration_test::scenario_id!(),
+        // Only in process does the owner sign its policy and collection on
+        // both nodes; over HTTP or the CLI each node attests them, so each
+        // defines a policy of its own and peers take none of the other's.
+        client_types: Some(&[ClientType::InProcess]),
         actions: vec![
             NewNode {
                 network: true,
