@@ -189,13 +189,16 @@ resources:
         );
     }
 
-    /// A replica whose identity is `addressee` reads a note whose genesis names
-    /// it; the same replica without the option does not, though the note arrives.
+    /// A replica whose identity is `addressee` registers a note whose genesis
+    /// names it, so the addressee reads it and a stranger does not. The same
+    /// replica without the option leaves the note unregistered, which the local
+    /// provider reads as public, as in Go: everyone reads it, the stranger too.
     #[test]
     #[mantra_macros::req_test("defra.node_options.genesis_readers")]
     fn a_replica_grants_the_reader_its_genesis_names() {
         let author = new_identity();
         let addressee = new_identity();
+        let stranger = new_identity();
 
         // The source's node identity signs the note, which is what a replica
         // registers in its document access control.
@@ -223,17 +226,17 @@ resources:
         create_addressed_note(source, author, addressee);
 
         eventually_reads(granted, addressee);
-        eventually_reads(without, author);
         assert_eq!(
-            notes_of(without, addressee),
+            notes_of(granted, stranger),
             json!([]),
-            "a node without the option granted the reader"
+            "a stranger read a note the option registered"
         );
+        eventually_reads(without, stranger);
 
         close(source);
         close(granted);
         close(without);
-        for identity in [author, addressee] {
+        for identity in [author, addressee, stranger] {
             defra_identity_free(identity);
         }
     }
