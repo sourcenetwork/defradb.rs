@@ -172,6 +172,7 @@ registry! {
     SyncBranchableCollection => [v("collection.syncBranchable")],
     SyncCollectionVersions => [v("collection.syncVersions")],
     SyncDocs => [v("document.sync")],
+    StageDocSync => [v("block.stageDocSync")],
     Truncate => [v("collection.truncate")],
     TxnBegin => [v("transaction.begin")],
     TxnCommit => [v("transaction.commit")],

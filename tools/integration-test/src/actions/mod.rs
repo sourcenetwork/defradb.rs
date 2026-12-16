@@ -206,6 +206,7 @@ client_actions! {
         VerifyBlockSignature,
     ],
     shared: [
+        StageDocSync,
         ParkedChunkReplay,
         LensFile,
         StartCliHub,

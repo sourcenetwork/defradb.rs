@@ -367,6 +367,13 @@ A node that holds none of a document with 31 updates, told of its next head, fet
 
 The wait is per document, not per head, and in that it differs from Go. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync returns once each asked document has merged at least one head, so when two peers hold different heads of one document it can return after the first merges, with the second still on its way. A sync that ends on its timeout returns `Ok` with documents still missing, as before.
 
+# `defra.net.sync.documents_remerge_collection`: A DocSync re-merge names the stable collection
+
+- **Parents:** ["defra.net.sync.documents_complete"]
+- **Scenarios:** ["net::sync::remerge_collection::schema_patch_remerge_with_complete_dags", "net::sync::remerge_collection::schema_patch_remerge_with_incomplete_dags"]
+
+When a DocSync reply names a head the node already holds but has not merged, the re-merge carries the stable collection ID, not the schema version ID stored in the block. Heads produced before and after a schema patch of the same collection both re-merge under that one stable ID, while a head of another collection keeps its own ID. This holds whether the DAG is complete locally or missing blocks must first be fetched. Explicit-replicator classification uses that stable ID. A version-lookup storage error prevents delivery of that head, but does not prevent fetching unrelated heads or requesting the next page. Empty versions and placeholder definitions do not supply a stable identity; a cached real definition needs no storage lookup.
+
 # `defra.net.sync.documents_already_held`: A document already held does not hold up a sync
 
 - **Parents:** ["defra.net.sync.documents_complete"]

@@ -1,5 +1,6 @@
 mod blocks_absent;
 mod parked_chunk_replay;
+mod stage_doc_sync;
 mod verify_signature;
 mod wait_for_blocks;
 
@@ -12,6 +13,7 @@ use crate::test_case::State;
 
 pub use blocks_absent::BlocksAbsent;
 pub use parked_chunk_replay::ParkedChunkReplay;
+pub use stage_doc_sync::StageDocSync;
 pub use verify_signature::VerifyBlockSignature;
 pub use wait_for_blocks::WaitForBlocks;
 
