@@ -41,6 +41,19 @@ pub struct LwwCheckpointSnapshot {
     pub heads: Vec<LwwCheckpointHead>,
 }
 
+pub trait CheckpointBlockFetch<Fetch>: FnMut(Cid, usize) -> Fetch
+where
+    Fetch: std::future::Future<Output = Result<bytes::Bytes>>,
+{
+}
+
+impl<F, Fetch> CheckpointBlockFetch<Fetch> for F
+where
+    F: FnMut(Cid, usize) -> Fetch + ?Sized,
+    Fetch: std::future::Future<Output = Result<bytes::Bytes>>,
+{
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LwwCheckpointField {
     pub priority: u64,
@@ -411,7 +424,7 @@ where
         mut fetch: F,
     ) -> Result<()>
     where
-        F: FnMut(Cid, usize) -> Fetch,
+        F: CheckpointBlockFetch<Fetch>,
         Fetch: std::future::Future<Output = Result<bytes::Bytes>>,
     {
         let collection = self

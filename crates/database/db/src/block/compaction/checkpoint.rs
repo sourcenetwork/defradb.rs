@@ -32,6 +32,42 @@ pub struct Checkpoint {
     pub evidence: CheckpointEvidence,
 }
 
+pub trait RestoreCheckpointInstall:
+    for<'txn> FnOnce(
+    &'txn crate::txn::DbTxn,
+    &'txn Checkpoint,
+) -> futures::future::LocalBoxFuture<'txn, Result<()>>
+{
+}
+
+impl<Install> RestoreCheckpointInstall for Install where
+    Install: for<'txn> FnOnce(
+            &'txn crate::txn::DbTxn,
+            &'txn Checkpoint,
+        ) -> futures::future::LocalBoxFuture<'txn, Result<()>>
+        + ?Sized
+{
+}
+
+pub(super) trait RestoreCheckpointProfileInstall:
+    for<'txn> FnOnce(
+    &'txn crate::txn::DbTxn,
+    &'txn Checkpoint,
+    Option<&'txn Checkpoint>,
+) -> futures::future::LocalBoxFuture<'txn, Result<()>>
+{
+}
+
+impl<Install> RestoreCheckpointProfileInstall for Install where
+    Install: for<'txn> FnOnce(
+            &'txn crate::txn::DbTxn,
+            &'txn Checkpoint,
+            Option<&'txn Checkpoint>,
+        ) -> futures::future::LocalBoxFuture<'txn, Result<()>>
+        + ?Sized
+{
+}
+
 /// Digest of a checkpoint statement for an external authority to finalize.
 ///
 /// The deployment domain binds evidence to the intended database or cluster.
@@ -617,10 +653,7 @@ where
         install: F,
     ) -> Result<()>
     where
-        F: for<'txn> FnOnce(
-            &'txn crate::txn::DbTxn,
-            &'txn Checkpoint,
-        ) -> futures::future::LocalBoxFuture<'txn, Result<()>>,
+        F: RestoreCheckpointInstall,
     {
         self.restore_staged_checkpoint_with_profile(
             missing,
@@ -643,11 +676,7 @@ where
         install: F,
     ) -> Result<()>
     where
-        F: for<'txn> FnOnce(
-            &'txn crate::txn::DbTxn,
-            &'txn Checkpoint,
-            Option<&'txn Checkpoint>,
-        ) -> futures::future::LocalBoxFuture<'txn, Result<()>>,
+        F: RestoreCheckpointProfileInstall,
     {
         use crate::{block::heads::document, docid::map};
 
