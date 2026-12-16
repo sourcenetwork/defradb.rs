@@ -10,18 +10,11 @@ use defra_core::block::Block;
 use defra_core::json_crdt::JsonEdit;
 use query::fetcher::{JsonConflict, JsonConflictOptions};
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
-use storage::corekv::Store;
 
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
 
-pub(crate) async fn read<S>(
-    txn: &DbTxn<S>,
-    options: &JsonConflictOptions,
-) -> Result<Vec<JsonConflict>>
-where
-    S: Store,
-{
+pub(crate) async fn read(txn: &DbTxn, options: &JsonConflictOptions) -> Result<Vec<JsonConflict>> {
     let collection = txn
         .get_collection(&options.collection)
         .await?

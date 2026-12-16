@@ -42,7 +42,7 @@ fn schema() -> CollectionVersion {
 }
 
 /// Returns (name, doc_id) per seeded document, in insertion order.
-async fn populated() -> (Arc<DB<RegolithStore>>, Vec<(String, String)>) {
+async fn populated() -> (Arc<DB>, Vec<(String, String)>) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).expect("a database"));
     db.add_collection(&defra_core::RequestContext::ambient(), PRODUCTS_SDL)
         .await
@@ -75,7 +75,7 @@ async fn populated() -> (Arc<DB<RegolithStore>>, Vec<(String, String)>) {
     (db, seeded)
 }
 
-async fn exact_match(db: &Arc<DB<RegolithStore>>, values: Vec<NormalValue>) -> Vec<String> {
+async fn exact_match(db: &Arc<DB>, values: Vec<NormalValue>) -> Vec<String> {
     let txn = db.new_txn(true).await.unwrap();
     DbDocFetcher::new(txn)
         .get_by_index_scan(

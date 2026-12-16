@@ -119,8 +119,8 @@ fn apply(index: &DeferredMerges, names: &RapidHashMap<Cid, u64>, op: &OpIn) -> V
         "forget" => json!(index.forget(&cid(op.cid))),
         "drain" => {
             let mut taken = Vec::new();
-            while let Some(block) = index.take_ready() {
-                taken.push(names[&block.cid]);
+            while let Some(ready) = index.take_ready() {
+                taken.push(names[&ready.block.cid]);
             }
             taken.sort_unstable();
             json!(taken)

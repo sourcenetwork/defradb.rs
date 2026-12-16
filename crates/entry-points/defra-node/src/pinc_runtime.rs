@@ -11,7 +11,7 @@ use crate::p2p_runtime::{tee_se_key, P2PSetup};
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn setup_pinc<S>(
     store: Arc<S>,
-    database: Arc<db::DB<S>>,
+    database: Arc<db::DB>,
     event_bus: Arc<dyn events::Bus>,
     config: &crate::PincConfig,
     node_identity: Option<Arc<identity::RawIdentity>>,
@@ -62,6 +62,7 @@ where
     let mut peer_config = PincPeerConfig::new(endpoint, document_acp, scope.edge().clone());
     peer_config.strict_replicated_doc_access = strict_replicated_doc_access;
     peer_config.sync = config.sync.sync_config();
+    peer_config.governance_sweep_interval = config.sync.governance_sweep_interval;
     peer_config.max_merge_depth = config.max_merge_depth;
     peer_config.retry_schedule = retry_schedule.clone();
     peer_config.replay_rate_limit_burst = config.sync.replay_rate_limit_burst;

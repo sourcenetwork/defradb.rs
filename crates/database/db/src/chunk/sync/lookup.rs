@@ -4,7 +4,6 @@ use document::NormalValue;
 use query::error::{QueryError, Result};
 use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::CHUNK_SOURCE_ID_FIELD;
-use storage::corekv::Store;
 use storage::index::{IndexIterator, RangeIterator};
 
 use datastore::NamespaceView;
@@ -31,10 +30,7 @@ pub(crate) struct Settled {
     pub(crate) held: RapidHashSet<String>,
 }
 
-impl<S> ChunkWrites<'_, S>
-where
-    S: Store + 'static,
-{
+impl ChunkWrites<'_> {
     pub(super) async fn open(&self, name: &str) -> Result<ChunkCollection> {
         ChunkCollection::open(self.txn, name).await
     }
@@ -42,10 +38,7 @@ where
 
 impl ChunkCollection {
     /// The chunk collection `name`, opened in `txn`.
-    pub(crate) async fn open<S>(txn: &DbTxn<S>, name: &str) -> Result<Self>
-    where
-        S: Store + 'static,
-    {
+    pub(crate) async fn open(txn: &DbTxn, name: &str) -> Result<Self> {
         let (collection, datastore, systemstore, index_manager) =
             get_collection_with_index_manager_query(txn, name).await?;
         Self::new(collection, datastore, systemstore, index_manager)

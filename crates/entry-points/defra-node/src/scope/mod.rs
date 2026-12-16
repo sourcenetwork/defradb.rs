@@ -43,6 +43,10 @@ pub(crate) struct Scope {
     signing: Option<SigningConfig>,
     dac_bypass: Option<bool>,
     origin: Option<String>,
+    /// The collection version the call works through, possibly inactive: its
+    /// queries read that version's fields and are authorized as the
+    /// collection's active version is (`defra.acp.bind_existing`).
+    collection_version: Option<String>,
 }
 
 /// Who a call acts as.
@@ -101,6 +105,13 @@ impl Scope {
         Self { origin, ..self }
     }
 
+    fn with_collection_version(self, version: Option<String>) -> Self {
+        Self {
+            collection_version: version,
+            ..self
+        }
+    }
+
     /// Whether this is the node's own scope with nothing added: a request
     /// run in it keeps the context the request carries.
     fn is_node_default(&self) -> bool {
@@ -109,6 +120,7 @@ impl Scope {
             && self.signing.is_none()
             && self.dac_bypass.is_none()
             && self.origin.is_none()
+            && self.collection_version.is_none()
     }
 
     /// The context a call in this scope runs in, outside any transaction.
@@ -135,6 +147,9 @@ impl Scope {
         }
         if self.origin.is_some() {
             context = context.with_origin(self.origin.clone());
+        }
+        if self.collection_version.is_some() {
+            context = context.with_collection_version(self.collection_version.clone());
         }
         match self.dac_bypass {
             Some(bypass) => context.with_dac_bypass(bypass),

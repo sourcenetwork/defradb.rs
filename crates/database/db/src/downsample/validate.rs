@@ -14,7 +14,6 @@ use crate::error::{Error, Result};
 use datastore::NamespaceView;
 use document::{Document, NormalValue};
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 
 /// Whether a write changing `modified` (`None`: a create, every field) leaves
 /// `plan` unchecked: a raw source is checked only when its time or measure
@@ -39,10 +38,7 @@ fn read_fields(plan: &DownsamplePlan) -> impl Iterator<Item = &str> {
         .flatten()
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     pub async fn validate_downsample_write(
         &self,
         datastore: &NamespaceView,

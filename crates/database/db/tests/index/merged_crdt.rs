@@ -234,7 +234,7 @@ fn collection() -> CollectionVersion {
 }
 
 /// How many index entries hold `value`.
-async fn entries_at(db: &DB<RegolithStore>, index_id: u32, value: i64) -> usize {
+async fn entries_at(db: &DB, index_id: u32, value: i64) -> usize {
     let short_id = db
         .require_collection(COLLECTION)
         .unwrap()
@@ -250,7 +250,7 @@ async fn entries_at(db: &DB<RegolithStore>, index_id: u32, value: i64) -> usize 
     keys_under(db, prefix).await
 }
 
-async fn keys_under(db: &DB<RegolithStore>, prefix: Vec<u8>) -> usize {
+async fn keys_under(db: &DB, prefix: Vec<u8>) -> usize {
     let txn = db.new_txn(true).await.unwrap();
     let datastore = txn.datastore().unwrap();
     let mut iter = storage::corekv::Reader::iterator(
@@ -272,9 +272,9 @@ async fn keys_under(db: &DB<RegolithStore>, prefix: Vec<u8>) -> usize {
 
 /// A node with the custom type, a collection of it and an index on it.
 struct Node {
-    db: Arc<DB<RegolithStore>>,
-    blocks: Arc<DefraBlockstore<RegolithStore>>,
-    handler: DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    db: Arc<DB>,
+    blocks: Arc<DefraBlockstore>,
+    handler: DbMergeHandler<DefraBlockstore>,
     index_id: u32,
 }
 
@@ -664,7 +664,7 @@ async fn short_ids<const N: usize>(node: &Node, docs: [&document::DocID; N]) -> 
 }
 
 /// Every key under `prefix`.
-async fn keys_of(db: &DB<RegolithStore>, prefix: Vec<u8>) -> Vec<Vec<u8>> {
+async fn keys_of(db: &DB, prefix: Vec<u8>) -> Vec<Vec<u8>> {
     let txn = db.new_txn(true).await.unwrap();
     let datastore = txn.datastore().unwrap();
     let mut iter = storage::corekv::Reader::iterator(

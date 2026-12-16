@@ -1,9 +1,6 @@
 use super::*;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Store a version the patch added under a version ID no stored version
     /// has, as Go's `SaveCollection` does: the version itself, its entry in
     /// its collection's version index, and, when it is active, the
@@ -14,7 +11,7 @@ where
     /// `txn`, which the caller commits.
     pub(crate) async fn store_added_version(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         version: &CollectionVersion,
     ) -> Result<()> {
         let version_id = &version.version_id;

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use inputs::embeddings::{
-    call_embeddings_fitting, cut_to_chars, known_embedding_input_tokens, normalized_embedding_url,
+    call_embeddings_fitting, cut_to_chars, normalized_embedding_url,
     reported_embedding_input_limit, Client, EmbeddingCallError, RefusalLimit,
     EMBEDDING_LIMIT_PROBE_TIMEOUT, EMBEDDING_TIMEOUT,
 };
@@ -242,7 +242,7 @@ impl inputs::Source for Embeddings {
 
 /// The limit a refused text of `endpoint` is cut to: the field's `maxTokens`,
 /// else the limit the provider reports (asked until it answers, then kept per
-/// endpoint), else a supported model's published limit.
+/// endpoint).
 struct ProbedLimit<'a> {
     limits: &'a limits::ModelLimits,
     client: &'a Client,
@@ -255,8 +255,7 @@ impl RefusalLimit for ProbedLimit<'_> {
         if let Some(tokens) = endpoint.max_tokens {
             return Some(tokens);
         }
-        let reported = self
-            .limits
+        self.limits
             .reported(
                 endpoint,
                 reported_embedding_input_limit(
@@ -268,8 +267,7 @@ impl RefusalLimit for ProbedLimit<'_> {
                     EMBEDDING_LIMIT_PROBE_TIMEOUT,
                 ),
             )
-            .await;
-        reported.or_else(|| known_embedding_input_tokens(&endpoint.provider, &endpoint.model))
+            .await
     }
 }
 

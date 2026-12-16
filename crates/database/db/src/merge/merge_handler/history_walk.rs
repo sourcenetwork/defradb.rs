@@ -1,9 +1,8 @@
 use super::*;
 use crate::merge::replica::ReplicaStep;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     #[allow(clippy::too_many_arguments)]

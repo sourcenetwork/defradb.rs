@@ -10,6 +10,7 @@ mod historical_relation;
 mod index_composite_in_order;
 mod index_entries_outside;
 mod index_exact_match_partial;
+mod index_scan_budget;
 mod index_selectivity;
 mod index_string_timestamp;
 mod lensed_autocommit_stream_suite;

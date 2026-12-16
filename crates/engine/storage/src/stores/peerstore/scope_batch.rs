@@ -132,10 +132,7 @@ where
         .map_err(|_| Error::Other("a scope record returned a value of another type".into()))
 }
 
-impl<S> Peerstore<S>
-where
-    S: Store,
-{
+impl Peerstore {
     /// Apply `records` of `peer_id`, in order, in one transaction, and return
     /// each one's outcome in the same order. Each record does what its single
     /// call does; only the commit is shared. When the shared transaction

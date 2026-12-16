@@ -27,10 +27,7 @@ use super::*;
 /// How many documents one listing snapshot names before they are pruned.
 const HISTORY_PAGE: usize = 64;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Prune the history of every document of the collection `name` to the
     /// collection's `@retention(maxDepth: N)`: the composite commits more than
     /// N heights below a document's highest commit go, with the field blocks
@@ -45,18 +42,18 @@ where
         self: &Arc<Self>,
         context: &defra_core::RequestContext,
         name: &str,
-    ) -> Result<usize>
-    where
-        S: 'static,
-    {
+    ) -> Result<usize> {
         if context.txn().is_some() {
             return Err(Error::HistoryPruneInTransaction);
         }
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionTruncate)
-            .await?;
-        let collection = self
-            .get_collection(name)?
-            .ok_or_else(|| Error::CollectionNotFound(name.to_string()))?;
+        let collection = self.get_collection(name)?;
+        self.check_collection_or_node_access_as(
+            context,
+            collection.as_ref().map(|col| col.collection_id()),
+            acp::nac::NodePermission::CollectionTruncate,
+        )
+        .await?;
+        let collection = collection.ok_or_else(|| Error::CollectionNotFound(name.to_string()))?;
         if collection.schema().retention_max_depth.is_none() {
             return Ok(0);
         }
@@ -141,24 +138,22 @@ where
         context: &defra_core::RequestContext,
         collection: &Collection,
         doc_short_id: u64,
-    ) -> Result<usize>
-    where
-        S: 'static,
-    {
+    ) -> Result<usize> {
         let db = Arc::clone(self);
         let (context, collection) = (context.clone(), collection.clone());
         self.transact_db(move |txn| {
             let (db, context, collection) = (Arc::clone(&db), context.clone(), collection.clone());
             Box::pin(async move {
-                db.check_node_access_in_txn(
-                    &context,
-                    txn.acpstore()?,
-                    acp::nac::NodePermission::CollectionTruncate,
-                )
-                .await?;
                 let collection = txn
                     .load_collection_for_write_attempt(collection.name(), &collection)
                     .await?;
+                db.check_collection_access_in_txn(
+                    &context,
+                    txn.acpstore()?,
+                    collection.collection_id(),
+                    acp::nac::NodePermission::CollectionTruncate,
+                )
+                .await?;
                 let Some(max_depth) = collection.schema().retention_max_depth else {
                     return Ok(0);
                 };
@@ -173,10 +168,7 @@ where
 /// highest one, except its live heads, and every field block of the document
 /// that neither a kept composite links nor a field has as its live head; the
 /// number of composites deleted.
-async fn prune_doc_in<S>(txn: &DbTxn<S>, doc_short_id: u64, max_depth: u64) -> Result<usize>
-where
-    S: Store,
-{
+async fn prune_doc_in(txn: &DbTxn, doc_short_id: u64, max_depth: u64) -> Result<usize> {
     let headstore = txn.headstore()?;
     let blockstore = txn.blockstore()?;
     let systemstore = txn.systemstore()?;

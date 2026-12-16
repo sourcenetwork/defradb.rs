@@ -56,6 +56,7 @@ mod order_limit_offset;
 mod order_query;
 mod owed_reindex;
 mod patch;
+mod patch_fulltext;
 mod patch_relation;
 mod query_performance;
 mod query_with_composite_index_field_order;

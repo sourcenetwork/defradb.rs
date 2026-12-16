@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use db::merge::governance::{MergeCandidate, MergeValidator, MergeVerdict, MergeView};
 use regolith::sync::{Event, OnceCell};
 
-type Database = db::DB<storage::RegolithStore>;
+type Database = db::DB;
 
 pub struct MergeHold {
     collection: String,

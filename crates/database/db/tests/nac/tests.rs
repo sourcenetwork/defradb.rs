@@ -90,7 +90,7 @@ mod unit_tests {
     }
 
     /// The NAC store a node keeps in its own regolith store.
-    type Stored = acp::PersistentZanzibarStore<storage::RegolithStore>;
+    type Stored = acp::PersistentZanzibarStore;
 
     /// A relationship change for `target`, as `DB::change_nac_relationship`
     /// builds one.

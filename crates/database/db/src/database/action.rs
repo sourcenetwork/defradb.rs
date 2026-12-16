@@ -4,7 +4,7 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use std::sync::Arc;
 
 use defra_core::{Action, ActionExecution, ActionStatus};
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey, ActionStatusKey};
 
 use crate::error::{Error, Result};
@@ -190,10 +190,7 @@ impl Drop for ActionExecutionLease {
     }
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     pub async fn register_action(
         &self,
         collection_id: &str,
@@ -375,8 +372,12 @@ where
         context: &defra_core::RequestContext,
         collection_id: &str,
     ) -> Result<RapidHashMap<u32, ActionExecution>> {
-        self.check_node_access_as(context, acp::nac::NodePermission::IndexList)
-            .await?;
+        self.check_collection_or_node_access_as(
+            context,
+            (!collection_id.is_empty()).then_some(collection_id),
+            acp::nac::NodePermission::IndexList,
+        )
+        .await?;
 
         let txn = self.new_txn(true).await?;
         let systemstore = txn.systemstore()?;

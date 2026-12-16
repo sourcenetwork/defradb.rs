@@ -12,14 +12,14 @@ use storage::RegolithStore;
 mod race;
 mod relation;
 
-fn new_db() -> Arc<DB<RegolithStore>> {
+fn new_db() -> Arc<DB> {
     Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap())
 }
 
 /// Add `sdl`, then add it again only if missing, and return both answers'
 /// version IDs.
 async fn added_twice(
-    db: &Arc<DB<RegolithStore>>,
+    db: &Arc<DB>,
     first: &str,
     again: &str,
 ) -> db::Result<(Vec<String>, Vec<String>)> {
@@ -185,7 +185,7 @@ const PATCHED_USERS: &str = "type Users { name: String age: Int }";
 
 /// A database whose `Users` was patched, so it keeps an ID its current SDL
 /// does not parse to.
-async fn with_patched_users() -> Arc<DB<RegolithStore>> {
+async fn with_patched_users() -> Arc<DB> {
     let db = new_db();
     let ctx = RequestContext::default();
     db.add_collection(&ctx, USERS).await.unwrap();
@@ -201,10 +201,7 @@ async fn with_patched_users() -> Arc<DB<RegolithStore>> {
 
 /// The stored collection of this name, whose IDs are the hashes of what is
 /// stored and whose blocks a peer can ask for by them.
-async fn stored_under_its_own_ids<S>(db: &DB<S>, name: &str) -> schema::CollectionVersion
-where
-    S: storage::corekv::Store + 'static,
-{
+async fn stored_under_its_own_ids(db: &DB, name: &str) -> schema::CollectionVersion {
     let stored = db.get_collection(name).unwrap().unwrap().schema().clone();
     let txn = db.new_txn(true).await.unwrap();
     let blockstore = txn.blockstore().unwrap();
