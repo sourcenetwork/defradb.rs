@@ -16,6 +16,7 @@ use bytes::Bytes;
 use defra_core::thread_bounds::{MaybeSend, MaybeSendSync};
 
 use crate::index::error::Result;
+use crate::index::vector::engine::ann::Admit;
 
 pub use storage::vector::{Meta, Node, NodeId};
 
@@ -59,6 +60,29 @@ pub trait VectorNodeStore: MaybeSendSync {
     /// Stores `node`, replacing any node with the same id.
     async fn put_node(&mut self, node: Node) -> Result<()>;
 
+    /// Whether this store leaves a node's vector out of its stored value, the
+    /// document it indexes being the only copy of it.
+    ///
+    /// A trained kind asks this to decide what it writes: where the answer is
+    /// yes, it stores its nodes without a vector. Where it is no -- an
+    /// in-memory store with no documents behind it, or a collection whose
+    /// stored documents are not what its index was built from -- the node
+    /// keeps the vector, and the layout is what it always was. Reading a node
+    /// that holds none fills it in from the document whatever this says.
+    fn leaves_vectors_out(&self) -> bool {
+        false
+    }
+
+    /// [`get_node`](Self::get_node) on the value as stored, with no vector
+    /// filled in from the document.
+    ///
+    /// What a write that must not restate a vector reads: a tombstone keeps
+    /// whatever the node held, and putting the node back cannot reintroduce
+    /// the copy the layout leaves out.
+    async fn get_node_stored(&self, id: NodeId) -> Result<Option<Node>> {
+        self.get_node(id).await
+    }
+
     /// `None` when no graph has been built yet, so there is no entry point to
     /// start from.
     async fn get_meta(&self) -> Result<Option<Meta>>;
@@ -86,6 +110,28 @@ pub trait VectorNodeStore: MaybeSendSync {
     async fn scan_nodes<F>(&self, limit: usize, visit: F) -> Result<bool>
     where
         F: IterateNodesCallback + MaybeSend;
+
+    /// [`scan_nodes`](Self::scan_nodes), visiting only the nodes `admit`
+    /// takes.
+    ///
+    /// A store that fills a node's vector in from elsewhere overrides this so
+    /// a rejected node costs no fill: a filtered fallback over a corpus the
+    /// filter mostly rejects then reads the nodes' records alone, not every
+    /// document.
+    async fn scan_nodes_admitted<F, A>(&self, limit: usize, admit: &A, mut visit: F) -> Result<bool>
+    where
+        F: IterateNodesCallback + MaybeSend,
+        A: Admit + ?Sized,
+    {
+        self.scan_nodes(limit, |node| {
+            if admit.admits(node.id) {
+                visit(node)
+            } else {
+                Ok(())
+            }
+        })
+        .await
+    }
 
     /// Visits every live node.
     async fn iterate_nodes<F>(&self, visit: F) -> Result<()>

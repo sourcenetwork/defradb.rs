@@ -54,6 +54,23 @@ impl crate::database::DB {
                 collections.publish_named(&registered_name, cached_collection, &[]);
             })))?;
         }
+        if version
+            .previous_version
+            .as_ref()
+            .is_some_and(|source| source.transform.is_some())
+        {
+            // The cached version may be another one: a transform anywhere in
+            // the history puts a lens in it.
+            let collections = std::sync::Arc::clone(&self.collections);
+            let collection_id = version.collection_id.clone();
+            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    cache.note_lens(&collection_id);
+                    cache
+                });
+            })))?;
+        }
 
         tracing::info!(
             collection = %version.name,

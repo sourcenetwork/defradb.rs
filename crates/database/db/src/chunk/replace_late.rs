@@ -343,7 +343,11 @@ where
             collection.write_indexes(),
             collection.crdts(),
         )
-        .map(|manager| manager.with_drains(Some(&self.db.owed.requests)))
+        .map(|manager| {
+            manager
+                .over_collection(collection)
+                .with_drains(Some(&self.db.owed.requests))
+        })
         .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
         let target = ChunkCollection::new(
             collection.clone(),

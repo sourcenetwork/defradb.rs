@@ -338,6 +338,7 @@ impl AutoCommitMutator {
                 ))
             })?;
             let index_manager = index_manager
+                .over_collection(&collection)
                 .with_vector_caches(self.db.vector_codes())
                 .with_drains(Some(&self.db.owed.requests));
             let stores = WriteStores {

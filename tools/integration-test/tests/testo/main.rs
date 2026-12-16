@@ -29,5 +29,6 @@ mod signature;
 mod subscription;
 mod truncate_deferred_indexes;
 mod txn;
+mod vector_codes_only;
 mod vector_drop_pending;
 mod view;

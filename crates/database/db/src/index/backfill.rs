@@ -428,6 +428,7 @@ impl BackfillPage {
             &systemstore,
             self.collection.name(),
             &self.collection,
+            true,
         )
         .await?;
         ensure_backfill_index_unchanged(&self.plan, &collection)?;
@@ -546,7 +547,8 @@ async fn index_batch(
         collection.schema().resolved_root_id(),
         collection.schema(),
         collection.crdts(),
-    )?;
+    )?
+    .over_collection(collection);
     let batch = manager
         .index_batch_from(
             datastore,

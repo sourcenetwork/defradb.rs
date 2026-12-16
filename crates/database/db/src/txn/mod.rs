@@ -354,6 +354,14 @@ impl DbTxn {
             .peek(|map| map.get(name).cloned())
     }
 
+    /// The database's committed handle for the collection `collection_id`, if
+    /// it has one.
+    pub(crate) fn shared_collection_by_id(&self, collection_id: &str) -> Option<Collection> {
+        self.shared_collections
+            .as_ref()?
+            .peek(|map| map.by_id(collection_id).cloned())
+    }
+
     /// The database's cached current handle for `version_id`, if it has one.
     pub(crate) fn shared_collection_by_version_id(&self, version_id: &str) -> Option<Collection> {
         self.shared_collections
@@ -503,6 +511,13 @@ impl DbTxn {
         let writes = self.txn.as_ref()?.catalog_writes();
         let (serial, generation) = self.catalog.stamp();
         Some([serial, generation, writes])
+    }
+
+    /// Whether this transaction has written definitions of its own, which a
+    /// handle reused from the cache does not show.
+    pub(crate) fn has_staged_definitions(&self) -> bool {
+        self.catalog_writes_for_view()
+            .is_some_and(|writes| writes > 0)
     }
 
     /// How many writes this transaction has made to the keys a collection
@@ -1098,12 +1113,26 @@ impl DbTxn {
             return Ok(expected.clone());
         }
         let systemstore = self.systemstore()?;
+        // A lens that committed since `expected` was read is on the database's
+        // handle. Without one to say so, or with a lens of this transaction's
+        // own to find, the stored versions are read.
+        // Only a collection with a `CodesOnly` index has a reading to refresh.
+        let shared = expected
+            .lens_reading_may_be_stale()
+            .then(|| self.shared_collection_by_id(expected.collection_id()))
+            .flatten();
         let collection = crate::collection::loader::load_collection_for_write_attempt(
             &systemstore,
             name,
             expected,
+            expected.lens_reading_may_be_stale()
+                && (shared.is_none() || self.has_staged_definitions()),
         )
         .await?;
+        let collection = match shared {
+            Some(shared) => collection.joined_lens_reading(&shared),
+            None => collection,
+        };
         self.catalog.add(collection.clone());
         Ok(collection)
     }

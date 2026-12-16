@@ -562,6 +562,7 @@ where
                     collection.crdts(),
                 )
                 .map_err(index_error)?
+                .over_collection(&collection)
                 .with_drains(Some(&self.db.owed.requests))
                 .for_replicated_writes()
                 .on_document_update_merge(
