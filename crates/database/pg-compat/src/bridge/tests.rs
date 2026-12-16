@@ -544,8 +544,20 @@ fn count_distinct_detection() {
     }
 }
 
-// ── Schema-aware type coercion tests ──
-
+#[test]
+#[mantra_macros::req_test("defra.postgres.aggregate.having")]
+fn aggregate_having_preserves_the_parsed_query() {
+    for sql in [
+        "SELECT COUNT(*) AS x, SUM(age) AS x FROM User HAVING SUM(age) > 1",
+        "SELECT COUNT(*) FROM User HAVING COUNT(*) FILTER (WHERE age > 18) = 0",
+        "SELECT age AS label, COUNT(*) FROM User GROUP BY age HAVING age > 1",
+    ] {
+        let SqlStatement::HavingQuery(query) = sql_to_graphql(sql).unwrap() else {
+            panic!("expected an expression-preserving HAVING query");
+        };
+        assert!(query.to_string().contains("HAVING"));
+    }
+}
 #[test]
 fn insert_coerces_number_to_string_for_string_field() {
     let mut types = FieldTypeMap::new();

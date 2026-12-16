@@ -104,6 +104,7 @@ pub enum SetOp {
 #[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SqlStatement {
+    HavingQuery(Box<sqlparser::ast::Query>),
     Query(String),
     Mutation {
         graphql: String,

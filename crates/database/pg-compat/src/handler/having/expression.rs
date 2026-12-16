@@ -1,0 +1,258 @@
+use pgwire::api::Type;
+use pgwire::error::PgWireResult;
+use serde_json::Value;
+use sqlparser::ast::{BinaryOperator, UnaryOperator};
+
+use super::super::pg_error;
+use super::value::{arithmetic, compare, number, truth};
+
+#[derive(Clone, PartialEq)]
+pub(super) enum Expression {
+    Literal(Value),
+    Column(usize, Type),
+    Key(usize, Type),
+    Aggregate(usize, Type),
+    Binary(Box<Self>, BinaryOperator, Box<Self>),
+    Unary(UnaryOperator, Box<Self>),
+    IsNull(Box<Self>, bool),
+    Scalar(String, Vec<Self>),
+    Cast(Box<Self>, Type),
+    Case(Option<Box<Self>>, Vec<(Self, Self)>, Option<Box<Self>>),
+}
+
+impl Expression {
+    pub fn columns(&self, slots: &mut rapidhash::RapidHashSet<usize>) {
+        match self {
+            Self::Column(index, _) => {
+                slots.insert(*index);
+            }
+            Self::Binary(left, _, right) => {
+                left.columns(slots);
+                right.columns(slots);
+            }
+            Self::Unary(_, inner) | Self::IsNull(inner, _) | Self::Cast(inner, _) => {
+                inner.columns(slots)
+            }
+            Self::Scalar(_, args) => {
+                for argument in args {
+                    argument.columns(slots);
+                }
+            }
+            Self::Case(operand, cases, otherwise) => {
+                if let Some(operand) = operand {
+                    operand.columns(slots);
+                }
+                for (condition, result) in cases {
+                    condition.columns(slots);
+                    result.columns(slots);
+                }
+                if let Some(otherwise) = otherwise {
+                    otherwise.columns(slots);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn datatype(&self) -> Type {
+        use BinaryOperator::*;
+        match self {
+            Self::Column(_, kind)
+            | Self::Key(_, kind)
+            | Self::Aggregate(_, kind)
+            | Self::Cast(_, kind) => kind.clone(),
+            Self::Literal(Value::Number(number)) if number.is_f64() => Type::FLOAT8,
+            Self::Literal(Value::Number(_)) => Type::INT8,
+            Self::Literal(Value::Bool(_))
+            | Self::IsNull(..)
+            | Self::Unary(UnaryOperator::Not, _) => Type::BOOL,
+            Self::Binary(_, Eq | NotEq | Gt | GtEq | Lt | LtEq | And | Or, _) => Type::BOOL,
+            Self::Binary(_, StringConcat, _) => Type::TEXT,
+            Self::Binary(a, _, b) => {
+                if a.datatype() == Type::FLOAT8 || b.datatype() == Type::FLOAT8 {
+                    Type::FLOAT8
+                } else {
+                    a.datatype()
+                }
+            }
+            Self::Unary(_, inner) => inner.datatype(),
+            Self::Scalar(name, args) if name == "abs" => {
+                args.first().map(Self::datatype).unwrap_or(Type::TEXT)
+            }
+            Self::Scalar(name, args) if name == "coalesce" => common_type(args.iter()),
+            Self::Case(_, cases, otherwise) => common_type(
+                cases
+                    .iter()
+                    .map(|(_, result)| result)
+                    .chain(otherwise.as_deref()),
+            ),
+            _ => Type::TEXT,
+        }
+    }
+
+    pub fn evaluate(
+        &self,
+        row: &[Value],
+        keys: &[Value],
+        aggregates: &[Value],
+    ) -> PgWireResult<Value> {
+        let evaluate = |expression: &Self| expression.evaluate(row, keys, aggregates);
+        match self {
+            Self::Literal(value) => Ok(value.clone()),
+            Self::Column(index, _) => Ok(row[*index].clone()),
+            Self::Key(index, _) => Ok(keys[*index].clone()),
+            Self::Aggregate(index, _) => Ok(aggregates[*index].clone()),
+            Self::Binary(left, op, right) => {
+                use BinaryOperator::*;
+                let a = evaluate(left)?;
+                let b = evaluate(right)?;
+                if matches!(op, And | Or) {
+                    let (a, b) = (
+                        truth(&a, "Boolean expression")?,
+                        truth(&b, "Boolean expression")?,
+                    );
+                    return Ok(match (op, a, b) {
+                        (And, Some(false), _) | (And, _, Some(false)) => false.into(),
+                        (Or, Some(true), _) | (Or, _, Some(true)) => true.into(),
+                        (_, Some(a), Some(b)) => {
+                            Value::Bool(if *op == And { a && b } else { a || b })
+                        }
+                        _ => Value::Null,
+                    });
+                }
+                if matches!(op, Eq | NotEq | Gt | GtEq | Lt | LtEq) {
+                    let Some(order) = compare(&a, &b)? else {
+                        return Ok(Value::Null);
+                    };
+                    return Ok(match op {
+                        Eq => order.is_eq(),
+                        NotEq => !order.is_eq(),
+                        Gt => order.is_gt(),
+                        GtEq => !order.is_lt(),
+                        Lt => order.is_lt(),
+                        LtEq => !order.is_gt(),
+                        _ => unreachable!(),
+                    }
+                    .into());
+                }
+                arithmetic(&a, op, &b)
+            }
+            Self::Unary(op, inner) => {
+                let value = evaluate(inner)?;
+                match op {
+                    UnaryOperator::Not => Ok(truth(&value, "NOT")?
+                        .map(|value| Value::Bool(!value))
+                        .unwrap_or(Value::Null)),
+                    UnaryOperator::Plus => Ok(value),
+                    UnaryOperator::Minus => arithmetic(&0.into(), &BinaryOperator::Minus, &value),
+                    _ => Err(pg_error(
+                        "42601",
+                        format!("unsupported unary operator: {op}"),
+                    )),
+                }
+            }
+            Self::IsNull(inner, negated) => Ok((evaluate(inner)?.is_null() != *negated).into()),
+            Self::Case(operand, cases, otherwise) => {
+                let operand = operand
+                    .as_ref()
+                    .map(|expression| evaluate(expression))
+                    .transpose()?;
+                for (condition, result) in cases {
+                    let condition = evaluate(condition)?;
+                    let applies = match &operand {
+                        Some(operand) => {
+                            compare(operand, &condition)?.is_some_and(|order| order.is_eq())
+                        }
+                        None => truth(&condition, "CASE")? == Some(true),
+                    };
+                    if applies {
+                        return evaluate(result);
+                    }
+                }
+                otherwise
+                    .as_ref()
+                    .map(|expression| evaluate(expression))
+                    .unwrap_or(Ok(Value::Null))
+            }
+            Self::Scalar(name, args) => {
+                if name == "coalesce" {
+                    for expression in args {
+                        let value = evaluate(expression)?;
+                        if !value.is_null() {
+                            return Ok(value);
+                        }
+                    }
+                    return Ok(Value::Null);
+                }
+                let args = args
+                    .iter()
+                    .map(evaluate)
+                    .collect::<PgWireResult<Vec<_>>>()?;
+                match name.as_str() {
+                    "coalesce" => Ok(args
+                        .into_iter()
+                        .find(|value| !value.is_null())
+                        .unwrap_or(Value::Null)),
+                    _ if args.first().is_some_and(Value::is_null) => Ok(Value::Null),
+                    "lower" => Ok(args[0]
+                        .as_str()
+                        .ok_or_else(|| pg_error("42804", "LOWER requires text".into()))?
+                        .to_lowercase()
+                        .into()),
+                    "upper" => Ok(args[0]
+                        .as_str()
+                        .ok_or_else(|| pg_error("42804", "UPPER requires text".into()))?
+                        .to_uppercase()
+                        .into()),
+                    "abs" => {
+                        if compare(&args[0], &0.into())?.is_some_and(|order| order.is_lt()) {
+                            arithmetic(&0.into(), &BinaryOperator::Minus, &args[0])
+                        } else {
+                            Ok(args[0].clone())
+                        }
+                    }
+                    _ => Err(pg_error(
+                        "42601",
+                        format!("unsupported scalar function: {name}"),
+                    )),
+                }
+            }
+            Self::Cast(inner, kind) => {
+                let value = evaluate(inner)?;
+                if value.is_null() {
+                    return Ok(value);
+                }
+                if *kind == Type::TEXT {
+                    return Ok(value
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value.to_string())
+                        .into());
+                }
+                let parsed = number(value.as_str().unwrap_or(&value.to_string()))?;
+                if *kind == Type::FLOAT8 {
+                    return Ok(Value::from(parsed.as_f64().unwrap()));
+                }
+                parsed
+                    .as_i64()
+                    .map(Value::from)
+                    .ok_or_else(|| pg_error("22003", "integer out of range".into()))
+            }
+        }
+    }
+}
+
+fn common_type<'expression>(expressions: impl Iterator<Item = &'expression Expression>) -> Type {
+    let mut kind = Type::TEXT;
+    for expression in
+        expressions.filter(|expression| !matches!(expression, Expression::Literal(Value::Null)))
+    {
+        let next = expression.datatype();
+        if next == Type::FLOAT8 || kind == Type::FLOAT8 {
+            kind = Type::FLOAT8;
+        } else {
+            kind = next;
+        }
+    }
+    kind
+}

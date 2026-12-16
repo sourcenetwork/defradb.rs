@@ -166,6 +166,10 @@ impl DefraQueryHandler {
                 debug!(sql, "DDL DROP TABLE accepted");
                 Ok(encode::encode_empty_response("DROP TABLE"))
             }
+            SqlStatement::HavingQuery(query) => {
+                self.handle_having(&query, txn_id.as_deref(), caller.as_ref())
+                    .await
+            }
             SqlStatement::Aggregate {
                 table_name,
                 aggregates,

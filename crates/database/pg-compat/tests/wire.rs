@@ -251,6 +251,41 @@ struct GatedExecutor {
     dispatched: SegQueue<(Option<String>, Option<u64>)>,
 }
 
+struct AggregateExecutor;
+
+#[async_trait]
+impl QueryExecutor for AggregateExecutor {
+    async fn execute(&self, _request: QueryRequest) -> QueryResponse {
+        QueryResponse::success(serde_json::json!({ "users": [{"name":"Alice"},{"name":"Bob"}] }))
+    }
+
+    async fn execute_in_txn(
+        &self,
+        request: QueryRequest,
+        _handle: &TransactionHandle,
+    ) -> QueryResponse {
+        self.execute(request).await
+    }
+
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        Ok(TransactionHandle::new("txn".to_owned()))
+    }
+
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Ok(())
+    }
+
+    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+
+    async fn schema(&self) -> query::Result<String> {
+        Ok(String::new())
+    }
+}
+
 impl GatedExecutor {
     fn new(started: Arc<Event>, release: Arc<Event>) -> Self {
         Self {
@@ -278,7 +313,7 @@ impl QueryExecutor for GatedExecutor {
         ));
         self.started.set();
         self.release.wait().await;
-        QueryResponse::success(serde_json::json!({"Users": []}))
+        QueryResponse::success(serde_json::json!({"users": []}))
     }
 
     async fn execute_in_txn(
@@ -329,7 +364,7 @@ fn the_real_pg_server_drains_an_in_flight_query() {
             executor,
             Arc::new(StaticCollectionProvider::new(vec![
                 schema::CollectionVersion::new(
-                    "Users",
+                    "users",
                     "version",
                     "collection",
                     vec![schema::FieldDescription::new(
@@ -400,6 +435,59 @@ fn the_real_pg_server_drains_an_in_flight_query() {
     .unwrap();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.postgres.aggregate.having")]
+fn the_real_pg_server_applies_having_to_an_implicit_aggregate_group() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (address, server) = real_server(
+            &edge,
+            &scope,
+            Arc::new(AggregateExecutor) as Arc<dyn QueryExecutor>,
+        )
+        .await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let mut body = 196_608u32.to_be_bytes().to_vec();
+        body.extend_from_slice(b"user\0anonymous\0database\0test\0\0");
+        let mut startup = (body.len() as u32 + 4).to_be_bytes().to_vec();
+        startup.extend_from_slice(&body);
+        send(&mut client, &startup).await;
+        timeout(LIMIT, until_ready(&mut client)).await.unwrap();
+
+        let (matching, _) = statement(
+            &mut client,
+            "SELECT COUNT(*) AS count FROM Users HAVING COUNT(*) > 1",
+        )
+        .await;
+        assert_eq!(matching, b"TDCZ", "the matching group has one row");
+
+        let (filtered, _) = statement(
+            &mut client,
+            "SELECT COUNT(*) AS count FROM Users HAVING COUNT(*) > 2",
+        )
+        .await;
+        assert_eq!(
+            filtered, b"TCZ",
+            "the filtered implicit group succeeds with no rows"
+        );
+
+        let (unsupported, _) = statement(
+            &mut client,
+            "SELECT COUNT(*) AS count FROM Users HAVING name = 'Alice'",
+        )
+        .await;
+        assert!(
+            unsupported.contains(&b'E'),
+            "an unsupported HAVING binding is refused"
+        );
+
+        scope.close();
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
 /// A real server on a free address, serving `executor` until `scope`
 /// closes, and a client connected to it.
 async fn real_server(
@@ -415,7 +503,7 @@ async fn real_server(
         executor,
         Arc::new(StaticCollectionProvider::new(vec![
             schema::CollectionVersion::new(
-                "Users",
+                "users",
                 "version",
                 "collection",
                 vec![schema::FieldDescription::new(

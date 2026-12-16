@@ -358,7 +358,7 @@ async fn check_errors(edge: edge::Edge) {
     .await;
     create.expect_tags(b"C");
     insert.expect_tags(b"C");
-    let unknown = r#"Cannot query field "nonexistent" on type "Passes"."#;
+    let unknown = r#"Cannot query field "nonexistent" on type "passes"."#;
     for reply in [normal, zero, nulls] {
         reply.error(b"E", "XX000", unknown);
     }
@@ -366,9 +366,9 @@ async fn check_errors(edge: edge::Edge) {
     ambiguous.error(
         b"E",
         "42702",
-        r#"column reference "People.code" is ambiguous"#,
+        r#"column reference "people.code" is ambiguous"#,
     );
-    let absent = r#"relation "Nope" does not exist"#;
+    let absent = r#"relation "nope" does not exist"#;
     relation.error(b"1E", "42P01", absent);
     execute.error(b"E", "42P01", absent);
 }

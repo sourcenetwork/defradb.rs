@@ -9,6 +9,7 @@ use serde::Serialize;
 use testo::prelude::*;
 
 mod conflict_target;
+mod having;
 mod join_width;
 
 const LIMIT: Duration = Duration::from_secs(10);
@@ -129,55 +130,42 @@ async fn check_having(edge: edge::Edge, action: Having) {
             (
                 "AVG(discount)",
                 "0 = AVG(discount)",
-                Expected::Refused("HAVING requires an aggregate on the left"),
+                Expected::Rows(&["zero"]),
             ),
-            (
-                "AVG(discount)",
-                "AVG(other) = 0",
-                Expected::Refused(
-                    "HAVING aggregate must match a uniquely projected function: AVG(other)",
-                ),
-            ),
+            ("AVG(discount)", "AVG(other) = 0", Expected::Rows(&[])),
             (
                 "AVG(discount)",
                 "SUM(discount) = 0",
-                Expected::Refused(
-                    "HAVING aggregate must match a uniquely projected function: SUM(discount)",
-                ),
+                Expected::Rows(&["zero"]),
             ),
             (
                 "AVG(discount), AVG(other)",
                 "AVG(discount) = 0",
-                Expected::Refused(
-                    "HAVING aggregate must match a uniquely projected function: AVG(discount)",
-                ),
+                Expected::Rows(&["zero"]),
             ),
-            (
-                "COUNT(discount)",
-                "COUNT(*) = 0",
-                Expected::Refused(
-                    "HAVING aggregate must match a uniquely projected function: COUNT(*)",
-                ),
-            ),
+            ("COUNT(discount)", "COUNT(*) = 0", Expected::Rows(&[])),
             (
                 "AVG(discount)",
                 "AVG(discount) = 'x'",
-                Expected::Refused("HAVING requires a finite numeric literal on the right"),
+                Expected::Error("42804", "values cannot be compared"),
             ),
             (
                 "AVG(discount)",
                 "AVG(discount) = 1e999",
-                Expected::Refused("HAVING requires a finite numeric literal on the right"),
+                Expected::Error("22003", "numeric value out of range: 1e999"),
             ),
             (
                 "AVG(discount), COUNT(*) FILTER (WHERE discount < 1)",
                 "AVG(discount) = 0",
-                Expected::Refused("HAVING aggregates do not support function modifiers"),
+                Expected::Rows(&["zero"]),
             ),
             (
                 "AVG(discount)",
                 "AVG(*) = 0",
-                Expected::Refused("HAVING aggregates require one column argument or COUNT(*)"),
+                Expected::Error(
+                    "42601",
+                    "unsupported SQL: aggregate functions require one expression or COUNT(*)",
+                ),
             ),
             (
                 "(AVG((discount))) AS mean, COUNT(*)",
@@ -205,12 +193,12 @@ async fn check_having(edge: edge::Edge, action: Having) {
             (
                 "AVG(discount)",
                 "AVG(discount) + 0",
-                Expected::Refused("unsupported HAVING operator: +"),
+                Expected::Error("42804", "argument of HAVING must be type boolean"),
             ),
             (
                 "AVG(discount)",
                 "bucket",
-                Expected::Refused("unsupported HAVING expression: bucket"),
+                Expected::Error("42804", "argument of HAVING must be type boolean"),
             ),
         ],
     };
@@ -221,14 +209,13 @@ async fn check_having(edge: edge::Edge, action: Having) {
                 rows.sort_unstable();
                 assert_eq!(rows.as_slice(), *expected, "{predicate}");
             }
-            (Expected::Refused(expected), Err(WireError::Server(body))) => {
+            (Expected::Error(code, message), Err(WireError::Server(body))) => {
                 let field = |tag| {
                     body.split(|&byte| byte == 0)
                         .find_map(|part| part.strip_prefix(&[tag]))
                 };
                 assert_eq!(field(b'S'), Some(b"ERROR".as_slice()), "{predicate}");
-                assert_eq!(field(b'C'), Some(b"42601".as_slice()), "{predicate}");
-                let message = format!("unsupported SQL: {expected}");
+                assert_eq!(field(b'C'), Some(code.as_bytes()), "{predicate}");
                 assert_eq!(field(b'M'), Some(message.as_bytes()), "{predicate}");
             }
             (expected, response) => panic!("{predicate}: expected {expected:?}, got {response:?}"),
@@ -239,7 +226,7 @@ async fn check_having(edge: edge::Edge, action: Having) {
 #[derive(Debug)]
 enum Expected {
     Rows(&'static [&'static str]),
-    Refused(&'static str),
+    Error(&'static str, &'static str),
 }
 
 #[derive(Debug, thiserror::Error)]
