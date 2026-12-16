@@ -70,6 +70,79 @@ async fn a_peer_past_its_durable_share_is_nacked_while_others_are_admitted() {
     assert!(manager.persisted.contains(&past_share));
 }
 
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.quarantine.repush.ownership")]
+async fn a_repush_keeps_the_original_payer_across_a_sweep() {
+    let manager = test_manager_with_config(SyncConfig {
+        max_pending_dags: 1,
+        ..Default::default()
+    });
+    let store = Arc::new(PendingDagStore::new(Arc::new(
+        RegolithStore::in_memory().unwrap(),
+    )));
+    manager.install_pending_dag_store(store.clone()).await;
+    let (root, result) = offer(&manager, "retained", "owner").await;
+    result.unwrap();
+    manager.quarantine_pending_dag(&root, "rejected").await;
+    offer(&manager, "retained", "alternate").await.1.unwrap();
+    let check = || {
+        assert_eq!(manager.persisted.source_count(Some("owner")), 1);
+        assert_eq!(manager.persisted.source_count(Some("alternate")), 0);
+        assert_eq!(
+            manager.persisted.source(&root),
+            Some(Some("alternate".into()))
+        );
+    };
+    check();
+    store.sweep(&manager.persisted).await.unwrap();
+    check();
+    offer(&manager, "fresh", "alternate").await.1.unwrap();
+    assert!(matches!(
+        offer(&manager, "another", "owner").await.1,
+        Err(Error::PendingDagCapacity { .. })
+    ));
+}
+
+/// A recovery provider is not necessarily the peer charged for the slot.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.quarantine.repush.ownership")]
+async fn a_peer_at_share_can_repush_another_peers_paid_root() {
+    for capacity in [1, 2] {
+        let manager = test_manager_with_config(SyncConfig {
+            max_pending_dags: capacity,
+            ..Default::default()
+        });
+        let store = Arc::new(PendingDagStore::new(Arc::new(
+            RegolithStore::in_memory().unwrap(),
+        )));
+        manager.install_pending_dag_store(store.clone()).await;
+        let (root, result) = offer(&manager, "retained", "owner").await;
+        result.unwrap();
+        manager.quarantine_pending_dag(&root, "rejected").await;
+        assert!(store.is_quarantined(&root).await.unwrap());
+
+        for field in ["a", "b"].into_iter().take(capacity) {
+            offer(&manager, field, "alternate").await.1.unwrap();
+        }
+        // At one slot the map is full; at two only the peer share is full.
+        assert_eq!(manager.pending_dag_count(), 1);
+        let (_, result) = offer(&manager, "retained", "alternate").await;
+        result.expect("the retained slot is already paid for");
+        let restored = store.restorable(&root).await.unwrap().unwrap();
+        assert_eq!(restored.source_peer.as_deref(), Some("alternate"));
+        assert!(matches!(
+            offer(&manager, "fresh", "alternate").await.1,
+            Err(Error::PendingDagCapacity { .. })
+        ));
+        if capacity == 1 {
+            assert!(matches!(
+                offer(&manager, "new-owner", "owner").await.1,
+                Err(Error::PendingDagCapacity { .. })
+            ));
+        }
+    }
+}
+
 /// One peer's roots that never resolve cannot fill the durable store, even
 /// while the view of the durable records learns of none of them: the store
 /// counts the peer's records in each registration's own transaction, so the
