@@ -37,6 +37,7 @@ mod head_provider;
 mod head_publication;
 mod immutable_block;
 mod json_merge;
+mod key_binding;
 mod long_history;
 mod long_history_authorization;
 mod long_history_encryption;
