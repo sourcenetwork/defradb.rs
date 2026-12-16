@@ -32,6 +32,19 @@ fn pending_durability_does_not_pause_the_peer() {
 }
 
 #[test]
+fn an_inconclusive_lookup_paces_the_offer_without_parking_the_peer() {
+    let result = Err(crate::error::Error::PendingDagLookupInconclusive);
+    for negotiated in [false, true] {
+        let reply = build_pushlog_reply("message", &result, negotiated);
+        assert_eq!(
+            reply.err_message.as_deref(),
+            Some(crate::error::RATE_LIMITED_MESSAGE)
+        );
+        assert_eq!(reply.retry_after_ms, None);
+    }
+}
+
+#[test]
 fn peer_capacity_hint_requires_negotiation() {
     let result = Err(crate::error::Error::PendingDagCapacity { max: 1 });
     for negotiated in [false, true] {
