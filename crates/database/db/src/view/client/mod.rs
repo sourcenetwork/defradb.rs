@@ -56,6 +56,8 @@ impl DbTransactionRegistry {
         }
         schema::definition_validation::validate_no_chunk_in_view(&collections)
             .map_err(|error| ViewError::Create(crate::Error::SchemaValidation(error)))?;
+        schema::definition_validation::validate_new_vector_indexes(&collections)
+            .map_err(|error| ViewError::Create(crate::Error::SchemaValidation(error)))?;
         for collection in collections
             .iter()
             .filter(|c| c.downsample_interval.is_some())

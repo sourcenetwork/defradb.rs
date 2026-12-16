@@ -79,6 +79,9 @@ pub struct DbOptions {
     /// searches, across every index on the node. `None` is
     /// [`DEFAULT_VECTOR_MEMORY_BUDGET`](crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET).
     pub vector_memory_budget: Option<u64>,
+    /// The bytes one DiskANN merge transaction may stage. `None` is
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES).
+    pub vector_merge_budget: Option<u64>,
     /// Development mode, the node's `development` option: only then does the
     /// database serve a dump, a backup export or import, or a lens read from
     /// a file on the node's disk, whatever the caller. A store purge is the
@@ -113,6 +116,7 @@ impl std::fmt::Debug for DbOptions {
             .field("commit_gate", &self.commit_gate.is_some())
             .field("backfill_batch_size", &self.backfill_batch_size)
             .field("vector_memory_budget", &self.vector_memory_budget)
+            .field("vector_merge_budget", &self.vector_merge_budget)
             .field("development", &self.development)
             .finish()
     }
@@ -148,6 +152,15 @@ impl DbOptions {
     pub fn vector_memory_budget(&self) -> u64 {
         self.vector_memory_budget
             .unwrap_or(crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET)
+    }
+
+    /// Bounds the bytes one DiskANN merge transaction stages to `bytes`
+    /// instead of
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES),
+    /// so a test can make a small backlog take several merges.
+    pub fn with_vector_merge_budget(mut self, bytes: u64) -> Self {
+        self.vector_merge_budget = Some(bytes);
+        self
     }
 
     /// Sets the maximum number of transaction retries.

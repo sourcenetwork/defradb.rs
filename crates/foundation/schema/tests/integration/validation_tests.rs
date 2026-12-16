@@ -370,3 +370,82 @@ fn materialized_view_cannot_have_policy() {
         .to_string()
         .contains("materialized views do not support ACP"));
 }
+
+// ============================================================================
+// DiskANN settings are checked when an index is created, not when it is kept
+// ============================================================================
+
+fn diskann_collection(r: u32, m: u32) -> CollectionVersion {
+    let mut collection = CollectionVersion::new(
+        "items",
+        "v1",
+        "coll-items",
+        vec![
+            FieldDescription::new(
+                "1",
+                "_docID",
+                FieldKind::doc_id(),
+                schema::CType::LwwRegister,
+            ),
+            FieldDescription::new(
+                "2",
+                "embedding",
+                FieldKind::float32_array(),
+                schema::CType::LwwRegister,
+            ),
+        ],
+    );
+    collection.indexes = vec![schema::IndexDescription::new("by_embedding")
+        .with_field("embedding", false)
+        .as_vector(schema::VectorIndexDescription {
+            algorithm: schema::VectorAlgorithm::DiskAnn,
+            metric: schema::DistanceMetric::Cosine,
+            dimensions: 1_536,
+            hnsw: None,
+            ivfpq: None,
+            ivfflat: None,
+            ssg: None,
+            diskann: Some(schema::DiskAnnParams {
+                r,
+                m,
+                ..schema::DiskAnnParams::default()
+            }),
+            maintenance: Default::default(),
+            deferred: None,
+        })];
+    collection
+}
+
+/// One insert of R 1,024 with 768-byte codes could stage about 1.4 GB, over
+/// what a write may log, so a new collection with that index is refused.
+#[test]
+fn a_new_collection_whose_diskann_insert_cannot_fit_a_write_is_refused() {
+    let error =
+        schema::definition_validation::validate_new_collections(&[diskann_collection(1_024, 768)])
+            .unwrap_err();
+    assert!(error.to_string().contains("lower R or m"), "{error}");
+    schema::definition_validation::validate_new_collections(&[diskann_collection(1_024, 0)])
+        .unwrap();
+}
+
+/// An index a collection already has, created when the rule did not exist, is
+/// not judged again by a change that leaves it alone; one that adds or changes
+/// the index is.
+#[test]
+fn a_change_that_leaves_an_over_bound_diskann_index_alone_passes() {
+    let stored = diskann_collection(1_024, 768);
+    let mut renamed = stored.clone();
+    renamed.version_id = "v2".into();
+    schema::definition_validation::validate_collection_changes(
+        std::slice::from_ref(&stored),
+        &[renamed],
+    )
+    .unwrap();
+
+    let error = schema::definition_validation::validate_collection_changes(
+        &[diskann_collection(64, 0)],
+        &[stored],
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("lower R or m"), "{error}");
+}
