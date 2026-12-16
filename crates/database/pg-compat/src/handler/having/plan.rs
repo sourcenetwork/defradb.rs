@@ -54,6 +54,10 @@ impl Plan {
         slots
     }
 
+    pub fn returns_no_rows(&self) -> bool {
+        self.take == 0
+    }
+
     pub fn bind(query: &Query, inputs: &[Input]) -> PgWireResult<Self> {
         Self::bind_mode(query, inputs, false)
     }
@@ -63,6 +67,7 @@ impl Plan {
     }
 
     fn bind_mode(query: &Query, inputs: &[Input], describe: bool) -> PgWireResult<Self> {
+        let query = crate::bridge::unwrap_query(query);
         let SetExpr::Select(select) = query.body.as_ref() else {
             return Err(unsupported("HAVING requires SELECT"));
         };

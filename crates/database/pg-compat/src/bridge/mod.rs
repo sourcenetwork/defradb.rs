@@ -10,7 +10,7 @@ mod tests;
 
 use rapidhash::RapidHashMap;
 use schema::ScalarKind;
-use sqlparser::ast::{ObjectName, Statement, TableFactor};
+use sqlparser::ast::{ObjectName, Query, SetExpr, Statement, TableFactor};
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 
@@ -18,11 +18,19 @@ use crate::error::PgCompatError;
 use crate::identifier::FoldedIdent as _;
 use crate::metadata::ParsedForeignKey;
 
+pub(crate) use expr::translate_where;
 pub use params::{
     count_params, escape_graphql_string, extract_table_from_sql, is_select_or_returning,
     is_system_catalog_query, is_transaction_control, substitute_params,
 };
 pub(crate) use params::{extract_table_from_statement, first_statement};
+
+pub(crate) fn unwrap_query(mut query: &Query) -> &Query {
+    while let SetExpr::Query(inner) = query.body.as_ref() {
+        query = inner;
+    }
+    query
+}
 
 /// Map of field name → scalar kind, used for schema-aware type coercion.
 pub type FieldTypeMap = RapidHashMap<String, ScalarKind>;

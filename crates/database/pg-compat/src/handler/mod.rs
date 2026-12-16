@@ -51,6 +51,8 @@ pub struct DefraQueryHandler {
     join_visits: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     join_reads: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    join_rows: std::sync::atomic::AtomicUsize,
 }
 
 impl DefraQueryHandler {
@@ -70,6 +72,8 @@ impl DefraQueryHandler {
             join_visits: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             join_reads: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            join_rows: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 

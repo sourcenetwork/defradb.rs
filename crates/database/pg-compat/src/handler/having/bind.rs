@@ -122,6 +122,28 @@ impl<'query> Binder<'query> {
             Expr::IsNotNull(expr) => {
                 Expression::IsNull(Box::new(self.expression(expr, grouped)?), true)
             }
+            Expr::Like {
+                expr,
+                pattern,
+                negated,
+                ..
+            } => Expression::Pattern {
+                value: Box::new(self.expression(expr, grouped)?),
+                pattern: Box::new(self.expression(pattern, grouped)?),
+                negated: *negated,
+                case_insensitive: false,
+            },
+            Expr::ILike {
+                expr,
+                pattern,
+                negated,
+                ..
+            } => Expression::Pattern {
+                value: Box::new(self.expression(expr, grouped)?),
+                pattern: Box::new(self.expression(pattern, grouped)?),
+                negated: *negated,
+                case_insensitive: true,
+            },
             Expr::Function(function) => self.function(function, grouped)?,
             Expr::Case {
                 operand,

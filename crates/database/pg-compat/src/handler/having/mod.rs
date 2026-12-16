@@ -10,6 +10,7 @@ use identity::auth::Caller;
 use pgwire::api::results::{FieldInfo, Response};
 use pgwire::api::Type;
 use pgwire::error::{PgWireError, PgWireResult};
+use schema::FieldKind;
 use serde_json::Value;
 use sqlparser::ast::{Query, SetExpr, TableFactor};
 
@@ -24,6 +25,7 @@ pub(super) struct Input {
 
 impl DefraQueryHandler {
     async fn having_inputs(&self, query: &Query) -> PgWireResult<(String, Vec<Input>)> {
+        let query = crate::bridge::unwrap_query(query);
         let SetExpr::Select(select) = query.body.as_ref() else {
             return Err(bind::unsupported("HAVING requires SELECT"));
         };
@@ -47,7 +49,9 @@ impl DefraQueryHandler {
         let inputs = collection
             .fields
             .iter()
-            .filter(|field| field.kind.is_scalar())
+            .filter(|field| {
+                field.kind.is_scalar() || matches!(&field.kind, FieldKind::ScalarArray(_))
+            })
             .map(|field| Input {
                 source: source.clone(),
                 field: field.name.clone(),
@@ -58,6 +62,7 @@ impl DefraQueryHandler {
     }
 
     pub(super) async fn describe_having(&self, query: &Query) -> PgWireResult<Vec<FieldInfo>> {
+        let query = crate::bridge::unwrap_query(query);
         if let SetExpr::Select(select) = query.body.as_ref() {
             if crate::bridge::join::has_joins(select) {
                 return self.describe_join_having(query).await;
@@ -73,6 +78,7 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
+        let query = crate::bridge::unwrap_query(query);
         if let SetExpr::Select(select) = query.body.as_ref() {
             if crate::bridge::join::has_joins(select) {
                 return self.handle_join_having(query, txn_id, caller).await;
@@ -80,6 +86,9 @@ impl DefraQueryHandler {
         }
         let (table, inputs) = self.having_inputs(query).await?;
         let mut plan = Plan::bind(query, &inputs)?;
+        if plan.returns_no_rows() {
+            return plan.finish();
+        }
         let slots = plan.input_slots();
         let fields = inputs
             .iter()

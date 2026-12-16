@@ -15,6 +15,12 @@ pub(super) enum Expression {
     Binary(Box<Self>, BinaryOperator, Box<Self>),
     Unary(UnaryOperator, Box<Self>),
     IsNull(Box<Self>, bool),
+    Pattern {
+        value: Box<Self>,
+        pattern: Box<Self>,
+        negated: bool,
+        case_insensitive: bool,
+    },
     Scalar(String, Vec<Self>),
     Cast(Box<Self>, Type),
     Case(Option<Box<Self>>, Vec<(Self, Self)>, Option<Box<Self>>),
@@ -32,6 +38,10 @@ impl Expression {
             }
             Self::Unary(_, inner) | Self::IsNull(inner, _) | Self::Cast(inner, _) => {
                 inner.columns(slots)
+            }
+            Self::Pattern { value, pattern, .. } => {
+                value.columns(slots);
+                pattern.columns(slots);
             }
             Self::Scalar(_, args) => {
                 for argument in args {
@@ -65,6 +75,7 @@ impl Expression {
             Self::Literal(Value::Number(_)) => Type::INT8,
             Self::Literal(Value::Bool(_))
             | Self::IsNull(..)
+            | Self::Pattern { .. }
             | Self::Unary(UnaryOperator::Not, _) => Type::BOOL,
             Self::Binary(_, Eq | NotEq | Gt | GtEq | Lt | LtEq | And | Or, _) => Type::BOOL,
             Self::Binary(_, StringConcat, _) => Type::TEXT,
@@ -152,6 +163,32 @@ impl Expression {
                 }
             }
             Self::IsNull(inner, negated) => Ok((evaluate(inner)?.is_null() != *negated).into()),
+            Self::Pattern {
+                value,
+                pattern,
+                negated,
+                case_insensitive,
+            } => {
+                let value = evaluate(value)?;
+                let pattern = evaluate(pattern)?;
+                let pattern = pattern
+                    .as_str()
+                    .ok_or_else(|| pg_error("42804", "LIKE requires a string pattern".into()))?;
+                let matches = value.as_str().is_some_and(|value| {
+                    let pattern = if *case_insensitive {
+                        pattern.to_lowercase()
+                    } else {
+                        pattern.to_string()
+                    };
+                    let value = if *case_insensitive {
+                        value.to_lowercase()
+                    } else {
+                        value.to_string()
+                    };
+                    query::mapper::like_pattern_match(&value, &pattern)
+                });
+                Ok((matches != *negated).into())
+            }
             Self::Case(operand, cases, otherwise) => {
                 let operand = operand
                     .as_ref()

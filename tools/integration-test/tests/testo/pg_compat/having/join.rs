@@ -41,6 +41,16 @@ impl Session for Joined {
             &[&[Some("Alice"), Some("2")]],
         )
         .await?;
+        prepared(
+            &mut client,
+            &format!(
+                "(SELECT LOWER(p.name) AS who,COUNT(*) AS n {join} GROUP BY LOWER(p.name) HAVING COUNT(*)>$1)"
+            ),
+            &["who", "n"],
+            &[25, 20],
+            &[&[Some("alice"), Some("2")]],
+        )
+        .await?;
         for group in ["p.name", "1", "user_name", "p.name,1"] {
             let text=format!("SELECT p.name AS user_name,COUNT(*) AS n {join} GROUP BY {group} HAVING COUNT(*)>1 LIMIT 1");
             let response = rows(&mut client, &text, &[&[Some("Alice"), Some("2")]]).await?;
@@ -67,6 +77,14 @@ impl Session for Joined {
         )
         .await?;
         rows(&mut client,&format!("SELECT p.name,COUNT(*) {join} WHERE o.amount>15 GROUP BY p.name HAVING COUNT(*)=1 ORDER BY p.name"),&[&[Some("Alice"),Some("1")],&[Some("Bob"),Some("1")]]).await?;
+        rows(
+            &mut client,
+            &format!(
+                "SELECT p.name,COUNT(*) {join} WHERE p.name LIKE 'A%' GROUP BY p.name HAVING COUNT(*)>0"
+            ),
+            &[&[Some("Alice"), Some("2")]],
+        )
+        .await?;
         let response = query(
             &mut client,
             &format!("SELECT p.name,COUNT(*) {join} GROUP BY p.name HAVING COUNT(*) OVER ()>1"),
