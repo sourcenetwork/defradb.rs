@@ -847,7 +847,10 @@ async fn emit_dag_ready(
     root_data: &[u8],
 ) {
     let mut context = context.clone();
-    context.fill_missing_from_block(root_data);
+    if let Err(error) = context.resolve_collection_from_block(root_data).await {
+        warn!(%root_cid, %error, "Failed to resolve DocSync DAG collection; withholding this head");
+        return;
+    }
     if event_tx
         .clone()
         .send(context.into_dag_ready(root_cid))
