@@ -72,7 +72,7 @@ impl DB {
                 }
                 let mut index =
                     match VectorIndex::try_new(collection.resolved_root_id(), desc.clone()) {
-                        Ok(index) => index,
+                        Ok(index) => index.over_collection(&collection),
                         Err(error) => {
                             tracing::warn!(
                                 collection = %name,

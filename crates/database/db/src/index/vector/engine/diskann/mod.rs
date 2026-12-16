@@ -11,9 +11,10 @@
 //! and a walk expands at most a fixed multiple of its candidate list `L`, so
 //! it holds `O(L * R)` ids and codes whatever the corpus size.
 //!
-//! Once trained, an insert stores its vector and joins a pending set with its
-//! code; it writes no graph record and no shared state, so concurrent writers
-//! do not conflict. A delete tombstones the node, and walks still pass through
+//! Once trained, an insert stores its node -- an id and a tombstone, the vector
+//! being the document's -- and joins a pending set with its code; it writes no
+//! graph record and no shared state, so concurrent writers do not conflict. A
+//! delete tombstones the node, and walks still pass through
 //! any record it has until a merge consolidates it. Searches walk the graph,
 //! scan the pending codes, and re-rank both.
 //!
@@ -143,6 +144,30 @@ where
         self.staging.store_mut()
     }
 
+    /// Whether a node's vector is left out of its stored value because the
+    /// document it indexes holds it.
+    ///
+    /// True for a store that can read documents: once, and only once, the
+    /// index is trained, since an untrained index answers by scanning the
+    /// nodes and has no document to scan instead.
+    fn nodes_hold_no_vector(&self) -> bool {
+        self.staging.store().leaves_vectors_out()
+    }
+
+    /// Writes a node of the graph. What a trained insert does with its vector:
+    /// the node keeps the id and the tombstone, and the vector lives on in the
+    /// document.
+    async fn write_node(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()> {
+        self.store_mut()
+            .put_node(crate::index::vector::store::Node {
+                id,
+                vector,
+                layers: Vec::new(),
+                deleted: false,
+            })
+            .await
+    }
+
     pub fn params(&self) -> DiskAnnParams {
         self.params
     }
@@ -219,9 +244,10 @@ where
         self.metric
     }
 
-    /// The vector is always stored, trained or not: it is what training
-    /// samples, what re-ranking reads, and what keeps the index exact until
-    /// training.
+    /// Untrained, the vector is stored: it is what training samples and what
+    /// keeps the index exact until then. Trained, a store that leaves vectors
+    /// out writes the node without one, the document being the copy re-ranking
+    /// reads.
     ///
     /// Once trained it joins the pending set with its code: one append to the
     /// pending log. The writes are blind, so an insert reads nothing a merge
@@ -241,7 +267,13 @@ where
         let pq = self.quantizer(&trained).await?;
         let mut code = vec![0u8; pq.code_len()];
         pq.encode(&vector, &mut code);
-        self.staging.insert_prepared(id, vector).await?;
+        // Trained, the node keeps no copy: the document holds the vector.
+        let stored = if self.nodes_hold_no_vector() {
+            Vec::new()
+        } else {
+            vector
+        };
+        self.write_node(id, stored).await?;
         self.store_mut()
             .delete_aux(codec::DELETED, &codec::record_key(id))
             .await?;

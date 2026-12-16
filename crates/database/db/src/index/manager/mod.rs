@@ -7,7 +7,9 @@
 /// - Maintaining indexes during document mutations
 pub mod value_extraction;
 
+use crate::collection::Collection;
 use crate::index::error::{Error, Result};
+use crate::index::vector::documents::VectorField;
 use datastore::NamespaceView;
 use document::Document;
 use rapidhash::{HashMapExt, RapidHashMap};
@@ -327,6 +329,18 @@ impl IndexManager {
     /// Get an index by name.
     pub fn get_index(&self, name: &str) -> Option<&IndexType> {
         self.indexes.get(name)
+    }
+
+    /// Lets this manager's vector indexes read the vector of a node that holds
+    /// none from the document it indexes.
+    pub fn over_collection(mut self, collection: &Collection) -> Self {
+        for index in self.indexes.values_mut() {
+            let field = VectorField::on(collection, index.description());
+            if let (Some(field), Some(vector)) = (field, index.as_vector_mut()) {
+                vector.set_vector_field(field);
+            }
+        }
+        self
     }
 
     /// Check if an index exists.
