@@ -45,6 +45,8 @@ test("a single pull request that changes the Vera provider is still qualified", 
     "tools/integration-test/tests/vera/node_builder.rs",
     "crates/entry-points/cli/src/commands/start/server_acp.rs",
     "crates/entry-points/defra-node/src/node_builder.rs",
+    "crates/entry-points/cli/Cargo.toml",
+    "crates/entry-points/defra-node/Cargo.toml",
     "crates/engine/vera-embedded/Cargo.toml",
     ".github/scripts/native-consumer.py",
   ]) {

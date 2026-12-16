@@ -102,7 +102,7 @@ jobs:
               .map((f) => f.filename));
             const provider = (file) =>
               /^crates\/engine\/vera(-embedded|-delegation)?\//.test(file) ||
-              /^crates\/entry-points\/(cli|defra-node)\/src\//.test(file) ||
+              /^crates\/entry-points\/(cli|defra-node)\/(src\/|Cargo\.toml$)/.test(file) ||
               /^tools\/integration-test\/(tests\/vera\/|Cargo\.toml$)/.test(file) ||
               pins.has(file) ||
               own.includes(file);
