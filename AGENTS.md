@@ -617,7 +617,7 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
 
 ### On the pull request
 
-- **A single PR runs no suite.** A single PR is one that carries no `ci:`
+- **A single PR runs no suite.** A single PR is one that carries no `ci:full`
   label. It runs only `Validate title`, `Merge gate`'s own review checks,
   `Format and scripts` (formatting and CI's own script tests) and `C API
   compatibility`: nothing that compiles the workspace. The merge
@@ -626,23 +626,33 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   the Vera provider, its `vera` test binary or the native consumer driver: that
   PR keeps `Native ACP consumer`, since its live cases run in no other workflow
   and the queue takes only `create_gate` from that binary.
-- **Labels add jobs:** `ci:full` runs everything, `ci:<job>` runs the named queue
-  job along with the tree jobs and fast checks, and `ci:macos` the macOS unit
-  tests.
+- **Labels add jobs:** `ci:full` runs everything, the quick benchmark and the
+  native consumer included. `ci:<job>` runs only the named queue job, with the
+  builds it needs (integration binaries, the Go binary), and leaves the PR
+  single otherwise: no fast checks, unit tests, in-process testo, benchmark or
+  native consumer. `ci:macos` runs the macOS unit tests.
   `cache:kache` compiles the PR's Linux jobs through kache instead of sccache
   (the `COMPILER_CACHE` repository variable switches every run); it adds no
   jobs, so it leaves a single PR single.
+- **Only the top of a stack runs CI.** A PR below the top of its stack runs as
+  a single PR whatever its labels, on every push and label event: no suite, no
+  quick benchmark, no native consumer, no macOS tests, and no `ci-approval`
+  wait. The top's run holds every commit below it, and the native consumer at
+  the top reads the whole stack's diff against main, so a Vera provider change
+  low in the stack is still qualified once. Put `ci:` labels on the top.
 - **A run that bills runners waits for a maintainer.** A single PR's CI runs
-  only on GitHub's hosted runners and starts at once. A PR from this repository
-  with a `ci:` label, or a batch's branch, starts CI only once a member of
+  only on GitHub's hosted runners and starts at once. A PR with a `ci:` label,
+  or a batch's branch, starts CI only once a member of
   `database-team` or `database-rust-team` approves its `ci-approval`
   environment ("Review deployments" on the CI run). That one click also starts
   CI (macOS), the quick benchmark and the native consumer, which wait on it.
   The native consumer qualifying a single PR (one that changes the Vera
-  provider) waits on its own `ci-approval` deployment instead. Each push or
-  label change starts a new run that waits again; an agent that pushes tells
-  its operator. Main, the queue and forks (GitHub's fork approval) never wait
-  here.
+  provider) waits on its own `ci-approval` deployment instead. A fork's PR
+  waits there too, whatever GitHub's own fork approval said, and its CI
+  (macOS), quick benchmark and native consumer each wait on a `ci-approval`
+  deployment of their own, since a fork's read-only token cannot restart them.
+  Each push or label change starts a new run that waits again; an agent that
+  pushes tells its operator. Main and the queue never wait here.
 - **`c-api:break`** marks a PR that breaks the C API (`defra.h`) on purpose: C API
   compatibility still lists every break, as warnings, and passes, in the queue too.
   Removing the label reruns CI, so the check fails again.
