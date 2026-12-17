@@ -86,6 +86,14 @@ name = "allocs"
 harness = false
 
 [[bench]]
+name = "chunk_designs"
+harness = false
+
+[[bench]]
+name = "chunk_pieces"
+harness = false
+
+[[bench]]
 name = "backup"
 harness = false
 
