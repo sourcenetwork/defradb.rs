@@ -16,6 +16,18 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // An All-scope view's maintainers serve received versions without
+        // running the view, and a refresh writes nothing a current head's
+        // history already has.
+        family: "View convergence",
+        name: "Convergence / MergedOutput under All scope and user refreshes: admission owes nothing for an All-scope view, and a refresh whose root a current head's history has writes nothing",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache",
+        model_ref: "MC_ViewConvergence_{Green_AllSynced,Green_AllOneWay,Green_AllSplit,Green_SingleRefresh,Red_RefreshOverwrites,Red_SettledReachable_All}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
         // A merge lists only heads whose read fields' writes its writer has applied.
         family: "View convergence",
         name: "MergeRanEveryHead: a version never lists a head whose values its writer never held",
@@ -44,7 +56,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "PROP_Settles / PrioBoundUnreached: nodes settle once writes stop; a head whose history has the node's own root owes no drain",
         axis: Tla,
         anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache",
-        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Green_NoHistoryPeer,Green_NoHistoryMaintainer,Red_AdmitAnyRoot}.cfg",
+        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Green_NoHistoryPeer,Green_NoHistoryMaintainer,Green_AllSynced,Green_AllOneWay,Green_AllSplit,Red_AdmitAnyRoot}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
