@@ -2,7 +2,7 @@ use crdt::field::testing::check_field_crdt;
 use crdt::{Crdts, FieldCrdt, FieldCrdtError, JsonField};
 use defra_core::block::CrdtDelta;
 use defra_core::block_delta::{JsonDeltaPayload, LwwDeltaPayload, TextDeltaPayload};
-use defra_core::json_crdt::{JsonEdit, JsonOp};
+use defra_core::json_crdt::{JsonEdit, JsonOp, MAX_JSON_PATH_DEPTH};
 use document::{FieldOp, NormalValue};
 use proptest::prelude::*;
 use schema::{CType, FieldDescription, FieldKind};
@@ -347,4 +347,414 @@ fn delta_crdt(delta: &CrdtDelta, declared: CType) -> Result<CType, FieldCrdtErro
     Crdts::default()
         .delta(delta, declared)
         .map(|crdt| crdt.ctype())
+}
+
+fn path_of(depth: usize) -> Vec<String> {
+    (0..depth).map(|index| format!("k{index}")).collect()
+}
+
+/// A block's bytes written without the checked encoder, as a peer could send
+/// them.
+fn raw_ops(ops: &[JsonOp]) -> Vec<u8> {
+    let mut data = Vec::new();
+    ciborium::into_writer(ops, &mut data).unwrap();
+    data
+}
+
+fn at_path<'value>(value: &'value Value, path: &[String]) -> Option<&'value Value> {
+    path.iter()
+        .try_fold(value, |node, key| node.as_object()?.get(key))
+}
+
+/// The deepest path the JSON CRDT admits lands and reads; one segment more is
+/// refused by both the block-state and the effect of a peer's block, in both
+/// wire formats, rather than building a value from it.
+#[test]
+fn a_json_block_path_depth_boundary() {
+    let typed = json_crdt();
+    let tagged = typed.tagged().expect("Json is tagged");
+    let field = field();
+    let op = |depth: usize| JsonOp {
+        path: path_of(depth),
+        edit: JsonEdit::Set(json!(7)),
+    };
+    let plain = raw_ops(&[op(MAX_JSON_PATH_DEPTH)]);
+    let write = {
+        let mut data = Vec::new();
+        ciborium::into_writer(
+            &serde_json::json!({"nonce": 1, "ops": [op(MAX_JSON_PATH_DEPTH)]}),
+            &mut data,
+        )
+        .unwrap();
+        data
+    };
+    for data in [&plain, &write] {
+        let state = tagged
+            .effect(&field, None, data, b"id", 1, &|_| true)
+            .expect("a path of the limit is admitted");
+        let value = typed
+            .materialize(state.part())
+            .and_then(|value| value.as_json().cloned())
+            .expect("it materializes");
+        assert_eq!(
+            at_path(&value, &path_of(MAX_JSON_PATH_DEPTH)),
+            Some(&json!(7))
+        );
+        assert!(typed.block_state(&field, 1, data).is_ok());
+    }
+
+    let too_deep = |data: &[u8]| {
+        let error = tagged
+            .effect(&field, None, data, b"id", 1, &|_| true)
+            .expect_err("a path past the limit is refused");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "JSON value nests {} containers; maximum is {MAX_JSON_PATH_DEPTH}",
+                MAX_JSON_PATH_DEPTH + 1
+            )
+        );
+        assert!(matches!(
+            error,
+            FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. })
+        ));
+        assert!(typed.block_state(&field, 1, data).is_err());
+    };
+    let deep = vec![
+        JsonOp {
+            path: vec!["a".into()],
+            edit: JsonEdit::Map,
+        },
+        op(MAX_JSON_PATH_DEPTH + 1),
+    ];
+    too_deep(&raw_ops(&deep));
+    let mut deep_write = Vec::new();
+    ciborium::into_writer(
+        &serde_json::json!({"nonce": 1, "ops": deep}),
+        &mut deep_write,
+    )
+    .unwrap();
+    too_deep(&deep_write);
+}
+
+/// A local write that would make a path deeper than the limit is refused
+/// before it is encoded; a scalar at the same path is written.
+#[test]
+fn local_json_path_expansion_obeys_depth_limit() {
+    let typed = json_crdt();
+    let field = field();
+    let path = path_of(MAX_JSON_PATH_DEPTH);
+    let expanded = FieldOp::Paths(vec![JsonOp {
+        path: path.clone(),
+        edit: JsonEdit::Set(json!({"child": 1})),
+    }]);
+    assert!(typed
+        .block_data(&NormalValue::Null, Some(&expanded))
+        .is_err());
+    let scalar = FieldOp::Paths(vec![JsonOp {
+        path,
+        edit: JsonEdit::Set(json!(1)),
+    }]);
+    let data = typed
+        .block_data(&NormalValue::Null, Some(&scalar))
+        .expect("a scalar at the limit is written")
+        .expect("the write makes a block");
+    assert!(typed.block_state(&field, 1, &data).is_ok());
+}
+
+#[test]
+fn a_delete_below_a_leaf_at_the_limit_does_not_turn_it_into_a_map() {
+    let scalar = JsonOp {
+        path: path_of(MAX_JSON_PATH_DEPTH),
+        edit: JsonEdit::Set(json!(7)),
+    };
+    let delete = JsonOp {
+        path: path_of(MAX_JSON_PATH_DEPTH + 1),
+        edit: JsonEdit::Delete,
+    };
+    let op = FieldOp::Paths(vec![scalar, delete]);
+    let value = json_crdt().apply(&field(), None, &op).unwrap();
+    assert_eq!(
+        at_path(value.as_json().unwrap(), &path_of(MAX_JSON_PATH_DEPTH)),
+        Some(&json!(7))
+    );
+}
+
+/// A genuinely deep visible legacy value is not mistaken for an absent
+/// value, but its frontier bytes can still be decoded and kept.
+#[test]
+fn legacy_deep_json_frontier_is_preserved_but_not_materialized() {
+    let typed = json_crdt();
+    let tagged = typed.tagged().expect("Json is tagged");
+    let field = field();
+
+    // Persisted legacy layout, rather than a block received from a peer.
+    let legacy_bytes = {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(
+            &serde_json::json!({
+                "removes": [],
+                "entries": [{
+                    "path": vec!["a"; MAX_JSON_PATH_DEPTH + 1],
+                    "block": [1u8, 2],
+                    "priority": 1,
+                    "edit": {"set": 1},
+                    "seen": [],
+                }],
+            }),
+            &mut bytes,
+        )
+        .unwrap();
+        bytes
+    };
+    let legacy = crdt::stored::StoredField {
+        name: field.name.clone(),
+        kind: crdt::stored::ValueKind::Json,
+        priority: 1,
+        value: legacy_bytes,
+    };
+    let opaque = typed.materialize(legacy.part()).unwrap();
+    assert!(
+        matches!(&opaque, NormalValue::UnrenderableJson(bytes) if bytes.as_ref() == legacy.value)
+    );
+    assert!(document::encoding::normal_value_to_cbor(&opaque).is_err());
+    assert!(document::encoding::normal_value_to_json(&opaque).is_err());
+    assert!(serde_json::to_value(&opaque).is_err());
+
+    // Storage keeps it as structure: the frontier still decodes and encodes
+    // without building a value, so an operator that folds state does not have
+    // to drop it. A document holding it still encodes and decodes.
+    let frontier = defra_core::json_crdt::Frontier::decode(legacy.value.as_slice())
+        .expect("the legacy bytes are still a frontier");
+    assert!(
+        matches!(
+            frontier.materialize(),
+            Err(defra_core::Error::JsonPathTooDeep { .. })
+        ),
+        "the core reader distinguishes an over-depth value from absence"
+    );
+    assert!(frontier.encode().is_ok());
+    let document = crdt::stored::StoredDocument {
+        fields: [(1, legacy.clone())].into_iter().collect(),
+    };
+    let encoded = document.encode().expect("a document holding it encodes");
+    let decoded = crdt::stored::StoredDocument::decode(&encoded).expect("it decodes");
+    assert_eq!(decoded.fields.get(&1), Some(&legacy));
+
+    // Refining it would read it first, so the write is refused instead of
+    // being treated as an absent field.
+    let write = FieldOp::Paths(vec![JsonOp {
+        path: vec!["a".to_string()],
+        edit: JsonEdit::Set(json!(1)),
+    }]);
+    let error = tagged
+        .write_data(&field, Some(legacy.part()), &write, 1)
+        .expect_err("the legacy state is not refined blindly");
+    assert!(matches!(
+        error,
+        FieldCrdtError::Stored(document::Error::StoredJsonTooDeep)
+    ));
+    assert!(typed.apply(&field, Some(&opaque), &write).is_err());
+
+    // A whole replacement supersedes the old paths, including when clearing
+    // the field. The block must remove the deep set, not just hide it.
+    for replacement in [NormalValue::Json(json!({"b": 3})), NormalValue::Null] {
+        let op = FieldOp::Set(replacement.clone());
+        let prepared =
+            crdt::field::tagged::local_write(tagged, &field, Some(&legacy), &op, 2, &[vec![1]], 7)
+                .unwrap();
+        assert_eq!(prepared.value, replacement);
+        let landed = crdt::field::tagged::land(tagged, Some(&legacy), prepared.operand).unwrap();
+        assert!(defra_core::json_crdt::Frontier::decode(&landed.value)
+            .unwrap()
+            .entries()
+            .iter()
+            .all(|entry| entry.path.len() <= MAX_JSON_PATH_DEPTH));
+    }
+
+    // A concurrent winner may already hide that deep value even though its
+    // entry is still needed for the frontier's merge semantics.
+    let shallow = json!([7]);
+    let winner = defra_core::json_crdt::Frontier::default().local_delta(
+        &[JsonOp {
+            path: vec![],
+            edit: JsonEdit::Set(shallow.clone()),
+        }],
+        b"winner",
+        2,
+    );
+    let mut frontier = frontier;
+    frontier.compose(winner);
+    assert_eq!(frontier.materialize().unwrap(), Some(shallow));
+
+    // Setting b turns the root into a map. The preview now sees the old
+    // branch under a, but the writer saw only the shallow root.
+    let state = crdt::stored::StoredField {
+        priority: 2,
+        value: frontier.encode().unwrap(),
+        ..legacy
+    };
+    let patch = FieldOp::Paths(vec![JsonOp {
+        path: vec!["b".into()],
+        edit: JsonEdit::Set(json!(2)),
+    }]);
+    let prepared =
+        crdt::field::tagged::local_write(tagged, &field, Some(&state), &patch, 3, &[vec![2]], 8)
+            .unwrap();
+    assert_eq!(prepared.value, NormalValue::Json(json!({"b": 2})));
+    let landed = crdt::field::tagged::land(tagged, Some(&state), prepared.operand).unwrap();
+    let landed = defra_core::json_crdt::Frontier::decode(&landed.value).unwrap();
+    assert_eq!(landed.materialize().unwrap(), Some(json!({"b": 2})));
+    assert!(landed
+        .entries()
+        .iter()
+        .any(|entry| entry.block == b"winner"));
+}
+
+#[test]
+fn native_json_crdt_values_are_bounded_before_copying_or_expanding() {
+    let typed = json_crdt();
+    let tagged = typed.tagged().expect("Json is tagged");
+    let field = field();
+
+    // The whole-field set path is bounded too, before it becomes ops.
+    let too_deep_value = path_of(MAX_JSON_PATH_DEPTH + 1)
+        .iter()
+        .rev()
+        .fold(json!(1), |inner, key| json!({ key.clone(): inner }));
+    assert!(typed
+        .apply(
+            &field,
+            None,
+            &FieldOp::Set(NormalValue::Json(too_deep_value)),
+        )
+        .is_err());
+
+    // A nested create value past the limit is refused before it is diffed,
+    // by both the first-write encoder and the state builder.
+    let nested = path_of(MAX_JSON_PATH_DEPTH + 1)
+        .iter()
+        .rev()
+        .fold(json!(1), |inner, key| json!({ key.clone(): inner }));
+    assert!(typed.encode(&NormalValue::Json(nested.clone())).is_err());
+    assert!(tagged.state(&field, 1, &NormalValue::Json(nested)).is_err());
+
+    // A stored value is bounded before it is materialized: an over-deep one at
+    // a borrow, with no path edits to name it.
+    let stored = NormalValue::Json(
+        path_of(MAX_JSON_PATH_DEPTH + 1)
+            .iter()
+            .rev()
+            .fold(json!(1), |inner, key| json!({ key.clone(): inner })),
+    );
+    let error = typed
+        .apply(
+            &field,
+            Some(&stored),
+            &FieldOp::Set(NormalValue::Json(json!(1))),
+        )
+        .expect_err("the stored value is over the limit");
+    assert!(matches!(
+        error,
+        FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. })
+    ));
+
+    let collection = schema::CollectionBuilder::new("Test", "bafytest")
+        .field(field.clone())
+        .build();
+    // A document of single-field documents ending in a scalar counts every
+    // wrapper it encodes, so 43 of them are one past the limit.
+    let mut chained = document::Document::new(collection.clone());
+    chained.set("meta", NormalValue::Int(1)).unwrap();
+    for _ in 0..42 {
+        let mut parent = document::Document::new(collection.clone());
+        parent
+            .set("meta", NormalValue::Document(Box::new(chained)))
+            .unwrap();
+        chained = parent;
+    }
+    let error = typed
+        .op(NormalValue::Document(Box::new(chained)), false)
+        .expect_err("each wrapper is a container");
+    assert!(
+        matches!(
+            error,
+            FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { depth, .. })
+                if depth == MAX_JSON_PATH_DEPTH + 1
+        ),
+        "{error:?}"
+    );
+
+    // A *document* current is measured too, at the depth it is encoded as: a
+    // document is two objects and each field a wrapper above the field's
+    // value, so a document is one past the limit before its field is.
+    let document_at = |json_depth: usize| {
+        let mut document = document::Document::new(collection.clone());
+        let value = path_of(json_depth)
+            .iter()
+            .rev()
+            .fold(json!(1), |inner, key| json!({ key.clone(): inner }));
+        document.set("meta", NormalValue::Json(value)).unwrap();
+        document
+    };
+    // `Document` (1) + `values` (2) + the field wrapper (3) + the value.
+    let at_limit = document_at(MAX_JSON_PATH_DEPTH - 3);
+    let replacement = FieldOp::Set(NormalValue::Int(1));
+    typed
+        .apply(
+            &field,
+            Some(&NormalValue::Document(Box::new(at_limit))),
+            &replacement,
+        )
+        .expect("a document at the limit is admitted");
+    let past_limit = document_at(MAX_JSON_PATH_DEPTH - 2);
+    let error = typed
+        .apply(
+            &field,
+            Some(&NormalValue::Document(Box::new(past_limit.clone()))),
+            &replacement,
+        )
+        .expect_err("a document one past the limit is refused");
+    assert!(
+        matches!(
+            error,
+            FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { depth, .. })
+                if depth == MAX_JSON_PATH_DEPTH + 1
+        ),
+        "{error:?}"
+    );
+    // An element array adds its own container: the document that fits on its
+    // own is one past the limit inside one.
+    let error = typed
+        .apply(
+            &field,
+            Some(&NormalValue::NillableDocumentElementArray(vec![Some(
+                document_at(MAX_JSON_PATH_DEPTH - 3),
+            )])),
+            &replacement,
+        )
+        .expect_err("an element array counts its own container");
+    assert!(matches!(
+        error,
+        FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. })
+    ));
+    let error = typed
+        .op(NormalValue::Document(Box::new(past_limit)), false)
+        .expect_err("the op measures the value it was given");
+    assert!(matches!(
+        error,
+        FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. })
+    ));
+
+    // A live value at the limit still writes and reads.
+    let at_limit = FieldOp::Paths(vec![JsonOp {
+        path: path_of(MAX_JSON_PATH_DEPTH),
+        edit: JsonEdit::Set(json!(2)),
+    }]);
+    let data = typed
+        .block_data(&NormalValue::Null, Some(&at_limit))
+        .expect("a path at the limit is written")
+        .expect("the write makes a block");
+    let state = typed.block_state(&field, 1, &data).expect("it is a state");
+    assert!(typed.materialize(state.part()).is_some());
 }

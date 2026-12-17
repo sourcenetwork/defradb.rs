@@ -581,6 +581,9 @@ pub(crate) async fn build_document_blocks(
     let mut encryption_cids: Vec<Cid> = Vec::new();
 
     let is_create = modified_fields.is_none();
+    if is_create {
+        doc.check_create_ops().map_err(|error| error.to_string())?;
+    }
     let snapshot = match heads {
         _ if is_create => None,
         Some(heads) => Some(heads),

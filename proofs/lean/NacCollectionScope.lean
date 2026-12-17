@@ -20,9 +20,13 @@ the same permission's on the node. Deleting the collection asks the node's
 
 Who may grant or revoke a relation is fixed too: the collection's owner or a
 node admin may grant or revoke `reader`, to a named DID only. `owner` is
-written by the add alone and is never granted, `*` is never a target, and a
-reader or a DID holding nothing grants nothing. Ownership does not outlive the
-node's `admin` relation: revoking `admin` from a DID clears the `owner`
+set only when a collection lifetime starts and is never granted, `*` is
+never a target, and a reader or a DID holding nothing grants nothing.
+CollectionOwnership.tla checks that a patch replacing every old version
+starts a new lifetime in one commit (`INV_ReplacementStartsFresh`) and
+that any surviving old version keeps all relations (`INV_SiblingKeepsRelations`).
+Ownership does not outlive the node's `admin` relation:
+revoking `admin` from a DID clears the `owner`
 relation it holds on every collection in the same transaction, which is a
 node-tuple rule and lives in CollectionOwnership.tla
 (`INV_AdminRevokeClearsOwner`), not in the table this file proves.
@@ -965,7 +969,7 @@ Rust: `crates/database/db/src/definition/migration/set.rs`
 `DB::check_migration_access_in_txn`, `DB::set_migration_in_txn_with_store`;
 `crates/database/db/src/definition/patch/store.rs` `DB::store_new_version`
 (the `attaches_lens` check); `crates/database/db/src/collection/ops/version.rs`
-`DB::delete_collection_versions_batch_with_txn`, `DB::check_versions_patch_access_in_txn`.
+`DeleteVersions::delete_selected_versions`, `DeleteVersions::check_versions_patch_access_in_txn`.
 -/
 namespace NacCollectionScope  -- the model's namespace, continued
 

@@ -457,6 +457,9 @@ impl crate::database::DB {
             // 3. Update /collection/name/{name} - only point to new version if it's active.
             // If new version is inactive, keep name pointing to old version (which stays active).
             if new_schema.is_active {
+                // The source of the patch can be an inactive sibling. The
+                // name handoff retires the collection's current claim.
+                crate::database::action::retire_active_refresh(&systemstore, collection_id).await?;
                 systemstore
                     .set(&name_key.bytes(), new_version_id.as_bytes())
                     .await
