@@ -159,7 +159,7 @@ pub async fn export(
         }) as usize;
         let mut upload = body.into_data_stream();
         let mut request_body = Vec::new();
-        while let Some(frame) = limits.next(&mut upload).await? {
+        while let Some(frame) = upload.next().await {
             let bytes = frame
                 .map_err(|error| HttpError::BadRequest(format!("backup upload failed: {error}")))?;
             if request_body.len().saturating_add(bytes.len()) > cap {
