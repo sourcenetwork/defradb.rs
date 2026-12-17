@@ -257,6 +257,40 @@ async fn three_nodes_that_worked_apart_converge() {
     sync(&o, &w, &policy, &doc).await;
     sync(&o, &f, &policy, &doc).await;
     assert_eq!(text(&w).await, json!([{ "text": "draft" }]));
+    let heads = value(w.document_heads("Notes").await.unwrap());
+    assert_eq!(heads[0]["docID"], json!(doc), "{heads}");
+    assert_eq!(heads[0]["heads"].as_array().unwrap().len(), 1, "{heads}");
+
+    // A node that may not read the note is not served it; a block whose
+    // bytes are not the ones its CID names is refused.
+    let stranger = node(23).await;
+    let refused = o
+        .export_document("Notes", &doc, &did(&stranger))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "Link error: document {doc} is not served to {}: it may not read it here",
+            did(&stranger)
+        )
+    );
+    let forged = o.export_document("Notes", &doc, &did(&w)).await.unwrap();
+    let blocks = js_sys::Reflect::get(&forged, &"blocks".into()).unwrap();
+    let first = js_sys::Reflect::get(&blocks, &0.into()).unwrap();
+    let cid = js_sys::Reflect::get(&first, &"cid".into())
+        .unwrap()
+        .as_string()
+        .unwrap();
+    let altered = js_sys::Uint8Array::from(&[1u8, 2, 3][..]);
+    js_sys::Reflect::set(&first, &"data".into(), &altered).unwrap();
+    assert_eq!(
+        w.import_document(forged, None)
+            .await
+            .unwrap_err()
+            .to_string(),
+        format!("Link error: carried block {cid} is not the block its CID names")
+    );
 
     // W writes; everyone sees it.
     write(&w, &doc, "w1").await;
@@ -365,4 +399,35 @@ async fn three_nodes_that_worked_apart_converge() {
             vec![false, false, false, false, true, true]
         );
     }
+}
+
+#[wasm_bindgen_test]
+#[mantra_macros::req_test("defra.wasm.acp.node")]
+async fn a_node_takes_only_the_stores_it_knows_and_stamps_when_asked() {
+    let refused =
+        DefraClient::create(serde_wasm_bindgen::to_value(&json!({ "store": "disk" })).unwrap())
+            .await
+            .err()
+            .unwrap();
+    assert_eq!(
+        refused.to_string(),
+        "Invalid argument: unsupported store 'disk': expected 'memory', or no store for the origin-private filesystem"
+    );
+    let stamping = DefraClient::create(
+        serde_wasm_bindgen::to_value(&json!({
+            "store": "memory",
+            "nodeKey": hex::encode([30; 32]),
+            "autoFinalize": true,
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(stamping.auto_finalize().unwrap());
+    let anonymous =
+        DefraClient::create(serde_wasm_bindgen::to_value(&json!({ "store": "memory" })).unwrap())
+            .await
+            .unwrap();
+    assert_eq!(anonymous.node_did(), None);
+    assert_eq!(anonymous.did(), None);
 }
