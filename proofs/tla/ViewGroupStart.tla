@@ -17,25 +17,34 @@
 \*     must re-run every document into it;
 \*   - a rebuild page, which runs beside the drain, takes no notes, re-runs
 \*     the group for some documents, and validates its source reads: the
-\*     documents it re-runs and every member it reads to compute the output.
+\*     documents it re-runs and every member it reads to compute the output;
+\*   - with view sync (stage 2), admission, which takes another node's first
+\*     version of the group while this node still keeps a member list for it,
+\*     and owes the group a drain when its members differ from this node's.
 \*
 \* What can happen: a rebuild page records a member in the list while the
 \* drain, from an older snapshot, writes the group's first version; a rebuild
 \* page and a drain each see one member of a group that needs two, each
 \* decides the group has no output yet, and each records its member, so the
 \* group ends with both members and no output, with no note left to re-run
-\* it, since a rebuild leaves none for the documents it records.
+\* it, since a rebuild leaves none for the documents it records; a peer's
+\* first version, computed without a member this node's list holds, becomes
+\* the group's version here, so the list is never read by a first version.
 \*
 \* What must never happen: once nothing is owed and nothing runs, the group's
 \* record of its members differs from the documents: a member missing from
 \* the first version's tree, or a list key left beside it for a member the
 \* tree lacks.
 \*
-\* The rule this model checks (#3647, Local group state, the member list):
-\*   every task on a group without a version reads the member list with a
-\*   validated scan of the group's `d/vm/` range, whether it writes the
-\*   first version or decides there is no output yet, so a member recorded
-\*   after its snapshot aborts it, and it runs again.
+\* The rules this model checks (#3647, Local group state, the member list):
+\*   1. every task on a group without a version reads the member list with a
+\*      validated scan of the group's `d/vm/` range, whether it writes the
+\*      first version or decides there is no output yet, so a member recorded
+\*      after its snapshot aborts it, and it runs again;
+\*   2. a task on a group that already has a version reads the group's list
+\*      the same way, folds any member it names into the version it writes,
+\*      and deletes its keys, so a list left beside a received first version
+\*      is taken in by the drain that admission owes (stage 2).
 \*
 \* Two guards it rests on are checked too: every task validates its read of
 \* the group's head key and tree, and a rebuild page validates its source
@@ -53,6 +62,7 @@
 \*            member tree and h/vh/, deletes the list)
 \*   planned: db::view::group::member_list (blind puts and deletes on d/vm/)
 \*   crates/database/db/src/owed/page.rs run_page (the drain's pages)
+\*   planned: db::view::sync::admit_group_version (admission, stage 2)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -63,11 +73,13 @@ CONSTANTS
                   \* "writer" (only the one writing the first version) or "none"
   HeadValidated,  \* TRUE: a task validates its read of the head key and tree (the fix)
   PageValidatesSources, \* TRUE: a rebuild page validates its source reads (the fix)
-  Rebuilds        \* TRUE: a rebuild can start a fresh generation
+  Rebuilds,       \* TRUE: a rebuild can start a fresh generation
+  FoldList,       \* TRUE: a task on a group with a version folds in its list (the fix)
+  Received        \* TRUE: a peer's first version can be admitted (stage 2)
 
 \* The constants are of the right kinds.
 ASSUME /\ {HeadValidated, PageValidatesSources} \subseteq BOOLEAN
-       /\ Rebuilds \in BOOLEAN
+       /\ {Rebuilds, FoldList, Received} \subseteq BOOLEAN
        /\ MaxWrites \in Nat /\ Need \in Nat \ {0}
        /\ ListCheck \in {"all", "writer", "none"}
 
@@ -84,10 +96,12 @@ VARIABLES
   drain,   \* the running drain task, or off
   page,    \* the running rebuild page, or off
   rebuilt, \* whether a rebuild has started
-  left     \* the documents the rebuild has still to re-run
+  left,    \* the documents the rebuild has still to re-run
+  owedAdm, \* admission owes the group a drain
+  admitted \* ghost: a peer's first version was admitted beside a non-empty list
 
 \* Every variable, for stuttering steps.
-vars == <<src, writes, notes, list, hasHead, tree, drain, page, rebuilt, left>>
+vars == <<src, writes, notes, list, hasHead, tree, drain, page, rebuilt, left, owedAdm, admitted>>
 
 \* A task that is not running.
 Off == [on |-> FALSE]
@@ -99,7 +113,7 @@ Members == {d \in Docs : src[d] # "none"}
 HasOutput(S, f) == Cardinality({d \in S : f[d] = "out"}) >= Need
 
 \* A task's shape: the notes it took, the documents it re-runs, what it read.
-TaskRec == [on : {TRUE}, T : SUBSET [id : 1..MaxWrites, d : Docs], E : SUBSET Docs,
+TaskRec == [on : {TRUE}, T : SUBSET [id : 1..MaxWrites, d : Docs], adm : BOOLEAN, E : SUBSET Docs,
             sSrc : [Docs -> States], sList : SUBSET Docs, sHas : BOOLEAN, sTree : SUBSET Docs]
 
 \* Every variable holds a value of its kind.
@@ -114,6 +128,8 @@ TypeOK ==
   /\ page \in TaskRec \cup {Off}
   /\ rebuilt \in BOOLEAN
   /\ left \subseteq Docs
+  /\ owedAdm \in BOOLEAN
+  /\ admitted \in BOOLEAN
 
 \* At the start: no document is in the group, nothing is owed or recorded.
 Init ==
@@ -127,6 +143,8 @@ Init ==
   /\ page = Off
   /\ rebuilt = FALSE
   /\ left = {}
+  /\ owedAdm = FALSE
+  /\ admitted = FALSE
 
 \* ---- Source writes ----
 
@@ -137,22 +155,25 @@ Write(d, x) ==
   /\ src' = [src EXCEPT ![d] = x]               \* the document changes
   /\ writes' = writes + 1                       \* one more write
   /\ notes' = notes \cup {[id |-> writes + 1, d |-> d]}   \* and its note
-  /\ UNCHANGED <<list, hasHead, tree, drain, page, rebuilt, left>>
+  /\ UNCHANGED <<list, hasHead, tree, drain, page, rebuilt, left, owedAdm, admitted>>
 
 \* ---- Tasks ----
 
-\* A task that has read its snapshot: the notes T it took, the documents E it
-\* re-runs, and the state it read.
-Snap(T, E) == [on |-> TRUE, T |-> T, E |-> E, sSrc |-> src, sList |-> list,
-               sHas |-> hasHead, sTree |-> tree]
+\* A task that has read its snapshot: the notes T it took, whether it took
+\* the drain admission owes (adm), the documents E it re-runs, and the state
+\* it read.
+Snap(T, adm, E) == [on |-> TRUE, T |-> T, adm |-> adm, E |-> E, sSrc |-> src,
+                    sList |-> list, sHas |-> hasHead, sTree |-> tree]
 
-\* The drain takes some of the notes (a page) and re-runs their documents.
+\* The drain takes some of the notes (a page), and the drain admission owes
+\* if there is one, and re-runs their documents; for admission's, every
+\* member the received version names.
 DrainStart ==
   /\ ~drain.on                                  \* one drain at a time
-  /\ \E T \in SUBSET notes :                    \* any non-empty set of notes
-       /\ T # {}
-       /\ drain' = Snap(T, {n.d : n \in T})     \* re-run the documents they name
-  /\ UNCHANGED <<src, writes, notes, list, hasHead, tree, page, rebuilt, left>>
+  /\ \E T \in SUBSET notes :                    \* any set of notes,
+       /\ T # {} \/ owedAdm                     \* with something to drain
+       /\ drain' = Snap(T, owedAdm, {n.d : n \in T} \cup (IF owedAdm THEN tree ELSE {}))
+  /\ UNCHANGED <<src, writes, notes, list, hasHead, tree, page, rebuilt, left, owedAdm, admitted>>
 
 \* A rebuild starts a fresh generation: no list, no version, every document
 \* still to re-run. It writes the generation key a running task reads with a
@@ -164,19 +185,19 @@ RebuildStart ==
   /\ rebuilt' = TRUE                             \* it has started
   /\ left' = Docs                                \* every document is still to re-run
   /\ list' = {} /\ hasHead' = FALSE /\ tree' = {}   \* the fresh generation is empty
-  /\ UNCHANGED <<src, writes, notes, drain, page>>
+  /\ UNCHANGED <<src, writes, notes, drain, page, owedAdm, admitted>>
 
 \* A rebuild page takes no notes and re-runs some documents.
 PageStart ==
   /\ ~page.on                                   \* one page at a time
   /\ \E E \in SUBSET Docs :                     \* any non-empty set of documents
        /\ E # {}
-       /\ page' = Snap({}, E)
-  /\ UNCHANGED <<src, writes, notes, list, hasHead, tree, drain, rebuilt, left>>
+       /\ page' = Snap({}, FALSE, E)
+  /\ UNCHANGED <<src, writes, notes, list, hasHead, tree, drain, rebuilt, left, owedAdm, admitted>>
 
-\* The members a task starts from: the tree once the group has a version,
-\* the list before.
-Base(t) == IF t.sHas THEN t.sTree ELSE t.sList
+\* The members a task starts from: the list before the group has a version;
+\* once it has one, the tree, and under the fix any list left beside it.
+Base(t) == IF t.sHas THEN t.sTree \cup (IF FoldList THEN t.sList ELSE {}) ELSE t.sList
 
 \* The members after the task: its documents re-run at its snapshot, the
 \* others as recorded.
@@ -185,12 +206,11 @@ NewMem(t) == (Base(t) \ t.E) \cup {d \in t.E : t.sSrc[d] # "none"}
 \* Whether the group has output after the task, at its snapshot.
 Output(t) == HasOutput(NewMem(t), t.sSrc)
 
-\* Whether the task's read of the list is validated: only while the group
-\* has no version, which is when a task reads it, and as ListCheck says,
-\* the fix being every such task.
+\* Whether the task's read of the list is validated: with a version, under
+\* the fold fix; without one, as ListCheck says, the fix being every task.
 ReadsList(t) ==
-  /\ ~t.sHas
-  /\ ListCheck = "all" \/ (ListCheck = "writer" /\ Output(t))
+  IF t.sHas THEN FoldList
+  ELSE ListCheck = "all" \/ (ListCheck = "writer" /\ Output(t))
 
 \* The commit's validation, each part with its switch: the head key and the
 \* tree it names; the list, when the task validates its read of it; a
@@ -204,9 +224,11 @@ Valid(t, isPage) ==
 \* The effect of a task that commits, on the list, the head and the tree.
 Effect(t) ==
   IF t.sHas
-    \* The group has a version: write the next one.
+    \* The group has a version: write the next one, and under the fix
+    \* delete the list keys it folded in.
     THEN /\ tree' = NewMem(t)
-         /\ UNCHANGED <<hasHead, list>>
+         /\ list' = IF FoldList THEN list \ t.sList ELSE list
+         /\ UNCHANGED hasHead
   ELSE IF Output(t)
     \* Its first output: the first version from the list read, whose keys go.
     THEN /\ hasHead' = TRUE
@@ -223,9 +245,10 @@ DrainEnd ==
   /\ IF Valid(drain, FALSE)
        THEN /\ Effect(drain)
             /\ notes' = notes \ drain.T          \* its notes are drained
-       ELSE UNCHANGED <<list, hasHead, tree, notes>>
+            /\ owedAdm' = (owedAdm /\ ~drain.adm)   \* and admission's drain
+       ELSE UNCHANGED <<list, hasHead, tree, notes, owedAdm>>
   /\ drain' = Off
-  /\ UNCHANGED <<src, writes, page, rebuilt, left>>
+  /\ UNCHANGED <<src, writes, page, rebuilt, left, admitted>>
 
 \* The rebuild page commits, and its documents are re-run, or it loses its
 \* conflict and stops; its documents stay to re-run, so a later page does.
@@ -236,13 +259,30 @@ PageEnd ==
             /\ left' = left \ page.E              \* its documents are done
        ELSE UNCHANGED <<list, hasHead, tree, left>>
   /\ page' = Off
-  /\ UNCHANGED <<src, writes, notes, drain, rebuilt>>
+  /\ UNCHANGED <<src, writes, notes, drain, rebuilt, owedAdm, admitted>>
+
+\* ---- Admission (stage 2) ----
+
+\* A peer's first version of the group, naming members S, is admitted while
+\* the group has no version here. It writes the head key, so a task that read
+\* the group without one aborts. It owes a drain when S differs from the
+\* members this node's documents give. Competing versions are ViewConvergence's.
+Admit ==
+  /\ Received /\ ~hasHead                       \* sync on, no version here yet
+  /\ \E S \in SUBSET Docs :                      \* any non-empty set of members
+       /\ S # {}
+       /\ hasHead' = TRUE                       \* the group's version is S
+       /\ tree' = S
+       /\ owedAdm' = (S # Members)              \* owing a drain when it differs
+  /\ admitted' = (admitted \/ list # {})        \* note when a list was beside it
+  /\ UNCHANGED <<src, writes, notes, list, drain, page, rebuilt, left>>
 
 \* Every step.
 Next ==
   \/ \E d \in Docs, x \in States : Write(d, x)
   \/ DrainStart \/ DrainEnd
   \/ RebuildStart \/ PageStart \/ PageEnd
+  \/ Admit
 
 \* The specification: safety only.
 Spec == Init /\ [][Next]_vars
@@ -250,7 +290,7 @@ Spec == Init /\ [][Next]_vars
 \* ---- What must hold ----
 
 \* Nothing is owed, the rebuild has re-run everything, and nothing runs.
-Quiet == notes = {} /\ left = {} /\ ~drain.on /\ ~page.on
+Quiet == notes = {} /\ left = {} /\ ~owedAdm /\ ~drain.on /\ ~page.on
 
 \* Once quiet, the record matches the documents: with a version, its tree
 \* names exactly the members and no list key names a member the tree lacks;
@@ -264,4 +304,8 @@ NoMemberLost ==
 \* Sanity: a quiet state whose first version holds every document is reached
 \* (a RED configuration checks this invariant fails, so the GREEN is not vacuous).
 NeverSettledWhole == ~(Quiet /\ hasHead /\ tree = Docs)
+
+\* Sanity, stage 2: a quiet state whose version holds every document is reached
+\* after a peer's first version was admitted beside a non-empty list.
+NeverSettledAdmitted == ~(Quiet /\ admitted /\ tree = Docs)
 ====
