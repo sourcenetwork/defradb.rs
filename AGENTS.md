@@ -641,16 +641,18 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   the top reads the whole stack's diff against main, so a Vera provider change
   low in the stack is still qualified once. Put `ci:` labels on the top.
 - **A run that bills runners waits for a maintainer.** A single PR's CI runs
-  only on GitHub's hosted runners and starts at once. A PR from this repository
-  with a `ci:` label, or a batch's branch, starts CI only once a member of
+  only on GitHub's hosted runners and starts at once. A PR with a `ci:` label,
+  or a batch's branch, starts CI only once a member of
   `database-team` or `database-rust-team` approves its `ci-approval`
   environment ("Review deployments" on the CI run). That one click also starts
   CI (macOS), the quick benchmark and the native consumer, which wait on it.
   The native consumer qualifying a single PR (one that changes the Vera
-  provider) waits on its own `ci-approval` deployment instead. Each push or
-  label change starts a new run that waits again; an agent that pushes tells
-  its operator. Main, the queue and forks (GitHub's fork approval) never wait
-  here.
+  provider) waits on its own `ci-approval` deployment instead. A fork's PR
+  waits there too, whatever GitHub's own fork approval said, and its CI
+  (macOS), quick benchmark and native consumer each wait on a `ci-approval`
+  deployment of their own, since a fork's read-only token cannot restart them.
+  Each push or label change starts a new run that waits again; an agent that
+  pushes tells its operator. Main and the queue never wait here.
 - **`c-api:break`** marks a PR that breaks the C API (`defra.h`) on purpose: C API
   compatibility still lists every break, as warnings, and passes, in the queue too.
   Removing the label reruns CI, so the check fails again.

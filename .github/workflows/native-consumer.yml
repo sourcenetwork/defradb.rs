@@ -136,7 +136,7 @@ jobs:
   # test repeats ci.yml's `approval` condition rather than reading the scope, so
   # a failed scope leaves the two in step; it repeats the scope's stack check
   # too, so a lower pull request never waits or qualifies even then. A fork's run
-  # already had GitHub's fork approval.
+  # waits on its own gate (ci-approved.yml).
   approval:
     name: Wait for CI approval
     needs: scope
@@ -148,8 +148,7 @@ jobs:
     uses: ./.github/workflows/ci-approved.yml
     with:
       gate: >-
-        ${{ github.event.pull_request.head.repo.full_name == github.repository &&
-        !startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') &&
+        ${{ !startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') &&
         !contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') }}
 
   native-consumer:
