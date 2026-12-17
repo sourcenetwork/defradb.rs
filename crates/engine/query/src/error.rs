@@ -213,6 +213,10 @@ pub enum QueryError {
     #[error(transparent)]
     Documents(#[from] crate::documents::Error),
 
+    /// A stored document value could not be rendered.
+    #[error("{0}")]
+    Document(#[from] document::Error),
+
     #[error(transparent)]
     FragmentNesting(#[from] crate::limits::FragmentNestingError),
 
@@ -490,6 +494,7 @@ impl QueryError {
             | Self::VectorRouting(_)
             | Self::IndexScanOutgrown
             | Self::Documents(_)
+            | Self::Document(_)
             | Self::FragmentNesting(_)
             | Self::Transaction(_)
             | Self::Core(_)

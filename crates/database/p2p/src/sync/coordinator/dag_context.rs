@@ -1,4 +1,5 @@
 //! Context carried while fetching a DAG before merge.
+use std::sync::Arc;
 
 use cid::Cid;
 use defra_core::Block as DefraBlock;
@@ -34,7 +35,7 @@ impl std::fmt::Debug for CheckpointReceiver {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct DagFetchContext {
     pub(crate) doc_id: String,
     pub(crate) collection_id: String,
@@ -49,6 +50,11 @@ pub(crate) struct DagFetchContext {
     block_sync_completions: Option<crate::sync::manager::BlockSyncCompletionTracker>,
     rooted_provider_discovery: bool,
     checkpoint_receiver: Option<CheckpointReceiver>,
+    /// How many of the alternates are connected peers discovered from the
+    /// fetch's own walk; they come first.
+    discovered_prefix: usize,
+    /// The tracker a fetch looks providers up in, when its caller has one.
+    peer_state: Option<Arc<crate::sync::peer_state::PeerStateTracker>>,
     /// Merged blocks of this document held here, named to providers so
     /// they leave out history this node already holds.
     haves: Vec<Cid>,
@@ -75,6 +81,8 @@ impl DagFetchContext {
             block_sync_completions: None,
             rooted_provider_discovery: false,
             checkpoint_receiver: None,
+            peer_state: None,
+            discovered_prefix: 0,
             haves: Vec::new(),
         }
     }
@@ -120,6 +128,66 @@ impl DagFetchContext {
     }
 
     /// Ordered fetch providers: the announcing peer first, then alternates.
+    /// The peer tracker, so the fetch can find providers from its own walk.
+    pub(crate) fn with_peer_state(
+        mut self,
+        peer_state: Arc<crate::sync::peer_state::PeerStateTracker>,
+    ) -> Self {
+        self.peer_state = Some(peer_state);
+        self
+    }
+
+    /// Peers known to hold any of `cids`, from the tracker the caller set.
+    pub(crate) fn providers_for(&self, cids: &[Cid]) -> Vec<PeerId> {
+        let Some(peer_state) = &self.peer_state else {
+            return Vec::new();
+        };
+        let mut seen: Vec<PeerId> = Vec::new();
+        for cid in cids {
+            for peer in peer_state.peers_with_cid(cid) {
+                let peer = PeerId::new(peer);
+                if !seen.contains(&peer) {
+                    seen.push(peer);
+                }
+            }
+        }
+        seen
+    }
+
+    /// Keep one discovered provider as a candidate, after the source peer.
+    pub(crate) fn with_discovered_provider(mut self, peer: PeerId) -> Self {
+        // Live evidence outranks a fallback: a connected peer that advertised
+        // an absent link is kept ahead of an alternate that has not answered,
+        // so a rotation full of offline alternates cannot hide it.
+        let limit = crate::sync::pending_store::MAX_PENDING_DAG_ALTERNATE_PROVIDERS;
+        if peer == self.source_peer {
+            return self;
+        }
+        // Promote a peer already known as a fallback rather than appending it
+        // again: live evidence must not be displaced by an unanswered one.
+        match self
+            .alternate_providers
+            .iter()
+            .position(|known| *known == peer)
+        {
+            Some(index) if index < self.discovered_prefix => {}
+            Some(index) => {
+                let promoted = self.alternate_providers.remove(index);
+                let at = self.discovered_prefix.min(self.alternate_providers.len());
+                self.alternate_providers.insert(at, promoted);
+                self.discovered_prefix = (self.discovered_prefix + 1).min(limit);
+            }
+            None => {
+                let at = self.discovered_prefix.min(self.alternate_providers.len());
+                self.alternate_providers.insert(at, peer);
+                self.discovered_prefix = (self.discovered_prefix + 1).min(limit);
+            }
+        }
+        // Displace the lowest-priority fallback rather than grow the rotation.
+        self.alternate_providers.truncate(limit);
+        self
+    }
+
     pub(crate) fn providers(&self) -> Vec<PeerId> {
         let mut providers = Vec::with_capacity(1 + self.alternate_providers.len());
         providers.push(self.source_peer.clone());

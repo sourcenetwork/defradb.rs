@@ -122,7 +122,7 @@ async fn build_update(
     db: &DB,
     stores: &WriteStores<'_>,
     target: &Target<'_>,
-    doc: &Document,
+    doc: &mut Document,
     modified_fields: &rapidhash::RapidHashSet<String>,
     heads: DocHeadsSnapshot,
     context: &RequestContext,
@@ -158,7 +158,7 @@ pub(crate) async fn write_blocks(
     db: &DB,
     stores: &WriteStores<'_>,
     target: &Target<'_>,
-    doc: &Document,
+    doc: &mut Document,
     modified_fields: &rapidhash::RapidHashSet<String>,
     heads: DocHeadsSnapshot,
     context: &RequestContext,
@@ -217,6 +217,7 @@ pub(crate) async fn write_blocks(
         inputs,
     )
     .await?;
+    collection.resolve_update_fields(doc, modified_fields);
     Ok(Updated {
         cid: built.block_result.cid,
         block: built.block_result.block,
@@ -326,7 +327,7 @@ mod tests {
                 &db,
                 &stores,
                 &target,
-                &doc,
+                &mut doc,
                 &fields,
                 heads,
                 &context,

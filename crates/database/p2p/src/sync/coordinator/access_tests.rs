@@ -4885,6 +4885,7 @@ async fn request_intake_uses_paced_limiter_separate_from_gossip_ladder() {
 }
 
 #[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.net.sync.quarantine.status")]
 async fn sync_status_surfaces_quarantine_counters() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());

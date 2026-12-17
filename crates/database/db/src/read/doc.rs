@@ -376,6 +376,25 @@ impl DocFetcher for DbDocFetcher {
         .await
     }
 
+    async fn index_candidate_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+    ) -> query::error::Result<Option<Vec<u64>>> {
+        let (collection, datastore, systemstore, index_manager) =
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+        crate::read::index_entries::scan_candidate_short_ids(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            None,
+            &collection,
+            &params.index_name,
+            &params.scan_type,
+        )
+        .await
+    }
+
     async fn index_entries_outside(
         &self,
         collection_name: &str,
@@ -496,14 +515,21 @@ impl DocFetcher for DbDocFetcher {
             })
     }
 
-    async fn search_fulltext_scored(
+    async fn search_fulltext_scored_within(
         &self,
         collection_name: &str,
         field_name: &str,
         query: &str,
+        candidates: Option<&[u64]>,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
-        crate::read::fulltext::search(&*self.shared_txn()?, collection_name, field_name, query)
-            .await
+        crate::read::fulltext::search(
+            &*self.shared_txn()?,
+            collection_name,
+            field_name,
+            query,
+            candidates,
+        )
+        .await
     }
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {

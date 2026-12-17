@@ -118,11 +118,18 @@ pub struct Part<'a> {
     pub value: &'a [u8],
 }
 
+/// A merge already knows the field. Whole-document reads only need to
+/// look it up if a leading null leaves an array's kind ambiguous.
+pub enum PartSchema<'a> {
+    Field(&'a schema::FieldDescription),
+    Collection(&'a CollectionVersion),
+}
+
 impl Part<'_> {
     /// Whether the part's bytes are a state of its kind. A custom kind's
     /// bytes are the type's own, checked when the node's type reads them.
     fn is_valid(self) -> bool {
-        crate::field::native_part(self.kind).is_none_or(|native| native.materialize(self).is_some())
+        crate::field::native_part(self.kind).is_none_or(|native| native.state_is_valid(self))
     }
 
     /// The value the part reads as, or `None` when its bytes are not a state
@@ -132,6 +139,31 @@ impl Part<'_> {
         R: PartCrdts + ?Sized,
     {
         crdts.part_crdt(self.kind).materialize(self)
+    }
+
+    /// Preserve the untyped reader's representation except where a leading
+    /// null hides the element kind. Older parts may not satisfy today's schema;
+    /// in that case retain the readable value rather than losing the document.
+    pub fn materialize_for(
+        self,
+        crdt: &dyn crate::FieldCrdt,
+        schema: PartSchema<'_>,
+    ) -> Option<NormalValue> {
+        let value = crdt.materialize(self)?;
+        if self.kind == ValueKind::Lww
+            && matches!(&value, NormalValue::JsonArray(items) if items.first().is_some_and(serde_json::Value::is_null))
+        {
+            let field = match schema {
+                PartSchema::Field(field) => Some(field),
+                PartSchema::Collection(collection) => collection.field_by_name(self.name),
+            };
+            if let Some(field) =
+                field.filter(|field| matches!(field.kind, schema::FieldKind::ScalarArray(_)))
+            {
+                return Some(crdt.decode(field, self.value).unwrap_or(value));
+            }
+        }
+        Some(value)
     }
 
     /// The part as an owned field, its bytes copied.
@@ -254,11 +286,10 @@ where
 {
     let mut doc = Document::new(collection);
     for part in parts {
-        let crdt = crdts.part_crdt(part.kind);
-        if crdt.registered().is_none() {
+        let Some(crdt) = crdts.part_crdt(part.kind).registered() else {
             continue;
-        }
-        let value = crdt.materialize(part)?;
+        };
+        let value = part.materialize_for(crdt, PartSchema::Collection(doc.collection()))?;
         if !value.is_nil() {
             doc.load(part.name.to_owned(), value);
         }

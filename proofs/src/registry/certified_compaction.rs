@@ -23,6 +23,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Certified compaction",
+        name: "INV_NoUncoveredHead / INV_DischargedOnlyWithHead / INV_UncoveredNoHead / LIVE_JudgedSettles",
+        axis: Tla,
+        anchor: "crates/database/db/src/merge/merge_handler/collection.rs judge_linked_priorities_in, checkpoint_covers_link, process_collection_delta_body",
+        model_ref: "MC_CollectionCompactedLink_{Green,Red_Foreign,Red_Unchecked}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/block/compaction.rs lww_checkpoint_snapshot_binds_current_heads_and_state",
+    },
+    Property {
+        family: "Certified compaction",
         name: "HeldNotResent / RequestBound / Complete / Resolved / ProbeAfterCompletion / ProviderScoped / ProbeAfterLanding",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/coordinator/dag_fetcher.rs poll_fetch_blocks_with_reply, recover_checkpoint, ProviderFetchState; crates/database/p2p/src/sync/coordinator/rooted_request.rs rooted_request",

@@ -18,9 +18,7 @@ use crate::block::builder::{
 use crate::collection::Collection;
 use crate::database::DB;
 use crate::index::IndexManager;
-use crate::write::autocommit::helpers::{
-    register_created_doc, write_branchable_collection_block, write_local_create,
-};
+use crate::write::autocommit::helpers::{register_created_doc, write_branchable_collection_block};
 use crate::write::prepare::{prepared_identity, PreparedCreateBlocks};
 use crate::write::WriteStores;
 
@@ -290,6 +288,16 @@ pub(crate) async fn persist(
     } else {
         None
     };
+    let prepared = collection
+        .prepare_create_value(
+            stores.datastore,
+            doc,
+            computed.doc_short_id,
+            index_manager,
+            proof_orders.as_ref(),
+        )
+        .await
+        .map_err(|e| crate::error::index_write_query_error("create", e))?;
     insert_computed_blocks(
         stores.blockstore,
         stores.headstore,
@@ -321,27 +329,16 @@ pub(crate) async fn persist(
     // index persistence need the derived one.
     let mut doc = doc.clone();
     doc.set_id(doc_id.clone());
-    if let Some(orders) = &proof_orders {
-        collection
-            .create_with_indexes_and_orders(
-                stores.datastore,
-                &doc,
-                computed.doc_short_id,
-                index_manager,
-                Some(orders),
-            )
-            .await
-            .map_err(|error| crate::error::index_write_query_error("create", error))?;
-    } else {
-        write_local_create(
+    collection
+        .create_prepared_with_indexes(
             stores.datastore,
-            collection,
             &doc,
             computed.doc_short_id,
             index_manager,
+            prepared,
         )
-        .await?;
-    }
+        .await
+        .map_err(|e| crate::error::index_write_query_error("create", e))?;
     let collection_block = write_branchable_collection_block(
         db,
         collection_name,

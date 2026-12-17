@@ -561,17 +561,27 @@ impl P2PTransport for TestTransport {
                 completion.complete(query_id, true);
                 return Ok(query_id);
             }
-            // Event-based transports can report success before the puts land.
+            // A transport can report success once it has handed every block
+            // on as an event; the coordinator dispatches those events and the
+            // completion as independent tasks, so the poll owner can observe
+            // Success while the puts are still landing.
             completion.complete(query_id, true);
             let blockstore = Arc::clone(&self.blockstore);
             let delay = self.stream_block_delay();
-            crate::rt::spawn(async move {
-                crate::rt::time::sleep(delay).await;
+            let ingest = async move {
                 for (cid, data) in blocks {
                     blockstore.put(&cid, &data).await.unwrap();
                 }
-            })
-            .detach();
+            };
+            if delay.is_zero() {
+                ingest.await;
+            } else {
+                crate::rt::spawn(async move {
+                    crate::rt::time::sleep(delay).await;
+                    ingest.await;
+                })
+                .detach();
+            }
             return Ok(query_id);
         }
         let streamed_blocks = self
@@ -2007,6 +2017,7 @@ async fn clock_owned_fetch_with_busy_permit(peer_busy: bool) {
             collection_id: "collection".to_string(),
             head_priority: None,
             creator: "creator".to_string(),
+            omitted_links: false,
             missing: RapidHashSet::from_iter([child_cid]),
             source_peer: Some(peer.to_string()),
             alternate_providers: Vec::new(),

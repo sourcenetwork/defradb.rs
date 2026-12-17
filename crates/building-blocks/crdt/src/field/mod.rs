@@ -149,7 +149,7 @@ pub trait FieldCrdt: Send + Sync {
     }
 
     /// The block data of `data`, the value or operation a block carries.
-    /// Law: [`decode`](Self::decode) reads it back as `data`. Block data is
+    /// [`Self::block_state`] interprets state-based wire data. Block data is
     /// content-addressed and replicated, so the encoding never changes once
     /// a block of the type exists.
     fn encode(&self, data: &NormalValue) -> crate::Result<Vec<u8>> {
@@ -159,7 +159,9 @@ pub trait FieldCrdt: Send + Sync {
         Ok(bytes)
     }
 
-    /// The value or operation a block's data carries, read as `field` declares.
+    /// Read canonical state or operation data as `field` declares. A block
+    /// may additionally carry a wire envelope (e.g. an LWW relation document)
+    /// which only [`Self::block_state`] removes.
     /// Refuses bytes that are not the type's data, never panics on them: they
     /// come from peers.
     fn decode(&self, field: &FieldDescription, data: &[u8]) -> crate::Result<NormalValue>;
@@ -182,8 +184,9 @@ pub trait FieldCrdt: Send + Sync {
         value: &NormalValue,
     ) -> crate::Result<StoredField>;
 
-    /// The state a block at `priority` carrying `data` merges in. Law: it
-    /// reads as the state of the value `data` decodes to.
+    /// The state a block at `priority` carrying wire `data` merges in.
+    /// It must agree with the local state of the value the writer sent.
+    /// Types with wire envelopes remove them here, not in [`Self::decode`].
     fn block_state(
         &self,
         field: &FieldDescription,
@@ -194,8 +197,16 @@ pub trait FieldCrdt: Send + Sync {
     }
 
     /// The value a stored state reads as, or `None` when its bytes are not a
-    /// state of this type.
+    /// state of this type, or name a value this type cannot read (see
+    /// [`FieldCrdt::state_is_valid`]).
     fn materialize(&self, state: Part<'_>) -> Option<NormalValue>;
+
+    /// Whether the stored bytes are a state of this type, without reading the
+    /// value they hold. Storage uses this to keep a state it can fold but not
+    /// render; the default asks for the value.
+    fn state_is_valid(&self, state: Part<'_>) -> bool {
+        self.materialize(state).is_some()
+    }
 
     /// Merge `incoming` into `state`, both of this type. A state with empty
     /// bytes is the type's starting state. `None` when either is malformed.
