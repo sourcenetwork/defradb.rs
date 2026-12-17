@@ -1,4 +1,5 @@
 pub(crate) mod aggregate;
+pub(crate) mod catalog;
 mod ddl;
 pub(crate) mod dml;
 mod expr;
@@ -17,9 +18,10 @@ use sqlparser::parser::Parser;
 use crate::error::PgCompatError;
 use crate::metadata::ParsedForeignKey;
 
+pub(crate) use catalog::is_system_catalog_query;
 pub use params::{
-    count_params, extract_table_from_sql, is_select_or_returning, is_system_catalog_query,
-    is_transaction_control, substitute_params,
+    count_params, extract_table_from_sql, is_select_or_returning, is_transaction_control,
+    substitute_params,
 };
 pub(crate) use params::{extract_table_from_statement, first_statement};
 

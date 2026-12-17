@@ -9,6 +9,7 @@ use serde::Serialize;
 use testo::prelude::*;
 
 mod cascade;
+mod catalog_routing;
 mod conflict_target;
 mod join_width;
 mod prepared;
