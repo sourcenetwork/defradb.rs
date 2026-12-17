@@ -767,16 +767,17 @@ impl IndexManager {
         let mut mutable_datastore = datastore.clone();
         let mut conflicts = Vec::new();
         for index in self.indexes.values() {
-            // Owed without comparing: a merge that wrote the field before this
-            // runs can read the same value as old and new.
-            if self.is_deferred(index.description(), schema) {
-                self.owe(datastore, index.description(), doc_short_id)
-                    .await?;
-                continue;
-            }
-            let old_value_sets = self.extract_index_values(old_doc, index.description(), schema)?;
-            let new_value_sets = self.extract_index_values(new_doc, index.description(), schema)?;
-            if old_value_sets != new_value_sets {
+            if let Some((old_value_sets, new_value_sets)) = self
+                .index_update(
+                    datastore,
+                    old_doc,
+                    new_doc,
+                    doc_short_id,
+                    index.description(),
+                    schema,
+                )
+                .await?
+            {
                 if Self::is_deferred_vector(index) {
                     index
                         .update(
@@ -876,15 +877,17 @@ impl IndexManager {
         let mut mutable_datastore = datastore.clone();
 
         for index in self.indexes.values() {
-            if self.is_deferred(index.description(), schema) {
-                self.owe(datastore, index.description(), doc_short_id)
-                    .await?;
-                continue;
-            }
-            let old_value_sets = self.extract_index_values(old_doc, index.description(), schema)?;
-            let new_value_sets = self.extract_index_values(new_doc, index.description(), schema)?;
-
-            if old_value_sets != new_value_sets {
+            if let Some((old_value_sets, new_value_sets)) = self
+                .index_update(
+                    datastore,
+                    old_doc,
+                    new_doc,
+                    doc_short_id,
+                    index.description(),
+                    schema,
+                )
+                .await?
+            {
                 if Self::is_deferred_vector(index) {
                     index
                         .update(
@@ -951,18 +954,19 @@ impl IndexManager {
             {
                 continue;
             }
-            // The write read nothing it could compare: a blind increment
-            // leaves its old value unvalidated (`update_parts`).
-            if self.is_deferred(index.description(), schema) {
-                self.owe(datastore, index.description(), doc_short_id)
-                    .await?;
+            let Some((old_value_sets, new_value_sets)) = self
+                .index_update(
+                    datastore,
+                    old_doc,
+                    new_doc,
+                    doc_short_id,
+                    index.description(),
+                    schema,
+                )
+                .await?
+            else {
                 continue;
-            }
-            let old_value_sets = self.extract_index_values(old_doc, index.description(), schema)?;
-            let new_value_sets = self.extract_index_values(new_doc, index.description(), schema)?;
-            if old_value_sets == new_value_sets {
-                continue;
-            }
+            };
             if Self::is_deferred_vector(index) {
                 index
                     .update(
@@ -1022,7 +1026,9 @@ impl IndexManager {
                     .await?;
                 continue;
             }
-            let value_sets = self.extract_index_values(doc, index.description(), schema)?;
+            let value_sets = self
+                .previous_index_values(datastore, doc, doc_short_id, index.description(), schema)
+                .await?;
             for values in &value_sets {
                 index
                     .delete(&mut mutable_datastore, doc_short_id, values)

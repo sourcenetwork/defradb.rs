@@ -67,7 +67,7 @@ pub struct Cli {
     #[arg(long, global = true, env = "DEFRA_KEYRING_NAMESPACE")]
     pub keyring_namespace: Option<String>,
 
-    /// Keyring backend to use. Options are file or system
+    /// Keyring backend to use (file, system, systemd-creds, or yubikey)
     #[arg(long, global = true, env = "DEFRA_KEYRING_BACKEND")]
     pub keyring_backend: Option<String>,
 

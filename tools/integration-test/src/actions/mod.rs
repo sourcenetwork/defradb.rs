@@ -207,6 +207,7 @@ client_actions! {
     ],
     shared: [
         ParkedChunkReplay,
+        ReceiveCollectionVersion,
         LensFile,
         CorruptCollectionDefinition,
         StartCliHub,
@@ -240,6 +241,8 @@ client_actions! {
         GraphqlGet,
         Benchmark,
         BlsBearer,
+        PivBearer,
+        PivSlot,
         ClientSigningSession,
         Close,
         CrashCommit,

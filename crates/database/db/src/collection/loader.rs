@@ -561,6 +561,28 @@ pub(crate) async fn get_collection_with_index_manager_query(
     let (collection, datastore, systemstore) =
         get_collection_with_lazy_load_query(txn, collection_name).await?;
 
+    // Mutation turns can pin a query schema, whose index list omits
+    // unfinished builds. Resolve the pinned version, not the active name,
+    // before deciding which indexes this write must maintain.
+    let collection = if txn.pinned_collection(collection_name).is_some() {
+        let schema = crate::definition::loader::get_collection_by_version_id(
+            &systemstore,
+            collection.version_id(),
+        )
+        .await
+        .map_err(|error| crate::error::storage_query_error(error, "load pinned collection"))?
+        .ok_or_else(|| {
+            query_exec_error(crate::Error::CollectionNotFound(collection_name.to_owned()))
+        })?;
+        Collection::load_index_actions(schema, &systemstore)
+            .await
+            .map_err(|error| {
+                crate::error::storage_query_error(error, "load pinned index actions")
+            })?
+    } else {
+        collection
+    };
+
     // Create an IndexManager from the collection schema, sharing the
     // database's DiskANN quantizers so a write does not rebuild one.
     let short_id = collection.resolved_root_id();
