@@ -15,6 +15,7 @@ const INT8: u32 = 20;
 enum JoinWidth {
     Projection,
     GroupPage,
+    GroupAggregates,
     Prepared,
     GroupKey,
     Errors,
@@ -36,6 +37,7 @@ impl JoinWidth {
         match self {
             Self::Projection => check_projection(edge).await,
             Self::GroupPage => check_groups(edge).await,
+            Self::GroupAggregates => check_group_aggregates(edge).await,
             Self::Prepared => check_prepared(edge).await,
             Self::GroupKey => check_group_key(edge).await,
             Self::Errors => check_errors(edge).await,
@@ -276,6 +278,65 @@ async fn check_groups(edge: edge::Edge) {
     assert!(zero.rows(&header).is_empty());
 }
 
+async fn check_group_aggregates(edge: edge::Edge) {
+    let query =
+        "SELECT COUNT(*) AS n, p.tier AS bucket, COUNT(s.score) AS scored, AVG(s.score) AS mean, \
+        SUM(s.score) AS total, MAX(s.score) AS high, MIN(s.score) AS low \
+        FROM Scores s INNER JOIN Passes p ON s.code = p.code GROUP BY p.tier";
+    let [create, pass, insert, describe, execute] = exchange(
+        edge,
+        [
+            Query("CREATE TABLE Scores (code TEXT, score INT)"),
+            Query("INSERT INTO Passes (code, price, tier) VALUES ('d', 2.0, 'none')"),
+            Query(
+                "INSERT INTO Scores (code, score) VALUES ('b\"', 4), ('b\"', 9), ('c', 17), ('d', NULL)",
+            ),
+            Describe(&format!("{query} LIMIT $1")),
+            Query(query),
+        ],
+    )
+    .await;
+    create.expect_tags(b"C");
+    pass.expect_tags(b"C");
+    insert.expect_tags(b"C");
+    let header = [
+        ("n", INT8),
+        ("bucket", TEXT),
+        ("scored", INT8),
+        ("mean", FLOAT8),
+        ("total", INT8),
+        ("high", INT8),
+        ("low", INT8),
+    ];
+    describe.described(&header);
+    let mut rows = execute.rows(&header);
+    rows.sort_unstable_by(|left, right| left[1].cmp(&right[1]));
+    assert_eq!(
+        rows,
+        [
+            [
+                Some("2"),
+                Some(""),
+                Some("2"),
+                Some("6.5"),
+                Some("13"),
+                Some("9"),
+                Some("4"),
+            ],
+            [
+                Some("1"),
+                Some("gold"),
+                Some("1"),
+                Some("17.0"),
+                Some("17"),
+                Some("17"),
+                Some("17"),
+            ],
+            [Some("1"), Some("none"), Some("0"), None, None, None, None,],
+        ]
+    );
+}
+
 async fn check_prepared(edge: edge::Edge) {
     let [statement, portal] = exchange(edge, [
         Describe("SELECT p.name, s.price FROM People p LEFT JOIN Passes s ON p.code = s.code LIMIT $1"),
@@ -390,6 +451,12 @@ fn a_left_join_miss_keeps_the_next_tables_columns_in_place() {
 #[mantra_macros::req_test("defra.pg_compat.join.group_page")]
 fn a_join_page_counts_the_whole_third_group() {
     run(JoinWidth::GroupPage);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.join.aggregates")]
+fn grouped_join_aggregates_use_matched_values_in_select_order() {
+    run(JoinWidth::GroupAggregates);
 }
 
 #[test]

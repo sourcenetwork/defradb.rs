@@ -13,10 +13,10 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::bridge::join::{join_selection, JoinSelection};
-use crate::bridge::JoinType;
+use crate::bridge::{AggFunc, JoinType};
 use crate::encode;
 
-use self::bind::{BoundJoin, JoinPlan};
+use self::bind::{BoundJoin, BoundJoinAggregate, GroupSlot, JoinPlan};
 use super::{pg_error, DefraQueryHandler};
 
 impl DefraQueryHandler {
@@ -95,6 +95,7 @@ impl DefraQueryHandler {
         let JoinPlan {
             joins,
             columns,
+            aggregates,
             fields,
             group_slots,
         } = JoinPlan::bind(&sources, selection)?;
@@ -115,7 +116,7 @@ impl DefraQueryHandler {
         let args = filter
             .map(|f| format!("(filter: {{{f}}})"))
             .unwrap_or_default();
-        let requested = build_field_list(0, &columns, &joins);
+        let requested = build_field_list(0, &columns, &aggregates, &joins);
         let graphql = format!("query {{ {primary_table}{args} {{ {requested} }} }}");
         documents.push(
             self.join_documents(primary_table, &graphql, txn_id, caller)
@@ -152,7 +153,7 @@ impl DefraQueryHandler {
 
             list.push(b']');
             let list = String::from_utf8(list).expect("JSON scalars are UTF-8");
-            let requested = build_field_list(index + 1, &columns, &joins);
+            let requested = build_field_list(index + 1, &columns, &aggregates, &joins);
             let table = &join.clause.table_name;
             let graphql = format!(
                 "query {{ {table}(filter: {{{}: {{_in: {list}}}}}) {{ {requested} }} }}",
@@ -167,7 +168,15 @@ impl DefraQueryHandler {
             let rows = walker.window(offset_n, take, &columns);
             encode_join_rows(&rows, fields)
         } else {
-            encode_grouped_join_rows(&mut walker, &columns, &group_slots, fields, offset_n, take)
+            encode_grouped_join_rows(
+                &mut walker,
+                &columns,
+                &aggregates,
+                &group_slots,
+                fields,
+                offset_n,
+                take,
+            )
         };
         #[cfg(test)]
         self.join_visits
@@ -417,6 +426,7 @@ struct JoinColumn<'query> {
 fn build_field_list(
     source: usize,
     projection: &[JoinColumn<'_>],
+    aggregates: &[BoundJoinAggregate<'_>],
     joins: &[BoundJoin<'_>],
 ) -> String {
     let mut fields = RapidHashSet::new();
@@ -426,6 +436,13 @@ fn build_field_list(
             .filter(|col| col.source == source)
             .map(|col| col.field),
     );
+    fields.extend(aggregates.iter().filter_map(|aggregate| {
+        aggregate
+            .operand
+            .as_ref()
+            .filter(|column| column.source == source)
+            .map(|column| column.field)
+    }));
     if source != 0 {
         fields.insert(joins[source - 1].right_col);
     }
@@ -443,41 +460,54 @@ fn build_field_list(
 
 fn encode_grouped_join_rows(
     walker: &mut JoinWalker<'_>,
-    projection: &[JoinColumn<'_>],
-    slots: &[Option<usize>],
+    keys: &[JoinColumn<'_>],
+    aggregates: &[BoundJoinAggregate<'_>],
+    slots: &[GroupSlot],
     fields: Vec<FieldInfo>,
     skip: usize,
     take: usize,
 ) -> PgWireResult<Response> {
-    // Count complete paths directly; LIMIT and OFFSET apply to groups. The map
-    // finds a group's place in first-seen order without scanning earlier ones.
-    let mut groups: Vec<(Row<'_>, i64)> = Vec::new();
+    // Accumulate complete paths directly; LIMIT and OFFSET apply to groups.
+    // The map finds a group's place in first-seen order without scanning.
+    let mut groups: Vec<(Row<'_>, Vec<AggregateState>)> = Vec::new();
     let mut positions: RapidHashMap<Row<'_>, usize> = RapidHashMap::new();
-    let mut key = Vec::with_capacity(projection.len());
+    let mut key = Vec::with_capacity(keys.len());
     while walker.advance() {
         key.clear();
         key.extend(
-            projection
-                .iter()
+            keys.iter()
                 .map(|column| walker.value(column).filter(|value| !value.is_null())),
         );
-        match positions.get(&key) {
-            Some(&position) => groups[position].1 += 1,
+        let position = match positions.get(&key) {
+            Some(&position) => position,
             None => {
                 positions.insert(key.clone(), groups.len());
-                groups.push((std::mem::take(&mut key), 1));
+                let states = aggregates.iter().map(AggregateState::new).collect();
+                groups.push((std::mem::take(&mut key), states));
+                groups.len() - 1
             }
+        };
+        for (aggregate, state) in aggregates.iter().zip(&mut groups[position].1) {
+            let value = aggregate
+                .operand
+                .as_ref()
+                .and_then(|column| walker.value(column));
+            state.add(value);
         }
     }
 
     let schema = Arc::new(fields);
     let mut encoded_rows = Vec::with_capacity(groups.len().saturating_sub(skip).min(take));
-    for (key, count) in groups.iter().skip(skip).take(take) {
+    for (key, states) in groups.iter().skip(skip).take(take) {
         let mut encoder = DataRowEncoder::new(schema.clone());
         for (slot, field) in slots.iter().zip(schema.iter()) {
             match slot {
-                Some(index) => encode::encode_value(&mut encoder, key[*index], field.datatype())?,
-                None => encoder.encode_field(count)?,
+                GroupSlot::Key(index) => {
+                    encode::encode_value(&mut encoder, key[*index], field.datatype())?
+                }
+                GroupSlot::Aggregate(index) => {
+                    states[*index].encode(&mut encoder, field.datatype())?
+                }
             }
         }
         encoded_rows.push(Ok(encoder.take_row()));
@@ -487,6 +517,207 @@ fn encode_grouped_join_rows(
         schema,
         stream::iter(encoded_rows),
     )))
+}
+
+struct AggregateState {
+    distinct: Option<RapidHashSet<String>>,
+    kind: AggregateKind,
+}
+
+enum AggregateKind {
+    Count {
+        all: bool,
+        count: i64,
+    },
+    Sum {
+        integer: bool,
+        int_sum: i64,
+        float_sum: f64,
+        seen: bool,
+    },
+    Avg {
+        sum: f64,
+        count: i64,
+    },
+    MinMax {
+        max: bool,
+        value: Option<ScalarValue>,
+    },
+}
+
+impl AggregateState {
+    fn new(aggregate: &BoundJoinAggregate<'_>) -> Self {
+        let kind = match aggregate.func {
+            AggFunc::Count => AggregateKind::Count {
+                all: aggregate.operand.is_none(),
+                count: 0,
+            },
+            AggFunc::Sum => AggregateKind::Sum {
+                integer: aggregate.pg_type == Type::INT8,
+                int_sum: 0,
+                float_sum: 0.0,
+                seen: false,
+            },
+            AggFunc::Avg => AggregateKind::Avg { sum: 0.0, count: 0 },
+            AggFunc::Min => AggregateKind::MinMax {
+                max: false,
+                value: None,
+            },
+            AggFunc::Max => AggregateKind::MinMax {
+                max: true,
+                value: None,
+            },
+        };
+        Self {
+            distinct: aggregate.distinct.then(RapidHashSet::default),
+            kind,
+        }
+    }
+
+    fn add(&mut self, value: Option<&Value>) {
+        let value = value.filter(|value| !value.is_null());
+        if let Some(distinct) = &mut self.distinct {
+            if let Some(value) = value {
+                if !distinct.insert(value.to_string()) {
+                    return;
+                }
+            }
+        }
+        match &mut self.kind {
+            AggregateKind::Count { all: true, count } => *count += 1,
+            AggregateKind::Count { all: false, count } => {
+                if value.is_some() {
+                    *count += 1;
+                }
+            }
+            AggregateKind::Sum {
+                integer,
+                int_sum,
+                float_sum,
+                seen,
+            } => {
+                let Some(value) = value else {
+                    return;
+                };
+                let Some(number) = value.as_f64() else {
+                    return;
+                };
+                *seen = true;
+                *float_sum += number;
+                if *integer {
+                    *int_sum += value.as_i64().unwrap_or(number as i64);
+                }
+            }
+            AggregateKind::Avg { sum, count } => {
+                let Some(value) = value.and_then(Value::as_f64) else {
+                    return;
+                };
+                *sum += value;
+                *count += 1;
+            }
+            AggregateKind::MinMax { max, value: held } => {
+                let Some(candidate) = value.and_then(ScalarValue::from_json) else {
+                    return;
+                };
+                if held
+                    .as_ref()
+                    .is_none_or(|current| candidate.is_better(current, *max))
+                {
+                    *held = Some(candidate);
+                }
+            }
+        }
+    }
+
+    fn encode(&self, encoder: &mut DataRowEncoder, pg_type: &Type) -> PgWireResult<()> {
+        match &self.kind {
+            AggregateKind::Count { count, .. } => encoder.encode_field(count),
+            AggregateKind::Sum {
+                integer,
+                int_sum,
+                float_sum,
+                seen,
+            } => match (seen, integer) {
+                (false, _) => encoder.encode_field(&None::<&str>),
+                (true, true) => encoder.encode_field(int_sum),
+                (true, false) => encoder.encode_field(float_sum),
+            },
+            AggregateKind::Avg { sum, count } => {
+                if *count > 0 {
+                    encoder.encode_field(&(*sum / *count as f64))
+                } else {
+                    encoder.encode_field(&None::<&str>)
+                }
+            }
+            AggregateKind::MinMax {
+                value: Some(value), ..
+            } => value.encode(encoder, pg_type),
+            AggregateKind::MinMax { value: None, .. } => encoder.encode_field(&None::<&str>),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum ScalarValue {
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Bool(bool),
+}
+
+impl ScalarValue {
+    fn from_json(value: &Value) -> Option<Self> {
+        match value {
+            Value::Number(number) => number
+                .as_i64()
+                .map(Self::Int)
+                .or_else(|| number.as_f64().map(Self::Float)),
+            Value::String(text) => Some(Self::Text(text.clone())),
+            Value::Bool(value) => Some(Self::Bool(*value)),
+            _ => None,
+        }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Int(value) => Some(*value as f64),
+            Self::Float(value) => Some(*value),
+            Self::Text(_) | Self::Bool(_) => None,
+        }
+    }
+
+    fn is_better(&self, current: &Self, max: bool) -> bool {
+        let ordering = match (self, current) {
+            (Self::Int(left), Self::Int(right)) => left.partial_cmp(right),
+            (Self::Text(left), Self::Text(right)) => left.partial_cmp(right),
+            (Self::Bool(left), Self::Bool(right)) => left.partial_cmp(right),
+            _ => self.as_f64().partial_cmp(&current.as_f64()),
+        };
+        match ordering {
+            Some(std::cmp::Ordering::Greater) => max,
+            Some(std::cmp::Ordering::Less) => !max,
+            _ => false,
+        }
+    }
+
+    fn encode(&self, encoder: &mut DataRowEncoder, pg_type: &Type) -> PgWireResult<()> {
+        if *pg_type == Type::INT8 {
+            if let Some(value) = self.as_f64() {
+                return encoder.encode_field(&(value as i64));
+            }
+        }
+        if *pg_type == Type::FLOAT8 || *pg_type == Type::FLOAT4 {
+            if let Some(value) = self.as_f64() {
+                return encoder.encode_field(&value);
+            }
+        }
+        match self {
+            Self::Int(value) => encoder.encode_field(value),
+            Self::Float(value) => encoder.encode_field(value),
+            Self::Text(value) => encoder.encode_field(&value.as_str()),
+            Self::Bool(value) => encoder.encode_field(value),
+        }
+    }
 }
 
 // After the typed GraphQL _in filter, retain the bridge's exact spelling
@@ -921,6 +1152,7 @@ mod tests {
         let Response::Query(mut response) = encode_grouped_join_rows(
             &mut walker,
             &plan.columns,
+            &plan.aggregates,
             &plan.group_slots,
             plan.fields,
             0,
@@ -940,6 +1172,83 @@ mod tests {
         // A length of -1 is NULL; zero is a present string with no bytes.
         assert_eq!(rows[0].data.as_ref(), b"\xff\xff\xff\xff\0\0\0\x012");
         assert_eq!(rows[1].data.as_ref(), b"\0\0\0\0\0\0\0\x011");
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.join.aggregates")]
+    fn aggregate_state_counts_paths_and_ignores_null_operands() {
+        let operand = || JoinColumn {
+            item: 0,
+            source: 0,
+            alias: "score",
+            field: "score",
+            pg_type: Type::INT8,
+        };
+        let aggregate = |func, operand| BoundJoinAggregate {
+            func,
+            operand,
+            pg_type: Type::INT8,
+            distinct: false,
+        };
+
+        let mut count_all = AggregateState::new(&aggregate(AggFunc::Count, None));
+        count_all.add(Some(&json!(1)));
+        count_all.add(None);
+        count_all.add(Some(&Value::Null));
+        assert!(matches!(
+            count_all.kind,
+            AggregateKind::Count {
+                all: true,
+                count: 3
+            }
+        ));
+
+        let mut count_column = AggregateState::new(&aggregate(AggFunc::Count, Some(operand())));
+        count_column.add(Some(&json!(1)));
+        count_column.add(None);
+        count_column.add(Some(&Value::Null));
+        assert!(matches!(
+            count_column.kind,
+            AggregateKind::Count {
+                all: false,
+                count: 1
+            }
+        ));
+
+        let mut sum = AggregateState::new(&aggregate(AggFunc::Sum, Some(operand())));
+        sum.add(None);
+        sum.add(Some(&Value::Null));
+        sum.add(Some(&json!(4)));
+        sum.add(Some(&json!(9)));
+        assert!(matches!(
+            sum.kind,
+            AggregateKind::Sum {
+                integer: true,
+                int_sum: 13,
+                seen: true,
+                ..
+            }
+        ));
+
+        let mut average = AggregateState::new(&aggregate(AggFunc::Avg, Some(operand())));
+        average.add(Some(&json!(4)));
+        average.add(None);
+        average.add(Some(&json!(9)));
+        match average.kind {
+            AggregateKind::Avg { sum, count } => {
+                assert_eq!(sum, 13.0);
+                assert_eq!(count, 2);
+            }
+            _ => panic!("expected AVG state"),
+        }
+
+        let mut empty_sum = AggregateState::new(&aggregate(AggFunc::Sum, Some(operand())));
+        empty_sum.add(None);
+        empty_sum.add(Some(&Value::Null));
+        assert!(matches!(
+            empty_sum.kind,
+            AggregateKind::Sum { seen: false, .. }
+        ));
     }
 
     #[test]
@@ -996,6 +1305,7 @@ mod tests {
         let Response::Query(mut response) = encode_grouped_join_rows(
             &mut walker,
             &plan.columns,
+            &plan.aggregates,
             &plan.group_slots,
             plan.fields,
             0,
@@ -1361,8 +1671,13 @@ mod tests {
             source("t", "s", "id label uid"),
             source("u", "u", "id code"),
         ];
-        let JoinPlan { columns, joins, .. } = JoinPlan::bind(&sources, &query).unwrap();
-        let t_fields = build_field_list(2, &columns, &joins);
+        let JoinPlan {
+            columns,
+            aggregates,
+            joins,
+            ..
+        } = JoinPlan::bind(&sources, &query).unwrap();
+        let t_fields = build_field_list(2, &columns, &aggregates, &joins);
         assert!(
             t_fields.split_whitespace().any(|f| f == "uid"),
             "{t_fields}"
@@ -1410,9 +1725,14 @@ mod tests {
             source("t", "s", "id label uid extra"),
             source("u", "u", "id code"),
         ];
-        let JoinPlan { columns, joins, .. } = JoinPlan::bind(&sources, &query).unwrap();
-        let s_fields = build_field_list(1, &columns, &joins);
-        let t_fields = build_field_list(2, &columns, &joins);
+        let JoinPlan {
+            columns,
+            aggregates,
+            joins,
+            ..
+        } = JoinPlan::bind(&sources, &query).unwrap();
+        let s_fields = build_field_list(1, &columns, &aggregates, &joins);
+        let t_fields = build_field_list(2, &columns, &aggregates, &joins);
         assert!(s_fields.split_whitespace().any(|f| f == "extra"));
         assert!(!t_fields.split_whitespace().any(|f| f == "extra"));
         assert_ne!(s_fields, t_fields);
@@ -1427,7 +1747,7 @@ mod tests {
         // A chained join's key is fetched for the occurrence it reads from:
         // `u` needs `t`'s `uid`, and `t` is a different occurrence of `s`.
         assert_eq!(sources[joins[2].left_source].alias, "t");
-        let u_fields = build_field_list(3, &columns, &joins);
+        let u_fields = build_field_list(3, &columns, &aggregates, &joins);
         assert!(
             u_fields.split_whitespace().any(|f| f == "code"),
             "the select item is fetched: {u_fields}"
@@ -1439,7 +1759,7 @@ mod tests {
         );
 
         // The primary's own marker belongs to its alias.
-        let primary = build_field_list(0, &columns, &joins);
+        let primary = build_field_list(0, &columns, &aggregates, &joins);
         assert!(primary.split_whitespace().any(|f| f == "x"));
     }
 

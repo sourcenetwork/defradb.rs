@@ -3,7 +3,7 @@ use pgwire::api::Type;
 use pgwire::error::{PgWireError, PgWireResult};
 
 use crate::bridge::join::{JoinField, JoinOutput, JoinSelection};
-use crate::bridge::{AggFunc, JoinClause};
+use crate::bridge::{AggFunc, AggregateExpr, JoinClause};
 use crate::types::field_kind_to_pg_type;
 
 use super::{join_fields, pg_error, JoinColumn, JoinSource};
@@ -19,9 +19,22 @@ pub(super) struct BoundJoin<'query> {
 pub(super) struct JoinPlan<'query> {
     pub joins: Vec<BoundJoin<'query>>,
     pub columns: Vec<JoinColumn<'query>>,
+    pub aggregates: Vec<BoundJoinAggregate<'query>>,
     pub fields: Vec<FieldInfo>,
-    /// A grouped output emits either a key slot or the aggregate count.
-    pub group_slots: Vec<Option<usize>>,
+    /// A grouped output emits either a key slot or an aggregate slot.
+    pub group_slots: Vec<GroupSlot>,
+}
+
+pub(super) struct BoundJoinAggregate<'query> {
+    pub func: AggFunc,
+    pub operand: Option<JoinColumn<'query>>,
+    pub pg_type: Type,
+    pub distinct: bool,
+}
+
+pub(super) enum GroupSlot {
+    Key(usize),
+    Aggregate(usize),
 }
 
 impl<'query> JoinPlan<'query> {
@@ -33,6 +46,7 @@ impl<'query> JoinPlan<'query> {
         let mut columns = projection(sources, &selection.output)?;
         let mut fields = join_fields(&columns);
         let mut group_slots = Vec::new();
+        let mut aggregates = Vec::new();
         if !selection.group_columns.is_empty() {
             let keys = selection
                 .group_columns
@@ -42,37 +56,86 @@ impl<'query> JoinPlan<'query> {
             group_slots.reserve(columns.len() + selection.group_aggregates.len());
             for column in &columns {
                 let slot = keys.iter().position(|key| key.source == column.source && key.field == column.field).ok_or_else(|| pg_error("42803", format!("column \"{}\" must appear in the GROUP BY clause or be used in an aggregate function", column.field)))?;
-                group_slots.push(Some(slot));
+                group_slots.push(GroupSlot::Key(slot));
             }
             for (prior, (item, aggregate)) in selection.group_aggregates.iter().enumerate() {
                 // One wildcard before an aggregate can stand for many slots.
-                let position = prior + columns.partition_point(|column| column.item < item - prior);
-                let pg_type = if aggregate.func == AggFunc::Avg {
-                    Type::FLOAT8
-                } else {
-                    Type::INT8
-                };
+                let position = prior + columns.partition_point(|column| column.item < *item);
+                let bound =
+                    bind_aggregate(sources, &aggregate.aggregate, aggregate.table.as_deref())?;
                 fields.insert(
                     position,
                     FieldInfo::new(
-                        aggregate.alias.clone(),
+                        aggregate.aggregate.alias.clone(),
                         None,
                         None,
-                        pg_type,
+                        bound.pg_type.clone(),
                         FieldFormat::Text,
                     ),
                 );
-                group_slots.insert(position, None);
+                group_slots.insert(position, GroupSlot::Aggregate(prior));
+                aggregates.push(bound);
             }
             columns = keys;
         }
         Ok(Self {
             joins,
             columns,
+            aggregates,
             fields,
             group_slots,
         })
     }
+}
+
+fn bind_aggregate<'query>(
+    sources: &[JoinSource<'_>],
+    aggregate: &'query AggregateExpr,
+    table: Option<&str>,
+) -> PgWireResult<BoundJoinAggregate<'query>> {
+    let operand = match aggregate.field.as_deref() {
+        Some(field) => {
+            let source = if let Some(table) = table {
+                qualified_source(sources, table, field)?
+            } else {
+                unqualified_source(sources, field)?.unwrap_or(0)
+            };
+            let pg_type = field_type(&sources[source], field)?;
+            Some(JoinColumn {
+                item: 0,
+                source,
+                field,
+                alias: field,
+                pg_type,
+            })
+        }
+        None if aggregate.func == AggFunc::Count => None,
+        None => {
+            return Err(pg_error(
+                "42803",
+                format!(
+                    "aggregate function requires a column argument: {}",
+                    aggregate.alias
+                ),
+            ))
+        }
+    };
+    let operand_type = operand.as_ref().map(|column| &column.pg_type);
+    let pg_type = match aggregate.func {
+        AggFunc::Count => Type::INT8,
+        AggFunc::Avg => Type::FLOAT8,
+        AggFunc::Sum if matches!(operand_type, Some(ty) if *ty == Type::FLOAT4 || *ty == Type::FLOAT8) => {
+            Type::FLOAT8
+        }
+        AggFunc::Sum => Type::INT8,
+        AggFunc::Min | AggFunc::Max => operand_type.cloned().unwrap_or(Type::TEXT),
+    };
+    Ok(BoundJoinAggregate {
+        func: aggregate.func.clone(),
+        operand,
+        pg_type,
+        distinct: aggregate.distinct,
+    })
 }
 
 fn ambiguous(name: &str) -> PgWireError {
