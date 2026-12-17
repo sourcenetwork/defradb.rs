@@ -263,5 +263,11 @@ testo index::update_filter_candidates::a_document_that_starts_matching_is_left_o
 testo index::update_filter_candidates::an_indexed_filter_delete_commits_beside_a_write_of_a_rejected_candidate
 testo index::update_filter_candidates::an_indexed_filter_upsert_commits_beside_a_write_of_a_rejected_candidate
 testo index::update_filter_candidates::an_indexed_filter_upsert_that_adds_commits_beside_a_write_of_another_field
+# Go's `Commit` type has no `status` field, so a deleted document's delete composite is only an empty `_C` commit there;
+# Rust shows a composite commit's status (`ACTIVE` or `DELETED`) and null on field and collection commits.
+testo query::commits::with_status::status_marks_the_delete_composite_and_leaves_field_commits_null
+testo query::commits::with_status::version_shows_each_composite_status
+testo query::commits::with_status::branchable_collection_commits_have_no_status
+testo query::commits::with_status::commit_status_introspects_as_an_enum
 # Go v1.2.0 has no JSON CRDT type (`@crdt(type: json)` is refused as an invalid CRDTType), so it cannot create the schema; Rust merges JSON per path.
 testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch
