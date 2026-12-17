@@ -854,6 +854,51 @@ fn a_purged_document_is_superseded_by_an_entry_naming_no_heads() {
     .unwrap();
 }
 
+/// A document purged before a larger DocID is written before that document:
+/// the first incremental names the purge before the update, so a later file
+/// that recreates the smaller document is not skipped by an unchanged-head
+/// shortcut against the chain's stale entry.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental.contents")]
+fn a_purge_before_a_larger_document_is_written_in_doc_id_order() {
+    workers::block_on(async {
+        let (_, database, runner) = node_in(
+            "type User { name: String age: Int }",
+            db::DbOptions::new().with_development(true),
+        )
+        .await;
+        let ada = super::backup_export::add_user(&runner, "Ada").await;
+        let grace = super::backup_export::add_user(&runner, "Grace").await;
+        let (small, large) = if ada < grace {
+            (ada, grace)
+        } else {
+            (grace, ada)
+        };
+        let full = export(&database, false).await.unwrap();
+        database
+            .purge_by_doc_ids("User", &[db::DocID::from_string(&small).unwrap()], None)
+            .await
+            .unwrap();
+        rename(&runner, &large, "Renamed").await;
+        let (_directory, parent) = parent(&full, "full.car").await;
+        let file = incremental(&database, parent).await;
+        let named = doc_entries(&file);
+        let small_idx = named
+            .iter()
+            .position(|(id, heads)| id == &small && heads.is_empty())
+            .unwrap_or_else(|| panic!("the purge entry is written ({named:?})"));
+        let large_idx = named
+            .iter()
+            .position(|(id, _)| id == &large)
+            .unwrap_or_else(|| panic!("the updated document is written ({named:?})"));
+        assert!(
+            small_idx < large_idx,
+            "the purge of a smaller DocID precedes the larger document ({named:?})"
+        );
+    })
+    .unwrap();
+}
+
 /// Every document entry of `file`, with its DocID and heads.
 fn doc_entries(file: &[u8]) -> Vec<(String, Vec<Cid>)> {
     let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
