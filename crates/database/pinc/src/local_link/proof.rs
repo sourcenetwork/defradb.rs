@@ -3,7 +3,7 @@
 //!
 //! A device's advertisement only claims a node. Before a link carries a
 //! datagram, each side sends a hello (a fresh nonce and the node it is) and
-//! then proves that node by signing the link's handshake with its Ed25519
+//! then proves that node by signing the link's handshake with its identity
 //! key: both nonces and both nodes, the opener's first. Both ends compute
 //! the same bytes, so a proof checks only on a link with that same pair of
 //! nonces: a device relaying between two nodes can make a link ready only
@@ -13,24 +13,29 @@
 //! checks; pinc's own handshake then runs over it as over any path.
 //! Modeled in `proofs/tla/ProximityLinkHandshake.tla`.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use pinc::NodeId;
-use pinc_crypto::IdentityAlg;
+use pinc_crypto::identity::verify_node;
+use pinc_crypto::{CryptoError, IdentityAlg, Keypair};
 use rand::rngs::SysRng;
 use rand::TryRng;
 
 const HELLO: u8 = 1;
 const PROOF: u8 = 2;
 const DATAGRAM: u8 = 3;
+const HYBRID_HELLO: u8 = 4;
+const HYBRID_PROOF: u8 = 5;
 
 /// What a proof signs: this context, then the link's [`Handshake`].
 const CONTEXT: &[u8] = b"defra-pinc/local-link-proof/2";
+const HYBRID_CONTEXT: &[u8] = b"defra-pinc/local-link-proof/3";
+const HYBRID_PROOF_LEN: usize =
+    IdentityAlg::Hybrid.public_key_len() + IdentityAlg::Hybrid.signature_len();
 
 /// A message on a link.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Message<'a> {
-    Hello { nonce: [u8; 32], node: [u8; 32] },
-    Proof { signature: [u8; 64] },
+    Hello { nonce: [u8; 32], node: NodeId },
+    Proof { signature: &'a [u8] },
     Datagram(&'a [u8]),
 }
 
@@ -39,18 +44,23 @@ impl<'a> Message<'a> {
     pub fn parse(body: &'a [u8]) -> Option<Self> {
         let (kind, rest) = body.split_first()?;
         match *kind {
-            HELLO if rest.len() == 64 => {
+            HELLO | HYBRID_HELLO if rest.len() == 64 => {
                 let mut nonce = [0; 32];
                 let mut node = [0; 32];
                 nonce.copy_from_slice(&rest[..32]);
+                let alg = if *kind == HELLO {
+                    IdentityAlg::Ed25519
+                } else {
+                    IdentityAlg::Hybrid
+                };
                 node.copy_from_slice(&rest[32..]);
-                Some(Self::Hello { nonce, node })
+                Some(Self::Hello {
+                    nonce,
+                    node: NodeId { alg, bytes: node },
+                })
             }
-            PROOF if rest.len() == 64 => {
-                let mut signature = [0; 64];
-                signature.copy_from_slice(rest);
-                Some(Self::Proof { signature })
-            }
+            PROOF if rest.len() == 64 => Some(Self::Proof { signature: rest }),
+            HYBRID_PROOF if rest.len() == HYBRID_PROOF_LEN => Some(Self::Proof { signature: rest }),
             DATAGRAM if !rest.is_empty() => Some(Self::Datagram(rest)),
             _ => None,
         }
@@ -61,14 +71,22 @@ impl<'a> Message<'a> {
         match self {
             Self::Hello { nonce, node } => {
                 let mut body = Vec::with_capacity(65);
-                body.push(HELLO);
+                body.push(if node.alg == IdentityAlg::Ed25519 {
+                    HELLO
+                } else {
+                    HYBRID_HELLO
+                });
                 body.extend_from_slice(nonce);
-                body.extend_from_slice(node);
+                body.extend_from_slice(&node.bytes);
                 body
             }
             Self::Proof { signature } => {
-                let mut body = Vec::with_capacity(65);
-                body.push(PROOF);
+                let mut body = Vec::with_capacity(1 + signature.len());
+                body.push(if signature.len() == 64 {
+                    PROOF
+                } else {
+                    HYBRID_PROOF
+                });
                 body.extend_from_slice(signature);
                 body
             }
@@ -97,7 +115,7 @@ pub(super) struct Handshake<'a> {
     pub their_nonce: &'a [u8; 32],
     pub me: &'a NodeId,
     /// The node the other side's hello named.
-    pub them: &'a [u8; 32],
+    pub them: &'a NodeId,
 }
 
 impl Handshake<'_> {
@@ -106,34 +124,54 @@ impl Handshake<'_> {
     /// side it is, so a proof made as one side never checks as the other.
     fn transcript(&self) -> Vec<u8> {
         let (opener_nonce, acceptor_nonce, opener, acceptor) = if self.opened {
-            (self.my_nonce, self.their_nonce, &self.me.bytes, self.them)
+            (self.my_nonce, self.their_nonce, self.me, self.them)
         } else {
-            (self.their_nonce, self.my_nonce, self.them, &self.me.bytes)
+            (self.their_nonce, self.my_nonce, self.them, self.me)
         };
-        let mut message = Vec::with_capacity(CONTEXT.len() + 128);
-        message.extend_from_slice(CONTEXT);
+        let tagged = opener.alg != IdentityAlg::Ed25519 || acceptor.alg != IdentityAlg::Ed25519;
+        let context = if tagged { HYBRID_CONTEXT } else { CONTEXT };
+        let mut message = Vec::with_capacity(context.len() + 130);
+        message.extend_from_slice(context);
         message.extend_from_slice(opener_nonce);
         message.extend_from_slice(acceptor_nonce);
-        message.extend_from_slice(opener);
-        message.extend_from_slice(acceptor);
+        if tagged {
+            message.push(opener.alg.tag());
+        }
+        message.extend_from_slice(&opener.bytes);
+        if tagged {
+            message.push(acceptor.alg.tag());
+        }
+        message.extend_from_slice(&acceptor.bytes);
         message
     }
 
     /// This node's proof on the link.
-    pub fn prove(&self, key: &SigningKey) -> [u8; 64] {
-        key.sign(&self.transcript()).to_bytes()
+    pub fn prove(&self, key: &Keypair) -> Result<Vec<u8>, CryptoError> {
+        let key_len = if self.me.alg == IdentityAlg::Ed25519 {
+            0
+        } else {
+            self.me.alg.public_key_len()
+        };
+        let mut proof = vec![0; key_len + self.me.alg.signature_len()];
+        if key_len != 0 {
+            key.public_key(&mut proof[..key_len])?;
+        }
+        key.sign(&self.transcript(), &mut proof[key_len..])?;
+        Ok(proof)
     }
 
     /// The node the other side's proof proves, when `them` signed this same
     /// handshake.
-    pub fn check(&self, signature: &[u8; 64]) -> Option<NodeId> {
-        let key = VerifyingKey::from_bytes(self.them).ok()?;
-        key.verify(&self.transcript(), &Signature::from_bytes(signature))
-            .ok()?;
-        Some(NodeId {
-            alg: IdentityAlg::Ed25519,
-            bytes: *self.them,
-        })
+    pub fn check(&self, proof: &[u8]) -> Option<NodeId> {
+        let (key, signature) = match self.them.alg {
+            IdentityAlg::Ed25519 if proof.len() == 64 => (&self.them.bytes[..], proof),
+            IdentityAlg::Hybrid if proof.len() == HYBRID_PROOF_LEN => {
+                proof.split_at(IdentityAlg::Hybrid.public_key_len())
+            }
+            _ => return None,
+        };
+        verify_node(self.them, key, &self.transcript(), signature).ok()?;
+        Some(*self.them)
     }
 }
 
@@ -141,12 +179,9 @@ impl Handshake<'_> {
 mod tests {
     use super::*;
 
-    fn identity(seed: u8) -> (SigningKey, NodeId) {
-        let key = SigningKey::from_bytes(&[seed; 32]);
-        let node = NodeId {
-            alg: IdentityAlg::Ed25519,
-            bytes: key.verifying_key().to_bytes(),
-        };
+    fn identity(seed: u8) -> (Keypair, NodeId) {
+        let key = Keypair::from_seed(IdentityAlg::Ed25519, &[seed; 32]).unwrap();
+        let node = key.node_id();
         (key, node)
     }
 
@@ -162,7 +197,7 @@ mod tests {
             my_nonce,
             their_nonce,
             me,
-            them: &them.bytes,
+            them,
         }
     }
 
@@ -173,8 +208,8 @@ mod tests {
         let (a_nonce, b_nonce) = (nonce().unwrap(), nonce().unwrap());
         let at_a = handshake(true, &a_nonce, &b_nonce, &a, &b);
         let at_b = handshake(false, &b_nonce, &a_nonce, &b, &a);
-        assert_eq!(at_b.check(&at_a.prove(&a_key)), Some(a));
-        assert_eq!(at_a.check(&at_b.prove(&b_key)), Some(b));
+        assert_eq!(at_b.check(&at_a.prove(&a_key).unwrap()), Some(a));
+        assert_eq!(at_a.check(&at_b.prove(&b_key).unwrap()), Some(b));
     }
 
     #[test]
@@ -182,7 +217,9 @@ mod tests {
         let (a_key, a) = identity(1);
         let (_, b) = identity(2);
         let (_, c) = identity(3);
-        let signature = handshake(true, &[7; 32], &[8; 32], &a, &b).prove(&a_key);
+        let signature = handshake(true, &[7; 32], &[8; 32], &a, &b)
+            .prove(&a_key)
+            .unwrap();
         assert!(handshake(false, &[9; 32], &[7; 32], &b, &a)
             .check(&signature)
             .is_none());
@@ -206,7 +243,7 @@ mod tests {
         let (b_key, b) = identity(2);
         let (a_nonce, b_nonce, relay_nonce) = ([1; 32], [2; 32], [3; 32]);
         let at_b = handshake(false, &b_nonce, &a_nonce, &b, &a);
-        let relayed = at_b.prove(&b_key);
+        let relayed = at_b.prove(&b_key).unwrap();
         let at_a = handshake(true, &a_nonce, &relay_nonce, &a, &b);
         assert!(at_a.check(&relayed).is_none());
     }
@@ -217,7 +254,9 @@ mod tests {
         // a's proof as opener is not the acceptor's proof b expects.
         let (a_key, a) = identity(1);
         let (_, b) = identity(2);
-        let signature = handshake(true, &[1; 32], &[2; 32], &a, &b).prove(&a_key);
+        let signature = handshake(true, &[1; 32], &[2; 32], &a, &b)
+            .prove(&a_key)
+            .unwrap();
         assert!(handshake(true, &[2; 32], &[1; 32], &b, &a)
             .check(&signature)
             .is_none());
@@ -229,9 +268,11 @@ mod tests {
         for message in [
             Message::Hello {
                 nonce: [1; 32],
-                node: [2; 32],
+                node: identity(2).1,
             },
-            Message::Proof { signature: [3; 64] },
+            Message::Proof {
+                signature: &[3; 64],
+            },
             Message::Datagram(&datagram),
         ] {
             assert_eq!(Message::parse(&message.body()), Some(message));
@@ -245,5 +286,80 @@ mod tests {
         ] {
             assert_eq!(Message::parse(body), None);
         }
+    }
+
+    #[test]
+    fn hybrid_link_proofs_bind_the_key_and_both_signature_halves() {
+        let a = crate::identity::PincIdentity::from_ed_seed(&[1; 32]).unwrap();
+        let b = crate::identity::PincIdentity::from_ed_seed(&[2; 32]).unwrap();
+        let (a_id, b_id) = (a.keypair().node_id(), b.keypair().node_id());
+        let sender = handshake(true, &[3; 32], &[4; 32], &a_id, &b_id);
+        let receiver = handshake(false, &[4; 32], &[3; 32], &b_id, &a_id);
+        let proof = sender.prove(a.keypair()).unwrap();
+        assert_eq!(receiver.check(&proof), Some(a_id));
+
+        let key_len = IdentityAlg::Hybrid.public_key_len();
+        for offset in [0, key_len, key_len + IdentityAlg::Ed25519.signature_len()] {
+            let mut invalid = proof.clone();
+            invalid[offset] ^= 1;
+            assert_eq!(receiver.check(&invalid), None, "changed byte {offset}");
+        }
+        let mut wrong_key = proof.clone();
+        wrong_key[..key_len].copy_from_slice(b.public_key());
+        assert_eq!(receiver.check(&wrong_key), None);
+        assert_eq!(receiver.check(&proof[..proof.len() - 1]), None);
+        let mut oversized = proof.clone();
+        oversized.push(0);
+        assert_eq!(receiver.check(&oversized), None);
+
+        let wrong_algorithm = NodeId {
+            alg: IdentityAlg::Ed25519,
+            ..a_id
+        };
+        let receiver = handshake(false, &[4; 32], &[3; 32], &b_id, &wrong_algorithm);
+        assert_eq!(receiver.check(&proof), None);
+
+        for message in [
+            Message::Hello {
+                nonce: [3; 32],
+                node: a_id,
+            },
+            Message::Proof { signature: &proof },
+        ] {
+            let body = message.body();
+            assert!(body.len() <= super::super::frame::MAX_FRAME);
+            assert_eq!(Message::parse(&body), Some(message));
+            assert_eq!(Message::parse(&body[..body.len() - 1]), None);
+            let mut oversized = body;
+            oversized.push(0);
+            assert_eq!(Message::parse(&oversized), None);
+        }
+    }
+
+    #[test]
+    fn legacy_link_messages_and_transcripts_keep_their_original_encoding() {
+        let (key, a) = identity(1);
+        let (_, b) = identity(2);
+        let mut hello = vec![HELLO];
+        hello.extend_from_slice(&[3; 32]);
+        hello.extend_from_slice(&a.bytes);
+        assert_eq!(
+            Message::Hello {
+                nonce: [3; 32],
+                node: a
+            }
+            .body(),
+            hello
+        );
+        let handshake = handshake(true, &[3; 32], &[4; 32], &a, &b);
+        let mut transcript = CONTEXT.to_vec();
+        transcript.extend_from_slice(&[3; 32]);
+        transcript.extend_from_slice(&[4; 32]);
+        transcript.extend_from_slice(&a.bytes);
+        transcript.extend_from_slice(&b.bytes);
+        assert_eq!(handshake.transcript(), transcript);
+        let mut signature = [0; 64];
+        key.sign(&transcript, &mut signature).unwrap();
+        assert_eq!(handshake.prove(&key).unwrap(), signature);
     }
 }

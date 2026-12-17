@@ -274,15 +274,41 @@ fn delete_with_where() {
             mutation_name,
             kind,
         } => {
-            assert!(matches!(kind, MutationKind::Delete { .. }));
+            let MutationKind::Delete { selector, .. } = kind else {
+                panic!("expected DELETE");
+            };
             assert_eq!(table_name, "User");
             assert_eq!(mutation_name, "delete_User");
+            assert!(graphql.contains("delete_User(filter: $filter)"));
             assert_eq!(
-                graphql,
-                "mutation { delete_User(filter: {name: {_eq: \"Alice\"}}) { _docID } }"
+                selector.variables(),
+                Some(serde_json::json!({"filter": {"name": {"_eq": "Alice"}}}))
             );
         }
         _ => panic!("expected Mutation"),
+    }
+}
+
+#[test]
+fn delete_integer_filters_never_round_to_float() {
+    for (literal, expected) in [
+        ("-9223372036854775808", serde_json::json!(i64::MIN)),
+        ("18446744073709551615", serde_json::json!(u64::MAX)),
+        ("-0", serde_json::json!(0)),
+        ("-1.5", serde_json::json!(-1.5)),
+        ("1e3", serde_json::json!(1000.0)),
+    ] {
+        let SqlStatement::Mutation {
+            kind: MutationKind::Delete { selector, .. },
+            ..
+        } = sql_to_graphql(&format!("DELETE FROM Items WHERE n = {literal}")).unwrap()
+        else {
+            panic!("expected a delete");
+        };
+        assert_eq!(
+            selector.variables().unwrap()["filter"]["n"]["_eq"],
+            expected
+        );
     }
 }
 
@@ -291,8 +317,14 @@ fn delete_with_docid() {
     let stmt = sql_to_graphql("DELETE FROM User WHERE _docID = 'bae-abc123'").unwrap();
     match stmt {
         SqlStatement::Mutation { graphql, kind, .. } => {
-            assert!(matches!(kind, MutationKind::Delete { .. }));
-            assert!(graphql.contains("docID: \"bae-abc123\""));
+            let MutationKind::Delete { selector, .. } = kind else {
+                panic!("expected DELETE");
+            };
+            assert!(graphql.contains("docID: $ids"));
+            assert_eq!(
+                selector.variables(),
+                Some(serde_json::json!({"ids": ["bae-abc123"]}))
+            );
         }
         _ => panic!("expected Mutation"),
     }
@@ -321,6 +353,29 @@ fn begin_commit_discard() {
     );
     assert_eq!(sql_to_graphql("COMMIT").unwrap(), SqlStatement::Commit);
     assert_eq!(sql_to_graphql("ROLLBACK").unwrap(), SqlStatement::Rollback);
+}
+
+#[test]
+fn abort_rolls_back_and_lookalikes_are_not_transaction_control() {
+    for sql in ["ABORT", " abort ", "ABORT;", "/* comment */ ABORT ;"] {
+        assert!(is_transaction_control(sql), "{sql}");
+        assert_eq!(
+            sql_to_graphql(sql).unwrap(),
+            SqlStatement::Rollback,
+            "{sql}"
+        );
+    }
+
+    for sql in [
+        r#""ABORT""#,
+        "'ABORT'",
+        "ABORTED",
+        "SELECT 'ABORT'",
+        r#"SELECT "ABORT" FROM User"#,
+        "SELECT 1; ABORT",
+    ] {
+        assert!(!is_transaction_control(sql), "{sql}");
+    }
 }
 
 // ── Parameter substitution tests ──
