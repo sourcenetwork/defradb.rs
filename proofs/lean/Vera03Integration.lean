@@ -1,3 +1,8 @@
+/-!
+Signature-level lemmas for the Vera 0.3 integration surface. They model the
+types and transitions the Rust functions name; they are not proofs of the Rust
+implementation, which is bound by the tests in `proofs/src/registry/`.
+-/
 -- BLS and hybrid envelopes wrap the same policy creation request.
 -- A wrapper must not change its pending classification. Publishing an accepted
 -- term is monotonic, and refreshing evidence does not create a finalized block.

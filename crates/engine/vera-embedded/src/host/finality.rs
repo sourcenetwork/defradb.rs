@@ -143,9 +143,9 @@ impl HostedNode {
         if matches!(&cached, Ok(term) if *term == node.accepted_term_change()) {
             return Ok(());
         }
-        self.finality.refresh_from(node)?;
-        if cached.is_err() {
-            self.link.open(node, held.device.is_backup());
+        if let Err(error) = self.finality.refresh_from(node) {
+            self.link.close();
+            return Err(error);
         }
         Ok(())
     }
@@ -258,6 +258,46 @@ mod tests {
             .contains("accepted home terms unavailable:"));
         host.refresh_terms().await.unwrap();
         assert!(host.home_trust().is_ok());
+        host.stop().await.unwrap();
+    }
+
+    #[nuclei::test]
+    #[mantra_macros::req_test("defra.acp.vera_home_terms")]
+    async fn a_terms_refresh_failure_closes_the_link_and_a_closed_link_stays_closed() {
+        let directory = tempfile::tempdir().unwrap();
+        let edge = edge::testing::edge();
+        let host = HostedNode::start(crate::host::tests::config(directory.path()), &edge)
+            .await
+            .unwrap();
+        assert!(host.link.rpc().is_some(), "a running host is linked");
+        host.finality.0.rcu(|current| Published {
+            unavailable: Some("accepted home terms unavailable: fixture read failed".into()),
+            ..current.clone()
+        });
+        let holders = directory.path().join("term-holders.json");
+        std::fs::write(&holders, b"{").expect("malformed term holders");
+        let error = host
+            .refresh_terms()
+            .await
+            .expect_err("a terms read failure refuses trust");
+        assert!(
+            error
+                .to_string()
+                .contains("accepted home terms unavailable:"),
+            "{error}"
+        );
+        assert!(
+            host.link.rpc().is_none(),
+            "a terms read failure closes the link"
+        );
+
+        std::fs::remove_file(&holders).expect("healthy term holders");
+        host.refresh_terms().await.unwrap();
+        assert!(host.home_trust().is_ok(), "the readable terms are trusted");
+        assert!(
+            host.link.rpc().is_none(),
+            "a closed link stays closed after the terms recover"
+        );
         host.stop().await.unwrap();
     }
 }

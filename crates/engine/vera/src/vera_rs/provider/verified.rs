@@ -85,24 +85,84 @@ pub(super) async fn initial_state(
     followed: bool,
     deadline: Duration,
 ) -> crate::Result<()> {
-    let stream = async {
-        client
+    initial_state_with(&WallStartup { client }, followed, deadline).await
+}
+
+/// How long the backoff between startup challenges may grow.
+const STARTUP_PAUSE_CAP: Duration = Duration::from_secs(2);
+
+/// The startup race's two sources of authenticated state, and the clock its
+/// retries run on: the home's light client, or a test's script.
+trait Startup {
+    /// Waits for the first header up to `deadline`; the timeout message on
+    /// failure.
+    async fn wait_for_height(&self, deadline: Duration) -> Result<(), String>;
+
+    /// Authenticates the home's current state over its local channel.
+    async fn refresh_local_home(&self) -> Result<(), String>;
+
+    /// Waits `pause` before the next challenge.
+    async fn sleep(&self, pause: Duration);
+
+    /// The next pause: drawn between half of `full` and all of it.
+    fn pause(&self, full: Duration) -> Duration;
+}
+
+/// The real startup: `AcpLightClient`'s header stream and local refresh,
+/// timed by `nuclei`'s clock and the process jitter.
+struct WallStartup<'a> {
+    client: &'a AcpLightClient,
+}
+
+impl Startup for WallStartup<'_> {
+    async fn wait_for_height(&self, deadline: Duration) -> Result<(), String> {
+        self.client
             .wait_for_height(1, deadline)
             .await
             .map(|_| ())
-            .map_err(|error| {
-                crate::ProviderError::Config(format!("initial verified state: {error}"))
-            })
+            .map_err(|error| error.to_string())
+    }
+
+    async fn refresh_local_home(&self) -> Result<(), String> {
+        self.client
+            .header_chain()
+            .refresh_local_home()
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    async fn sleep(&self, pause: Duration) {
+        nuclei::time::sleep(pause).await;
+    }
+
+    fn pause(&self, full: Duration) -> Duration {
+        JITTER.pause(full)
+    }
+}
+
+/// Runs the startup race over `startup`: a header from the stream, or the
+/// local witness succeeding after missed challenges (`proofs/tla/StartupState.tla`,
+/// MissWait, Approve, StreamFails).
+async fn initial_state_with<S: Startup>(
+    startup: &S,
+    followed: bool,
+    deadline: Duration,
+) -> crate::Result<()> {
+    let stream = async {
+        startup.wait_for_height(deadline).await.map_err(|error| {
+            crate::ProviderError::Config(format!("initial verified state: {error}"))
+        })
     };
     if !followed {
         return stream.await;
     }
     let witness = async {
         let mut pause = BUSY_PAUSE;
-        while let Err(error) = client.header_chain().refresh_local_home().await {
+        while let Err(error) = startup.refresh_local_home().await {
             tracing::debug!(%error, "waiting for authenticated home evidence");
-            nuclei::time::sleep(JITTER.pause(pause)).await;
-            pause = (pause * 2).min(Duration::from_secs(2));
+            startup.sleep(startup.pause(pause)).await;
+            pause = (pause * 2).min(STARTUP_PAUSE_CAP);
         }
     };
     match futures::future::select(std::pin::pin!(stream), std::pin::pin!(witness)).await {

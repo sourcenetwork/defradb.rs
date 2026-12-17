@@ -452,7 +452,7 @@ A cached decision requires the current authenticated ACP root and an authenticat
 
 - **Parents:** ["defra.acp"]
 - **Scenarios:** ["acp::dac::vera03::an_idle_local_home_refreshes_a_current_policy_read", "hosted_node::idle_local_home_refreshes_without_finalizing_a_block", "hosted_node::idle_backup_refreshes_a_verified_read_through_the_holder"]
-- **Scope:** "Live embedded-provider Testo and crate tests; clients cannot configure a device-local home or its in-process refresh transport over HTTP or CLI"
+- **Scope:** "Live embedded-provider Testo and crate tests; clients cannot configure a device-local home or its in-process refresh transport over HTTP or CLI. Startup recovery after a missed challenge is crate-only: the provider constructor receives an in-process transport and a startup deadline, and no Testo client configures either, so the race and its retry are proven by `vera` provider tests"
 
 An embedded active or backup home without an RPC listener stops producing empty blocks while idle. Once its verified state expires, a current policy read and an access decision obtain fresh authenticated evidence through the local transport, or the backup's holder, within the existing read deadline. This refresh does not itself advance the finalized height. On restart, a missed challenge must not strand an idle home awaiting another block. A fresh authenticated challenge or a verified header can establish the initial state within the same startup deadline. A home with an RPC listener retains its heartbeat for remote header clients. Unavailable or unverified evidence never authorizes a stale answer.
 
@@ -466,10 +466,10 @@ A provider reports a retained policy creation as pending for exactly its derived
 # `defra.acp.vera_home_terms`: Published home trust follows accepted lifecycle terms
 
 - **Parents:** ["defra.acp"]
-- **Scenarios:** ["acp::dac::vera03::a_home_publishes_the_term_its_takeover_accepted", "host::tests::restart::a_restart_publishes_the_reopened_nodes_terms", "host::switch::tests::a_cancelled_switch_publishes_the_running_nodes_terms"]
+- **Scenarios:** ["acp::dac::vera03::a_home_publishes_the_term_its_takeover_accepted", "host::tests::restart::a_restart_publishes_the_reopened_nodes_terms", "host::switch::tests::a_cancelled_switch_publishes_the_running_nodes_terms", "host::finality::tests::a_terms_refresh_failure_closes_the_link_and_a_closed_link_stays_closed"]
 - **Scope:** "Live public takeover Testo; forcing the private slot empty or dropping its settlement guard at the exact acceptance boundary requires crate fixtures"
 
-The trust schedule returned by an embedded host includes the terms accepted by the running node it exposes after a switch or restart, including settlement when the switch caller is cancelled. Publishing terms preserves committees already verified by concurrent readers. If accepted terms cannot be read, the host exposes no new node through its link and returns a trust error containing `accepted home terms unavailable:` rather than returning the old schedule as current trust.
+The trust schedule returned by an embedded host includes the terms accepted by the running node it exposes after a switch or restart, including settlement when the switch caller is cancelled. Publishing terms preserves committees already verified by concurrent readers. If accepted terms cannot be read, the host exposes no new node through its link and returns a trust error containing `accepted home terms unavailable:` rather than returning the old schedule as current trust. A refresh whose accepted terms cannot be read closes the host's link, and a closed link stays closed when the terms become readable again.
 
 # `defra.acp.vera_mode`: A node in Vera mode signs its blocks, and a document it adds without an identity says it has no owner
 
