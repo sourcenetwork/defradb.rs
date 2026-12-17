@@ -207,7 +207,12 @@ where
                 Err(MergeError::NeedsInput(request)) => {
                     retry_inputs
                         .answer_wave(&request, |wave| {
-                            crate::write::prepare::resolve_inputs(&self.db, &context, wave)
+                            crate::write::prepare::resolve_inputs(
+                                &self.db,
+                                &context,
+                                Some(retry_inputs.as_ref()),
+                                wave,
+                            )
                         })
                         .await
                         .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
