@@ -1,7 +1,7 @@
 use super::*;
 use acp::{DocumentACP, DocumentPermission, Identity};
 use async_trait::async_trait;
-use bm25::{Document as Bm25Document, Language, SearchEngineBuilder};
+use bm25::{Document as Bm25Document, SearchEngineBuilder};
 use document::Document;
 use identity::Did;
 use kovan::Atom;
@@ -20,6 +20,9 @@ type ScoreKey = (String, String, String);
 struct FullTextTestFetcher {
     docs: HopscotchMap<String, Arc<Atom<Vec<Document>>>, RandomState>,
     scores: HopscotchMap<ScoreKey, RapidHashMap<String, f64>, RandomState>,
+    /// Refuse every BM25 index read, as the backstop refuses an undecided
+    /// collection.
+    refuse_scores: bool,
 }
 
 impl Default for FullTextTestFetcher {
@@ -27,6 +30,7 @@ impl Default for FullTextTestFetcher {
         Self {
             docs: HopscotchMap::with_hasher(RandomState::default()),
             scores: HopscotchMap::with_hasher(RandomState::default()),
+            refuse_scores: false,
         }
     }
 }
@@ -149,6 +153,11 @@ impl DocFetcher for FullTextTestFetcher {
         field_name: &str,
         query: &str,
     ) -> Result<RapidHashMap<String, f64>> {
+        if self.refuse_scores {
+            return Err(crate::error::QueryError::access_refused(
+                "not authorized to perform operation. Permission: get-collection",
+            ));
+        }
         Ok(self
             .scores
             .get(&(
@@ -788,6 +797,43 @@ fn compute_fulltext_path_scores_resolves_target_collection_by_collection_id() {
     .unwrap()
 }
 
+/// A backstop refusal from the BM25 precompute is the request's: the batch
+/// fails as the walk's refusal would, instead of the field going missing with
+/// the write left to commit.
+#[test]
+fn a_refused_bm25_precompute_fails_the_request() {
+    workers::block_on(async {
+        let (_file_collection, _function_collection, collections_map) =
+            parsed_relation_collections();
+        let fetcher = FullTextTestFetcher {
+            refuse_scores: true,
+            ..Default::default()
+        };
+        let select = crate::parse_query(
+            r#"query {
+            File {
+                score: BM25(query: "auth", fields: ["name"])
+            }
+        }"#,
+        )
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+
+        let runner = QueryRunner::new(fetcher, vec![]);
+        let error = runner
+            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map)
+            .await
+            .expect_err("the precompute's refusal is the request's");
+        assert!(
+            matches!(&error, crate::error::QueryError::AccessRefused(message) if message.ends_with("get-collection")),
+            "{error}"
+        );
+    })
+    .unwrap()
+}
+
 #[test]
 fn precompute_fulltext_scores_scopes_nested_bm25_aliases() {
     workers::block_on(async {
@@ -996,8 +1042,13 @@ fn compute_scoped_fulltext_scores_matches_bm25_crate_scores() {
             )
         })
         .collect::<Vec<_>>();
+    #[cfg(not(target_arch = "wasm32"))]
+    let tokenizer = storage::index::FullTextTokenizer::default();
+    #[cfg(target_arch = "wasm32")]
+    let tokenizer = storage::index::english_fulltext::EnglishTokenizer::default();
     let engine =
-        SearchEngineBuilder::<String>::with_documents(Language::English, documents).build();
+        SearchEngineBuilder::<String, u32, _>::with_tokenizer_and_documents(tokenizer, documents)
+            .build();
     let expected_scores = engine
         .search("cargo cargo bm25", None)
         .into_iter()

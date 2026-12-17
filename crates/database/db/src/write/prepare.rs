@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use document::{Document, WritePreparation};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
-use storage::corekv::Store;
 
 use crate::{block::builder::DocRef, collection::Collection, database::DB};
 use defra_core::encryption::EncryptionConfig;
@@ -77,32 +76,26 @@ pub(crate) struct PreparedCreateBlocks {
     pub computed: crate::block::builder::ComputedBlocks,
 }
 
-pub(crate) async fn prepare_keys<S>(
-    db: &DB<S>,
+pub(crate) async fn prepare_keys(
+    db: &DB,
     doc: &mut Document,
     identity: DocRef,
     modified_fields: Option<&RapidHashSet<String>>,
     config: Option<&EncryptionConfig>,
-) -> query::error::Result<()>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<()> {
     prepare_keys_with_stores(db, doc, identity, modified_fields, config, None, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn prepare_keys_with_stores<S>(
-    db: &DB<S>,
+pub(crate) async fn prepare_keys_with_stores(
+    db: &DB,
     doc: &mut Document,
     identity: DocRef,
     modified_fields: Option<&RapidHashSet<String>>,
     config: Option<&EncryptionConfig>,
     stores: Option<(&datastore::NamespaceView, &datastore::NamespaceView)>,
     prior: Option<&WritePreparation>,
-) -> query::error::Result<()>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<()> {
     if let Some(prepared) = doc.write_preparation() {
         if prepared.collection_short_id != identity.collection_short_id
             || prepared.doc_short_id != identity.doc_short_id
@@ -229,14 +222,11 @@ where
 /// the per-request memo the next attempt reads it from. The single resolver of
 /// every input kind a write prepares: embeddings, signatures, KMS keys and
 /// node permissions.
-pub(crate) async fn resolve_input<S>(
-    db: &DB<S>,
+pub(crate) async fn resolve_input(
+    db: &DB,
     context: &defra_core::RequestContext,
     request: &query::prepared::PreparedInputRequest,
-) -> query::error::Result<Arc<[u8]>>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Arc<[u8]>> {
     match request.kind() {
         query::prepared::PreparedInputKind::Embedding => resolve_embeddings(db, None, &[request])
             .await?
@@ -415,7 +405,7 @@ where
             super::prepare_create::resolve_dac_policy(db, request).await
         }
         query::prepared::PreparedInputKind::NodePermission => {
-            let (identity, permission): (String, String) =
+            let (identity, collection_id, permission): (String, Option<String>, String) =
                 serde_json::from_slice(request.exact_request()).map_err(|_| {
                     query::error::QueryError::execution("invalid prepared node permission request")
                 })?;
@@ -444,7 +434,7 @@ where
             // resolving context.
             let attempt =
                 defra_core::RequestContext::default().with_identity(Some(identity.to_string()));
-            db.check_node_access_as(&attempt, permission)
+            db.check_collection_or_node_access_as(&attempt, collection_id.as_deref(), permission)
                 .await
                 .map_err(|error| query::error::QueryError::permission_denied(error.to_string()))?;
             // Nothing refused.
@@ -479,15 +469,12 @@ where
 /// the projection's actor, which is the request's identity or, for a request
 /// without one, the node the projector acts as; it must match, bearer and
 /// all, so a request cannot resolve an input for another actor.
-fn projection_provider<S>(
-    db: &DB<S>,
+fn projection_provider(
+    db: &DB,
     context: &defra_core::RequestContext,
     actor: &str,
     bearer: Option<&str>,
-) -> query::error::Result<Arc<dyn acp::DocumentACP>>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Arc<dyn acp::DocumentACP>> {
     let binding = db
         .projection_binding()
         .ok_or_else(|| query::error::QueryError::execution("no document projector is installed"))?;
@@ -503,15 +490,12 @@ where
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-pub(crate) async fn resolve_inputs_with_projection<S>(
-    db: &DB<S>,
+pub(crate) async fn resolve_inputs_with_projection(
+    db: &DB,
     context: &defra_core::RequestContext,
     memo: &query::prepared::PreparedInputMemo,
     requests: Vec<query::prepared::PreparedInputRequest>,
-) -> query::error::Result<Vec<Arc<[u8]>>>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Vec<Arc<[u8]>>> {
     let mut answers = vec![None; requests.len()];
     let mut ordinary = Vec::new();
     let mut ordinary_indices = Vec::new();
@@ -588,15 +572,12 @@ where
 /// Fetch a wave of external inputs at once, outside any transaction: the
 /// signatures in one call per signer, the embeddings through their service,
 /// every other input concurrently. One answer per request, in order.
-pub(crate) async fn resolve_inputs<S>(
-    db: &DB<S>,
+pub(crate) async fn resolve_inputs(
+    db: &DB,
     context: &defra_core::RequestContext,
     memo: Option<&query::prepared::PreparedInputMemo>,
     requests: Vec<query::prepared::PreparedInputRequest>,
-) -> query::error::Result<Vec<Arc<[u8]>>>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Vec<Arc<[u8]>>> {
     use query::prepared::PreparedInputKind;
     let of_kind = |kind: Option<PreparedInputKind>| -> Vec<usize> {
         (0..requests.len())
@@ -653,14 +634,11 @@ where
 /// Every remote signature of a wave through the database's signature
 /// service: one `sign_batch` call per signer for the whole wave, signed by
 /// the signer the request's context names.
-async fn resolve_signatures<S>(
-    db: &DB<S>,
+async fn resolve_signatures(
+    db: &DB,
     context: &defra_core::RequestContext,
     requests: &[&query::prepared::PreparedInputRequest],
-) -> query::error::Result<Vec<Arc<[u8]>>>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Vec<Arc<[u8]>>> {
     if requests.is_empty() {
         return Ok(Vec::new());
     }
@@ -700,10 +678,7 @@ pub(crate) fn prepared_identity(doc: &Document) -> Option<DocRef> {
         .map(|prepared| DocRef::new(prepared.collection_short_id, prepared.doc_short_id))
 }
 
-impl<S> crate::AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl crate::AutoCommitMutator {
     pub(super) async fn prepare_request_write(
         &self,
         context: &defra_core::RequestContext,

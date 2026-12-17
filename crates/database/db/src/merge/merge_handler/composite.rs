@@ -153,9 +153,8 @@ enum CompositeMergeFrame {
     },
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Process a Composite delta from a block.
@@ -176,10 +175,7 @@ where
         metadata: &BlockMetadata<'_>,
         from_collection: bool,
         depth: usize,
-    ) -> crate::Result<MergeOutcome>
-    where
-        S: 'static,
-    {
+    ) -> crate::Result<MergeOutcome> {
         self.process_composite_delta_merge(cid, block, payload, metadata, from_collection, depth)
             .await
             .map_err(crate::Error::from)
@@ -193,10 +189,7 @@ where
         metadata: &BlockMetadata<'_>,
         from_collection: bool,
         depth: usize,
-    ) -> std::result::Result<MergeOutcome, MergeError>
-    where
-        S: 'static,
-    {
+    ) -> std::result::Result<MergeOutcome, MergeError> {
         if self.retry_inputs().is_some() {
             return self
                 .process_composite_fast(cid, block, payload, metadata, from_collection, depth)

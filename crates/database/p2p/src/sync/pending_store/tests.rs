@@ -142,7 +142,7 @@ fn cid(seed: &[u8]) -> Cid {
     Cid::new_v1(0x55, Code::Sha2_256.digest(seed))
 }
 
-fn memory_store() -> PendingDagStore<RegolithStore> {
+fn memory_store() -> PendingDagStore {
     PendingDagStore::new(Arc::new(RegolithStore::in_memory().unwrap()))
 }
 
@@ -154,7 +154,7 @@ fn view() -> Arc<PersistedView> {
 const NO_SHARE: usize = usize::MAX;
 
 async fn register(
-    store: &PendingDagStore<RegolithStore>,
+    store: &PendingDagStore,
     view: &Arc<PersistedView>,
     root: Cid,
     record: &PersistedPendingDag,
@@ -165,7 +165,7 @@ async fn register(
 
 /// Registers `root`, which links `parents`.
 async fn register_over(
-    store: &PendingDagStore<RegolithStore>,
+    store: &PendingDagStore,
     view: &Arc<PersistedView>,
     root: Cid,
     parents: &[Cid],
@@ -177,18 +177,15 @@ async fn register_over(
 
 /// Registers `root`, which links `parents`, under a share of `peer_capacity`
 /// records for its peer.
-async fn register_within<S>(
-    store: &PendingDagStore<S>,
+async fn register_within(
+    store: &PendingDagStore,
     view: &Arc<PersistedView>,
     root: Cid,
     parents: &[Cid],
     record: &PersistedPendingDag,
     capacity: usize,
     peer_capacity: usize,
-) -> Admission
-where
-    S: Store + 'static,
-{
+) -> Admission {
     store
         .register(
             Registration {

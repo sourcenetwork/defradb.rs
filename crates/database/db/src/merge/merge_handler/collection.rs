@@ -17,9 +17,8 @@ enum CollectionMergeFrame {
     },
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     fn has_merged_collection(&self, cid: &Cid) -> bool {
@@ -45,10 +44,7 @@ where
         payload: &defra_core::block::CollectionDeltaPayload,
         metadata: &BlockMetadata<'_>,
         depth: usize,
-    ) -> crate::Result<MergeOutcome>
-    where
-        S: 'static,
-    {
+    ) -> crate::Result<MergeOutcome> {
         self.process_collection_delta_merge(cid, block, payload, metadata, depth)
             .await
             .map_err(crate::Error::from)
@@ -61,10 +57,7 @@ where
         payload: &defra_core::block::CollectionDeltaPayload,
         metadata: &BlockMetadata<'_>,
         depth: usize,
-    ) -> std::result::Result<MergeOutcome, MergeError>
-    where
-        S: 'static,
-    {
+    ) -> std::result::Result<MergeOutcome, MergeError> {
         if self.retry_inputs().is_some() {
             return self
                 .process_collection_delta_once(cid, block, payload, metadata, depth)
@@ -104,10 +97,7 @@ where
         payload: &defra_core::block::CollectionDeltaPayload,
         metadata: &BlockMetadata<'_>,
         depth: usize,
-    ) -> std::result::Result<MergeOutcome, MergeError>
-    where
-        S: 'static,
-    {
+    ) -> std::result::Result<MergeOutcome, MergeError> {
         let mut frames = vec![CollectionMergeFrame::Enter {
             cid: *cid,
             source: FrameSource::root(block, payload),
@@ -221,10 +211,7 @@ where
         metadata: &BlockMetadata<'_>,
         depth: usize,
         is_root: bool,
-    ) -> std::result::Result<MergeOutcome, MergeError>
-    where
-        S: 'static,
-    {
+    ) -> std::result::Result<MergeOutcome, MergeError> {
         // Process linked document composites
         let mut any_merged = false;
         let mut retryable_skip: Option<MergeOutcome> = None;

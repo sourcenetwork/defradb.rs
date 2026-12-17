@@ -33,10 +33,7 @@ pub use fit::{
     call_embedding_fitting, call_embeddings_fitting, cut_to_chars, limit_in_refusal, RefusalLimit,
     MAX_TRUNCATED_RETRIES,
 };
-pub use limit::{
-    known_embedding_input_tokens, reported_embedding_input_limit, truncate_embedding_input,
-    ReportedLimit,
-};
+pub use limit::{reported_embedding_input_limit, truncate_embedding_input, ReportedLimit};
 
 /// Ollama's `prompt` form embeds one text per request: this many at once.
 const SINGLE_TEXT_CONCURRENCY: usize = 16;

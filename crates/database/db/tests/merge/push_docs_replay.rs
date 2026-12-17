@@ -9,16 +9,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-async fn register_replay_failure<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+async fn register_replay_failure(
+    peerstore: &storage::stores::Peerstore,
     peer: &PeerId,
     incarnation: u64,
     doc_id: &str,
     collection_id: &str,
-) -> OwnedReplayDocumentFailure
-where
-    S: storage::corekv::Store,
-{
+) -> OwnedReplayDocumentFailure {
     let generation = peerstore
         .observe_push_head_for_incarnation(peer.as_str(), doc_id, collection_id, incarnation)
         .await
@@ -1202,8 +1199,8 @@ pub(super) struct ConnectedPeerTransport {
     local: PeerId,
     remote: PeerId,
     replies: Option<(bool, regolith::sync::BoundedSender<p2p::PushLogRequest>)>,
-    remove_on_reply: Option<Arc<storage::stores::Peerstore<storage::RegolithStore>>>,
-    require_selected_authority: Option<Arc<storage::stores::Peerstore<storage::RegolithStore>>>,
+    remove_on_reply: Option<Arc<storage::stores::Peerstore>>,
+    require_selected_authority: Option<Arc<storage::stores::Peerstore>>,
     before_reply: Option<Arc<dyn BeforeReplyCallback + Send + Sync>>,
     retry_after_ms: Option<u64>,
     replicators: Option<Vec<p2p::ReplicatorInfo>>,
@@ -1277,7 +1274,7 @@ impl ConnectedPeerTransport {
 
     pub(super) fn removing_subscription_on_reply(
         mut self,
-        store: Arc<storage::stores::Peerstore<storage::RegolithStore>>,
+        store: Arc<storage::stores::Peerstore>,
     ) -> Self {
         self.remove_on_reply = Some(store);
         self
@@ -1285,7 +1282,7 @@ impl ConnectedPeerTransport {
 
     pub(super) fn requiring_selected_authority(
         mut self,
-        store: Arc<storage::stores::Peerstore<storage::RegolithStore>>,
+        store: Arc<storage::stores::Peerstore>,
     ) -> Self {
         self.require_selected_authority = Some(store);
         self

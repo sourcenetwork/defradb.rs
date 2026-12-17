@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use regolith::sync::Atom;
 use schema::CollectionVersion;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 
 use crate::txn::LentTxn;
 
@@ -76,14 +76,11 @@ impl SchemaViews {
 
     /// The collections of the committed view `version`, from the cache when it
     /// holds that version and from the store otherwise.
-    pub(crate) async fn collections<S>(
+    pub(crate) async fn collections(
         &self,
-        txn: &LentTxn<S>,
+        txn: &LentTxn,
         version: u64,
-    ) -> crate::Result<Arc<SchemaView>>
-    where
-        S: Store + 'static,
-    {
+    ) -> crate::Result<Arc<SchemaView>> {
         if let Some(view) = self.current.peek(|view| {
             view.as_ref()
                 .filter(|view| view.version == version)
@@ -222,10 +219,7 @@ impl SchemaView {
 ///
 /// Every read goes through the transaction, so the store reads a view needs
 /// are reads the transaction made and nothing here changes the store.
-async fn load_view<S>(txn: &LentTxn<S>, version: u64) -> crate::Result<SchemaView>
-where
-    S: Store + 'static,
-{
+async fn load_view(txn: &LentTxn, version: u64) -> crate::Result<SchemaView> {
     let systemstore = txn.systemstore()?;
     let prefix = storage::keys::systemstore::CollectionNameKey::name_prefix();
     let prefix_str = String::from_utf8(prefix.clone())

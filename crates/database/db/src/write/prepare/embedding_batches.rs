@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use query::error::{QueryError, Result};
 use query::prepared::{PreparedInputMemo, PreparedInputRequest};
-use storage::corekv::Store;
 
 use crate::database::DB;
 use crate::remote_inputs::{Embedding, Embeddings, EMBEDDING_BATCH_SIZE, EMBEDDING_FLIGHTS};
@@ -15,14 +14,11 @@ const WINDOW: usize = EMBEDDING_BATCH_SIZE * EMBEDDING_FLIGHTS;
 /// Every embedding of a wave through the database's embedding service, in
 /// the wave's order: each text once, from the memo or the cache when either
 /// holds it.
-pub(super) async fn resolve_embeddings<S>(
-    db: &DB<S>,
+pub(super) async fn resolve_embeddings(
+    db: &DB,
     memo: Option<&PreparedInputMemo>,
     requests: &[&PreparedInputRequest],
-) -> Result<Vec<Arc<[u8]>>>
-where
-    S: Store + 'static,
-{
+) -> Result<Vec<Arc<[u8]>>> {
     resolve_in_windows(db.remote_inputs().embeddings(), memo, requests).await
 }
 

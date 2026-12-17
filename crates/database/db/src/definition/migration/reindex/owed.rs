@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use datastore::NamespaceView;
 use serde::{Deserialize, Serialize};
-use storage::corekv::{IterOptions, OnCommit, Store};
+use storage::corekv::{IterOptions, OnCommit};
 use storage::keys::systemstore::REINDEX_OWED_PREFIX as OWED_PREFIX;
 
 use crate::collection::epoch::EpochedCollections;
@@ -303,10 +303,7 @@ pub struct ReindexReport {
     pub failed: usize,
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// The IDs of the collections owed a reindex.
     pub async fn owed_reindexes(&self) -> Result<Vec<String>> {
         self.owed_reindexes_after_commit(None).await

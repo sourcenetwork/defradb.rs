@@ -264,6 +264,22 @@ macro_rules! transactional_ops {
                 relation: &str,
                 target: &str,
             ) -> crate::Result<bool>;
+
+            /// Give `target_actor` (a named DID) `relation` (`reader` only) on
+            /// `collection`; whether it existed already.
+            fn add_nac_collection_relationship(
+                collection: &str,
+                relation: &str,
+                target_actor: &str,
+            ) -> crate::Result<bool>;
+
+            /// Take `relation` (`reader` only) on `collection` from
+            /// `target_actor` (a named DID); whether it was there.
+            fn delete_nac_collection_relationship(
+                collection: &str,
+                relation: &str,
+                target_actor: &str,
+            ) -> crate::Result<bool>;
         }
     };
 }

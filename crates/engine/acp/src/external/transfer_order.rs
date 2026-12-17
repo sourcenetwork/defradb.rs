@@ -14,7 +14,6 @@
 //! their queue order, so they hold nothing back among themselves.
 
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 
 use super::ExternalDocumentAcp;
 use crate::error::Result;
@@ -99,10 +98,7 @@ pub(super) async fn holder_on_object_in(
     }
 }
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl ExternalDocumentAcp {
     /// The change on `change`'s object that the order around a transfer
     /// puts before it, as committed now, outside the request `members`
     /// (see [`held_by_transfer`]).

@@ -2,7 +2,6 @@
 //! transaction, by building them on a snapshot first.
 
 use query::prepared::PreparedInputRequest;
-use storage::corekv::Store;
 
 use super::error::{Error, Result};
 use super::plan::Plan;
@@ -23,10 +22,7 @@ fn may_need_inputs(plan: &Plan) -> bool {
 
 /// Fetches what the page's updates need, a wave at a time. A chunk whose key
 /// or signature fails stays owed; the others go on.
-pub(super) async fn rehearse<S>(db: &DB<S>, plan: &mut Plan) -> Result<()>
-where
-    S: Store + 'static,
-{
+pub(super) async fn rehearse(db: &DB, plan: &mut Plan) -> Result<()> {
     if !may_need_inputs(plan) {
         return Ok(());
     }
@@ -70,10 +66,7 @@ where
 }
 
 /// The chunks whose update lacks an input, each with the first it lacks.
-async fn missing<S>(db: &DB<S>, plan: &Plan) -> Result<Vec<(u64, PreparedInputRequest)>>
-where
-    S: Store + 'static,
-{
+async fn missing(db: &DB, plan: &Plan) -> Result<Vec<(u64, PreparedInputRequest)>> {
     let Some(collection) = db.get_collection(&plan.name)? else {
         return Ok(Vec::new());
     };

@@ -5,7 +5,7 @@
 use datastore::{BasicTxn, NamespaceView};
 use rapidhash::RapidHashSet;
 use schema::CollectionVersion;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 use storage::keys::{
     chunk_embed_log, chunk_embed_log_end, chunk_embed_log_owner, chunk_embed_logs, CollectionKey,
 };
@@ -23,13 +23,10 @@ pub(crate) struct Plan {
 }
 
 /// Asks the next pass for what the collection deleted in `txn` owes.
-pub(crate) fn ask_on_commit<S>(
-    txn: &crate::txn::DbTxn<S>,
+pub(crate) fn ask_on_commit(
+    txn: &crate::txn::DbTxn,
     requests: &Requests,
-) -> crate::error::Result<()>
-where
-    S: Store,
-{
+) -> crate::error::Result<()> {
     let requests = requests.clone();
     txn.on_commit(storage::corekv::OnCommit::Sync(Box::new(move || {
         requests.request(super::kind::GONE)
@@ -38,10 +35,7 @@ where
 }
 
 /// The first notes of a collection no version is left of.
-pub(super) async fn plan<S>(db: &DB<S>, size: usize) -> Result<Option<Plan>>
-where
-    S: Store + 'static,
-{
+pub(super) async fn plan(db: &DB, size: usize) -> Result<Option<Plan>> {
     let snapshot = db.new_txn(true).await?;
     let read = async {
         let kept = kept(&snapshot.systemstore()?).await?;

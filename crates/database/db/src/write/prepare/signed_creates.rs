@@ -2,17 +2,13 @@ use std::sync::Arc;
 
 use document::Document;
 use query::prepared::{FirstMiss, PreparedInputMemo};
-use storage::corekv::Store;
 
 use super::{prepared_identity, resolve_inputs, PreparedCreateBlocks};
 use crate::collection::Collection;
 
 const PAGE_SIZE: usize = 32;
 
-impl<S> crate::AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl crate::AutoCommitMutator {
     pub(in crate::write) async fn prepare_remote_create_batch(
         &self,
         context: &defra_core::RequestContext,

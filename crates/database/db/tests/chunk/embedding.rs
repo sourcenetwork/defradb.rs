@@ -87,12 +87,9 @@ fn chunk_count(text: &str) -> u64 {
     split(&text.replace("\\n", "\n"), &CONFIG).len() as u64
 }
 
-pub(super) type Runner = QueryRunner<
-    LensedAutoCommitFetcher<storage::RegolithStore>,
-    DbTransactionRegistry<storage::RegolithStore>,
->;
+pub(super) type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
 
-pub(super) async fn setup(sdl: &str) -> (Arc<db::DB<storage::RegolithStore>>, Runner) {
+pub(super) async fn setup(sdl: &str) -> (Arc<db::DB>, Runner) {
     let (db, _bus) = make_test_db_with_bus().await;
     db.add_collection(&defra_core::RequestContext::ambient(), sdl)
         .await
@@ -103,9 +100,7 @@ pub(super) async fn setup(sdl: &str) -> (Arc<db::DB<storage::RegolithStore>>, Ru
 
 /// A database like a node's: its owed work runs on the pool, so each chunk gets
 /// its vector after the write that owed it, in its own transaction.
-pub(super) async fn started(
-    sdl: &str,
-) -> (Arc<db::DB<storage::RegolithStore>>, Runner, db::Background) {
+pub(super) async fn started(sdl: &str) -> (Arc<db::DB>, Runner, db::Background) {
     let options = db::DbOptions::default().with_pool(crate::common::worker_io::pool().clone());
     let db = Arc::new(
         db::DB::with_options(storage::RegolithStore::in_memory().unwrap(), options).unwrap(),
@@ -120,7 +115,7 @@ pub(super) async fn started(
 
 /// Waits until the chunk collection `chunks` owes no vector and none of its
 /// chunks is failing, so a query sees every vector it scores.
-pub(super) async fn embedded(db: &Arc<db::DB<storage::RegolithStore>>, chunks: &str) {
+pub(super) async fn embedded(db: &Arc<db::DB>, chunks: &str) {
     let start = std::time::Instant::now();
     loop {
         let status = db.embedding_status(chunks).await.unwrap();
@@ -134,7 +129,7 @@ pub(super) async fn embedded(db: &Arc<db::DB<storage::RegolithStore>>, chunks: &
     }
 }
 
-pub(super) fn runner(db: &Arc<db::DB<storage::RegolithStore>>) -> Runner {
+pub(super) fn runner(db: &Arc<db::DB>) -> Runner {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),
@@ -190,7 +185,7 @@ fn waves_and_inputs() -> (u64, u64) {
 }
 
 /// What the node owes the chunks of `body`.
-async fn owed(db: &db::DB<storage::RegolithStore>) -> u64 {
+async fn owed(db: &db::DB) -> u64 {
     db.embedding_status("Article__body_chunk")
         .await
         .unwrap()

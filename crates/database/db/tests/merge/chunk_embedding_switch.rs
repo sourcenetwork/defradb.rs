@@ -1599,6 +1599,152 @@ fn dac_bypass_denied_rejects_protected_embedding_switch() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.owner_permissions")]
+fn collection_owner_switches_own_embedding_and_non_owner_is_refused() {
+    workers::block_on(async {
+        use acp::nac::NodePermission;
+        use query::mutator::DocMutator as _;
+
+        let (server, requests) = start_counting_embedder();
+        let owner_did = identity::Did::new(
+            "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+        )
+        .unwrap();
+        let alice_did = identity::Did::new(
+            "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH",
+        )
+        .unwrap();
+        let bob_did = identity::Did::new(
+            "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR",
+        )
+        .unwrap();
+
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let zanzibar = Arc::new(acp::PersistentZanzibarStore::from_store(store.clone()));
+        let nac = Arc::new(db::NacManager::new_bound(
+            zanzibar,
+            db::NacConfig::new().with_enabled(),
+        ));
+        nac.initialize(Some(&owner_did)).await.unwrap();
+        nac.add_permission_grant(&owner_did, &alice_did, NodePermission::CollectionCreate)
+            .await
+            .unwrap();
+        nac.add_permission_grant(&owner_did, &bob_did, NodePermission::CollectionCreate)
+            .await
+            .unwrap();
+        let database = Arc::new(db::DB::from_arc(store).unwrap());
+        database.set_nac_manager(nac);
+
+        let alice_ctx = RequestContext::default().with_identity(Some(alice_did.to_string()));
+        let bob_ctx = RequestContext::default().with_identity(Some(bob_did.to_string()));
+
+        // 1. Alice (holding ONLY `create-collection`) creates an unprotected
+        //    @chunk collection and a document, then switches its embedding.
+        let sdl = embedded_sdl_for(&server.url());
+        let created = database.add_collection(&alice_ctx, &sdl).await.unwrap();
+        let article_schema = created
+            .into_iter()
+            .find(|c| c.name == "Article")
+            .expect("Article");
+        let mut doc = document::Document::new(Arc::new(article_schema));
+        doc.set("title", NormalValue::String("hello".into()))
+            .unwrap();
+        doc.set("body", NormalValue::String("Alice's paragraph.".into()))
+            .unwrap();
+        db::AutoCommitMutator::new(database.clone())
+            .create_as(&alice_ctx, "Article", doc)
+            .await
+            .unwrap();
+
+        let switch_patch = format!(
+            r#"[
+                {{"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Provider","value":"ollama"}},
+                {{"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Model","value":"m2"}},
+                {{"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/URL","value":"{}"}},
+                {{"op":"replace","path":"/Article__body_chunk/Indexes/1/KindDescription/Dimensions","value":2}}
+            ]"#,
+            server.url()
+        );
+
+        // Non-owner Bob (holding only `create-collection`) is refused before
+        // invoking the embedding provider.
+        requests.store(0, Ordering::SeqCst);
+        let err = database
+            .patch_collection(&bob_ctx, &switch_patch, None)
+            .await
+            .expect_err("non-owner must be refused on embedding switch");
+        assert!(
+            matches!(err, db::Error::NotAuthorized { ref permission } if permission == NodePermission::CollectionPatch.as_str()),
+            "expected NotAuthorized(patch-collection), got {err:?}"
+        );
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            0,
+            "refused switch must not invoke the embedding provider"
+        );
+
+        // Owner Alice succeeds with zero node-wide patch/read grants.
+        database
+            .patch_collection(&alice_ctx, &switch_patch, None)
+            .await
+            .expect("collection owner must be able to switch own unprotected embedding");
+        assert!(requests.load(Ordering::SeqCst) > 0);
+
+        // 2. For a @policy-protected collection, owner Alice passes the
+        //    collection-scoped patch/read check but is STILL refused on
+        //    node-wide `dac-bypass`.
+        let protected_sdl = format!(
+            r#"
+            type ProtectedArticle @policy(id: "policy", resource: "users") {{
+                title: String
+                body: String @chunk(maxChars: 64)
+                body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m1", url: "{}") @index(vector: {{dimensions: 3}})
+            }}
+            "#,
+            server.url()
+        );
+        let created = database
+            .add_collection(&alice_ctx, &protected_sdl)
+            .await
+            .unwrap();
+        let protected_schema = created
+            .into_iter()
+            .find(|c| c.name == "ProtectedArticle")
+            .expect("ProtectedArticle");
+        let mut pdoc = document::Document::new(Arc::new(protected_schema));
+        pdoc.set("title", NormalValue::String("secret".into()))
+            .unwrap();
+        pdoc.set("body", NormalValue::String("Secret paragraph.".into()))
+            .unwrap();
+        db::AutoCommitMutator::new(database.clone())
+            .create_as(&alice_ctx, "ProtectedArticle", pdoc)
+            .await
+            .unwrap();
+
+        let protected_patch = format!(
+            r#"[
+                {{"op":"replace","path":"/ProtectedArticle__body_chunk/VectorEmbeddings/0/Provider","value":"ollama"}},
+                {{"op":"replace","path":"/ProtectedArticle__body_chunk/VectorEmbeddings/0/Model","value":"m2"}},
+                {{"op":"replace","path":"/ProtectedArticle__body_chunk/VectorEmbeddings/0/URL","value":"{}"}},
+                {{"op":"replace","path":"/ProtectedArticle__body_chunk/Indexes/1/KindDescription/Dimensions","value":2}}
+            ]"#,
+            server.url()
+        );
+        requests.store(0, Ordering::SeqCst);
+        let err = database
+            .patch_collection(&alice_ctx, &protected_patch, None)
+            .await
+            .expect_err("owner without node-wide dac-bypass must be refused on @policy switch");
+        assert!(
+            matches!(err, db::Error::NotAuthorized { ref permission } if permission == NodePermission::DacBypass.as_str()),
+            "expected NotAuthorized(dac-bypass), got {err:?}"
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+    })
+    .unwrap();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.chunk.embed.switch.replicate")]
 fn late_replacement_persists_retry_marker_atomically_with_commit() {
     workers::block_on(async {

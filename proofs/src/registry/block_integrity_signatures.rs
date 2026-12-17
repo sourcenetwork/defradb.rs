@@ -1,9 +1,27 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "db-merge, defra-core, blockstore";
+pub(super) const CRATES: &str = "db-merge, defra-core, blockstore, crypto";
 
 pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "Block integrity / signatures",
+        name: "INV_Whole / INV_Longest / INV_Suffix — a rejected public key shows the longest whole prefix in the byte budget and reports the original length only when truncated",
+        axis: Tla,
+        anchor: "crates/foundation/crypto/src/keys/generation.rs public_key_from_string",
+        model_ref: "MC_PublicKeyPreview_{Green,Red_Split,Red_Short,Red_Gate,Red_Length}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/signature/public_key.rs invalid_hex_reports_a_whole_character_prefix",
+    },
+    Property {
+        family: "Block integrity / signatures",
+        name: "PublicKeyPreview.whole_and_longest — the greatest character boundary within the limit is a safe and maximal cut",
+        axis: Lean,
+        anchor: "crates/foundation/crypto/src/keys/generation.rs public_key_from_string",
+        model_ref: "PublicKeyPreview (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/foundation/crypto/tests/integration/keys_tests.rs public_key_preview_respects_the_byte_budget",
+    },
     Property {
         // Verify-before-merge fires only on the P2P merge path; injecting a
         // forged/unsigned block needs an adversarial peer, not reachable through

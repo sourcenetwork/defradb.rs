@@ -41,7 +41,7 @@ pub use command_digest::request_digest;
 #[cfg(not(target_arch = "wasm32"))]
 pub use policy_id::predict_policy_id;
 #[cfg(not(target_arch = "wasm32"))]
-pub use provider::{GenesisSource, VeraRsProvider};
+pub use provider::{ForeignProvider, GenesisSource, HomeStateListener, VeraRsProvider};
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::RpcTransport;
 pub use vera_delegation::signer::{
