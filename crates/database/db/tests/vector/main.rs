@@ -4,6 +4,8 @@ mod diskann_back_edges;
 mod diskann_clusters;
 mod diskann_engine;
 mod diskann_memory_budget;
+mod diskann_merge_budget;
+mod diskann_merge_meter;
 mod diskann_pending_cache;
 mod diskann_recall_gate;
 mod diskann_reclamation;

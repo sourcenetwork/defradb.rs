@@ -16,3 +16,10 @@ server URL, client identity and transaction. Its `--versions` flag sends
 `versions=true`, which includes document and version counts. Omission or
 `versions=false` leaves those counts null. A value other than `true` or `false`
 fails with HTTP 400 and `versions must be true or false`.
+
+# `defra.storage_stats.vector_pending`: Storage statistics count a DiskANN index's pending backlog
+
+- **Parents:** ["defra.storage_stats.live"]
+- **Scenarios:** ["vector_merge::a_backlog_over_the_merge_budget_drains_in_rounds", "node::storage_stats::storage_stats_counts_a_diskann_indexs_pending_vectors"]
+
+The entries of a DiskANN index's pending log, the vectors written since its last merge that its graph does not hold yet, are attributed to the collection that owns the index. Its `datastore_by_kind` has a `vector_pending` entry whose `keys` is the number of pending entries across the collection's DiskANN indexes and whose `key_bytes` and `value_bytes` are their size. The entry is absent when nothing is pending. The log's head counter counts as `indexes`, and no pending-log key is left in `unattributed_datastore`. A merge lowers the count by the entries it truncated: the entries of the vectors it linked, up to the last it read, and those of vectors deleted while pending. A linked vector's later entries stay and are counted until a merge links it again.

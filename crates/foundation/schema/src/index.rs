@@ -773,6 +773,102 @@ impl Default for DiskAnnParams {
     }
 }
 
+/// Most subquantizers a DiskANN index may use, and so bytes per code.
+pub const DISKANN_MAX_M: u32 = 4_096;
+
+/// How far past `R` a DiskANN record may grow from back-edges before it is
+/// pruned back to `R`, in percent. Microsoft's DiskANN uses the same 1.3:
+/// without slack every back-edge to a full node re-prunes it, which made
+/// pruning three quarters of a build.
+pub const DISKANN_SLACK_PERCENT: usize = 130;
+
+/// What a DiskANN write adds to the log beyond its key's and value's bytes,
+/// as a merge's byte budget counts it. Regolith frames a put as its key and
+/// value plus 17 bytes and a delete as its key plus 13, and the key it logs
+/// is the aux key's bytes under the index's own prefix; 64 covers both.
+pub const DISKANN_WRITE_OVERHEAD: u64 = 64;
+
+/// Most bytes one DiskANN insert may be able to stage. A merge always links
+/// at least one vector whatever it stages, and the storage engine refuses a
+/// write that would log over 1 GiB, so an index whose single insert could
+/// pass this half of that limit is refused when it is created: the other half
+/// is for what else a merge round stages with it.
+pub const DISKANN_INSERT_LIMIT: u64 = 512 << 20;
+
+impl DiskAnnParams {
+    /// The most edges a record holds: `R` plus its slack, rounded up.
+    pub fn slack_limit(&self) -> usize {
+        (self.r as usize * DISKANN_SLACK_PERCENT).div_ceil(100)
+    }
+
+    /// The largest `m` that divides the width and keeps subvectors at least 2
+    /// wide, matching IVF-PQ's derivation, unless one is configured.
+    pub fn resolved_m(&self, dimensions: usize) -> usize {
+        if self.m > 0 {
+            return self.m as usize;
+        }
+        let target = (dimensions / 8).clamp(1, DISKANN_MAX_M as usize);
+        (1..=target)
+            .rev()
+            .find(|m| dimensions.is_multiple_of(*m))
+            .unwrap_or(1)
+    }
+
+    /// The most bytes writing one graph record stages for codes `m` bytes
+    /// long: the record at its slack limit, which is as many edges as a
+    /// write leaves it with, and its key.
+    pub fn record_bound(&self, m: usize) -> u64 {
+        let edges = self.slack_limit() as u64;
+        let m = m as u64;
+        let body = if self.resident_codes {
+            4 + 8 * edges
+        } else {
+            m + 4 + edges * (8 + m)
+        };
+        DISKANN_WRITE_OVERHEAD + 12 + body
+    }
+
+    /// The most bytes linking one new node stages before its back-edges: its
+    /// record, and with resident codes its code.
+    pub fn insert_bound(&self, m: usize) -> u64 {
+        let code = if self.resident_codes {
+            DISKANN_WRITE_OVERHEAD + 8 + m as u64 + 8
+        } else {
+            0
+        };
+        self.record_bound(m) + code
+    }
+
+    /// The most bytes one insert stages with the record of each of its `R`
+    /// out-edges patched for the back-edge it owes.
+    pub fn worst_insert_bytes(&self, m: usize) -> u64 {
+        self.insert_bound(m) + u64::from(self.r) * self.record_bound(m)
+    }
+
+    /// Why an index named `index_name` over vectors of `dimensions` cannot be
+    /// created with these parameters, empty when it can.
+    pub fn creation_errors(&self, index_name: &str, dimensions: usize) -> Vec<String> {
+        let mut errs = Vec::new();
+        let m = self.m as usize;
+        if m != 0 && (m > dimensions || !dimensions.is_multiple_of(m)) {
+            errs.push(format!(
+                "index '{index_name}' DiskANN m must divide the dimensions: {m} does not divide {dimensions}"
+            ));
+            return errs;
+        }
+        let worst = self.worst_insert_bytes(self.resolved_m(dimensions));
+        if worst > DISKANN_INSERT_LIMIT {
+            errs.push(format!(
+                "index '{index_name}' DiskANN R {} with codes of {} bytes makes one insert stage up to \
+                 {worst} bytes, over the {DISKANN_INSERT_LIMIT} a merge can write; lower R or m",
+                self.r,
+                self.resolved_m(dimensions)
+            ));
+        }
+        errs
+    }
+}
+
 /// SSG build and search parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SsgParams {
@@ -945,6 +1041,13 @@ impl VectorIndexDescription {
             errs.push(format!(
                 "index '{index_name}' cannot set deferred parameters unless maintenance is DEFERRED"
             ));
+        }
+        if self.algorithm == VectorAlgorithm::DiskAnn && self.dimensions != 0 {
+            errs.extend(
+                self.diskann
+                    .unwrap_or_default()
+                    .creation_errors(index_name, self.dimensions as usize),
+            );
         }
         errs
     }

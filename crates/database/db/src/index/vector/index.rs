@@ -12,7 +12,9 @@ use storage::index::CollectionIndex;
 
 use super::documents::VectorField;
 use super::engine::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
-use super::engine::diskann::{CodeCache, CodeCaches, DiskAnn, DiskAnnParams, MergePlan};
+use super::engine::diskann::{
+    CodeCache, CodeCaches, DiskAnn, DiskAnnParams, MergeOutcome, MergePlan,
+};
 use super::engine::dispatch::Engine;
 use super::engine::flat::Flat;
 use super::engine::hnsw::Hnsw;
@@ -66,6 +68,8 @@ pub struct VectorIndex {
     /// each node indexes. `None` until a caller that has the collection hands
     /// it over, and for every other kind.
     vector_field: Option<VectorField>,
+    /// What one DiskANN merge may stage, when not the default.
+    merge_budget: Option<u64>,
 }
 
 /// Removes every stored key of vector index `index_id` over
@@ -172,7 +176,17 @@ impl VectorIndex {
             owed: Arc::default(),
             replicated: false,
             vector_field: None,
+            merge_budget: None,
         })
+    }
+
+    /// Bounds the bytes one [`merge`](Self::merge) stages to `bytes` rather
+    /// than [`MERGE_TXN_BYTES`](super::engine::diskann::MERGE_TXN_BYTES), so
+    /// a test can drive the splitting without a gigabyte of writes. Any other
+    /// index is unchanged.
+    pub fn with_merge_budget(mut self, bytes: u64) -> Self {
+        self.merge_budget = Some(bytes);
+        self
     }
 
     /// Lets a DiskANN index search with this node's shared caches: its copy of
@@ -399,12 +413,18 @@ impl VectorIndex {
         Ok((!plan.is_empty()).then_some(plan))
     }
 
-    /// Applies a plan from [`merge_plan`](Self::merge_plan) on `txn`.
-    pub async fn merge<T>(&self, txn: &mut T, plan: MergePlan) -> Result<()>
+    /// Applies a plan from [`merge_plan`](Self::merge_plan) on `txn`. It may
+    /// stop short of the whole plan to keep the transaction's writes within
+    /// the merge budget; the outcome says how far it got.
+    pub async fn merge<T>(&self, txn: &mut T, plan: MergePlan) -> Result<MergeOutcome>
     where
         T: Reader + Writer + MaybeSend,
     {
-        self.diskann(txn)?.merge(plan).await
+        let mut engine = self.diskann(txn)?;
+        if let Some(bytes) = self.merge_budget {
+            engine = engine.with_merge_budget(bytes);
+        }
+        engine.merge(plan).await
     }
 
     fn diskann<'txn, T>(&self, txn: &'txn mut T) -> Result<DiskAnn<KvNodeStore<'txn, T>>>

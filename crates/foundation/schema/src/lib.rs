@@ -68,7 +68,8 @@ pub use index::{
     DiskAnnParams, DistanceMetric, EncryptedIndexDescription, EncryptedIndexType,
     FullTextIndexDescription, HnswParams, IndexDescription, IndexKind, IndexedFieldDescription,
     IvfFlatParams, IvfPqParams, OrderedIndexDescription, SsgParams, VectorAlgorithm,
-    VectorIndexDescription,
+    VectorIndexDescription, DISKANN_INSERT_LIMIT, DISKANN_MAX_M, DISKANN_SLACK_PERCENT,
+    DISKANN_WRITE_OVERHEAD,
 };
 pub use kept::{Counterpart, KeptCollections};
 pub use policy::PolicyDescription;

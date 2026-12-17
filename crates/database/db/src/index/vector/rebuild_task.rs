@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use crate::database::DB;
+use crate::index::vector::engine::diskann::{MergeOutcome, MAX_PLAN_PENDING};
 use crate::index::vector::index::VectorIndex;
 use schema::VectorAlgorithm;
 
@@ -13,6 +14,23 @@ use schema::VectorAlgorithm;
 /// because a rebuild that fires is anything but.
 #[cfg(not(target_arch = "wasm32"))]
 const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Logs and counts a DiskANN merge that did not commit, and returns the
+/// reason it counted it under: `conflict` for a conflict with a concurrent
+/// update, logged at `warn`, which the next sweep retries, and `failed` for
+/// anything else, logged at `error` because the next sweep plans the same
+/// merge again.
+pub fn report_merge_failure(collection: &str, index: &str, error: &crate::Error) -> &'static str {
+    if error.is_txn_conflict() {
+        telemetry::record_vector_merge_error(collection, index, "conflict");
+        tracing::warn!(collection, index, error = %error, "DiskANN merge conflicted, retrying next sweep");
+        "conflict"
+    } else {
+        telemetry::record_vector_merge_error(collection, index, "failed");
+        tracing::error!(collection, index, error = %error, "DiskANN merge failed; its pending backlog is not draining");
+        "failed"
+    }
+}
 
 impl DB {
     /// Starts the vector index rebuild job on the database's pool: a sweep
@@ -79,6 +97,9 @@ impl DB {
                     };
                 index.defer_through(self.owed.requests.backlogs());
                 if vector.algorithm == VectorAlgorithm::DiskAnn {
+                    if let Some(bytes) = self.options().vector_merge_budget {
+                        index = index.with_merge_budget(bytes);
+                    }
                     self.merge_diskann(&name, &desc.name, &index).await;
                     continue;
                 }
@@ -143,19 +164,40 @@ impl DB {
         Ok(())
     }
 
-    /// Merges one DiskANN index a plan at a time until nothing is pending. A
-    /// failure, such as a conflict with an update to a node being merged, is
-    /// logged and retried next sweep.
+    /// Merges one DiskANN index a plan at a time until nothing is pending or
+    /// a sweep's worth of work is done. A merge stops at its byte budget
+    /// rather than outgrow what one write may log, so a large backlog takes
+    /// several merges, each on its own transaction; every one commits what it
+    /// linked, and the next plans from what is left.
+    ///
+    /// A conflict with an update to a node being merged is logged at `warn`
+    /// and retried next sweep. Any other failure is logged at `error`,
+    /// because the next sweep plans the same merge again and a merge that
+    /// cannot commit leaves the backlog where it is. Both are counted in
+    /// `defradb.vector.merge.errors`.
     async fn merge_diskann(&self, collection: &str, name: &str, index: &VectorIndex) {
-        // A plan takes at most `MAX_PLAN_PENDING` inserts; capping the rounds
-        // keeps one index's backlog from holding up the sweep.
-        const MAX_ROUNDS: usize = 8;
-        for _ in 0..MAX_ROUNDS {
+        // A merge plan takes at most `MAX_PLAN_PENDING` inserts; capping a
+        // sweep at eight plans' worth of them, and at `MAX_SWEEP_ROUNDS`
+        // merges whatever each links, keeps one index's backlog from holding
+        // up the sweep. A merge that links nothing, such as one that only
+        // patched tombstones' in-edges, counts as a whole plan.
+        const MAX_SWEEP_PENDING: usize = 8 * MAX_PLAN_PENDING;
+        const MAX_SWEEP_ROUNDS: usize = 512;
+        let mut work = 0;
+        for _ in 0..MAX_SWEEP_ROUNDS {
+            if work >= MAX_SWEEP_PENDING {
+                return;
+            }
             match self.merge_diskann_once(index).await {
-                Ok(true) => {}
-                Ok(false) => return,
+                Ok(Some(merged)) => {
+                    work += match merged.consumed {
+                        0 => MAX_PLAN_PENDING,
+                        consumed => consumed,
+                    };
+                }
+                Ok(None) => return,
                 Err(error) => {
-                    tracing::warn!(collection, index = name, error = %error, "DiskANN merge failed");
+                    report_merge_failure(collection, name, &error);
                     return;
                 }
             }
@@ -164,8 +206,8 @@ impl DB {
 
     /// Plans on a read-only snapshot and applies the plan on a write
     /// transaction, so writers appending to the pending set meanwhile neither
-    /// abort the merge nor are aborted by it. False when nothing was due.
-    async fn merge_diskann_once(&self, index: &VectorIndex) -> crate::Result<bool> {
+    /// abort the merge nor are aborted by it. `None` when nothing was due.
+    async fn merge_diskann_once(&self, index: &VectorIndex) -> crate::Result<Option<MergeOutcome>> {
         let snapshot = self.new_txn(true).await?;
         let plan: crate::Result<_> = match snapshot.datastore() {
             Ok(mut view) => index.merge_plan(&mut view).await,
@@ -173,7 +215,7 @@ impl DB {
         };
         let _ = snapshot.discard();
         let Some(plan) = plan? else {
-            return Ok(false);
+            return Ok(None);
         };
 
         let txn = self.new_txn(false).await?;
@@ -181,11 +223,14 @@ impl DB {
             Ok(mut view) => index.merge(&mut view, plan).await,
             Err(error) => Err(error),
         };
-        if let Err(error) = merged {
-            let _ = txn.discard();
-            return Err(error);
-        }
+        let merged = match merged {
+            Ok(merged) => merged,
+            Err(error) => {
+                let _ = txn.discard();
+                return Err(error);
+            }
+        };
         txn.commit().await?;
-        Ok(true)
+        Ok(Some(merged))
     }
 }
