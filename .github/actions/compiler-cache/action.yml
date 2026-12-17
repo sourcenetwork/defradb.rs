@@ -29,7 +29,9 @@ runs:
     # kache writes the shared prefix only from the merge queue and the nightly
     # run. A pull request writes a prefix of its own and reads it after the
     # shared one, so its next push reuses what it built without publishing
-    # anything another pull request restores.
+    # anything another pull request restores. When the pull request enters the
+    # queue, ci.yml's kache-promote copies what its approved head built into the
+    # shared prefix.
     - if: inputs.cache == 'kache'
       shell: bash
       env:

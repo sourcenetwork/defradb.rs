@@ -565,4 +565,4 @@ impl Iterator for NamespacedIterator {
     }
 }
 
-// Tests extracted to crates/engine/storage/tests/namespace_tests.rs
+// Tests extracted to crates/engine/storage/tests/integration/namespace_tests.rs

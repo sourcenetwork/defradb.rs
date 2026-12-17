@@ -86,4 +86,4 @@ pub type MemoryMultistore = Multistore;
 /// A multistore on a persistent regolith database.
 pub type PersistentMultistore = Multistore;
 
-// Tests extracted to crates/engine/storage/tests/multistore_tests.rs
+// Tests extracted to crates/engine/storage/tests/integration/multistore_tests.rs

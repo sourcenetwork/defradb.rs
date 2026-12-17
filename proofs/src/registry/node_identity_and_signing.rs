@@ -40,6 +40,6 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/entry-points/defra-node/src/lib.rs Node::node_principal, Node::node_context, Node::execute_prepared_request; crates/entry-points/defra-node/src/signed_query/mod.rs execute_with_signing_context; crates/entry-points/defra-node/src/ops/request.rs txn_owner",
         model_ref: "NodeSigningChoice (lake build)",
         tiers: &[Boundary, Contract],
-        bound_by: "crates/entry-points/defra-node/tests/embedded_signer.rs an_identity_only_node_runs_requests_in_the_transactions_it_begins; crates/entry-points/defra-node/tests/nac_embedded_test.rs an_identity_only_node_is_checked_as_its_caller_under_nac",
+        bound_by: "crates/entry-points/defra-node/tests/integration/embedded_signer.rs an_identity_only_node_runs_requests_in_the_transactions_it_begins; crates/entry-points/defra-node/tests/nac_embedded_test.rs an_identity_only_node_is_checked_as_its_caller_under_nac",
     },
 ];

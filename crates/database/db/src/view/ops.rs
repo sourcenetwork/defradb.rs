@@ -23,6 +23,55 @@ pub fn is_refreshable_view(collection: &CollectionVersion) -> bool {
     collection.query.is_some() && collection.is_materialized && !collection.is_embedded_only
 }
 
+/// A patch derived from an inactive sibling can leave the displaced
+/// definition marked active. The registered name decides who owns the view.
+pub(crate) async fn registered_view(
+    systemstore: &datastore::NamespaceView,
+    view: &CollectionVersion,
+) -> Result<bool> {
+    use storage::corekv::Key;
+    use storage::keys::systemstore::CollectionNameKey;
+
+    if !view.is_active || !is_refreshable_view(view) {
+        return Ok(false);
+    }
+    if let Some(binding) = systemstore
+        .get(&CollectionNameKey::new(&view.name).bytes())
+        .await?
+    {
+        if binding.as_ref() == view.version_id.as_bytes() {
+            return Ok(true);
+        }
+    }
+    // Synced definitions can have a different registered spelling, and
+    // legacy name keys can contain an inline definition rather than an ID.
+    Ok(
+        crate::collection::ops::registered_collection_names(systemstore)
+            .await?
+            .values()
+            .any(|version| version == &view.version_id),
+    )
+}
+
+/// Refresh rows and actions must still belong to the selected definition on
+/// the attempt that commits. A patch can change the version without moving the root.
+pub(crate) async fn owns_refresh(
+    systemstore: &datastore::NamespaceView,
+    root: u32,
+    version_id: &str,
+    generation: u64,
+) -> Result<bool> {
+    let Some(view) =
+        crate::definition::loader::get_collection_by_version_id(systemstore, version_id).await?
+    else {
+        return Ok(false);
+    };
+    Ok(view.root_id == root
+        && registered_view(systemstore, &view).await?
+        && crate::database::action::refresh_generation(systemstore, &view.collection_id).await?
+            == generation)
+}
+
 /// The views of `collections` a refresh with `options` rebuilds, or why it
 /// refuses. `collections` holds every version when `options` needs all of
 /// them, the active ones otherwise.
@@ -109,11 +158,12 @@ impl crate::database::DB {
         };
 
         for view in refresh_targets(&collections, &options)? {
-            let action_execution = self
-                .register_action(&view.collection_id, crate::Action::REFRESH_DATASTORE)
-                .await?;
+            let action_execution = self.register_view_refresh(view).await?;
 
-            if let Err(error) = self.build_view_cache(view).await {
+            if let Err(error) = self
+                .build_view_cache(view, action_execution.view_generation()?)
+                .await
+            {
                 if let Err(action_error) =
                     self.fail_action(action_execution, &error.to_string()).await
                 {
@@ -242,7 +292,11 @@ impl crate::database::DB {
     ///
     /// This executes the view's underlying query and stores the results in the cache.
     /// We temporarily set is_materialized=false to execute the live query.
-    async fn build_view_cache(&self, collection: &CollectionVersion) -> Result<()> {
+    async fn build_view_cache(
+        &self,
+        collection: &CollectionVersion,
+        generation: u64,
+    ) -> Result<()> {
         let query_source = match &collection.query {
             Some(qs) => qs,
             None => return Ok(()),
@@ -306,7 +360,9 @@ impl crate::database::DB {
         drop(results);
 
         let attempt = ReplaceViewCache {
+            generation,
             collection_id: collection.root_id,
+            version_id: collection.version_id.clone(),
             rows,
             crdts: self.crdts().clone(),
         };
@@ -317,7 +373,10 @@ impl crate::database::DB {
             Box::new(attempt),
         )
         .await
-        .map_err(|error| Error::Storage(error.into_storage()))
+        .map_err(|error| match error.downcast_abort::<Error>() {
+            Ok(error) => error,
+            Err(error) => Error::Storage(error.into_storage()),
+        })
     }
 
     /// Get all active collections as CollectionVersion objects (internal helper).

@@ -91,6 +91,9 @@ impl Collection {
         creating: bool,
         priorities: Option<&Priorities>,
     ) -> Result<()> {
+        if creating {
+            doc.check_create_ops()?;
+        }
         let Some(ids) = self.part_ids(datastore).await? else {
             // Low-level collection fixtures may bypass definition installation.
             // Such values retain whole-value validation and never receive operands.
@@ -313,9 +316,10 @@ impl Collection {
                 Ok((
                     name.clone(),
                     FieldOrder {
-                        priority: heads.field_max_priority(name).checked_add(1).ok_or_else(
-                            || Error::InvalidDocument("field priority overflow".into()),
-                        )?,
+                        priority: crate::block::builder::next_block_priority(
+                            heads.field_max_priority(name),
+                        )
+                        .ok_or_else(|| Error::InvalidDocument("field priority overflow".into()))?,
                         raw_value: None,
                     },
                 ))
