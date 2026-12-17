@@ -3,7 +3,8 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, ConnectPeers,
-    GenesisReadAccessSpec, NewNode, Request, SyncDocs, WaitForPeersEvents,
+    GenesisReadAccessSpec, NewNode, Request, SyncDocs, TxnBegin, TxnDiscard, WaitForBlocks,
+    WaitForPeersEvents,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -148,16 +149,12 @@ fn alice_writes_on_db0(encrypted: bool) -> Vec<Actions> {
         }
         .into(),
         AddDoc {
-            collection: "Article".into(),
-            doc_map: Some(json!({ "title": "t", "body": body(PARAGRAPHS, "plans") })),
-            is_doc_encrypted: encrypted.then_some(true),
-            encrypted_fields: encrypted.then(Vec::new),
             common: Common {
                 retry: true,
                 capture: captures([("article", "/docID")]),
                 ..on("db0", Some(ALICE))
             },
-            ..Default::default()
+            ..alice_article(encrypted)
         }
         .into(),
         grant("db0", "reader", false, Some("db1")),
@@ -165,14 +162,35 @@ fn alice_writes_on_db0(encrypted: bool) -> Vec<Actions> {
     actions
 }
 
-/// Captures Alice's chunks on `db0` without syncing the article.
+fn alice_article(encrypted: bool) -> AddDoc {
+    AddDoc {
+        collection: "Article".into(),
+        doc_map: Some(json!({ "title": "t", "body": body(PARAGRAPHS, "plans") })),
+        is_doc_encrypted: encrypted.then_some(true),
+        encrypted_fields: encrypted.then(Vec::new),
+        ..Default::default()
+    }
+}
+
+/// Captures Alice's chunk IDs and their heads on `db0` without syncing the article.
 fn capture_chunks() -> Actions {
     Request {
-        request: format!("query {{ {CHUNKS}(order: {{hash: ASC}}) {{ _docID }} }}").into(),
+        request: format!(
+            "query {{ {CHUNKS}(order: {{hash: ASC}}) {{ _docID _version {{ cid }} }} }}"
+        )
+        .into(),
         expected_data: json!({ CHUNKS: m::length(PARAGRAPHS as u64) }),
         common: Common {
             capture: (0..PARAGRAPHS)
-                .map(|i| (format!("alice{i}"), format!("/data/{CHUNKS}/{i}/_docID")))
+                .flat_map(|i| {
+                    [
+                        (format!("alice{i}"), format!("/data/{CHUNKS}/{i}/_docID")),
+                        (
+                            format!("alice_head{i}"),
+                            format!("/data/{CHUNKS}/{i}/_version/0/cid"),
+                        ),
+                    ]
+                })
                 .collect(),
             ..on("db0", Some(ALICE))
         },
@@ -181,10 +199,63 @@ fn capture_chunks() -> Actions {
     .into()
 }
 
+fn capture_article_head() -> Actions {
+    Request {
+        request: "query { Article { _version { cid } } }".into(),
+        expected_data: json!({ "Article": [{ "_version": [{ "cid": m::nonempty_string() }] }] }),
+        common: Common {
+            capture: captures([("article_head", "/data/Article/0/_version/0/cid")]),
+            ..on("db0", Some(ALICE))
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+fn alice_sees_peer_commits(text: &str) -> Actions {
+    let chunks: Vec<_> = (0..PARAGRAPHS)
+        .map(|i| {
+            json!({
+                "_docID": m::same(&format!("alice{i}")),
+                "_version": [{ "cid": m::same(&format!("alice_head{i}")) }],
+            })
+        })
+        .collect();
+    eventually(
+        Request {
+            request: format!(
+                "query {{ Article {{ _docID body _version {{ cid }} }} {CHUNKS}(order: {{hash: ASC}}) {{ _docID _version {{ cid }} }} }}"
+            )
+            .into(),
+            expected_data: json!({
+                "Article": [{
+                    "_docID": m::same("article"),
+                    "body": text,
+                    "_version": [{ "cid": m::same("article_head") }],
+                }],
+                CHUNKS: chunks,
+            }),
+            common: on("db1", Some(ALICE)),
+            ..Default::default()
+        }
+        .into(),
+    )
+}
+
 fn alice_chunks() -> Vec<Text> {
     (0..PARAGRAPHS)
         .map(|i| Text::reference(&format!("alice{i}")))
         .collect()
+}
+
+fn alice_sees_no_article_or_chunks() -> Actions {
+    Request {
+        request: format!("query {{ Article {{ body }} {CHUNKS} {{ text }} }}").into(),
+        expected_data: json!({ "Article": [], CHUNKS: [] }),
+        common: on("db1", Some(ALICE)),
+        ..Default::default()
+    }
+    .into()
 }
 
 fn sync(collection: &str, ids: Vec<Text>, node: &str) -> Actions {
@@ -307,14 +378,49 @@ fn peer_chunk_requires_parent_update_permission(encrypted: bool) {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.replicate.protected")]
-fn a_chunk_that_arrives_before_its_parent_merges_when_the_parent_arrives() {
+fn a_chunk_waits_for_its_parent_to_commit() {
     let alice = body(PARAGRAPHS, "plans");
     let mut actions = alice_writes_on_db0(false);
     actions.extend([
+        capture_article_head(),
         capture_chunks(),
         sync(CHUNKS, alice_chunks(), "db1"),
+        WaitForBlocks {
+            cids: (0..PARAGRAPHS)
+                .map(|i| Text::reference(&format!("alice_head{i}")))
+                .collect(),
+            common: on("db1", None),
+            ..Default::default()
+        }
+        .into(),
+        alice_sees_no_article_or_chunks(),
+        // Open and discard as the in-process transaction owner. Alice still
+        // signs the write, which stages the same parent without publishing it.
+        TxnBegin {
+            common: on("db1", None),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            txn: Some(0),
+            expected_data: json!({ "docID": m::same("article") }),
+            common: on("db1", Some(ALICE)),
+            ..alice_article(false)
+        }
+        .into(),
+        alice_sees_no_article_or_chunks(),
+        TxnDiscard {
+            txn: 0,
+            common: on("db1", None),
+            ..Default::default()
+        }
+        .into(),
+        alice_sees_no_article_or_chunks(),
+        // Fetch the peer parent and check the actual peer commits, not just
+        // equivalent text. Parent sync can also carry the chunks, so this
+        // does not isolate the merge batch's after-commit retry path.
         sync("Article", vec![Text::reference("article")], "db1"),
-        alice_sees("db1", &alice),
+        alice_sees_peer_commits(&alice),
     ]);
     let mut case = without_default_node(actions);
     case.client_types = Some(CLIENTS);

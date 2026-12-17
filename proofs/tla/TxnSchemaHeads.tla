@@ -8,7 +8,8 @@
 \* publishes before or after creation. The survivor check keeps a current head
 \* when another version of its collection is still present.
 \* Rust: collection/ops/version.rs delete_collection_version_with_txn and
-\* txn/registry/collections.rs delete_collections_in_txn_as.
+\* txn/registry/collections.rs delete_collections_in_txn_as, and
+\* definition/patch/mod.rs patch_collection_with_txn for a replacement.
 \* Deleting an inactive branch restores the surviving head for the next patch.
 \* Renaming a definition keeps its registered lookup key before and after commit.
 \* Rust: definition/patch/store.rs store_new_version and txn/mod.rs
@@ -47,7 +48,8 @@ SecondPatch == /\ step \in {"first", "rolled back"} /\ step' = "done"
                                    THEN <<localHead[1], localHead[2] + 1>>
                                    ELSE <<NodeHead[1], NodeHead[2] + 1>>
                /\ UNCHANGED <<localHead, savedHead, forbidden, committedHead, lookupKey>>
-\* A different transaction can delete the whole collection and create it again.
+\* Removing the last version and adding a replacement can be two statements
+\* or two operations of one patch. Both register their callbacks in that order.
 DeleteCollection == /\ step = "start" /\ step' = "deleted"
                     /\ UNCHANGED <<localHead, savedHead, secondInputs, forbidden, committedHead, lookupKey>>
 RecreateCollection == /\ step = "deleted" /\ step' = "recreated"

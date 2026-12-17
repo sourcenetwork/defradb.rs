@@ -20,7 +20,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/foundation/crypto/src/keys/generation.rs public_key_from_string",
         model_ref: "PublicKeyPreview (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/foundation/crypto/tests/keys_tests.rs public_key_preview_respects_the_byte_budget",
+        bound_by: "crates/foundation/crypto/tests/integration/keys_tests.rs public_key_preview_respects_the_byte_budget",
     },
     Property {
         // Verify-before-merge fires only on the P2P merge path; injecting a

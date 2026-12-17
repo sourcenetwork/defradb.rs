@@ -243,10 +243,7 @@ impl ForeignPolicies {
         tuning: &AcpTuning,
         edge: &edge::Edge,
     ) -> Result<(), ProviderError> {
-        let ws = home
-            .rpc_address
-            .replacen("http://", "ws://", 1)
-            .replacen("https://", "wss://", 1);
+        let ws = crate::ws_url::ws_url(&home.rpc_address);
         let transport = acp_light_client::HttpWsTransport::new(&home.rpc_address, &ws)
             .map_err(|e| ProviderError::Config(format!("foreign light client: {e}")))?;
         self.add_with_transport(policy_id, home, Arc::new(transport), tuning, edge)

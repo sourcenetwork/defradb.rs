@@ -22,7 +22,7 @@ Rust owner: crates/foundation/defra-core/src/lens_block.rs `build_lens_ipld_bloc
 `encode_lens_argument` (each value's JSON, keeping every integer digit, as
 Go's `UseNumber` decode does; a non-canonical spelling such as `30.00` or
 `1e21` is respelled by serde_json, where Go keeps it). The Rust checks are
-crates/foundation/defra-core/tests/lens_block_id.rs, crates/foundation/defra-core/tests/lens_argument.rs
+crates/foundation/defra-core/tests/integration/lens_block_id.rs, crates/foundation/defra-core/tests/integration/lens_argument.rs
 and the testo scenarios
 collection_version::patch_migration_numeric_fidelity and
 collection_version::patch_migration_presence.
