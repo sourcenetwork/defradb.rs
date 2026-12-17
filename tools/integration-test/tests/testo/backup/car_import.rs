@@ -746,6 +746,61 @@ fn an_import_answers_the_first_failure_in_file_order_over_a_later_missing_head()
     ]);
 }
 
+/// A document whose head the file never holds is awaited while a later
+/// document in the same trailer batch fails its merge: the earlier document's
+/// missing head answers, the first failure in file order
+/// (`defra.backup.car.import.batched`; `INV_OwnError`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.batched")]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn an_import_answers_an_earlier_awaited_missing_head_over_a_later_refusal() {
+    let update = |name: &str| -> Actions {
+        UpdateDoc {
+            collection: "Users".into(),
+            doc_id: Text::reference(name),
+            doc_map: json!({ "age": 37 }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into()
+    };
+    let add = |name: &str| -> Actions {
+        let mut common = on("db0");
+        common.capture = captures([(name, "/docID")]);
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": name, "age": 36 })),
+            common,
+            ..Default::default()
+        }
+        .into()
+    };
+    run(vec![
+        node("db0"),
+        collection("db0", "type Users { name: String age: Int }"),
+        add("ada"),
+        add("grace"),
+        update("ada"),
+        update("grace"),
+        export("db0", ""),
+        DamageBackup {
+            missing_head_on_first: true,
+            forge_parent_later: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole(
+            "db1",
+            Text::concat([
+                Text::from("backup head "),
+                Text::reference("missingHead"),
+                Text::from(" is not in the backup"),
+            ]),
+        ),
+    ]);
+}
+
 /// A node whose HTTP server caps a backup import at a few bytes refuses a
 /// larger backup before it restores anything; the embedded node has no cap.
 #[test]

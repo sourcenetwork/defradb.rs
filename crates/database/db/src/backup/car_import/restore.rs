@@ -123,6 +123,9 @@ struct Owner {
     doc_id: String,
     collection_id: String,
     created: bool,
+    /// Where the span that named the head is in the file, before every later
+    /// span.
+    place: u64,
 }
 
 /// One import's progress through its file.
@@ -321,9 +324,6 @@ impl Restore {
         if self.recorded.is_some() {
             return Ok(());
         }
-        if let Some(head) = self.awaited.keys().next() {
-            return Err(BackupError::MissingHead(*head).into());
-        }
         record::record(&self.caller, &self.database, header, trailer).await
     }
 
@@ -355,7 +355,7 @@ impl Restore {
                         Some(_) => {}
                         None => {
                             self.body().await?;
-                            self.merge_pending().await?;
+                            self.merge_pending_at_trailer().await?;
                             self.flush_relationships().await?;
                         }
                     }
@@ -1212,6 +1212,104 @@ mod tests {
                 "a batch of {peak_merges} heads merged, holding {peak_held} bytes: the second \
                  head joined a batch that was then over its bound"
             );
+        })
+        .unwrap();
+    }
+
+    /// A document record with no heads queues no head to merge or await, so
+    /// it leaves no entry in the restore-wide created set: a batch drain
+    /// must not keep an entry no merge can publish (`defra.backup.car.import`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.batched")]
+    fn a_record_with_no_heads_leaves_no_creating_entry() {
+        use defra_core::RequestContext;
+        use document::{Document, NormalValue};
+        use query::mutator::DocMutator as _;
+
+        workers::block_on(async {
+            let source = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::new(storage::RegolithStore::in_memory().unwrap()),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            source
+                .add_collection(&RequestContext::ambient(), "type User { name: String }")
+                .await
+                .unwrap();
+            let version = source.get_collection("User").unwrap().unwrap().schema_arc();
+            let mutator = crate::write::autocommit::AutoCommitMutator::new(Arc::clone(&source));
+            for name in ["first", "second"] {
+                let mut doc = Document::new(Arc::clone(&version));
+                doc.set("name", NormalValue::String(name.into())).unwrap();
+                mutator.create("User", doc).await.unwrap();
+            }
+            let mut stream =
+                crate::backup::export_backup(&source, crate::backup::ExportOptions::default())
+                    .await
+                    .unwrap();
+            let mut exported = Vec::new();
+            while let Some(chunk) = stream.next().await.unwrap() {
+                exported.extend_from_slice(&chunk);
+            }
+
+            let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
+            let mut events = Vec::new();
+            let mut rest = exported.as_slice();
+            while !rest.is_empty() {
+                let (now, later) = rest.split_at(reader.input_room().clamp(1, rest.len()));
+                reader.feed(now).unwrap();
+                while let Some(event) = reader.next_event().unwrap() {
+                    events.push(event);
+                }
+                rest = later;
+            }
+            events.extend(reader.finish().unwrap());
+            let mut writer = car::ArchiveWriter::new(car::WriterOptions::default()).unwrap();
+            let mut file = Vec::new();
+            let mut documents = 0;
+            for event in events {
+                let chunks = match event {
+                    Event::Header(header) => writer.header(&header).unwrap(),
+                    Event::Block { cid, bytes } => writer.block(&cid, &bytes).unwrap(),
+                    Event::Record(mut record) => {
+                        if let Record::Doc(doc) = &mut record {
+                            documents += 1;
+                            if documents == 1 {
+                                doc.heads.clear();
+                            }
+                        }
+                        writer.record(&record).unwrap()
+                    }
+                    Event::Trailer { .. } => writer.finish().unwrap().chunks,
+                    Event::Unknown { .. } | Event::End => continue,
+                };
+                file.extend(chunks.concat());
+            }
+
+            let target = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::new(storage::RegolithStore::in_memory().unwrap()),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            target
+                .add_collection(&RequestContext::ambient(), "type User { name: String }")
+                .await
+                .unwrap();
+            let mut restore = Restore::new(&RequestContext::ambient(), &target).unwrap();
+            restore.feed(&file).await.unwrap();
+            restore.merge_pending().await.unwrap();
+            assert!(
+                restore.creating.is_empty(),
+                "a record with no heads staged {} created entries",
+                restore.creating.len()
+            );
+            restore.end().await.unwrap();
         })
         .unwrap();
     }

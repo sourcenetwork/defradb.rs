@@ -18,7 +18,10 @@
 //! defers is merged again alone after the batch's runs finish, so a later
 //! document in the batch can commit before an earlier one that deferred. A
 //! failure stops the import with the error of the first document in file
-//! order that failed, a document whose head lookup failed included.
+//! order that failed, a document whose genesis head lookup failed at
+//! assembly or whose ordinary head was awaited and never held by the trailer
+//! included (`Restore::merge_pending_at_trailer` weighs the awaited heads
+//! against the trailer batch's failures).
 
 use blockstore::Blockstore;
 use cid::Cid;
@@ -151,7 +154,11 @@ impl Restore {
             || (!self.pending.is_empty()
                 && self.pending_head_count.saturating_add(span.heads.len()) > BATCH_HEADS)
         {
-            self.merge_pending().await?;
+            if self.trailer.is_some() {
+                self.merge_pending_at_trailer().await?;
+            } else {
+                self.merge_pending().await?;
+            }
         }
         self.pending_head_count += span.heads.len();
         self.pending_heads.extend(span.heads.iter().copied());
@@ -168,6 +175,26 @@ impl Restore {
     /// anything that reads it does: a relationship's store, or the next
     /// document's write, must see that this backup created the document.
     pub(super) async fn merge_pending(&mut self) -> crate::Result<()> {
+        self.merge_pending_inner()
+            .await?
+            .map_or(Ok(()), |failure| Err(failure.error))
+    }
+
+    /// Drains the pending batch at the trailer, weighing every failure
+    /// against a head the file never held: once the trailer arrives, an
+    /// awaited head cannot arrive later, and the earliest document in file
+    /// order answers (`defra.backup.car.import`).
+    pub(super) async fn merge_pending_at_trailer(&mut self) -> crate::Result<()> {
+        let mut failed = self.merge_pending_inner().await?;
+        if let Some(missing) = self.awaited_failure() {
+            keep(&mut failed, missing);
+        }
+        failed.map_or(Ok(()), |failure| Err(failure.error))
+    }
+
+    /// [`Self::merge_pending`]'s work, answering the earliest failure in file
+    /// order for the caller to weigh when it still has a head to consider.
+    async fn merge_pending_inner(&mut self) -> crate::Result<Option<Failure>> {
         self.flush().await?;
         self.pending_heads.clear();
         self.pending_head_count = 0;
@@ -217,7 +244,18 @@ impl Restore {
             );
         }
         workers::yield_now().await;
-        failed.map_or(Ok(()), |failure| Err(failure.error))
+        Ok(failed)
+    }
+
+    /// The head the file never held whose document comes earliest in it.
+    fn awaited_failure(&self) -> Option<Failure> {
+        self.awaited
+            .iter()
+            .map(|(cid, owner)| Failure {
+                place: owner.place,
+                error: BackupError::MissingHead(*cid).into(),
+            })
+            .min_by_key(|failure| failure.place)
     }
 
     /// Merges `merges` in file order: each run of created single-head
@@ -339,6 +377,7 @@ impl Restore {
             doc_id: block.doc_id.clone(),
             collection_id: block.collection_id.clone(),
             created: merge_of.created,
+            place: merge_of.place,
         };
         if field_head(&block.block_data) {
             // A field's head is applied by its composite, which publishes the
@@ -483,9 +522,14 @@ impl Restore {
     ) -> std::result::Result<(), Failure> {
         let fail = |error: crate::Error| Failure { place, error };
         let doc_id = match &span.genesis {
-            Some(genesis) => self.doc_id(genesis, span.created).await.map_err(fail)?,
+            Some(genesis) => self.doc_id(genesis).await.map_err(fail)?,
             None => String::new(),
         };
+        // Stage the document's created mark only once a head that can
+        // publish it is queued or awaited: a record with no such head creates
+        // nothing and leaves no entry behind.
+        let staging = span.created && span.genesis.is_some();
+        let mut staged = false;
         // Whether this head may share a transaction with the one before it:
         // the first head of a document does, the rest follow it, since two
         // heads of one document are judged and applied one after the other.
@@ -500,18 +544,30 @@ impl Restore {
                 if self.awaited.len() >= AWAITED {
                     return Err(fail(BackupError::TooManyAwaited(AWAITED).into()));
                 }
+                if self.awaited.contains_key(&head) {
+                    continue;
+                }
+                if staging && !staged {
+                    self.creating.insert(doc_id.clone());
+                    staged = true;
+                }
                 self.awaited.insert(
                     head,
                     Owner {
                         doc_id: doc_id.clone(),
                         collection_id: span.collection_id.clone(),
                         created: span.created,
+                        place,
                     },
                 );
                 continue;
             };
             if field_head(&bytes) {
                 continue;
+            }
+            if staging && !staged {
+                self.creating.insert(doc_id.clone());
+                staged = true;
             }
             // The byte bound is met before this head joins the batch, so no
             // batch of two or more heads grows past it: a head that would take
@@ -572,11 +628,11 @@ impl Restore {
     }
 
     /// The ID of the document whose genesis is `genesis`. Whether this backup
-    /// created it is published only once one of its heads merges
-    /// (`publish_created`): a head that does not merge creates nothing, and a
-    /// mark saying otherwise is what a relationship restore reads as its
-    /// evidence (`defra.backup.car.import`).
-    async fn doc_id(&mut self, genesis: &Cid, created: bool) -> crate::Result<String> {
+    /// created it is staged when one of its heads is queued or awaited and
+    /// published only once that head merges (`publish_created`): a head that
+    /// does not merge creates nothing, and a mark saying otherwise is what a
+    /// relationship restore reads as its evidence (`defra.backup.car.import`).
+    async fn doc_id(&mut self, genesis: &Cid) -> crate::Result<String> {
         let Some(bytes) = self
             .blockstore
             .get(genesis)
@@ -587,14 +643,8 @@ impl Restore {
         };
         let block =
             Block::from_dag_cbor(&bytes).map_err(|_| BackupError::UndecodableBlock(*genesis))?;
-        let doc_id = self
-            .handler
+        self.handler
             .resolve_composite_doc_id(genesis, &block, 0)
-            .await?;
-        if created {
-            // Staged: published with the merge that creates the document.
-            self.creating.insert(doc_id.clone());
-        }
-        Ok(doc_id)
+            .await
     }
 }

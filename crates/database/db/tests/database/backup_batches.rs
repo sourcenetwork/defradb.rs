@@ -166,6 +166,35 @@ fn with_a_missing_second_genesis(file: &[u8]) -> (Vec<u8>, Cid) {
     (out, ghost)
 }
 
+/// `file` written again with the first document record naming only a head the
+/// file does not hold, so that head is awaited while later documents merge.
+fn with_a_missing_first_head(file: &[u8]) -> (Vec<u8>, Cid) {
+    let ghost =
+        defra_core::block::generate_cid_from_bytes(b"a head the backup leaves out").unwrap();
+    let mut writer = ArchiveWriter::new(WriterOptions::default()).unwrap();
+    let mut out = Vec::new();
+    let mut documents = 0;
+    for event in events(file) {
+        let chunks = match event {
+            Event::Header(header) => writer.header(&header).unwrap(),
+            Event::Block { cid, bytes } => writer.block(&cid, &bytes).unwrap(),
+            Event::Record(mut record) => {
+                if let Record::Doc(doc) = &mut record {
+                    documents += 1;
+                    if documents == 1 {
+                        doc.heads = vec![ghost];
+                    }
+                }
+                writer.record(&record).unwrap()
+            }
+            Event::Trailer { .. } => writer.finish().unwrap().chunks,
+            Event::Unknown { .. } | Event::End => continue,
+        };
+        out.extend(chunks.concat());
+    }
+    (out, ghost)
+}
+
 /// Defers each composite it judges the first time and accepts it after: a
 /// validator that settles once what it waited for committed, whichever path
 /// it is judged on. Each deferred head is recorded, so a test can assert
@@ -342,6 +371,36 @@ fn an_import_answers_an_earlier_merge_failure_over_a_later_missing_head() {
         assert!(
             !refused.contains(&ghost.to_string()),
             "the import answered the later missing head: {refused}"
+        );
+    })
+    .unwrap();
+}
+
+/// An import whose first document's head the file never holds and whose
+/// second document's merge is refused answers the earlier document's missing
+/// head (`defra.backup.car.import`, the first failure in file order):
+/// `INV_OwnError` over an awaited head.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.batched")]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn an_import_answers_an_earlier_awaited_missing_head_over_a_later_refusal() {
+    workers::block_on(async {
+        let file = backup_of("type User { name: String, team: String }", 2).await;
+        let (file, ghost) = with_a_missing_first_head(&file);
+        let target = database(RegolithStore::in_memory().unwrap()).await;
+        target.set_merge_governance(
+            MergeGovernance::new(["User"]).with_validator(Arc::new(RefuseAll) as Arc<_>),
+        );
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(file).await.unwrap();
+        let refused = upload.finish().await.unwrap_err().to_string();
+        assert!(
+            refused.contains(&ghost.to_string()),
+            "the import answered the later refusal instead of the earlier awaited missing head: {refused}"
+        );
+        assert!(
+            !refused.contains("every document is refused"),
+            "the import answered the later refusal: {refused}"
         );
     })
     .unwrap();

@@ -33,6 +33,13 @@
 \* (the chunk's parent's delete). When it arrives, the batch pending merges
 \* first, and then it merges alone.
 \*
+\* A document whose record names a head the file does not hold yet has that
+\* head awaited: it is not merged, while the documents after it are still
+\* queued and merged. Whether it is missing is known only at the trailer,
+\* because a valid late head can arrive before then; at the trailer an
+\* awaited head that never arrived is weighed against that batch's merge
+\* failures by the document's place in the file.
+\*
 \* Who acts: one restorer; a crash that stops it between any two of its steps,
 \* at most MaxCrashes times; then a new run of the same import starts the file
 \* again. What committed survives a crash: stored blocks, merges (with each
@@ -55,8 +62,10 @@
 \*      INV_LateAfterBefore;
 \*   5. an import that fails with anything but the error of the first failed
 \*      document in file order: not a batch's error, not whichever merge ended
-\*      first, and not a later document whose head lookup failed over an
-\*      earlier document whose merge failed - INV_OwnError;
+\*      first, not a later document whose head lookup failed over an earlier
+\*      document whose merge failed, and not a later refusal or lookup failure
+\*      over an earlier document whose ordinary head was awaited and never
+\*      arrived by the trailer - INV_OwnError;
 \*   6. a refused head merged - INV_RefusedNeverMerged: each head of a batch
 \*      meets its own checks;
 \*   7. more than Cap documents pending - INV_Bounded.
@@ -68,10 +77,13 @@
 \*   - SettleBeforeLate: a late head merges the pending batch first.
 \*     Red_LateUnsettled merges it at once (INV_LateAfterBefore).
 \*   - OwnError: the import fails with the first failed document of the batch
-\*     in file order, a document whose head lookup failed included.
+\*     in file order, a document whose head lookup failed included, and at the
+\*     end of the file an awaited head that never arrived:
 \*     Red_BatchError fails with whichever refusal it met first in time;
 \*     Red_MissingHead lets a later document's missing head answer over an
-\*     earlier document's refusal (INV_OwnError).
+\*     earlier document's refusal; Red_AwaitedHead lets a later document's
+\*     refusal answer over an earlier awaited head at the trailer
+\*     (INV_OwnError).
 \*   - PerHeadCheck: every head meets its own checks. Red_SharedCheck checks a
 \*     batch's first head and lets the others through (INV_RefusedNeverMerged).
 \*   - Capped: a batch merges at Cap documents, and its blocks are stored at
@@ -94,8 +106,11 @@
 \*   - Assemble            <-> Restore::merge_pending's loop calling
 \*                             Restore::heads: each pending document's head
 \*                             lookup runs in file order, and a document
-\*                             whose head lookup fails stops the loop at
-\*                             itself, keeping the documents before it
+\*                             whose genesis lookup fails stops the loop at
+\*                             itself, keeping the documents before it. A
+\*                             document whose ordinary head is awaited stays
+\*                             out of the merges, while later documents are
+\*                             queued and merged
 \*   - Merge(h)            <-> Restore::merge_run: up to MERGES heads of
 \*                             single-head documents this backup creates in
 \*                             one transaction (DbMergeHandler::
@@ -105,7 +120,11 @@
 \*                             transaction failed
 \*   - Finish              <-> Restore::merge_pending's first failure in
 \*                             file order, a head lookup failure included,
-\*                             after the heads that merged are walked
+\*                             after the heads that merged are walked; at
+\*                             the trailer it also weighs the awaited heads
+\*                             that never arrived (Restore::
+\*                             merge_pending_at_trailer)
+\*   - End                 <-> Restore::end's trailer check for awaited heads
 \*   - Mark                <-> Restore::settle's walk and Restore::mark_merged
 \*   - Shared              <-> Restore::block for a pending head
 \*                             Restore::holds already
@@ -132,16 +151,19 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Cap, WriteCap, MaxCrashes, Refused, RetryRefused, Missing,
-          MarkAfterMerge, SettleBeforeLate, OwnError, PerHeadCheck, Capped,
-          HeldNotLate, DeferRetried, Deferring
+          Awaited, LateHead, MarkAfterMerge, SettleBeforeLate, OwnError,
+          PerHeadCheck, Capped, HeldNotLate, DeferRetried, Deferring
 
 \* The file: three documents, each one head, then the late head of the first
 \* (a chunk's delete), which depends on every document before it. After d1,
 \* S: a block of d2 whose bytes match d1's head, a field set alike, which
 \* the import holds already.
-Stream == <<"d1", "S", "d2", "d3", "L">>
 Docs == {"d1", "d2", "d3"}
-Heads == Docs \cup {"L"}
+\* LateHead adds the late head L; without it the file ends with the documents,
+\* so the trailer's pending batch merges at the end of the file.
+Stream == IF LateHead THEN <<"d1", "S", "d2", "d3", "L">>
+                     ELSE <<"d1", "S", "d2", "d3">>
+Heads == Docs \cup (IF LateHead THEN {"L"} ELSE {})
 \* Where each head is in the file.
 Place(h) == CHOOSE i \in 1..Len(Stream) : Stream[i] = h
 Range(s) == {s[i] : i \in DOMAIN s}
@@ -149,9 +171,21 @@ Range(s) == {s[i] : i \in DOMAIN s}
 First(S) == CHOOSE h \in S : \A o \in S : Place(h) <= Place(o)
 
 ASSUME Refused \subseteq Docs
-\* A document whose record names a block the file does not hold fails its
-\* head lookup before any of its heads merges.
+\* A document whose record names a genesis block the file does not hold
+\* fails that lookup at assembly, before any of its heads merges.
 ASSUME Missing \subseteq Docs
+\* A document whose ordinary head the file never holds has that head awaited
+\* to the trailer; its later documents still merge, and the trailer judges it
+\* missing at its place in the file. It is disjoint from the two above: its
+\* head never merges or refuses.
+ASSUME Awaited \subseteq Docs
+ASSUME Awaited \cap Missing = {}
+ASSUME Awaited \cap Refused = {}
+\* The model has one late head, the first document's: a document whose head
+\* never arrives has no late head, and a head that never arrives never
+\* deferred.
+ASSUME Awaited = {} \/ LateHead = FALSE
+ASSUME Awaited \cap Deferring = {}
 \* A head the retry refuses is one that deferred, and that refusal is the
 \* head's: it never merges.
 ASSUME RetryRefused \subseteq Deferring
@@ -210,11 +244,16 @@ Read ==
     /\ pos' = pos + 1
     /\ UNCHANGED <<held, done, stored, merged, applies, marked, checked, assembled, lookup_failed, error, crashes, atLate, deferred>>
 
-\* The end of the file merges what is pending, and then the run is done.
+\* The end of the file merges what is pending, and then the run is done. An
+\* awaited head that never arrived fails the import with its document's own
+\* error, the earliest awaited document in file order.
 End ==
     /\ phase = "read" /\ pos = Len(Stream)
-    /\ phase' = IF pending # <<>> THEN "flush" ELSE "done"
-    /\ UNCHANGED <<pos, pending, unflushed, held, done, stored, merged, applies, marked, checked, assembled, lookup_failed, error, crashes, atLate, deferred>>
+    /\ phase' = CASE pending # <<>> -> "flush"
+                   [] Awaited # {} -> "failed"
+                   [] OTHER -> "done"
+    /\ error' = IF pending = <<>> /\ Awaited # {} THEN First(Awaited) ELSE error
+    /\ UNCHANGED <<pos, pending, unflushed, held, done, stored, merged, applies, marked, checked, assembled, lookup_failed, crashes, atLate, deferred>>
 
 \* Step 1: the batch's blocks stored, unmerged and pending.
 Flush ==
@@ -234,7 +273,11 @@ Flush ==
 MissingInBatch(S) == {d \in S : d \in Missing}
 Assembled(S) ==
     LET missings == MissingInBatch(S)
-    IN IF missings = {} THEN S ELSE {d \in S : Place(d) < Place(First(missings))}
+        queued == IF missings = {} THEN S
+                  ELSE {d \in S : Place(d) < Place(First(missings))}
+    \* An awaited head is not queued to merge, but it does not stop the
+    \* later documents of the batch from being queued.
+    IN queued \ Awaited
 LookupFailed(S) ==
     LET missings == MissingInBatch(S)
     IN IF missings = {} THEN {} ELSE {First(missings)}
@@ -282,10 +325,13 @@ Merge(h) ==
     /\ UNCHANGED <<pos, pending, unflushed, held, phase, stored, marked, assembled, lookup_failed, error, crashes, atLate>>
 
 \* The failures of the batch, each at its document's place in the file: the
-\* refusals of its heads and the head lookup failure that stopped its
-\* assembly, if any.
+\* refusals of its heads, the genesis lookup failure that stopped its
+\* assembly, if any, and at the end of the file the awaited heads that never
+\* arrived. A batch that ends before the trailer judges no awaited head yet:
+\* its late head can still arrive later in the file.
 Refusals == {h \in done : (h \in Refused \/ h \in RetryRefused) /\ h \notin merged}
 FailedDocs == Refusals \cup lookup_failed
+              \cup (IF pos = Len(Stream) THEN Awaited ELSE {})
 
 \* Step 3: once every merge ended, the heads that merged wait for their
 \* merged marks; a refusal fails the import with its document's error once
