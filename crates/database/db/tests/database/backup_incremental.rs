@@ -936,6 +936,56 @@ fn a_document_naming_a_key_its_parent_holds_needs_no_include_keys() {
     .unwrap();
 }
 
+/// A compact writes signature and encryption metadata leaves as they are: they
+/// are not CRDT blocks and decoding them as one would refuse the chain
+/// (`defra.backup.car.compact`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.compact")]
+fn a_compact_writes_metadata_leaves_without_decoding_them_as_blocks() {
+    use std::collections::BTreeSet;
+    workers::block_on(async {
+        let version = crate::common::schema::parsed(LEDGER).version_id;
+        let collection = collection_id(LEDGER);
+        let (genesis, genesis_bytes) = commit(&version, 1, Vec::new(), false);
+        let key = Encryption::new(vec![7; 32]);
+        let key_cid = key.generate_cid().unwrap();
+        let key_bytes = key.to_dag_cbor().unwrap();
+        let signature = Signature::new(
+            SignatureHeader::new(SignatureType::EdDSA, b"signer".to_vec()),
+            vec![1, 2, 3],
+        );
+        let signature_cid = signature.generate_cid().unwrap();
+        let signature_bytes = signature.to_dag_cbor().unwrap();
+        let blocks = vec![
+            (genesis, genesis_bytes),
+            (key_cid, key_bytes),
+            (signature_cid, signature_bytes),
+        ];
+        let (file, _) = handwritten_with(
+            car::BackupKind::Full,
+            Vec::new(),
+            &[(
+                genesis,
+                collection,
+                vec![genesis],
+                vec![genesis, key_cid, signature_cid],
+            )],
+            &blocks,
+            Some((collection, vec![genesis])),
+        );
+        let compacted = compact(&[file]).await;
+        let (cids, _) = written(&compacted);
+        let held: BTreeSet<Cid> = cids.iter().copied().collect();
+        assert!(held.contains(&key_cid), "the encryption leaf is written");
+        assert!(
+            held.contains(&signature_cid),
+            "the signature leaf is written"
+        );
+        assert!(held.contains(&genesis), "the document block is written");
+    })
+    .unwrap();
+}
+
 /// A compact refuses a chain block naming one the chain does not hold
 /// (`defra.backup.car.compact`, `defra.backup.car.format.order`): the
 /// compacted file would name an absent CID, which an import refuses. The fill

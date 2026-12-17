@@ -121,7 +121,13 @@ CONSTANTS
   \* "none": the contract's two frontiers | "priorityCutoff": priority alone
   \* decides old | "stopAtOldHeads": one chain block ends the whole walk |
   \* "noOldSide": nothing is ever old. Which planted bug this run checks.
-  WalkBug
+  WalkBug,
+  \* "ordered": every block of the chain links a lower or equal priority, so
+  \* the old frontier never lags and no chain block is resent | "inverted":
+  \* a peer wrote CB at priority 1 linking CA at 2 and fB at 3, a priority
+  \* inversion in the chain itself; the walk may then carry a chain block
+  \* again, which is harmless and never a miss.
+  PriorityOrder
 
 \* Every composite block of the one document. The full backup captured CA;
 \* CB and CC branch off it; CD arrives late on CA; M merges all three.
@@ -158,14 +164,17 @@ ASSUME \A b \in Blocks : Edges(b) \subseteq Blocks
 Prio(b) ==
   CASE b = "G"  -> 1   \* a create: the genesis composite is priority 1
     [] b = "CA" -> 2   \* its highest head is G at 1
-    [] b = "CB" -> 3   \* its head CA is 2
-    [] b = "CC" -> 3   \* concurrent with CB on the same head CA: same priority
+    [] b = "CB" -> IF PriorityOrder = "inverted" THEN 1 ELSE 3
+                       \* its head CA is 2: normally 3, but a peer may write it lower
+    [] b = "CC" -> IF PriorityOrder = "inverted" THEN 1 ELSE 3
+                       \* concurrent with CB on the same head CA: same priority
     [] b = "CD" -> 2   \* the peer sent 2: not above its parent CA, and legal
     [] b = "M"  -> 4   \* its highest head is CB or CC at 3
     [] b = "fG" -> 1   \* a create's field block is priority 1
     [] b = "fA" -> 2   \* its field head fG is 1
-    [] b = "fB" -> 3   \* its field head fA is 2
-    [] b = "fC" -> 3
+    [] b = "fB" -> IF PriorityOrder = "inverted" THEN 1 ELSE 3
+                       \* its field head fA is 2
+    [] b = "fC" -> IF PriorityOrder = "inverted" THEN 1 ELSE 3
     [] b = "fD" -> 2   \* the peer sent 2: not above its field parent fA either
     [] b = "fM" -> 4   \* its field heads fB and fC are 3
     [] OTHER   -> 0
@@ -194,15 +203,19 @@ ChainFiles == Reach(ChainHeads)
 \* reaches the chain's.
 ASSUME \A b \in ChainFiles : Edges(b) \subseteq ChainFiles
 
-\* No block of the chain links one of a higher priority than itself. Equal is
-\* allowed: a chain block enqueued at its parent's priority is still taken
-\* before any new block at that priority. This is what keeps the old frontier
-\* from lagging behind a chain block, so INV_NoOldResent can be checked; a
-\* chain with a rising link may resend a chain block, which is harmless, and
-\* never miss one. This node's own writes hold it; a peer's block usually
-\* does, while the late peer block here is allowed to sit at its parent's
-\* priority (equal).
-ASSUME \A b \in ChainFiles : \A link \in Edges(b) : Prio(link) <= Prio(b)
+\* Whether the chain has no priority inversion: every block of the chain links
+\* a block of lower or equal priority. Equal is allowed: a chain block queued
+\* at its parent's priority is still taken before a new block at that priority.
+\* This node's own writes hold it; a peer's block keeps the priority it was
+\* sent, so PriorityOrder = "inverted" models a chain with a link that rises.
+\* The old frontier can then lag behind a chain block the new side meets first
+\* and carry that chain block again. That is harmless (an import applies a
+\* block it already holds and changes nothing) and never a miss; the no-resend
+\* and exactness invariants below are therefore conditional on Ordered.
+Ordered == \A b \in ChainFiles : \A link \in Edges(b) : Prio(link) <= Prio(b)
+
+ASSUME PriorityOrder \in {"ordered", "inverted"}
+ASSUME Ordered = (PriorityOrder = "ordered")
 
 \* The heads the document has now, after the merge landed on every branch.
 HeadsNow == {"M", "fM"}
@@ -389,15 +402,24 @@ Spec == Init /\ [][Next]_vars
 INV_ChainComplete ==
   phase = "done" => Reach(heads) \subseteq ChainFiles \cup inc
 
-\* This backup never carries a block the chain already holds.
+\* This backup never carries a block the chain already holds when the chain has
+\* no priority inversion. With a peer-written rising link the walk may carry a
+\* chain block again; the invariant is conditional on Ordered, while
+\* INV_ChainComplete and INV_OnlyPresentCarried hold unconditionally.
 INV_NoOldResent ==
-  inc \cap ChainFiles = {}
+  Ordered => inc \cap ChainFiles = {}
 
-\* The walk is exact: this backup carries every block the chain lacks and
-\* nothing else, so the increment is neither short (INV_ChainComplete) nor
-\* padded.
+\* The walk is exact when the chain is ordered: this backup carries every block
+\* the chain lacks and nothing else, so the increment is neither short nor
+\* padded. Under a priority inversion it may hold a harmless chain block again.
 INV_ExactIncrement ==
-  phase = "done" => inc = Blocks \ ChainFiles
+  Ordered /\ phase = "done" => inc = Blocks \ ChainFiles
+
+\* The old unconditional no-resend claim, false under PriorityOrder =
+\* "inverted": a resolving RED configuration checks that the walk can indeed
+\* resend a chain block, so the conditional invariants above are not vacuous.
+INV_UnconditionalNoOldResent ==
+  inc \cap ChainFiles = {}
 
 \* The walk only ever carries a block the store holds: the archive is made of
 \* blocks that arrived, never of ones the walk assumed.

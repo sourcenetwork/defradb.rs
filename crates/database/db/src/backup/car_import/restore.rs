@@ -1378,6 +1378,82 @@ mod tests {
     /// `truncate-collection`, so the document stays
     /// (`defra.backup.car.import`).
     #[test]
+    #[mantra_macros::req_test("defra.backup.car.import")]
+    fn a_headless_purge_refuses_a_revoked_import_grant() {
+        use crate::nac::{NacConfig, NacManager};
+        use acp::nac::NodePermission;
+        use acp::PersistentZanzibarStore;
+        use defra_core::RequestContext;
+        use document::{Document, NormalValue};
+        use identity::Did;
+        use query::mutator::DocMutator as _;
+
+        workers::block_on(async {
+            let sdl = "type User { name: String }";
+            let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+            let target = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::clone(&store),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            target
+                .add_collection(&RequestContext::ambient(), sdl)
+                .await
+                .unwrap();
+            let version = target.get_collection("User").unwrap().unwrap().schema_arc();
+            let collection_id = Cid::try_from(version.collection_id.as_str()).unwrap();
+            let mutator = crate::write::autocommit::AutoCommitMutator::new(Arc::clone(&target));
+            let mut doc = Document::new(Arc::clone(&version));
+            doc.set("name", NormalValue::String("Ada".into())).unwrap();
+            let doc_id = mutator.create("User", doc).await.unwrap().doc_id;
+
+            let nac = Arc::new(NacManager::new_bound(
+                Arc::new(PersistentZanzibarStore::from_store(Arc::clone(&store))),
+                NacConfig::new().with_enabled(),
+            ));
+            let owner =
+                Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
+            let writer =
+                Did::new("did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH").unwrap();
+            nac.initialize(Some(&owner)).await.unwrap();
+            for permission in [
+                NodePermission::BackupImport,
+                NodePermission::CollectionTruncate,
+            ] {
+                nac.add_permission_grant(&owner, &writer, permission)
+                    .await
+                    .unwrap();
+            }
+            target.set_nac_manager(nac.clone());
+            let caller = RequestContext::default().with_identity(Some(writer.to_string()));
+            let mut restore = Restore::new(&caller, &target).unwrap();
+            nac.remove_permission_grant(&owner, &writer, NodePermission::BackupImport)
+                .await
+                .unwrap();
+            // The entry names the document by its `doc_id`, so its genesis is
+            // not read by the purge; the collection ID is a placeholder.
+            let entry = DocRecord::new(
+                collection_id,
+                collection_id,
+                Vec::new(),
+                Some(doc_id.to_string()),
+            );
+            let refused = restore
+                .purge(&entry)
+                .await
+                .expect_err("a purge after the import grant was revoked");
+            assert!(
+                refused.to_string().contains("backup-import"),
+                "the purge was not refused for the permission: {refused}"
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn a_block_the_node_holds_already_is_applied() {
         applied(&cid(), "", Ok(MergeOutcome::Merged)).unwrap();
         applied(
