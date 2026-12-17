@@ -100,6 +100,61 @@ impl Session for SignedText {
             sql(&mut client, "SELECT phone FROM Contacts WHERE n = 51").await?,
             ["+42"]
         );
+        sql(
+            &mut client,
+            "INSERT INTO Contacts (n, score, phone) VALUES (-50, -42.5, '-42')",
+        )
+        .await?;
+        for query in [
+            "SELECT phone FROM Contacts WHERE n = - - -50",
+            "SELECT phone FROM Contacts WHERE score = - +42.5",
+            "SELECT phone FROM Contacts WHERE phone = + -42",
+            "SELECT phone FROM Contacts WHERE phone = - +42",
+        ] {
+            assert_eq!(sql(&mut client, query).await?, ["-42"], "{query}");
+        }
+        assert_eq!(
+            sql(
+                &mut client,
+                "SELECT phone FROM Contacts WHERE phone = - -42"
+            )
+            .await?,
+            ["42"]
+        );
+        let bound = bind_text(
+            &mut client,
+            "SELECT phone FROM Contacts WHERE n = (+ -$1)",
+            "50",
+        )
+        .await?;
+        assert_eq!(bound.rows, [b"\0\x01\0\0\0\x03-42".as_slice()]);
+        for predicate in ["n = (50)", "n = (- -50)"] {
+            let query = format!("SELECT phone FROM Contacts WHERE {predicate}");
+            assert_eq!(sql(&mut client, &query).await?, ["42"], "{query}");
+        }
+        for (predicate, value) in [
+            ("n = -$1", "-50"),
+            ("n = (+ -$1)", "-50"),
+            ("phone = (+ -$1)", "-42"),
+        ] {
+            let query = format!("SELECT phone FROM Contacts WHERE {predicate}");
+            let reply = bind_text(&mut client, &query, value).await?;
+            assert_eq!(reply.rows, [b"\0\x01\0\0\0\x0242".as_slice()], "{query}");
+        }
+        bind_text(
+            &mut client,
+            "DELETE FROM Contacts WHERE n = (- - -$1)",
+            "50",
+        )
+        .await?;
+        assert_eq!(
+            sql(
+                &mut client,
+                "SELECT phone FROM Contacts WHERE n IN (-50, 50)"
+            )
+            .await?,
+            ["42"]
+        );
         sql(&mut client, "DELETE FROM Contacts WHERE n = - -50").await?;
         assert_eq!(
             sql(
@@ -145,7 +200,7 @@ impl Session for SignedText {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.pg_compat.parameters")]
+#[mantra_macros::req_test("defra.pg_compat.parameters", "defra.pg_compat.cascade.parents")]
 fn prepared_plus_follows_the_column() {
     testo::action::execute::<State, SignedText, SignedText>(
         State::default(),

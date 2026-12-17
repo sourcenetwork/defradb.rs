@@ -484,8 +484,13 @@ fn delete_with_where() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.cascade.parents")]
 fn delete_integer_filters_never_round_to_float() {
     for (literal, expected) in [
+        ("(5)", serde_json::json!(5)),
+        ("(- -50)", serde_json::json!(50)),
+        ("+ -5", serde_json::json!(-5)),
+        ("- +5", serde_json::json!(-5)),
         ("- -5", serde_json::json!(5)),
         ("-(-5)", serde_json::json!(5)),
         ("- - -5", serde_json::json!(-5)),

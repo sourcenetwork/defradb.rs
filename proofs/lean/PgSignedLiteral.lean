@@ -94,4 +94,26 @@ theorem predicate_preserves (xs ys : List Operand) (ops : List Op) (n : String) 
   | nil => simp only [List.nil_append, predicate, plus_preserves .numeric] -- At this position only the number matters.
   | cons x xs ih => simp only [List.cons_append, predicate, ih] -- Earlier entries see an unchanged tail.
 
+-- Before the sign walk, parameter_literal in crates/database/pg-compat/src/bridge/params.rs
+-- joins a bare number to the SQL prefix. Only the adjacent characters can start a comment.
+def splice (left first : Char) (tail : List Char) : List Char := -- Keep the rest of the number unchanged.
+  if left = '-' ∧ first = '-' then left :: ' ' :: first :: tail -- Separate the two minus tokens.
+  else left :: first :: tail -- Leave every other boundary alone.
+
+-- No choice of preceding character or numeric spelling creates a line comment at the join.
+theorem no_bound_comment (left first : Char) (tail rest : List Char) : -- Allow any remaining SQL.
+    splice left first tail ≠ '-' :: '-' :: rest := by -- The first two characters cannot both be minus.
+  unfold splice -- Inspect the boundary guard.
+  split <;> simp_all -- A space separates two minuses; otherwise at least one character differs.
+
+-- Binding a negative number after unary minus preserves both tokens and all digits.
+theorem negative_binding (digits : List Char) : -- No width or precision limit.
+    splice '-' '-' digits = '-' :: ' ' :: '-' :: digits := by -- The parser sees minus, space, minus.
+  simp [splice] -- Both characters satisfy the guard.
+
+-- No other binding gains whitespace or loses any part of its spelling.
+theorem other_binding (left first : Char) (tail : List Char) (h : ¬ (left = '-' ∧ first = '-')) : -- Not a comment opener.
+    splice left first tail = left :: first :: tail := by -- Keep both original fragments.
+  simp [splice, h] -- The guard is false.
+
 end PgSignedLiteral -- End of the SQL conversion rules.

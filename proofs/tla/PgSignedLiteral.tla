@@ -5,6 +5,9 @@
 \* valid operand.
 \* Rust: crates/database/pg-compat/src/bridge/expr.rs typed_graphql_value.
 \* Each operand goes through the same walk.
+\* Before that walk, crates/database/pg-compat/src/bridge/params.rs
+\* parameter_literal joins a bare number to the SQL before its placeholder.
+\* Two adjacent minus signs would hide the rest of the line as a comment.
 EXTENDS Naturals, Sequences, FiniteSets  \* Count signs and walk the wrappers in order.
 CONSTANT Mode  \* Green follows the bridge; other settings plant one bug each.
 VARIABLES literal, kind, quoted, wrappers, rest, plus, negative, signed  \* Input and progress.
@@ -40,6 +43,21 @@ Render == IF literal \notin Numbers THEN  \* No number to format.
           ELSE IF quoted /\ ~NumericField THEN <<literal>>  \* Unsigned quoted text stays text.
           ELSE IF quoted THEN <<FALSE, SignValue, literal>>  \* Coerce first; only minus can remain in a numeric value.
           ELSE <<TextField, SignValue, literal>>  \* Never parse and reprint unquoted digits.
+
+\* Keep the SQL character just before the slot and the first character of the bound number.
+Splice(left, first) ==  \* Emit the join between the two otherwise unchanged fragments.
+    IF left = "-" /\ first = "-" /\ Mode # "FuseMinus"  \* A negative binding follows a minus.
+    THEN <<left, " ", first>> ELSE <<left, first>>  \* Separate only the dangerous pair.
+
+\* The lexer must see two minus tokens, never a comment, and other pairs stay unchanged.
+INV_Boundary == (rest = <<>> /\ wrappers # <<>> /\ literal \in Numbers /\ ~quoted) =>  \* Inspect the completed bare operand.
+    LET op == wrappers[Len(wrappers)]  \* The innermost wrapper sits next to the parameter.
+        left == IF op = "cast" THEN "(" ELSE op  \* A cast opens with a parenthesis.
+    IN \A first \in {"-", "5", "."} :  \* The binding can start with a minus, digit or decimal point.
+        LET pair == Splice(left, first) IN  \* Inspect the actual output characters.
+            /\ SubSeq(pair, 1, 2) # <<"-", "-">>  \* The line cannot end at this boundary.
+            /\ SelectSeq(pair, LAMBDA c : c # " ") = <<left, first>>  \* Preserve both tokens.
+            /\ (left # "-" \/ first # "-") => pair = <<left, first>>  \* Do not edit any other pair.
 
 \* Count from the original SQL, independently of the bridge's walk.
 Positions(op) == {i \in DOMAIN wrappers : wrappers[i] = op}  \* Ignore intervening casts.

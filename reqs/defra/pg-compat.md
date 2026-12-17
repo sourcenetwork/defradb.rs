@@ -94,7 +94,7 @@ A `$1` inside a quoted string, a quoted identifier or a comment is the statement
 
 A numeric predicate accepts a unary plus on its operand, including `+$1`. In a text column the numeric expression `+42` stores `42`, while the quoted string `'+42'` retains its sign. `LIKE` and `ILIKE` patterns, including negated forms, use text even when a parameter such as `123` looks numeric.
 
-Repeated unary minus signs on a numeric literal cancel in pairs before range checking. For example, `DELETE FROM Contacts WHERE n = - -50` deletes only rows with `n = 50`.
+Parentheses around a literal or signed parameter preserve its value. Mixed unary signs apply equally to numeric literals and bound numbers. With `-50` bound to `$1`, `-$1` and `(+ -$1)` both mean `50`. Both `+ -42` and `- +42` compare as `-42` on numeric columns and as the text `-42` on text columns.
 
 In ordinary single-quoted patterns, `%` is a wildcard and `"` is literal. Explicit `ESCAPE`, any backslash (including `\b`, `\%` and `\_`) and the single-character wildcard `_` fail with `42601`. This includes `_` in numeric operands such as `1_0` and `CAST(1_0 AS TEXT)`. Escape strings (`E'…'`), dollar-quoted strings and Unicode escape strings (`U&'…'`) are outside this pattern contract.
 

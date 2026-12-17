@@ -47,6 +47,10 @@ fn parameter_literal(output: &mut String, value: Option<&str>, primary_key_probe
     // Keep numeric bounds numeric, but leave ambiguous text such as `+42`
     // quoted until the destination column is known.
     if !primary_key_probe && bind_as_bare_number(value) {
+        // Keep the two minus tokens in -$1 from forming a line comment.
+        if value.starts_with('-') && output.ends_with('-') {
+            output.push(' ');
+        }
         output.push_str(value);
         return;
     }
