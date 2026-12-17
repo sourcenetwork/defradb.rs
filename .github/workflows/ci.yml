@@ -972,6 +972,8 @@ jobs:
     needs: ci-scope
     if: ${{ !cancelled() && !failure() && fromJson(needs.ci-scope.outputs.run).car_format }}
     runs-on: ubuntu-latest
+    env:
+      GO_CAR_VERSION: v0.0.0-20251008063306-8a3d8c3186dd
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -982,10 +984,36 @@ jobs:
         with:
           # The go-car command module declares `go 1.23.10`.
           go-version: '1.26'
+      - name: Restore go-car
+        id: go-car-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/bin/car
+          key: go-car-${{ runner.os }}-${{ env.GO_CAR_VERSION }}
       - name: Install zstd
         run: command -v zstd >/dev/null 2>&1 || sudo apt-get install -y zstd
       - name: Install go-car
-        run: go install github.com/ipld/go-car/cmd/car@v0.0.0-20251008063306-8a3d8c3186dd
+        if: steps.go-car-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # sum.golang.org is fetched on a miss; retry a transient fetch failure.
+          delays=(10 30)
+          for attempt in 0 1 2; do
+            if go install "github.com/ipld/go-car/cmd/car@${GO_CAR_VERSION}"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 2 ]; then
+              echo "::warning::go install go-car failed (attempt $((attempt + 1))/3); retrying in ${delays[$attempt]}s"
+              sleep "${delays[$attempt]}"
+            fi
+          done
+          exit 1
+      - name: Save go-car
+        if: env.SAVE_CACHE == 'true' && steps.go-car-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/go/bin/car
+          key: ${{ steps.go-car-cache.outputs.cache-primary-key }}
       - name: Write the sample backup
         env:
           CAR_SAMPLE_OUT: ${{ runner.temp }}/sample.car
