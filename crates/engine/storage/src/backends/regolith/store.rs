@@ -328,6 +328,10 @@ impl Store for RegolithStore {
         self.inner.options.crdts()
     }
 
+    fn max_value_size(&self) -> Option<usize> {
+        Some(self.inner.options.engine.get_max_value_size())
+    }
+
     async fn allocate(&self, key: &[u8], count: u64) -> Result<std::ops::Range<u64>> {
         self.ensure_open()?;
         let db = self.inner.db.db();

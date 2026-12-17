@@ -9963,6 +9963,8 @@ dependencies = [
  "futures",
  "hex",
  "kovan",
+ "mantra-macros",
+ "pieces",
  "prolly",
  "proptest",
  "rapidhash",
