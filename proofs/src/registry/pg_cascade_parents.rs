@@ -5,7 +5,8 @@ pub(super) const CRATES: &str = "pg-compat";
 const CASES: &str = concat!(
     "tools/integration-test/tests/testo/pg_compat/cascade.rs deleting_two_parents_removes_both_families, ",
     "a_cyclic_cascade_preserves_the_requested_delete, a_cascade_reports_discovery_and_child_errors, ",
-    "composite_cascades_do_not_install_partial_references; ",
+    "composite_cascades_do_not_install_partial_references, a_json_object_key_refuses_the_delete; ",
+    "tools/integration-test/tests/testo/pg_compat/prepared.rs delete_refuses_unrepresentable_integer_filters; ",
     "crates/database/pg-compat/tests/wire.rs cascade_commit_conflict_is_reported_without_retry; ",
     "crates/database/pg-compat/src/handler/cascade.rs every_distinct_non_null_parent_key_is_followed",
 );
