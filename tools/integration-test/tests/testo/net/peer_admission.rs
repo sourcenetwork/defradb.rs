@@ -3,8 +3,9 @@
 //!
 //! `AllowStreamPeer` and `DenyStreamPeer` call `Node::allow_p2p_peer` and
 //! `Node::deny_p2p_peer`, and are Rust embedder calls with no HTTP, CLI or Go
-//! surface, so these run under the in-process client; every other client stops
-//! at `NewStreamNode` with `unsupported op`.
+//! surface, so these pin the in-process client. The harness skips them for
+//! every other client before any action runs, rather than reaching
+//! `NewStreamNode` with `unsupported op`.
 //!
 //! The C exports `defra_p2p_allow_peer` and `defra_p2p_deny_peer` reach the
 //! same `P2POperations` methods through `p2p-adapter`'s `peer::allow_peer` and

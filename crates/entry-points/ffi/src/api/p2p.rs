@@ -429,7 +429,7 @@ pub unsafe extern "C" fn defra_p2p_replicator_delete_sized(
 /// every peer the list does not name is still refused. Admitting needs
 /// `P2pPeerConnect`, as every P2P call's admission does. A peer id the node's
 /// `pinc_allowed_peers` would refuse a start with is refused here with the
-/// same message.
+/// message the node's allowlist gives that entry at start.
 ///
 /// # Safety
 ///

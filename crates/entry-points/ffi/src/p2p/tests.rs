@@ -123,6 +123,7 @@ mod pinc {
     use serde_json::{json, Value};
 
     use super::super::*;
+    use crate::acp::defra_acp_nac_relationship_add;
     use crate::test_support::{
         add_collection, close, cstr, err, local_options, node_with, ok, ok_json, query, wait_for,
     };
@@ -449,8 +450,8 @@ mod pinc {
         close(node_b);
     }
 
-    /// A malformed peer id is refused with the message the node's start would
-    /// refuse it with, not silently ignored.
+    /// A malformed peer id is refused with the message the node's allowlist
+    /// gives that entry at start, not silently ignored.
     #[test]
     #[mantra_macros::req_test("defra.node.p2p_peer_admission")]
     fn a_malformed_peer_id_is_refused_with_the_allowlists_message() {
@@ -473,6 +474,100 @@ mod pinc {
             startup
         );
         close(node);
+    }
+
+    /// Denying a peer drops its replicator registration, and admitting the
+    /// peer again lifts the bar without restoring the registration.
+    #[test]
+    #[mantra_macros::req_test("defra.node.p2p_peer_admission")]
+    fn a_denial_drops_the_replicator_and_admitting_does_not_restore_it() {
+        let source = p2p_node();
+        let target = p2p_node();
+        for node in [source, target] {
+            add_collection(node, "type User { name: String }");
+        }
+        let collections = cstr("User");
+        let target_address = address(target);
+        let target_peer = cstr(peer_id(&target_address));
+        let target_address = cstr(&target_address);
+        ok(unsafe {
+            defra_p2p_replicator_add(source, collections.as_ptr(), target_address.as_ptr(), 0)
+        });
+        assert_eq!(
+            ok_json(defra_p2p_replicator_list(source, 0))
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+
+        ok(unsafe { defra_p2p_deny_peer(source, target_peer.as_ptr(), 0) });
+        assert_eq!(ok_json(defra_p2p_replicator_list(source, 0)), json!([]));
+
+        ok(unsafe { defra_p2p_allow_peer(source, target_peer.as_ptr(), 0) });
+        assert_eq!(ok_json(defra_p2p_replicator_list(source, 0)), json!([]));
+
+        close(source);
+        close(target);
+    }
+
+    /// Admission and denial check the caller's node permissions: admitting
+    /// needs `P2pPeerConnect`, denying needs `P2pPeerDisconnect`, and lifting
+    /// a denial needs `P2pPeerDisconnect` as well as `P2pPeerConnect`.
+    #[test]
+    #[mantra_macros::req_test("defra.node.p2p_peer_admission")]
+    fn p2p_peer_admission_checks_the_callers_node_permissions() {
+        let owner = identity();
+        let admitter = identity();
+        let listen = cstr("127.0.0.1:0");
+        let node = node_with(NodeInitOptions {
+            disable_p2p: 0,
+            listening_addresses: listen.as_ptr(),
+            identity_ptr: owner,
+            enable_node_acp: 1,
+            ..local_options()
+        });
+        let peer = cstr(UNRELATED_PEER);
+
+        for caller in [0, admitter] {
+            assert_eq!(
+                err(unsafe { defra_p2p_allow_peer(node, peer.as_ptr(), caller) }),
+                "not authorized to perform operation. Permission: connect-p2p-peer"
+            );
+            assert_eq!(
+                err(unsafe { defra_p2p_deny_peer(node, peer.as_ptr(), caller) }),
+                "not authorized to perform operation. Permission: disconnect-p2p-peer"
+            );
+        }
+
+        let relation = cstr("connect-p2p-peer");
+        let actor = cstr(&ok(crate::identities::defra_identity_did(admitter)));
+        ok(unsafe {
+            defra_acp_nac_relationship_add(node, owner, relation.as_ptr(), actor.as_ptr())
+        });
+
+        ok(unsafe { defra_p2p_allow_peer(node, peer.as_ptr(), admitter) });
+        ok(unsafe { defra_p2p_deny_peer(node, peer.as_ptr(), owner) });
+        let refused = err(unsafe { defra_p2p_allow_peer(node, peer.as_ptr(), admitter) });
+        assert!(
+            refused.contains("the peer is revoked") && refused.contains("lifting a revocation"),
+            "{refused}"
+        );
+        assert_eq!(
+            err(unsafe { defra_p2p_deny_peer(node, peer.as_ptr(), admitter) }),
+            "not authorized to perform operation. Permission: disconnect-p2p-peer"
+        );
+        ok(unsafe { defra_p2p_allow_peer(node, peer.as_ptr(), owner) });
+
+        close(node);
+        for id in [owner, admitter] {
+            crate::identities::defra_identity_free(id);
+        }
+    }
+
+    fn identity() -> usize {
+        let result = unsafe { crate::identities::defra_identity_new(std::ptr::null()) };
+        assert_eq!(result.status, 0);
+        result.identity_ptr
     }
 
     #[test]

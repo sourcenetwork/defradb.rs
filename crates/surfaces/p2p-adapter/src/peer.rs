@@ -150,9 +150,10 @@ where
 }
 
 /// A canonical raw transport peer id for an admission call, refused with the
-/// message the node's own allowlist entry would fail a start with: a runtime
+/// message the node's own allowlist gives that entry at start: a runtime
 /// admission and `net.pinc_allowed_peers` then refuse the same ids alike.
 fn admission_peer(peer_id: &str) -> crate::Result<TransportPeerId> {
+    let peer_id = peer_id.trim();
     #[cfg(feature = "pinc")]
     {
         defra_pinc::check_allowed_peer(peer_id)
@@ -397,6 +398,7 @@ mod tests {
 
         let peer = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
         assert_eq!(admission_peer(peer).unwrap().as_str(), peer);
+        assert_eq!(admission_peer(&format!(" {peer} ")).unwrap().as_str(), peer);
     }
 
     #[test]
