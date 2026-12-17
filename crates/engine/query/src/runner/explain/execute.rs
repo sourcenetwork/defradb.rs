@@ -318,7 +318,12 @@ where
             // The plan scores BM25 through these, so an explain that skipped
             // them would report a plan whose scores are all zero.
             let fts_scores = self
-                .precompute_fulltext_scores(select, fetcher, &collections_map)
+                .precompute_fulltext_scores(
+                    select,
+                    fetcher,
+                    &collections_map,
+                    caller_identity.as_ref(),
+                )
                 .await?;
 
             let mut planner = Planner::new(collections)
