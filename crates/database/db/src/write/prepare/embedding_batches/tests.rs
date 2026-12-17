@@ -1,99 +1,83 @@
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
 use query::prepared::{PreparedInputKind, PreparedInputMemo, PreparedInputRequest};
-use serde_json::{json, Value};
+use serde_json::json;
 
-use super::{resolve_in_windows, resolve_with};
-use crate::remote_inputs::embeddings_with_deadline;
+use super::resolve_with;
 
-/// How long the provider takes to answer one request.
-const DELAY: Duration = Duration::from_millis(600);
-/// One window's four batches answer in one `DELAY`; the wave's nine batches
+/// How long one round trip takes on the test clock.
+const LATENCY: Duration = Duration::from_millis(600);
+/// One window's four batches answer in one `LATENCY`; the wave's nine batches
 /// need three, past this deadline.
 const DEADLINE: Duration = Duration::from_millis(1500);
-/// Nine batches of at most 256 texts.
+/// Nine batches of at most 256 texts: three windows of four.
 const TEXTS: usize = 2049;
 
-/// An OpenAI-compatible provider on its own threads that answers every
-/// request after `DELAY`; returns its URL.
-fn slow_provider() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            std::thread::spawn(move || serve(stream));
-        }
-    });
-    url
-}
+/// A model that answers in the caller's own task, every text after
+/// `LATENCY` on the edge's clock, so a paused clock makes the wave cost no
+/// wall time and no run races the machine.
+struct SlowProvider(edge::Edge);
 
-fn serve(stream: TcpStream) {
-    let Ok(mut writer) = stream.try_clone() else {
-        return;
-    };
-    let mut reader = BufReader::new(stream);
-    loop {
-        let mut length = 0;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                return;
-            }
-            if line == "\r\n" {
-                break;
-            }
-            if let Some((name, value)) = line.split_once(':') {
-                if name.eq_ignore_ascii_case("content-length") {
-                    length = value.trim().parse().unwrap_or(0);
-                }
-            }
-        }
-        let mut body = vec![0; length];
-        if reader.read_exact(&mut body).is_err() {
-            return;
-        }
-        let request: Value = serde_json::from_slice(&body).unwrap_or_default();
-        let count = request["input"].as_array().map_or(1, Vec::len);
-        let data: Vec<Value> = (0..count)
-            .map(|index| json!({ "index": index, "embedding": [1.0] }))
-            .collect();
-        std::thread::sleep(DELAY);
-        let body = json!({ "data": data }).to_string();
-        let response = format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        if writer.write_all(response.as_bytes()).is_err() {
-            return;
-        }
+impl inputs::Source for SlowProvider {
+    type Key = crate::remote_inputs::Embedding;
+    type Group = ();
+    type Value = Arc<[f64]>;
+    type Error = inputs::embeddings::EmbeddingCallError;
+
+    fn name(&self) -> &'static str {
+        "slow"
+    }
+
+    fn group(&self, _key: &Self::Key) {}
+
+    fn fetch<'a>(
+        &'a self,
+        _group: &'a (),
+        keys: &'a [Self::Key],
+    ) -> defra_core::thread_bounds::MaybeBoxFuture<'a, inputs::Answers<Self::Value, Self::Error>>
+    {
+        Box::pin(async move {
+            inputs::Network::sleep(&self.0, LATENCY).await;
+            Ok((0..keys.len())
+                .map(|_| Ok(Arc::from([1.0].as_slice())))
+                .collect())
+        })
+    }
+
+    fn retryable(&self, _error: &Self::Error) -> bool {
+        false
+    }
+
+    fn cache_bytes(&self, _key: &Self::Key, _value: &Self::Value) -> Option<usize> {
+        None
     }
 }
 
 #[test]
 fn every_window_of_a_wave_gets_its_own_deadline() {
-    let url = slow_provider();
-    let service = embeddings_with_deadline(DEADLINE);
-    let requests: Vec<_> = (0..TEXTS)
-        .map(|index| {
-            PreparedInputRequest::new(
-                PreparedInputKind::Embedding,
-                serde_json::to_vec(&json!({
-                    "provider": "openai", "url": url, "model": "windows",
-                    "api_key": "", "text": format!("text {index}"),
-                }))
-                .unwrap(),
-            )
-        })
-        .collect();
-    let requests: Vec<_> = requests.iter().collect();
-    let answers = workers::block_on(resolve_in_windows(&service, None, &requests))
-        .unwrap()
-        .unwrap();
-    assert_eq!(answers.len(), TEXTS);
+    edge::testing::paused(|edge| async move {
+        let service = inputs::Service::new(
+            SlowProvider(edge.clone()),
+            inputs::Config {
+                deadline: DEADLINE,
+                max_batch: crate::remote_inputs::EMBEDDING_BATCH_SIZE,
+                flights_per_group: crate::remote_inputs::EMBEDDING_FLIGHTS,
+                ..inputs::Config::default()
+            },
+            inputs::Runtime::edge(edge),
+        );
+        let requests = embedding_requests(TEXTS, "windows");
+        let request_refs: Vec<_> = requests.iter().collect();
+        let started = inputs::Stopwatch::start();
+        let answers = resolve_with(&service, None, &request_refs).await.unwrap();
+        assert_eq!(answers.len(), TEXTS);
+        let elapsed = Duration::from_micros(started.elapsed_micros());
+        assert!(
+            elapsed >= DEADLINE,
+            "the wave outlasted one deadline and still got every vector: {elapsed:?}"
+        );
+    });
 }
 
 /// An embedding source answered in the caller's own task, so no socket is
