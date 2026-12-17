@@ -327,6 +327,10 @@ pub struct DB {
     document_projector: regolith::sync::OnceCell<Arc<crate::document_projection::BoundProjection>>,
     /// The actor and document ACP the installed projector was bound to.
     projection_binding: regolith::sync::OnceCell<ProjectionBinding>,
+    /// Where the DID a replicated genesis may address comes from once the
+    /// host follows the node's identity; without one, the projector's DID
+    /// (`proofs/tla/GenesisReceiver.tla`).
+    genesis_receiver: regolith::sync::Atom<Option<Arc<dyn crate::GenesisReceiver>>>,
     /// Event bus for subscription notifications.
     event_bus: Option<Arc<dyn Bus>>,
     /// Lens transform store for schema migrations: `committed_lenses`, as a
@@ -563,6 +567,7 @@ impl DB {
             schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
+            genesis_receiver: regolith::sync::Atom::new(None),
             event_bus: None,
             lens_store,
             committed_lenses,
@@ -1072,6 +1077,25 @@ impl DB {
         Ok(())
     }
 
+    /// Take the DID a replicated genesis must address from `receiver` from
+    /// now on, so it follows the host's own record of the node's identity:
+    /// one value, read by the merge and by the host alike.
+    pub fn follow_genesis_receiver(&self, receiver: Arc<dyn crate::GenesisReceiver>) {
+        self.genesis_receiver.store(Some(receiver));
+    }
+
+    /// The DID a replicated genesis must address to grant this node its
+    /// initial reader, read once per merge attempt: the followed receiver's,
+    /// or else the projector's.
+    pub(crate) fn genesis_receiver(&self) -> Option<identity::Did> {
+        match self.genesis_receiver.load_clone() {
+            Some(receiver) => receiver.receiver_did(),
+            None => self
+                .projection_binding()
+                .map(|binding| binding.node_did.clone()),
+        }
+    }
+
     /// Answer a wave of the projector's remote inputs at the network edge, as
     /// `context`'s acting identity, keeping prepared authorities in `memo`
     /// for the next attempt.
@@ -1099,6 +1123,9 @@ impl DB {
         let Some(projector) = self.document_projector.get() else {
             return Ok(());
         };
+        if !projector.projector.projects_documents() {
+            return Ok(());
+        }
         // Actorless: the projection and its prepared inputs act as the node
         // the projector was bound to.
         let context = defra_core::RequestContext::default();

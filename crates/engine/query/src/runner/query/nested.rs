@@ -71,7 +71,7 @@ where
         // onto the root collection through relation foreign keys.
         let precompute_fulltext_start = Instant::now();
         let fts_scores = self
-            .precompute_fulltext_scores(select, fetcher, &collections_map)
+            .precompute_fulltext_scores(select, fetcher, &collections_map, identity.as_ref())
             .await?;
         profile.precompute_fulltext_elapsed = precompute_fulltext_start.elapsed();
 

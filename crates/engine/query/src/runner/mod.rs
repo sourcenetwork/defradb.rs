@@ -684,6 +684,28 @@ where
         Ok(readable)
     }
 
+    /// What hides `collection`'s documents from `identity`: the same
+    /// decision a plan's permission filter makes for a row of it, for the
+    /// reads that happen outside a plan. `None` when nothing hides any.
+    pub(crate) fn read_gate(
+        &self,
+        identity: Option<&Did>,
+        collection: &CollectionVersion,
+    ) -> Option<crate::plan::ReadGate> {
+        crate::plan::ReadGate::new(
+            crate::plan::AcpRead::bind(
+                &self.acp,
+                identity.cloned(),
+                self.context().dac_bypass(),
+                self.context().strict_access_reads(),
+                collection,
+            ),
+            self.app_read_check(identity.cloned(), collection),
+            self.acp_registration_projection.clone(),
+            self.retry_inputs.clone(),
+        )
+    }
+
     pub(crate) fn app_read_check(
         &self,
         identity: Option<Did>,

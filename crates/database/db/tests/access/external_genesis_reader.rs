@@ -29,7 +29,7 @@ impl DocumentMutationProjector for Host {
         _resource: &str,
     ) -> Option<GenesisReadAccess> {
         match collection {
-            "Records" | "Mutable" => Some(GenesisReadAccess::AddressedBy("addressee")),
+            "Records" | "Mutable" => Some(GenesisReadAccess::AddressedBy("addressee".to_owned())),
             "Board" => Some(GenesisReadAccess::Public),
             _ => None,
         }
