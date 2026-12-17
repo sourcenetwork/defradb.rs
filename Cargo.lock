@@ -2567,9 +2567,11 @@ dependencies = [
  "ciborium",
  "defra-core",
  "document",
+ "mantra-macros",
  "proptest",
  "rapidhash",
  "schema",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]

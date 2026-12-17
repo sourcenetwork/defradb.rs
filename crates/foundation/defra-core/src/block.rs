@@ -17,8 +17,8 @@ pub use crate::block_delta::{
     ChunkOfDelta, ChunkedFieldDelta, CollectionDefinitionDeltaPayload, CollectionDeltaPayload,
     CollectionSetDeltaPayload, CompositeDeltaPayload, CounterDeltaPayload, CustomDeltaPayload,
     FieldDefinitionDeltaPayload, ImmutableDeltaPayload, JsonDeltaPayload, LwwDeltaPayload,
-    TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta, DEFAULT_SPLITTER_VERSION,
-    IMMUTABLE_LINK_NAME,
+    SetDeltaPayload, TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta,
+    DEFAULT_SPLITTER_VERSION, IMMUTABLE_LINK_NAME,
 };
 
 // Re-export signature/encryption types
@@ -322,6 +322,10 @@ pub enum CrdtDelta {
     #[serde(rename = "json")]
     Json(JsonDeltaPayload),
 
+    /// Set delta (Rust-only)
+    #[serde(rename = "set")]
+    Set(SetDeltaPayload),
+
     /// Custom CRDT delta (Rust-only)
     #[serde(rename = "custom")]
     Custom(CustomDeltaPayload),
@@ -361,6 +365,7 @@ impl CrdtDelta {
             CrdtDelta::Counter(d) => (&d.field_name, d.priority, &d.collection_version_id, &d.data),
             CrdtDelta::Text(d) => (&d.field_name, d.priority, &d.collection_version_id, &d.data),
             CrdtDelta::Json(d) => (&d.field_name, d.priority, &d.collection_version_id, &d.data),
+            CrdtDelta::Set(d) => (&d.field_name, d.priority, &d.collection_version_id, &d.data),
             CrdtDelta::Custom(d) => (&d.field_name, d.priority, &d.collection_version_id, &d.data),
             _ => return None,
         };
@@ -379,6 +384,7 @@ impl CrdtDelta {
             CrdtDelta::Counter(d) => Some(&mut d.data),
             CrdtDelta::Text(d) => Some(&mut d.data),
             CrdtDelta::Json(d) => Some(&mut d.data),
+            CrdtDelta::Set(d) => Some(&mut d.data),
             CrdtDelta::Custom(d) => Some(&mut d.data),
             _ => None,
         }
@@ -393,6 +399,7 @@ impl CrdtDelta {
             CrdtDelta::Immutable(d) => d.priority,
             CrdtDelta::Text(d) => d.priority,
             CrdtDelta::Json(d) => d.priority,
+            CrdtDelta::Set(d) => d.priority,
             CrdtDelta::Custom(d) => d.priority,
             CrdtDelta::Collection(d) => d.priority,
             CrdtDelta::CollectionSet(d) => d.priority,
@@ -410,6 +417,7 @@ impl CrdtDelta {
             CrdtDelta::Immutable(d) => d.priority = priority,
             CrdtDelta::Text(d) => d.priority = priority,
             CrdtDelta::Json(d) => d.priority = priority,
+            CrdtDelta::Set(d) => d.priority = priority,
             CrdtDelta::Custom(d) => d.priority = priority,
             CrdtDelta::Collection(d) => d.priority = priority,
             CrdtDelta::CollectionSet(d) => d.priority = priority,
@@ -430,6 +438,7 @@ impl CrdtDelta {
             CrdtDelta::Immutable(d) => Some(&d.collection_version_id),
             CrdtDelta::Text(d) => Some(&d.collection_version_id),
             CrdtDelta::Json(d) => Some(&d.collection_version_id),
+            CrdtDelta::Set(d) => Some(&d.collection_version_id),
             CrdtDelta::Custom(d) => Some(&d.collection_version_id),
             CrdtDelta::Collection(d) => Some(&d.collection_version_id),
             CrdtDelta::CollectionSet(_) => None,

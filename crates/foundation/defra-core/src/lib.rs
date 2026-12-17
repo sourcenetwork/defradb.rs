@@ -49,9 +49,9 @@ pub use block::{
     CollectionDefinitionDeltaPayload, CollectionDeltaPayload, CollectionSetDeltaPayload,
     CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta, CustomDeltaPayload, DAGLink,
     DocumentStatus, Encryption, FieldDefinitionDeltaPayload, ImmutableDeltaPayload,
-    JsonDeltaPayload, LwwDeltaPayload, Signature, SignatureHeader, SignatureType, TextDeltaPayload,
-    VectorEmbeddingDelta, VectorIndexDimensionsDelta, DAG_CBOR_CODEC, DEFAULT_SPLITTER_VERSION,
-    IMMUTABLE_LINK_NAME, SHA2_256_CODE,
+    JsonDeltaPayload, LwwDeltaPayload, SetDeltaPayload, Signature, SignatureHeader, SignatureType,
+    TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta, DAG_CBOR_CODEC,
+    DEFAULT_SPLITTER_VERSION, IMMUTABLE_LINK_NAME, SHA2_256_CODE,
 };
 pub use collection::collection_short_id;
 pub use commit_outcome::CommitOutcome;

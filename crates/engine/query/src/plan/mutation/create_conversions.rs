@@ -1,7 +1,7 @@
 //! JSON-to-NormalValue conversion utilities for document mutations.
 
 use chrono::{DateTime, FixedOffset, Utc};
-use schema::{FieldKind, ScalarArrayKind, ScalarKind};
+use schema::{CType, FieldDescription, FieldKind, ScalarArrayKind, ScalarKind};
 use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
@@ -121,6 +121,28 @@ pub fn json_to_normal_value_with_kind(
     field_kind: Option<&FieldKind>,
 ) -> Result<document::NormalValue> {
     json_to_normal_value_with_kind_and_time(value, field_kind, None)
+}
+
+/// Convert a JSON value for `field`. A set field falls back to the value's
+/// schema-free shape when the generic array conversion refuses it, so the set
+/// CRDT reports the refusal in its own terms.
+pub fn json_to_normal_value_for_field(
+    value: &JsonValue,
+    field: Option<&FieldDescription>,
+    request_time: Option<DateTime<FixedOffset>>,
+) -> Result<document::NormalValue> {
+    match json_to_normal_value_with_kind_and_time(
+        value,
+        field.map(|field| &field.kind),
+        request_time,
+    ) {
+        Ok(value) => Ok(value),
+        Err(_) if field.is_some_and(|field| field.crdt_type == CType::Set) => {
+            document::encoding::json_to_normal_value(value.clone())
+                .map_err(|error| QueryError::execution(error.to_string()))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Convert a JSON value to a document NormalValue with schema-aware type coercion
@@ -253,7 +275,7 @@ fn array_date_time(
     if value == UTC_NOW {
         return Ok(utc_now(request_time));
     }
-    DateTime::parse_from_rfc3339(value).map_err(|_| {
+    document::rfc3339::parse_rfc3339_or_signed_year_utc(value).ok_or_else(|| {
         QueryError::execution(format!(
             "Invalid DateTime format '{}': expected RFC 3339 (e.g., '2024-01-15T10:30:00Z')",
             value
@@ -643,4 +665,16 @@ pub fn normal_value_to_json(value: &document::NormalValue) -> Result<JsonValue> 
             JsonValue::Null
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_time_array_accepts_the_signed_year_utc_spelling() {
+        let early = document::rfc3339::parse_rfc3339("0000-01-01T00:00:00+01:00").unwrap();
+        let text = document::encoding::format_time_rfc3339_nano(&early.to_utc().fixed_offset());
+        assert_eq!(array_date_time(&text, None).unwrap(), early);
+    }
 }

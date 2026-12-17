@@ -6,7 +6,7 @@ use crdt::Crdts;
 use document::{Document, FieldOp, NormalValue};
 use schema::FieldDescription;
 
-use super::create_conversions::json_to_normal_value_with_kind_and_time;
+use super::create_conversions::json_to_normal_value_for_field;
 use crate::error::{QueryError, Result};
 use crate::mapper::InputOp;
 use defra_core::json_crdt::{JsonEdit, JsonOp};
@@ -35,12 +35,12 @@ pub(super) fn named_op(
     op: &InputOp,
     request_time: Option<DateTime<FixedOffset>>,
 ) -> Result<FieldOp> {
-    let value = |json| {
-        json_to_normal_value_with_kind_and_time(json, field_def.map(|f| &f.kind), request_time)
-    };
+    let value = |json| json_to_normal_value_for_field(json, field_def, request_time);
     let op = match op {
         InputOp::Set(json) => FieldOp::Set(value(json)?),
         InputOp::Increment(json) => FieldOp::Increment(value(json)?),
+        InputOp::Add(json) => FieldOp::Add(value(json)?),
+        InputOp::Remove(json) => FieldOp::Remove(value(json)?),
         InputOp::Text(edits) => FieldOp::Edit(edits.clone()),
         InputOp::JsonDelete(paths) => FieldOp::Paths(
             paths
