@@ -160,6 +160,63 @@ fn fetch_slots_are_free_once_a_fetched_dag_merges() {
     .execute();
 }
 
+fn capture_users() -> Actions {
+    GetCollections {
+        collection_name: Some("Users".into()),
+        filtered: true,
+        common: Common {
+            capture: captures([
+                ("collection", "/collections/0/CollectionID"),
+                ("version", "/collections/0/VersionID"),
+            ]),
+            ..on("db0")
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.block_priority_reserved")]
+fn a_reserved_priority_push_is_refused_before_fetch() {
+    let mut actions = node("db0");
+    actions.extend([
+        capture_users(),
+        PushCommit {
+            target: "db0".into(),
+            collection_id: Text::reference("collection"),
+            version_id: Text::reference("version"),
+            fields: user_fields("Refused", 1),
+            priority: Some(u64::MAX),
+            expect_root_absent: true,
+            expected_error: Some("block priority u64::MAX has no successor".into()),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        SyncCounters {
+            at_most: counters(&[("pending_dag_fetch_slots/held", 0)]),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [] }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: actions.into_iter().map(Into::into).collect(),
+        client_types: Some(&[ClientType::InProcess]),
+        ..Default::default()
+    }
+    .execute();
+}
+
 /// A peer pushes a document's signed composite alone, so the node holds the
 /// root but not the blocks it links and keeps a pending fetch for the rest.
 /// Every slot that fetch holds names the pushing peer, and no other peer, in
@@ -167,38 +224,9 @@ fn fetch_slots_are_free_once_a_fetched_dag_merges() {
 #[test]
 #[mantra_macros::req_test("defra.net.sync.fetch_slots.owner")]
 fn a_held_slot_names_the_peer_whose_root_it_serves() {
-    let actions: Vec<Actions> = vec![
-        NewNode {
-            network: true,
-            common: on("db0"),
-            ..Default::default()
-        }
-        .into(),
-        AddCollection {
-            sdl: SDL.into(),
-            common: on("db0"),
-            ..Default::default()
-        }
-        .into(),
-        WaitForPeersEvents {
-            start: true,
-            common: on("db0"),
-            ..Default::default()
-        }
-        .into(),
-        GetCollections {
-            collection_name: Some("Users".into()),
-            filtered: true,
-            common: Common {
-                capture: captures([
-                    ("collection", "/collections/0/CollectionID"),
-                    ("version", "/collections/0/VersionID"),
-                ]),
-                ..on("db0")
-            },
-            ..Default::default()
-        }
-        .into(),
+    let mut actions = node("db0");
+    actions.extend([
+        capture_users(),
         PushCommit {
             target: "db0".into(),
             collection_id: Text::reference("collection"),
@@ -223,7 +251,7 @@ fn a_held_slot_names_the_peer_whose_root_it_serves() {
             ..Default::default()
         }
         .into(),
-    ];
+    ]);
     TestCase {
         id: integration_test::scenario_id!(),
         actions: actions.into_iter().map(Into::into).collect(),

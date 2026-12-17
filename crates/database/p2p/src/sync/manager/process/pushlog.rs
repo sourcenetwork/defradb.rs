@@ -412,6 +412,11 @@ where
             return Err(p2p_err);
         }
 
+        // A head with no successor can never pass merge validation. Refuse
+        // it before acknowledging ownership or fetching missing children.
+        if head_priority == Some(u64::MAX) {
+            return Err(Error::UnadvanceablePriority);
+        }
         // An unrelated unreadable root must not veto a retained head's
         // registration attempt. Only the store can confirm its paid slot.
         // A confirmed waiter still follows the live path below.
@@ -1188,6 +1193,28 @@ pub(super) mod tests {
         let bytes = block.to_dag_cbor().expect("encode composite block");
         let cid = block.generate_cid().expect("generate composite cid");
         (cid, bytes)
+    }
+
+    #[nuclei::test]
+    #[mantra_macros::req_test("defra.document.block_priority_reserved")]
+    async fn a_reserved_priority_head_is_refused_before_storage() {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let peer_state = Arc::new(PeerStateTracker::new());
+        let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+        let (root, bytes) = composite_with_priority(u64::MAX, "name");
+        let msg = make_broadcast("doc123", root, bytes, "collection1");
+
+        let result = manager
+            .process_pushlog(&msg, Some("peer-1"), true, None)
+            .await;
+
+        assert!(
+            matches!(result, Err(Error::UnadvanceablePriority)),
+            "{result:?}"
+        );
+        assert!(!manager.blockstore.has(&root).await.unwrap());
+        assert_eq!(manager.pending_dag_count(), 0);
     }
 
     /// A head retires its scope's current head only when it links it as a
