@@ -462,6 +462,7 @@ async fn duplicate_continuation_batch_completes_only_after_final_turn() {
 }
 
 #[nuclei::test(start_paused = true)]
+#[mantra_macros::req_test("defra.net.sync.quarantine.status")]
 async fn rejected_continuation_releases_slot_and_quarantines_without_marking() {
     let (blockstore, pending) = stores();
     let root = seed(&blockstore, &pending, "long-history").await;

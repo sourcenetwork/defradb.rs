@@ -784,6 +784,9 @@ where
             };
             let field_block = Block::from_dag_cbor(&bytes)
                 .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
+            if field_block.delta.priority() == u64::MAX {
+                return Err(MergeError::UnadvanceablePriority);
+            }
             if field_block.encryption.is_some() {
                 return Ok(LateChunkRead::Encrypted);
             }
