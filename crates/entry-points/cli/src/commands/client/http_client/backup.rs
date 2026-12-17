@@ -284,18 +284,25 @@ async fn chain_body(
 ) -> Result<db::backup::ChainSpool> {
     let corrupt = |error: db::Error| Error::CheckFailed(error.to_string());
     let mut spool = db::backup::ChainSpool::temp().await.map_err(corrupt)?;
-    let headers = db::backup::read_headers(parents).await.map_err(corrupt)?;
+    // Open each file once: its checked header and the entries framed below
+    // come from the same handle, so replacing a path after the check cannot
+    // send a different parent (`defra.backup.car.incremental.parent`).
+    let chain = db::backup::read_chain(parents).await.map_err(corrupt)?;
     let chain_request = db::backup::ChainRequest {
         request: serde_json::to_value(request)?,
-        parents: headers.iter().map(db::backup::ParentHeader::from).collect(),
+        parents: chain
+            .headers
+            .iter()
+            .map(db::backup::ParentHeader::from)
+            .collect(),
     };
     db::backup::write_request(&mut spool, &serde_json::to_vec(&chain_request)?)
         .await
         .map_err(corrupt)?;
     // Each file's entries are sent apart, so a document's state is the last
     // entry for it along them (`defra.backup.car.incremental.contents`).
-    for parent in parents {
-        db::backup::write_file(parent, &mut spool)
+    for source in &chain.sources {
+        db::backup::write_source(source.as_ref(), &mut spool)
             .await
             .map_err(corrupt)?;
     }

@@ -1151,6 +1151,46 @@ fn a_plaintext_update_and_purge_does_not_rewrite_an_inherited_key() {
     .unwrap();
 }
 
+/// A parent path replaced after `read_chain` checked its header cannot change
+/// the entries the export compares against: the source reads the open handle
+/// whose header was checked, not a newly opened path.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental.contents")]
+fn a_replaced_parent_path_cannot_change_the_checked_chain() {
+    workers::block_on(async {
+        let (_, database, runner) = node_in(
+            "type User { name: String }",
+            db::DbOptions::new().with_development(true),
+        )
+        .await;
+        let ada = super::backup_export::add_user(&runner, "Ada").await;
+        let original = export(&database, false).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("parent.car");
+        std::fs::write(&path, &original).unwrap();
+        let chain = db::backup::read_chain(&[path.clone()]).await.unwrap();
+
+        // The node changes and the path is atomically replaced by a full
+        // backup of the new state: replacing it after the check must not swap
+        // the parent.
+        rename(&runner, &ada, "Ada Lovelace").await;
+        let replacement = export(&database, false).await.unwrap();
+        let replacement_path = directory.path().join("replacement.car");
+        std::fs::write(&replacement_path, &replacement).unwrap();
+        std::fs::rename(&replacement_path, &path).unwrap();
+
+        let file = incremental(&database, chain).await;
+        let named = doc_entries(&file);
+        assert!(
+            named
+                .iter()
+                .any(|(id, heads)| id == &ada && !heads.is_empty()),
+            "the update is written against the checked parent ({named:?})"
+        );
+    })
+    .unwrap();
+}
+
 /// A compact writes signature and encryption metadata leaves as they are: they
 /// are not CRDT blocks and decoding them as one would refuse the chain
 /// (`defra.backup.car.compact`).

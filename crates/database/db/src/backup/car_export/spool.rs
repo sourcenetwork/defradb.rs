@@ -46,12 +46,6 @@ const MAX_FRAME: usize = MAX_RECORD + 1;
 /// so a chain of them keeps each file's range apart.
 pub async fn write_file(path: &Path, sink: &mut dyn super::emit::Emit) -> crate::Result<()> {
     frame(sink, FILE, &[]).await?;
-    write_entries(path, sink).await
-}
-
-/// Writes the entries of the parent file at `path` as frames to `sink`: what a
-/// node spools after a file's boundary.
-async fn write_entries(path: &Path, sink: &mut dyn super::emit::Emit) -> crate::Result<()> {
     let mut file = FileCursor::open(path).await?;
     while let Some(event) = file.next().await? {
         match event {
@@ -64,6 +58,35 @@ async fn write_entries(path: &Path, sink: &mut dyn super::emit::Emit) -> crate::
                 frame(sink, COLL, &bytes).await?;
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Writes the entries of an already-checked source to `sink` as frames: its
+/// boundary, then its entries, from the same open handle the source was
+/// checked from, so a path replaced after the check cannot change the body.
+pub async fn write_source(
+    source: &dyn super::chain::ChainSource,
+    sink: &mut dyn super::emit::Emit,
+) -> crate::Result<()> {
+    frame(sink, FILE, &[]).await?;
+    let mut docs = source.docs();
+    while let Some(entry) = docs.next().await? {
+        match entry {
+            super::chain::ChainEntry::Doc(doc) => {
+                let bytes = Record::Doc(doc).encode().map_err(BackupError::from)?;
+                frame(sink, DOC, &bytes).await?;
+            }
+            super::chain::ChainEntry::Coll {
+                collection_id,
+                heads,
+            } => {
+                let bytes = Record::Coll(car::CollRecord::new(collection_id, heads))
+                    .encode()
+                    .map_err(BackupError::from)?;
+                frame(sink, COLL, &bytes).await?;
+            }
         }
     }
     Ok(())
