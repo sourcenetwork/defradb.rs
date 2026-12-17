@@ -23,7 +23,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "View group merge (#3647 stage 2)",
-        name: "guarded_keeps_winner / guarded_served_same / guarded_nonempty / guarded_removed_reason / guarded_keeps_uncovered / guarded_idempotent / issue_example_covered / as_written_empties",
+        name: "guarded_keeps_winner / guarded_served_same / guarded_nonempty / guarded_removed_reason / guarded_keeps_uncovered / guarded_idempotent / issue_example_covered / late_drain_covered / late_drain_winner_kept / as_written_empties",
         axis: Lean,
         anchor: "crates/engine/storage/src/backends/regolith/merge/head_set.rs fold; crates/database/db/src/view/",
         model_ref: "ViewCoveredHeads (lake build)",

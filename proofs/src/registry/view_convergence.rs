@@ -41,10 +41,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // Equivalent heads are not split, covered heads are not served, and
         // an output other than the merged one shows as a split.
         family: "View convergence",
-        name: "EquivalentNotSplit / CoveredNeverKept / SplitVisible",
+        name: "EquivalentNotSplit / CoveredNeverKept / SplitVisible / ServedStays: the covered-head rule never removes the served head",
         axis: Tla,
         anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache",
-        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Green_Counter,Red_EquivalentCountedSplit,Red_CoveredKept,Red_CounterEqualRootsHideSplit,Red_ValueLeaf,Red_SettledReachable_Counter}.cfg",
+        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Green_Counter,Red_EquivalentCountedSplit,Red_CoveredKept,Red_CoverNoBeats,Red_CounterEqualRootsHideSplit,Red_ValueLeaf,Red_SettledReachable_Counter}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
