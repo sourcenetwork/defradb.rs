@@ -736,6 +736,13 @@ pub(crate) fn genesis_read_access(
         .and_then(|projector| projector.genesis_read_access(collection, policy, resource)))
 }
 
+/// The node's identity as its host records it: the DID a replicated genesis
+/// must address to grant this node its initial reader, or none while the
+/// node has no identity. Read once per merge attempt.
+pub trait GenesisReceiver: Send + Sync {
+    fn receiver_did(&self) -> Option<Did>;
+}
+
 /// Whether this transaction has a projector that projects document changes.
 ///
 /// A projector that only answers [`DocumentMutationProjector::genesis_read_access`]

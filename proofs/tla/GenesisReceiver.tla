@@ -2,22 +2,27 @@
 \* The story. A C host starts a node with `genesis_readers`, so a replicated
 \* document whose genesis names this node's DID grants that DID the initial
 \* reader. The host may change the node's identity while the node runs
-\* (`defra_node_set_identity`), from one DID to another or to none at all.
+\* (`defra_node_set_identity`), from one DID to another or to none at all, and
+\* may make two such calls at once from two threads: nothing orders them.
 \* Meanwhile replicated documents arrive and are merged: each merge attempt
 \* reads the DID a genesis must name (the receiver), and commits the grant if
 \* its genesis names that DID. A merge may conflict and run again.
 \*
-\* What must never happen: once the host's change has completed, a merge that
-\* reads the receiver still grants the DID the node no longer has, or misses
-\* the DID it has now; a cleared identity is still granted; a merge grants a
-\* DID other than the one it read; a retry decides with a receiver read
-\* before it ran again.
+\* What must never happen: once every call has returned, the receiver differs
+\* from the identity the host sees; a merge that read the receiver with no call
+\* in flight grants an identity the node no longer has, misses the one it has,
+\* or grants a cleared identity; a merge grants a DID other than the one it
+\* read; a retry decides with a receiver read before it ran again.
 \*
-\* The code: `DB::set_genesis_receiver` and `DB::genesis_receiver` in
-\* `crates/database/db/src/database/mod.rs`, read by `receiver_did` in
-\* `crates/database/db/src/merge/merge_handler/composite_fields.rs`, and set by
+\* The code keeps one value: the database reads the receiver from the host's
+\* own identity record (`IdentityReceiver` in
+\* `crates/entry-points/ffi/src/state/identity.rs`, installed by
+\* `DB::follow_genesis_receiver` and read by `DB::genesis_receiver` in
+\* `crates/database/db/src/database/mod.rs`, called from `receiver_did` in
+\* `crates/database/db/src/merge/merge_handler/composite_fields.rs`), and
 \* `defra_node_set_identity` in `crates/entry-points/ffi/src/acp/identity.rs`
-\* before it swaps the node's identity.
+\* swaps that record in one step. So a call is one step here. The "twostores"
+\* bug models the earlier design, a separate receiver stored before the swap.
 EXTENDS Naturals
 
 \* Bug names the one guard a RED configuration breaks; "none" breaks nothing.
@@ -27,32 +32,41 @@ CONSTANT Bug
 DIDs == {"a", "b"}
 \* Every value the identity or the receiver can hold.
 Holders == DIDs \cup {"nobody"}
+\* Two host threads that may each be inside defra_node_set_identity.
+Calls == {"c1", "c2"}
 \* Two replicated documents: one whose genesis names "a", one naming "b".
 Docs == {"toA", "toB"}
 \* The DID each document's immutable addressed field names.
 Address(d) == IF d = "toA" THEN "a" ELSE "b"
 
-\* identity: the node's identity in the FFI state, what defra_node_identity reports.
-\* receiver: the DID the database holds for genesis grants (the Atom).
-\* busy: a defra_node_set_identity call has stored the receiver but not yet
-\*   swapped the identity; it has not returned to the host.
-\* target: the identity that call is setting.
-\* changes: how many identity changes happened, bounded to keep the model small.
+\* identity: the node's identity record, what defra_node_identity reports.
+\* receiver: the DID a merge reads. In the code it is the same record; the
+\*   model keeps it apart so the RED configurations can split them.
+\* call: where each host thread is: "out" of the call, or "half" way through
+\*   (only the "twostores" bug has a half-way point).
+\* target: the identity each thread's call is setting.
+\* changes: how many calls started, bounded to keep the model small.
 \* phase: where each document's merge is: not started, read, or committed.
 \* seen: the receiver each merge attempt read.
-\* stable: whether that read happened with no identity change in flight.
+\* stable: whether that read happened with no call in flight.
 \* expected: the node's identity at that read.
 \* granted: whether the merge committed a reader grant for its document.
 \* retries: how many times each merge ran again, bounded.
-VARIABLES identity, receiver, busy, target, changes, phase, seen, stable, expected, granted, retries
+VARIABLES identity, receiver, call, target, changes, phase, seen, stable, expected, granted, retries
 
 \* Every variable, for stuttering steps.
-vars == <<identity, receiver, busy, target, changes, phase, seen, stable, expected, granted, retries>>
+vars == <<identity, receiver, call, target, changes, phase, seen, stable, expected, granted, retries>>
 
-\* The node starts as "a"; its projector binds "a" as the receiver. No merge ran.
+\* The variables the host's calls change.
+hostVars == <<identity, receiver, call, target, changes>>
+\* The variables the merges change.
+mergeVars == <<phase, seen, stable, expected, granted, retries>>
+
+\* The node starts as "a", and the receiver reads "a". No call, no merge ran.
 Init == /\ identity = "a" /\ receiver = "a" /\ changes = 0
-        \* No identity change is in flight.
-        /\ busy = FALSE /\ target = "a"
+        \* Both host threads are outside any call.
+        /\ call = [c \in Calls |-> "out"] /\ target = [c \in Calls |-> "a"]
+        \* No merge has started.
         /\ phase = [d \in Docs |-> "idle"]
         \* Nothing was read yet.
         /\ seen = [d \in Docs |-> "nobody"]
@@ -65,26 +79,39 @@ Init == /\ identity = "a" /\ receiver = "a" /\ changes = 0
         \* No merge ran again yet.
         /\ retries = [d \in Docs |-> 0]
 
-\* The host starts changing the identity to `to`, and the call first stores the
-\* receiver. The "frozen" bug never stores it: the receiver stays at startup's.
-Begin(to) == /\ ~busy /\ changes < 2 /\ to # identity
-             \* Store the receiver, unless the bug keeps the startup binding.
-             /\ receiver' = IF Bug = "frozen" THEN receiver ELSE to
-             \* The call has not returned yet; it remembers where it is going.
-             /\ busy' = TRUE /\ target' = to
-             \* One more change counted.
-             /\ changes' = changes + 1
-             \* The identity itself and the merges are untouched by this step.
-             /\ UNCHANGED <<identity, phase, seen, stable, expected, granted, retries>>
+\* Whether some host thread is inside a call.
+Busy == \E c \in Calls : call[c] # "out"
 
-\* The call swaps the node's identity and returns to the host.
-Finish == /\ busy
-          \* The identity becomes the one the call was given.
-          /\ identity' = target
-          \* Nothing is in flight any more.
-          /\ busy' = FALSE
-          \* The receiver and the merges are untouched by this step.
-          /\ UNCHANGED <<receiver, target, changes, phase, seen, stable, expected, granted, retries>>
+\* Thread c calls defra_node_set_identity with `to`. Correctly, the call swaps
+\* the one record, so the identity and the receiver change together and the
+\* call returns. The "frozen" bug never moves the receiver off its startup
+\* value. The "twostores" bug stores the receiver now and swaps the identity
+\* in a later step, leaving the call half done.
+Set(c, to) == /\ call[c] = "out" /\ changes < 3
+              \* One more call counted.
+              /\ changes' = changes + 1
+              \* Remember what this call sets.
+              /\ target' = [target EXCEPT ![c] = to]
+              \* The receiver moves to `to`, unless the bug froze it.
+              /\ receiver' = IF Bug = "frozen" THEN receiver ELSE to
+              \* With one record the identity moves in the same step.
+              /\ identity' = IF Bug = "twostores" THEN identity ELSE to
+              \* Only the two-store bug leaves the call half done.
+              /\ call' = [call EXCEPT ![c] = IF Bug = "twostores" THEN "half" ELSE "out"]
+              \* A call does not touch the merges.
+              /\ UNCHANGED mergeVars
+
+\* The "twostores" bug's second step: thread c swaps the identity it set and
+\* returns. Another thread's call may have run in between.
+Swap(c) == /\ call[c] = "half"
+           \* The identity becomes this call's target.
+           /\ identity' = target[c]
+           \* This thread is out of the call.
+           /\ call' = [call EXCEPT ![c] = "out"]
+           \* The receiver, targets and count are untouched by this step.
+           /\ UNCHANGED <<receiver, target, changes>>
+           \* A call does not touch the merges.
+           /\ UNCHANGED mergeVars
 
 \* A merge attempt of document d reads the receiver, once, in its transaction.
 Read(d) == /\ phase[d] = "idle"
@@ -92,12 +119,14 @@ Read(d) == /\ phase[d] = "idle"
            /\ phase' = [phase EXCEPT ![d] = "read"]
            \* Remember what it read.
            /\ seen' = [seen EXCEPT ![d] = receiver]
-           \* Note whether the host's change was settled at that moment.
-           /\ stable' = [stable EXCEPT ![d] = ~busy]
+           \* Note whether every call had returned at that moment.
+           /\ stable' = [stable EXCEPT ![d] = ~Busy]
            \* And which identity the node had then.
            /\ expected' = [expected EXCEPT ![d] = identity]
            \* Nothing else changes when a merge reads.
-           /\ UNCHANGED <<identity, receiver, busy, target, changes, granted, retries>>
+           /\ UNCHANGED <<granted, retries>>
+           \* A merge does not touch the host's record.
+           /\ UNCHANGED hostVars
 
 \* The attempt conflicts and runs again, reading the receiver anew. The
 \* "cached" bug keeps the receiver the first attempt read.
@@ -106,12 +135,14 @@ Retry(d) == /\ phase[d] = "read" /\ retries[d] < 1
             /\ retries' = [retries EXCEPT ![d] = retries[d] + 1]
             \* The new run reads the receiver again, unless the bug reuses the old read.
             /\ seen' = IF Bug = "cached" THEN seen ELSE [seen EXCEPT ![d] = receiver]
-            \* The new run notes whether a change was in flight now.
-            /\ stable' = [stable EXCEPT ![d] = ~busy]
+            \* The new run notes whether every call had returned now.
+            /\ stable' = [stable EXCEPT ![d] = ~Busy]
             \* And which identity the node has now.
             /\ expected' = [expected EXCEPT ![d] = identity]
-            \* The identity, receiver and grants are untouched by a retry.
-            /\ UNCHANGED <<identity, receiver, busy, target, changes, phase, granted>>
+            \* The phase and grants are untouched by a retry.
+            /\ UNCHANGED <<phase, granted>>
+            \* A merge does not touch the host's record.
+            /\ UNCHANGED hostVars
 
 \* The attempt commits: it grants the reader when the genesis names the DID it
 \* read. A cleared receiver names nobody, so it never matches. The "wrongdid"
@@ -123,25 +154,27 @@ Commit(d) == /\ phase[d] = "read"
              /\ granted' = [granted EXCEPT ![d] =
                               Bug = "wrongdid" \/ (seen[d] # "nobody" /\ Address(d) = seen[d])]
              \* Nothing else changes when a merge commits.
-             /\ UNCHANGED <<identity, receiver, busy, target, changes, seen, stable, expected, retries>>
+             /\ UNCHANGED <<seen, stable, expected, retries>>
+             \* A merge does not touch the host's record.
+             /\ UNCHANGED hostVars
 
-\* Identity changes and merges interleave in every order.
-Next == \/ \E to \in Holders : Begin(to)
-        \/ Finish
+\* Host calls and merges interleave in every order.
+Next == \/ \E c \in Calls, to \in Holders : Set(c, to)
+        \/ \E c \in Calls : Swap(c)
         \/ \E d \in Docs : Read(d) \/ Retry(d) \/ Commit(d)
 
 \* Steps may also wait.
 Spec == Init /\ [][Next]_vars
 
-\* When no change is in flight, the receiver is the node's identity.
-INV_ReceiverFollowsIdentity == ~busy => receiver = identity
+\* Once every call has returned, the receiver is the identity the host sees.
+INV_ReceiverFollowsIdentity == ~Busy => receiver = identity
 
 \* A merge grants only the DID its genesis names, and only if it read that DID.
 INV_GrantsWhatItRead == \A d \in Docs : granted[d] => (seen[d] # "nobody" /\ Address(d) = seen[d])
 
-\* A merge whose read happened with no change in flight decides with the
-\* node's identity at that read: it grants exactly a genesis naming that
-\* identity, never an identity the node no longer has, never a cleared one.
+\* A merge whose read happened with no call in flight decides with the node's
+\* identity at that read: it grants exactly a genesis naming that identity,
+\* never an identity the node no longer has, never a cleared one.
 INV_DecidesWithCurrentIdentity ==
     \A d \in Docs : (phase[d] = "done" /\ stable[d]) =>
         (granted[d] <=> (expected[d] # "nobody" /\ Address(d) = expected[d]))

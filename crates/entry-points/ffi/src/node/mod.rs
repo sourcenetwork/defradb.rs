@@ -14,7 +14,7 @@ use std::sync::Arc;
 use kovan::{Atom, AtomOption};
 
 use crate::ffi_entry;
-use crate::state::{NodeIdentity, NodeState, P2PState, NODES, TXNS};
+use crate::state::{IdentityReceiver, NodeIdentity, NodeState, P2PState, NODES, TXNS};
 use crate::target::{resolve_node, ERR_INVALID_HANDLE};
 use crate::try_ffi;
 use crate::types::{DefraNewNodeResult, DefraResult, NodeInitOptions};
@@ -108,7 +108,8 @@ pub(crate) async fn build_node_state(
     if let Some(key) = store_encryption_key {
         builder = builder.with_at_rest_encryption_key(*key);
     }
-    if !genesis_readers.is_empty() {
+    let follows_genesis_receiver = !genesis_readers.is_empty();
+    if follows_genesis_receiver {
         builder = builder.with_document_projector(genesis_readers.into_projector());
     }
     let links = match links {
@@ -134,10 +135,10 @@ pub(crate) async fn build_node_state(
             .p2p_system()
             .cloned()
             .map(|system| Arc::new(P2PState::new(system))),
-        node_identity: Atom::new(
+        node_identity: Arc::new(Atom::new(
             node.node_identity_did()
                 .map(|did| NodeIdentity::hold(did.to_owned())),
-        ),
+        )),
         signing_enabled,
         query_limits: node.query_limits(),
         se_encryption_key: searchable_encryption_key
@@ -146,6 +147,11 @@ pub(crate) async fn build_node_state(
         links,
         node: Arc::new(node),
     };
+    if follows_genesis_receiver {
+        state
+            .database
+            .follow_genesis_receiver(Arc::new(IdentityReceiver(state.node_identity.clone())));
+    }
     // The node holds the key now; the handle's state may go.
     drop(identity);
     if let Err(error) = state.sync_replicator_push_options() {

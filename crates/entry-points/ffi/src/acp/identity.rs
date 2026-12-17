@@ -52,7 +52,8 @@ pub unsafe fn defra_identity_new_from_bearer_token(
 /// Sets the node's identity, which signs the node's blocks when signing is
 /// enabled, to the one `identity_ptr` names; 0 clears it. On a node started
 /// with `genesis_readers`, a replicated document registered from then on
-/// grants its reader to this identity, and to nobody once it is cleared.
+/// grants its reader to this identity, and to nobody once it is cleared: the
+/// database reads the receiver from this same record (`IdentityReceiver`).
 #[no_mangle]
 pub extern "C" fn defra_node_set_identity(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
@@ -61,13 +62,7 @@ pub extern "C" fn defra_node_set_identity(node_ptr: usize, identity_ptr: usize) 
         // signing store, so the node's hold finds it even if the handle is
         // freed meanwhile.
         let identity = try_ffi!(resolve_identity_state(identity_ptr));
-        let receiver = match &identity {
-            Some(identity) => Some(try_ffi!(identity::Did::new(identity.did.clone())
-                .map_err(crate::Error::IdentityDid))),
-            None => None,
-        };
         let updated = NODES.get(node, |state| {
-            state.node.database().set_genesis_receiver(receiver);
             let replaced = state.node_identity.swap(
                 identity
                     .as_ref()
