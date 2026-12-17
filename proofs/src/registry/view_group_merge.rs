@@ -32,7 +32,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "View group merge (#3647 stage 2)",
-        name: "diff_suffices / listed_sound / unchanged_listed / full_merge / none_listable / unchecked_lists_unseen / value_leaf_lists_unseen_writes",
+        name: "diff_suffices / listed_sound / unchanged_listed / full_merge / none_listable / unchecked_lists_unseen / value_leaf_lists_unseen_writes / history_included / drain_adds_nothing",
         axis: Lean,
         anchor: "crates/foundation/prolly/src/diff.rs diff; crates/database/db/src/view/",
         model_ref: "ViewGroupMergePrecondition (lake build)",

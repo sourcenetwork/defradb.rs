@@ -20,10 +20,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // running the view, and a refresh writes nothing a current head's
         // history already has.
         family: "View convergence",
-        name: "Convergence / MergedOutput under All scope and user refreshes: admission owes nothing for an All-scope view, and a refresh whose root a current head's history has writes nothing",
+        name: "Convergence / MergedOutput under All scope and user refreshes: admission owes nothing for an All-scope view, and a refresh or drain whose root a current head's history has writes nothing, so a late drain is never served (LateNeverServed)",
         axis: Tla,
         anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache",
-        model_ref: "MC_ViewConvergence_{Green_AllSynced,Green_AllOneWay,Green_AllSplit,Green_SingleRefresh,Red_RefreshOverwrites,Red_SettledReachable_All}.cfg",
+        model_ref: "MC_ViewConvergence_{Green_AllSynced,Green_AllOneWay,Green_AllSplit,Green_SingleRefresh,Red_RefreshOverwrites,Red_LateDrain,Red_SettledReachable_All}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

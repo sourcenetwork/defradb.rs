@@ -9,6 +9,13 @@ then equal to that of an ancestor version. #3647 ("Equivalent group versions")
 says the node writes a new version on its current head rather than reusing the
 ancestor, because reusing it would move the head back in its own history.
 
+Under head-hash leaves a returned state has a new root, since the changes
+that brought it back are new writes with new CIDs; the root equals an
+ancestor's only when the node holds exactly that ancestor's changes. A drain
+or refresh in that case writes nothing, as the head already includes it
+(`ViewGroupMergePrecondition.drain_adds_nothing`). The rule here is for a root
+that does come back, as under the value leaves #3647 had before.
+
 Who acts: a node writing a group's next version. What can happen: the new
 member root equals the root of an older version of the group. What must never
 happen: the node's head goes back to an ancestor, so that every other node,
