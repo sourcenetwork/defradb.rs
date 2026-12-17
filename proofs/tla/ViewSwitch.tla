@@ -281,7 +281,10 @@ Refresh ==
   /\ refLeft > 0 /\ active # "none"
   /\ refLeft' = refLeft - 1
   /\ IF vg.b # 0
-       \* A switch of the active definition runs: the refresh joins it.
+       \* A switch of the active definition runs: the refresh joins it, for
+       \* every scope. An All-scope view queues no follow-up here, unlike on a
+       \* maintaining node: this peer holds no sources, so no write of its own
+       \* can be missing from the running pull.
        THEN UNCHANGED <<vg, nextGen, gdef, status, origin, gauge>>
        \* Otherwise a new generation of the active definition is built by a full pull.
        ELSE /\ nextGen <= G
