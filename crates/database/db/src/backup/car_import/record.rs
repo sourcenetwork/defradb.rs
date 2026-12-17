@@ -7,11 +7,13 @@
 //! backup's parents are looked up by trailer CID
 //! (`defra.backup.car.incremental.parent`).
 //!
-//! While it runs, an import marks each document it creates, under its
-//! backup's header CID: the genesis before any of the document's blocks is
-//! stored, the DocID once it is known. A relationship is restored only on a
-//! document so marked (`defra.backup.car.import.access_control`), and a run
-//! after one cut short still knows the documents the first run created.
+//! While it runs, an import marks each document and collection it creates,
+//! under its backup's header CID, with the caller's identity as the mark's
+//! value: the genesis before any of the document's blocks is stored, the
+//! DocID once it is known, and the collection when it is activated. A
+//! relationship is restored only on an object so marked for the same caller
+//! (`defra.backup.car.import.access_control`), and a run by that caller
+//! after one cut short still knows what the first run created.
 
 use std::sync::Arc;
 
@@ -49,6 +51,13 @@ pub(super) fn collection_mark(header: &Cid, collection_id: &str) -> Vec<u8> {
     format!("{CREATED}{header}/collection/{collection_id}").into_bytes()
 }
 
+/// The value a created mark carries: the identity of the import's caller,
+/// empty when the caller has none. Only a later run by the same identity
+/// treats what the mark names as its own creation.
+pub(super) fn caller_value(caller: &RequestContext) -> Vec<u8> {
+    caller.identity().unwrap_or_default().as_bytes().to_vec()
+}
+
 /// The trailer CID the backup whose header is `header` was imported whole
 /// with, if it was.
 pub(super) async fn imported(database: &Arc<DB>, header: &Cid) -> crate::Result<Option<Cid>> {
@@ -75,13 +84,24 @@ pub(super) async fn imported_trailer(database: &Arc<DB>, trailer: &Cid) -> crate
 }
 
 /// Whether the backup `header` created the document whose genesis is
-/// `genesis`, in an earlier run of its import.
+/// `genesis`, for `caller`, in an earlier run of its import.
 pub(super) async fn has_genesis_mark(
     database: &Arc<DB>,
     header: &Cid,
     genesis: &Cid,
+    caller: &RequestContext,
 ) -> crate::Result<bool> {
-    has(database, genesis_mark(header, genesis)).await
+    let key = genesis_mark(header, genesis);
+    let expected = caller_value(caller);
+    let txn = database.new_txn(true).await?;
+    let found = async {
+        Ok::<_, crate::Error>(
+            txn.systemstore()?.get(&key).await?.as_deref() == Some(expected.as_slice()),
+        )
+    }
+    .await;
+    let _ = txn.discard();
+    found
 }
 
 async fn has(database: &Arc<DB>, key: Vec<u8>) -> crate::Result<bool> {

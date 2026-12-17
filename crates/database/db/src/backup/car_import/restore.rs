@@ -416,7 +416,7 @@ impl Restore {
             self.marks.push(record::genesis_mark(&header, genesis));
             return Ok(true);
         }
-        record::has_genesis_mark(&self.database, &header, genesis).await
+        record::has_genesis_mark(&self.database, &header, genesis, &self.caller).await
     }
 
     /// A block, checked against its signature and held for its stage.
@@ -779,8 +779,9 @@ impl Restore {
                         encstore.set(&cid.to_bytes(), bytes).await?;
                     }
                     let systemstore = txn.systemstore()?;
+                    let mark_value = record::caller_value(&caller);
                     for mark in marks.iter() {
-                        systemstore.set(mark, &[]).await?;
+                        systemstore.set(mark, &mark_value).await?;
                     }
                     let blockstore = txn.blockstore()?;
                     let now = now_unix();

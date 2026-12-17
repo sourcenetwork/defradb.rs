@@ -25,6 +25,8 @@ use crate::test_case::State;
 /// - `end_padding`: that many bytes of blocks no record names, that do not
 ///   compress, just before the trailer;
 /// - `version_policy`: each version record without a policy given this one;
+/// - `version_collection`: each version record's collection replaced by the
+///   collection ID captured under this name;
 /// - `relationship_object`: each relationship record's document replaced by
 ///   the capture of that name;
 /// - `relationship_relation`: each relationship record's relation replaced
@@ -82,6 +84,8 @@ pub struct DamageBackup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_policy: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_collection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relationship_object: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relationship_relation: Option<String>,
@@ -110,6 +114,7 @@ impl DamageBackup {
             || self.late_block
             || self.end_padding > 0
             || self.version_policy.is_some()
+            || self.version_collection.is_some()
             || self.relationship_object.is_some()
             || self.relationship_relation.is_some()
             || self.policy_late
@@ -132,16 +137,28 @@ impl Action for DamageBackup {
         let mut bytes =
             std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         if self.rewrites() {
-            let object =
-                self.relationship_object
-                    .as_ref()
-                    .map(|name| match state.captures.get(name) {
-                        Some(Value::String(object)) => object.clone(),
-                        other => panic!("capture {name} is not a document ID: {other:?}"),
-                    });
+            let capture_string = |name: &String, what: &str| match state.captures.get(name) {
+                Some(Value::String(value)) => value.clone(),
+                other => panic!("capture {name} is not a {what}: {other:?}"),
+            };
+            let object = self
+                .relationship_object
+                .as_ref()
+                .map(|name| capture_string(name, "document ID"));
+            let version_collection = self.version_collection.as_ref().map(|name| {
+                let value = capture_string(name, "collection ID");
+                Cid::try_from(value.as_str())
+                    .unwrap_or_else(|e| panic!("capture {name} is not a collection CID: {e}"))
+            });
             let mut captured = Vec::new();
-            bytes = rewrite(self, object.as_deref(), &bytes, &mut captured)
-                .unwrap_or_else(|e| panic!("rewrite {}: {e}", path.display()));
+            bytes = rewrite(
+                self,
+                object.as_deref(),
+                version_collection.as_ref(),
+                &bytes,
+                &mut captured,
+            )
+            .unwrap_or_else(|e| panic!("rewrite {}: {e}", path.display()));
             capture(state, captured);
         }
         if self.tamper_block {
@@ -308,6 +325,7 @@ fn events(bytes: &[u8]) -> car::Result<Vec<Event>> {
 fn rewrite(
     damage: &DamageBackup,
     object: Option<&str>,
+    version_collection: Option<&Cid>,
     bytes: &[u8],
     captured: &mut Vec<(&'static str, Cid)>,
 ) -> car::Result<Vec<u8>> {
@@ -420,6 +438,9 @@ fn rewrite(
                 }
                 match &mut record {
                     Record::State(StateRecord::Version(version)) => {
+                        if let Some(collection_id) = version_collection {
+                            version.collection_id = *collection_id;
+                        }
                         if let (None, Some((id, resource))) =
                             (&version.policy, &damage.version_policy)
                         {

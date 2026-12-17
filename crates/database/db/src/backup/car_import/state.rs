@@ -450,6 +450,27 @@ async fn activate_unserved(
                     super::run::allowed_in(&caller, &database, txn).await?;
                     let (name, collection_id, version_id) = &*names;
                     let systemstore = txn.systemstore()?;
+                    let key = CollectionKey::new(version_id).bytes();
+                    let Some(bytes) = systemstore.get(&key).await? else {
+                        return Err(BackupError::Corrupt(format!(
+                            "collection version {version_id} is not stored after its definition merged"
+                        ))
+                        .into());
+                    };
+                    let version: CollectionVersion =
+                        serde_json::from_slice(&bytes).map_err(|error| {
+                            BackupError::Corrupt(format!(
+                                "collection version {version_id} does not decode: {error}"
+                            ))
+                        })?;
+                    if version.collection_id != *collection_id {
+                        return Err(BackupError::CollectionVersionMismatch(Box::new((
+                            version_id.clone(),
+                            collection_id.clone(),
+                            version.collection_id,
+                        )))
+                        .into());
+                    }
                     match served(&systemstore, name).await? {
                         Some(served) if served.collection_id == *collection_id => Ok(false),
                         Some(_) => Err(BackupError::CollectionClash(name.clone()).into()),
@@ -462,9 +483,9 @@ async fn activate_unserved(
                                     Some(&inputs),
                                 )
                                 .await?;
-                            systemstore
-                                .set(&super::record::collection_mark(&header, collection_id), &[])
-                                .await?;
+                            let mark = super::record::collection_mark(&header, collection_id);
+                            let value = super::record::caller_value(&caller);
+                            systemstore.set(&mark, &value).await?;
                             Ok(true)
                         }
                     }
@@ -695,12 +716,13 @@ pub(super) async fn store_relationships(
                 super::run::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 let store = acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
+                let caller_value = super::record::caller_value(&caller);
                 for (policy_id, collection, relationship) in tuples.iter() {
                     let mark = match collection {
                         true => super::record::collection_mark(&header, &relationship.object_id),
                         false => super::record::doc_mark(&header, &relationship.object_id),
                     };
-                    if systemstore.get(&mark).await?.is_none() {
+                    if systemstore.get(&mark).await?.as_deref() != Some(caller_value.as_slice()) {
                         return Err(if *collection {
                             BackupError::ForeignCollectionRelationship(
                                 relationship.object_id.clone(),

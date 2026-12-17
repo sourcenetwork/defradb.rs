@@ -127,6 +127,11 @@ pub enum BackupError {
     /// A `@branchable` collection version the node serves as a plain one.
     #[error("backup gives collection version {0} @branchable, but this node serves it as a plain collection")]
     BranchableOnPlainVersion(String),
+    /// A collection version record naming a collection other than the one
+    /// the node stores the version under: the version, the record's
+    /// collection, then the stored version's.
+    #[error("backup gives collection version {} as collection {}, but the node holds it as collection {}", .0.0, .0.1, .0.2)]
+    CollectionVersionMismatch(Box<(String, String, String)>),
     /// A document record whose head belongs to another document, by head,
     /// the record's document and the head's.
     #[error("backup head {} belongs to document {}, not to document {} its record names", .0.0, .0.2, .0.1)]
