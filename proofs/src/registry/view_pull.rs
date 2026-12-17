@@ -48,10 +48,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // it in; no clock clears it. A push lets go only once its pusher
         // itself answered, since it was acknowledged and is not sent again.
         family: "View pull and staging",
-        name: "PushNotGivenUp / OwnersMarked / StagedEnds: a pushed version is never given up while its pusher can supply it, only staged versions have owners, and a version no peer can supply does not stay staged for good",
+        name: "PushNotGivenUp / OwnersMarked / StagedEnds: a pushed version is never given up while its pusher can supply it, only staged versions have owners, and a version no peer can supply does not stay staged for good, a broadcast's included, which lets go without waiting for its sender",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/receive_gate.rs",
-        model_ref: "MC_ViewPull_{Green,Green_Pushed,Green_Deferred,Green_Offline,Green_Ends,Green_Ends_Calls,Red_OfflineCounts,Red_EndDropsAll,Red_DropWhilePulled,Red_NeverDropped,Red_RestartKeeps,Red_BadCopyServes}.cfg",
+        model_ref: "MC_ViewPull_{Green,Green_Pushed,Green_Deferred,Green_Offline,Green_Ends,Green_Ends_Calls,Green_Broadcast,Green_Ends_Broadcast,Red_OfflineCounts,Red_BroadcastWaits,Red_EndDropsAll,Red_DropWhilePulled,Red_NeverDropped,Red_RestartKeeps,Red_BadCopyServes}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
