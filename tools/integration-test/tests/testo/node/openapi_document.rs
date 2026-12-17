@@ -59,14 +59,6 @@ fn served_document() -> Value {
                             "tags": ["graphql"],
                         })),
                     })),
-                    "/graphql/ws": m::object(json!({
-                        "get": m::object(json!({
-                            "responses": {
-                                "501": { "description": "Not Implemented: subscriptions over a WebSocket are not served yet." },
-                                "default": m::json_reference("#/components/responses/rust_error"),
-                            },
-                        })),
-                    })),
                     "/storage/stats": m::object(json!({
                         "get": m::object(json!({
                             "x-defra-permission": "dynamic",
@@ -94,6 +86,15 @@ fn served_document() -> Value {
                     })),
                 })),
             })),
+            m::not(m::object(json!({
+                "paths": m::object(json!({
+                    "/graphql/ws": m::object(json!({
+                        "get": m::object(json!({
+                            "operationId": m::nonempty_string(),
+                        })),
+                    })),
+                })),
+            }))),
             m::same("document"),
         ])),
     })
