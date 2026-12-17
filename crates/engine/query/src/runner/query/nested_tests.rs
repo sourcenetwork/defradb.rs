@@ -147,11 +147,12 @@ impl DocFetcher for FullTextTestFetcher {
             .collect())
     }
 
-    async fn search_fulltext_scored(
+    async fn search_fulltext_scored_within(
         &self,
         collection_name: &str,
         field_name: &str,
         query: &str,
+        _candidates: Option<&[u64]>,
     ) -> Result<RapidHashMap<String, f64>> {
         if self.refuse_scores {
             return Err(crate::error::QueryError::access_refused(
@@ -502,6 +503,7 @@ fn compute_fulltext_path_scores_lifts_parent_relation_scores() {
                 "auth",
                 runner.fetcher.as_ref(),
                 &collections_map,
+                None,
             )
             .await
             .unwrap();
@@ -694,6 +696,7 @@ fn compute_fulltext_path_scores_lifts_reverse_relation_scores() {
                 "parse_token",
                 runner.fetcher.as_ref(),
                 &collections_map,
+                None,
             )
             .await
             .unwrap();
@@ -748,6 +751,7 @@ fn compute_fulltext_path_scores_with_parsed_sdl_schema() {
             "auth",
             runner.fetcher.as_ref(),
             &collections_map,
+                None,
         )
         .await
         .unwrap();
@@ -788,6 +792,7 @@ fn compute_fulltext_path_scores_resolves_target_collection_by_collection_id() {
                 "auth",
                 runner.fetcher.as_ref(),
                 &collections_map,
+                None,
             )
             .await
             .unwrap();

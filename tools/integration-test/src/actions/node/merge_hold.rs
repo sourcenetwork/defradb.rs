@@ -1,6 +1,6 @@
 //! Actions on a node started with `holdMerges`: wait until a replicated
 //! merge is held, check that a stop ended the held ones before the database
-//! closed, and let them merge.
+//! closed, and issue their verdict.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::merge_hold::MergeHold;
 use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
+use db::merge::governance::MergeVerdict;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use testo::prelude::*;
@@ -113,10 +114,12 @@ impl Action for ExpectHeldMergesEnded {
     }
 }
 
-/// Lets every merge the node's hold holds, and every later one, merge.
+/// Gives every held and later merge its final verdict (accept by default).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseMerges {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reject_with: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,7 +143,11 @@ impl Op for ReleaseMerges {
 
     fn run(&self, state: &State) -> Result<Value, Failure> {
         self.common.plain(Self::name())?;
-        hold(state, self.common.node())?.release();
+        let verdict = match &self.reject_with {
+            Some(reason) => MergeVerdict::reject(reason.clone()),
+            None => MergeVerdict::Accept,
+        };
+        hold(state, self.common.node())?.release(verdict)?;
         Ok(json!({}))
     }
 }
