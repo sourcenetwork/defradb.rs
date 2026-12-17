@@ -305,6 +305,11 @@ pub struct DB {
     document_projector: regolith::sync::OnceCell<Arc<crate::document_projection::BoundProjection>>,
     /// The actor and document ACP the installed projector was bound to.
     projection_binding: regolith::sync::OnceCell<ProjectionBinding>,
+    /// The DID a replicated genesis may address to grant this node its
+    /// initial reader: the projector's DID when it is installed, then
+    /// whatever the host sets as the node's identity
+    /// (`proofs/tla/GenesisReceiver.tla`).
+    genesis_receiver: regolith::sync::Atom<Option<identity::Did>>,
     /// Event bus for subscription notifications.
     event_bus: Option<Arc<dyn Bus>>,
     /// Lens transform store for schema migrations: `committed_lenses`, as a
@@ -487,6 +492,7 @@ impl DB {
             schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
+            genesis_receiver: regolith::sync::Atom::new(None),
             event_bus: None,
             lens_store,
             committed_lenses,
@@ -962,12 +968,30 @@ impl DB {
         self.document_projector
             .set(bound)
             .map_err(|_| Error::Other("document projector already installed".into()))?;
+        self.genesis_receiver.store(Some(bound_did.clone()));
         // Set once with the projector, so they cannot disagree.
         let _ = self.projection_binding.set(ProjectionBinding {
             node_did: bound_did,
             document_acp: bound_acp,
         });
         Ok(())
+    }
+
+    /// Follow a change of the node's identity: a genesis merged from now on
+    /// grants its initial reader only when it addresses `did`, and none when
+    /// `did` is `None`. A merge that already read the receiver decides with
+    /// the DID it read; its retry reads again. Without an installed projector
+    /// no genesis names an access, so the receiver decides nothing.
+    pub fn set_genesis_receiver(&self, did: Option<identity::Did>) {
+        if self.document_projector.get().is_some() {
+            self.genesis_receiver.store(did);
+        }
+    }
+
+    /// The DID a replicated genesis must address to grant this node its
+    /// initial reader, read once per merge attempt.
+    pub(crate) fn genesis_receiver(&self) -> Option<identity::Did> {
+        self.genesis_receiver.load_clone()
     }
 
     /// Answer a wave of the projector's remote inputs at the network edge, as

@@ -326,6 +326,11 @@ pub struct NodeInitOptions {
     /// (signing need not be enabled, and the identity's key may stay on the host
     /// with a remote signer). Without one, default signing mints a new DID on
     /// every start, which a document cannot name ahead of time.
+    ///
+    /// "Its own DID" is the node's identity when the document is merged:
+    /// after `defra_node_set_identity`, a document registered from then on
+    /// grants the new identity, and nobody once the identity is cleared. A
+    /// grant already made stays with the identity it was made to.
     pub genesis_readers: *const c_char,
 }
 

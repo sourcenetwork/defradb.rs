@@ -28,14 +28,12 @@ where
     /// The DID this node holds a replicated document as, when a genesis asks
     /// whether the address it names is this node.
     ///
-    /// The projector's DID, which the node gives it even when the node's key
-    /// lives with a remote signer and it therefore keeps no raw identity for
-    /// `DB::node_did`. A genesis names an access only through that projector,
-    /// so the binding is there whenever this answer matters.
+    /// The projector's DID at first, which the node gives it even when the
+    /// node's key lives with a remote signer and it therefore keeps no raw
+    /// identity for `DB::node_did`; after the host changes the node's
+    /// identity, that identity's DID, or none once it is cleared.
     fn receiver_did(&self) -> Option<identity::Did> {
-        self.db
-            .projection_binding()
-            .map(|binding| binding.node_did.clone())
+        self.db.genesis_receiver()
     }
 
     pub(crate) async fn process_linked_field_blocks(

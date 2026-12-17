@@ -174,11 +174,16 @@ resources:
 
     /// A `Note` whose genesis names `addressee`, created by `author`.
     fn create_addressed_note(source: usize, author: usize, addressee: usize) {
+        create_note(source, author, addressee, "hello");
+    }
+
+    /// A `Note` saying `body` whose genesis names `addressee`, created by `author`.
+    fn create_note(source: usize, author: usize, addressee: usize, body: &str) {
         let did = cstr(&ok(defra_identity_did(addressee)));
         let result = query_as(
             source,
             &format!(
-                r#"mutation {{ add_Note(input: {{body: "hello", addressee: "{}"}}) {{ _docID }} }}"#,
+                r#"mutation {{ add_Note(input: {{body: "{body}", addressee: "{}"}}) {{ _docID }} }}"#,
                 did.to_string_lossy()
             ),
             author,
@@ -237,6 +242,87 @@ resources:
         close(granted);
         close(without);
         for identity in [author, addressee, stranger] {
+            defra_identity_free(identity);
+        }
+    }
+
+    /// The bodies of the notes `who` reads on `node`, sorted.
+    fn bodies_of(node: usize, who: usize) -> Vec<String> {
+        let mut bodies: Vec<String> = notes_of(node, who)
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|note| note["body"].as_str().map(str::to_string))
+            .collect();
+        bodies.sort();
+        bodies
+    }
+
+    /// Waits until `who` reads exactly `bodies` on `node`.
+    fn eventually_reads_bodies(node: usize, who: usize, bodies: &[&str]) {
+        wait_for(Duration::from_secs(20), || {
+            let got = bodies_of(node, who);
+            if got == bodies {
+                Ok(())
+            } else {
+                Err(format!("wanted {bodies:?}, still {got:?}"))
+            }
+        });
+    }
+
+    /// The reader a replica grants follows the node's identity: once the host
+    /// sets it from `first` to `second`, a note addressed to `second` is
+    /// granted and one addressed to `first` is not; once the host clears it,
+    /// a note addressed to `second` is granted to nobody.
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.genesis_readers")]
+    fn a_replica_grants_the_reader_its_current_identity_names() {
+        let author = new_identity();
+        let first = new_identity();
+        let second = new_identity();
+        let stranger = new_identity();
+
+        let source = p2p_node(NodeInitOptions {
+            identity_ptr: author,
+            disable_signing: 0,
+            ..local_options()
+        });
+        let readers = cstr("Note=addressee");
+        let replica = p2p_node(NodeInitOptions {
+            genesis_readers: readers.as_ptr(),
+            identity_ptr: first,
+            ..local_options()
+        });
+        assert_eq!(notes(replica, stranger), notes(source, author));
+        replicate(source, replica);
+
+        ok(crate::acp::defra_node_set_identity(replica, second));
+        create_note(source, author, first, "to first");
+        create_note(source, author, second, "to second");
+        eventually_reads_bodies(replica, author, &["to first", "to second"]);
+        assert_eq!(bodies_of(replica, second), ["to second"]);
+        assert!(
+            bodies_of(replica, first).is_empty(),
+            "the identity the node no longer has was granted"
+        );
+        assert!(bodies_of(replica, stranger).is_empty());
+
+        ok(crate::acp::defra_node_set_identity(replica, 0));
+        create_note(source, author, second, "after clearing");
+        eventually_reads_bodies(
+            replica,
+            author,
+            &["after clearing", "to first", "to second"],
+        );
+        assert_eq!(
+            bodies_of(replica, second),
+            ["to second"],
+            "a node without an identity granted a reader"
+        );
+
+        close(source);
+        close(replica);
+        for identity in [author, first, second, stranger] {
             defra_identity_free(identity);
         }
     }
