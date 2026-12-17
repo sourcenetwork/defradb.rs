@@ -13,6 +13,8 @@ use crate::metadata::ForeignKeyInfo;
 use super::{format_errors, pg_error, DefraQueryHandler};
 
 pub(super) struct RootDelete {
+    /// Dispatch snapshots only ON DELETE CASCADE edges, including those
+    /// reached through descendants. Discovery uses that same set throughout.
     pub references: Vec<ForeignKeyInfo>,
     pub table_name: String,
     pub mutation_name: String,
@@ -298,8 +300,36 @@ mod tests {
         };
         let left = edge("a");
         let right = edge("b");
-        let mut plan = CascadePlan::start(&root);
         let first = [json!({"key":"root"}), json!({"key":"shared"})];
+        // Only an exact single-column root covers every row with that key.
+        // Do not infer coverage by extracting comparisons from a compound root.
+        for (filter, expected) in [
+            (json!({"a":{"_eq":"root"}}), json!(["shared"])),
+            (
+                json!({"_or":[{"a":{"_eq":"root"}},{"b":{"_eq":"other"}}]}),
+                json!(["root", "shared"]),
+            ),
+            (
+                json!({"_and":[{"a":{"_eq":"root"}},{"b":{"_eq":"other"}}]}),
+                json!(["root", "shared"]),
+            ),
+            (
+                json!({"_not":{"a":{"_eq":"root"}}}),
+                json!(["root", "shared"]),
+            ),
+        ] {
+            let selection = Predicate {
+                table: "Branch".into(),
+                selector: DeleteSelector::Filter(filter),
+            };
+            let mut plan = CascadePlan::start(&selection);
+            plan.schedule(&left, &first).unwrap();
+            assert_eq!(
+                plan.pending[0].selector,
+                DeleteSelector::Filter(json!({"a":{"_in":expected}}))
+            );
+        }
+        let mut plan = CascadePlan::start(&root);
         plan.schedule(&left, &first).unwrap();
         plan.schedule(&right, &first).unwrap();
         plan.schedule(&left, &[json!({"key":"shared"}), json!({"key":"other"})])
