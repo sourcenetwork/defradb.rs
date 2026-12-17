@@ -24,6 +24,7 @@ mod node;
 mod pending_frontier;
 mod pg_compat;
 mod proximity;
+mod quarantine;
 mod query;
 mod searchable_encryption;
 mod signature;
