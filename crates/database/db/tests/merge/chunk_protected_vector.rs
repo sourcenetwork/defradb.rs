@@ -94,6 +94,7 @@ async fn vector_of(node: &Node, id: &DocID) -> Option<Vec<f64>> {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.chunk.replicate.protected")]
 fn a_vector_only_peer_update_needs_the_parent_update_permission() {
     workers::block_on(async {
         let (owner_signing, owner_did) = signing();
