@@ -430,6 +430,13 @@ jobs:
       - run: python3 .github/scripts/test-ci-timings.py
       - run: python3 .github/scripts/test-kache-promote.py
       - run: cargo fmt --all -- --check
+      # Reads manifests and sources without compiling, so a single pull request
+      # finds an unused dependency here rather than in the queue (#4390).
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+      - name: Check unused dependencies
+        run: cargo machete
 
   lint-default:
     name: Lint (default)
@@ -542,10 +549,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE == 'true' }}
-      - name: Install cargo-machete
-        run: command -v cargo-machete >/dev/null 2>&1 || cargo install cargo-machete --locked
-      - name: Check unused dependencies
-        run: cargo machete
       - name: Check defra-node feature graph
         run: bash .github/scripts/assert-defra-node-graph.sh
 
