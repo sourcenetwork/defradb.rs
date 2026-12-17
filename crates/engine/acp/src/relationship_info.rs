@@ -50,3 +50,41 @@ pub struct CollectionBumpInfo {
     #[serde(rename = "Operation")]
     pub operation: String,
 }
+
+/// An operation of a policy's relationship log the node holds back until
+/// its causal past arrives: it is in no judgement yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaitingOperationInfo {
+    #[serde(rename = "CID")]
+    pub cid: String,
+    #[serde(rename = "Author")]
+    pub author: String,
+    #[serde(rename = "Parents")]
+    pub parents: Vec<String>,
+    /// As [`RelationshipOperationInfo::action`].
+    #[serde(rename = "Action")]
+    pub action: serde_json::Value,
+}
+
+/// What a policy's valid operations give now.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RelationshipView {
+    /// Every tuple a valid grant gives that no valid revocation cancels:
+    /// `{"Object", "Relation", "Subject"}`, the subject `{"Actor": did}` or
+    /// `{"Userset": {"Object", "Relation"}}`.
+    #[serde(rename = "Tuples")]
+    pub tuples: Vec<serde_json::Value>,
+    /// The owner of every collection, and of every document whose create
+    /// counts.
+    #[serde(rename = "Owners")]
+    pub owners: Vec<ObjectOwner>,
+}
+
+/// An object and the actor it is bound to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectOwner {
+    #[serde(rename = "Object")]
+    pub object: String,
+    #[serde(rename = "Owner")]
+    pub owner: String,
+}

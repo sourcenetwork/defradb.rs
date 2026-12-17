@@ -131,6 +131,36 @@ where
         let judgement = evaluate(&stores, policy_id).await?;
         Ok(super::info::infos(&judgement))
     }
+
+    /// Every operation of `policy_id` the node holds back until its causal
+    /// past arrives, for a caller with `dac-status`.
+    pub async fn waiting_relationship_operations_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<Vec<acp::WaitingOperationInfo>> {
+        self.check_node_access_as(context, NodePermission::DacStatus)
+            .await?;
+        let txn = self.new_txn(true).await?;
+        let stores = Stores::of(&txn.systemstore()?);
+        let waiting = store::waiting(&stores, policy_id).await?;
+        Ok(super::info::waiting_infos(&waiting))
+    }
+
+    /// The tuples and owners `policy_id`'s valid operations give now, for a
+    /// caller with `dac-status`.
+    pub async fn relationship_view_as(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<acp::RelationshipView> {
+        self.check_node_access_as(context, NodePermission::DacStatus)
+            .await?;
+        let txn = self.new_txn(true).await?;
+        let stores = Stores::of(&txn.systemstore()?);
+        let judgement = evaluate(&stores, policy_id).await?;
+        Ok(super::info::view(policy_id, &judgement)?)
+    }
 }
 
 impl<S> DB<S>

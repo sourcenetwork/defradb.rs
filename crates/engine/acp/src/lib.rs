@@ -80,7 +80,10 @@ pub use read_access::{check_doc_read_access, DirectChecker, DocAccess, ObjectAcc
 pub use relation::{
     RelationTuple, DELETER_RELATION, OWNER_RELATION, READER_RELATION, UPDATER_RELATION,
 };
-pub use relationship_info::{CollectionBumpInfo, OperationState, RelationshipOperationInfo};
+pub use relationship_info::{
+    CollectionBumpInfo, ObjectOwner, OperationState, RelationshipOperationInfo, RelationshipView,
+    WaitingOperationInfo,
+};
 pub use store::AcpStore;
 pub use target_subject::parse_target_subject;
 pub use validation::{
