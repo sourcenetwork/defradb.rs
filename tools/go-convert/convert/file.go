@@ -55,13 +55,14 @@ func WriteFile(path string, s *store.Store, options Options) (*Report, error) {
 	return report, nil
 }
 
-// checkDestination refuses a backup path inside root, resolving symlinks on
-// both the root and the destination's parent so a link to the store cannot
-// bypass the check.
+// checkDestination refuses a backup path inside the source store, resolving
+// symlinks on the node root, its data and keys directories, and the
+// destination's parent so neither an output symlink nor a source directory
+// linked outside the root can bypass the check.
 func checkDestination(path, root string) error {
-	resolvedRoot, err := filepath.EvalSymlinks(root)
+	protected, err := protectedSourceDirs(root)
 	if err != nil {
-		return fmt.Errorf("resolve the source store %s: %w", root, err)
+		return err
 	}
 	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
@@ -72,11 +73,39 @@ func checkDestination(path, root string) error {
 		return fmt.Errorf("resolve the backup directory for %s: %w", path, err)
 	}
 	destination := filepath.Join(resolvedParent, filepath.Base(path))
-	relative, err := filepath.Rel(resolvedRoot, destination)
-	if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return fmt.Errorf(
-			"backup path %s is inside the source store %s, which conversion never changes: "+
-				"choose a path outside it", path, root)
+	for _, dir := range protected {
+		relative, err := filepath.Rel(dir, destination)
+		if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return fmt.Errorf(
+				"backup path %s is inside the source store %s, which conversion never changes: "+
+					"choose a path outside it", path, root)
+		}
 	}
 	return nil
+}
+
+// protectedSourceDirs returns the resolved node root, data and keys
+// directories. A missing keys directory is skipped, since the store can be
+// opened without a keyring.
+func protectedSourceDirs(root string) ([]string, error) {
+	var dirs []string
+	seen := make(map[string]bool)
+	for _, candidate := range []string{root, filepath.Join(root, "data"), filepath.Join(root, "keys")} {
+		resolved, err := filepath.EvalSymlinks(candidate)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolve the source store directory %s: %w", candidate, err)
+		}
+		resolved, err = filepath.Abs(resolved)
+		if err != nil {
+			return nil, fmt.Errorf("resolve the source store directory %s: %w", candidate, err)
+		}
+		if !seen[resolved] {
+			seen[resolved] = true
+			dirs = append(dirs, resolved)
+		}
+	}
+	return dirs, nil
 }

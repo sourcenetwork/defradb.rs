@@ -149,7 +149,10 @@ resources:
 # probe, and the fixture's writes would land in its store.
 node_owns_port() {
     local pid="$1" listener _
-    command -v lsof >/dev/null 2>&1 || return 0
+    if ! command -v lsof >/dev/null 2>&1; then
+        echo "error: lsof is required to confirm which process listens on 127.0.0.1:$port" >&2
+        return 1
+    fi
     for _ in $(seq 1 20); do
         listener="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | head -1)"
         [[ "$listener" == "$pid" ]] && return 0
@@ -163,8 +166,11 @@ start_node() {
     local root="$1"; shift
     # The port must be free before the launch: anything already listening
     # answers the readiness probe, and the fixture's writes land in its store.
-    if command -v lsof >/dev/null 2>&1 &&
-        lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null 2>&1; then
+    if ! command -v lsof >/dev/null 2>&1; then
+        echo "error: lsof is required to confirm that 127.0.0.1:$port is free before launch" >&2
+        return 1
+    fi
+    if lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null 2>&1; then
         echo "error: 127.0.0.1:$port is already in use: stop what listens there, or set" \
             "CONVERT_FIXTURE_PORT and CONVERT_FIXTURE_P2P_PORT" >&2
         return 1
@@ -178,13 +184,15 @@ start_node() {
             --p2paddr "/ip4/127.0.0.1/tcp/$p2p_port" --no-telemetry --log-level error \
             "$@" > "$root/start.log" 2>&1 &
     fi
-    echo $! > "$root/start.pid"
-    active_pid="$(cat "$root/start.pid")"
+    # Track the child before any file I/O: if writing start.pid fails under
+    # set -e, the EXIT trap must still stop the node just launched.
+    active_pid=$!
+    echo "$active_pid" > "$root/start.pid"
     for _ in $(seq 1 600); do
         if curl -fsS --max-time 1 "http://127.0.0.1:$port/api/v0/collections" >/dev/null 2>&1; then
             # The answer must come from the child this script launched: one
             # that failed to bind leaves another node's answer on the port.
-            if ! node_owns_port "$(cat "$root/start.pid")"; then
+            if ! node_owns_port "$active_pid"; then
                 echo "error: the node at $root did not take 127.0.0.1:$port:" \
                     "another process answers there" >&2
                 cat "$root/start.log" >&2
@@ -192,7 +200,7 @@ start_node() {
             fi
             return 0
         fi
-        if ! kill -0 "$(cat "$root/start.pid")" 2>/dev/null; then
+        if ! kill -0 "$active_pid" 2>/dev/null; then
             cat "$root/start.log" >&2
             return 1
         fi

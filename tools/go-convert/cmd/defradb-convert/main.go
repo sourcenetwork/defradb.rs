@@ -54,13 +54,16 @@ Not carried, because this backup format holds none of it:
   - the node's keys and identity.
 
 A store holding a policied collection, a collection in a relation set, a
-collection with a relation field's secondary side, a migration placeholder, a
-view whose query has a lens transform, a materialized view, or a collection that
-generates embedding vectors automatically is refused by name rather than
-converted: this backup format does not carry a policy's body, a relation set, a
-relation's secondary side, a placeholder's definition, a view's transform or
-materialization, or an embedding configuration. A backup path inside the source
-node's root is refused before anything is written.
+collection with a relation field's secondary or primary side, a collection with
+a field default or an array size constraint, a GraphQL interface collection, a
+migration placeholder, a view whose query has a lens transform, a materialized
+view, or a collection that generates embedding vectors automatically is refused
+by name rather than converted: this backup format does not carry a policy's
+body, a relation set, a relation's secondary or primary side, a field default
+or size constraint, an interface's embedded-only bit, a placeholder's
+definition, a view's transform or materialization, or an embedding
+configuration. A backup path inside the source node's root is refused before
+anything is written.
 `
 
 func main() {
