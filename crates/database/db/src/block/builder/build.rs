@@ -27,6 +27,7 @@ pub async fn build_blocks_from_document<B>(
 where
     B: Blockstore,
 {
+    doc.check_create_ops()?;
     let collection_version_id = schema.version_id.as_str();
     let mut field_links: Vec<DAGLink> = Vec::new();
     let mut field_cids: Vec<Cid> = Vec::new();
