@@ -63,7 +63,7 @@ export PATH := tooling_bin + ":" + go_root + "/bin" + ":" + go_defradb_dir + ":"
 
 # Integration areas: the top-level modules of the testo and legacy test binaries
 # in tools/integration-test. An area in both runs in both.
-integration_suites := "acp backup collection collection_version encryption explain export index issues matchers mutation net node query searchable_encryption signature subscription txn view basic cursor fts identity nac vector vera"
+integration_suites := "acp backup collection collection_version downsample_windows encryption explain export index issues matchers mutation net node pg_compat query searchable_encryption signature subscription truncate_deferred_indexes txn view basic cursor fts identity nac vector vera"
 
 # Cargo profile for the build and test recipes. `dev` is the stock debug
 # profile and the default; `just profile=super-dev test` opts into the lean
@@ -623,13 +623,13 @@ build-apple:
 # Test
 # ---------------------------------------------------------------------------
 
-# Workspace unit tests. Mirrors CI's unit-tests jobs, which exclude the two suites that
+# Workspace unit tests. Mirrors CI's unit-tests jobs, which exclude the suites that
 # need a built binary or an external runtime.
 [doc("Workspace unit tests (mirrors CI's unit-tests jobs).")]
 [group('test')]
 test:
-    cargo nextest run --workspace --cargo-profile {{ profile }} --exclude integration-test --exclude conformance
-    cargo test --doc --workspace --profile {{ profile }} --exclude integration-test --exclude conformance
+    cargo nextest run --workspace --cargo-profile {{ profile }} --exclude integration-test --exclude defra-harness --exclude conformance
+    cargo test --doc --workspace --profile {{ profile }} --exclude integration-test --exclude defra-harness --exclude conformance
 
 # The only place the wasm SIMD kernels execute; they are compiled out of every
 # host build. Their target-feature flag lives in .cargo/config.toml.
@@ -1052,7 +1052,8 @@ sweep days="7":
 # Remove everything setup installed. Rerun `just setup` afterwards.
 [group('misc')]
 clean-tooling:
-    rm -rf "{{ tooling }}" "{{ root }}/proofs/tla/tools/tla2tools.jar"
+    # The jar's staging files too: a killed fetch can leave one behind.
+    rm -rf "{{ tooling }}" "{{ root }}/proofs/tla/tools/tla2tools.jar"*
 
 # Dependency and licence audit. Installs the subcommands on first use.
 [group('misc')]

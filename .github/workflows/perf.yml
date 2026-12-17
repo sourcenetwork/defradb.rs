@@ -130,6 +130,7 @@ jobs:
           - { family: groupby, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: historical_relation, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: http_nac_create, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: http_nac_update, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: identity, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: projected_create, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: introspection, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
@@ -145,6 +146,7 @@ jobs:
           - { family: purge_baseline, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: query_e2e, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: read_baseline, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: readonly_txn_schema, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: replication_filter, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: retry_markers, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: sagax_embed_eval, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
@@ -153,6 +155,7 @@ jobs:
           - { family: sift, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: startup, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: subscription_event, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: subscription_fanout, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: text_merge, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: json_merge, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: transaction, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
@@ -261,7 +264,7 @@ jobs:
         with:
           shared-key: perf-wasm
       - name: Isolate the WASM dependency graph
-        run: sed -i '/"tools\/integration-test"/d; /"tools\/ffi-test"/d; /"proofs"/d' Cargo.toml
+        run: sed -i '/"tools\/defra-harness"/d; /"tools\/integration-test"/d; /"tools\/ffi-test"/d; /"proofs"/d' Cargo.toml
       - uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1
       - uses: browser-actions/setup-geckodriver@eb8b0670366f719ca31703766a8cb7e3ea2c56ed # v0.0.0
         with:

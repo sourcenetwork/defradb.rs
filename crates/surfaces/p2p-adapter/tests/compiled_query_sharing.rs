@@ -20,9 +20,9 @@ const SDL: &str = "type Reading { name: String a: Int b: Int c: Int d: Int e: In
 const SHAPE: &str = "query { Reading(filter: {_and: [{a: {_gt: 0}}, {b: {_gt: 0}}, {c: {_gt: 0}}, {d: {_gt: 0}}, {e: {_gt: 0}}]}, order: {name: ASC}) { name a } }";
 
 struct Side {
-    peer: Arc<PincPeer<RegolithStore>>,
+    peer: Arc<PincPeer>,
     queries: CompiledQueries,
-    runner: QueryRunner<db::AutoCommitFetcher<RegolithStore>>,
+    runner: QueryRunner<db::AutoCommitFetcher>,
     _sharing: edge::Service,
 }
 

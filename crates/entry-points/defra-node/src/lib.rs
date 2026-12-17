@@ -62,6 +62,8 @@ mod embedded_vera_devices;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_switch;
 mod error;
+#[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
+mod foreign_policies;
 #[cfg(feature = "managed-p2p")]
 mod managed_p2p;
 mod network;
@@ -189,6 +191,8 @@ pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
 #[cfg(feature = "vera")]
+pub use vera::ForeignHome;
+#[cfg(feature = "vera")]
 pub use vera_config::{VeraActor, VeraConfig};
 /// The embedded Vera host's types: a deployment's key material, the
 /// account's devices, term certificates and what a switch reports.
@@ -200,8 +204,8 @@ use network::NodeEdge;
 
 /// An embedded DefraDB node with query execution and event subscription.
 pub struct Node {
-    database: Arc<db::DB<storage::RegolithStore>>,
-    txn_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+    database: Arc<db::DB>,
+    txn_registry: Arc<db::DbTransactionRegistry>,
     nac_manager: Arc<dyn db::NacManagerApi>,
     local_zanzibar_store: Option<Arc<dyn acp::ZanzibarStore>>,
     #[cfg(feature = "vera")]
@@ -727,12 +731,12 @@ impl Node {
     }
 
     /// The database the node runs on.
-    pub fn database(&self) -> &Arc<db::DB<storage::RegolithStore>> {
+    pub fn database(&self) -> &Arc<db::DB> {
         &self.database
     }
 
     /// The registry of the node's explicit transactions.
-    pub fn txn_registry(&self) -> &Arc<db::DbTransactionRegistry<storage::RegolithStore>> {
+    pub fn txn_registry(&self) -> &Arc<db::DbTransactionRegistry> {
         &self.txn_registry
     }
 
@@ -791,6 +795,15 @@ impl Node {
         self.embedded_vera
             .as_ref()
             .map(vera_embedded::HostedNode::consensus_addr)
+    }
+
+    /// How many registrations and relationship changes this node still owes
+    /// its external document ACP provider, split between retryable and parked
+    /// entries. Returns zeros under local ACP.
+    pub async fn owed_acp_count(&self) -> Result<acp::OwedCount> {
+        let acp = self.ops().document_acp;
+        self.on_acp(move || async move { Ok(acp.owed_count().await?) })
+            .await
     }
 
     /// The limits queries on this node run under.
@@ -1484,6 +1497,9 @@ mod transactional_relationship_tests;
 #[cfg(test)]
 #[path = "../tests/unit/dac_bypass_denied.rs"]
 mod dac_bypass_denied_tests;
+#[cfg(test)]
+#[path = "../tests/unit/nac_policy_upgrade.rs"]
+mod nac_policy_upgrade_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/administrative_relationship.rs"]

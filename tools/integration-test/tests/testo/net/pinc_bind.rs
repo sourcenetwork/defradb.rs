@@ -7,6 +7,7 @@ use integration_test::actions::{
     WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
+use integration_test::nodes::ProcessBinary;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -168,7 +169,7 @@ fn start_is_refused(id: &'static str, args: Vec<String>, error: &str) {
         id,
         actions: vec![NewNode {
             start_args: args.into_iter().map(Text::from).collect(),
-            cli_process: true,
+            process: Some(ProcessBinary::Rust),
             expected_error: Some(error.into()),
             ..Default::default()
         }
@@ -220,13 +221,17 @@ fn a_cli_node_reports_its_pinc_settings_in_its_options() {
         PEER_ID,
         "--log-level",
         "error",
+        // P2P on, as the pinc settings this test reads are only there for:
+        // a process node takes the scenario's own network when nothing names
+        // P2P, and asks for none by default.
+        "--no-p2p=false",
     ];
     TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![
             NewNode {
                 start_args: start_args.into_iter().map(Text::from).collect(),
-                cli_process: true,
+                process: Some(ProcessBinary::Rust),
                 ..Default::default()
             }
             .into(),
@@ -256,25 +261,30 @@ fn a_cli_node_reports_its_pinc_settings_in_its_options() {
 
 /// The flags `defradb start` is given replace the file's settings before
 /// they are checked: db0's file names two entries that are no peer id, and
-/// its `--pinc-allowed-peers` the one it admits; db1's file names the same,
-/// and `--no-p2p` turns P2P off. Both start.
+/// its `--pinc-allowed-peers` the one it admits, with P2P on so the check
+/// and the pinc endpoint run; db1's file names the same,
+/// and `--no-p2p` turns P2P off. Both start. The file also keeps the
+/// pre-#3415 `iroh_allowed_peers`, which makes the loader read the malformed
+/// current list, so a start that fails there proves the check was not left
+/// for the flags (`defra.cli.config.legacy_rust_net`).
 #[test]
 #[mantra_macros::req_test("defra.cli.pinc.config_check")]
 fn a_flag_replaces_an_allowlist_its_file_would_refuse() {
-    let file = "net:\n  pinc_allowed_peers:\n    - not-a-peer\n    - also-not-a-peer\n";
+    let file = "net:\n  iroh_allowed_peers: []\n  pinc_allowed_peers:\n    - not-a-peer\n    - also-not-a-peer\n";
     let node = |name: &str, args: &[&str]| NewNode {
         go_config: Some(file.into()),
         start_args: args.iter().map(|arg| Text::from(*arg)).collect(),
-        cli_process: true,
+        process: Some(ProcessBinary::Rust),
         common: on(name),
         ..Default::default()
     };
     TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![
-            node("db0", &["--pinc-allowed-peers", PEER_ID]).into(),
+            node("db0", &["--no-p2p=false", "--pinc-allowed-peers", PEER_ID]).into(),
             NodeOptions {
                 expected_data: m::object(json!({
+                    "DisableP2P": false,
                     "P2P": m::object(json!({ "AllowedPeers": ["<redacted>"] })),
                 })),
                 common: on("db0"),

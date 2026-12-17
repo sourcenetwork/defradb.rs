@@ -791,10 +791,7 @@ fn nac_owner(
 
 /// `result`, after closing `database` when it is an error: a build that
 /// fails leaves nothing holding the store open.
-async fn close_on_error<S, T>(database: &Arc<db::DB<S>>, result: Result<T>) -> Result<T>
-where
-    S: storage::corekv::Store + 'static,
-{
+async fn close_on_error<T>(database: &Arc<db::DB>, result: Result<T>) -> Result<T> {
     if result.is_err() {
         if let Err(error) = database.close().await {
             tracing::warn!(%error, "failed to close database after a failed build");

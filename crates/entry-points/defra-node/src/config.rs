@@ -232,14 +232,20 @@ pub struct PincConfig {
     pub secret_key_path: Option<std::path::PathBuf>,
     /// Where the secret key lives.
     pub peer_key: PeerKeySource,
-    /// The most sessions at once.
+    /// The most established sessions with peers, 1 to 65,536 (default 64); see
+    /// [`defra_pinc::PincEndpointConfig::max_connections`] for how the hubs
+    /// share the table and what a refused peer sees.
     pub max_connections: usize,
     /// How long a block sync waits for a provider's blocks, Go's
     /// `P2PBlockSyncTimeout`. Defaults to 30 s.
     pub block_sync_timeout: std::time::Duration,
-    /// The pinc hubs topics run through, as `<peer id>@<udp address>`. With
+    /// The pinc hubs topics run through, as `<peer id>@<udp address>`, or
+    /// with one stream carrier address (`tcp://`, `ws://`, `wss://`). With
     /// none, gossip and the KMS key exchange reach no one.
     pub hubs: Vec<String>,
+    /// The certificate the node trusts besides the system's roots when it
+    /// dials a `wss://` hub carrier, as a PEM path.
+    pub hub_ca: Option<std::path::PathBuf>,
     /// Peers dialed at start, as `<peer id>@<udp address>`. One that does
     /// not answer is logged and does not fail the start.
     pub bootstrap_peers: Vec<String>,
@@ -273,6 +279,7 @@ impl Default for PincConfig {
             max_connections: defra_pinc::PincEndpointConfig::DEFAULT_MAX_CONNECTIONS,
             block_sync_timeout: defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT,
             hubs: Vec::new(),
+            hub_ca: None,
             bootstrap_peers: Vec::new(),
             rebroadcast_on_merge: false,
             orphan_sweep: db::block::orphan_gc::OrphanSweepConfig::default(),
@@ -321,6 +328,11 @@ pub struct SyncTuning {
     /// Seconds between replicator retries, the last one repeating; `None`
     /// keeps the Go-compatible default ladder.
     pub replicator_retry_intervals: Option<Vec<u64>>,
+    /// How often the fallback sweep judges again the composites governance
+    /// deferred and the changes parked on an ACP refusal that nothing else
+    /// released. Default: one minute
+    /// ([`db::merge::governance::SWEEP_INTERVAL`]).
+    pub governance_sweep_interval: std::time::Duration,
 }
 
 #[cfg(feature = "p2p")]
@@ -340,6 +352,7 @@ impl Default for SyncTuning {
             gossip_deferral_peer_bytes: defaults.gossip_deferral_peer_bytes,
             gossip_deferral_total_bytes: defaults.gossip_deferral_total_bytes,
             replicator_retry_intervals: None,
+            governance_sweep_interval: db::merge::governance::SWEEP_INTERVAL,
         }
     }
 }

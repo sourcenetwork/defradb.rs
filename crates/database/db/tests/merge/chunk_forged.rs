@@ -22,11 +22,11 @@ pub(super) const SDL: &str = r#"
 "#;
 const CHUNKS: &str = "Article__body_chunk";
 
-type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+type Handler = DbMergeHandler<DefraBlockstore>;
 
 pub(super) struct Node {
-    pub(super) db: Arc<DB<RegolithStore>>,
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    pub(super) db: Arc<DB>,
+    blockstore: Arc<DefraBlockstore>,
     handler: Handler,
 }
 
@@ -392,16 +392,32 @@ fn a_chunk_vector_cannot_be_changed_after_it_merged() {
             .doc_id;
         let collection = chunks_of(&author);
         let text = "original text";
-        let mut genuine = chunk(&collection, &parent, text, &text_hash(text));
+        let hash = text_hash(text);
+        let source_cid = "bafy-source-1";
+        let mut genuine = chunk(&collection, &parent, text, &hash);
+        genuine
+            .set(
+                schema::CHUNK_SOURCE_CID_FIELD,
+                NormalValue::String(source_cid.into()),
+            )
+            .unwrap();
         genuine
             .set("body_v", NormalValue::Float64Array(vec![1.0, 0.0]))
             .unwrap();
-        let (chunk_id, short_id, created) = super::merge_handler_tests::create_doc_locally(
+        let (_local_id, short_id, created) = super::merge_handler_tests::create_doc_locally(
             &author.handler,
             &collection,
             &mut genuine,
         )
         .await;
+        let chunk_id = db::chunk::id::chunk_doc_id(
+            collection.collection_id(),
+            "",
+            &parent.to_string(),
+            source_cid,
+            &hash,
+        )
+        .unwrap();
         let chunk_id_str = chunk_id.to_string();
         let merged = merge(&author, &peer, &collection, &created.cid, &chunk_id_str)
             .await

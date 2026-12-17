@@ -1,3 +1,10 @@
+# `defra.node.identity.absent`: An identity-less Rust node returns null
+
+- **Parents:** ["go.node.identity"]
+- **Scenarios:** ["node::identity::a_node_without_an_identity_returns_null"]
+
+A Rust node configured without any node identity returns JSON `null` from `GET /api/v0/node/identity` and `client node-identity`, and the in-process client observes the same absence. It does not return an object whose identity fields are null or invent an identity. A node that has an identity still returns its DID and public key as `go.node.identity` describes. This covers Rust's optional identity; Go's ordinary node configuration always creates an identity.
+
 # `defra.node.p2p_application_topics`: An embedder publishes and subscribes to application P2P topics
 
 - **Parents:** ["defra"]
@@ -146,6 +153,14 @@ A node compiles the queries it runs and keeps the compiled form, so a query of a
 
 A node whose store is on disk keeps the compiled queries it writes in the directory `compiled-queries` inside the store's directory, in files ending in `.sgax`, and reads them back at its next start, before it answers its first query, so a query it compiled before the restart is not compiled again. Adding or changing a collection ends every compiled query written before the change, on disk and in memory: each is compiled again when it next earns it. A query is written only once it is compiled to machine code. The files in that directory never add up to more than the limit, 512 MiB unless the node is started with another: `NodeBuilder::with_compiled_query_cache_bytes(<bytes>)`, `api.compiled_query_cache_bytes` in the config file, or `defradb start --compiled-query-cache-bytes <bytes>`; when the limit is reached the node removes the files it used least recently. A limit under 16 MiB fails the startup of a node whose store is on disk with `compiled query cache size must be at least 16777216 bytes; turn compiled queries off instead`. A node whose store is in memory keeps its compiled queries in memory only and writes no file. The directory holds nothing the node cannot make again: removing it while the node is stopped loses no data, and the node compiles its queries again. A node whose store is encrypted at rest encrypts the query shapes it keeps and signs its files with keys derived from the at-rest key; files written under another key are ignored and replaced. Wiping a node removes the directory with its store. A node on the embedded storage profile keeps smaller limits unless it is given one: 16 MiB on disk and 4 MiB in memory.
 
+# `defra.node_options.compiled_queries.cache.reopen`: A node closed and opened again on its store finds its compiled queries free
+
+- **Parents:** ["defra.node_options.compiled_queries.cache"]
+- **Scenarios:** ["node::compiled_queries::a_node_reopened_on_its_store_at_once_finds_its_compiled_queries_free"]
+- **Scope:** "in-process only: the compiled-query directory's lock and the worker pool belong to the process, and a node in a process of its own gives both up when it exits"
+
+When a node on disk shuts down from outside its workers, its worker pool stops only once each of its blocking threads has run the jobs handed to it and stopped, so nothing such a job holds outlives the shutdown: a compiled-query round still running when the node shuts down has let go of the `compiled-queries` directory by the time the shutdown returns, and dropping the node then frees the directory. Before that, the shutdown stops the compiled-query task and waits up to one second for the round it started; a round takes no further compile once its task was told to stop, so both waits are for at most the one compile under way. A shutdown called on a worker thread cannot wait for its own pool and leaves it to its owner (`Pool::stop` answers `OnWorker`), so this guarantee is for a shutdown the pool's owner runs. When the stop cannot start its waiting thread, it waits on its own caller under the same deadline instead of returning `Spawn`, so the guarantee holds there too. A node opened again at once on the same store, in the same process, after the previous one shut down and was dropped, therefore starts and answers its queries; it never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`. The pool waits for its blocking threads up to its shutdown deadline; a blocking job still running past it keeps running, and only then can it outlive the shutdown.
+
 # `defra.node_options.compiled_queries.repeated`: A node answers a repeated query from its text
 
 - **Parents:** ["defra.node_options.compiled_queries"]
@@ -159,3 +174,63 @@ A node remembers each query it answered by the exact text of the request, and an
 - **Scenarios:** ["node::compiled_queries::a_peer_compiles_a_query_shape_another_node_ran", "node::compiled_queries::a_node_with_sharing_off_tells_its_peers_nothing"]
 
 A node with P2P on tells its admitted peers each query shape it compiled to machine code after running it for its own clients, on the application topic `defradb/compiled-queries/1`. A peer that hears a shape it does not have prepares and compiles it in the background, so its first query of that shape finds it ready. A shape names collections, fields, operators, order and limits; it never carries a compared value, a document, or a query on a collection under an access policy. A node tells only the shapes it ran for its own clients, so a shape it only heard is never passed on, and a shape it heard never changes an answer: the node checks the shape against its own collections and refuses one that does not fit. Sharing is on unless the node is started with it off (`NodeBuilder::with_compiled_query_sharing(false)`, `api.compiled_query_sharing: false`, or `defradb start --no-compiled-query-sharing`), and a node with compiled queries off shares and accepts nothing. `Node::compiled_query_stats` reports the shapes a node shared, the shapes it received and prepared, the messages it refused, and the compiled shapes that did not reach its peers.
+
+# `defra.node_options.compiled_queries.uncommitted_schema`: A compiled query never outlives or predates its collection's committed definition
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["acp::dac::query_fast_path::a_transaction_that_adds_a_collection_registers_nothing_until_it_commits", "acp::dac::query_fast_path::a_read_only_transaction_answers_without_remembering_the_query"]
+- **Scope:** "in-process only: the compiled-query report, and a transaction's uncommitted definition, are Rust surfaces with no HTTP, CLI or Go counterpart"
+
+A node's compiled queries and remembered queries describe committed definitions only. Adding or patching a collection, or creating or dropping an index, inside an explicit transaction changes nothing the node has compiled or remembered until that transaction commits; a transaction that discards leaves no trace, and another caller is answered from the committed definition throughout. A read whose compiled plan names an index that has since been dropped is answered by the ordinary path, not refused with an error, and the request may still succeed.
+
+A remembered query whose execution fails or times out reports that error once. It is never re-run from scratch, so a caller sees one error and one attempt, not two, and a timeout is not doubled. A collection's lens history that cannot be read fails the read rather than being served without its migrations.
+
+Query compilation never changes an answer or an error: the rows, their order, their field values and every error are the same on a node with compiled queries on and on one with them off.
+
+# `defra.node_options.vera_acp`: A C host decides document ACP on a Vera node
+
+- **Parents:** ["defra.node_options"]
+- **Scope:** "FFI only: `defradb start` and `NodeBuilder::with_vera` configure the same Vera document ACP, and testo has no FFI client"
+
+A C host started with `document_acp_type` `"vera"` decides document ACP on the Vera node its `vera_` options name, as `defradb start --document-acp-type vera` does: every access read is verified against the deployment's consensus key, policies and registrations are submitted by the node's Vera worker, and `defra_node_options` reports `DocumentACPType` as `remote`. Go's `"remote"` names the same thing.
+
+# `defra.node_options.vera_acp.ffi_config`: The vera_ options configure the Vera node
+
+- **Parents:** ["defra.node_options.vera_acp"]
+- **Scenarios:** ["node::vera_tests::the_vera_options_configure_document_acp_on_a_vera_node", "node::vera_tests::remote_is_gos_name_for_vera", "node::vera_tests::the_rpc_address_scheme_is_kept_in_lowercase", "ws_url::tests::only_the_leading_scheme_is_replaced", "node::vera_tests::the_worker_keeps_its_journal_under_the_store_by_default", "node::vera_tests::the_node_identity_owns_the_policies_without_a_signer_key", "node::vera_node_tests::a_c_host_decides_document_acp_on_a_vera_node"]
+
+`vera_rpc_address` is the Vera node's JSON-RPC address, an `http` or `https` URL whose scheme may be in any case and is kept in lowercase, and whose websocket subscription is the same URL with its leading scheme replaced by `ws` or `wss`, its path and query as written, `vera_consensus_key` its deployment's consensus key in hex, `vera_deployment_id` the deployment in decimal, and `vera_genesis_id`, optional, its genesis identifier as 32 bytes in hex with or without `0x`. The node's policies are owned by `vera_signer_key`, a raw 32-byte secp256k1 private key, or when it is null by the `identity_ptr` identity's secp256k1 key. The Vera worker journals its submissions in `vera_worker_dir`, or `<db_path>/vera-worker` when that is empty, and keeps its signing key in the host keyring (`peer_keyring_get` and `peer_keyring_set`) when one is set, else in a file keyring at `<worker dir>/keys` unlocked by `DEFRA_KEYRING_SECRET`.
+
+Identities other than the policies' owner act on the node's documents under their own authority: for an identity whose secp256k1, Ed25519 or P-256 key the library holds, the node signs that identity's Vera delegation itself, so it creates documents, reads what its relationships grant, and grants relationships on documents it owns, with no token from the host.
+
+# `defra.node_options.vera_acp.ffi_refused`: Vera options that cannot work fail the start
+
+- **Parents:** ["defra.node_options.vera_acp"]
+- **Scenarios:** ["node::vera_tests::each_required_vera_option_is_named_when_missing", "node::vera_tests::malformed_vera_options_are_refused", "node::vera_tests::the_policies_need_a_secp256k1_owner", "node::vera_tests::an_in_memory_node_names_its_worker_directory", "node::vera_tests::the_worker_key_needs_a_keyring", "node::vera_tests::a_host_keyring_needs_both_callbacks", "node::vera_keyring::tests::the_keyring_directory_is_created_only_when_the_node_uses_it", "node::vera_tests::a_start_refused_for_an_option_leaves_no_keyring_directory", "node::vera_tests::a_worker_dir_that_is_a_file_is_refused", "node::vera_tests::a_worker_dir_inside_a_file_is_refused", "node::vera_tests::a_store_worker_dir_inside_a_file_is_refused", "node::vera_tests::vera_options_without_vera_document_acp_are_refused"]
+
+`defra_node_new` fails, and no node starts, with:
+- `<field> is required for document_acp_type "vera"` when `vera_rpc_address`, `vera_consensus_key` or `vera_deployment_id` is null or empty;
+- `vera_deployment_id '<value>' is not a deployment number in decimal`;
+- `vera_rpc_address: <cause>` for text that is not a URL, `vera_rpc_address: the scheme is <scheme>, not http or https` for a URL the Vera client cannot reach, `vera_rpc_address: the address must start with <scheme>://` for an http or https URL written without `//`, and `vera_rpc_address: the address holds a space or a control character` for one with a space or control character inside it;
+- `vera_consensus_key: <cause>` for text that is not a consensus public key in hex, with or without `0x`;
+- `vera_genesis_id: <n> bytes, not 32`, or `vera_genesis_id: <hex error>` for text that is not hex;
+- `vera_signer_key must be a 32-byte secp256k1 private key, got <n> bytes`, also when `vera_signer_key` is set and `vera_signer_key_len` is 0 or less: the `identity_ptr` identity owns the policies only when `vera_signer_key` is null;
+- `vera_signer_key is not a secp256k1 private key: <cause>` for 32 bytes that are not one, such as all zeros;
+- `document_acp_type "vera" needs vera_signer_key or a secp256k1 identity_ptr to own the node's Vera policies` with neither set, `document_acp_type "vera" requires a secp256k1 identity or vera_signer_key; the identity's key is <type>` for another key type, `document_acp_type "vera" needs the identity's secp256k1 private key, which the host keeps; pass it as vera_signer_key` for a secp256k1 identity whose key the host keeps (a remote signer), and `document_acp_type "vera" cannot sign with a bearer token identity; pass vera_signer_key` for an identity a bearer token stands for;
+- `vera_worker_dir is required for a node whose store is in memory: the Vera worker's journal must survive restarts`;
+- `vera_worker_dir: <path> is not a directory` when the worker directory, `vera_worker_dir` or the store's `vera-worker`, or the nearest of its parents that exists, is not a directory, `<path>` naming that file; a worker directory that does not exist yet is valid, and checking it creates nothing;
+- `vera_worker_dir: <worker dir>: <cause>` when the worker directory or a parent cannot be read;
+- `peer_keyring_get and peer_keyring_set must be set together` when only one of the two is set;
+- `the Vera worker keeps its signing key in a keyring: set peer_keyring_get and peer_keyring_set, or DEFRA_KEYRING_SECRET to unlock a file keyring at <worker dir>/keys` with no keyring;
+- `the vera_ options are set but document_acp_type is "local"; set it to "vera"` when a `vera_` option other than `vera_chain_id` is set without choosing Vera.
+
+A start refused for one of these options creates no file keyring: the `<worker dir>/keys` directory is created only when the node first uses the keyring, after every option is read. A start that fails later, at the Vera node, keeps the worker's journal and keyring, which a later start reuses.
+
+A library built without the `vera` feature fails `"vera"` and `"remote"` with `this build does not include Vera ACP; rebuild with the vera feature`.
+
+# `defra.node_options.vera_acp.ffi_go_chain`: Go's chain ACP options stay refused
+
+- **Parents:** ["defra.node_options.vera_acp"]
+- **Scenarios:** ["node::startup_tests::every_go_chain_acp_option_is_refused", "node::startup_tests::empty_go_chain_slots_are_unset"]
+
+`remote_dac_log_id`, `remote_dac_grpc_address`, `remote_dac_comet_rpc_address` and `vera_chain_id` configure Go's chain ACP, which this implementation has no client for. Any of them set to a non-empty string fails `defra_node_new` with `not supported yet: Go's chain ACP options (remote_dac_ and vera_chain_id); for remote document ACP set document_acp_type "vera" and the vera_ options`. An empty string is unset.

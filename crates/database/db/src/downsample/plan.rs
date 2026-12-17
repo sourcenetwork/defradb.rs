@@ -3,12 +3,8 @@ use super::types::*;
 use crate::error::{Error, Result};
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, ScalarKind};
-use storage::corekv::Store;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     pub(super) fn downsample_depth(
         &self,
         collection_name: &str,

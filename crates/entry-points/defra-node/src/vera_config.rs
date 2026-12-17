@@ -32,7 +32,7 @@ pub struct VeraConfig {
     pub worker_dir: PathBuf,
     /// Holds the worker's signing key.
     pub keyring: Arc<dyn keyring::Keyring>,
-    /// Timeouts for requests and receipts.
+    /// Request and receipt timeouts and the trust period for verified revisions.
     pub tuning: vera::AcpTuning,
 }
 
@@ -69,8 +69,9 @@ impl Eq for VeraConfig {}
 /// the node's worker acts under.
 #[derive(Clone)]
 pub enum VeraActor {
-    /// A 32-byte secp256k1 private key this process holds.
-    Secp256k1Key(Vec<u8>),
+    /// A 32-byte secp256k1 private key this process holds, wiped when the
+    /// last copy of the configuration goes.
+    Secp256k1Key(zeroize::Zeroizing<Vec<u8>>),
     /// A signer for a key of any type vera.rs accepts (secp256k1, Ed25519,
     /// P-256), which may be held outside the process. The node builds every
     /// delegation itself and sends one only when the signer's signature

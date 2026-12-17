@@ -16,7 +16,7 @@ use nuclei::sync::local::mpsc;
 
 use super::addr::LinkAddr;
 use super::frame::encode_frame;
-use super::host::{HostSend, LinkHost};
+use super::host::LinkHost;
 use super::proof::Message;
 use super::table::LinkTable;
 
@@ -41,7 +41,7 @@ impl LinkIo {
             return;
         };
         // A full or gone link drops the datagram; pinc resends.
-        let _: HostSend = self.host.send(link, &framed);
+        let _queued = self.host.send(link, &framed);
     }
 
     /// The next datagram a ready link received, and the link's address.

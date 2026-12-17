@@ -3,7 +3,7 @@ use std::sync::{Arc, Weak};
 use async_trait::async_trait;
 use datastore::NamespaceView;
 use identity::Did;
-use storage::corekv::{MaybeSendSync, OnCommit, Store};
+use storage::corekv::{MaybeSendSync, OnCommit};
 use storage::namespace::Namespace;
 
 mod relationship_input;
@@ -202,16 +202,16 @@ impl DocumentMutationContext<'_> {
         let granted = self
             .nac
             .ok_or_else(unavailable)?
-            .check_bound_permission_in_txn(
+            .decide_bound_in_txn(
                 self.view.sibling(Namespace::Acpstore),
                 &actor,
-                permission,
+                &[permission],
                 true,
             )
             .await
             .map_err(|error| storage::corekv::Error::Other(error.to_string()))?
             .ok_or_else(unavailable)?;
-        if !granted {
+        if !granted.is_granted() {
             return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
         }
         let collection_name = collection;
@@ -500,19 +500,13 @@ trait AccessChangeNotifier: MaybeSendSync {
     ) -> crate::Result<()>;
 }
 
-struct DatabaseAccessNotifier<S>
-where
-    S: Store + 'static,
-{
-    database: Weak<crate::database::DB<S>>,
+struct DatabaseAccessNotifier {
+    database: Weak<crate::database::DB>,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> AccessChangeNotifier for DatabaseAccessNotifier<S>
-where
-    S: Store + 'static,
-{
+impl AccessChangeNotifier for DatabaseAccessNotifier {
     async fn stage(
         &self,
         view: &NamespaceView,
@@ -566,6 +560,10 @@ where
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait DocumentMutationProjector: MaybeSendSync {
+    /// The read access a signed genesis of `collection` grants, if the host
+    /// opts the collection in. On a local provider only an opted-in
+    /// collection's replicas are registered on the receiving node, under
+    /// their genesis signer; others stay unregistered there.
     fn genesis_read_access(
         &self,
         _collection: &str,
@@ -609,15 +607,12 @@ pub(crate) struct BoundProjection {
 }
 
 impl BoundProjection {
-    pub(crate) fn new<S>(
+    pub(crate) fn new(
         projector: Arc<dyn DocumentMutationProjector>,
         document_acp: Arc<dyn acp::DocumentACP>,
         node_did: Did,
-        database: Weak<crate::database::DB<S>>,
-    ) -> Self
-    where
-        S: Store + 'static,
-    {
+        database: Weak<crate::database::DB>,
+    ) -> Self {
         let nac = database.upgrade().and_then(|db| db.nac_manager());
         Self {
             projector,

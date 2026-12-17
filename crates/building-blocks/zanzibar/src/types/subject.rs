@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::did::Did;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum SubjectRestriction {
     Entity,

@@ -7,7 +7,6 @@ use query::runner::DocFetcher;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use storage::RegolithStore;
 
 /// The stream must be observationally identical to the eager path.
 #[test]
@@ -71,11 +70,10 @@ fn exhaustion_closes_the_inner_stream() {
             .stream_all_with_deleted("Users", false)
             .await
             .unwrap();
-        let mut stream =
-            AutoCommitDocStream::<RegolithStore>::without_txn(Box::new(RecordingStream {
-                inner,
-                closed: closed.clone(),
-            }));
+        let mut stream = AutoCommitDocStream::without_txn(Box::new(RecordingStream {
+            inner,
+            closed: closed.clone(),
+        }));
 
         while stream.next().await.unwrap().is_some() {}
 
@@ -98,11 +96,10 @@ fn explicit_close_closes_the_inner_stream() {
             .stream_all_with_deleted("Users", false)
             .await
             .unwrap();
-        let mut stream =
-            AutoCommitDocStream::<RegolithStore>::without_txn(Box::new(RecordingStream {
-                inner,
-                closed: closed.clone(),
-            }));
+        let mut stream = AutoCommitDocStream::without_txn(Box::new(RecordingStream {
+            inner,
+            closed: closed.clone(),
+        }));
 
         assert!(
         stream.next().await.unwrap().is_some(),

@@ -30,7 +30,7 @@ const POLICY_SDL: &str = r#"type Article @policy(id: "chunk-policy", resource: "
 pub(super) const CHUNKS: &str = "Article__body_chunk";
 pub(super) const BODY: &str = "A short story.";
 
-type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+type Handler = DbMergeHandler<DefraBlockstore>;
 
 pub(super) fn owner() -> Did {
     Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap()
@@ -41,8 +41,8 @@ pub(super) fn stranger() -> Did {
 }
 
 pub(super) struct Node {
-    pub(super) db: Arc<DB<RegolithStore>>,
-    pub(super) blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    pub(super) db: Arc<DB>,
+    pub(super) blockstore: Arc<DefraBlockstore>,
     pub(super) handler: Handler,
     pub(super) acp: Arc<dyn DocumentACP>,
 }
@@ -310,9 +310,19 @@ async fn create_chunk_named(
     // A signed chunk keeps the ID of its first block, as a protected parent's does.
     let named = match (source.as_deref(), signing.is_some()) {
         (Some(source), false) => Some(
-            db::chunk::id::chunk_doc_id(chunks.collection_id(), parent, source, &piece.hash)
-                .unwrap()
-                .to_string(),
+            db::chunk::id::chunk_doc_id(
+                chunks.collection_id(),
+                chunks
+                    .schema()
+                    .embedding_generation
+                    .as_deref()
+                    .unwrap_or(""),
+                parent,
+                source,
+                &piece.hash,
+            )
+            .unwrap()
+            .to_string(),
         ),
         _ => None,
     };

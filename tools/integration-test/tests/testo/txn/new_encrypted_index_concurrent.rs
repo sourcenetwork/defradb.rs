@@ -52,6 +52,10 @@ fn listed(fields: &[&str]) -> Value {
     json!({ "indexes": m::unordered(Value::Array(indexes)) })
 }
 
+/// Rust clients only: Go does not retry encrypted-index races, so under
+/// go-http these pass whenever OS scheduling serializes the requests (#3528).
+const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
 #[test]
 #[mantra_macros::req_test("defra.txn.indexes.concurrent-encrypted-changes")]
 fn concurrent_encrypted_index_adds_all_land() {
@@ -78,6 +82,7 @@ fn concurrent_encrypted_index_adds_all_land() {
             }
             .into(),
         ],
+        client_types: Some(RUST_CLIENTS),
         ..Default::default()
     }
     .execute();
@@ -125,6 +130,7 @@ fn a_concurrent_encrypted_index_delete_and_adds_all_land() {
             }
             .into(),
         ],
+        client_types: Some(RUST_CLIENTS),
         ..Default::default()
     }
     .execute();
@@ -192,7 +198,7 @@ fn concurrent_encrypted_index_adds_out_of_retries_fail() {
             }
             .into(),
         ],
-        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        client_types: Some(RUST_CLIENTS),
         ..Default::default()
     }
     .execute();

@@ -4,7 +4,6 @@ use datastore::NamespaceView;
 use query::fetcher::{
     DocumentArrival, DocumentArrivalOptions, DocumentArrivalPage, DocumentReader,
 };
-use storage::corekv::Store;
 
 fn head_key(collection: u32) -> Vec<u8> {
     format!("/arrival/{collection}/head").into_bytes()
@@ -50,15 +49,12 @@ pub(crate) async fn record(store: &NamespaceView, collection: u32, doc: &str) ->
 /// reader's provider bound to `txn`, the access decision: the same gate as
 /// the update journal (`updates::read`). A row the gate hides still moves
 /// `next` past it.
-pub(crate) async fn read<S>(
-    db: Option<&crate::database::DB<S>>,
-    txn: &DbTxn<S>,
+pub(crate) async fn read(
+    db: Option<&crate::database::DB>,
+    txn: &DbTxn,
     options: &DocumentArrivalOptions,
     reader: &DocumentReader<'_>,
-) -> Result<DocumentArrivalPage>
-where
-    S: Store,
-{
+) -> Result<DocumentArrivalPage> {
     let collection = txn
         .get_collection(&options.collection)
         .await?
@@ -90,14 +86,11 @@ where
 }
 
 /// Every stored row of the page, hidden or not.
-async fn rows<S>(
-    txn: &DbTxn<S>,
+async fn rows(
+    txn: &DbTxn,
     collection: u32,
     options: &DocumentArrivalOptions,
-) -> Result<DocumentArrivalPage>
-where
-    S: Store,
-{
+) -> Result<DocumentArrivalPage> {
     let store = txn.systemstore()?;
     let head = number(&store, &head_key(collection)).await?;
     if options.after > head {

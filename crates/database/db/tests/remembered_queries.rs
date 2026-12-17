@@ -27,11 +27,11 @@ const ADD_FIELD: &str =
     r#"[{"op":"add","path":"/Item/Fields/-","value":{"Name":"city","Kind":"String"}}]"#;
 const QUERY: &str = "query { Item(filter: {age: {_gt: 3}}, order: {name: ASC}) { name age } }";
 
-type Fetcher = LensedAutoCommitFetcher<RegolithStore>;
-type Node = QueryRunner<Fetcher, DbTransactionRegistry<RegolithStore>>;
+type Fetcher = LensedAutoCommitFetcher;
+type Node = QueryRunner<Fetcher, DbTransactionRegistry>;
 type Embedded = QueryRunner<Fetcher>;
 
-async fn seeded(docs: i64) -> Arc<DB<RegolithStore>> {
+async fn seeded(docs: i64) -> Arc<DB> {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store).await.unwrap());
     let version = db
@@ -54,7 +54,7 @@ fn runtime(config: SagaxConfig) -> Arc<SagaxRuntime> {
     Arc::new(SagaxRuntime::new(config).unwrap())
 }
 
-fn node(db: &Arc<DB<RegolithStore>>, runtime: Option<&Arc<SagaxRuntime>>) -> Node {
+fn node(db: &Arc<DB>, runtime: Option<&Arc<SagaxRuntime>>) -> Node {
     node_on(
         db,
         Arc::new(DbTransactionRegistry::new(db.clone())),
@@ -63,8 +63,8 @@ fn node(db: &Arc<DB<RegolithStore>>, runtime: Option<&Arc<SagaxRuntime>>) -> Nod
 }
 
 fn node_on(
-    db: &Arc<DB<RegolithStore>>,
-    registry: Arc<DbTransactionRegistry<RegolithStore>>,
+    db: &Arc<DB>,
+    registry: Arc<DbTransactionRegistry>,
     runtime: Option<&Arc<SagaxRuntime>>,
 ) -> Node {
     let node = QueryRunner::with_arc_registry_and_provider(
@@ -79,7 +79,7 @@ fn node_on(
     }
 }
 
-fn embedded(db: &Arc<DB<RegolithStore>>, runtime: Option<&Arc<SagaxRuntime>>) -> Embedded {
+fn embedded(db: &Arc<DB>, runtime: Option<&Arc<SagaxRuntime>>) -> Embedded {
     let runner = QueryRunner::with_provider(
         LensedAutoCommitFetcher::new(db.clone()),
         DbCollectionProvider::new_arc(db.clone()),
@@ -141,7 +141,7 @@ fn the_same_text_gives_the_same_answer_and_is_counted() {
 }
 
 async fn follows_a_change(
-    db: &Arc<DB<RegolithStore>>,
+    db: &Arc<DB>,
     runner: &impl QueryExecutor,
     runtime: &SagaxRuntime,
     change: impl std::future::Future<Output = ()>,
@@ -289,7 +289,7 @@ fn stranger() -> Did {
     did("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR")
 }
 
-async fn guarded() -> Arc<DB<RegolithStore>> {
+async fn guarded() -> Arc<DB> {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     let nac: Arc<dyn NacManagerApi> = Arc::new(NacManager::new(

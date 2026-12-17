@@ -59,7 +59,7 @@ impl MergeHandler for AlwaysYield {
 }
 
 /// A blockstore whose writes fail, as on a full or failing disk.
-struct FailingPuts(DefraBlockstore<RegolithStore>);
+struct FailingPuts(DefraBlockstore);
 
 #[async_trait]
 impl Blockstore for FailingPuts {
@@ -158,7 +158,7 @@ fn merge_work() -> SyncEvent {
 /// A receiver whose merge-loop channel holds one event, with a coordinator
 /// that has acknowledged one head whose field block is missing.
 async fn acked_head_behind_full_channel() -> (
-    SyncCoordinator<DefraBlockstore<RegolithStore>, TestTransport>,
+    SyncCoordinator<DefraBlockstore, TestTransport>,
     crate::sync::SyncEventReceiver,
     Cid,
     Cid,
@@ -431,7 +431,13 @@ async fn sourceless_latched_completion_does_not_block_merge_loop() {
         )
         .await
         .unwrap();
-    let transport = TestTransport::new(blockstore.clone(), RapidHashMap::new());
+    // Keep the link missing until the transport is called. The completion
+    // and the leaf must both land before the merge loop registers the query.
+    let transport = TestTransport::new(
+        blockstore.clone(),
+        RapidHashMap::from_iter([(leaf, leaf_data)]),
+    );
+    transport.set_stream_block_delay(Duration::ZERO);
     transport.set_connected_peers(vec![PeerId::new("provider".to_string())]);
     let config = SyncConfig {
         event_buffer_size: 1,
@@ -457,7 +463,6 @@ async fn sourceless_latched_completion_does_not_block_merge_loop() {
 
     let now = crate::rt::time::Instant::now();
     let dispatched = coordinator.dispatch_due_pending_dag_fetches_for_test(now);
-    blockstore.put(&leaf, &leaf_data).await.unwrap();
     let config = ReplicationConfig::default();
     let fetch = crate::rt::time::timeout(
         Duration::from_secs(5),

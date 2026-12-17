@@ -152,7 +152,10 @@ where
             } else {
                 node.abandon_join(&topic).await;
                 Err(Error::Transport(format!(
-                    "no pinc hub confirmed the join of {topic} within {JOIN_WAIT:?}"
+                    "no pinc hub confirmed the join of {topic} within {JOIN_WAIT:?}: the hubs \
+                     may be unreachable, or a closed hub may not list this node (peer id {}); \
+                     if so, ask its operator to list it with --member, or run the hub with --open",
+                    node_to_peer_id(&node.ep.addr().node),
                 )))
             };
             if let Some(reply) = task_reply.take() {

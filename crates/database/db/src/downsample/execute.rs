@@ -14,13 +14,10 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 use storage::keys::headstore::HeadstoreDocKey;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     pub(super) async fn latest_doc_priority(&self, doc_id: &str) -> Result<u64> {
         let txn = self.new_txn(true).await?;
         let systemstore = txn.systemstore()?;
@@ -439,8 +436,10 @@ where
         let commits = fetcher
             .get_commits(&CommitsQueryOptions {
                 doc_id: Some(source_doc_id.clone()),
-                height_start: Some(processed_height + 1),
-                height_end: Some(latest_source_priority + 1),
+                height_start: Some(processed_height.saturating_add(1)),
+                // Exclusive; `None` means unbounded, so a tip at the reserved
+                // height still reads its own block instead of overflowing.
+                height_end: latest_source_priority.checked_add(1),
                 ..Default::default()
             })
             .await
@@ -576,11 +575,8 @@ where
 
 /// One window persisted by one engine attempt: the target's current state
 /// is read in the attempt and the window decided against it.
-struct WindowWrite<S>
-where
-    S: Store,
-{
-    db: Arc<crate::database::DB<S>>,
+struct WindowWrite {
+    db: Arc<crate::database::DB>,
     context: RequestContext,
     plan: DownsamplePlan,
     source_doc: Document,
@@ -590,10 +586,7 @@ where
     created: Arc<AtomicBool>,
 }
 
-impl<S> WindowWrite<S>
-where
-    S: Store + 'static,
-{
+impl WindowWrite {
     async fn write(&self, mutator: &dyn DocMutator) -> query::error::Result<serde_json::Value> {
         let decide = |error: Error| query::error::QueryError::execution(error.to_string());
         self.created.store(false, Ordering::Release);

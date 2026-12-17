@@ -54,7 +54,7 @@ pub async fn validate_operation(
         ParsedOperation::Subscription { select, .. } => {
             validate_select_collection(select, provider, "Subscription").await?;
         }
-        ParsedOperation::Introspection { .. } => {}
+        ParsedOperation::Introspection { .. } | ParsedOperation::Export(_) => {}
     }
     Ok(())
 }
@@ -107,7 +107,7 @@ async fn check_filter_shapes(
             }
             return found.into_result();
         }
-        ParsedOperation::Introspection { .. } => return Ok(()),
+        ParsedOperation::Introspection { .. } | ParsedOperation::Export(_) => return Ok(()),
     };
     for select in selects {
         let root = Root::Select(select);

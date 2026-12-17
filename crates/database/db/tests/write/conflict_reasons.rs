@@ -105,7 +105,7 @@ impl RetryAttemptFn for PausedAttempt {
 }
 
 struct Fixture {
-    db: Arc<DB<PausingStore>>,
+    db: Arc<DB>,
     gate: Arc<Gate>,
 }
 
@@ -123,7 +123,7 @@ impl Fixture {
         Self { db, gate }
     }
 
-    fn mutator(&self) -> AutoCommitMutator<PausingStore> {
+    fn mutator(&self) -> AutoCommitMutator {
         AutoCommitMutator::new(Arc::clone(&self.db))
     }
 
@@ -388,7 +388,7 @@ fn a_compare_and_set_that_loses_reports_the_conflict_with_its_reason() {
     .unwrap()
 }
 
-trait PausedWrite<PF, PT>: FnOnce(AutoCommitMutator<PausingStore>) -> PF
+trait PausedWrite<PF, PT>: FnOnce(AutoCommitMutator) -> PF
 where
     PF: std::future::Future<Output = PT> + Send + 'static,
     PT: Send + 'static,
@@ -399,11 +399,11 @@ impl<CallbackImplementation, PF, PT> PausedWrite<PF, PT> for CallbackImplementat
 where
     PF: std::future::Future<Output = PT> + Send + 'static,
     PT: Send + 'static,
-    CallbackImplementation: FnOnce(AutoCommitMutator<PausingStore>) -> PF + ?Sized,
+    CallbackImplementation: FnOnce(AutoCommitMutator) -> PF + ?Sized,
 {
 }
 
-trait RacingWrite<WF, WT>: FnOnce(AutoCommitMutator<PausingStore>) -> WF
+trait RacingWrite<WF, WT>: FnOnce(AutoCommitMutator) -> WF
 where
     WF: std::future::Future<Output = WT>,
 {
@@ -412,6 +412,6 @@ where
 impl<CallbackImplementation, WF, WT> RacingWrite<WF, WT> for CallbackImplementation
 where
     WF: std::future::Future<Output = WT>,
-    CallbackImplementation: FnOnce(AutoCommitMutator<PausingStore>) -> WF + ?Sized,
+    CallbackImplementation: FnOnce(AutoCommitMutator) -> WF + ?Sized,
 {
 }

@@ -7,7 +7,7 @@ use document::{DocID, Document};
 use query::mutator::{CreateResult, DeleteResult, DocMutator, UpdateResult};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::OnCommit;
 
 use crate::block::builder::write_delete_block_with_inputs;
 use crate::block::builder::DocRef;
@@ -61,12 +61,9 @@ fn document_json_value(doc: &Document) -> Option<serde_json::Value> {
 /// [`DocMutator::resolve_prepared_input`], records it in the memo and runs the
 /// statement again. A create keeps the short ID its first run drew, so the
 /// inputs keyed by it are found on the next run.
-pub struct DbDocMutator<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
-    txn: Held<S>,
+pub struct DbDocMutator {
+    db: Arc<DB>,
+    txn: Held,
     broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     prepared_inputs: query::prepared::PreparedInputMemo,
     /// Creates this attempt has made: the ordinal that names a create's
@@ -74,14 +71,11 @@ where
     creates: AtomicU64,
 }
 
-impl<S> DbDocMutator<S>
-where
-    S: Store + 'static,
-{
+impl DbDocMutator {
     /// Create a new transaction-scoped document mutator.
     ///
     /// Collections will be loaded lazily from the transaction's cache.
-    pub fn new(db: Arc<DB<S>>, txn: DbTxn<S>) -> Self {
+    pub fn new(db: Arc<DB>, txn: DbTxn) -> Self {
         Self::holding(db, Held::new(Arc::new(txn)), None)
     }
 
@@ -90,8 +84,8 @@ where
     /// each per-mutation `on_commit(OnCommit::Async(..))` callback both publishes to the
     /// local event bus and asks the broadcaster to push to P2P peers.
     pub fn from_shared_txn_with_broadcaster(
-        db: Arc<DB<S>>,
-        txn: LentTxn<S>,
+        db: Arc<DB>,
+        txn: LentTxn,
         broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ) -> Self {
         Self::holding(db, Held::new(txn), broadcaster)
@@ -100,16 +94,16 @@ where
     /// A mutator over a transaction lent to it, which its lender keeps and
     /// takes back: [`take_txn`](Self::take_txn) finds nothing.
     pub(crate) fn lent_with_broadcaster(
-        db: Arc<DB<S>>,
-        txn: &LentTxn<S>,
+        db: Arc<DB>,
+        txn: &LentTxn,
         broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ) -> Self {
         Self::holding(db, Held::borrowed(txn), broadcaster)
     }
 
     fn holding(
-        db: Arc<DB<S>>,
-        txn: Held<S>,
+        db: Arc<DB>,
+        txn: Held,
         broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ) -> Self {
         Self {
@@ -123,7 +117,7 @@ where
 
     /// Take the transaction out of the mutator (for commit/discard). `None`
     /// once it was taken, or while another handle still holds it.
-    pub async fn take_txn(&self) -> Option<DbTxn<S>> {
+    pub async fn take_txn(&self) -> Option<DbTxn> {
         self.txn.take()
     }
 
@@ -133,7 +127,7 @@ where
     }
 
     /// The transaction, for an operation or another handle to share.
-    pub(crate) fn shared_txn(&self) -> query::error::Result<LentTxn<S>> {
+    pub(crate) fn shared_txn(&self) -> query::error::Result<LentTxn> {
         self.txn
             .get()
             .ok_or_else(|| query::error::QueryError::execution("transaction is no longer active"))
@@ -154,9 +148,9 @@ where
     // result carries none to publish again.
     fn chunk_writes<'a>(
         &'a self,
-        txn: &'a crate::txn::DbTxn<S>,
+        txn: &'a crate::txn::DbTxn,
         context: &'a RequestContext,
-    ) -> crate::chunk::sync::ChunkWrites<'a, S> {
+    ) -> crate::chunk::sync::ChunkWrites<'a> {
         crate::chunk::sync::ChunkWrites {
             db: &self.db,
             txn,
@@ -199,10 +193,7 @@ where
     }
 }
 
-impl<S> DbDocMutator<S>
-where
-    S: Store + 'static,
-{
+impl DbDocMutator {
     #[allow(clippy::too_many_arguments)]
     async fn register_update_callback(
         &self,
@@ -243,10 +234,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocMutator for DbDocMutator<S>
-where
-    S: Store + 'static,
-{
+impl DocMutator for DbDocMutator {
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }
@@ -345,19 +333,34 @@ where
     ) -> query::error::Result<CreateResult> {
         // Numbered before anything can miss, so a create keeps its number when one before it misses.
         let ordinal = self.creates.fetch_add(1, Ordering::Relaxed);
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::DocumentUpdate)
-            .await
-            .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
-
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+            match get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name)
+                .await
+            {
+                Ok(found) => found,
+                Err(error) => {
+                    let view = self
+                        .shared_txn()?
+                        .acpstore()
+                        .map_err(crate::error::commit_query_error)?;
+                    self.db
+                        .check_node_access_in_txn(
+                            context,
+                            view,
+                            acp::nac::NodePermission::DocumentUpdate,
+                        )
+                        .await
+                        .map_err(crate::error::commit_query_error)?;
+                    return Err(error);
+                }
+            };
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 context,
                 systemstore.sibling(storage::namespace::Namespace::Acpstore),
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentUpdate,
             )
             .await
@@ -477,19 +480,34 @@ where
         mut doc: Document,
         mut modified_fields: rapidhash::RapidHashSet<String>,
     ) -> query::error::Result<UpdateResult> {
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::DocumentUpdate)
-            .await
-            .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
-
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+            match get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name)
+                .await
+            {
+                Ok(found) => found,
+                Err(error) => {
+                    let view = self
+                        .shared_txn()?
+                        .acpstore()
+                        .map_err(crate::error::commit_query_error)?;
+                    self.db
+                        .check_node_access_in_txn(
+                            context,
+                            view,
+                            acp::nac::NodePermission::DocumentUpdate,
+                        )
+                        .await
+                        .map_err(crate::error::commit_query_error)?;
+                    return Err(error);
+                }
+            };
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 context,
                 systemstore.sibling(storage::namespace::Namespace::Acpstore),
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentUpdate,
             )
             .await
@@ -529,7 +547,7 @@ where
                 .retain_changed_fields(
                     &datastore,
                     doc_short_id,
-                    &doc,
+                    &mut doc,
                     &mut modified_fields,
                     query::update_parts::Run::First,
                 )
@@ -599,7 +617,7 @@ where
             &self.db,
             &stores,
             &target,
-            &doc,
+            &mut doc,
             &modified_fields,
             heads,
             context,
@@ -653,19 +671,34 @@ where
         collection_name: &str,
         doc_id: &DocID,
     ) -> query::error::Result<DeleteResult> {
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::DocumentDelete)
-            .await
-            .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
-
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+            match get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name)
+                .await
+            {
+                Ok(found) => found,
+                Err(error) => {
+                    let view = self
+                        .shared_txn()?
+                        .acpstore()
+                        .map_err(crate::error::commit_query_error)?;
+                    self.db
+                        .check_node_access_in_txn(
+                            context,
+                            view,
+                            acp::nac::NodePermission::DocumentDelete,
+                        )
+                        .await
+                        .map_err(crate::error::commit_query_error)?;
+                    return Err(error);
+                }
+            };
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 context,
                 systemstore.sibling(storage::namespace::Namespace::Acpstore),
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentDelete,
             )
             .await

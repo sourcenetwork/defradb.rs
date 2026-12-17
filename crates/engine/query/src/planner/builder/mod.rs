@@ -288,18 +288,30 @@ impl Planner {
         plan: Box<dyn PlanNode>,
         collection: &CollectionVersion,
     ) -> Box<dyn PlanNode> {
+        self.wrap_reporting_gate(plan, collection).0
+    }
+
+    /// [`Self::maybe_wrap_with_acp_filter`], and whether it wrapped: whether
+    /// some rows of `collection` are hidden from this reader.
+    pub(super) fn wrap_reporting_gate(
+        &self,
+        plan: Box<dyn PlanNode>,
+        collection: &CollectionVersion,
+    ) -> (Box<dyn PlanNode>, bool) {
         if let Some(check) = self.chunk_read_check(collection) {
-            return Box::new(PermissionFilterNode::inherited(plan, check));
+            return (Box::new(PermissionFilterNode::inherited(plan, check)), true);
         }
         let acp = self.acp_read(collection);
         let app = self.app_read(collection);
-        PermissionFilterNode::wrap_with_projection_and_inputs(
+        let gated = acp.is_some() || app.is_some();
+        let plan = PermissionFilterNode::wrap_with_projection_and_inputs(
             plan,
             acp,
             app,
             self.acp_registration_projection.clone(),
             self.retry_inputs.clone(),
-        )
+        );
+        (plan, gated)
     }
 
     /// Get a collection by name or CollectionID.
@@ -461,8 +473,8 @@ impl Planner {
         // Index selection works for both pre-loaded docs and fetcher-based loading.
         // An exact ID bounds the source to one document. A scope-field index
         // must not turn that read back into a scan of every document it owns.
-        let point_read = !select.show_deleted
-            && ScanNode::point_id_for(select.doc_ids.as_deref(), scalar_filter.as_ref()).is_some();
+        let point_id = ScanNode::point_id_for(select.doc_ids.as_deref(), select.filter.as_ref());
+        let point_read = !select.show_deleted && point_id.is_some();
         let (index_scan, index_provides_ordering) = if vector_route.is_some() || point_read {
             (None, false)
         } else if let Some(ref fetcher) = self.fetcher {
@@ -549,6 +561,11 @@ impl Planner {
             // Keep separately supplied document IDs out of the scan filter.
             if let Some(ref doc_ids) = select.doc_ids {
                 scan = scan.with_doc_ids(doc_ids.clone());
+            } else if let Some(id) = point_id {
+                // Preserve conjunctive `_docID: {_eq: ...}` point reads when a
+                // complex filter (e.g. `_and` with a nested JSON or relation
+                // conjunct) is deferred to a post-join SelectNode.
+                scan = scan.with_point_doc_id(id.to_owned());
             }
             // Push scalar filter to ScanNode (matches Go DefraDB plan construction).
             // For complex filters, strip _alias conditions: they reference aliased
@@ -759,19 +776,25 @@ impl Planner {
             }
         }
 
-        // 4c. Add BM25Nodes for BM25 full-text search fields.
+        // 4c. Check access before the BM25 nodes, so a row the reader cannot
+        // read never reaches them: what a node reports of its search (the rows
+        // it pulled, the documents it scored) is then only the reader's own.
+        // The scores themselves were worked out before planning, over the
+        // filter's candidates; the nodes only look them up for the rows that
+        // arrive. Then add the BM25Nodes for the full-text search fields.
+        let mut reads_gated = routes_passages;
+        if !routes_passages {
+            (plan, reads_gated) = self.wrap_reporting_gate(plan, &collection);
+        }
         plan = self.add_bm25_nodes(
             plan,
             select,
             &scan_mapping,
             &[select.field.output_name().to_string()],
+            reads_gated,
         )?;
 
-        // Check access before scoring, so a hidden document is never scored, then
-        // apply the alias filter on the scores. Before GroupBy/Aggregates/OrderBy/Limit.
-        if !routes_passages {
-            plan = self.maybe_wrap_with_acp_filter(plan, &collection);
-        }
+        // Apply the alias filter on the scores, before GroupBy/Aggregates/OrderBy/Limit.
         plan = self.add_similarity_nodes(plan, select, &scan_mapping, &collection)?;
         if !routes_chunks {
             plan = self.add_chunk_similarity_nodes(plan, select, &scan_mapping, &collection)?;

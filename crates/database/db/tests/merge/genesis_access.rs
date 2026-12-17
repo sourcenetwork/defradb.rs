@@ -137,6 +137,52 @@ fn a_genesis_without_a_reader_registers_only_its_owner() {
     .unwrap()
 }
 
+async fn reads_anonymously(acp: &dyn DocumentACP) -> bool {
+    acp.check_doc_access(
+        &Identity::Anonymous,
+        DocumentPermission::Read,
+        POLICY,
+        RESOURCE,
+        DOC,
+    )
+    .await
+    .unwrap()
+}
+
+/// A public opt-in grants every identity and an anonymous request; an
+/// addressed one grants the addressed node alone.
+#[test]
+fn a_public_genesis_is_read_by_everyone_and_an_addressed_one_only_by_its_reader() {
+    workers::block_on(async {
+        let owner = Did::new("did:key:z6Mkowner").unwrap();
+        let receiver = Did::new("did:key:receiver").unwrap();
+        let other = Did::new("did:key:other").unwrap();
+
+        let public = zanzibar();
+        register_signed_genesis(
+            &public,
+            &owner,
+            POLICY,
+            RESOURCE,
+            DOC,
+            Some(&Did::wildcard()),
+        )
+        .await
+        .unwrap();
+        assert!(reads(&public, &other).await);
+        assert!(reads_anonymously(&public).await);
+
+        let addressed = zanzibar();
+        register_signed_genesis(&addressed, &owner, POLICY, RESOURCE, DOC, Some(&receiver))
+            .await
+            .unwrap();
+        assert!(reads(&addressed, &receiver).await);
+        assert!(!reads(&addressed, &other).await);
+        assert!(!reads_anonymously(&addressed).await);
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_conflicting_genesis_retains_the_provider_error() {
     workers::block_on(async {

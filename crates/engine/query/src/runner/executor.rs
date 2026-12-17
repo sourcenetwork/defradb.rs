@@ -1,4 +1,5 @@
 //! QueryExecutor trait implementation for QueryRunner.
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use rapidhash::RapidHashMap;
@@ -89,12 +90,19 @@ where
 /// collection; a write its own permission, after `get-collection` (see
 /// [`NodePermission::go_order`]). Introspection reads no collection, so,
 /// as in Go, it needs none.
+#[cfg(test)]
 pub(super) fn permission_for_operation(parsed: &ParsedOperation) -> Option<NodePermission> {
     match parsed {
         ParsedOperation::Introspection { .. } => None,
         ParsedOperation::Query { .. } | ParsedOperation::Subscription { .. } => {
             Some(NodePermission::CollectionGet)
         }
+        ParsedOperation::Export(plan) if plan.is_mutation() => Some(if plan.deletes_documents() {
+            NodePermission::DocumentDelete
+        } else {
+            NodePermission::DocumentUpdate
+        }),
+        ParsedOperation::Export(_) => Some(NodePermission::CollectionGet),
         ParsedOperation::Mutation { mutations, .. } => Some(
             if mutations
                 .iter()
@@ -126,6 +134,50 @@ pub(super) fn not_authorized(permission: NodePermission) -> QueryResponse {
     )
 }
 
+/// What node access control decided for one request: its refusal when it has
+/// one, and the walk's decided set, when the backstop can add anything to it
+/// ([`super::scoped_fetcher::ScopedFetcher`]).
+pub(super) struct ScopedDecision {
+    pub refusal: Option<QueryResponse>,
+    /// The walk's decided set, installed only when node access control is on,
+    /// the walk decided at least one collection, it refused nothing and the
+    /// caller holds no node-wide `get-collection`, so no read the node arm
+    /// allows can be refused here.
+    pub backstop: Option<Arc<super::scoped_fetcher::DecidedCollections>>,
+}
+
+impl ScopedDecision {
+    fn refused(response: QueryResponse) -> Self {
+        Self {
+            refusal: Some(response),
+            backstop: None,
+        }
+    }
+
+    /// The walk could not finish: the provider's error is the request's
+    /// answer, not a refusal the node arm decided.
+    fn failed(error: crate::error::QueryError) -> Self {
+        Self::refused(QueryResponse::error(QueryResponseError::from_query_error(
+            error,
+        )))
+    }
+
+    fn allowed(backstop: Option<Arc<super::scoped_fetcher::DecidedCollections>>) -> Self {
+        Self {
+            refusal: None,
+            backstop,
+        }
+    }
+
+    /// A decision with no backstop, from a node-only check.
+    pub(super) fn of(refusal: Option<QueryResponse>) -> Self {
+        Self {
+            refusal,
+            backstop: None,
+        }
+    }
+}
+
 /// The core's node access decision for `parsed`, outside any transaction,
 /// as `identity`: Go's refusal, a GraphQL error naming the first permission,
 /// in Go's order, the caller lacks (HTTP answers it with `200`, as Go's
@@ -135,19 +187,112 @@ pub(super) async fn check_nac<F, R>(
     runner: &QueryRunner<F, R>,
     identity: &Option<Did>,
     parsed: &ParsedOperation,
-) -> Option<QueryResponse>
+) -> ScopedDecision
 where
     F: DocFetcher + 'static,
     R: TransactionRegistry,
 {
-    check_nac_permission(runner, identity, permission_for_operation(parsed)?).await
+    // With node access control off there is nothing to decide, and no need to
+    // resolve the collections a request reads through.
+    if !runner.registry.nac_enabled() {
+        return ScopedDecision::of(None);
+    }
+    let walked =
+        match super::nac_scope::checks_for_operation(parsed, runner.effective_provider().as_ref())
+            .await
+        {
+            Ok(walked) => walked,
+            // A collection the provider could not be asked about fails the
+            // request with the provider's error, never as a refusal, and
+            // never with a backstop built from a walk that did not finish.
+            Err(error) => return ScopedDecision::failed(error),
+        };
+    for check in walked.checks() {
+        if let Some(refusal) = check_nac_scoped(runner, identity, check).await {
+            return ScopedDecision::refused(refusal);
+        }
+    }
+    ScopedDecision::allowed(backstop_for(runner, identity, &walked).await)
 }
 
-/// [`check_nac`] for one `permission`.
-pub(super) async fn check_nac_permission<F, R>(
+/// [`check_nac`] for mutations a caller runs itself, through the direct
+/// mutation API: the same decision over the same walk, entered with the
+/// mutations rather than the parsed operation, so the helper that executes
+/// them installs the decided set on the runner its reads go through.
+pub(super) async fn check_nac_for_mutations<F, R>(
     runner: &QueryRunner<F, R>,
     identity: &Option<Did>,
-    permission: NodePermission,
+    mutations: &[crate::mapper::Mutation],
+) -> ScopedDecision
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
+    if !runner.registry.nac_enabled() {
+        return ScopedDecision::of(None);
+    }
+    let walked = match super::nac_scope::checks_for_mutations(
+        mutations,
+        runner.effective_provider().as_ref(),
+    )
+    .await
+    {
+        Ok(walked) => walked,
+        Err(error) => return ScopedDecision::failed(error),
+    };
+    for check in walked.checks() {
+        if let Some(refusal) = check_nac_scoped(runner, identity, check).await {
+            return ScopedDecision::refused(refusal);
+        }
+    }
+    ScopedDecision::allowed(backstop_for(runner, identity, &walked).await)
+}
+
+/// The set a request whose checks all passed installs: the walk's own, unless
+/// the caller holds a node-wide `get-collection`, which allows every
+/// collection. Nothing is probed when the walk left no set to enforce.
+async fn backstop_for<F, R>(
+    runner: &QueryRunner<F, R>,
+    identity: &Option<Did>,
+    walked: &super::nac_scope::WalkedTargets,
+) -> Option<Arc<super::scoped_fetcher::DecidedCollections>>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
+    // Read in the same context as the checks above.
+    match runner.installable_backstop(walked) {
+        Some(decided) if !node_wide_get_collection(runner, identity).await => Some(decided),
+        _ => None,
+    }
+}
+
+/// Whether the request's caller holds `get-collection` node-wide, which allows
+/// every collection; the backstop then has nothing to enforce. A refused node
+/// arm leaves it on: the scoped checks already union that arm, so a provider
+/// that cannot decide failed there first.
+async fn node_wide_get_collection<F, R>(runner: &QueryRunner<F, R>, identity: &Option<Did>) -> bool
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
+    let context = runner
+        .context()
+        .into_owned()
+        .with_txn(None)
+        .with_identity(runner.acting_identity(identity.as_ref()));
+    runner
+        .registry
+        .check_node_access_as(&context, NodePermission::CollectionGet)
+        .await
+        .is_ok()
+}
+
+/// [`check_nac`] for one [`ScopedCheck`](super::nac_scope::ScopedCheck).
+pub(super) async fn check_nac_scoped<F, R>(
+    runner: &QueryRunner<F, R>,
+    identity: &Option<Did>,
+    check: &super::nac_scope::ScopedCheck,
 ) -> Option<QueryResponse>
 where
     F: DocFetcher + 'static,
@@ -159,11 +304,21 @@ where
         .into_owned()
         .with_txn(None)
         .with_identity(runner.acting_identity(identity.as_ref()));
-    let refusal = runner
-        .registry
-        .check_node_access_as(&context, permission)
-        .await
-        .err()?;
+    let result = match &check.scope {
+        super::nac_scope::CheckScope::Collection(collection_id) => {
+            runner
+                .registry
+                .check_collection_access_as(&context, collection_id, check.permission)
+                .await
+        }
+        super::nac_scope::CheckScope::Node => {
+            runner
+                .registry
+                .check_node_access_as(&context, check.permission)
+                .await
+        }
+    };
+    let refusal = result.err()?;
     // A refusal stands until the caller is granted the permission, so a
     // subscription sends it and ends; a failure to decide may pass.
     let message = refusal.to_string();
@@ -295,7 +450,8 @@ where
         request: QueryRequest,
         handle: &TransactionHandle,
     ) -> QueryResponse {
-        let runner = self.for_query(&request);
+        let mut runner = self.for_query(&request);
+        runner.in_explicit_txn = true;
         let (context, deadline) = (runner.context(), runner.deadline());
         let outcome = runner
             .drive(&request, Start::Text, |job| {
@@ -515,6 +671,65 @@ where
             .await
     }
 
+    async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        self.registry
+            .check_collection_access_as(context, collection_id, permission)
+            .await
+    }
+
+    async fn check_subscription_access_as(
+        &self,
+        context: &RequestContext,
+        query: &str,
+        variables: Option<&serde_json::Value>,
+        operation_name: Option<&str>,
+    ) -> crate::Result<()> {
+        let vars = variables.and_then(|value| match value {
+            serde_json::Value::Object(map) => Some(
+                map.iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<RapidHashMap<String, serde_json::Value>>(),
+            ),
+            _ => None,
+        });
+        let checks = match crate::query_parse::parse_request_with_limits(
+            query,
+            vars.as_ref(),
+            operation_name,
+            self.query_limits,
+        ) {
+            Ok(parsed) => {
+                super::nac_scope::checks_for_operation(&parsed, self.effective_provider().as_ref())
+                    .await?
+                    .checks()
+                    .to_vec()
+            }
+            Err(_) => vec![super::nac_scope::ScopedCheck::node(
+                NodePermission::CollectionGet,
+            )],
+        };
+        for check in checks {
+            match check.scope {
+                super::nac_scope::CheckScope::Collection(collection_id) => {
+                    self.registry
+                        .check_collection_access_as(context, &collection_id, check.permission)
+                        .await?;
+                }
+                super::nac_scope::CheckScope::Node => {
+                    self.registry
+                        .check_node_access_as(context, check.permission)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         self.registry.nac_status_as(context).await
     }
@@ -564,6 +779,30 @@ where
     ) -> crate::Result<bool> {
         self.registry
             .delete_nac_actor_relationship_as(context, relation, target_actor)
+            .await
+    }
+
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        self.registry
+            .add_nac_collection_relationship_as(context, collection, relation, target_actor)
+            .await
+    }
+
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        self.registry
+            .delete_nac_collection_relationship_as(context, collection, relation, target_actor)
             .await
     }
 
@@ -718,7 +957,9 @@ where
             Err(error) => return QueryResponse::error(QueryResponseError::from_query_error(error)),
         };
 
-        if matches!(&parsed, ParsedOperation::Query { .. }) {
+        let read = matches!(&parsed, ParsedOperation::Query { .. })
+            || matches!(&parsed, ParsedOperation::Export(plan) if !plan.is_mutation());
+        if read {
             // A standalone query reads a snapshot of its own on a worker,
             // which nothing registers. Its first run takes a copy of this
             // parse; a registry that runs none leaves the query to the path
@@ -749,13 +990,21 @@ where
             );
         }
 
-        if let Some(denial) = check_nac(self, &request.identity, &parsed).await {
+        let decision = check_nac(self, &request.identity, &parsed).await;
+        if let Some(denial) = decision.refusal {
             return denial;
         }
 
         let identity = request.identity.clone();
         // What this request writes is created by its caller.
         let runner = self.for_caller(identity.as_ref());
+        // The walk's decided set, installed on the runner every read below
+        // goes through: a document, index, full-text or estimate read of a
+        // collection it did not decide is refused instead of reaching storage.
+        let runner = match decision.backstop {
+            Some(decided) => runner.with_backstop(decided),
+            None => runner,
+        };
 
         let mut warnings: Vec<GqlWarning> = Vec::new();
 
@@ -763,6 +1012,27 @@ where
         // Pass identity and variables through for ACP permission checks and variable substitution
         let execution = Box::pin(async {
             match parsed {
+                ParsedOperation::Export(plan) if plan.is_mutation() => {
+                    let prepared = prepared.as_deref().ok_or_else(|| {
+                        crate::error::QueryError::execution(
+                            "@export mutation has no request preparation capsule",
+                        )
+                    })?;
+                    runner
+                        .execute_export_batch(plan, request.clone(), identity, prepared)
+                        .await
+                }
+                ParsedOperation::Export(plan) => {
+                    runner
+                        .execute_export_query(
+                            plan,
+                            &request,
+                            runner.read_fetcher(),
+                            identity,
+                            &mut warnings,
+                        )
+                        .await
+                }
                 ParsedOperation::Query {
                     mut selects,
                     explain,
@@ -784,6 +1054,17 @@ where
                             )
                             .await
                     } else {
+                        let result = runner
+                            .execute_selects_internal(
+                                &selects,
+                                runner.read_fetcher().as_ref(),
+                                identity,
+                                &mut warnings,
+                            )
+                            .await?;
+                        // `run_prepared` serves one request outside any explicit
+                        // transaction; a transaction's turn skips remembering
+                        // itself (see `run_turn_with_delegation`).
                         if prepared.is_none() {
                             runner
                                 .remember(
@@ -795,14 +1076,7 @@ where
                                 )
                                 .await;
                         }
-                        runner
-                            .execute_selects_internal(
-                                selects,
-                                runner.fetcher.as_ref(),
-                                identity,
-                                &mut warnings,
-                            )
-                            .await
+                        Ok(result)
                     }
                 }
                 ParsedOperation::Mutation {

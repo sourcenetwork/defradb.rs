@@ -60,9 +60,9 @@ With `@index` on `age`, filtering `age: {_eq: 30}` over three docs reports `scan
 # `defra.explain.execute.permission`: Execute explain counts documents after filtering and document ACP
 
 - **Parents:** ["go.explain.execute"]
-- **Scenarios:** ["explain.execute.acp.execute_explain_counts_only_documents_the_caller_may_read", "explain.execute.acp.execute_explain_filtered_empty_keeps_the_scan_counters", "explain.execute.acp_mutation.execute_explain_refuses_unpermitted_updates_and_deletes", "explain.execute.acp_mutation.execute_explain_bypass_admin_updates_the_document", "explain.execute.acp_mutation.plain_mutation_bypass_admin_updates_and_deletes_the_document", "explain.execute.acp_owner.execute_explain_owner_keeps_ordinary_scan_counters", "explain.execute.acp_transaction.execute_explain_bypass_admin_updates_in_its_transaction", "explain.execute.acp_transaction.execute_explain_mutation_stays_in_its_discarded_transaction", "explain.execute.acp_transaction.execute_explain_query_bypass_admin_keeps_its_counters"]
+- **Scenarios:** ["explain.execute.acp.execute_explain_counts_only_documents_the_caller_may_read", "explain.execute.acp.execute_explain_filtered_empty_keeps_the_scan_counters", "explain.execute.acp_mutation.execute_explain_refuses_unpermitted_updates_and_deletes", "explain.execute.acp_mutation.execute_explain_bypass_admin_updates_the_document", "explain.execute.acp_mutation.plain_mutation_bypass_admin_updates_and_deletes_the_document", "explain.execute.acp_owner.execute_explain_owner_keeps_ordinary_scan_counters", "explain.execute.acp_transaction.execute_explain_bypass_admin_updates_in_its_transaction", "explain.execute.acp_transaction.execute_explain_mutation_stays_in_its_discarded_transaction", "explain.execute.acp_transaction.execute_explain_query_bypass_admin_keeps_its_counters", "acp::dac::relation_filters::an_indexed_one_to_many_filter_explains_only_readable_child_reads"]
 
-For a policy-backed collection, `@explain(type: execute)` reports `filterMatches`, `docFetches`, `fieldFetches`, `indexFetches` and scan `iterations` after the permission filter drops documents that matched the request filter and that document ACP hides. A caller with no relation to the only matching document sees zero matches and fetches; a caller whose request filter rejects every document still reports what the scan read. An authenticated caller with the request's DAC bypass sees the document, its ordinary counters, and may read it or update or delete it through both plain and explained operations. An autocommit explained mutation runs as one batch attempt, so its DAC bypass and document checks use the attempt's transaction; an explained query or mutation in an explicit transaction uses that transaction and its bypass, and a mutation is discarded with it.
+For a policy-backed collection, `@explain(type: execute)` reports `filterMatches`, `docFetches`, `fieldFetches`, `indexFetches` and scan `iterations` after the permission filter drops documents that matched the request filter and that document ACP hides. A caller with no relation to the only matching document sees zero matches and fetches; a caller whose request filter rejects every document still reports what the scan read. A one-to-many join over a policy-backed related collection counts the readable children its child plans read, including the index plan that decides a relation filter, and not the reads of children the caller may not read. An authenticated caller with the request's DAC bypass sees the document, its ordinary counters, and may read it or update or delete it through both plain and explained operations. An autocommit explained mutation runs as one batch attempt, so its DAC bypass and document checks use the attempt's transaction; an explained query or mutation in an explicit transaction uses that transaction and its bypass, and a mutation is discarded with it.
 
 # `defra.explain.index_name`: Index scans name their index in Rust plans
 
@@ -389,10 +389,17 @@ A collection patch that adds, removes or modifies `/Users/EncryptedIndexes` fail
 
 Signing behaviour beyond what Go's integration suite checks.
 
+# `defra.signature.public_key_preview`: A rejected public key is shown in whole characters
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::public_key::invalid_hex_reports_a_whole_character_prefix", "keys_tests::public_key_preview_respects_the_byte_budget"]
+
+When a caller supplies non-hex public-key text to `GET /api/v0/block/verify-signature` or `defradb client block verify-signature`, Rust refuses verification with `invalid public key: crypto error: invalid hex string: …, input: …`. The `input:` preview shows the longest whole-character prefix within 64 bytes. Only longer inputs get `...(truncated, length: N)`, where `N` is the original byte length. For 63 ASCII letters followed by `€`, it shows the 63 letters and reports length 66. A short input such as `-abc` appears whole. Go instead reports `failed to parse ephemeral public key` without this preview.
+
 # `defra.signature.per_op_enable`: `enableSigning: true` signs on a node that does not sign
 
 - **Parents:** ["defra.signature"]
-- **Scenarios:** ["signature::per_op_signing::signature_with_per_op_signing_enabled_on_a_node_not_signing_signs_every_commit"]
+- **Scenarios:** ["signature::per_op_signing::signature_with_per_op_signing_enabled_on_a_node_not_signing_signs_every_commit", "document::signing_tests::the_node_default_leaves_the_blocks_unsigned_on_a_node_with_an_identity_that_does_not_sign"]
 
 A node that holds a node identity but was started without signing (`--no-signing`) writes unsigned blocks by default. An add or update sent with `enableSigning: true` (the HTTP `enableSigning` query parameter, the CLI `--enable-signing` flag, or the FFI `enableSigning` option) signs its blocks anyway: every field block and the `_C` block of a new document carry a signature from the request identity's key, or the node identity's when the request has none, as Go's `EnableSigning` option does. A node with no key at all writes unsigned blocks under either choice.
 

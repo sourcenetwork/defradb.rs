@@ -56,6 +56,13 @@ pub(crate) enum WaitKey {
         resource: String,
         object: String,
     },
+    /// A collection version becoming active locally: a peer's future-generation
+    /// chunk waits until this node activates that embedding generation.
+    CollectionVersion(String),
+    /// A linked field/commit block CID (e.g. a parent's `sourceCID`): a late
+    /// old-generation chunk waits until the parent commit producing that block
+    /// merges locally.
+    Block(Cid),
 }
 
 /// How a composite that cannot merge yet is indexed.

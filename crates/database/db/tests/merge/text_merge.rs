@@ -26,9 +26,9 @@ fn collection_id() -> String {
 const NOTES_SDL: &str = r#"type Notes { body: String @crdt(type: "text") title: String }"#;
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
-    blocks: Arc<DefraBlockstore<RegolithStore>>,
-    handler: DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    db: Arc<DB>,
+    blocks: Arc<DefraBlockstore>,
+    handler: DbMergeHandler<DefraBlockstore>,
 }
 
 impl Node {

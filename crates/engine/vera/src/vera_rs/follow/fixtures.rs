@@ -125,7 +125,7 @@ pub(super) fn batch(sequence: u64, calls: impl IntoIterator<Item = Vec<u8>>) -> 
 }
 
 fn sign(sequence: u64, calldata: alloy_primitives::Bytes) -> Vec<u8> {
-    vera_client::BlsSigner::new(7u64.into(), 9001)
+    vera_client::BlsSigner::from_le_bytes_mod_order([7u8; 32], 9001)
         .expect("signer")
         .sign_native_tx_with_sequence(ACP_ADDRESS, calldata, sequence)
         .expect("signed")

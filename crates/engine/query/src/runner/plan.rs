@@ -460,7 +460,7 @@ pub(crate) fn build_plan(
         }
 
         // Add aggregate nodes
-        plan = add_aggregate_nodes(plan, select, &mapping)?;
+        plan = add_aggregate_nodes(plan, select, &mapping, collection)?;
 
         // Add OrderByNode for sorting (after grouping/aggregation)
         if let Some(ref order_by) = select.order_by {
@@ -503,7 +503,7 @@ pub(crate) fn build_plan(
 
         // Add aggregate nodes
         // Without GROUP BY, aggregates return a single row for the entire result
-        plan = add_aggregate_nodes(plan, select, &mapping)?;
+        plan = add_aggregate_nodes(plan, select, &mapping, collection)?;
 
         // Add LimitNode (AFTER aggregates, matching Go behavior)
         // Note: limit=0 means "no limit" in Go DefraDB, so we convert Some(0) to None
@@ -526,6 +526,9 @@ pub(crate) fn build_plan(
 /// Special handling for `__typename`: if the mapping has type_info set and the
 /// render_key index matches the __typename field index, the stored type name is used.
 pub(crate) fn doc_to_json(doc: &Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
+    if doc.unrenderable_json {
+        return Err(document::Error::StoredJsonTooDeep.into());
+    }
     let mut obj = Map::new();
 
     // Get the __typename index and name if set

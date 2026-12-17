@@ -7,7 +7,7 @@ mod write;
 
 pub(crate) use lookup::Stored;
 pub(crate) use prefetch::embedding_requests;
-pub(crate) use remove::remove;
+pub(crate) use remove::{remove, remove_superseded};
 pub(crate) use write::chunk_document;
 
 use std::sync::Arc;
@@ -20,7 +20,6 @@ use query::mutator::DerivedWrite;
 use query::prepared::PreparedInputMemo;
 use rapidhash::RapidHashSet;
 use schema::{CType, CollectionVersion};
-use storage::corekv::Store;
 
 use crate::chunk::hash::distinct;
 use crate::chunk::owner::ChunkOwner;
@@ -141,12 +140,9 @@ pub(crate) async fn inherit_encryption(
 }
 
 /// What a chunk write needs from the parent's write.
-pub(crate) struct ChunkWrites<'a, S>
-where
-    S: Store + 'static,
-{
-    pub(crate) db: &'a Arc<DB<S>>,
-    pub(crate) txn: &'a DbTxn<S>,
+pub(crate) struct ChunkWrites<'a> {
+    pub(crate) db: &'a DB,
+    pub(crate) txn: &'a DbTxn,
     pub(crate) context: &'a RequestContext,
     pub(crate) prepared_inputs: Option<&'a PreparedInputMemo>,
     pub(crate) broadcaster: Option<&'a Arc<dyn TxnBroadcaster>>,
@@ -162,10 +158,7 @@ pub(crate) struct ChunkCollection {
     index_name: String,
 }
 
-impl<S> ChunkWrites<'_, S>
-where
-    S: Store + 'static,
-{
+impl ChunkWrites<'_> {
     /// A filtered replicator decides each chunk by `parent`. A chunk has none of its fields.
     pub(crate) fn following(mut self, parent: FollowedParent) -> Self {
         self.follows = Some(parent);
@@ -246,7 +239,7 @@ where
                 crate::chunk::source::set_source(&mut doc, &named)
                     .map_err(|e| owner.name_in(QueryError::execution(e.to_string())))?;
                 if let Some(miss) = self
-                    .embed(&target, &mut doc)
+                    .embed(&target.collection, &mut doc)
                     .map_err(|error| owner.name_in(error))?
                 {
                     first_miss.get_or_insert(miss);

@@ -2,17 +2,14 @@ use rapidhash::{HashSetExt, RapidHashSet};
 
 use cid::Cid;
 use defra_core::block::Block;
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 use storage::keys::{HeadstoreDocKey, HeadstorePriorityKey};
 
 use crate::{Error, Result, DB};
 
 pub const COMMIT_PRIORITY_INDEX_MARKER_KEY: &[u8] = b"/meta/commit-priority-index-complete";
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     pub(crate) async fn maybe_backfill_commit_priority_index(&self) -> Result<()> {
         let read_txn = self.new_txn(true).await?;
         let already_indexed = {

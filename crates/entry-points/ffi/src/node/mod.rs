@@ -3,11 +3,18 @@
 pub(crate) mod options;
 mod sanitized;
 mod transport;
+mod vera;
 
 #[cfg(test)]
 mod startup_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "vera")]
+mod vera_keyring;
+#[cfg(all(test, feature = "vera"))]
+mod vera_node_tests;
+#[cfg(all(test, feature = "vera"))]
+mod vera_tests;
 
 use std::sync::Arc;
 

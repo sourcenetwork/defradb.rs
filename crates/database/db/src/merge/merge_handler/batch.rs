@@ -9,9 +9,90 @@ pub(crate) struct PendingMergeEvent {
     pub message: Message,
 }
 
-/// Async side effect collected during batch processing, executed after commit.
-pub(crate) struct PendingPostCommitAction {
-    pub action: Box<dyn CompositePostCommitAction>,
+/// Local-write broadcast submitted in strict commit-receipt order
+/// (`OnCommit::Ordered`) so concurrent commits never reorder outbound updates.
+pub(crate) struct OrderedBroadcast {
+    pub(crate) broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
+    pub(crate) local_commit_release: Option<Arc<dyn crate::merge::governance::LocalCommitRelease>>,
+    pub(crate) doc_cid: Cid,
+    pub(crate) doc_block: bytes::Bytes,
+    pub(crate) event: Option<crate::event::emission::TxnBroadcastEvent>,
+}
+
+impl OrderedBroadcast {
+    /// Registers release + broadcast submission in strict commit-receipt order
+    /// (`OnCommit::Ordered`) and awaits durable marker handoff in
+    /// `OnCommit::Async`, matching `event::emission::register_update_event_callback`.
+    pub(crate) fn register_on_commit(self, txn: &crate::txn::DbTxn) -> crate::error::Result<()> {
+        let delivered = self
+            .broadcaster
+            .is_some()
+            .then(|| Arc::new(regolith::sync::Event::new()));
+        let handed = delivered.clone();
+        let Self {
+            broadcaster,
+            local_commit_release,
+            doc_cid,
+            doc_block,
+            event,
+        } = self;
+        txn.on_commit(OnCommit::Ordered(Box::new(move || {
+            if let Some(release) = &local_commit_release {
+                release.committed(doc_cid, doc_block.clone());
+            }
+            if let (Some(broadcaster), Some(event), Some(handed)) = (&broadcaster, &event, &handed)
+            {
+                broadcaster.submit_update(
+                    event.clone(),
+                    crate::event::emission::BroadcastDone::from_event(Arc::clone(handed)),
+                );
+            }
+        })))?;
+        if let Some(delivered) = delivered {
+            txn.on_commit(OnCommit::Async(Box::new(move || {
+                Box::pin(async move { delivered.wait().await })
+            })))?;
+        }
+        Ok(())
+    }
+}
+
+/// Post-commit side effect collected during merge processing.
+pub(crate) enum PendingPostCommitAction {
+    /// Async side effect executed after commit.
+    Async(Box<dyn CompositePostCommitAction>),
+    /// Broadcast registered on the committing transaction via `OnCommit::Ordered`.
+    OrderedBroadcast(Box<OrderedBroadcast>),
+}
+
+impl PendingPostCommitAction {
+    pub(crate) fn async_action(action: Box<dyn CompositePostCommitAction>) -> Self {
+        Self::Async(action)
+    }
+
+    pub(crate) fn ordered_broadcast(broadcast: OrderedBroadcast) -> Self {
+        Self::OrderedBroadcast(Box::new(broadcast))
+    }
+}
+
+/// Drains `pending_post_commit_actions`, registering any commit-ordered
+/// broadcasts on `txn` before commit and returning remaining async actions.
+pub(crate) fn drain_post_commit_actions(
+    txn: &crate::txn::DbTxn,
+    pending_post_commit_actions: &SegQueue<PendingPostCommitAction>,
+) -> std::result::Result<Vec<Box<dyn CompositePostCommitAction>>, MergeError> {
+    let mut actions = Vec::new();
+    while let Some(item) = pending_post_commit_actions.pop() {
+        match item {
+            PendingPostCommitAction::Async(action) => actions.push(action),
+            PendingPostCommitAction::OrderedBroadcast(broadcast) => {
+                broadcast
+                    .register_on_commit(txn)
+                    .map_err(MergeError::Database)?;
+            }
+        }
+    }
+    Ok(actions)
 }
 
 /// Field blocks that should be marked merged in the blockstore once the
@@ -21,20 +102,22 @@ pub(crate) struct PendingFieldBlockFinalization {
     pub cids: Vec<Cid>,
 }
 
-struct BatchMergeRetryAttempt<S, B>
+#[cfg(test)]
+#[path = "../../../tests/merge/batch_retry.rs"]
+mod retry_tests;
+
+struct BatchMergeRetryAttempt<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
-    handler: DbMergeHandler<S, B>,
+    handler: DbMergeHandler<B>,
     blocks: Vec<MergeBlock>,
     retry_deks: Vec<RetryDecryptionKeys>,
     prefetch_requested: Vec<Arc<std::sync::atomic::AtomicBool>>,
 }
 
-impl<S, B> storage::corekv::RetryAttemptFn for BatchMergeRetryAttempt<S, B>
+impl<B> storage::corekv::RetryAttemptFn for BatchMergeRetryAttempt<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     fn run<'a>(
@@ -50,9 +133,8 @@ where
     }
 }
 
-impl<S, B> BatchMergeRetryAttempt<S, B>
+impl<B> BatchMergeRetryAttempt<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     async fn run_attempt(
@@ -62,6 +144,10 @@ where
         for requested in &self.prefetch_requested {
             requested.store(false, std::sync::atomic::Ordering::Release);
         }
+        // The previous attempt's transaction is gone, and Regolith re-enters
+        // this attempt object after failing its callbacks: its wake keys
+        // describe merges that never committed.
+        self.handler.clear_wakes();
 
         let io = retry
             .begin_attempt_io()
@@ -147,10 +233,7 @@ where
         while let Some(event) = pending_events.pop() {
             events.push(event.message);
         }
-        let mut actions = Vec::new();
-        while let Some(action) = pending_post_commit_actions.pop() {
-            actions.push(action.action);
-        }
+        let actions = drain_post_commit_actions(&txn, &pending_post_commit_actions)?;
         let mut field_cids = Vec::new();
         while let Some(finalization) = pending_field_block_finalizations.pop() {
             field_cids.extend(finalization.cids);
@@ -165,7 +248,7 @@ where
                 .merged_collections
                 .extend(merged_collections.iter().map(|cid| (*cid, ())));
             for cid in &merged_composites {
-                handler.release_merged_composite(cid, None).await;
+                handler.release_committed_composite(cid).await;
             }
             for action in actions {
                 if let Err(error) = action.run().await {
@@ -212,9 +295,8 @@ fn batch_block_metadata(block: &MergeBlock) -> BlockMetadata<'_> {
     .with_explicit_replay_authorization(block.explicit_replay_authorization.clone())
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     /// Process blocks individually, each with its own transaction.
@@ -345,10 +427,14 @@ where
             .collect();
         self.prefill_batch_keys(blocks, &kms_contexts, &retry_deks)
             .await;
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
 
         let result = loop {
             let attempt = BatchMergeRetryAttempt {
-                handler: self.clone(),
+                handler: self
+                    .with_retry_inputs(Arc::clone(&retry_inputs))
+                    .with_fresh_wakes(),
                 blocks: blocks.to_vec(),
                 retry_deks: retry_deks.clone(),
                 prefetch_requested: prefetch_requested.clone(),
@@ -399,6 +485,17 @@ where
                                 Err(error) => break Err(MergeError::Kms(error)),
                             },
                             Err(error) => break Err(MergeError::Kms(error)),
+                        }
+                    }
+                    Ok(MergeError::NeedsInput(request)) => {
+                        let context = defra_core::RequestContext::default();
+                        if let Err(error) = retry_inputs
+                            .answer_wave(&request, |wave| {
+                                crate::write::prepare::resolve_inputs(&self.db, &context, wave)
+                            })
+                            .await
+                        {
+                            break Err(MergeError::MergeFailed(error.to_string()));
                         }
                     }
                     Ok(error) => break Err(error),

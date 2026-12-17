@@ -12,7 +12,6 @@
 use std::sync::Arc;
 
 use query::txn::{TransactionContext, TxnTurn};
-use storage::corekv::Store;
 use tracing::{error, warn};
 
 use crate::database::DB;
@@ -28,24 +27,18 @@ use crate::txn::{DbTxn, LentTxn};
 // One per transaction, held by value: boxing the held transaction would
 // allocate once per transaction for nothing.
 #[allow(clippy::large_enum_variant)]
-enum Lending<S>
-where
-    S: Store,
-{
-    Held(DbTxn<S>),
-    Lent(LentTxn<S>),
+enum Lending {
+    Held(DbTxn),
+    Lent(LentTxn),
     Gone,
 }
 
 /// One explicit transaction, owned by the worker that began it.
-pub(crate) struct OwnedTxn<S>
-where
-    S: Store + 'static,
-{
+pub(crate) struct OwnedTxn {
     id: TxnId,
     readonly: bool,
-    txn: Lending<S>,
-    db: Arc<DB<S>>,
+    txn: Lending,
+    db: Arc<DB>,
     lens_store: Arc<TxnLensStore>,
     caches: FetcherCaches,
     broadcaster: Option<Arc<dyn TxnBroadcaster>>,
@@ -58,14 +51,11 @@ where
     statement_stuck: bool,
 }
 
-impl<S> OwnedTxn<S>
-where
-    S: Store + 'static,
-{
+impl OwnedTxn {
     pub(crate) fn new(
         id: TxnId,
-        txn: DbTxn<S>,
-        db: Arc<DB<S>>,
+        txn: DbTxn,
+        db: Arc<DB>,
         broadcaster: Option<Arc<dyn TxnBroadcaster>>,
     ) -> Result<Self> {
         let readonly = txn.is_readonly()?;
@@ -92,7 +82,7 @@ where
     }
 
     /// The transaction for a request's handles to share.
-    pub(crate) fn lend(&mut self) -> Result<LentTxn<S>> {
+    pub(crate) fn lend(&mut self) -> Result<LentTxn> {
         self.usable()?;
         let lent = match std::mem::replace(&mut self.txn, Lending::Gone) {
             Lending::Held(txn) => Arc::new(txn),
@@ -104,13 +94,13 @@ where
     }
 
     /// The transaction, held alone: every handle lent to a request is gone.
-    pub(crate) fn alone(&mut self) -> Result<&mut DbTxn<S>> {
+    pub(crate) fn alone(&mut self) -> Result<&mut DbTxn> {
         self.usable()?;
         self.held()
     }
 
     /// The transaction held alone, usable or not: to undo or discard it.
-    fn held(&mut self) -> Result<&mut DbTxn<S>> {
+    fn held(&mut self) -> Result<&mut DbTxn> {
         if let Lending::Lent(_) = &self.txn {
             let Lending::Lent(lent) = std::mem::replace(&mut self.txn, Lending::Gone) else {
                 return Err(Error::TxnNotActive);
@@ -130,7 +120,7 @@ where
     }
 
     /// Takes the transaction out, held alone, to end it.
-    fn take(&mut self) -> Result<DbTxn<S>> {
+    fn take(&mut self) -> Result<DbTxn> {
         self.held()?;
         match std::mem::replace(&mut self.txn, Lending::Gone) {
             Lending::Held(txn) => Ok(txn),
@@ -259,10 +249,7 @@ where
     }
 }
 
-impl<S> TxnTurn for OwnedTxn<S>
-where
-    S: Store + 'static,
-{
+impl TxnTurn for OwnedTxn {
     fn is_readonly(&self) -> bool {
         self.readonly
     }
@@ -301,10 +288,7 @@ where
     }
 }
 
-impl<S> Drop for OwnedTxn<S>
-where
-    S: Store + 'static,
-{
+impl Drop for OwnedTxn {
     /// A transaction that ends without a commit or a discard is discarded,
     /// always.
     fn drop(&mut self) {

@@ -12,7 +12,7 @@ use super::sync::{article, book, setup, text_of, update_body, CHUNKS, CONFIG};
 
 /// Creates an article whose body is encrypted, so a peer can't make its chunks.
 async fn create_encrypted(
-    mutator: &db::AutoCommitMutator<storage::RegolithStore>,
+    mutator: &db::AutoCommitMutator,
     text: &str,
 ) -> query::mutator::CreateResult {
     defra_core::encryption::set_encryption_config(Some(defra_core::encryption::EncryptionConfig {

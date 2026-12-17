@@ -72,9 +72,8 @@ fn index_error(error: crate::index::error::Error) -> MergeError {
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Record the field block `cid`, of the type `crdt` this node lacks, for
@@ -134,9 +133,8 @@ where
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     /// Merge the parked blocks of the node's custom types in the background,
@@ -597,10 +595,7 @@ where
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl<S> crate::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::DB {
     /// Merge, in the background, the blocks of the node's custom types that
     /// a build without them parked in this store; `None` with no custom
     /// type. Every build replays them, P2P or not.

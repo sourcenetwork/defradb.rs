@@ -55,6 +55,11 @@ pub struct LinkInRange {
     /// Only the node sees `target`; `target` does not see it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub one_way: bool,
+    /// The node's radio reports `target` lost right before it sees it,
+    /// with nothing in between, so the node may take the loss and the
+    /// newer sighting in one look.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lost_first: bool,
     /// `target` advertises the peer id of this node instead of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advertised_as: Option<String>,
@@ -91,13 +96,12 @@ impl Op for LinkInRange {
             Some(name) => on_radio(state, name)?.1,
             None => their_id,
         };
-        if !radio.sees(me, them, &advertised) {
-            return Err(Failure::operation("the node took no discovery".to_owned()));
+        if self.lost_first {
+            radio.loses(me, them);
         }
-        if !self.one_way && !radio.sees(them, me, &my_id) {
-            return Err(Failure::operation(
-                "the target took no discovery".to_owned(),
-            ));
+        radio.sees(me, them, &advertised);
+        if !self.one_way {
+            radio.sees(them, me, &my_id);
         }
         Ok(json!({}))
     }
@@ -160,6 +164,202 @@ impl Op for LinkOutOfRange {
 }
 
 impl Action for LinkOutOfRange {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}
+
+/// The node's radio reports a second channel from `target` under the
+/// handle of the link it has open to `target`, as a radio that reuses its
+/// names would: `{"taken": bool}`. Fails with no link open to `target`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkReportedAgain {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_error: Option<String>,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+impl Op for LinkReportedAgain {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        self.expected_error.as_deref()
+    }
+
+    fn run(&self, state: &State) -> crate::Result<Value> {
+        in_process(state, Self::name())?;
+        let radio = state
+            .radio
+            .as_ref()
+            .ok_or_else(|| Failure::operation("no node has local links".to_owned()))?;
+        let (me, _) = on_radio(state, self.common.node())?;
+        let (them, _) = on_radio(state, &self.target)?;
+        let taken = radio
+            .report_again(me, them)
+            .ok_or_else(|| Failure::operation(format!("no link is open to {}", self.target)))?;
+        Ok(json!({ "taken": taken }))
+    }
+}
+
+impl Action for LinkReportedAgain {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}
+
+/// The next link the node's radio opens closes as soon as both ends have
+/// reported it, before any byte crosses it: the node hears of the link and
+/// of its close at once.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkCutNextOpen {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_error: Option<String>,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+impl Op for LinkCutNextOpen {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        self.expected_error.as_deref()
+    }
+
+    fn run(&self, state: &State) -> crate::Result<Value> {
+        in_process(state, Self::name())?;
+        let radio = state
+            .radio
+            .as_ref()
+            .ok_or_else(|| Failure::operation("no node has local links".to_owned()))?;
+        let (me, _) = on_radio(state, self.common.node())?;
+        radio.cut_next_open(me);
+        Ok(json!({}))
+    }
+}
+
+impl Action for LinkCutNextOpen {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}
+
+/// The next link the node's radio is asked for cannot be opened: the radio
+/// reports the open failed, as for a device out of reach.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkFailNextOpen {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_error: Option<String>,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+impl Op for LinkFailNextOpen {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        self.expected_error.as_deref()
+    }
+
+    fn run(&self, state: &State) -> crate::Result<Value> {
+        in_process(state, Self::name())?;
+        let radio = state
+            .radio
+            .as_ref()
+            .ok_or_else(|| Failure::operation("no node has local links".to_owned()))?;
+        let (me, _) = on_radio(state, self.common.node())?;
+        radio.fail_next_open(me);
+        Ok(json!({}))
+    }
+}
+
+impl Action for LinkFailNextOpen {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}
+
+/// The handles of the links open between the node and `target`, as the
+/// node's radio names them: `{"links": [number]}`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkHandles {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_error: Option<String>,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+impl Op for LinkHandles {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        self.expected_error.as_deref()
+    }
+
+    fn run(&self, state: &State) -> crate::Result<Value> {
+        in_process(state, Self::name())?;
+        let radio = state
+            .radio
+            .as_ref()
+            .ok_or_else(|| Failure::operation("no node has local links".to_owned()))?;
+        let (me, _) = on_radio(state, self.common.node())?;
+        let (them, _) = on_radio(state, &self.target)?;
+        let links: Vec<u64> = radio
+            .links_between(me, them)
+            .into_iter()
+            .map(|link| link.0)
+            .collect();
+        Ok(json!({ "links": links }))
+    }
+}
+
+impl Action for LinkHandles {
     type TState = State;
 
     fn execute(&self, state: &mut State) {

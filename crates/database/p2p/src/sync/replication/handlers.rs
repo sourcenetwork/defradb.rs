@@ -6,6 +6,7 @@ use cid::Cid;
 use super::config::ReplicationConfig;
 use super::result::ReplicationResult;
 use crate::sync::coordinator::dag_context::DagFetchContext;
+use crate::sync::coordinator::dag_fetcher::SELECTIVE_FETCH_BATCH_SIZE;
 use crate::sync::coordinator::SyncCoordinator;
 use crate::sync::manager::links::find_all_missing_links;
 use crate::sync::manager::SyncEvent;
@@ -219,19 +220,20 @@ where
         let diagnostics = coordinator.manager().diagnostics();
         let slot_peer = source_peer.clone();
         let source_peer = crate::transport::PeerId::new(source_peer);
-        let mut alternate_providers: Vec<crate::transport::PeerId> = providers
+        let alternate_providers: Vec<crate::transport::PeerId> = providers
             .into_iter()
             .map(crate::transport::PeerId::new)
             .collect();
-        crate::sync::coordinator::dag_fetcher::add_collection_providers(
-            &transport,
-            &collection_id,
-            &source_peer,
-            &mut alternate_providers,
-        )
-        .await;
+        // Discovery from the whole DAG happens inside the fetch, after it drops
+        // this permit and walks the root itself: one walk, and no stale answer.
+        // The reservation is released here, before any handler-side I/O: the
+        // haves read below can walk stored ancestors, and another root of this
+        // peer should not wait behind it.
+        let mut peer_permit = peer_permit;
+        drop(peer_permit.take());
         let haves = coordinator.document_haves(&doc_id).await;
         let context = DagFetchContext::new(doc_id, collection_id, creator, source_peer)
+            .with_peer_state(coordinator.manager().peer_state_arc())
             .with_haves(haves)
             .with_alternate_providers(alternate_providers)
             .with_explicit_replicator(is_explicit_replicator)
@@ -269,6 +271,46 @@ where
     // Release the clock's task reservation before handing ownership to that
     // query; current PushLog registrations always take the source-peer path.
     coordinator.release_pending_dag_fetch_reservation(&root_cid);
+
+    // One query owns one selective batch. Its completion checks the stored
+    // DAG again; only the pending clock dispatches the next batch. In
+    // particular, don't keep requesting a stale resident prefix after ingest.
+    let blockstore = coordinator.blockstore();
+    let diagnostics = coordinator.manager().diagnostics();
+    let mut missing = missing;
+    missing.truncate(SELECTIVE_FETCH_BATCH_SIZE);
+    if let Ok(Some(data)) = blockstore.get(&root_cid).await {
+        if let Ok(walk) = find_all_missing_links(blockstore.as_ref(), &data, &diagnostics).await {
+            if walk.is_empty() {
+                // Reuse the completed walk, including the normal clock fallback.
+                return match coordinator.manager().pending_walk_complete(&root_cid) {
+                    Ok(_) => ReplicationResult::Skipped {
+                        cid: root_cid,
+                        doc_id,
+                        collection_id,
+                        reason: "No missing links to fetch".to_string(),
+                        terminal: false,
+                    },
+                    Err(error) => ReplicationResult::Failed {
+                        cid: root_cid,
+                        error: error.to_string(),
+                    },
+                };
+            }
+            if walk.len() > SELECTIVE_FETCH_BATCH_SIZE {
+                missing.clear();
+                missing.extend(walk.into_iter().take(SELECTIVE_FETCH_BATCH_SIZE));
+            } else {
+                missing = walk;
+            }
+        }
+    }
+    let mut providers = providers;
+    for provider in coordinator.manager().get_providers_for_cids(&missing) {
+        if !providers.contains(&provider) {
+            providers.push(provider);
+        }
+    }
 
     // Convert string peer IDs to transport PeerIds.
     // If the provider list is empty, fall back to all connected transport peers.

@@ -22,17 +22,21 @@ use testo::action::ActionInstance;
 const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 const SWEEP_OUTSIDE_SCENARIO_MS: u64 = 3_600_000;
 
-#[test]
-#[mantra_macros::req_test("defra.collection_version.merge_reindex_settlement")]
-fn off_version_merge_settles_indexes() {
-    let replicated_names: Vec<Value> = (0..64)
-        .map(|user| json!({ "name": format!("lagging-{user}") }))
-        .collect();
-    let on = |node: &str| Common {
+fn on(node: &str) -> Common {
+    Common {
         node: Some(node.into()),
         ..Default::default()
-    };
-    let mut actions: Vec<ActionInstance<integration_test::actions::Actions>> = Vec::new();
+    }
+}
+
+/// Only the receiving node migrates. Settlement must follow the merge's
+/// own wake, not a periodic sweep or another schema change.
+fn off_version_merge(
+    sdl: &str,
+    lens: LensModule,
+    docs: Vec<Value>,
+) -> Vec<ActionInstance<integration_test::actions::Actions>> {
+    let mut actions = Vec::new();
     for node in ["db0", "db1"] {
         actions.push(
             NewNode {
@@ -45,7 +49,7 @@ fn off_version_merge_settles_indexes() {
         );
         actions.push(
             AddCollection {
-                sdl: "type Users { name: String age: Int @index }".into(),
+                sdl: sdl.into(),
                 common: on(node),
                 ..Default::default()
             }
@@ -58,10 +62,7 @@ fn off_version_merge_settles_indexes() {
                 r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"level","Kind":"Int"}}]"#
                     .into(),
             lens: Some(Lens {
-                lenses: Some(vec![LensModule {
-                    arguments: json!({ "field": "age", "value": 5 }),
-                    path: "bin/lenses/increment.wasm".into(),
-                }]),
+                lenses: Some(vec![lens]),
             }),
             common: on("db1"),
             ..Default::default()
@@ -75,15 +76,75 @@ fn off_version_merge_settles_indexes() {
         .into(),
         AddDoc {
             collection: "Users".into(),
-            docs: Some(
-                (0..64)
-                    .map(|user| json!({ "name": format!("lagging-{user}"), "age": user + 20 }))
-                    .collect(),
-            ),
+            docs: Some(docs),
             common: on("db0"),
             ..Default::default()
         }
         .into(),
+    ]);
+    actions
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.merge_reindex_settlement")]
+fn off_version_merge_rebuilds_a_fulltext_only_index() {
+    let mut actions = off_version_merge(
+        "type Users { name: String note: String @fulltext }",
+        LensModule {
+            arguments: json!({ "src": "name", "dst": "note" }),
+            path: "bin/lenses/copy.wasm".into(),
+        },
+        vec![json!({ "name": "orchard", "note": "cobalt" })],
+    );
+    actions.push(
+        Request {
+            request: r#"query { Users {
+                note
+                current: BM25(query: "orchard", fields: ["note"])
+                old: BM25(query: "cobalt", fields: ["note"])
+            } }"#
+                .into(),
+            expected_data: json!({ "Users": [
+                { "note": "orchard", "current": m::positive(), "old": 0.0 }
+            ] }),
+            common: Common {
+                eventually: Some(Eventually {
+                    timeout_millis: Some(30_000),
+                    ..Default::default()
+                }),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase {
+        id: integration_test::scenario_id!(),
+        without_db: true,
+        client_types: Some(RUST_CLIENTS),
+        actions,
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.merge_reindex_settlement")]
+fn off_version_merge_settles_indexes() {
+    let replicated_names: Vec<Value> = (0..64)
+        .map(|user| json!({ "name": format!("lagging-{user}") }))
+        .collect();
+    let mut actions = off_version_merge(
+        "type Users { name: String age: Int @index }",
+        LensModule {
+            arguments: json!({ "field": "age", "value": 5 }),
+            path: "bin/lenses/increment.wasm".into(),
+        },
+        (0..64)
+            .map(|user| json!({ "name": format!("lagging-{user}"), "age": user + 20 }))
+            .collect(),
+    );
+    actions.extend([
         Request {
             request: "query { Users { name } }".into(),
             expected_data: json!({ "Users": m::unordered(json!(replicated_names)) }),
@@ -180,11 +241,69 @@ fn users() -> Vec<Value> {
         .collect()
 }
 
+#[test]
+#[mantra_macros::req_test("defra.bm25.owed_reindex")]
+fn bm25_waits_for_the_rebuild_of_a_fulltext_only_collection() {
+    let search = r#"query { Users(filter: {name: {_eq: "Ada"}}) {
+        score: BM25(query: "Ada", fields: ["name"])
+    } }"#;
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: [
+            stopped_rebuild_with(
+                Some(SWEEP_OUTSIDE_SCENARIO_MS),
+                "type Users { name: String @fulltext title: String age: Int }",
+                vec![json!({ "name": "Ada", "title": "Ada", "age": 20 })],
+            ),
+            vec![
+                Request {
+                    request: search.into(),
+                    expected_error: Some(
+                        "fulltext index for field 'name' is not ready on collection 'Users'".into(),
+                    ),
+                    ..Default::default()
+                }
+                .into(),
+                Request {
+                    request: r#"query { Users { score: BM25(query: "Ada", fields: ["title"]) } }"#
+                        .into(),
+                    expected_data: json!({ "Users": [{ "score": 0.0 }] }),
+                    ..Default::default()
+                }
+                .into(),
+                Restart::default().into(),
+                Request {
+                    request: search.into(),
+                    expected_data: json!({ "Users": [{ "score": m::positive() }] }),
+                    ..Default::default()
+                }
+                .into(),
+            ],
+        ]
+        .concat(),
+        ..Default::default()
+    }
+    .execute();
+}
+
 /// A collection indexed on `age`, its users, the last one without an `age`,
 /// and a migration whose lens adds 5 to `age`, which the rebuild fails on at
 /// that last user, who is then purged.
 fn stopped_rebuild(
     sweep_ms: Option<u64>,
+) -> Vec<ActionInstance<integration_test::actions::Actions>> {
+    stopped_rebuild_with(
+        sweep_ms,
+        "type Users { name: String age: Int @index }",
+        users(),
+    )
+}
+
+fn stopped_rebuild_with(
+    sweep_ms: Option<u64>,
+    sdl: &str,
+    docs: Vec<Value>,
 ) -> Vec<ActionInstance<integration_test::actions::Actions>> {
     vec![
         NewNode {
@@ -194,13 +313,13 @@ fn stopped_rebuild(
         }
         .into(),
         AddCollection {
-            sdl: "type Users { name: String age: Int @index }".into(),
+            sdl: sdl.into(),
             ..Default::default()
         }
         .into(),
         AddDoc {
             collection: "Users".into(),
-            docs: Some(users()),
+            docs: Some(docs),
             ..Default::default()
         }
         .into(),

@@ -68,6 +68,11 @@ pub struct SharedTxn {
     ///
     /// [`CATALOG_PREFIXES`]: storage::keys::systemstore::CATALOG_PREFIXES
     catalog_writes: AtomicU64,
+    /// Whether the transaction has advanced the committed schema version.
+    /// Set by the first write to a key a collection view is read from, so a
+    /// transaction that reads definitions and writes no catalog key never
+    /// pays for the merge, and a rollback leaves it to advance again.
+    schema_version_advanced: AtomicBool,
 }
 
 impl SharedTxn {
@@ -88,6 +93,9 @@ impl SharedTxn {
         self.settle()?;
         let rolled_back = self.txn_mut()?.rollback_to_savepoint();
         self.count_catalog_write();
+        // The rollback drops the version merge a rolled-back catalog write
+        // buffered, so a write after it must buffer one again.
+        self.schema_version_advanced.store(false, Ordering::Release);
         rolled_back
     }
 
@@ -136,7 +144,7 @@ impl SharedTxn {
     ) -> Result<()> {
         let key = prefix_key(namespace, key);
         let merged = self.txn()?.merge_shared(&key, operand).await;
-        self.note_write(&key);
+        self.note_write(&key, merged.is_ok()).await?;
         merged
     }
 
@@ -221,6 +229,7 @@ impl SharedTxn {
             node_access_writes: None,
             scans_validated: AtomicBool::new(false),
             catalog_writes: AtomicU64::new(0),
+            schema_version_advanced: AtomicBool::new(false),
         })
     }
 
@@ -256,20 +265,87 @@ impl SharedTxn {
         self.catalog_writes.load(Ordering::Acquire)
     }
 
+    /// The committed schema version this transaction's snapshot sees: every
+    /// catalog write committed at or before the snapshot is counted, and none
+    /// after it. A transaction that has written a catalog key itself is
+    /// excluded: its own buffered merge is not part of the snapshot, so the
+    /// value here would name the view before its writes, not the one it
+    /// answers.
+    ///
+    /// `None` for a transaction that has written a catalog key or cannot read
+    /// in its snapshot; those materialize their own view.
+    pub async fn schema_version(&self) -> crate::Result<Option<u64>> {
+        if self.catalog_writes() > 0 {
+            return Ok(None);
+        }
+        let key = prefix_key(
+            Namespace::Systemstore,
+            storage::keys::systemstore::SCHEMA_VERSION_KEY,
+        );
+        let stored = self.txn()?.get_parts(&key, &[]).await?;
+        let version = storage::keys::systemstore::decode_schema_version(stored.as_deref())?;
+        Ok(Some(version))
+    }
+
     fn count_catalog_write(&self) {
         self.catalog_writes.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Counts a write to `key`, a whole key with its namespace byte, once
-    /// it has landed, when a collection view is read from it.
-    fn note_write(&self, key: &[u8]) {
-        if let Some((&namespace, key)) = key.split_first() {
-            if namespace == Namespace::Systemstore.prefix()
-                && storage::keys::systemstore::is_catalog_key(key)
-            {
-                self.count_catalog_write();
-            }
+    /// Counts a write to `key`, a whole key with its namespace byte, once it
+    /// has landed (`landed`), when a collection view is read from it, and
+    /// advances the committed schema version in the same transaction.
+    ///
+    /// The version is advanced through this one place, and every writer of a
+    /// view key writes through [`Self::set_engine`],
+    /// [`Self::delete_engine`], [`Self::merge_engine`] or
+    /// [`Self::root_set_engine`], so no writer can change a definition without
+    /// advancing it. A transaction that writes the same key twice advances it
+    /// once; a savepoint rollback clears the flag so a write after the
+    /// rollback advances it again.
+    ///
+    /// A write that did not land changes nothing, so a failed write leaves
+    /// both the count and the version where they were; the caller reports the
+    /// write's own error.
+    async fn note_write(&self, key: &[u8], landed: bool) -> Result<()> {
+        let Some((&namespace, key)) = key.split_first() else {
+            return Ok(());
+        };
+        if !landed
+            || namespace != Namespace::Systemstore.prefix()
+            || !storage::keys::systemstore::is_catalog_key(key)
+        {
+            return Ok(());
         }
+        self.count_catalog_write();
+        self.advance_schema_version().await
+    }
+
+    /// Advances the committed schema version once for this transaction. The
+    /// first catalog write buffers the merge; the flag makes every later one
+    /// free, and a rollback clears it so a write after the rollback advances
+    /// again.
+    ///
+    /// A version that cannot be advanced is reported: a definition write that
+    /// commits without it would leave every warm cache answering the previous
+    /// definition, so the caller's write fails rather than landing silently
+    /// ahead of the version that names it.
+    async fn advance_schema_version(&self) -> Result<()> {
+        if self.schema_version_advanced.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let txn = self.txn()?;
+        let key = prefix_key(
+            Namespace::Systemstore,
+            storage::keys::systemstore::SCHEMA_VERSION_KEY,
+        );
+        if let Err(error) = txn
+            .merge_shared(&key, &storage::merge::counter_i64(1))
+            .await
+        {
+            self.schema_version_advanced.store(false, Ordering::Release);
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Get a value with namespace prefix.
@@ -351,7 +427,7 @@ impl SharedTxn {
     ) -> Result<()> {
         let key = prefix_key(namespace, key);
         let written = self.txn()?.set_shared(&key, value).await;
-        self.note_write(&key);
+        self.note_write(&key, written.is_ok()).await?;
         written
     }
 
@@ -365,7 +441,7 @@ impl SharedTxn {
     pub(crate) async fn delete_engine(&self, namespace: Namespace, key: &[u8]) -> Result<()> {
         let key = prefix_key(namespace, key);
         let deleted = self.txn()?.delete_shared(&key).await;
-        self.note_write(&key);
+        self.note_write(&key, deleted.is_ok()).await?;
         deleted
     }
 
@@ -417,7 +493,7 @@ impl SharedTxn {
 
     pub(crate) async fn root_set_engine(&self, key: &[u8], value: &[u8]) -> Result<()> {
         let written = self.txn()?.set_shared(key, value).await;
-        self.note_write(key);
+        self.note_write(key, written.is_ok()).await?;
         written
     }
 
@@ -430,7 +506,7 @@ impl SharedTxn {
 
     pub(crate) async fn root_delete_engine(&self, key: &[u8]) -> Result<()> {
         let deleted = self.txn()?.delete_shared(key).await;
-        self.note_write(key);
+        self.note_write(key, deleted.is_ok()).await?;
         deleted
     }
 

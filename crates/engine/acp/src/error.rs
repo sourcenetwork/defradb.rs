@@ -174,6 +174,16 @@ pub enum Error {
         window: crate::DelegationWindow,
     },
 
+    /// A write under a policy another deployment owns, made through this
+    /// node: its owner's home decides that policy, and the node submits
+    /// nothing to it. The registration of a guest's own document on the
+    /// owner's home is planned in gents-ai/gents#4249 (the step after the
+    /// live path); until then the change is made on the owner's home.
+    #[error(
+        "policy {policy} is owned by another deployment: {operation} is made on its owner's home"
+    )]
+    ForeignPolicy { policy: String, operation: String },
+
     /// An external provider could not be reached or did not answer in time.
     /// Nothing is known about what was asked; the same call may be made
     /// again.
@@ -320,6 +330,12 @@ impl From<zanzibar::error::Error> for Error {
             zanzibar::error::Error::InvalidExpression(s) => Error::InvalidExpression(s),
             zanzibar::error::Error::InvalidPolicy(s) => Error::InvalidPolicy(s),
             zanzibar::error::Error::Serialization(s) => Error::Serialization(s),
+            // A lost commit stays a lost commit on the way up, so the caller's
+            // retrying write path can run the attempt again rather than
+            // treat it as a store failure.
+            zanzibar::error::Error::TransactionConflict(s) => {
+                Error::Scope(zanzibar::error::Error::TransactionConflict(s))
+            }
             zanzibar::error::Error::InvalidDid(s) => Error::Storage(format!("invalid DID: {}", s)),
             zanzibar::error::Error::InvalidEntitySetReference { resource, relation } => {
                 Error::InvalidEntitySetReference { resource, relation }
@@ -400,6 +416,13 @@ mod tests {
         assert_eq!(error.to_string(), "transaction conflict: race");
         assert!(!Error::Scope(zanzibar::Error::InvalidPolicy("invalid".into())).is_conflict());
         assert!(!Error::InvalidPolicy("invalid".into()).is_conflict());
+    }
+
+    #[test]
+    fn a_zanzibar_conflict_stays_a_conflict_on_the_way_up() {
+        let error: Error = zanzibar::Error::TransactionConflict("lost".into()).into();
+        assert!(error.is_conflict(), "{error:?}");
+        assert_eq!(error.to_string(), "transaction conflict: lost");
     }
 
     #[test]

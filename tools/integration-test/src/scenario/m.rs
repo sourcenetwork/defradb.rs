@@ -83,6 +83,15 @@ pub fn substring(text: &str) -> Value {
     json!({"$match": "substring", "value": text})
 }
 
+/// Matches the string rendering of a parsed JSON number, not its raw token.
+pub fn number_text(text: &str) -> Value {
+    json!({"$match": "numberText", "value": text})
+}
+
+pub fn json_reference(value: &str) -> Value {
+    json!({"$match": "jsonReference", "value": value})
+}
+
 pub fn sorted_strings(field: &str) -> Value {
     json!({"$match": "sortedStrings", "field": field})
 }

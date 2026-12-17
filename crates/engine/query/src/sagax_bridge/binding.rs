@@ -182,6 +182,10 @@ impl Bindings {
         self.by_id.get(&id)
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.by_version.len()
+    }
+
     /// The `sagax` catalog holding one schema per binding.
     pub(crate) fn catalog(&self) -> MemoryCatalog {
         let mut catalog = MemoryCatalog::new(self.catalog_version);

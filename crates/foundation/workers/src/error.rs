@@ -48,6 +48,9 @@ pub enum Error {
     /// A submission that may not wait found no room on the worker.
     #[error("the worker has no room for more work now; try again")]
     Full,
+    /// The calling thread's CPU set could not be restricted.
+    #[error("could not restrict this thread's CPUs: {0}")]
+    Affinity(String),
 }
 
 impl Error {

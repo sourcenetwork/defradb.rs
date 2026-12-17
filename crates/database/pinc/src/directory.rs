@@ -3,8 +3,8 @@
 //! The facade has no relay client yet, so there is no network rendezvous to
 //! publish to. Instead every connection carries each side's signed record on
 //! a record stream, and this table keeps them: a peer seen once can be dialed
-//! by id alone later, and its record's hints carry its service-record
-//! pointer. The endpoint verifies a record before it uses it.
+//! by id alone later, and its record carries the addresses pinc uses to reach
+//! it. The endpoint verifies a record before it uses it.
 
 use std::cell::RefCell;
 use std::future::Future;
