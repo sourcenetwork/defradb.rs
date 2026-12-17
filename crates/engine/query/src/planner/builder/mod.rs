@@ -246,19 +246,13 @@ impl Planner {
     }
 
     pub(super) fn acp_read(&self, collection: &CollectionVersion) -> Option<crate::plan::AcpRead> {
-        match (&self.acp, &collection.policy) {
-            (Some(acp), Some(policy)) => Some(crate::plan::AcpRead {
-                acp: acp.clone(),
-                identity: acp::Identity::from(self.identity_did.clone()),
-                dac_bypass: self.dac_bypass,
-                strict: self.strict_access,
-                policy_id: policy.id.clone(),
-                resource_name: policy.resource_name.clone(),
-                collection_id: collection.collection_id.clone(),
-                is_branchable: collection.is_branchable,
-            }),
-            _ => None,
-        }
+        crate::plan::AcpRead::bind(
+            self.acp.as_ref()?,
+            self.identity_did.clone(),
+            self.dac_bypass,
+            self.strict_access,
+            collection,
+        )
     }
 
     pub(super) fn app_read(
