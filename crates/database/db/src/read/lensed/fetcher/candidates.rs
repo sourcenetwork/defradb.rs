@@ -1,16 +1,12 @@
 //! Documents read as candidates a caller has not decided on.
 
 use document::Document;
-use storage::corekv::Store;
 
 use crate::collection::loader::get_collection_with_lazy_load_query;
 
 use super::LensedDocFetcher;
 
-impl<S> LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedDocFetcher {
     /// The live documents under `doc_ids`, in that order, read as an
     /// unvalidated collection scan reads them: each one's deletion marker
     /// and stored version are validated, never its fields. A concurrent
