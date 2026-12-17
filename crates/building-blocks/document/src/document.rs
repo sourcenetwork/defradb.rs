@@ -8,12 +8,16 @@ use schema::{CType, CollectionVersion};
 use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::encoding::{
-    canonical_cbor_key_order, cbor_to_normal_value, json_to_normal_value, normal_value_to_cbor,
+    canonical_cbor_key_order, cbor_to_normal_value, infer_json_value, normal_value_to_cbor,
     normal_value_to_json, retype_float32, retype_stored_value,
 };
 use crate::error::{Error, Result};
 use crate::field::special::DOC_ID;
 use crate::{DocID, FieldOp, FieldValue, NormalValue};
+
+trait FieldValueSource: FnOnce(&schema::FieldKind) -> Result<NormalValue> {}
+
+impl<F> FieldValueSource for F where F: FnOnce(&schema::FieldKind) -> Result<NormalValue> {}
 
 /// A document in DefraDB.
 ///
@@ -140,7 +144,9 @@ impl Document {
         }
 
         for (key, value) in map {
-            doc.set(key, json_to_normal_value(value)?)?;
+            doc.set_from(key, |kind: &schema::FieldKind| {
+                infer_json_value(value, Some(kind))
+            })?;
         }
 
         Ok(doc)
@@ -260,7 +266,10 @@ impl Document {
     /// which also gives the field its CRDT type. A relation is set from its
     /// primary side only, as in Go.
     pub fn set(&mut self, field: impl Into<String>, value: impl Into<NormalValue>) -> Result<()> {
-        let field_name = field.into();
+        self.set_from(field.into(), |_: &schema::FieldKind| Ok(value.into()))
+    }
+
+    fn set_from(&mut self, field_name: String, value: impl FieldValueSource) -> Result<()> {
         let definition = self
             .collection
             .field_by_name(&field_name)
@@ -271,7 +280,7 @@ impl Document {
             return Err(Error::CannotSetRelationFromSecondarySide(field_name));
         }
         let crdt_type = definition.crdt_type;
-        let value = retype_float32(value.into(), &definition.kind);
+        let value = retype_float32(value(&definition.kind)?, &definition.kind);
         // Bound native JSON CRDT values before they are copied or expanded
         // into path edits; an ordinary LWW register has no such path walk.
         if crdt_type == CType::Json {

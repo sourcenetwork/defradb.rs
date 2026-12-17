@@ -3950,6 +3950,9 @@ dependencies = [
  "tracing",
  "tracing-chrome",
  "tracing-subscriber",
+ "url",
+ "vera",
+ "vera-embedded",
  "workers",
  "zeroize",
 ]

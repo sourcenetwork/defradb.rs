@@ -690,6 +690,21 @@ pub trait DocFetcher: MaybeSendSync {
         false
     }
 
+    /// The document short IDs `params` names, read from the index alone.
+    ///
+    /// A caller that has already narrowed a query by an index uses this to
+    /// work from those documents instead of the collection. `None` when this
+    /// fetcher cannot read index entries, or the index cannot answer at this
+    /// snapshot (a reindex is owed), so the caller keeps its own scan.
+    async fn index_candidate_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+    ) -> Result<Option<Vec<u64>>> {
+        let _ = (collection_name, params);
+        Ok(None)
+    }
+
     /// Estimate the index entries `params` would visit, bounded by `cap`.
     ///
     /// Index selection uses this to prefer the most selective usable index.
@@ -867,7 +882,30 @@ pub trait DocFetcher: MaybeSendSync {
         field_name: &str,
         query: &str,
     ) -> Result<RapidHashMap<String, f64>> {
-        let _ = (collection_name, field_name, query);
+        self.search_fulltext_scored_within(collection_name, field_name, query, None)
+            .await
+    }
+
+    /// [`Self::search_fulltext_scored`] over `candidates` alone when they are
+    /// given: the documents the query's other conditions already selected.
+    ///
+    /// A filtered BM25 query knows which documents it can return before it
+    /// scores anything, so the search reads those documents' postings instead
+    /// of the whole collection's. Scores are unchanged: a document's score is
+    /// its own postings and the corpus-wide statistics, and neither depends on
+    /// the candidate set. The candidates must therefore be a superset of the
+    /// query's possible answers.
+    ///
+    /// `None` scores every matching document, which is the answer when nothing
+    /// narrows the query.
+    async fn search_fulltext_scored_within(
+        &self,
+        collection_name: &str,
+        field_name: &str,
+        query: &str,
+        candidates: Option<&[u64]>,
+    ) -> Result<RapidHashMap<String, f64>> {
+        let _ = (collection_name, field_name, query, candidates);
         Ok(RapidHashMap::new())
     }
 

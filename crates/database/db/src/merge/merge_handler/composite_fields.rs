@@ -25,6 +25,17 @@ impl<B> DbMergeHandler<B>
 where
     B: blockstore::Blockstore,
 {
+    /// The DID this node holds a replicated document as, when a genesis asks
+    /// whether the address it names is this node.
+    ///
+    /// The projector's DID at first, which the node gives it even when the
+    /// node's key lives with a remote signer and it therefore keeps no raw
+    /// identity for `DB::node_did`; after the host changes the node's
+    /// identity, that identity's DID, or none once it is cleared.
+    fn receiver_did(&self) -> Option<identity::Did> {
+        self.db.genesis_receiver()
+    }
+
     pub(crate) async fn process_linked_field_blocks(
         &self,
         datastore: &mut NamespaceView,
@@ -185,7 +196,7 @@ where
                                         .filter(|_| immutable_fields.contains(field))
                                         .map(|data| &data[..])
                                 },
-                                self.db.node_did().as_ref(),
+                                self.receiver_did().as_ref(),
                             )
                         } else {
                             None
@@ -426,9 +437,21 @@ where
         }
         let data = delta.data;
         let preserves_prior = !data.is_empty()
-            && ciborium::from_reader::<NormalValue, _>(data)
-                .map(|incoming| incoming == *prior)
-                .unwrap_or(false);
+            && match baseline.collection().field_by_name(field_name) {
+                // A reload may use another variant (e.g. RFC3339 text for
+                // DateTime). Compare the same declared vote as the merge.
+                Some(field) if field.crdt_type == CType::LwwRegister => {
+                    use crdt::FieldCrdt;
+                    let register = crdt::field::LwwField;
+                    register.block_state(field, 0, data).is_ok_and(|incoming| {
+                        register
+                            .state(field, 0, prior)
+                            .is_ok_and(|old| old.value == incoming.value)
+                    })
+                }
+                _ => ciborium::from_reader::<NormalValue, _>(data)
+                    .is_ok_and(|incoming| incoming == *prior),
+            };
         if !preserves_prior {
             return Err(MergeError::ImmutableFieldChanged(format!(
                 "immutable field '{field_name}' cannot be changed"

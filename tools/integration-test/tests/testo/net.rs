@@ -46,6 +46,7 @@ mod simple {
     mod peer {
         mod crdt {
             mod lww;
+            mod lww_convergence;
             mod pcounter;
             mod pncounter;
             mod pncounter_convergence;

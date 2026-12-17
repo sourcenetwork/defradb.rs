@@ -399,6 +399,8 @@ fn a_contended_return_is_due_at_once_and_does_not_count_its_dispatch() {
 /// it, and counts the transitions in flight at once.
 struct BlockingRemoveStore {
     inner: crate::sync::pending_store::PendingDagStore,
+    unreadable_evidence: Option<Cid>,
+    evidence_reads: std::sync::atomic::AtomicUsize,
     remove_calls: std::sync::atomic::AtomicUsize,
     active_writers: std::sync::atomic::AtomicUsize,
     max_active_writers: std::sync::atomic::AtomicUsize,
@@ -411,6 +413,8 @@ impl BlockingRemoveStore {
         Self {
             inner,
             remove_calls: std::sync::atomic::AtomicUsize::new(0),
+            unreadable_evidence: None,
+            evidence_reads: std::sync::atomic::AtomicUsize::new(0),
             active_writers: std::sync::atomic::AtomicUsize::new(0),
             max_active_writers: std::sync::atomic::AtomicUsize::new(0),
             first_remove_entered: regolith::sync::Notify::new(),
@@ -508,6 +512,11 @@ impl crate::sync::pending_store::PendingDagStorage for BlockingRemoveStore {
     }
 
     async fn is_quarantined(&self, root_cid: &Cid) -> crate::error::Result<bool> {
+        self.evidence_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.unreadable_evidence.as_ref() == Some(root_cid) {
+            return Err(Error::Storage("unreadable evidence".into()));
+        }
         self.inner.is_quarantined(root_cid).await
     }
 

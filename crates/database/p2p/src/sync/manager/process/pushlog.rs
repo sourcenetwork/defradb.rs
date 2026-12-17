@@ -418,14 +418,24 @@ where
         let retained = if cheap {
             false
         } else {
-            let evidence = if announced_block_kind == AnnouncedBlockKind::Descendant {
-                Ok(false)
-            } else {
+            let probe = self.awaits_block(cid, &msg.collection_id).await;
+            let evidence = if matches!(probe, Ok(false) | Err(Error::PendingDagLookupInconclusive))
+                && announced_block_kind != AnnouncedBlockKind::Descendant
+            {
                 self.has_quarantine_evidence(cid).await
+            } else {
+                Ok(false)
             };
-            match (self.awaits_block(cid, &msg.collection_id).await, evidence) {
+            match (probe, evidence) {
                 (Ok(true), _) => false,
                 (Ok(false) | Err(Error::PendingDagLookupInconclusive), Ok(true)) => true,
+                // Only this error reaches durable gossip deferral. A failed
+                // evidence read must not replace the inconclusive probe.
+                (Err(Error::PendingDagLookupInconclusive), _) => {
+                    self.diagnostics.record_pending_dag_lookup_inconclusive();
+                    tracing::debug!(%cid, collection_id = %msg.collection_id, "Deferring inconclusive pending DAG lookup");
+                    return Err(Error::PendingDagLookupInconclusive);
+                }
                 (Err(error), _) | (Ok(false), Err(error)) => return Err(error),
                 (Ok(false), Ok(false)) => {
                     self.diagnostics.record_pending_dag_capacity_shed();
