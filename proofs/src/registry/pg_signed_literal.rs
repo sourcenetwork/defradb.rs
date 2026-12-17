@@ -19,7 +19,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Postgres signed literals",
-        name: "plus_preserves / minus_negates / cast_preserves / reject_non_number / text_plus / predicate_preserves",
+        name: "plus_preserves / minus_negates / cast_preserves / reject_non_number / text_plus / quoted_number_plus / signed_quoted_text / predicate_preserves",
         axis: Lean,
         anchor: "crates/database/pg-compat/src/bridge/expr.rs typed_graphql_value, translate_binary_op, translate_where",
         model_ref: "PgSignedLiteral (lake build)",

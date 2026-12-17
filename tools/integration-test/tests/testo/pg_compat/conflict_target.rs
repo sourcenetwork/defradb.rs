@@ -152,7 +152,10 @@ const BATCH: &[(&str, BatchExpected)] = &[
         "SELECT label FROM Branches WHERE city = 'York' ORDER BY label",
         Rows(&["another", "initial", "third", "updated"]),
     ),
-    (FAILED_WRITE, Error("XX000", None)),
+    (
+        FAILED_WRITE,
+        Error("42601", Some("unsupported SQL: invalid integer: invalid")),
+    ),
     ("SELECT item FROM Stock", Rows(&["existing"])),
     ("BEGIN", Complete(b"BEGIN\0", &[])),
     (
@@ -163,7 +166,10 @@ const BATCH: &[(&str, BatchExpected)] = &[
         "SELECT item FROM Stock WHERE item = 'pending'",
         Rows(&["pending"]),
     ),
-    (FAILED_WRITE, Error("XX000", None)),
+    (
+        FAILED_WRITE,
+        Error("42601", Some("unsupported SQL: invalid integer: invalid")),
+    ),
     ("SELECT item FROM Stock", Error("25P02", None)),
     ("COMMIT", Complete(b"ROLLBACK\0", &[])),
     ("SELECT item FROM Stock", Rows(&["existing"])),

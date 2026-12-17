@@ -7,13 +7,14 @@ use crate::error::PgCompatError;
 
 use super::aggregate;
 use super::expr::{
-    expr_to_field_name, graphql_string, translate_limit_expr, translate_order,
+    bind_where, expr_to_field_name, graphql_string, translate_limit_expr, translate_order,
     translate_projection, translate_synthetic_query, translate_where, typed_graphql_value,
 };
 use super::join;
 use super::set_ops;
 use super::{
-    extract_table_name, object_name_to_string, FieldTypeMap, MutationKind, SqlStatement, UpsertRow,
+    extract_table_name, object_name_to_string, DeleteSelector, FieldTypeMap, MutationKind,
+    SqlStatement, UpsertRow,
 };
 
 pub(crate) fn translate_query(
@@ -408,19 +409,25 @@ pub(super) fn translate_delete(
     }
 
     let table_name = extract_table_name(&tables[0].relation)?;
-    let arguments = match &delete.selection {
-        Some(selection) => format!("({})", mutation_selector(selection, field_types)?),
-        None => String::new(),
+    let selector = match &delete.selection {
+        None => DeleteSelector::All,
+        Some(expr) => match try_extract_docid(expr) {
+            Some(id) => DeleteSelector::DocId(id.to_owned()),
+            None => DeleteSelector::Filter(bind_where(expr, field_types)?),
+        },
     };
     let return_fields = translate_returning(&delete.returning);
     let mutation_name = format!("delete_{table_name}");
-    let graphql = format!("mutation {{ {mutation_name}{arguments} {{ {return_fields} }} }}");
+    let graphql = selector.operation("mutation", &table_name, &mutation_name, &return_fields);
 
     Ok(SqlStatement::Mutation {
         graphql,
         table_name,
         mutation_name,
-        kind: MutationKind::Delete { arguments },
+        kind: MutationKind::Delete {
+            selector,
+            returning: delete.returning.is_some(),
+        },
         returning: delete.returning.as_ref().map(|_| return_fields),
     })
 }

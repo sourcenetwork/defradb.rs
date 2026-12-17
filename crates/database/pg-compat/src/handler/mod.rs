@@ -83,7 +83,8 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
-        Self::execute_on(self.executor.as_ref(), graphql, txn_id, caller).await
+        self.execute_request(QueryRequest::new(graphql), txn_id, caller)
+            .await
     }
 
     async fn execute_on(
@@ -92,7 +93,24 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
-        let mut request = QueryRequest::new(graphql);
+        Self::execute_request_on(executor, QueryRequest::new(graphql), txn_id, caller).await
+    }
+
+    async fn execute_request(
+        &self,
+        request: QueryRequest,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<query::QueryResponse> {
+        Self::execute_request_on(self.executor.as_ref(), request, txn_id, caller).await
+    }
+
+    async fn execute_request_on(
+        executor: &dyn QueryExecutor,
+        mut request: QueryRequest,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<query::QueryResponse> {
         if let Some(caller) = caller {
             // The statement acts as the session's caller, and only before its
             // login token's exp: the runner refuses it at dispatch after that.
@@ -183,9 +201,11 @@ impl DefraQueryHandler {
     ) -> PgWireResult<Response> {
         debug!(graphql = mutation.graphql, "Translated to GraphQL mutation");
 
-        let response = self
-            .execute_graphql(mutation.graphql, txn_id, caller)
-            .await?;
+        let mut request = QueryRequest::new(mutation.graphql);
+        if let MutationKind::Delete { selector, .. } = &kind {
+            request.variables = selector.variables();
+        }
+        let response = self.execute_request(request, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(pg_error("XX000", format_errors(&response.errors)));

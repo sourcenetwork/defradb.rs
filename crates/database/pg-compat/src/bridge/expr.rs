@@ -1,4 +1,5 @@
 use schema::ScalarKind;
+use serde_json::Value as JsonValue;
 use sqlparser::ast::{BinaryOperator, Expr, OrderByExpr, SelectItem, Value};
 
 use crate::error::PgCompatError;
@@ -21,13 +22,91 @@ pub(crate) fn translate_where(
     predicate(expr, types, false)
 }
 
+pub(super) fn bind_where(
+    expr: &Expr,
+    types: Option<&FieldTypeMap>,
+) -> Result<JsonValue, PgCompatError> {
+    predicate(expr, types, false)
+}
+
+// SELECT/UPDATE inline their filter, DELETE shares bound variables with
+// cascade discovery. Keep SQL typing and three-valued logic identical.
+trait WhereFilter: Sized {
+    fn literal(text: String) -> Result<Self, PgCompatError>;
+    fn null() -> Self;
+    fn is_null(&self) -> bool;
+    fn list(values: Vec<Self>) -> Self;
+    fn compare(field: &str, op: &str, value: Self) -> Self;
+    fn combine(op: &str, left: Self, right: Self) -> Self;
+}
+
+impl WhereFilter for String {
+    fn literal(text: String) -> Result<Self, PgCompatError> {
+        Ok(text)
+    }
+    fn null() -> Self {
+        "null".into()
+    }
+    fn is_null(&self) -> bool {
+        self == "null"
+    }
+    fn list(values: Vec<Self>) -> Self {
+        format!("[{}]", values.join(", "))
+    }
+    fn compare(field: &str, op: &str, value: Self) -> Self {
+        format!("{field}: {{{op}: {value}}}")
+    }
+    fn combine(op: &str, left: Self, right: Self) -> Self {
+        format!("{op}: [{{{left}}}, {{{right}}}]")
+    }
+}
+
+impl WhereFilter for JsonValue {
+    fn literal(text: String) -> Result<Self, PgCompatError> {
+        // Never let serde_json round an out-of-range integer to a float.
+        if matches!(text.as_bytes().first(), Some(b'-' | b'0'..=b'9'))
+            && !text.contains(['.', 'E', 'e'])
+        {
+            return if text.starts_with('-') {
+                text.parse::<i64>().map(Self::from)
+            } else {
+                text.parse::<u64>().map(Self::from)
+            }
+            .map_err(|_| {
+                PgCompatError::UnsupportedSql("DELETE filter integer out of range".into())
+            });
+        }
+        serde_json::from_str(&text)
+            .map_err(|_| PgCompatError::UnsupportedSql(format!("invalid literal: {text}")))
+    }
+    fn null() -> Self {
+        Self::Null
+    }
+    fn is_null(&self) -> bool {
+        self.is_null()
+    }
+    fn list(values: Vec<Self>) -> Self {
+        Self::Array(values)
+    }
+    fn compare(field: &str, op: &str, value: Self) -> Self {
+        member(field, member(op, value))
+    }
+    fn combine(op: &str, left: Self, right: Self) -> Self {
+        member(op, Self::Array(vec![left, right]))
+    }
+}
+
+fn member(name: &str, value: JsonValue) -> JsonValue {
+    JsonValue::Object([(name.to_owned(), value)].into_iter().collect())
+}
+
 // Push NOT to the leaves: negating the two-valued GraphQL result would
 // turn SQL UNKNOWN into TRUE, including the null guard on inequality.
-fn predicate(
+fn predicate<F: WhereFilter>(
     expr: &Expr,
     types: Option<&FieldTypeMap>,
     invert: bool,
-) -> Result<String, PgCompatError> {
+) -> Result<F, PgCompatError> {
     let expr = peel_nested(expr);
     match expr {
         Expr::BinaryOp { left, op, right } => translate_binary_op(left, op, right, types, invert),
@@ -38,7 +117,7 @@ fn predicate(
             } else {
                 "_ne"
             };
-            Ok(format!("{field}: {{{op}: null}}"))
+            Ok(F::compare(&field, op, F::null()))
         }
         Expr::InList {
             expr: inner,
@@ -50,26 +129,20 @@ fn predicate(
             let negated = *negated ^ invert;
             // NULL cannot establish a match and prevents every definite non-match.
             let mut has_null = false;
-            let mut values = String::new();
+            let mut values = Vec::with_capacity(list.len());
             for item in list {
-                let value = typed_graphql_value(item, hint)?;
-                if value == "null" {
+                let value = F::literal(typed_graphql_value(item, hint)?)?;
+                if value.is_null() {
                     has_null = true;
-                    continue;
-                }
-                if values.is_empty() {
-                    values.push('[');
                 } else {
-                    values.push_str(", ");
+                    values.push(value);
                 }
-                values.push_str(&value);
             }
             if values.is_empty() || (negated && has_null) {
                 return Ok(no_match(&field));
             }
-            values.push(']');
             let op = if negated { "_nin" } else { "_in" };
-            Ok(comparison(&field, op, &values))
+            Ok(comparison(&field, op, F::list(values)))
         }
         Expr::Like {
             expr: inner,
@@ -125,7 +198,7 @@ fn predicate(
                 (true, false) => "_ilike",
                 (true, true) => "_nilike",
             };
-            Ok(comparison(&field, op, &pat))
+            Ok(comparison(&field, op, F::literal(pat)?))
         }
         Expr::Between {
             expr: inner,
@@ -141,9 +214,9 @@ fn predicate(
             } else {
                 ("_and", "_ge", "_le")
             };
-            let l = comparison(&field, lower, &typed_graphql_value(low, hint)?);
-            let r = comparison(&field, upper, &typed_graphql_value(high, hint)?);
-            Ok(format!("{join}: [{{{l}}}, {{{r}}}]"))
+            let l = comparison(&field, lower, F::literal(typed_graphql_value(low, hint)?)?);
+            let r = comparison(&field, upper, F::literal(typed_graphql_value(high, hint)?)?);
+            Ok(F::combine(join, l, r))
         }
         Expr::UnaryOp {
             op: sqlparser::ast::UnaryOperator::Not,
@@ -156,13 +229,13 @@ fn predicate(
     }
 }
 
-fn translate_binary_op(
+fn translate_binary_op<F: WhereFilter>(
     left: &Expr,
     op: &BinaryOperator,
     right: &Expr,
     types: Option<&FieldTypeMap>,
     invert: bool,
-) -> Result<String, PgCompatError> {
+) -> Result<F, PgCompatError> {
     match op {
         BinaryOperator::And | BinaryOperator::Or => {
             let l = predicate(left, types, invert)?;
@@ -172,7 +245,7 @@ fn translate_binary_op(
             } else {
                 "_or"
             };
-            Ok(format!("{join}: [{{{l}}}, {{{r}}}]"))
+            Ok(F::combine(join, l, r))
         }
         _ => {
             let field = expr_to_field_name(left)?;
@@ -181,24 +254,32 @@ fn translate_binary_op(
             // a Boolean filter stays a Boolean.
             let hint = types.and_then(|types| types.get(&field));
             let value = typed_graphql_value(right, hint)?;
-            Ok(comparison(&field, gql_op, &value))
+            Ok(comparison(&field, gql_op, F::literal(value)?))
         }
     }
 }
 
-fn no_match(field: &str) -> String {
-    format!("_and: [{{{field}: {{_eq: null}}}}, {{{field}: {{_ne: null}}}}]")
+fn no_match<F: WhereFilter>(field: &str) -> F {
+    F::combine(
+        "_and",
+        F::compare(field, "_eq", F::null()),
+        F::compare(field, "_ne", F::null()),
+    )
 }
 
-fn comparison(field: &str, op: &str, value: &str) -> String {
+fn comparison<F: WhereFilter>(field: &str, op: &str, value: F) -> F {
     // After pushing down NOT, only SQL TRUE should pass. GraphQL's negative
     // operators also accept null fields, so require a non-null left operand.
-    if value == "null" {
+    if value.is_null() {
         no_match(field)
     } else if matches!(op, "_ne" | "_nin" | "_nlike" | "_nilike") {
-        format!("_and: [{{{field}: {{_ne: null}}}}, {{{field}: {{{op}: {value}}}}}]")
+        F::combine(
+            "_and",
+            F::compare(field, "_ne", F::null()),
+            F::compare(field, op, value),
+        )
     } else {
-        format!("{field}: {{{op}: {value}}}")
+        F::compare(field, op, value)
     }
 }
 
@@ -301,30 +382,54 @@ pub(crate) fn typed_graphql_value(
                 Ok(format!("{sign}{number}"))
             }
         }
+        Value::SingleQuotedString(text) | Value::DoubleQuotedString(text) => {
+            match kind {
+                // A leading `+` is part of a phone number but not a GraphQL
+                // numeric literal. Parse before emitting any unquoted text.
+                Some(ScalarKind::NillableInt) => {
+                    let number = text.parse::<i64>().map_err(|_| {
+                        PgCompatError::UnsupportedSql(format!("invalid integer: {text}"))
+                    })?;
+                    let number = if minus_count.is_multiple_of(2) {
+                        number
+                    } else {
+                        number.checked_neg().ok_or_else(|| {
+                            PgCompatError::UnsupportedSql(format!("invalid integer: -{text}"))
+                        })?
+                    };
+                    Ok(number.to_string())
+                }
+                Some(ScalarKind::NillableFloat32 | ScalarKind::NillableFloat64) => {
+                    let mut number = text.parse::<f64>().map_err(|_| {
+                        PgCompatError::UnsupportedSql(format!("invalid float: {text}"))
+                    })?;
+                    if !minus_count.is_multiple_of(2) {
+                        number = -number;
+                    }
+                    serde_json::Number::from_f64(number)
+                        .map(|number| number.to_string())
+                        .ok_or_else(|| {
+                            PgCompatError::UnsupportedSql(format!("invalid float: {text}"))
+                        })
+                }
+                Some(ScalarKind::NillableBool) if signed => Err(PgCompatError::UnsupportedSql(
+                    "unary sign requires a numeric literal".into(),
+                )),
+                Some(ScalarKind::NillableBool) if text.eq_ignore_ascii_case("true") => {
+                    Ok("true".to_string())
+                }
+                Some(ScalarKind::NillableBool) if text.eq_ignore_ascii_case("false") => {
+                    Ok("false".to_string())
+                }
+                _ if signed => Err(PgCompatError::UnsupportedSql(
+                    "unary sign requires a numeric literal".into(),
+                )),
+                _ => Ok(graphql_string(text)),
+            }
+        }
         _ if signed => Err(PgCompatError::UnsupportedSql(
             "unary sign requires a numeric literal".into(),
         )),
-        Value::SingleQuotedString(text) | Value::DoubleQuotedString(text) => match kind {
-            // A leading `+` is part of a phone number but not a GraphQL
-            // numeric literal. Parse before emitting any unquoted text.
-            Some(ScalarKind::NillableInt) => text
-                .parse::<i64>()
-                .map(|number| number.to_string())
-                .map_err(|_| PgCompatError::UnsupportedSql(format!("invalid integer: {text}"))),
-            Some(ScalarKind::NillableFloat32 | ScalarKind::NillableFloat64) => text
-                .parse::<f64>()
-                .ok()
-                .and_then(serde_json::Number::from_f64)
-                .map(|number| number.to_string())
-                .ok_or_else(|| PgCompatError::UnsupportedSql(format!("invalid float: {text}"))),
-            Some(ScalarKind::NillableBool) if text.eq_ignore_ascii_case("true") => {
-                Ok("true".to_string())
-            }
-            Some(ScalarKind::NillableBool) if text.eq_ignore_ascii_case("false") => {
-                Ok("false".to_string())
-            }
-            _ => Ok(graphql_string(text)),
-        },
         Value::Boolean(b) => Ok(b.to_string()),
         Value::Null => Ok("null".to_string()),
         _ => Err(PgCompatError::UnsupportedSql(format!(

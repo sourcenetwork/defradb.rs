@@ -17,7 +17,7 @@ use crate::encode;
 use crate::metadata::{IndexInfo, PrimaryKeyInfo};
 
 use super::auth;
-use super::{format_errors, pg_error, DefraQueryHandler, Mutation, TXN_ID_KEY};
+use super::{cascade, format_errors, pg_error, DefraQueryHandler, Mutation, TXN_ID_KEY};
 
 /// What the rows of one `INSERT ... ON CONFLICT` produced.
 struct UpsertOutcome {
@@ -124,15 +124,39 @@ impl DefraQueryHandler {
                         .await?,
                 };
                 match kind {
-                    MutationKind::Delete { arguments }
-                        if self
-                            .ddl_metadata
-                            .peek(|meta| !meta.cascade_children_of(&table_name).is_empty()) =>
-                    {
+                    MutationKind::Delete {
+                        selector,
+                        returning: delete_returning,
+                    } => {
+                        // Keep the same foreign keys from dispatch through discovery.
+                        // Do not hold an Atom guard across database awaits.
+                        let references = self.ddl_metadata.peek(|meta| {
+                            meta.foreign_keys
+                                .iter()
+                                .any(|fk| fk.on_delete_cascade && fk.to_table == table_name)
+                                .then(|| meta.foreign_keys.clone())
+                        });
+                        let Some(references) = references else {
+                            return self
+                                .handle_mutation_single(
+                                    mutation,
+                                    MutationKind::Delete {
+                                        selector,
+                                        returning: delete_returning,
+                                    },
+                                    txn_id.as_deref(),
+                                    caller.as_ref(),
+                                )
+                                .await;
+                        };
                         self.handle_delete_with_cascade(
                             mutation,
-                            table_name,
-                            arguments,
+                            cascade::RootDelete {
+                                table_name,
+                                references,
+                                selector,
+                                returning: delete_returning,
+                            },
                             txn_id.as_deref(),
                             caller.as_ref(),
                         )
