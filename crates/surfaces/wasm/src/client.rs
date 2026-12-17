@@ -3,7 +3,10 @@
 //! Provides a high-level API for browser applications to interact with DefraDB.
 //! This wraps the `db` crate's `DB` type with a JavaScript-friendly interface.
 
+mod acp_ops;
 mod collection_ops;
+mod link;
+mod node;
 
 use std::sync::Arc;
 
@@ -64,7 +67,14 @@ pub struct DefraClient {
     runner: Option<WasmRunner>,
     pub(crate) event_bus: Arc<events::ChannelBus>,
     pub(crate) identity: Option<ClientIdentity>,
+    /// The node's own identity, when it has one.
+    node: Option<node::NodeIdentity>,
+    document_acp: Arc<dyn acp::DocumentACP>,
+    /// The merge handler a peer's blocks and bundles go through.
+    merge: Option<Arc<node::Merge>>,
+    relationships: Option<db::DocumentRelationships<RegolithStore>>,
     deferred_drain: futures::future::AbortHandle,
+    sweep: futures::future::AbortHandle,
     closed: bool,
 }
 
@@ -281,15 +291,19 @@ impl DefraClient {
             .map_err(WasmError::WorkerStart)?;
 
         // A regolith store on the origin-private filesystem, which is the
-        // only filesystem this target has.
-        let db_name = config.db_name.as_deref().unwrap_or("defradb");
-        let store = RegolithStore::open_opfs_with(db_name, config.require_sync_handles)
-            .await
-            .map_err(|e| WasmError::Storage(format!("Failed to open store: {}", e)))?;
+        // only filesystem this target has, or in memory.
+        let store = node::open_store(&config).await?;
+        let node = node::NodeIdentity::from_config(&config)?;
 
         // Create the database
         let event_bus = Arc::new(events::ChannelBus::new());
-        let mut db = DB::with_options(store, db::DbOptions::default().with_pool(pool.clone()))
+        let mut options = db::DbOptions::default()
+            .with_pool(pool.clone())
+            .with_auto_finalize(config.auto_finalize);
+        if let Some(node) = node.as_ref() {
+            options = options.with_node_identity_arc(node.key.raw());
+        }
+        let mut db = DB::with_options(store, options)
             .map_err(|e| WasmError::Storage(format!("Failed to create database: {}", e)))?;
         db.set_event_bus(event_bus.clone());
 
@@ -310,18 +324,21 @@ impl DefraClient {
                 let _ = futures::future::Abortable::new(drain, registration).await;
             }
         });
-        let document_acp: Arc<dyn acp::DocumentACP> =
-            Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
-                acp::PersistentZanzibarStore::from_store(Arc::clone(db.store())),
-            )));
-        let runner = build_runner(&db, &document_acp);
+        let document_acp = node::install_acp(&db);
+        let merge = node::merge_handler(&db, &document_acp);
+        let sweep = node::start_sweep(&merge);
+        let registry = Arc::new(DbTransactionRegistry::new(Arc::clone(&db)));
+        let relationships =
+            db::DocumentRelationships::new(Arc::clone(&registry), Arc::clone(&document_acp));
+        let runner = build_runner(&db, registry, &document_acp);
 
+        // A client given only a node key acts as its node.
         let identity = match (config.private_key.as_deref(), config.key_type.as_deref()) {
             (Some(private_key), key_type) => Some(ClientIdentity::from_private_key(
                 private_key,
                 key_type.unwrap_or("ed25519"),
             )?),
-            (None, _) => None,
+            (None, _) => node.as_ref().map(|node| node.key.clone()),
         };
 
         Ok(Self {
@@ -329,7 +346,12 @@ impl DefraClient {
             runner: Some(runner),
             event_bus,
             identity,
+            node,
+            document_acp,
+            merge: Some(merge),
+            relationships: Some(relationships),
             deferred_drain,
+            sweep,
             closed: false,
         })
     }
@@ -365,7 +387,7 @@ impl DefraClient {
         let db = self.ensure_open()?;
 
         let added = db
-            .add_collection_with(&defra_core::RequestContext::default(), sdl, if_exists)
+            .add_collection_with(&self.acting_context(), sdl, if_exists)
             .await
             .map_err(|source| WasmError::Schema(Box::new(source)))?
             .into_iter()
@@ -388,6 +410,13 @@ impl DefraClient {
                 .as_ref()
                 .map(|identity| identity.did().to_owned()),
         )
+    }
+
+    /// The context this client acts in outside a transaction: as the
+    /// identity it authors as, signing with its key.
+    pub(crate) fn acting_context(&self) -> defra_core::RequestContext {
+        self.txn_context()
+            .with_signing(self.identity.as_ref().map(ClientIdentity::signing_config))
     }
 
     fn runner(&self) -> Result<&WasmRunner> {
@@ -540,7 +569,10 @@ impl DefraClient {
 
         // Drop runner first — it holds Arc<DB> refs via fetcher, mutator, and provider
         self.runner = None;
+        self.merge = None;
+        self.relationships = None;
         self.deferred_drain.abort();
+        self.sweep.abort();
 
         if let Some(db) = self.db.take() {
             match Arc::try_unwrap(db) {
@@ -576,12 +608,13 @@ impl DefraClient {
 #[allow(clippy::arc_with_non_send_sync)]
 fn build_runner(
     db: &Arc<DB<RegolithStore>>,
+    registry: Arc<DbTransactionRegistry<RegolithStore>>,
     document_acp: &Arc<dyn acp::DocumentACP>,
 ) -> WasmRunner {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),
-        Arc::new(DbTransactionRegistry::new(Arc::clone(db))),
+        registry,
     )
     .with_mutator(Arc::new(AutoCommitMutator::new(Arc::clone(db))))
     .with_collection_truncator(db::DbCollectionTruncator::new_arc(Arc::clone(db)))

@@ -56,6 +56,9 @@ sha2 = { workspace = true, features = ["asm"] }
 # Only the wasm32-gated modules use these.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 db = { path = "../../database/db", default-features = false }
+# The node's blocks in P2P mode, for the merge handler a peer's blocks go through.
+blockstore = { path = "../../engine/blockstore" }
+serde_bytes.workspace = true
 storage = { path = "../../engine/storage", default-features = false, features = ["wasm"] }
 identity = { path = "../../building-blocks/identity" }
 # WASM random number generation

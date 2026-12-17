@@ -30,6 +30,25 @@ pub enum WasmError {
     #[error("Schema error: {0}")]
     CollectionOperation(#[source] Box<query::QueryError>),
 
+    #[cfg(target_arch = "wasm32")]
+    #[error("ACP error: {0}")]
+    Acp(#[source] Box<db::Error>),
+
+    #[cfg(target_arch = "wasm32")]
+    #[error("ACP error: {0}")]
+    AcpOperation(#[source] Box<query::QueryError>),
+
+    #[cfg(target_arch = "wasm32")]
+    #[error("ACP error: {0}")]
+    AcpDocument(#[source] Box<db::access::documents::DocumentError>),
+
+    #[cfg(target_arch = "wasm32")]
+    #[error("Link error: {0}")]
+    Link(#[source] Box<db::merge::carry::CarryError>),
+
+    #[error("Link error: {0}")]
+    Refused(String),
+
     #[error("Query error: {0}")]
     Query(String),
 

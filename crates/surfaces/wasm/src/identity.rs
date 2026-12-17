@@ -18,6 +18,7 @@ const TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// The `d` of an RFC 8037 Ed25519 JWK, which is the seed alone.
 const ED25519_SEED_BYTES: usize = 32;
 
+#[derive(Clone)]
 pub(crate) struct ClientIdentity {
     raw: Arc<RawIdentity>,
     did: String,
@@ -70,6 +71,11 @@ impl ClientIdentity {
 
     pub(crate) fn signing_config(&self) -> SigningConfig {
         self.signing.clone()
+    }
+
+    /// The key as a node identity.
+    pub(crate) fn raw(&self) -> Arc<RawIdentity> {
+        Arc::clone(&self.raw)
     }
 
     /// A self-signed JWT naming this identity. The node verifies it against the

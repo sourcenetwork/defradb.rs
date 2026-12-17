@@ -50,6 +50,27 @@ pub struct ClientConfig {
     /// not yet released: the open then fails and can be retried, instead of
     /// mounting an empty mirror beside the real data.
     pub require_sync_handles: bool,
+    /// Hex-encoded private key of the node's own identity, which signs what
+    /// the node writes for a caller with no key of its own. A client with a
+    /// node key and no `privateKey` acts as its node.
+    pub node_key: Option<String>,
+    /// Key type of `nodeKey`: ed25519 or secp256k1.
+    pub node_key_type: Option<String>,
+    /// `memory` keeps the database in memory; unset, it lives in OPFS.
+    pub store: Option<String>,
+    /// Stamp received data automatically, as `--acp-auto-finalize` does.
+    pub auto_finalize: bool,
+}
+
+/// Convert a Rust value to a plain JavaScript object: maps become objects,
+/// not `Map`s, and byte buffers become `Uint8Array`s.
+pub fn to_js_object<T>(value: &T) -> Result<JsValue>
+where
+    T: Serialize,
+{
+    value
+        .serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+        .map_err(WasmError::from)
 }
 
 /// Options for `execRequest`, the subset of Go's this client can honour.
