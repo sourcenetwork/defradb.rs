@@ -227,6 +227,9 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
                 Requestable::FullTextSearch(_) => {
                     // Full-text search is allowed at group level
                 }
+                Requestable::ChunkContext(_) | Requestable::ChunkPage(_) => {
+                    // A context or a page reads the parent of each row, so grouping them is allowed
+                }
             }
         }
     }

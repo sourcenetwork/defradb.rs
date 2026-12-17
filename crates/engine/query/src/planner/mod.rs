@@ -13,6 +13,7 @@
 mod aggregates;
 mod builder;
 mod cached_view_builder;
+mod chunk_order;
 mod chunk_passage;
 #[cfg(test)]
 mod chunk_passage_tests;

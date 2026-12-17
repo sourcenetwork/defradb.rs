@@ -510,6 +510,9 @@ impl<'a> ScopeCollector<'a> {
                         }
                     }
                     Requestable::Similarity(_) => {}
+                    // A context or a page reads the parent's text through the
+                    // chunk gate, which the walk does not decide.
+                    Requestable::ChunkContext(_) | Requestable::ChunkPage(_) => {}
                 }
             }
             Ok(())
