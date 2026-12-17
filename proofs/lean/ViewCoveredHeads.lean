@@ -27,8 +27,10 @@ here: head H is covered by head K only when
 1. K beats H in stage 1's head choice (higher priority, or equal priority and
    greater CID), so mutual covering is impossible and the served head stays;
 2. H's member root and view definition equal those of a strict ancestor A of K;
-3. every parent of H is an ancestor of A: H forked off K's own line, so A
-   was computed from everything H started from.
+3. every parent of H is A itself or an ancestor of A: H forked off K's own
+   line, so A was computed from everything H started from. A parent equal to
+   A counts (H may repeat A's members on A, as a late drain does), and that is
+   why guard 1 is needed: such an H can tie K in priority and win on CID.
 
 Every head is tested against the head set as it stands, so the result does not
 depend on the order heads are listed in.
@@ -43,6 +45,9 @@ We prove, for the guarded rule:
   match is never removed (`guarded_removed_reason`, `guarded_keeps_uncovered`);
 * running it again removes nothing more (`guarded_idempotent`);
 * the issue's own case is covered: G2′ beside G4 (`issue_example_covered`).
+* a late drain that follows the matching version itself is covered when the
+  head beside it wins, and kept, with the head served, when it wins itself
+  (`late_drain_covered`, `late_drain_winner_kept`).
 
 The Rust this models. Planned: the covered-head check in
 `db::view::group::heads` (planned `drop_covered_heads`), which walks back
@@ -339,6 +344,86 @@ def fiveDag : Dag Five where
 theorem issue_example_covered :
     dropCovered (coveredGuarded fiveDag [.g1, .g2, .g3, .g4, .g2'] [.g4, .g2'])
       [.g4, .g2'] = [.g4] := by
+  -- Computed on the concrete history.
+  decide
+
+/-! ## A head that follows the matching version itself
+
+The boundary case: the covered head's parent is the matching version `a`
+itself, not something below it. Nodes A and B sync their sources. A merges
+both changes into `va` (root 6) and B writes `vb` from its own (root 4); A
+then writes the merge `m` over both. B's drain, owed before `m` arrived,
+writes its own members again on its last version: `f`, root 4, parent `vb`.
+`vb` is in `m`'s past with `f`'s members, so `m` covers `f` whenever `m`
+wins the head choice. `m` and `f` have the same height, so the CID decides:
+the flag says whether `f`'s CID is the greater one. -/
+
+/-- The six versions of the late-drain history. -/
+inductive Late where
+  -- The shared first version.
+  | v0
+  -- A's version from both changes.
+  | va
+  -- B's version from its own change.
+  | vb
+  -- A's merge over `va` and `vb`.
+  | m
+  -- B's late drain, its own members again on `vb`.
+  | f
+  deriving DecidableEq
+
+/-- `a` is a strict ancestor of `b`. -/
+def lateBelow : Late → Late → Bool
+  -- The start is below everything after it.
+  | .v0, .va => true
+  | .v0, .vb => true
+  | .v0, .m => true
+  | .v0, .f => true
+  -- Both first versions are below the merge.
+  | .va, .m => true
+  | .vb, .m => true
+  -- B's version is below its late drain.
+  | .vb, .f => true
+  -- Nothing else.
+  | _, _ => false
+
+/-- The late-drain history; `fWins` gives `f` the greater CID. -/
+def lateDag (fWins : Bool) : Dag Late where
+  -- Below or equal.
+  le := fun a b => decide (a = b) || lateBelow a b
+  le_refl := by intro a; cases a <;> decide
+  le_trans := by intro a b c; cases a <;> cases b <;> cases c <;> decide
+  -- Heights 1, 2, 2, 3, 3: `m` and `f` tie.
+  prio := fun a => match a with | .v0 => 1 | .va => 2 | .vb => 2 | .m => 3 | .f => 3
+  rises := by intro a b; cases a <;> cases b <;> decide
+  -- Distinct one-byte CIDs; `f`'s is 9 or 4, either side of `m`'s 5.
+  cid := fun a => match a with
+    | .v0 => [1] | .va => [2] | .vb => [3] | .m => [5] | .f => if fWins then [9] else [4]
+  cid_inj := by intro a b; cases fWins <;> cases a <;> cases b <;> simp
+  -- Each version's listed parents.
+  parents := fun a => match a with
+    | .v0 => [] | .va => [.v0] | .vb => [.v0] | .m => [.va, .vb] | .f => [.vb]
+  parent_below := by intro v p; cases v <;> cases p <;> decide
+  -- `va` and `m` hold both changes (root 6); `vb` and `f` hold B's alone (root 4).
+  root := fun a => match a with | .v0 => 0 | .va => 6 | .vb => 4 | .m => 6 | .f => 4
+  -- One view definition.
+  view := fun _ => 0
+
+/-- **The late drain is covered when the merge wins** (GREEN): `f`'s only
+    parent is the matching version `vb` itself, which the rule accepts, so
+    with heads `m` and `f` only `m` is left. -/
+theorem late_drain_covered :
+    dropCovered (coveredGuarded (lateDag false) [.v0, .va, .vb, .m, .f] [.m, .f])
+      [.m, .f] = [.m] := by
+  -- Computed on the concrete history.
+  decide
+
+/-- **The beats guard keeps it when it wins** (GREEN): with `f`'s CID the
+    greater, `f` is the head served, and the guard keeps both heads rather
+    than remove the served one. -/
+theorem late_drain_winner_kept :
+    dropCovered (coveredGuarded (lateDag true) [.v0, .va, .vb, .m, .f] [.m, .f])
+      [.m, .f] = [.m, .f] := by
   -- Computed on the concrete history.
   decide
 
