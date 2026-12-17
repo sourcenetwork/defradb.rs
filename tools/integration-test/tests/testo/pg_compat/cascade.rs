@@ -1,9 +1,229 @@
+use std::net::TcpListener;
+
+use cli::commands::client::http_client::HttpClient;
 use integration_test::test_case::State;
 use nuclei::net::TcpStream;
 use serde::Serialize;
+use serde_json::json;
 use testo::prelude::*;
 
-use super::{run_session, sql, sql_with_tag, Session, WireError};
+use super::{
+    read_message, run_session, run_session_on, send_query, sql, sql_with_tag, Session, WireError,
+};
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct Parents;
+
+impl Action for Parents {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        let (removed, stores, staff, shifts) = state
+            .block_on(edge.spawn(run_session(edge.clone(), *self)))
+            .unwrap();
+        assert_eq!(removed, [["York", "North"], ["York", "South"]]);
+        assert_eq!(stores, ["14"]);
+        assert_eq!(staff, ["Dana"]);
+        assert_eq!(shifts, ["Dana"]);
+    }
+}
+
+impl Session for Parents {
+    type Output = (Vec<[String; 2]>, Vec<String>, Vec<String>, Vec<String>);
+
+    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+        for query in [
+            "CREATE TABLE Stores (code INTEGER, city TEXT, shop TEXT)",
+            "CREATE TABLE Staff (name TEXT, branch INTEGER REFERENCES Stores(code) ON DELETE CASCADE)",
+            "CREATE TABLE Shifts (worker TEXT REFERENCES Staff(name) ON DELETE CASCADE)",
+            "INSERT INTO Stores (code, city, shop) VALUES \
+             (12, 'York', 'North'), (13, 'York', 'South'), (14, 'Bath', 'West')",
+            "INSERT INTO Staff (name, branch) VALUES \
+             ('Ada', 12), ('O''B\"rien\\north', 13), ('Cal', 13), ('Dana', 14)",
+            "INSERT INTO Shifts (worker) VALUES ('Ada'), ('O''B\"rien\\north'), ('Cal'), ('Dana')",
+        ] {
+            sql(&mut client, query).await?;
+        }
+        send_query(
+            &mut client,
+            "DELETE FROM Stores WHERE city = 'York' RETURNING city, shop",
+        )
+        .await?;
+        let mut removed = Vec::new();
+        let mut body = Vec::new();
+        loop {
+            match read_message(&mut client, &mut body).await? {
+                b'Z' => break,
+                b'E' => return Err(WireError::Server(body)),
+                b'D' => {
+                    // The numeric code used for discovery must not leak into RETURNING.
+                    assert_eq!(&body[..2], &2u16.to_be_bytes());
+                    let mut fields = &body[2..];
+                    let row = std::array::from_fn(|_| {
+                        let len = u32::from_be_bytes(fields[..4].try_into().unwrap()) as usize;
+                        let value = std::str::from_utf8(&fields[4..4 + len]).unwrap().to_owned();
+                        fields = &fields[4 + len..];
+                        value
+                    });
+                    removed.push(row);
+                }
+                _ => {}
+            }
+        }
+        removed.sort_unstable();
+        let stores = sql(&mut client, "SELECT code FROM Stores").await?;
+        let staff = sql(&mut client, "SELECT name FROM Staff").await?;
+        let shifts = sql(&mut client, "SELECT worker FROM Shifts").await?;
+        Ok((removed, stores, staff, shifts))
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.cascade.parents")]
+fn deleting_two_parents_removes_both_families() {
+    testo::action::execute::<State, Parents, Parents>(
+        State::default(),
+        &[ActionInstance::Sync(Parents)],
+    );
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct JsonObject;
+
+struct JsonFamily(HttpClient);
+
+impl Action for JsonObject {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let http = HttpClient::new(&url, &edge).unwrap();
+        let (deletion, stores, staff) = state
+            .block_on(edge.spawn(run_session_on(edge.clone(), JsonFamily(http), listener)))
+            .unwrap();
+        let Err(WireError::Server(error)) = deletion else {
+            panic!("expected a JSON object cascade key to be refused");
+        };
+        let mut fields = error.split(|byte| *byte == 0);
+        assert!(fields.clone().any(|field| field == b"C0A000"));
+        assert!(fields
+            .any(|field| { field == b"MON DELETE CASCADE requires a scalar key in Stores.code" }));
+        assert_eq!(stores, [r#"{"branch":12}"#]);
+        assert_eq!(staff, [r#"{"branch":12}"#]);
+    }
+}
+
+impl Session for JsonFamily {
+    type Output = (Result<Vec<String>, WireError>, Vec<String>, Vec<String>);
+
+    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+        sql(&mut client, "CREATE TABLE Stores (code JSON)").await?;
+        sql(
+            &mut client,
+            "CREATE TABLE Staff (store JSON REFERENCES Stores(code) ON DELETE CASCADE)",
+        )
+        .await?;
+        // SQL string literals would store JSON strings, not objects.
+        for (table, column) in [("Stores", "code"), ("Staff", "store")] {
+            self.0
+                .add_docs(
+                    None,
+                    table,
+                    &[json!({(column): {"branch": 12}})],
+                    &Default::default(),
+                )
+                .await
+                .map_err(std::io::Error::other)?;
+        }
+        let deletion = sql(&mut client, "DELETE FROM Stores").await;
+        let stores = sql(&mut client, "SELECT code FROM Stores").await?;
+        let staff = sql(&mut client, "SELECT store FROM Staff").await?;
+        Ok((deletion, stores, staff))
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.cascade.parents")]
+fn a_json_object_key_refuses_the_delete() {
+    testo::action::execute::<State, JsonObject, JsonObject>(
+        State::default(),
+        &[ActionInstance::Sync(JsonObject)],
+    );
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct Composite;
+
+impl Action for Composite {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        let (create, alter, survivors) = state
+            .block_on(edge.spawn(run_session(edge.clone(), *self)))
+            .unwrap();
+        for response in [create, alter] {
+            let Err(WireError::Server(error)) = response else {
+                panic!("expected a composite cascade to be refused");
+            };
+            let mut fields = error.split(|byte| *byte == 0);
+            assert!(fields.clone().any(|field| field == b"C42601"));
+            assert!(fields.any(|field| {
+                field == b"Munsupported SQL: ON DELETE CASCADE requires a single-column foreign key"
+            }));
+        }
+        assert_eq!(survivors, ["other"]);
+    }
+}
+
+impl Session for Composite {
+    type Output = (
+        Result<Vec<String>, WireError>,
+        Result<Vec<String>, WireError>,
+        Vec<String>,
+    );
+
+    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+        sql(&mut client, "CREATE TABLE Parent (code TEXT, city TEXT)").await?;
+        let create = sql(
+            &mut client,
+            "CREATE TABLE Child (branch TEXT, city TEXT, FOREIGN KEY (branch, city) \
+             REFERENCES Parent(code, city) ON DELETE CASCADE)",
+        )
+        .await;
+        sql(&mut client, "CREATE TABLE Child (branch TEXT, city TEXT)").await?;
+        let alter = sql(
+            &mut client,
+            "ALTER TABLE Child ADD FOREIGN KEY (branch, city) \
+             REFERENCES Parent(code, city) ON DELETE CASCADE",
+        )
+        .await;
+        for query in [
+            "INSERT INTO Parent (code, city) VALUES ('same', 'gone')",
+            "INSERT INTO Child (branch, city) VALUES ('same', 'other')",
+            "DELETE FROM Parent",
+        ] {
+            sql(&mut client, query).await?;
+        }
+        Ok((
+            create,
+            alter,
+            sql(&mut client, "SELECT city FROM Child").await?,
+        ))
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.cascade.parents")]
+fn composite_cascades_do_not_install_partial_references() {
+    testo::action::execute::<State, Composite, Composite>(
+        State::default(),
+        &[ActionInstance::Sync(Composite)],
+    );
+}
 
 #[derive(Clone, Copy, Debug, Serialize)]
 struct Cycle;
@@ -175,7 +395,7 @@ impl Session for Cycle {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.pg_compat.cascade.walk")]
+#[mantra_macros::req_test("defra.pg_compat.cascade.walk", "defra.pg_compat.cascade.parents")]
 fn a_cyclic_cascade_preserves_the_requested_delete() {
     testo::action::execute::<State, Cycle, Cycle>(State::default(), &[ActionInstance::Sync(Cycle)]);
 }
@@ -290,6 +510,7 @@ struct FailureResult {
     staged_error: Result<Vec<String>, WireError>,
     staged_roots: Vec<String>,
     rolled_back: Vec<String>,
+    restored_leaves: Vec<String>,
     commit_error: Result<Vec<String>, WireError>,
     commit_tag: Vec<u8>,
     after_commit: Result<Vec<String>, WireError>,
@@ -338,15 +559,16 @@ impl Action for Failures {
         }
         assert!(result.staged_roots.is_empty());
         assert_eq!(result.rolled_back, ["gone"]);
+        assert_eq!(result.restored_leaves, ["gone"]);
         assert_eq!(result.commit_tag, b"COMMIT\0");
         let Err(WireError::Server(error)) = result.after_commit else {
             panic!("expected ROLLBACK after COMMIT to find no open transaction");
         };
         assert!(error.split(|b| *b == 0).any(|field| field == b"C25P01"));
         assert!(result.committed_roots.is_empty());
-        assert_eq!(result.second_roots, ["auto"]);
-        assert_eq!(result.earlier_leaves, ["auto"]);
-        assert_eq!(result.later_leaves, ["auto", "gone"]);
+        assert_eq!(result.second_roots, ["auto", "more"]);
+        assert_eq!(result.earlier_leaves, ["auto", "more"]);
+        assert_eq!(result.later_leaves, ["auto", "gone", "more"]);
     }
 }
 
@@ -382,19 +604,20 @@ impl Session for Failures {
         let staged_roots = sql(&mut client, "SELECT name FROM SecondRoot").await?;
         sql(&mut client, "ROLLBACK").await?;
         let rolled_back = sql(&mut client, "SELECT name FROM SecondRoot").await?;
+        let restored_leaves = sql(&mut client, "SELECT owner FROM EarlierLeaf").await?;
         sql(&mut client, "BEGIN").await?;
         let commit_error = sql(&mut client, "DELETE FROM SecondRoot").await;
         let (_, commit_tag) = sql_with_tag(&mut client, "COMMIT").await?;
         let after_commit = sql(&mut client, "ROLLBACK").await;
         let committed_roots = sql(&mut client, "SELECT name FROM SecondRoot").await?;
-        // Use a fresh document ID after committing the deletion of 'gone'.
-        sql(&mut client, "INSERT INTO SecondRoot (name) VALUES ('auto')").await?;
-        sql(
-            &mut client,
-            "INSERT INTO EarlierLeaf (owner) VALUES ('auto')",
-        )
-        .await?;
-        sql(&mut client, "INSERT INTO LaterLeaf (owner) VALUES ('auto')").await?;
+        // Both families have staged child deletes before AbsentLeaf fails.
+        for query in [
+            "INSERT INTO SecondRoot (name) VALUES ('auto'), ('more')",
+            "INSERT INTO EarlierLeaf (owner) VALUES ('auto'), ('more')",
+            "INSERT INTO LaterLeaf (owner) VALUES ('auto'), ('more')",
+        ] {
+            sql(&mut client, query).await?;
+        }
         let deletion = sql(&mut client, "DELETE FROM SecondRoot").await;
         Ok(FailureResult {
             discovery,
@@ -402,20 +625,22 @@ impl Session for Failures {
             staged_error,
             staged_roots,
             rolled_back,
+            restored_leaves,
             commit_error,
             commit_tag,
             after_commit,
             committed_roots,
             deletion,
-            second_roots: sql(&mut client, "SELECT name FROM SecondRoot").await?,
-            earlier_leaves: sql(&mut client, "SELECT owner FROM EarlierLeaf").await?,
+            second_roots: sql(&mut client, "SELECT name FROM SecondRoot ORDER BY name").await?,
+            earlier_leaves: sql(&mut client, "SELECT owner FROM EarlierLeaf ORDER BY owner")
+                .await?,
             later_leaves: sql(&mut client, "SELECT owner FROM LaterLeaf ORDER BY owner").await?,
         })
     }
 }
 
 #[test]
-#[mantra_macros::req_test("defra.pg_compat.cascade.walk")]
+#[mantra_macros::req_test("defra.pg_compat.cascade.walk", "defra.pg_compat.cascade.parents")]
 fn a_cascade_reports_discovery_and_child_errors() {
     testo::action::execute::<State, Failures, Failures>(
         State::default(),

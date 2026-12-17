@@ -69,6 +69,14 @@ async fn run_session<S>(edge: edge::Edge, session: S) -> S::Output
 where
     S: Session,
 {
+    let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    run_session_on(edge, session, http_listener).await
+}
+
+async fn run_session_on<S>(edge: edge::Edge, session: S, http_listener: TcpListener) -> S::Output
+where
+    S: Session,
+{
     let root = tempfile::tempdir().unwrap();
     let mut config = cli::config::Config {
         rootdir: root.path().to_path_buf(),
@@ -77,7 +85,6 @@ where
     config.datastore.store = cli::config::DatastoreType::Memory;
     config.net.p2p_disabled = true;
     config.keyring.disabled = true;
-    let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let pg_reservation = TcpListener::bind("127.0.0.1:0").unwrap();
     let pg_address = pg_reservation.local_addr().unwrap();
     config.api.pg_address = pg_address.to_string();
