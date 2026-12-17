@@ -11,7 +11,7 @@ Local CRDT state-machine model for the convergence split:
 
 Source correspondence:
 * `crates/building-blocks/crdt/src/field/lww.rs`: LWW accepts the higher priority, with lexicographic
-  bytes as the deterministic tie-break.
+  value bytes for the default profile and the binary CID digest for proof history.
 * `crates/building-blocks/crdt/src/field/counter.rs`: counter merge applies wrapping Int64 addition;
   the raw counter merge is not idempotent.
 * `crates/database/db/src/merge/merge_handler/field_ops.rs`: counter idempotency is supplied
@@ -38,7 +38,7 @@ theorem lwwMerge_idem (a : Rank) : lwwMerge a a = a := by
 
 /--
 `resolvedKey` is the deterministic total-order key produced from the Rust LWW
-comparison: decoded `u64` priority first, then lexicographic value/tombstone
+comparison: decoded `u64` priority first, then the profile's lexicographic value/tombstone or CID digest
 tie-break. The byte-level varint codec is storage representation, not the order.
 -/
 structure LwwState where

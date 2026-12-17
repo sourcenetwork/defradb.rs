@@ -62,7 +62,11 @@ fn sum(kind: ValueKind, current: &[u8], increment: &[u8]) -> Option<Vec<u8>> {
             + f64::from_be_bytes(increment.try_into().ok()?))
         .to_be_bytes()
         .to_vec(),
-        ValueKind::Lww | ValueKind::Text | ValueKind::Json | ValueKind::Custom(_) => return None,
+        ValueKind::Lww
+        | ValueKind::LwwCid
+        | ValueKind::Text
+        | ValueKind::Json
+        | ValueKind::Custom(_) => return None,
     })
 }
 
@@ -104,7 +108,11 @@ impl CounterField {
                 .or_else(|| value.as_float32().map(f64::from))
                 .or_else(|| value.as_int().map(|v| v as f64))
                 .map(|v| v.to_be_bytes().to_vec()),
-            ValueKind::Lww | ValueKind::Text | ValueKind::Json | ValueKind::Custom(_) => None,
+            ValueKind::Lww
+            | ValueKind::LwwCid
+            | ValueKind::Text
+            | ValueKind::Json
+            | ValueKind::Custom(_) => None,
         };
         let Some(value) = bytes else {
             return Err(document::Error::InvalidFieldValue {
@@ -222,7 +230,11 @@ impl FieldCrdt for CounterField {
             ValueKind::Float64 => {
                 NormalValue::Float64(ciborium::from_reader(data).map_err(decode)?)
             }
-            ValueKind::Lww | ValueKind::Text | ValueKind::Json | ValueKind::Custom(_) => {
+            ValueKind::Lww
+            | ValueKind::LwwCid
+            | ValueKind::Text
+            | ValueKind::Json
+            | ValueKind::Custom(_) => {
                 return Err(FieldCrdtError::UnsupportedKind(field.name.clone()))
             }
         })
@@ -259,7 +271,11 @@ impl FieldCrdt for CounterField {
             ValueKind::Float64 => Some(NormalValue::Float64(f64::from_be_bytes(
                 value.try_into().ok()?,
             ))),
-            ValueKind::Lww | ValueKind::Text | ValueKind::Json | ValueKind::Custom(_) => None,
+            ValueKind::Lww
+            | ValueKind::LwwCid
+            | ValueKind::Text
+            | ValueKind::Json
+            | ValueKind::Custom(_) => None,
         }
     }
 

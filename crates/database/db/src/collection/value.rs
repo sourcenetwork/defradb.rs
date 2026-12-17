@@ -8,8 +8,9 @@ use storage::namespace::Namespace;
 pub(crate) struct FieldOrder {
     pub(crate) priority: u64,
     pub(crate) raw_value: Option<Vec<u8>>,
+    pub(crate) winner_digest: Option<[u8; 32]>,
 }
-type Priorities = RapidHashMap<String, FieldOrder>;
+pub(crate) type Priorities = RapidHashMap<String, FieldOrder>;
 
 pub(crate) struct PreparedValue {
     bytes: Vec<u8>,
@@ -160,21 +161,25 @@ fn field_value(
     field: &schema::FieldDescription,
     value: &NormalValue,
     priority: u64,
-    raw: Option<&[u8]>,
+    order: Option<&FieldOrder>,
 ) -> Result<StoredField> {
     let crdt = field_crdt(crdts, field)?;
-    match raw {
+    let raw = order.and_then(|order| order.raw_value.as_deref());
+    match (raw, order.and_then(|order| order.winner_digest)) {
+        (Some(raw), Some(digest)) => {
+            crdt::field::LwwField.block_state_with_digest(field, priority, &digest, raw)
+        }
         // These are the register winner's bytes, not a new block. A legacy
         // winner can be readable even when it cannot be projected today.
-        Some(raw) if field.crdt_type == schema::CType::LwwRegister => Ok(Part {
+        (Some(raw), None) if field.crdt_type == schema::CType::LwwRegister => Ok(Part {
             name: &field.name,
             kind: ValueKind::Lww,
             priority,
             value: raw,
         }
         .to_field()),
-        Some(raw) => crdt.block_state(field, priority, raw),
-        None => crdt.state(field, priority, value),
+        (Some(raw), None) => crdt.block_state(field, priority, raw),
+        (None, _) => crdt.state(field, priority, value),
     }
     .map_err(|error| Error::InvalidDocument(error.to_string()))
 }
@@ -345,7 +350,16 @@ impl Collection {
                 }
             }
         }
-        let mut previous = if !carried.is_empty() || has_tagged {
+        let mut previous = if !creating && self.def.proof_history {
+            // A proof-history write without a fresh winner CID carries the
+            // stored field state, so every part may be needed.
+            datastore
+                .get_parts(&self.doc_key(doc_short_id), &[])
+                .await
+                .map_err(Error::from)?
+                .as_deref()
+                .and_then(StoredDocument::decode)
+        } else if !carried.is_empty() || has_tagged {
             // A concurrent write to a register we carry must invalidate the put.
             carried.sort_unstable();
             datastore
@@ -398,7 +412,10 @@ impl Collection {
                 .as_mut()
                 .filter(|_| carry_register(field))
                 .and_then(|previous| previous.fields.remove(id))
-                .filter(|part| part.name == field.name && part.kind == ValueKind::Lww)
+                .filter(|part| {
+                    part.name == field.name
+                        && matches!(part.kind, ValueKind::Lww | ValueKind::LwwCid)
+                })
                 .filter(|part| {
                     priorities.is_some()
                         || part
@@ -415,12 +432,26 @@ impl Collection {
                 continue;
             }
             let priority = priority_of(field);
-            let raw = priorities
-                .and_then(|values| values.get(&field.name))
-                .and_then(|order| order.raw_value.as_deref());
-            stored
-                .fields
-                .insert(*id, field_value(&self.crdts, field, value, priority, raw)?);
+            let order = priorities.and_then(|values| values.get(&field.name));
+            if self.def.proof_history && order.is_none() {
+                if let Some(old) = previous
+                    .as_ref()
+                    .and_then(|previous| previous.fields.get(id))
+                {
+                    stored.fields.insert(*id, old.clone());
+                    continue;
+                }
+                if value.is_nil() {
+                    continue;
+                }
+                return Err(Error::InvalidDocument(
+                    "proof field is missing its winner CID".into(),
+                ));
+            }
+            stored.fields.insert(
+                *id,
+                field_value(&self.crdts, field, value, priority, order)?,
+            );
         }
         let bytes = stored
             .encode()
@@ -493,13 +524,7 @@ impl Collection {
             };
             let old = stored.fields.get(id);
             let value = doc.get(&field.name).unwrap_or(&NormalValue::Null);
-            let resolved = field_value(
-                &self.crdts,
-                field,
-                value,
-                order.priority,
-                order.raw_value.as_deref(),
-            )?;
+            let resolved = field_value(&self.crdts, field, value, order.priority, Some(order))?;
             if let Some(old) = old {
                 if old.name != resolved.name || old.kind != resolved.kind {
                     return Ok(false);
@@ -599,6 +624,7 @@ impl Collection {
                         )
                         .ok_or_else(|| Error::InvalidDocument("field priority overflow".into()))?,
                         raw_value: None,
+                        winner_digest: None,
                     },
                 ))
             })
@@ -683,5 +709,33 @@ impl Collection {
             .map_err(Error::from)?;
         datastore.merge(&key, &operand).await.map_err(Error::from)?;
         Ok(indexed)
+    }
+}
+
+#[cfg(test)]
+mod proof_history_tests {
+    use super::*;
+
+    #[test]
+    fn proof_field_order_materializes_the_value_and_preserves_its_winner_digest() {
+        let crdts = crdt::Crdts::default();
+        let field = schema::FieldDescription::new(
+            "1",
+            "title",
+            schema::FieldKind::string(),
+            schema::CType::LwwRegister,
+        );
+        let order = FieldOrder {
+            priority: 3,
+            raw_value: Some(b"aa".to_vec()),
+            winner_digest: Some([42; 32]),
+        };
+        let value = NormalValue::String("a".into());
+        let stored = field_value(&crdts, &field, &value, order.priority, Some(&order)).unwrap();
+        assert_eq!(stored.materialize(&crdts), Some(value));
+        assert_eq!(
+            crdt::field::LwwField::winner_digest(stored.part()),
+            Some(&[42; 32])
+        );
     }
 }

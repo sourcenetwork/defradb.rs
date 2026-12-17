@@ -93,7 +93,15 @@ where
                 Ok(docs) => {
                     documents.extend(docs.into_iter().map(|doc| (doc, cid.clone())));
                 }
-                Err(QueryError::HistoryPruned { doc_id, cid }) => {
+                Err(
+                    error
+                    @ (QueryError::HistoryPruned { .. } | QueryError::HistoryCompacted { .. }),
+                ) => {
+                    let doc_id = match &error {
+                        QueryError::HistoryPruned { doc_id, .. }
+                        | QueryError::HistoryCompacted { doc_id, .. } => doc_id,
+                        _ => unreachable!(),
+                    };
                     let readable = match &collection.policy {
                         Some(policy) => {
                             let identity = Identity::from(caller_identity.clone());
@@ -102,12 +110,12 @@ where
                                 DocumentPermission::Read,
                                 &policy.id,
                                 &policy.resource_name,
-                                &doc_id,
+                                doc_id,
                             )
                             .await
                             .map_err(|error| {
                                 self.access_check_failure(error, |error| {
-                                    QueryError::acp_check_failed("read", &doc_id, error.to_string())
+                                    QueryError::acp_check_failed("read", doc_id, error.to_string())
                                 })
                             })?
                         }
@@ -131,13 +139,13 @@ where
                             fetcher,
                             caller_identity.as_ref(),
                             &collection,
-                            &doc_id,
+                            doc_id,
                         )
                         .await?
                     {
                         continue;
                     }
-                    return Err(QueryError::HistoryPruned { doc_id, cid });
+                    return Err(error);
                 }
                 Err(e) => {
                     let err_msg = e.to_string();

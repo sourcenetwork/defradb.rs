@@ -4,13 +4,15 @@
 \* Keep the complete sibling and continue to the root without marking the
 \* ancestor. When the field arrives and the ancestor is delivered again,
 \* finish the ancestor without superseding the root it already precedes.
-\* Rust: merge/merge_handler/collection.rs judge_linked_priorities selects
+\* Rust: merge/merge_handler/collection.rs judge_linked_priorities_in selects
 \* complete documents; process_collection_delta_body and
 \* process_collection_delta_in_txn_body leave the partial ancestor unmarked;
 \* process_collection_delta_in_txn walks the root; append_merged_collection_head
 \* records each completed frame while honoring existing supersession.
 \* This models one successful walk and a later retry, not transaction
 \* durability or decode failures. All held blocks are otherwise valid.
+\* A missing link an installed history checkpoint covers counts as complete,
+\* and the head write rechecks that coverage before recording the frame.
 
 \* Each non-default mode plants one bug in the walk or retry.
 CONSTANT Mode

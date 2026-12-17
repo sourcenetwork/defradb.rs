@@ -399,7 +399,7 @@ impl AutoCommitMutator {
                     doc_id: &doc_id_text,
                 };
                 let heads = attempt.heads.for_attempt(&headstore, doc_short_id).await?;
-                pipeline::write_local(
+                let prebuilt = pipeline::write_local(
                     &self.db,
                     &stores,
                     &target,
@@ -409,6 +409,7 @@ impl AutoCommitMutator {
                     &heads,
                     run,
                     &inputs,
+                    &attempt.context,
                 )
                 .await?;
                 let updated = pipeline::write_blocks(
@@ -420,6 +421,7 @@ impl AutoCommitMutator {
                     heads.into_owned(),
                     &attempt.context,
                     attempt.prepared_inputs.as_ref(),
+                    prebuilt,
                 )
                 .await?;
                 Ok((

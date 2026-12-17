@@ -27,7 +27,24 @@ impl Collection {
         index_manager: &IndexManager,
     ) -> Result<DocID> {
         let prepared = self
-            .prepare_create_value(datastore, doc, doc_short_id, index_manager)
+            .prepare_create_value(datastore, doc, doc_short_id, index_manager, None)
+            .await?;
+        self.create_prepared_with_indexes(datastore, doc, doc_short_id, index_manager, prepared)
+            .await
+    }
+
+    /// Create a document whose field blocks were precomputed (proof history).
+    #[cfg(test)]
+    pub(crate) async fn create_with_indexes_and_orders(
+        &self,
+        datastore: &NamespaceView,
+        doc: &Document,
+        doc_short_id: u64,
+        index_manager: &IndexManager,
+        orders: Option<&super::value::Priorities>,
+    ) -> Result<DocID> {
+        let prepared = self
+            .prepare_create_value(datastore, doc, doc_short_id, index_manager, orders)
             .await?;
         self.create_prepared_with_indexes(datastore, doc, doc_short_id, index_manager, prepared)
             .await
@@ -41,6 +58,7 @@ impl Collection {
         doc: &Document,
         doc_short_id: u64,
         index_manager: &IndexManager,
+        orders: Option<&super::value::Priorities>,
     ) -> Result<value::PreparedValue> {
         self.validate_document(doc)?;
         self.validate_relation_ids(doc, None)?;
@@ -49,7 +67,7 @@ impl Collection {
             doc_short_id,
             doc,
             true,
-            None,
+            orders,
             &index_manager.get_indexes(),
         )
         .await
@@ -103,7 +121,7 @@ impl Collection {
         doc_short_id: u64,
         index_manager: &IndexManager,
     ) -> Result<()> {
-        self.update_with_indexes_parts(datastore, doc, doc_short_id, index_manager, None)
+        self.update_with_indexes_parts(datastore, doc, doc_short_id, index_manager, None, None)
             .await
     }
 
@@ -122,6 +140,7 @@ impl Collection {
             &crate::block::builder::DocHeadsSnapshot,
             query::update_parts::Run,
         )>,
+        proof_orders: Option<&super::value::Priorities>,
     ) -> Result<()> {
         let modified = update.map(|(fields, _, _)| fields);
         // Validate document against schema
@@ -181,43 +200,109 @@ impl Collection {
             self.claim_series(datastore, doc).await?;
         }
 
-        match update {
-            Some((changed, heads, _)) => {
-                indexes.retain(|index| {
-                    index
-                        .fields
-                        .iter()
-                        .any(|field| changed.contains(&field.name))
-                        && !index_manager.is_deferred(index, &self.def)
-                });
-                let mut indexed = self
-                    .merge_local_document_value(
-                        datastore,
-                        doc_short_id,
-                        doc,
-                        changed,
-                        heads,
-                        &indexes,
-                    )
+        if let Some(orders) = proof_orders {
+            if !self
+                .merge_resolved_document_value(datastore, doc_short_id, doc, orders)
+                .await?
+            {
+                self.put_document_value(datastore, doc_short_id, doc, false, Some(orders))
                     .await?;
-                self.store_version(datastore, doc_short_id).await?;
-                index_manager
-                    .on_document_update_modified(
+            }
+            self.store_version(datastore, doc_short_id).await?;
+            match modified {
+                Some(changed) => {
+                    // Mutation callers may hold a document fetched before this
+                    // transaction began. For touched composite indexes, use
+                    // fresh values for their unmodified components while
+                    // preserving the caller's patch fields.
+                    let mut indexed_new_doc = doc.clone();
+                    for index in index_manager.get_indexes() {
+                        if !index
+                            .fields
+                            .iter()
+                            .any(|field| changed.contains(&field.name))
+                        {
+                            continue;
+                        }
+                        for field in &index.fields {
+                            if changed.contains(&field.name) {
+                                continue;
+                            }
+                            indexed_new_doc.set_unchecked(
+                                field.name.clone(),
+                                old_doc
+                                    .get(&field.name)
+                                    .cloned()
+                                    .unwrap_or(NormalValue::Null),
+                            );
+                        }
+                    }
+                    index_manager
+                        .on_document_update_modified(
+                            datastore,
+                            &old_doc,
+                            &indexed_new_doc,
+                            doc_short_id,
+                            &self.def,
+                            changed,
+                        )
+                        .await?;
+                }
+                None => {
+                    self.replace_with_indexes(
                         datastore,
                         &old_doc,
-                        index_input(doc, indexed.as_mut()),
+                        doc,
                         doc_short_id,
-                        &self.def,
-                        changed,
+                        index_manager,
                     )
                     .await?;
+                }
             }
-            None => {
-                self.replace_with_indexes(datastore, &old_doc, doc, doc_short_id, index_manager)
+        } else {
+            match update {
+                Some((changed, heads, _)) => {
+                    indexes.retain(|index| {
+                        index
+                            .fields
+                            .iter()
+                            .any(|field| changed.contains(&field.name))
+                            && !index_manager.is_deferred(index, &self.def)
+                    });
+                    let mut indexed = self
+                        .merge_local_document_value(
+                            datastore,
+                            doc_short_id,
+                            doc,
+                            changed,
+                            heads,
+                            &indexes,
+                        )
+                        .await?;
+                    self.store_version(datastore, doc_short_id).await?;
+                    index_manager
+                        .on_document_update_modified(
+                            datastore,
+                            &old_doc,
+                            index_input(doc, indexed.as_mut()),
+                            doc_short_id,
+                            &self.def,
+                            changed,
+                        )
+                        .await?;
+                }
+                None => {
+                    self.replace_with_indexes(
+                        datastore,
+                        &old_doc,
+                        doc,
+                        doc_short_id,
+                        index_manager,
+                    )
                     .await?;
+                }
             }
         }
-
         crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
             .await?;
         Ok(())

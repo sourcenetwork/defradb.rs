@@ -75,3 +75,27 @@ fn prepared_create_checks_immutable_definition_even_when_version_is_unchanged() 
         );
     }
 }
+
+#[test]
+fn proof_create_uses_the_generated_field_cid_in_materialized_state() {
+    let mut schema = crate::common::schema::parsed("type Entry { title: String }");
+    schema.proof_history = true;
+    let mut doc = Document::new(schema.clone());
+    doc.set("title", NormalValue::String("local".into()))
+        .unwrap();
+    let computed = crate::block::builder::compute_document_blocks(
+        &crdt::Crdts::default(),
+        &doc,
+        &schema,
+        DocRef::new(1, 1),
+        None,
+        None,
+    )
+    .unwrap();
+    let orders = computed.proof_field_orders().unwrap();
+    let cid = computed.block_result.field_cids[0];
+    let order = &orders["title"];
+    assert_eq!(order.winner_digest.unwrap().as_slice(), cid.hash().digest());
+    assert_eq!(order.priority, 1);
+    assert_eq!(order.raw_value.as_deref(), Some(b"\x65local".as_slice()));
+}

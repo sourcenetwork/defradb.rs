@@ -863,6 +863,9 @@ impl DocFetcher for LensedDocFetcher {
                 crate::error::Error::HistoryPruned { doc_id, cid } => {
                     query::error::QueryError::HistoryPruned { doc_id, cid }
                 }
+                crate::error::Error::HistoryCompacted { doc_id, checkpoint } => {
+                    query::error::QueryError::HistoryCompacted { doc_id, checkpoint }
+                }
                 error => query::error::QueryError::execution(error.to_string()),
             })
     }
@@ -912,6 +915,9 @@ impl DocFetcher for LensedDocFetcher {
                 crate::error::Error::Query(error) => error,
                 crate::error::Error::HistoryPruned { doc_id, cid } => {
                     query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                crate::error::Error::HistoryCompacted { doc_id, checkpoint } => {
+                    query::error::QueryError::HistoryCompacted { doc_id, checkpoint }
                 }
                 error => query::error::QueryError::execution(error.to_string()),
             })

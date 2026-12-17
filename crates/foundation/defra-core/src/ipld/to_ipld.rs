@@ -344,6 +344,9 @@ impl TryFrom<&CollectionDefinitionDeltaPayload> for Ipld {
                 Ipld::String(governance_root.clone()),
             );
         }
+        if payload.proof_history {
+            map.insert("proofHistory".to_string(), Ipld::Bool(true));
+        }
         if payload.is_branchable {
             map.insert("branchable".to_string(), Ipld::Bool(true));
         }
