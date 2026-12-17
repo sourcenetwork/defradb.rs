@@ -4,7 +4,7 @@ pub(super) const CRATES: &str = "pg-compat";
 
 const CASES: &str = concat!(
     "tools/integration-test/tests/testo/pg_compat/conflict_target.rs a_partial_conflict_target_leaves_existing_rows_unchanged; ",
-    "crates/database/pg-compat/src/bridge/tests.rs upsert_rejects_conflict_column_missing_from_insert, upsert_do_update_requires_column_target, upsert_filters_check_and_update_by_every_conflict_column",
+    "crates/database/pg-compat/src/bridge/tests.rs upsert_rejects_conflict_column_missing_from_insert, upsert_do_update_requires_column_target, upsert_filters_check_and_update_by_every_conflict_column, upsert_puts_every_values_row_in_one_mutation",
 );
 
 pub(super) const PROPERTIES: &[Property] = &[
