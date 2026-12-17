@@ -18,8 +18,8 @@ use crate::error::PgCompatError;
 use crate::metadata::ParsedForeignKey;
 
 pub use params::{
-    count_params, extract_table_from_sql, is_select_or_returning, is_system_catalog_query,
-    is_transaction_control, substitute_params,
+    count_params, extract_table_from_sql, is_abort_transaction, is_select_or_returning,
+    is_system_catalog_query, is_transaction_control, substitute_params,
 };
 pub(crate) use params::{extract_table_from_statement, first_statement};
 
@@ -205,6 +205,10 @@ pub fn sql_to_graphql_typed(
     sql: &str,
     field_types: Option<&FieldTypeMap>,
 ) -> crate::Result<SqlStatement> {
+    if is_abort_transaction(sql) {
+        return Ok(SqlStatement::Rollback);
+    }
+
     let dialect = PostgreSqlDialect {};
     let statements =
         Parser::parse_sql(&dialect, sql).map_err(|e| PgCompatError::SqlParse(e.to_string()))?;
