@@ -4,7 +4,7 @@
 use integration_test::actions::{AddDoc, NewNode};
 use serde_json::json;
 
-use super::embed_support::{model_embedded, paragraph};
+use super::embed_support::{model_embedded, paragraph, vectors_written};
 use super::passage_support::{add_exact_collection, passages};
 use super::rank_support::{body_about, score};
 use super::support::{on, without_default_node, CHUNKS};
@@ -37,6 +37,7 @@ fn a_page_holds_no_chunk_the_app_refuses() {
                 ..Default::default()
             }
             .into(),
+            vectors_written(Some(name)),
         ]);
     }
     let rivers = json!([{

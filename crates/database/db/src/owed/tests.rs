@@ -5,11 +5,17 @@ use std::time::Duration;
 use inputs::Jitter;
 
 use super::backoff::{delay, full, FIRST};
+use super::health::Health;
 use super::status::View;
-use super::{Owed, Target};
+use super::turn::{Progress, TurnReport};
+use super::{Failing, Owed, PageSize, Target};
 
+#[path = "tests/crowd.rs"]
+mod crowd;
 #[path = "tests/handover.rs"]
 mod handover;
+#[path = "tests/lanes.rs"]
+mod lanes;
 #[path = "tests/passes.rs"]
 mod passes;
 
@@ -60,6 +66,7 @@ fn status_counts_asked_draining_and_failing_targets_per_kind() {
         draining: vec![target("a", 2)],
         failing: vec![(target("b", 1), Some("broken".into()))],
         seen: vec![(target("b", 1), 3), (target("a", 2), 300)],
+        stuck: Vec::new(),
     });
 
     let status = owed.status();
@@ -81,7 +88,73 @@ fn a_target_named_twice_waits_once() {
         draining: vec![target("a", 1)],
         failing: vec![(target("a", 1), None)],
         seen: Vec::new(),
+        stuck: Vec::new(),
     });
 
     assert_eq!(owed.status().kind("a").waiting, 1);
+}
+
+/// A target whose items failed names them to a pass that tries every item. A
+/// pass that skips them is told nothing: they are not asked.
+#[test]
+fn a_pass_is_told_which_items_failed_before_only_when_it_tries_them_all() {
+    let mut health = Health::default();
+    let failed = target("a", 1);
+    turned(&mut health, failed, Vec::new(), vec![7, 9]);
+
+    let mut items: Vec<u64> = health.retried(failed, true).into_iter().collect();
+    items.sort_unstable();
+    assert_eq!(items, [7, 9]);
+    assert!(health.retried(failed, false).is_empty());
+    assert!(health.retried(target("a", 2), true).is_empty());
+
+    turned(&mut health, failed, vec![7, 9], Vec::new());
+    assert!(
+        health.retried(failed, true).is_empty(),
+        "an item that got its work is no longer retried"
+    );
+}
+
+/// Notes a turn of `target` that moved `moved` and left `failed` owed, refused.
+fn turned(health: &mut Health, target: Target, moved: Vec<u64>, failed: Vec<u64>) {
+    health.turned(
+        "a",
+        target,
+        &TurnReport {
+            progress: Progress::Drained,
+            carried: !failed.is_empty(),
+            failed: failed
+                .into_iter()
+                .map(|item| (item, "refused".to_string()))
+                .collect(),
+            moved,
+            size: PageSize::default(),
+            emptied: false,
+            broke: None,
+        },
+    );
+}
+
+/// A target whose items fail names them; one whose whole turn failed does not.
+#[test]
+fn a_target_says_what_its_last_try_left_failing() {
+    let owed = Owed::default();
+    owed.board.publish(View {
+        failing: vec![
+            (target("a", 1), Some("refused".into())),
+            (target("a", 2), Some("broken".into())),
+        ],
+        stuck: vec![(target("a", 1), vec![7])],
+        ..View::default()
+    });
+
+    assert_eq!(
+        owed.failing(target("a", 1)),
+        Failing::Items(vec![7], Some("refused".into()))
+    );
+    assert_eq!(
+        owed.failing(target("a", 2)),
+        Failing::Target(Some("broken".into()))
+    );
+    assert_eq!(owed.failing(target("a", 3)), Failing::Nothing);
 }

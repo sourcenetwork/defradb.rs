@@ -3,10 +3,9 @@
 use std::sync::Arc;
 
 use futures::future::LocalBoxFuture;
-use rapidhash::RapidHashSet;
 
 use super::turn::{turn, TurnReport};
-use super::{Kind, PageSize, Target};
+use super::{Kind, Page, Target};
 use crate::database::DB;
 
 /// A kind with its errors turned into text for logs and status.
@@ -21,8 +20,7 @@ pub(crate) trait Drive: 'static {
         label: &'a str,
         target: Target,
         pages: usize,
-        skip: RapidHashSet<u64>,
-        size: PageSize,
+        page: Page,
     ) -> LocalBoxFuture<'a, TurnReport<String>>;
 }
 
@@ -47,11 +45,10 @@ where
         label: &'a str,
         target: Target,
         pages: usize,
-        skip: RapidHashSet<u64>,
-        size: PageSize,
+        page: Page,
     ) -> LocalBoxFuture<'a, TurnReport<String>> {
         Box::pin(async move {
-            let report = turn(db, &self.0, label, target, pages, skip, size).await;
+            let report = turn(db, &self.0, label, target, pages, page).await;
             TurnReport {
                 progress: report.progress,
                 moved: report.moved,

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use blockstore::{Blockstore as _, DefraBlockstore};
 use db::chunk::hash::text_hash;
 use db::collection::Collection;
-use db::database::DB;
+use db::database::{DbOptions, DB};
 use db::merge::merge_handler::{DbMergeHandler, MergeError};
 use defra_core::block::Block;
 use defra_core::merge::{BlockMetadata, MergeHandler, MergeOutcome};
@@ -27,7 +27,7 @@ type Handler = DbMergeHandler<DefraBlockstore>;
 pub(super) struct Node {
     pub(super) db: Arc<DB>,
     blockstore: Arc<DefraBlockstore>,
-    handler: Handler,
+    pub(super) handler: Handler,
 }
 
 /// Chunks that carry a vector; merges never call the model, so its URL is never used.
@@ -48,9 +48,18 @@ pub(super) async fn node_with_bus(bus: Option<Arc<dyn events::Bus>>) -> Node {
     node_with(SDL, bus).await
 }
 
-async fn node_with(sdl: &str, bus: Option<Arc<dyn events::Bus>>) -> Node {
+pub(super) async fn node_with(sdl: &str, bus: Option<Arc<dyn events::Bus>>) -> Node {
+    assemble(sdl, bus, DbOptions::default()).await
+}
+
+/// A node in development mode, the only one that imports a backup.
+pub(super) async fn development_node_with(sdl: &str) -> Node {
+    assemble(sdl, None, DbOptions::new().with_development(true)).await
+}
+
+async fn assemble(sdl: &str, bus: Option<Arc<dyn events::Bus>>, options: DbOptions) -> Node {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let mut db = DB::from_arc(store.clone()).unwrap();
+    let mut db = DB::from_arc_with_options(store.clone(), options).unwrap();
     if let Some(bus) = bus {
         db.set_event_bus(bus);
     }
@@ -71,13 +80,92 @@ pub(super) fn chunks_of(node: &Node) -> Collection {
     node.db.get_collection(CHUNKS).unwrap().expect("chunks")
 }
 
-fn chunk(collection: &Collection, parent: &DocID, text: &str, hash: &str) -> Document {
+pub(super) fn chunk(collection: &Collection, parent: &DocID, text: &str, hash: &str) -> Document {
     let mut doc = Document::new(collection.schema_arc());
     doc.set("_sourceID", NormalValue::String(parent.to_string()))
         .unwrap();
     doc.set("text", NormalValue::String(text.into())).unwrap();
     doc.set("hash", NormalValue::String(hash.into())).unwrap();
     doc
+}
+
+/// [`chunk`] naming the commit it was cut from, as a node's own chunk write does.
+pub(super) fn sourced_chunk(
+    collection: &Collection,
+    parent: &DocID,
+    text: &str,
+    hash: &str,
+    source: &str,
+) -> Document {
+    let mut doc = chunk(collection, parent, text, hash);
+    doc.set("sourceCID", NormalValue::String(source.into()))
+        .unwrap();
+    doc
+}
+
+/// Writes `doc`, a chunk of an embedding collection, on `node` under the DocID
+/// its `_sourceID`, `sourceCID` and `hash` give, as the node's own write names
+/// it; returns that ID, its short ID, and its first block.
+pub(super) async fn write_sourced_chunk(
+    node: &Node,
+    collection: &Collection,
+    doc: &mut Document,
+) -> (DocID, u64, cid::Cid) {
+    let field = |name: &str| match doc.get(name) {
+        Some(NormalValue::String(value)) => value.clone(),
+        _ => panic!("a chunk has no {name}"),
+    };
+    let id = db::chunk::id::chunk_doc_id(
+        collection.collection_id(),
+        collection
+            .schema()
+            .embedding_generation
+            .as_deref()
+            .unwrap_or(""),
+        &field("_sourceID"),
+        &field("sourceCID"),
+        &field("hash"),
+    )
+    .unwrap()
+    .to_string();
+    let txn = node.db.new_txn(false).await.unwrap();
+    let short_id = node.db.next_doc_short_id().await.unwrap();
+    let written = db::block::builder::write_document_blocks(
+        &txn.blockstore().unwrap(),
+        &txn.headstore().unwrap(),
+        doc,
+        collection.schema(),
+        db::block::builder::DocRef::new(collection.resolved_root_id(), short_id),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    {
+        let systemstore = txn.systemstore().unwrap();
+        db::docid::map::set_doc_id_mapping(
+            &systemstore,
+            collection.resolved_root_id(),
+            short_id,
+            &id,
+        )
+        .await
+        .unwrap();
+        for block in std::iter::once(&written.cid).chain(&written.field_cids) {
+            db::docid::map::set_block_doc_id_mapping(&systemstore, &block.to_string(), &id)
+                .await
+                .unwrap();
+        }
+    }
+    doc.set_id(DocID::from_string(&id).unwrap());
+    collection
+        .save_with_datastore(&txn.datastore().unwrap(), doc, short_id)
+        .await
+        .unwrap();
+    txn.force_commit().await.unwrap();
+    (DocID::from_string(&id).unwrap(), short_id, written.cid)
 }
 
 async fn parent_article(node: &Node) -> DocID {
@@ -129,7 +217,11 @@ pub(super) async fn merge(
         .await
 }
 
-async fn stored(node: &Node, collection: &Collection, doc_id: &DocID) -> Option<Document> {
+pub(super) async fn stored(
+    node: &Node,
+    collection: &Collection,
+    doc_id: &DocID,
+) -> Option<Document> {
     let txn = node.db.new_txn(true).await.unwrap();
     let doc = collection
         .get_by_doc_id(
@@ -174,7 +266,7 @@ async fn assert_refused_again(
 }
 
 /// The CID of an update of a stored chunk to `doc`'s `fields`, written on `author`.
-async fn write_update(
+pub(super) async fn write_update(
     author: &Node,
     collection: &Collection,
     short_id: u64,
@@ -370,74 +462,6 @@ fn a_chunk_with_a_null_text_and_a_real_hash_is_refused() {
         assert_rejected(&outcome, "must both be strings");
         let chunk_id = DocID::from_string(&built.doc_id).unwrap();
         assert!(stored(&peer, &chunks_of(&peer), &chunk_id).await.is_none());
-    })
-    .unwrap()
-}
-
-#[test]
-fn a_chunk_vector_cannot_be_changed_after_it_merged() {
-    workers::block_on(async {
-        let author = node_with(EMBEDDED_SDL, None).await;
-        let peer = node_with(EMBEDDED_SDL, None).await;
-        // With no body the parent has no chunks of its own, so its create needs no model.
-        let articles = peer.db.get_collection("Article").unwrap().unwrap();
-        let mut untitled = Document::new(articles.schema_arc());
-        untitled
-            .set("title", NormalValue::String("t".into()))
-            .unwrap();
-        let parent = db::AutoCommitMutator::new(Arc::clone(&peer.db))
-            .create("Article", untitled)
-            .await
-            .unwrap()
-            .doc_id;
-        let collection = chunks_of(&author);
-        let text = "original text";
-        let hash = text_hash(text);
-        let source_cid = "bafy-source-1";
-        let mut genuine = chunk(&collection, &parent, text, &hash);
-        genuine
-            .set(
-                schema::CHUNK_SOURCE_CID_FIELD,
-                NormalValue::String(source_cid.into()),
-            )
-            .unwrap();
-        genuine
-            .set("body_v", NormalValue::Float64Array(vec![1.0, 0.0]))
-            .unwrap();
-        let (_local_id, short_id, created) = super::merge_handler_tests::create_doc_locally(
-            &author.handler,
-            &collection,
-            &mut genuine,
-        )
-        .await;
-        let chunk_id = db::chunk::id::chunk_doc_id(
-            collection.collection_id(),
-            "",
-            &parent.to_string(),
-            source_cid,
-            &hash,
-        )
-        .unwrap();
-        let chunk_id_str = chunk_id.to_string();
-        let merged = merge(&author, &peer, &collection, &created.cid, &chunk_id_str)
-            .await
-            .expect("the genuine chunk merges");
-        assert!(merged.is_merged(), "{merged:?}");
-        let peer_chunks = chunks_of(&peer);
-        let kept = stored(&peer, &peer_chunks, &chunk_id).await.unwrap();
-
-        let mut revector = Document::new(collection.schema_arc());
-        revector.set_id(chunk_id.clone());
-        revector
-            .set("body_v", NormalValue::Float64Array(vec![0.0, 1.0]))
-            .unwrap();
-        let update = write_update(&author, &collection, short_id, &revector, &["body_v"]).await;
-
-        let outcome = merge(&author, &peer, &collection, &update, &chunk_id_str)
-            .await
-            .unwrap();
-        assert_rejected(&outcome, "cannot change after it is created. Field: body_v");
-        assert_eq!(stored(&peer, &peer_chunks, &chunk_id).await.unwrap(), kept);
     })
     .unwrap()
 }

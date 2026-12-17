@@ -659,6 +659,14 @@ where
                 )
                 .await
                 .map_err(MergeError::Database)?;
+                tracing::debug!(
+                    %cid,
+                    arriving_version = %payload.collection_version_id,
+                    active_version = %collection.version_id(),
+                    relation = ?relation,
+                    status = payload.status,
+                    "Chunk block classified against the active embedding generation"
+                );
                 match relation {
                     crate::chunk::replace_late::ChunkVersionRelation::Active => {}
                     crate::chunk::replace_late::ChunkVersionRelation::FutureOrUnrelated => {
@@ -698,6 +706,11 @@ where
                                 return Err(err);
                             }
                         };
+                        tracing::debug!(
+                            %cid,
+                            merged = outcome.is_merged(),
+                            "Late old-generation chunk replacement returned"
+                        );
                         drop(datastore);
                         drop(headstore);
                         drop(systemstore);
@@ -1294,6 +1307,14 @@ where
                 )
                 .await
                 .map_err(MergeError::Database)?;
+                tracing::debug!(
+                    %cid,
+                    arriving_version = %payload.collection_version_id,
+                    active_version = %collection.version_id(),
+                    relation = ?relation,
+                    status = payload.status,
+                    "Chunk block classified against the active embedding generation in batch txn"
+                );
                 match relation {
                     crate::chunk::replace_late::ChunkVersionRelation::Active => {}
                     crate::chunk::replace_late::ChunkVersionRelation::FutureOrUnrelated => {
@@ -1304,7 +1325,7 @@ where
                     crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration
                         if payload.status != 2 =>
                     {
-                        return self
+                        let outcome = self
                             .replace_late_old_gen_chunk(
                                 datastore,
                                 headstore,
@@ -1319,6 +1340,12 @@ where
                                 pending_field_block_finalizations,
                             )
                             .await;
+                        tracing::debug!(
+                            %cid,
+                            merged = outcome.as_ref().is_ok_and(MergeOutcome::is_merged),
+                            "Late old-generation chunk replacement returned"
+                        );
+                        return outcome;
                     }
                     crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration => {}
                 }

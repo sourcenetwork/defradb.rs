@@ -13,6 +13,7 @@ use storage::keys::doc_id_index::DocRef;
 use crate::block::builder::{build_document_blocks, insert_computed_blocks, BuildError};
 use crate::collection::Collection;
 use crate::event::emission::register_update_event_callback;
+use crate::owed::Asks;
 use crate::write::autocommit::helpers::{register_created_doc, write_local_create};
 
 use super::remove::{remove, remove_superseded, Removed};
@@ -124,6 +125,34 @@ impl ChunkWrites<'_> {
         chunk_document(&target.collection, parent, text, &hash)
     }
 
+    /// Gives the chunk the vectors a backup being imported holds for its
+    /// text, and returns whether it is still owed one.
+    pub(super) fn set_imported_vectors(
+        &self,
+        target: &ChunkCollection,
+        doc: &mut Document,
+        hash: &str,
+    ) -> Result<bool> {
+        let mut owed = false;
+        for embedding in &target.collection.schema().vector_embeddings {
+            let field = &embedding.field_name;
+            let request = crate::chunk::source::imported_vector_request(
+                target.collection.resolved_root_id(),
+                field,
+                hash,
+            );
+            let Some(vector) = self.prepared_inputs.and_then(|inputs| inputs.get(&request)) else {
+                owed = true;
+                continue;
+            };
+            let vector: Vec<f64> = serde_json::from_slice(&vector)
+                .map_err(|e| QueryError::execution(format!("invalid imported vector: {e}")))?;
+            doc.set(field, NormalValue::Float64Array(vector))
+                .map_err(|e| QueryError::execution(e.to_string()))?;
+        }
+        Ok(owed)
+    }
+
     /// Sets the chunk's vectors from the memo, or returns the first request
     /// it lacks. Every miss is noted in the memo, so one wave answers them all.
     pub(crate) fn embed(
@@ -175,6 +204,7 @@ impl ChunkWrites<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create(
         &self,
         target: &ChunkCollection,
@@ -183,6 +213,7 @@ impl ChunkWrites<'_> {
         hash: String,
         encrypt: bool,
         sign: bool,
+        owes: Option<&Asks>,
     ) -> Result<DerivedWrite> {
         let collection = &target.collection;
         let encryption = encrypt.then(|| EncryptionConfig {
@@ -290,6 +321,9 @@ impl ChunkWrites<'_> {
             &target.index_manager,
         )
         .await?;
+        if let Some(asks) = owes {
+            crate::chunk::embed::owe(target, identity.doc_short_id, asks).await?;
+        }
         self.publish(
             collection,
             &doc_id,

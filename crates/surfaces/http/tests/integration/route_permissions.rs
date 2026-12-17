@@ -269,6 +269,7 @@ const REVIEWED: &[(&str, &str, &str)] = &[
         "DELETE",
         "dynamic",
     ),
+    ("/api/v0/collections/{name}/embeddings", "GET", "dynamic"),
     ("/api/v0/collections/{name}/indexes", "GET", "dynamic"),
     ("/api/v0/collections/{name}/indexes", "POST", "dynamic"),
     (

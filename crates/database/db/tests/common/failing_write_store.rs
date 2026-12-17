@@ -113,6 +113,10 @@ impl Writer for FailingWriteTxn {
         self.inner.append_shared(log, entry, once_key).await
     }
 
+    async fn appended(&self, log: &storage::corekv::AppendLog) -> storage::Result<Vec<Vec<u8>>> {
+        self.inner.appended(log).await
+    }
+
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> Result<()> {
         (self.refuse)(key, Some(value))?;
         self.inner.set_shared(key, value).await

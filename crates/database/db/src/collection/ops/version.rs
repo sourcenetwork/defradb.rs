@@ -731,6 +731,7 @@ impl crate::database::DB {
             forbidden_collection_ids: self.forbidden_collection_ids.clone(),
             schema_heads: self.schema_heads.clone(),
             vector_codes: self.vector_codes.clone(),
+            requests: self.remote_owed.requests.clone(),
         }
     }
 
@@ -866,6 +867,7 @@ pub(super) struct DeleteVersions {
     forbidden_collection_ids: Arc<HopscotchMap<String, (), RandomState>>,
     schema_heads: Arc<HopscotchMap<String, (Vec<cid::Cid>, u64), RandomState>>,
     vector_codes: Arc<CodeCaches>,
+    requests: crate::owed::Requests,
 }
 
 impl DeleteVersions {
@@ -948,6 +950,9 @@ impl DeleteVersions {
         }
         if target_schema.is_active {
             crate::document_projection::project_document(&txn.datastore, &name, "").await?;
+        }
+        if target_schema.is_generated() {
+            crate::chunk::embed::gone::ask_on_commit(&txn.systemstore, &self.requests).await?;
         }
 
         let remove_collection = target_schema.is_active || is_deleting_last_local_version;

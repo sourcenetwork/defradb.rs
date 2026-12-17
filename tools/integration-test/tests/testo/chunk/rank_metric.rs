@@ -6,7 +6,7 @@ use integration_test::m;
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::embed_support::{article_schema, model_embedded};
+use super::embed_support::{article_schema, model_embedded, vectors_written};
 use super::rank_support::{add_article_about, ranked, RIVERS};
 
 #[test]
@@ -23,6 +23,7 @@ fn a_dot_product_index_ranks_by_dot_product() {
         // Under cosine both would score 1; the dot product counts the repeat.
         add_article_about("once", &["rivers"], None),
         add_article_about("twice", &["rivers and rivers"], None),
+        vectors_written(None),
         ranked(
             ", limit: 2",
             json!([

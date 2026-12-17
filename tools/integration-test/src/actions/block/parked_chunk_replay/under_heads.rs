@@ -130,57 +130,36 @@ impl Node {
     }
 }
 
-/// A vector block with no heads, parked under a composite that has heads, is
-/// not a first block: replay refuses it changing the vector parked before it.
-pub(super) async fn replay() {
-    let dir = tempfile::tempdir().unwrap();
-    let node = Node::open(dir.path(), false, true).await;
-    let first = node.write(1.0, vec![], None).await;
-    let doc_id = db::block::builder::derive_doc_id(&first);
-    node.write(2.0, vec![first], Some(&doc_id)).await;
-    assert_eq!(
-        records(&node.database, ParkedCrdtBlockKey::PREFIX.as_bytes())
-            .await
-            .len(),
-        2,
-        "both vector blocks park"
-    );
-    node.close().await;
-
-    let node = Node::open(dir.path(), true, false).await;
-    assert_eq!(node.handler.replay_parked().await.unwrap(), 1);
-    let failed = records(&node.database, ParkedCrdtBlockKey::FAILED_PREFIX.as_bytes()).await;
-    assert_eq!(failed.len(), 1);
-    let record: serde_json::Value = serde_json::from_slice(&failed[0].1).unwrap();
-    let reason = "a chunk cannot change after it is created. Field: body_v";
-    assert!(
-        record["error"].as_str().unwrap().contains(reason),
-        "{record}"
-    );
-    let stored = |number| {
-        let bytes = crdt::FieldCrdt::encode(&vector::Vector, &vector::value(number)).unwrap();
-        let entries = super::snapshot(&node.database);
-        async move {
-            entries.await[0]
-                .iter()
-                .any(|(_, value)| value.windows(bytes.len()).any(|w| w == bytes.as_slice()))
-        }
-    };
-    assert!(stored(1.0).await, "the first vector stays");
-    assert!(!stored(2.0).await, "the refused vector is not stored");
-    node.close().await;
-}
-
-/// A later composite that links the same parked block keeps its first-block mark.
+/// A later composite that links the same parked block writes its record again;
+/// the block stays one record and replays once.
 pub(super) async fn relinked() {
     let dir = tempfile::tempdir().unwrap();
     let node = Node::open(dir.path(), false, true).await;
     let first = node.write(1.0, vec![], None).await;
     let doc_id = db::block::builder::derive_doc_id(&first);
-    node.write_field(1.0, 1, vec![first], Some(&doc_id)).await;
     let parked = records(&node.database, ParkedCrdtBlockKey::PREFIX.as_bytes()).await;
     assert_eq!(parked.len(), 1, "one block, one record");
-    let record: serde_json::Value = serde_json::from_slice(&parked[0].1).unwrap();
-    assert_eq!(record["first_block"], true, "{record}");
+    node.write_field(1.0, 1, vec![first], Some(&doc_id)).await;
+    assert_eq!(
+        records(&node.database, ParkedCrdtBlockKey::PREFIX.as_bytes()).await,
+        parked,
+        "the second park writes the same record"
+    );
+    node.close().await;
+
+    let node = Node::open(dir.path(), true, false).await;
+    assert_eq!(node.handler.replay_parked().await.unwrap(), 1);
+    assert!(
+        records(&node.database, ParkedCrdtBlockKey::PREFIX.as_bytes())
+            .await
+            .is_empty(),
+        "the one record is gone"
+    );
+    assert!(
+        records(&node.database, ParkedCrdtBlockKey::FAILED_PREFIX.as_bytes())
+            .await
+            .is_empty(),
+        "the block replays rather than failing"
+    );
     node.close().await;
 }

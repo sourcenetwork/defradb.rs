@@ -9,7 +9,7 @@ use integration_test::actions::{
 use integration_test::scenario::{captures, m, Common, Eventually, Text};
 use serde_json::json;
 
-use super::embed_support::chunks_of;
+use super::embed_support::{chunks_of, vectors_written};
 use super::support::{add_article_on, body, on, without_default_node, CHUNKS};
 
 fn eventually_on(node: &str) -> Common {
@@ -138,6 +138,8 @@ fn concurrent_switches_on_two_nodes_converge_to_one_chunk() {
     let mut actions = setup_two_nodes(0, 1);
     actions.extend([
         add_article_on(&body(1, "rivers"), "a0", Some("db0")),
+        // A chunk's vector follows its write's commit on this branch.
+        vectors_written(Some("db0")),
         // Wait for db1 to receive the gen-0 chunk.
         Request {
             request: format!("query {{ {CHUNKS} {{ _docID text body_v }} }}").into(),
@@ -223,6 +225,8 @@ fn a_peer_activates_a_synced_embedding_switch_and_converges() {
     let mut actions = setup_two_nodes(0, 0);
     actions.extend([
         add_article_on(&body(1, "rivers"), "a0", Some("db0")),
+        // A chunk's vector follows its write's commit on this branch.
+        vectors_written(Some("db0")),
         Request {
             request: format!("query {{ {CHUNKS} {{ text body_v }} }}").into(),
             expected_data: json!({
@@ -301,6 +305,8 @@ fn a_late_switching_peer_writes_an_old_chunk_that_is_replaced_on_arrival() {
     let mut actions = setup_two_nodes(0, 0);
     actions.extend([
         add_article_on(&body(1, "rivers"), "a0", Some("db0")),
+        // A chunk's vector follows its write's commit on this branch.
+        vectors_written(Some("db0")),
         Request {
             request: format!("query {{ {CHUNKS} {{ text body_v }} }}").into(),
             expected_data: json!({
@@ -329,6 +335,8 @@ fn a_late_switching_peer_writes_an_old_chunk_that_is_replaced_on_arrival() {
         // db1 (still on gen-0!) writes a new article about music; its gen-0
         // 3-dim chunk replicates to db0, which replaces it on arrival under gen-1!
         add_article_on(&body(1, "music"), "lateArticle", Some("db1")),
+        // db1 owes that chunk its own vector before its blocks reach db0.
+        vectors_written(Some("db1")),
         Request {
             request: format!(
                 "query {{ {CHUNKS}(order: {{_alias: {{sim: DESC}}}}, limit: 4) {{

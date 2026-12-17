@@ -32,6 +32,8 @@ pub(crate) struct Extras {
     pub embedding_api_key: Option<String>,
     pub txn_ownership: db::TxnOwnership,
     pub document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
+    /// The host decides for itself whether the node signs, and it does not.
+    pub background_unsigned: bool,
     pub replica_registration: Option<db::merge::ReplicaRegistration>,
     #[cfg(all(test, feature = "p2p"))]
     pub kms_transport_wrapper: Option<TestKmsTransportWrapper>,
@@ -604,6 +606,12 @@ where
         None => acp_ops,
     };
     let acp_ops: Arc<dyn acp_ops::AcpOps> = Arc::new(acp_ops);
+    if let Some(did) = node_identity_did
+        .as_ref()
+        .filter(|_| !identity_only && !extras.background_unsigned)
+    {
+        database.set_background_signer(did.clone());
+    }
     // Started last: nothing after this point fails, so a failed build
     // never leaves a task holding the store open. The vector sweep rebuilds
     // HNSW graphs and merges DiskANN pending inserts; without it a DiskANN

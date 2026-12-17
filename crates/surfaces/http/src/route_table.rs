@@ -114,6 +114,7 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/collections/{name}", PATCH, Dynamic),
     row("/api/v0/collections/{name}", DELETE, Dynamic),
     row("/api/v0/collections/{name}/exists", GET, Dynamic),
+    row("/api/v0/collections/{name}/embeddings", GET, Dynamic),
     row("/api/v0/collections/{name}/truncate", DELETE, Dynamic),
     row("/api/v0/collections/{name}/documents/purge", DELETE, Dynamic),
     row("/api/v0/collections/{name}/history/prune", POST, Dynamic),

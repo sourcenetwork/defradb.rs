@@ -5,7 +5,9 @@ use integration_test::scenario::{captures, Common};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::embed_support::{add_embedded_collection, model_embedded, paragraph, source_scan};
+use super::embed_support::{
+    add_embedded_collection, model_embedded, paragraph, source_scan, vectors_written,
+};
 use super::rank_support::{add_article, add_article_about, score, CHUNK_FIELDS};
 use super::support::CHUNKS;
 
@@ -18,6 +20,7 @@ fn passage_search_reads_only_chunks_of_matching_sources() {
         add_article_about("kept", &["music", "rivers and engines"], None),
         add_article_about("elsewhere", &["rivers", "engines"], None),
         add_article_about("kept", &["rivers"], None),
+        vectors_written(None),
     ];
     let query = |title: &str, projection: &str| {
         format!(

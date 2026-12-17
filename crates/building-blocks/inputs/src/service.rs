@@ -348,7 +348,7 @@ where
                 input = self.source.name(),
                 attempt,
                 wait_micros = wait.as_micros() as u64,
-                %error,
+                error = %self.source.log_text(&error),
                 "remote input request failed; retrying"
             );
             if let Some(network) = &self.runtime.network {
@@ -377,7 +377,10 @@ where
                 tracing::debug!(
                     input = self.source.name(),
                     keys = count,
-                    %error,
+                    error = %match &error {
+                        Error::Source(error) => self.source.log_text(error),
+                        error => error.to_string(),
+                    },
                     "remote input request ended without answers"
                 );
                 (0..count).map(|_| Err(error.clone())).collect()

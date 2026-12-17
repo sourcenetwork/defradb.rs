@@ -6,6 +6,7 @@
 /// - Secondary indexes
 /// - Search engine artifacts
 /// - View caching
+mod chunk_embed_key;
 mod data_store_key;
 mod deferred_index_key;
 mod index_key;
@@ -15,6 +16,7 @@ mod vector_index_key;
 #[cfg(test)]
 mod tests;
 
+pub use chunk_embed_key::*;
 pub use data_store_key::*;
 pub use deferred_index_key::*;
 pub use index_key::*;

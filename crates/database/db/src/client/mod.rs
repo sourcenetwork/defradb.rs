@@ -58,6 +58,13 @@ pub trait Client: MaybeSendSync {
         names: Option<Vec<String>>,
     ) -> crate::Result<()>;
 
+    /// How many chunks of `name` still wait for their vectors on this node.
+    async fn embedding_status(
+        &self,
+        context: &RequestContext,
+        name: &str,
+    ) -> crate::Result<crate::chunk::embed::EmbeddingStatus>;
+
     /// Go's `BasicExport`: the documents of `collections`, or of every
     /// collection when it is empty, as JSON.
     async fn export_backup(

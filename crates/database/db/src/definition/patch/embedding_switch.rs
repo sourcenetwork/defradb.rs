@@ -509,9 +509,18 @@ impl crate::database::DB {
                     continue;
                 }
                 check_dimensions(&replacement.collection, &doc)?;
+                // The vector is set here, so the new chunk is owed none.
                 let _ = first_miss.keep(
                     writes
-                        .create(&replacement, &parent, doc, hash, encrypted, parent_signed)
+                        .create(
+                            &replacement,
+                            &parent,
+                            doc,
+                            hash,
+                            encrypted,
+                            parent_signed,
+                            None,
+                        )
                         .await,
                 )?;
             }

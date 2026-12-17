@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
+use rapidhash::{RapidHashMap, RapidHashSet};
 use regolith::sync::Atom;
 
-use super::{Requests, Target};
+use super::{Owed, Target};
 
 /// How one kind of owed work stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -25,7 +25,25 @@ pub struct KindStatus {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status(Vec<(&'static str, KindStatus)>);
 
+/// What the last tries of one target left failing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Failing {
+    #[default]
+    Nothing,
+    /// The whole turn.
+    Target(Option<String>),
+    /// These items.
+    Items(Vec<u64>, Option<String>),
+}
+
 impl Status {
+    /// Both lanes as one.
+    pub(crate) fn join(mut self, other: Self) -> Self {
+        self.0.extend(other.0);
+        self.0.sort_by_key(|(kind, _)| *kind);
+        self
+    }
+
     /// The kind's status. A kind with nothing waiting has the default one.
     pub fn kind(&self, name: &str) -> KindStatus {
         self.0
@@ -89,33 +107,64 @@ pub(crate) struct View {
     pub(crate) failing: Vec<(Target, Option<String>)>,
     /// Log entries each target was known to still owe when the drain last looked.
     pub(crate) seen: Vec<(Target, u64)>,
+    /// The items failing on each target whose turn itself ran.
+    pub(crate) stuck: Vec<(Target, Vec<u64>)>,
 }
 
-/// The requests a commit made since, with what the task published.
-pub(crate) fn status(requests: &Requests, board: &Board) -> Status {
-    let (view, asked) = board.with(|| requests.asked());
-    let mut waiting: RapidHashSet<Target> = RapidHashSet::new();
-    waiting.extend(asked);
-    waiting.extend(view.draining.iter().copied());
-    waiting.extend(view.failing.iter().map(|(target, _)| *target));
-    waiting.extend(view.seen.iter().map(|(target, _)| *target));
-    let mut kinds: RapidHashMap<&'static str, KindStatus> = RapidHashMap::default();
-    for target in &waiting {
-        kinds.entry(target.kind).or_default().waiting += 1;
+pub(crate) fn failing(board: &Board, target: Target) -> Failing {
+    let view = board.load();
+    let Some((_, error)) = view.failing.iter().find(|(failed, _)| *failed == target) else {
+        return Failing::Nothing;
+    };
+    match view.stuck.iter().find(|(stuck, _)| *stuck == target) {
+        Some((_, items)) => Failing::Items(items.clone(), error.clone()),
+        None => Failing::Target(error.clone()),
     }
-    for (target, seen) in &view.seen {
-        kinds.entry(target.kind).or_default().items += seen;
-    }
-    let mut failing = view.failing.clone();
-    failing.sort_by_key(|(target, _)| *target);
-    for (target, error) in failing {
-        let status = kinds.entry(target.kind).or_default();
-        status.failing = true;
-        if status.last_error.is_none() {
-            status.last_error = error;
+}
+
+/// How lanes stand, added up.
+#[derive(Default)]
+pub(crate) struct Tally {
+    waiting: RapidHashSet<Target>,
+    kinds: RapidHashMap<&'static str, KindStatus>,
+    failing: Vec<(Target, Option<String>)>,
+}
+
+impl Tally {
+    /// The requests commits made since, with what the lane published.
+    pub(crate) fn add(&mut self, lane: &Owed) {
+        let (view, asked) = lane.board.with(|| lane.requests.asked());
+        self.waits(asked);
+        self.waits(view.draining.iter().copied());
+        self.waits(view.failing.iter().map(|(target, _)| *target));
+        self.waits(view.seen.iter().map(|(target, _)| *target));
+        for (target, seen) in &view.seen {
+            self.kinds.entry(target.kind).or_default().items += seen;
         }
+        self.failing.extend(view.failing.iter().cloned());
     }
-    let mut kinds: Vec<_> = kinds.into_iter().collect();
-    kinds.sort_by_key(|(kind, _)| *kind);
-    Status(kinds)
+
+    pub(crate) fn waits<I>(&mut self, targets: I)
+    where
+        I: IntoIterator<Item = Target>,
+    {
+        self.waiting.extend(targets);
+    }
+
+    pub(crate) fn status(mut self) -> Status {
+        for target in &self.waiting {
+            self.kinds.entry(target.kind).or_default().waiting += 1;
+        }
+        self.failing.sort_by_key(|(target, _)| *target);
+        for (target, error) in self.failing {
+            let status = self.kinds.entry(target.kind).or_default();
+            status.failing = true;
+            if status.last_error.is_none() {
+                status.last_error = error;
+            }
+        }
+        let mut kinds: Vec<_> = self.kinds.into_iter().collect();
+        kinds.sort_by_key(|(kind, _)| *kind);
+        Status(kinds)
+    }
 }
