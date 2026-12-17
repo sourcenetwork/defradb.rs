@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 
 use crypto::keys::Key;
 use crypto::PrivateKey;
-use db::block::builder::ClientCreateSignatures;
+use db::block::builder::{ClientCreateSignatures, ClientUpdateSignatures, ClientUpdateSnapshot};
 use defra_core::block::{
     Block, CrdtDelta, Signature, SignatureHeader, SignatureType, IMMUTABLE_LINK_NAME,
 };
@@ -414,28 +414,125 @@ fn trusted_create_graph_matches_model_and_rejects_unapproved_waves() {
 }
 
 #[test]
-#[ignore = "Requires Lean; run in the Lean Conformance job"]
-fn trusted_update_graph_matches_model_and_rejects_unapproved_waves() {
-    use db::block::builder::{ClientUpdateSignatures, ClientUpdateSnapshot};
+fn signed_update_compares_projected_concurrent_heads() {
+    // The encoded 6 sorts above integer 7 until both are projected to Float64.
+    check_tied_heads(
+        FieldKind::float64(),
+        [vec![0x07], vec![0xf9, 0x46, 0x00]],
+        &[(json!(6.0), false), (json!(7.0), true)],
+    );
+}
+
+#[test]
+fn signed_blob_update_accepts_readable_legacy_heads() {
+    // [300] cannot project to bytes, but replay can still read the array.
+    check_tied_heads(
+        FieldKind::blob(),
+        [vec![0x41, 0x01], vec![0x81, 0x19, 0x01, 0x2c]],
+        &[(json!("replacement"), false)],
+    );
+}
+
+fn check_tied_heads(kind: FieldKind, candidates: [Vec<u8>; 2], updates: &[(Value, bool)]) {
+    use base64::Engine as _;
+    use defra_core::block::{CompositeDeltaPayload, DAGLink, LwwDeltaPayload};
 
     let (_, signer) = fixture();
     let schema = CollectionVersion::new(
-        "Settings",
-        "settings-version",
-        "settings",
-        vec![
-            FieldDescription::new("1", "name", FieldKind::string(), CType::LwwRegister),
-            FieldDescription::new(
-                "2",
-                "tags",
-                FieldKind::nillable_string_array(),
-                CType::LwwRegister,
-            ),
-        ],
+        "Reading",
+        "v1",
+        "reading",
+        vec![FieldDescription::new(
+            "1",
+            "score",
+            kind,
+            CType::LwwRegister,
+        )],
     );
-    let initial = json!({"name":"before", "tags":["one"]});
+    let composite = |priority, heads, links| {
+        Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: "v1".into(),
+                priority,
+                status: 1,
+            }),
+            heads,
+            links,
+        )
+    };
+    let genesis = composite(1, vec![], vec![]);
+    let root = genesis.generate_cid().unwrap();
+    let id = document::DocID::new_v0(root).to_string();
+    let mut blocks = vec![genesis.to_dag_cbor().unwrap()];
+    let mut rows = vec![json!({"docID":id,"cid":root.to_string(),"height":1,
+        "collectionVersionId":"v1","fieldName":"_C","heads":[],"links":[],"signature":null})];
+    let mut heads = Vec::new();
+    for data in candidates {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&data);
+        let field = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: "score".into(),
+                collection_version_id: "v1".into(),
+                priority: 1,
+                data,
+            }),
+            vec![],
+            vec![],
+        );
+        let cid = field.generate_cid().unwrap();
+        let head = composite(2, vec![root], vec![DAGLink::new("score", cid)]);
+        let tip = head.generate_cid().unwrap();
+        heads.push(tip);
+        blocks.extend([field.to_dag_cbor().unwrap(), head.to_dag_cbor().unwrap()]);
+        rows.push(
+            json!({"docID":id,"cid":cid.to_string(),"height":1,"collectionVersionId":"v1",
+            "fieldName":"score","heads":[],"links":[],"signature":null,"delta":encoded}),
+        );
+        rows.push(
+            json!({"docID":id,"cid":tip.to_string(),"height":2,"collectionVersionId":"v1",
+            "fieldName":"_C","heads":[{"cid":root.to_string()}],
+            "links":[{"cid":cid.to_string(),"fieldName":"score"}],"signature":null}),
+        );
+    }
+    for snapshot in [
+        ClientUpdateSnapshot::from_blocks(&id, &blocks, &heads).unwrap(),
+        ClientUpdateSnapshot::from_commits(&id, &rows).unwrap(),
+    ] {
+        for (score, unchanged) in updates {
+            let mut update = ClientUpdateSignatures::from_input(
+                &storage::Crdts::default(),
+                &schema,
+                &id,
+                &json!({"score":score}),
+                &snapshot,
+                &signer,
+            )
+            .unwrap();
+            assert_eq!(update.is_complete(), *unchanged);
+            if !unchanged {
+                let wave = [update.composite_block().to_vec()];
+                let block = Block::from_dag_cbor(&wave[0]).unwrap();
+                assert_eq!(block.links.unwrap()[0].name, "score");
+                assert_eq!(update.respond(&wave).unwrap().len(), 1);
+                assert!(update.is_complete());
+            }
+        }
+    }
+}
+
+struct UpdateFixture {
+    signer: SigningConfig,
+    doc_id: String,
+    child_bytes: Vec<Vec<u8>>,
+    history: Vec<Vec<u8>>,
+    composite_cid: cid::Cid,
+    snapshot: ClientUpdateSnapshot,
+}
+
+fn update_fixture(schema: &CollectionVersion, initial: &Value) -> UpdateFixture {
+    let (_, signer) = fixture();
     let mut create =
-        ClientCreateSignatures::from_input(&storage::Crdts::default(), &schema, &initial, &signer)
+        ClientCreateSignatures::from_input(&storage::Crdts::default(), schema, initial, &signer)
             .unwrap();
     let child_bytes = create.child_blocks().to_vec();
     let child_sigs = create.respond(&child_bytes).unwrap();
@@ -472,6 +569,101 @@ fn trusted_update_graph_matches_model_and_rejects_unapproved_waves() {
     history.push(composite);
     let doc_id = create.doc_id().to_string();
     let snapshot = ClientUpdateSnapshot::from_blocks(&doc_id, &history, &[composite_cid]).unwrap();
+    UpdateFixture {
+        signer,
+        doc_id,
+        child_bytes,
+        history,
+        composite_cid,
+        snapshot,
+    }
+}
+
+#[test]
+fn signed_update_skips_repeats_but_signs_offset_and_zero_sign_changes() {
+    let schema = CollectionVersion::new(
+        "Reading",
+        "v1",
+        "reading",
+        vec![
+            FieldDescription::new("1", "at", FieldKind::datetime_array(), CType::LwwRegister),
+            FieldDescription::new(
+                "2",
+                "optional_at",
+                FieldKind::nillable_datetime_array(),
+                CType::LwwRegister,
+            ),
+            FieldDescription::new("3", "meta", FieldKind::json(), CType::LwwRegister),
+            FieldDescription::new("4", "score", FieldKind::float64(), CType::LwwRegister),
+        ],
+    );
+    let time = "2024-01-01T00:00:00Z";
+    let shifted = "2024-01-01T01:00:00+01:00";
+    let initial = json!({
+        "at": [time],
+        "optional_at": [null, time],
+        "meta": {"a": 1.0, "x": -0.0},
+        "score": 0.0
+    });
+    let created = update_fixture(&schema, &initial);
+    let crdts = storage::Crdts::default();
+    let update = |patch: &Value| {
+        ClientUpdateSignatures::from_input(
+            &crdts,
+            &schema,
+            &created.doc_id,
+            patch,
+            &created.snapshot,
+            &created.signer,
+        )
+        .unwrap()
+    };
+
+    assert!(update(&initial).is_complete());
+    assert!(update(&json!({"meta": {"a": 1, "x": -0.0}})).is_complete());
+    for (name, patch) in [
+        ("at", json!({"at": [shifted]})),
+        ("optional_at", json!({"optional_at": [null, shifted]})),
+        ("meta", json!({"meta": {"a": 1, "x": 0.0}})),
+        ("score", json!({"score": -0.0})),
+    ] {
+        let mut graph = update(&patch);
+        assert!(!graph.is_complete(), "{patch}");
+        let wave = [graph.composite_block().to_vec()];
+        let links = Block::from_dag_cbor(&wave[0]).unwrap().links.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].name, name);
+        assert_eq!(graph.respond(&wave).unwrap().len(), 1);
+        assert!(graph.is_complete());
+    }
+}
+
+#[test]
+#[ignore = "Requires Lean; run in the Lean Conformance job"]
+fn trusted_update_graph_matches_model_and_rejects_unapproved_waves() {
+    let schema = CollectionVersion::new(
+        "Settings",
+        "settings-version",
+        "settings",
+        vec![
+            FieldDescription::new("1", "name", FieldKind::string(), CType::LwwRegister),
+            FieldDescription::new(
+                "2",
+                "tags",
+                FieldKind::nillable_string_array(),
+                CType::LwwRegister,
+            ),
+        ],
+    );
+    let initial = json!({"name":"before", "tags":["one"]});
+    let UpdateFixture {
+        signer,
+        doc_id,
+        child_bytes,
+        history,
+        composite_cid,
+        snapshot,
+    } = update_fixture(&schema, &initial);
     let input = json!({"name":"after", "tags":null});
     let new_graph = || {
         ClientUpdateSignatures::from_input(
@@ -617,7 +809,6 @@ fn trusted_update_graph_matches_model_and_rejects_unapproved_waves() {
 #[test]
 #[ignore = "Requires Lean; run in the Lean Conformance job"]
 fn immutable_genesis_is_verified_and_immutable_updates_are_refused() {
-    use db::block::builder::{ClientUpdateSignatures, ClientUpdateSnapshot};
     let (doc, signer) = fixture();
     let schema = doc.collection().clone();
     let mut create =
