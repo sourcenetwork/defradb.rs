@@ -80,7 +80,9 @@ pub(crate) mod view;
 pub mod write;
 pub use datastore::multistore::GenesisReadAccess;
 pub use datastore::NamespaceView as DocumentMutationView;
-pub use document_projection::{DocumentMutationContext, DocumentMutationProjector};
+pub use document_projection::{
+    DocumentMutationContext, DocumentMutationProjector, GenesisReceiver,
+};
 
 // Re-export commonly used types
 pub use crate::block::builder::{build_blocks_from_document, BlockResult};

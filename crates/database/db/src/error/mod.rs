@@ -194,6 +194,10 @@ pub enum Error {
     #[error("collection already exists. Name: {0}")]
     CollectionAlreadyExists(String),
 
+    /// End a patch attempt to prepare IDs outside the retried transaction.
+    #[error("patch requires a reservation of {0} collection roots")]
+    NeedsCollectionRoots(usize),
+
     #[error("invalid patch: {0}")]
     InvalidPatch(String),
 

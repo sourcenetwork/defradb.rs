@@ -132,7 +132,16 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Transactional document relationships",
-        name: "genesisReader / addressed_names_only_receiver / replay_keeps_revocation / no_owner_never_answers / creatorReader / creator_addressed_names_only_address / creator_matches_addressed_receiver / registersReplica / off_never_registers / opted_in_registers / no_owner_never_registers",
+        name: "INV_ReceiverFollowsIdentity / INV_GrantsWhatItRead / INV_DecidesWithCurrentIdentity for the genesis receiver across identity changes",
+        axis: Tla,
+        anchor: "crates/database/db/src/database/mod.rs follow_genesis_receiver, genesis_receiver; crates/database/db/src/merge/merge_handler/composite_fields.rs receiver_did; crates/entry-points/ffi/src/state/identity.rs IdentityReceiver; crates/entry-points/ffi/src/acp/identity.rs defra_node_set_identity",
+        model_ref: "MC_GenesisReceiver_{Green,Red_Cached,Red_Frozen,Red_TwoStores,Red_WrongDid}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/ffi/src/genesis_reader_tests.rs a_replica_grants_the_reader_its_current_identity_names",
+    },
+    Property {
+        family: "Transactional document relationships",
+        name: "genesisReader / addressed_names_only_receiver / cleared_receiver_grants_nobody / current_receiver_granted / replay_keeps_revocation / no_owner_never_answers / creatorReader / creator_addressed_names_only_address / creator_matches_addressed_receiver / registersReplica / off_never_registers / opted_in_registers / no_owner_never_registers",
         axis: Lean,
         anchor: "crates/database/db/src/merge/merge_handler/genesis_access.rs genesis_reader, creator_reader; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document",
         model_ref: "EnrollmentGenesis (lake build)",

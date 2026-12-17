@@ -6,13 +6,13 @@ use integration_test::actions::shared::{
     IndexField, IndexSpec, Lens, LensModule, RefuseReplication,
 };
 use integration_test::actions::{
-    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddView,
-    ConfigureMigration, ConnectPeers, DamageBackup, DeleteDACActorRelationship, DeleteDoc,
+    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddView, BlocksAbsent,
+    Close, ConfigureMigration, ConnectPeers, DamageBackup, DeleteDACActorRelationship, DeleteDoc,
     ExportBackup, GetCollections, GetNodeIdentity, ImportBackup, NewIndex, NewNode,
-    PatchCollection, PurgeDocs, Request, SyncDocs, UpdateDoc, WaitForBlocks,
+    PatchCollection, PurgeDocs, Request, Start, SyncDocs, UpdateDoc, WaitForBlocks,
 };
 use integration_test::m;
-use integration_test::scenario::{captures, Common, Text};
+use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
@@ -287,6 +287,67 @@ fn an_import_refuses_a_collection_with_another_id() {
     run(actions);
 }
 
+/// A version record naming another collection than the one the node stores
+/// the version under is refused before any document is written.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn an_import_refuses_a_version_record_naming_another_collection() {
+    let mut users_version = on("db0");
+    users_version.capture = captures([("users_version", "/collections/0/VersionID")]);
+    let mut users = on("db0");
+    users.capture = captures([("users", "/collections/0/CollectionID")]);
+    let mut book = on("db0");
+    book.capture = captures([("book", "/collections/0/CollectionID")]);
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        GetCollections {
+            collection_name: Some("User".into()),
+            filtered: true,
+            common: users_version,
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("User".into()),
+            filtered: true,
+            common: users,
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("Book".into()),
+            filtered: true,
+            common: book,
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "second"),
+        DamageBackup {
+            file: "second".into(),
+            version_collection: Some("book".into()),
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        ImportBackup {
+            file: "second".into(),
+            expected_error: Some(Text::concat([
+                Text::from("backup gives collection version "),
+                Text::reference("users_version"),
+                Text::from(" as collection "),
+                Text::reference("book"),
+                Text::from(", but the node holds it as collection "),
+                Text::reference("users"),
+            ])),
+            whole_error: true,
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    run(actions);
+}
+
 /// A backup cut off after some of its frames fails without its trailer and
 /// keeps the documents its whole frames held; importing the whole file
 /// afterwards resumes it and finishes the import.
@@ -391,6 +452,55 @@ fn an_import_pushed_in_small_pieces_lands_every_document() {
         ),
     ]);
     actions.extend(the_library("db1").into_iter().skip(1));
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A refused import's blocks are the orphan sweep's once no import runs: a
+/// persistent node sweeps them away after their TTL.
+#[test]
+#[mantra_macros::req_test("defra.orphan_gc.import")]
+fn a_refused_imports_blocks_are_reclaimed_by_the_orphan_sweep() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            forge_parent: true,
+            ..Default::default()
+        }
+        .into(),
+        NewNode {
+            network: true,
+            database_dir: Some(String::new()),
+            orphan_sweep: Some(integration_test::actions::OrphanSweepSpec {
+                interval_millis: 100,
+                ttl_millis: 1000,
+            }),
+            development: Some(true),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        refused("db1", "", "which is not in the backup"),
+        WaitForBlocks {
+            cids: vec![Text::reference("forged")],
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        BlocksAbsent {
+            cids: vec![Text::reference("forged")],
+            expected_data: json!({}),
+            common: Common {
+                node: Some("db1".into()),
+                eventually: Some(Eventually {
+                    timeout_millis: Some(5000),
+                    interval_millis: Some(50),
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ]);
     run_on(&[ClientType::InProcess], actions);
 }
 
@@ -960,6 +1070,312 @@ fn an_import_checks_updates_to_a_document_the_node_holds_as_a_peers() {
     run(actions);
 }
 
+/// Two document records naming the same head the file has not delivered yet
+/// are refused: the second would otherwise replace the first record's owner
+/// and hide a foreign head.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn an_import_refuses_two_records_naming_the_same_unheld_head() {
+    let update = |capture: &str| -> Actions {
+        UpdateDoc {
+            collection: "User".into(),
+            doc_id: Text::reference(capture),
+            doc_map: json!({ "age": 2 }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into()
+    };
+    run(vec![
+        node("db0"),
+        collection("db0", LIBRARY),
+        add("db0", "User", json!({ "name": "Ada" }), "ada"),
+        add("db0", "User", json!({ "name": "Grace" }), "grace"),
+        add("db0", "User", json!({ "name": "Linus" }), "linus"),
+        update("ada"),
+        update("grace"),
+        export("db0", ""),
+        DamageBackup {
+            two_records_one_head: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused_whole(
+            "db1",
+            Text::concat([
+                Text::from("backup names head "),
+                Text::reference("repeatedHead"),
+                Text::from(" in more than one document record"),
+            ]),
+        ),
+    ]);
+}
+
+/// A relationship on a collection the node already served before the import
+/// is refused, even when the caller may import and the backup names them as
+/// its owner: the import created no such collection to restore ownership onto.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_import_refuses_a_collection_relationship_on_a_collection_it_did_not_create() {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut users = on("db0");
+    users.capture = captures([("users", "/collections/0/CollectionID")]);
+    let sdl = Text::concat([
+        Text::from(r#"type Users @branchable @policy(id: ""#),
+        Text::reference("policy"),
+        Text::from(r#"", resource: "users") { name: String }"#),
+    ]);
+    let actions: Vec<Actions> = vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: policy.clone(),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: sdl.clone(),
+            common: as_seed("db0", 2),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("Users".into()),
+            filtered: true,
+            common: users,
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Shahzad" })),
+            common: as_seed("db0", 2),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", ""),
+        NewNode {
+            database_dir: Some(String::new()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: {
+                let mut common = as_seed("db1", 1);
+                common.capture = captures([("policy1", "/policyID")]);
+                common
+            },
+            expected_data: json!({ "policyID": m::r("policy") }),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl,
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("Users".into()),
+            filtered: true,
+            common: {
+                let mut common = on("db1");
+                common.capture = captures([("users1", "/collections/0/CollectionID")]);
+                common
+            },
+            expected_data: json!({ "collections": [m::object(json!({ "CollectionID": m::r("users") }))] }),
+            ..Default::default()
+        }
+        .into(),
+        Close {
+            keep_data: true,
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Start {
+            enable_nac: true,
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+        integration_test::actions::AddNACActorRelationship {
+            relation: "backup-import".into(),
+            target_identity_seed: Some(2),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+        integration_test::actions::AddNACActorRelationship {
+            relation: "add-dac-relation".into(),
+            target_identity_seed: Some(2),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+        integration_test::actions::AddNACActorRelationship {
+            relation: "get-collection".into(),
+            target_identity_seed: Some(2),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            expected_error: Some(Text::concat([
+                Text::from("backup relationship names collection "),
+                Text::reference("users"),
+                Text::from(", which this import did not create"),
+            ])),
+            whole_error: true,
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+        // The refused import gave seed 2 no ownership: it still cannot share
+        // the collection.
+        AddDACActorRelationship {
+            target_identity_seed: Some(3),
+            collection: "Users".into(),
+            doc_id: Text::reference("users1"),
+            relation: "reader".into(),
+            expected_data: Value::Null,
+            expected_error: Some("failed to add document actor relationship with acp".into()),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    run(actions);
+}
+
+/// The collection a cut-off import by one caller activated is not one a
+/// second caller's import created: the full backup's relationships on it
+/// are refused for the second caller, while the first caller's own run
+/// finishes and restores the owner.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_import_refuses_relationships_another_caller_created_on_a_cut_off_run() {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut users = on("db0");
+    users.capture = captures([("users", "/collections/0/CollectionID")]);
+    let mut actions: Vec<Actions> = vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @branchable @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 2),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("Users".into()),
+            filtered: true,
+            common: users,
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "full"),
+        DamageBackup {
+            file: "full".into(),
+            into: "cut.car".into(),
+            cut_before_trailer: true,
+            ..Default::default()
+        }
+        .into(),
+        NewNode {
+            database_dir: Some(String::new()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Close {
+            keep_data: true,
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Start {
+            enable_nac: true,
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    let grant = |seed: u64, relation: &str| -> Actions {
+        integration_test::actions::AddNACActorRelationship {
+            relation: relation.into(),
+            target_identity_seed: Some(seed),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into()
+    };
+    actions.extend([
+        grant(2, "backup-import"),
+        grant(2, "add-dac-relation"),
+        grant(2, "get-collection"),
+        grant(3, "backup-import"),
+        // Caller 2's cut-off import activates the collection and marks it
+        // created for them.
+        ImportBackup {
+            file: "cut.car".into(),
+            expected_error: Some(Text::from("backup is truncated: no trailer")),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+        // Caller 3's full import restores no relationship on it.
+        ImportBackup {
+            file: "full".into(),
+            expected_error: Some(Text::concat([
+                Text::from("backup relationship names collection "),
+                Text::reference("users"),
+                Text::from(", which this import did not create"),
+            ])),
+            whole_error: true,
+            common: as_seed("db1", 3),
+            ..Default::default()
+        }
+        .into(),
+        // Caller 3's refusal restored no ownership to the collection's
+        // creator either.
+        share_users(
+            "db1",
+            2,
+            4,
+            Err("failed to add document actor relationship with acp"),
+        ),
+        // Caller 2's own full import finishes and restores the owner.
+        ImportBackup {
+            file: "full".into(),
+            expected_data: json!({}),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+        share_users("db1", 2, 4, Ok(false)),
+    ]);
+    run(actions);
+}
+
 /// A relationship on a document the backup did not create is refused: a
 /// file cannot grant access to the node's own documents.
 #[test]
@@ -990,6 +1406,165 @@ fn an_import_refuses_a_relationship_on_a_document_it_did_not_create() {
                 Text::from(", which this import did not create"),
             ]),
         ),
+    ]);
+    run(actions);
+}
+
+/// A second caller's create does not overwrite the created mark a cut-off
+/// import by another caller left, so the second caller is still refused the
+/// document's owner relationship and gains no ownership of it. The first
+/// caller's full import still restores the owner.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_cut_off_imports_mark_stays_with_its_caller() {
+    // A document with enough history to fill and flush one import write
+    // batch after its genesis record, so a cut at 256 blocks stores the
+    // document's blocks and genesis mark in one batch before its head is
+    // merged: one create plus one update of 140 fields gives 282 blocks.
+    const FIELD_COUNT: usize = 140;
+    let fields: Vec<String> = (0..FIELD_COUNT).map(|n| format!("f{n}")).collect();
+    let mut created = serde_json::Map::new();
+    let mut updated = serde_json::Map::new();
+    for field in &fields {
+        created.insert(field.clone(), json!("first"));
+        updated.insert(field.clone(), json!("second"));
+    }
+    let fields_sdl = fields
+        .iter()
+        .map(|field| format!("{field}: String"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut doc = as_seed("db0", 3);
+    doc.capture = captures([("doc", "/docID")]);
+    let mut actions: Vec<Actions> = vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(format!(r#"", resource: "users") {{ {fields_sdl} }}"#)),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(Value::Object(created)),
+            common: doc,
+            ..Default::default()
+        }
+        .into(),
+        UpdateDoc {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            doc_map: Value::Object(updated),
+            common: as_seed("db0", 3),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "full"),
+        DamageBackup {
+            file: "full".into(),
+            into: "cut.car".into(),
+            cut_after_document_blocks: Some(256),
+            ..Default::default()
+        }
+        .into(),
+        NewNode {
+            database_dir: Some(String::new()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Close {
+            keep_data: true,
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Start {
+            enable_nac: true,
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    let grant = |seed: u64, relation: &str| -> Actions {
+        integration_test::actions::AddNACActorRelationship {
+            relation: relation.into(),
+            target_identity_seed: Some(seed),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into()
+    };
+    for relation in ["backup-import", "add-dac-relation", "get-collection"] {
+        actions.push(grant(2, relation));
+        actions.push(grant(3, relation));
+    }
+    actions.extend([
+        // Caller 2's cut-off import stores the document's blocks and its
+        // genesis mark, for caller 2, before the trailer.
+        ImportBackup {
+            file: "cut.car".into(),
+            expected_error: Some(Text::from("backup is truncated: no trailer")),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+        // Caller 3's full import neither claims the document nor overwrites
+        // caller 2's mark, so its owner relationship is refused.
+        ImportBackup {
+            file: "full".into(),
+            expected_error: Some(Text::concat([
+                Text::from("backup relationship names document "),
+                Text::reference("doc"),
+                Text::from(", which this import did not create"),
+            ])),
+            whole_error: true,
+            common: as_seed("db1", 3),
+            ..Default::default()
+        }
+        .into(),
+        // Caller 3 is not the document's owner after its refused import.
+        AddDACActorRelationship {
+            target_identity_seed: Some(4),
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            relation: "reader".into(),
+            expected_error: Some("failed to add document actor relationship with acp".into()),
+            common: as_seed("db1", 3),
+            ..Default::default()
+        }
+        .into(),
+        // Caller 2's own full import finishes and restores the owner.
+        ImportBackup {
+            file: "full".into(),
+            expected_data: json!({}),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            target_identity_seed: Some(4),
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            relation: "reader".into(),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db1", 3),
+            ..Default::default()
+        }
+        .into(),
     ]);
     run(actions);
 }

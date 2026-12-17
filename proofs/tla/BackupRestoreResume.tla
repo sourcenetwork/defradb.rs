@@ -354,15 +354,22 @@ Regranted == "r2"
 \* granted, and the set the removal step is quantified over.
 Relationships == This \cup Parent \cup Local
 
-\* The blocks the node holds before the run: the history a later backup's
+\* The block the node holds before the run: the history a later backup's
 \* import stored for a document it purged, unmerged and pending, and never
-\* applied here. They are this backup's first frame.
-PlainHeld == {"b1", "b2"}
+\* applied here. It is this backup's first frame.
+PlainHeld == {"b1"}
 
 \* A block the node fetched from a peer before the run and never merged:
-\* stored unmerged, with a to-merge mark that names no import. It is in this
-\* backup's second frame.
-PeerFetched == {"b3"}
+\* stored unmerged, with a to-merge mark that names no import. It is this
+\* backup's first frame. Frame two's b3 is what the backup brings and the
+\* node does not hold yet, so storing a new block is reachable.
+PeerFetched == {"b2"}
+
+\* A block a peer fetched for a document outside this backup: stored
+\* unmerged with a to-merge mark, and pending because an import tagged it
+\* while it ran. No head of this backup finalizes it, so its tag stays until
+\* the last import ends and releases what a peer deferred while it ran.
+PeerPending == {"p"}
 
 CONSTANTS
   MergeGuard,          \* whether apply reads the APPLIED key (the apply guard)
@@ -421,8 +428,13 @@ FrameDrop(i) ==
     ELSE IF KeepLocal THEN Parent \ This ELSE Relationships \ This
 
 \* Every block the archive holds: the two block frames' contents (the record
-\* frame holds none, so it adds nothing).
+\* frame holds none, so it adds nothing). Init leaves b3 out of stored, so
+\* Store must put it in; only then can it be visited and finalized.
 Blocks == FrameSet(1) \cup FrameSet(2) \cup FrameSet(3)
+
+\* Every block the model's stored state may hold: the archive's and the
+\* peer-pending one outside it.
+Domain == Blocks \cup PeerPending
 
 \* Every record the archive holds: the relationships whose installation and
 \* removal are effects of the run.
@@ -489,13 +501,13 @@ TypeOK ==
   /\ pending = Nobody \/ pending \in applied  \* a visit always applied or found its key
   /\ rerun \in BOOLEAN
   /\ invocations \in 1..MaxInvocations
-  /\ stored \subseteq Blocks
+  /\ stored \subseteq Domain
   /\ applied \subseteq stored
   /\ finalized \subseteq stored
   /\ pendingKeys \subseteq stored
   /\ dest \subseteq Relationships
   /\ granted \subseteq Relationships
-  /\ count \in [Blocks -> 0..MaxApplies]
+  /\ count \in [Domain -> 0..MaxApplies]
   /\ rewalked \in BOOLEAN
   /\ changed \in BOOLEAN
   /\ forwarded \in BOOLEAN
@@ -504,12 +516,12 @@ TypeOK ==
   /\ running \in BOOLEAN
   /\ lost \in BOOLEAN
   /\ needed \subseteq Blocks
-  /\ deferred \subseteq Blocks
+  /\ deferred \subseteq Domain
   /\ gcRead \in Blocks \cup {Nobody}
   /\ gcTagged \in BOOLEAN
   /\ gcStale \in BOOLEAN
   /\ held \subseteq deferred
-  /\ taken \in Blocks \cup {Nobody}
+  /\ taken \in Domain \cup {Nobody}
   /\ taken = Nobody \/ taken \in deferred
   /\ taken = Nobody \/ taken \notin held
   /\ inflight => taken # Nobody
@@ -517,7 +529,7 @@ TypeOK ==
   \* together: one is taken exactly while a step still holds it. A sanity
   \* check of the model's shape, not a property of the code.
   /\ (taken # Nobody) <=> (inflight \/ refused)
-  /\ checking \in Blocks \cup {Nobody}
+  /\ checking \in Domain \cup {Nobody}
   /\ checking = Nobody \/ checking \in deferred
   /\ recheck \in BOOLEAN
   /\ inflight \in BOOLEAN
@@ -580,13 +592,13 @@ Init ==
   /\ pending = Nobody
   /\ rerun = FALSE
   /\ invocations = 1
-  /\ stored = PlainHeld \cup PeerFetched
+  /\ stored = PlainHeld \cup PeerFetched \cup PeerPending  \* b3 is brought by the backup, not yet stored
   /\ applied = {}
   /\ finalized = IF StoreMerged THEN PlainHeld ELSE {}
-  /\ pendingKeys = PlainHeld
+  /\ pendingKeys = PlainHeld \cup PeerPending
   /\ dest = Parent \cup Local
   /\ granted = {}
-  /\ count = [b \in Blocks |-> 0]
+  /\ count = [b \in Domain |-> 0]
   /\ rewalked = FALSE
   /\ changed = FALSE
   /\ forwarded = FALSE
@@ -838,7 +850,7 @@ Sweep ==
        /\ ~(PendingGuard /\ b \in pendingKeys) \* and is not the import's
        \* The sweep merges and forwards it: the leak, unless a peer sent the
        \* node that block too.
-       /\ forwarded' = (forwarded \/ b \notin PeerFetched \cup offered \cup deferred)
+       /\ forwarded' = (forwarded \/ (b \in Blocks /\ b \notin PeerFetched \cup offered \cup deferred))
   /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
                  finalized, pendingKeys, dest, granted, count, rewalked,
                  changed, crashes, offered, inflight, taken, refused>>
@@ -900,24 +912,38 @@ Reimport ==
   /\ invocations' = 2
   /\ IF RecordedCheck
        THEN \* The recorded trailer CID makes this a no-op: nothing starts.
-            UNCHANGED <<pos, at, pending, rerun>>
+            UNCHANGED <<pos, at, pending, rerun, running>>
        ELSE \* The bug: a re-run from frame one on the durable state.
             /\ pos' = 1
             /\ at' = 1
             /\ pending' = Nobody
             /\ rerun' = TRUE
+            /\ running' = TRUE
   /\ UNCHANGED <<stored, applied, finalized, dest, granted, count, rewalked,
                  changed, crashes, pendingKeys, forwarded, offered, inflight,
                  taken, refused>>
 
-\* Nothing is left to do: the run finished.
+\* Nothing is left to do: the run finished. Its success ends the import's
+\* turn like a refusal does (ImportTurn::end runs after both outcomes).
+\* With ReleaseAtEnd the blocks a peer deferred while it ran lose their tags,
+\* including a peer-pending block outside this backup that no head here
+\* finalizes; without it (the bug) it stays the import's and is stuck once
+\* no import runs, exactly as on the refusal path.
 Done ==
+  /\ running
   /\ pos = Len(Frames) + 1
-  /\ UNCHANGED vars
+  /\ running' = FALSE
+  /\ held' = {}
+  /\ pendingKeys' = pendingKeys \ (IF ReleaseAtEnd THEN held ELSE {})
+  /\ stuck' = (stuck \/ held \cap pendingKeys' # {})
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
+                 finalized, dest, granted, count, rewalked, changed,
+                 forwarded, offered, crashes, lost, needed, deferred, gcRead,
+                 gcTagged, gcStale, taken, checking, recheck, inflight,
+                 refused>>
 
-\* An import runs while it holds its turn: from its start until a crash or a
-\* refusal stops it, and again once it is run again. The finished run keeps
-\* its turn and has nothing left to do.
+\* An import runs while it holds its turn: from its start until a crash, a
+\* refusal or a successful finish stops it, and again once it is run again.
 Importing == running /\ pos <= Len(Frames)
 
 \* A step of the running import, which leaves its turn, what it needs and
@@ -947,6 +973,7 @@ Aside(A) == A /\ UNCHANGED <<running, lost, needed, deferred, gcRead, gcTagged, 
 \* its turn, writing the key an open orphan sweep decision read.
 Resume ==
   /\ ~running
+  /\ pos <= Len(Frames)                  \* a finished run is not resumed; a reimport is
   /\ running' = TRUE
   /\ gcStale' = TRUE
   /\ checking' = Nobody                    \* a stopped peer's deferral is gone
@@ -1131,11 +1158,11 @@ Spec == Init /\ [][RunStore \/ Run(ApplyAt) \/ Run(FinalizeAt) \/ Run(FinalizeLo
                  \/ Run(SkipFrame) \/ Run(Advance) \/ Stop(Crash) \/ Stop(Refuse)
                  \/ Resume \/ Aside(UserRegrant) \/ Aside(Sweep)
                  \/ (\E b \in Blocks : Aside(PeerOffer(b)))
-                 \/ (\E b \in Blocks : PeerCheck(b))
+                 \/ (\E b \in Domain : PeerCheck(b))
                  \/ PeerRemember
                  \/ ReleaseTake \/ WriteStep \/ RefuseStep \/ PutBackStep
                  \/ (\E b \in Blocks : GcDecide(b)) \/ GcCommit
-                 \/ Aside(Reimport) \/ Aside(Done)]_vars
+                 \/ Aside(Reimport) \/ Done]_vars
 
 \* Liveness adds what is promised: the restore's own steps - storing a frame,
 \* visiting and finalizing its blocks, retrying a mark whose write failed,
