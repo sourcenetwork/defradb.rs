@@ -980,6 +980,128 @@ fn a_document_naming_a_key_its_parent_holds_needs_no_include_keys() {
     .unwrap();
 }
 
+/// A field block naming an encryption key: a chain's encrypted field whose
+/// key the chain already holds must not require `--include-keys` when a new
+/// field block names the same key.
+fn field_naming_key(version: &str, priority: u64, key: Cid) -> (Cid, Vec<u8>) {
+    let mut block = Block::new(
+        CrdtDelta::Lww(defra_core::block::LwwDeltaPayload {
+            field_name: "secret".to_owned(),
+            priority,
+            collection_version_id: version.to_owned(),
+            data: b"ciphertext".to_vec(),
+        }),
+        Vec::new(),
+        Vec::new(),
+    );
+    block.encryption = Some(key);
+    let cid = block.generate_cid().unwrap();
+    (cid, block.to_dag_cbor().unwrap())
+}
+
+/// The old frontier records the encryption key of an encrypted field block it
+/// reads at discovery, not only when that field is later expanded: a new
+/// field block reusing the base's key needs no `--include-keys` even when the
+/// new frontier reaches the key candidate before the old frontier expands the
+/// base field.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental.contents")]
+fn an_inherited_field_key_is_reached_at_discovery() {
+    workers::block_on(async {
+        let (store, database, runner) =
+            node_in(LEDGER, db::DbOptions::new().with_development(true)).await;
+        let entry = add_entry(&runner, "first").await;
+        let entry_doc = run(&runner, r#"query { Ledger { _docID } }"#.into()).await["Ledger"][0]
+            ["_docID"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let version = crate::common::schema::parsed(LEDGER).version_id;
+        let key_bytes = Encryption::new(vec![9; 32]).to_dag_cbor().unwrap();
+        let key = defra_core::block::generate_cid_from_bytes(&key_bytes).unwrap();
+        let (field, field_bytes) = field_naming_key(&version, 0, key);
+        // A composite links the encrypted field at priority 0, below the
+        // document's other head at priority 1: the old frontier discovers the
+        // field but does not expand it before the new frontier empties.
+        let composite = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: version.clone(),
+                priority: 10,
+                status: DocumentStatus::Active as u8,
+            }),
+            vec![entry],
+            vec![DAGLink::new("secret", field)],
+        );
+        let composite_cid = composite.generate_cid().unwrap();
+        let composite_bytes = composite.to_dag_cbor().unwrap();
+        merge_from_peer(
+            &store,
+            &database,
+            &[
+                (key, key_bytes.clone()),
+                (field, field_bytes.clone()),
+                (composite_cid, composite_bytes),
+            ],
+        )
+        .await;
+        let full = export_with(
+            &database,
+            ExportOptions {
+                include_keys: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let full_named = doc_entries(&full);
+        assert!(
+            full_named
+                .iter()
+                .any(|(id, heads)| id == &entry_doc && heads.contains(&composite_cid)),
+            "full entry names old composite: {full_named:?}"
+        );
+        let (_directory, parent) = parent(&full, "full.car").await;
+
+        let (new_field, new_field_bytes) = field_naming_key(&version, 3, key);
+        let new_composite = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: version,
+                priority: 11,
+                status: DocumentStatus::Active as u8,
+            }),
+            vec![composite_cid],
+            vec![DAGLink::new("secret", new_field)],
+        );
+        let new_cid = new_composite.generate_cid().unwrap();
+        let new_bytes = new_composite.to_dag_cbor().unwrap();
+        merge_from_peer(
+            &store,
+            &database,
+            &[(new_field, new_field_bytes), (new_cid, new_bytes)],
+        )
+        .await;
+        let file = export_with(
+            &database,
+            ExportOptions {
+                parent: Some(parent),
+                ..Default::default()
+            },
+        )
+        .await;
+        let named = doc_entries(&file);
+        assert!(
+            named
+                .iter()
+                .any(|(id, heads)| id == &entry_doc && heads.contains(&new_cid)),
+            "the updated document entry names the new head: {named:?}"
+        );
+        assert!(
+            !body_blocks(&file).contains(&key),
+            "the chain already holds the key, so the incremental writes no key block"
+        );
+    })
+    .unwrap();
+}
+
 /// A compact writes signature and encryption metadata leaves as they are: they
 /// are not CRDT blocks and decoding them as one would refuse the chain
 /// (`defra.backup.car.compact`).
