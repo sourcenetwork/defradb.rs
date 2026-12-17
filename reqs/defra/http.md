@@ -28,6 +28,13 @@ Go runs a mutation sent as a GET, so the refusals diverge under go-http (`.githu
 
 With the HTTPS server feature enabled, the native HTTP client offers `X25519MLKEM768` (X25519 + ML-KEM-768) first in TLS 1.3. The HTTPS server supports that group and negotiates it when the client prefers it. A TLS 1.3 client that offers only classical X25519 can still connect and make an HTTPS request. TLS 1.2 remains available for existing clients.
 
+# `defra.http.outbound_hybrid_key_exchange`: Every outbound TLS client prefers hybrid key exchange
+
+- **Parents:** ["defra.http.hybrid_key_exchange"]
+- **Scenarios:** ["node::https_key_exchange::https_negotiates_hybrid_and_accepts_classical_clients", "node::https_key_exchange::pinc_wss_client_config_prefers_hybrid_key_exchange"]
+
+Every TLS connection the node opens offers `X25519MLKEM768` first in TLS 1.3: the shared `net` HTTP client (used by the CLI client, Vera JSON-RPC, OpenTelemetry export and native embedding requests), the direct socket dialer and PINC `wss://` carrier configuration, and the gRPC channel used by Orbis. The Vera light client's HTTP requests use reqwest with Rustls, AWS-LC and the same `prefer-post-quantum` feature, so they offer the hybrid group as well. Local TLS servers record the negotiated group for the HTTP client, the PINC `wss://` configuration, the shared provider and gRPC; the reqwest path negotiates the same group through its default Rustls provider. One upstream exception remains: the Vera light client's header WebSocket uses `tokio-tungstenite` without a TLS feature or connector, so a `wss://` header stream cannot make a TLS handshake and offers no group until `sourcenetwork/vera.rs#450` adds TLS or an injected stream.
+
 # `defra.http.max_concurrent_requests`: The server serves no more than its set number of requests at once
 
 - **Parents:** ["defra.http"]

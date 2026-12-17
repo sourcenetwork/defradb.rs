@@ -28,6 +28,7 @@ impl Action for HttpsKeyExchange {
 
 #[test]
 #[mantra_macros::req_test("defra.http.hybrid_key_exchange")]
+#[mantra_macros::req_test("defra.http.outbound_hybrid_key_exchange")]
 fn https_negotiates_hybrid_and_accepts_classical_clients() {
     testo::action::execute::<State, HttpsKeyExchange, HttpsKeyExchange>(
         State::default(),
@@ -63,7 +64,7 @@ async fn check_https_key_exchange(edge: edge::Edge) {
     let task = edge.spawn(node.run());
 
     let health_url = format!("https://{address}/health-check");
-    let client = net::http::Client::builder(edge)
+    let client = net::http::Client::builder(edge.clone())
         .no_proxy()
         .add_root_certificate(net::tls::Certificate::from_der(cert.cert.der()).unwrap())
         .timeout(Duration::from_secs(2))
@@ -80,6 +81,7 @@ async fn check_https_key_exchange(edge: edge::Edge) {
         }
 
         assert_native_client_exchange(&client, &cert).await;
+        assert_reqwest_client_exchange(edge.clone(), &cert).await;
 
         let cert = cert.cert.der();
         assert_exchange(
@@ -107,6 +109,55 @@ async fn check_https_key_exchange(edge: edge::Edge) {
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.http.outbound_hybrid_key_exchange")]
+fn pinc_wss_client_config_prefers_hybrid_key_exchange() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let ca_path = root.path().join("ca.pem");
+        std::fs::write(&ca_path, cert.cert.pem()).unwrap();
+
+        let config = net::tls::client_config_with(Some(&ca_path)).await.unwrap();
+        let listener = nuclei::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.get_ref().local_addr().unwrap();
+        let server_config = tls13_server_config(&cert);
+
+        let serve = async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let stream = TlsAcceptor::from(Arc::new(server_config))
+                .accept(socket)
+                .await
+                .unwrap();
+            stream
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .unwrap()
+                .name()
+        };
+        let dial = async move {
+            let socket = TcpStream::connect(address).await.unwrap();
+            let stream = TlsConnector::from(config)
+                .connect(ServerName::from(address.ip()), socket)
+                .await
+                .unwrap();
+            stream
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .unwrap()
+                .name()
+        };
+
+        let (server_group, client_group) = futures::join!(serve, dial);
+        assert_eq!(server_group, NamedGroup::X25519MLKEM768);
+        assert_eq!(client_group, NamedGroup::X25519MLKEM768);
+    })
+    .unwrap();
 }
 
 async fn assert_exchange(
@@ -152,13 +203,7 @@ async fn assert_native_client_exchange(
 ) {
     let listener = nuclei::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.get_ref().local_addr().unwrap();
-    let key = PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
-    let config = ServerConfig::builder_with_provider(provider())
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert.cert.der().clone()], key)
-        .unwrap();
+    let config = tls13_server_config(cert);
 
     let serve = async {
         let (socket, _) = listener.accept().await.unwrap();
@@ -187,4 +232,60 @@ async fn assert_native_client_exchange(
     let url = format!("https://{address}/health-check");
     let ((), response) = futures::join!(serve, client.get(&url).send());
     assert_eq!(response.unwrap().status(), net::http::StatusCode::OK);
+}
+
+async fn assert_reqwest_client_exchange(
+    edge: edge::Edge,
+    cert: &rcgen::CertifiedKey<rcgen::KeyPair>,
+) {
+    let listener = nuclei::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.get_ref().local_addr().unwrap();
+    let config = tls13_server_config(cert);
+
+    let serve = edge.spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let stream = TlsAcceptor::from(Arc::new(config))
+            .accept(socket)
+            .await
+            .unwrap();
+        let group = stream.get_ref().1.negotiated_key_exchange_group().unwrap();
+        assert_eq!(group.name(), NamedGroup::X25519MLKEM768);
+
+        let mut stream = BufReader::new(stream);
+        loop {
+            let mut line = String::new();
+            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        stream
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        stream.get_mut().flush().await.unwrap();
+    });
+
+    let der = cert.cert.der().clone();
+    let url = format!("https://{address}/health-check");
+    let response = edge::compat(async move {
+        let client = reqwest::Client::builder()
+            .add_root_certificate(reqwest::Certificate::from_der(der.as_ref()).unwrap())
+            .build()
+            .unwrap();
+        client.get(url).send().await.unwrap()
+    });
+    assert_eq!(response.await.status(), reqwest::StatusCode::OK);
+    serve.await.unwrap();
+}
+
+fn tls13_server_config(cert: &rcgen::CertifiedKey<rcgen::KeyPair>) -> ServerConfig {
+    let key = PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
+    ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.cert.der().clone()], key)
+        .unwrap()
 }

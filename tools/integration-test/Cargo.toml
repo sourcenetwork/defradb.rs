@@ -49,6 +49,7 @@ defra-http = { path = "../../crates/surfaces/http" }
 # Reads the response the in-process client gets from an HTTP handler.
 axum.workspace = true
 async-tungstenite = "0.35.0"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json"] }
 clap = "4.5"
 query = { path = "../../crates/engine/query" }
 schema = { path = "../../crates/foundation/schema" }

@@ -5056,6 +5056,7 @@ dependencies = [
  "rapidhash",
  "rcgen",
  "regolith",
+ "reqwest 0.13.5",
  "rustls",
  "schema",
  "serde",
