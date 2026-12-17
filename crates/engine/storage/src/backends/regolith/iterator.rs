@@ -121,7 +121,7 @@ pub(crate) struct RegolithIterator {
     /// An entry `seek` pulled off to answer whether one exists, handed
     /// back by the next `next` rather than skipped.
     peeked: Option<KvPair>,
-    budget: workers::Budget,
+    budget: Option<workers::Budget>,
 }
 
 impl RegolithIterator {
@@ -143,7 +143,9 @@ impl RegolithIterator {
             parts: opts.parts().map(Box::from),
             closed: false,
             peeked: None,
-            budget: workers::Budget::new(SCAN_YIELD_SLICE),
+            budget: opts
+                .cooperative_yield()
+                .then(|| workers::Budget::new(SCAN_YIELD_SLICE)),
         };
         iter.position(Anchor::RangeStart);
         Ok(iter)
@@ -322,7 +324,9 @@ impl RegolithIterator {
     /// already stepped (prefix-mismatch skips count against the same budget).
     async fn next_in_range(&mut self) -> Result<Option<KvPair>> {
         loop {
-            self.budget.spend(1).await;
+            if let Some(budget) = &mut self.budget {
+                budget.spend(1).await;
+            }
             let Some(pair) = self.step().await? else {
                 return Ok(None);
             };

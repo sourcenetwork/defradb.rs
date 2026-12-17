@@ -84,25 +84,33 @@ impl OrderByNode {
             .collect();
 
         // Sort the buffer using stable sort (preserves order of equal elements)
-        self.buffer.sort_by(|a, b| {
-            for &(index, nested, direction) in &resolved {
-                let a_val = index
-                    .and_then(|idx| a.get(idx))
-                    .and_then(|val| Self::traverse_nested_value(val, nested));
-                let b_val = index
-                    .and_then(|idx| b.get(idx))
-                    .and_then(|val| Self::traverse_nested_value(val, nested));
-                let cmp = Self::compare_values(a_val, b_val);
-                let cmp = match direction {
-                    OrderDirection::Asc => cmp,
-                    OrderDirection::Desc => cmp.reverse(),
-                };
-                if cmp != Ordering::Equal {
-                    return cmp;
-                }
+        self.buffer
+            .sort_by(|a, b| Self::compare_docs_static(a, b, &resolved));
+    }
+
+    /// Compare two documents along pre-resolved order conditions.
+    fn compare_docs_static(
+        a: &Doc,
+        b: &Doc,
+        resolved: &[(Option<usize>, &[String], OrderDirection)],
+    ) -> Ordering {
+        for &(index, nested, direction) in resolved {
+            let a_val = index
+                .and_then(|idx| a.get(idx))
+                .and_then(|val| Self::traverse_nested_value(val, nested));
+            let b_val = index
+                .and_then(|idx| b.get(idx))
+                .and_then(|val| Self::traverse_nested_value(val, nested));
+            let cmp = Self::compare_values(a_val, b_val);
+            let cmp = match direction {
+                OrderDirection::Asc => cmp,
+                OrderDirection::Desc => cmp.reverse(),
+            };
+            if cmp != Ordering::Equal {
+                return cmp;
             }
-            Ordering::Equal
-        });
+        }
+        Ordering::Equal
     }
 
     async fn load_order_group(&mut self) -> Result<()> {
