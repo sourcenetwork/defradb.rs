@@ -430,4 +430,92 @@ mod tests {
                 if message.contains("returned a chunk whose hash")
         ));
     }
+
+    /// A merge rebuild whose cutter reports a hash other than its text's is
+    /// refused before any chunk is stored, as the write path refuses it.
+    #[test]
+    fn a_rebuilt_chunk_whose_hash_is_not_its_texts_is_refused() {
+        struct Misreporting;
+        impl chunk_split::split::Cutter for Misreporting {
+            fn name(&self) -> &'static str {
+                "misreporting"
+            }
+            fn version(&self) -> u32 {
+                1
+            }
+            fn cut(&self, source: &str) -> Vec<chunk_split::split::Chunk> {
+                vec![chunk_split::split::Chunk {
+                    start: 0,
+                    end: source.chars().count(),
+                    text: source.to_string(),
+                    hash: "00".repeat(32),
+                }]
+            }
+        }
+        let cutters = chunk_split::split::Cutters::new([chunk_split::split::Registration::new(
+            "misreporting",
+            |_| Misreporting,
+        )])
+        .unwrap();
+        workers::block_on(async {
+            let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+            let db = Arc::new(
+                DB::from_arc_with_options(store, crate::DbOptions::default().with_cutters(cutters))
+                    .unwrap(),
+            );
+            let schema = r#"type Note { body: String @chunk(cutter: "misreporting") }"#;
+            db.add_collection(&defra_core::RequestContext::ambient(), schema)
+                .await
+                .unwrap();
+            let collection = db.get_collection("Note").unwrap().unwrap();
+            let mut doc = Document::new(collection.schema_arc());
+            doc.set("body", NormalValue::String("Some text.".into()))
+                .unwrap();
+            let merging: cid::Cid = "bafyreidykglsfhoixmivffc5uwhcgshx4j465xwqntbmu43nb2dzqwfvae"
+                .parse()
+                .unwrap();
+            let commits = [("body".to_string(), merging)];
+            let mut head_write = storage::merge::head_set::Write::default();
+            head_write.add(&crate::block::heads::document::name("body", &merging), 1);
+            let mut heads = storage::merge::head_set::Set::default();
+            heads.apply(&head_write);
+            let doc_id = document::DocID::new_v0_from_seed("rebuilt chunk parent");
+            let doc_id = doc_id.to_string();
+            let txn = db.new_txn(false).await.unwrap();
+            let error = crate::chunk::rebuild::reconcile(
+                db.as_ref(),
+                &txn.datastore().unwrap(),
+                &txn.systemstore().unwrap(),
+                crate::chunk::rebuild::MergedParent {
+                    collection: &collection,
+                    doc_short_id: 1,
+                    doc_id: &doc_id,
+                    doc: &doc,
+                    commits: &commits,
+                    heads: &heads,
+                    encrypted: false,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    crate::merge::merge_handler::MergeError::MergeFailed(message)
+                        if message.contains(
+                            "@chunk cutter for Note.body returned a chunk whose hash"
+                        )
+                ),
+                "{error}"
+            );
+            let chunks = db.get_collection("Note__body_chunk").unwrap().unwrap();
+            let stored = chunks
+                .get_all_with_datastore(&txn.datastore().unwrap(), &txn.systemstore().unwrap())
+                .await
+                .unwrap();
+            assert!(stored.is_empty(), "{stored:?}");
+            txn.discard().unwrap();
+        })
+        .unwrap();
+    }
 }
