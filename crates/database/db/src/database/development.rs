@@ -1,8 +1,6 @@
 //! Development mode: the operations only a node started in development mode
 //! serves, and the one check each of them makes, whatever the caller.
 
-use storage::corekv::Store;
-
 use super::DB;
 use crate::error::{Error, Result};
 
@@ -35,10 +33,7 @@ impl DevelopmentOperation {
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Refuses `operation` unless the database runs in development mode.
     pub(crate) fn require_development(&self, operation: DevelopmentOperation) -> Result<()> {
         match self.options.development {

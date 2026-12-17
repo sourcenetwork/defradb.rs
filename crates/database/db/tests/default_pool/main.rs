@@ -24,7 +24,7 @@ fn documents() -> Vec<Document> {
         .collect()
 }
 
-async fn pool_less_db() -> Arc<DB<RegolithStore>> {
+async fn pool_less_db() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await

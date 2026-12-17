@@ -19,8 +19,8 @@ pub(crate) const SDL: &str = r#"
 "#;
 
 pub(crate) struct Node {
-    pub(crate) db: Arc<DB<RegolithStore>>,
-    pub(crate) blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    pub(crate) db: Arc<DB>,
+    pub(crate) blockstore: Arc<DefraBlockstore>,
 }
 
 pub(crate) fn node() -> Node {

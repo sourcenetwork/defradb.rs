@@ -7,7 +7,6 @@ use document::{Document, NormalValue};
 use query::prepared::PreparedInputMemo;
 use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::{VectorEmbeddingDescription, CHUNK_SOURCE_ID_FIELD};
-use storage::corekv::Store;
 use storage::keys::chunk_embed_log;
 
 use super::error::{Error, Result};
@@ -103,10 +102,7 @@ impl Host {
         }
     }
 
-    fn of<S>(db: &DB<S>) -> Result<Self>
-    where
-        S: Store + 'static,
-    {
+    fn of(db: &DB) -> Result<Self> {
         Ok(Self {
             context: db.background_context()?,
             memo: PreparedInputMemo::default(),
@@ -189,10 +185,7 @@ pub(super) fn test_plan(order: &[u64], retried: &[u64]) -> Plan {
     }
 }
 
-pub(super) async fn plan<S>(db: &DB<S>, name: &str, page: &Page) -> Result<Planned<Plan, Error>>
-where
-    S: Store + 'static,
-{
+pub(super) async fn plan(db: &DB, name: &str, page: &Page) -> Result<Planned<Plan, Error>> {
     let Some(collection) = db.get_collection(name)? else {
         return Ok(Planned::Nothing);
     };
@@ -212,16 +205,13 @@ where
     Ok(Planned::Apply(plan))
 }
 
-async fn read<S>(
-    db: &DB<S>,
-    snapshot: &DbTxn<S>,
+async fn read(
+    db: &DB,
+    snapshot: &DbTxn,
     name: &str,
     collection: &Collection,
     page: &Page,
-) -> Result<Option<Plan>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<Plan>> {
     let short_id = collection.resolved_root_id();
     let datastore = snapshot.datastore()?;
     // The notes the page only carries do not use it up, so those behind them are reached.
@@ -285,18 +275,15 @@ pub(super) fn without_vector<'a>(
         .collect()
 }
 
-async fn owes<S>(
-    db: &DB<S>,
-    snapshot: &DbTxn<S>,
+async fn owes(
+    db: &DB,
+    snapshot: &DbTxn,
     collection: &Collection,
     plan: &mut Plan,
     item: u64,
     chunk: &Document,
     missing: &[&VectorEmbeddingDescription],
-) -> Result<()>
-where
-    S: Store + 'static,
-{
+) -> Result<()> {
     let config = db.options().embedding_config();
     let mut vectors = Vec::with_capacity(missing.len());
     for embedding in missing {
@@ -337,15 +324,12 @@ where
 }
 
 /// The chunk's parent as a filtered replicator matches it.
-async fn followed<S>(
-    db: &DB<S>,
-    snapshot: &DbTxn<S>,
+async fn followed(
+    db: &DB,
+    snapshot: &DbTxn,
     chunks: &Collection,
     parent: &str,
-) -> Result<Option<FollowedParent>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<FollowedParent>> {
     let Some(collection) = crate::chunk::access::parent_collection(db, chunks.schema())? else {
         return Ok(None);
     };

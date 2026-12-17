@@ -112,10 +112,7 @@ pub fn decode_progress(bytes: &[u8]) -> Option<(u64, u64)> {
     Some((u64::from_be_bytes(fence), u64::from_be_bytes(last)))
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Run `plan` to the end and settle its action either way. The commit
     /// that settles it publishes the index's new state to the collection
     /// cache before it returns, so the planner uses a built index from then
@@ -213,10 +210,7 @@ where
     /// own documents, as during a fresh build, so the build runs alongside
     /// them. A close stops it at its next gate or batch with its record still
     /// in progress, and the next open resumes it again.
-    pub fn start_resumed_index_backfills(self: &Arc<Self>)
-    where
-        S: 'static,
-    {
+    pub fn start_resumed_index_backfills(self: &Arc<Self>) {
         let db = Arc::clone(self);
         spawn_task(self.pool(), "db::index_backfill_resume", async move {
             match db.resume_index_backfills().await {

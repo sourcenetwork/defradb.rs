@@ -4,33 +4,28 @@ use async_trait::async_trait;
 use std::sync::Arc;
 
 /// Systemstore provides storage for metadata and configuration
-pub struct Systemstore<S>
-where
-    S: Store,
-{
-    store: NamespacedStore<S>,
+#[derive(Clone)]
+pub struct Systemstore {
+    store: NamespacedStore,
 }
 
-impl<S> Systemstore<S>
-where
-    S: Store,
-{
+impl Systemstore {
     /// Create a new Systemstore
-    pub fn new(store: Arc<S>) -> Self {
+    pub fn new<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
             store: NamespacedStore::new(store, Namespace::Systemstore),
         }
     }
 }
 
-impl<S> crate::corekv::private::Sealed for Systemstore<S> where S: Store {}
+impl crate::corekv::private::Sealed for Systemstore {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> Store for Systemstore<S>
-where
-    S: Store,
-{
+impl Store for Systemstore {
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }

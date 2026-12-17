@@ -6,7 +6,7 @@ use db::{database::DB, merge::merge_handler::DbMergeHandler};
 use defra_core::block::{Block, CollectionDefinitionDeltaPayload, CrdtDelta};
 use defra_core::merge::{BlockMetadata, MergeOutcome};
 use storage::corekv::Key;
-use storage::keys::systemstore::CollectionKey;
+use storage::keys::systemstore::{CollectionKey, CollectionVersionKey};
 use storage::RegolithStore;
 
 #[test]
@@ -95,6 +95,19 @@ fn a_patch_waits_for_the_full_predecessor_instead_of_rebuilding_it() {
             .set(&key, &full_definition)
             .await
             .unwrap();
+        let placeholder_root_id = db::collection::ensure_persisted_collection_short_id(
+            &txn.systemstore().unwrap(),
+            schema::ORPHAN_COLLECTION_ID,
+        )
+        .await
+        .unwrap();
+        let stale_index =
+            CollectionVersionKey::new(schema::ORPHAN_COLLECTION_ID, cid.to_string()).bytes();
+        txn.systemstore()
+            .unwrap()
+            .set(&stale_index, b"1")
+            .await
+            .unwrap();
         txn.systemstore()
             .unwrap()
             .set(
@@ -103,7 +116,7 @@ fn a_patch_waits_for_the_full_predecessor_instead_of_rebuilding_it() {
                     let mut placeholder = schema::CollectionVersion::new(
                         "Agent",
                         cid.to_string(),
-                        predecessor.collection_id,
+                        schema::ORPHAN_COLLECTION_ID,
                         Vec::new(),
                     );
                     placeholder.policy = predecessor.policy.clone();
@@ -111,6 +124,7 @@ fn a_patch_waits_for_the_full_predecessor_instead_of_rebuilding_it() {
                     placeholder.fields = predecessor.fields.clone();
                     placeholder.is_branchable = predecessor.is_branchable;
                     placeholder.is_placeholder = true;
+                    placeholder.root_id = placeholder_root_id;
                     placeholder.previous_version = Some(
                         schema::CollectionSource::new(previous.to_string())
                             .with_transform(transform_id),
@@ -130,6 +144,7 @@ fn a_patch_waits_for_the_full_predecessor_instead_of_rebuilding_it() {
             MergeOutcome::Merged
         );
         let txn = db.new_txn(true).await.unwrap();
+        assert!(!txn.systemstore().unwrap().has(&stale_index).await.unwrap());
         let bytes = txn
             .systemstore()
             .unwrap()

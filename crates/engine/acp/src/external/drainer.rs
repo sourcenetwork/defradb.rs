@@ -4,8 +4,6 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use storage::corekv::Store;
-
 use super::{ExternalDocumentAcp, RedriveMode};
 use crate::pending::PENDING_PREFIX;
 use crate::{OwedSettlement, RedriveReport};
@@ -124,21 +122,16 @@ impl Backoff {
 /// with bounded exponential back-off (1s doubling up to 60s), interruptible by
 /// a commit or takeover wake. Final refusals and entries waiting for authority
 /// are not retried automatically.
-pub async fn drain_owed_changes<S>(gate: Arc<ExternalDocumentAcp<S>>)
-where
-    S: Store + 'static,
-{
+pub async fn drain_owed_changes(gate: Arc<ExternalDocumentAcp>) {
     drain_owed_changes_with_backoff(gate, FIRST_BACKOFF, MAX_BACKOFF).await;
 }
 
 /// [`drain_owed_changes`] with caller-chosen back-off bounds, for tests.
-pub async fn drain_owed_changes_with_backoff<S>(
-    gate: Arc<ExternalDocumentAcp<S>>,
+pub async fn drain_owed_changes_with_backoff(
+    gate: Arc<ExternalDocumentAcp>,
     first: Duration,
     max: Duration,
-) where
-    S: Store + 'static,
-{
+) {
     let mut backoff = Backoff::new(first, max);
     let mut startup_from = Some(PENDING_PREFIX.to_vec());
     let mut logged_startup = false;
@@ -236,10 +229,7 @@ enum PassOutcome {
     Stop,
 }
 
-async fn run_pass<S>(gate: &ExternalDocumentAcp<S>, startup_from: Option<&[u8]>) -> PassOutcome
-where
-    S: Store + 'static,
-{
+async fn run_pass(gate: &ExternalDocumentAcp, startup_from: Option<&[u8]>) -> PassOutcome {
     let mode = match startup_from {
         Some(from) => RedriveMode::AllNonFinalFrom(from),
         None => RedriveMode::StagedOnly,
@@ -300,10 +290,7 @@ fn log_startup(registrations: RedriveReport, changes: OwedSettlement) {
     }
 }
 
-async fn log_retry_wait<S>(gate: &ExternalDocumentAcp<S>, wait: Duration)
-where
-    S: Store + 'static,
-{
+async fn log_retry_wait(gate: &ExternalDocumentAcp, wait: Duration) {
     match gate.owed_count().await {
         Ok(count) => tracing::info!(
             ?wait,

@@ -99,7 +99,7 @@ impl TransformStore for RenamingStore {
 
 /// Merges one block of a new document named `name`, written at `v1`, into
 /// `db`, the way a peer's push lands.
-async fn merge_at_v1(db: &Arc<DB<RegolithStore>>, store: &Arc<RegolithStore>, name: &str) {
+async fn merge_at_v1(db: &Arc<DB>, store: &Arc<RegolithStore>, name: &str) {
     let source = RegolithStore::in_memory()
         .unwrap()
         .new_txn(false)
@@ -142,8 +142,8 @@ async fn merge_at_v1(db: &Arc<DB<RegolithStore>>, store: &Arc<RegolithStore>, na
 /// The node's autocommit fetcher, which commits an off-version merge right
 /// before the first index scan it serves while armed.
 struct RacingFetcher {
-    inner: LensedAutoCommitFetcher<RegolithStore>,
-    db: Arc<DB<RegolithStore>>,
+    inner: LensedAutoCommitFetcher,
+    db: Arc<DB>,
     store: Arc<RegolithStore>,
     armed: Arc<AtomicBool>,
     merged: AtomicUsize,

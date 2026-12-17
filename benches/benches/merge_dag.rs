@@ -39,7 +39,7 @@ const CREATOR: &str = "did:key:z6MkrMergeDagBench";
 const DEPTHS: [usize; 3] = [1, 8, 64];
 const FIELD_COUNTS: [usize; 2] = [1, 4];
 
-type BenchHandler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+type BenchHandler = DbMergeHandler<DefraBlockstore>;
 
 fn field_names(field_count: usize) -> Vec<String> {
     (0..field_count).map(|i| format!("field_{i}")).collect()
@@ -89,7 +89,7 @@ impl Placement {
 async fn make_handler(
     field_count: usize,
     placement: Placement,
-) -> (BenchHandler, Arc<DefraBlockstore<RegolithStore>>) {
+) -> (BenchHandler, Arc<DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let mut raw = DB::from_arc(store.clone()).unwrap();
     raw.set_lens_store(Arc::new(MemoryTransformStore::new()));

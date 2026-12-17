@@ -58,6 +58,51 @@ impl GcDownsampleHistoriesOptions {
     }
 }
 
+/// A window's running total, exact while every measure is an integer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum WindowSum {
+    Int(i128),
+    Float(f64),
+}
+
+impl WindowSum {
+    /// The total as a float, for the window's mean.
+    pub fn as_f64(self) -> f64 {
+        match self {
+            Self::Int(total) => total as f64,
+            Self::Float(total) => total,
+        }
+    }
+
+    /// Add one measure to the total.
+    pub fn add(self, other: NumericValue) -> Option<Self> {
+        match (self, other) {
+            (Self::Int(total), NumericValue::Int(value)) => {
+                total.checked_add(i128::from(value)).map(Self::Int)
+            }
+            (Self::Int(total), NumericValue::Float(value)) => {
+                Some(Self::Float(total as f64 + value))
+            }
+            (Self::Float(total), NumericValue::Float(value)) => Some(Self::Float(total + value)),
+            (Self::Float(total), NumericValue::Int(value)) => {
+                Some(Self::Float(total + value as f64))
+            }
+        }
+    }
+
+    /// The completed total. Preserve an integer that fits `i64`; the target
+    /// field decides whether it can store a floating-point result.
+    pub fn to_value(self) -> NumericValue {
+        match self {
+            Self::Int(total) => match i64::try_from(total) {
+                Ok(total) => NumericValue::Int(total),
+                Err(_) => NumericValue::Float(total as f64),
+            },
+            Self::Float(total) => NumericValue::Float(total),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum NumericValue {
     Int(i64),
@@ -69,13 +114,6 @@ impl NumericValue {
         match self {
             Self::Int(value) => value as f64,
             Self::Float(value) => value,
-        }
-    }
-
-    pub fn add(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Int(left), Self::Int(right)) => Self::Int(left + right),
-            (left, right) => Self::Float(left.as_f64() + right.as_f64()),
         }
     }
 
@@ -108,7 +146,9 @@ pub(super) struct SourceSample {
 #[derive(Debug, Clone)]
 pub(super) struct PendingWindowAggregate {
     pub count: i64,
-    pub sum: Option<NumericValue>,
+    /// The exact running total: integers accumulate in `i128` so a partial
+    /// sum may leave `i64` and return before the window closes.
+    pub sum: Option<WindowSum>,
     pub min: Option<NumericValue>,
     pub max: Option<NumericValue>,
     pub source_height: u64,

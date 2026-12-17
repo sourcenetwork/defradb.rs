@@ -12,7 +12,6 @@ use std::time::Duration;
 use futures::future::LocalBoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use regolith::sync::Semaphore;
-use storage::corekv::Store;
 
 use super::start::Lane;
 use super::task::Drain;
@@ -36,26 +35,20 @@ struct Slots {
 }
 
 /// One target of a kind, as the only one its lane lists.
-struct Only<S>
-where
-    S: Store + 'static,
-{
-    kind: Rc<dyn Drive<S>>,
+struct Only {
+    kind: Rc<dyn Drive>,
     target: Target,
     slots: Rc<Slots>,
     failed: Cell<bool>,
     gone: Rc<Cell<bool>>,
 }
 
-impl<S> Drive<S> for Only<S>
-where
-    S: Store + 'static,
-{
+impl Drive for Only {
     fn name(&self) -> &'static str {
         self.kind.name()
     }
 
-    fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>, String> {
+    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, String> {
         let mut targets = self.kind.targets(db)?;
         targets.retain(|(_, target)| *target == self.target);
         self.gone.set(targets.is_empty());
@@ -64,7 +57,7 @@ where
 
     fn turn<'a>(
         &'a self,
-        db: &'a DB<S>,
+        db: &'a DB,
         label: &'a str,
         target: Target,
         pages: usize,
@@ -84,14 +77,11 @@ where
 }
 
 /// Hands each request to its target's lane, and opens and ends the lanes.
-pub(super) struct Router<S, D, F>
-where
-    S: Store + 'static,
-{
+pub(super) struct Router<D, F> {
     db: D,
     timer: F,
     crowd: Crowd,
-    kinds: Vec<Rc<dyn Drive<S>>>,
+    kinds: Vec<Rc<dyn Drive>>,
     slots: Rc<Slots>,
     running: FuturesUnordered<LocalBoxFuture<'static, Target>>,
 }
@@ -103,18 +93,9 @@ enum Wake {
 }
 
 /// Opens the database the router's lanes work on.
-pub(super) trait OpensDatabase<S>: Fn() -> Option<Arc<DB<S>>>
-where
-    S: Store,
-{
-}
+pub(super) trait OpensDatabase: Fn() -> Option<Arc<DB>> {}
 
-impl<S, F> OpensDatabase<S> for F
-where
-    S: Store,
-    F: Fn() -> Option<Arc<DB<S>>> + ?Sized,
-{
-}
+impl<F> OpensDatabase for F where F: Fn() -> Option<Arc<DB>> + ?Sized {}
 
 /// Starts the timer the router's lanes wait on.
 pub(super) trait StartsTimer: Fn() -> Self::Timer {
@@ -141,15 +122,14 @@ pub(super) trait SaysOver: Fn() -> bool {}
 
 impl<F> SaysOver for F where F: Fn() -> bool + ?Sized {}
 
-impl<S, D, F> Router<S, D, F>
+impl<D, F> Router<D, F>
 where
-    S: Store + 'static,
-    D: OpensDatabase<S> + Clone + 'static,
+    D: OpensDatabase + Clone + 'static,
     F: StartsTimer,
 {
     /// Runs every lane until `db` is gone, or, where no timer can start, until
     /// each tried its target once.
-    pub(super) async fn run(db: D, timer: F, kinds: Vec<Box<dyn Drive<S>>>) {
+    pub(super) async fn run(db: D, timer: F, kinds: Vec<Box<dyn Drive>>) {
         let Some(open) = db() else { return };
         let mut router = Self {
             db,
@@ -209,7 +189,7 @@ where
     }
 
     /// Opens a lane for every target that has none. A new lane starts with a sweep.
-    fn open_all(&mut self, db: &DB<S>) {
+    fn open_all(&mut self, db: &DB) {
         for kind in self.kinds.clone() {
             match kind.targets(db) {
                 Ok(targets) => {
@@ -226,7 +206,7 @@ where
         }
     }
 
-    fn open(&mut self, kind: &Rc<dyn Drive<S>>, target: Target) {
+    fn open(&mut self, kind: &Rc<dyn Drive>, target: Target) {
         let owed = self.crowd.add(target);
         let gone = Rc::new(Cell::new(false));
         let lane = Lane {
@@ -237,7 +217,7 @@ where
                 slots: Rc::clone(&self.slots),
                 failed: Cell::new(false),
                 gone: Rc::clone(&gone),
-            }) as Box<dyn Drive<S>>],
+            }) as Box<dyn Drive>],
         };
         let db = self.db.clone();
         self.running.push(Box::pin(async move {

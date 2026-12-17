@@ -2,9 +2,8 @@ use rapidhash::{HashSetExt, RapidHashSet};
 
 use super::*;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Resolve the owning DocID of a composite block.

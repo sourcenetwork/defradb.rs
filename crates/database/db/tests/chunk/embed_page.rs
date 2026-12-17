@@ -146,7 +146,7 @@ fn paragraphs(edited: usize) -> String {
         .join("\n\n")
 }
 
-async fn set_body(db: &Arc<DB<FailingWriteStore>>, id: &DocID, body: String) {
+async fn set_body(db: &Arc<DB>, id: &DocID, body: String) {
     let mut doc = Document::new(db.require_collection("Article").unwrap().schema_arc());
     doc.set_id(id.clone());
     doc.set("body", NormalValue::String(body)).unwrap();
@@ -164,7 +164,7 @@ async fn set_body(db: &Arc<DB<FailingWriteStore>>, id: &DocID, body: String) {
 fn a_page_lands_under_a_steady_stream_of_edits() {
     workers::block_on(async {
         let provider = Provider::start();
-        let node: Arc<OnceCell<(Arc<DB<FailingWriteStore>>, DocID)>> = Arc::new(OnceCell::new());
+        let node: Arc<OnceCell<(Arc<DB>, DocID)>> = Arc::new(OnceCell::new());
         let (runs, armed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let store = FailingWriteStore::in_memory(Arc::new({
             let (node, runs, armed) = (Arc::clone(&node), Arc::clone(&runs), Arc::clone(&armed));

@@ -85,6 +85,13 @@ impl<'n> ScopedNode<'n> {
         Self::new(self.node, self.scope.with_origin(origin.into()))
     }
 
+    /// This scope's queries working through collection version `version`,
+    /// possibly inactive, or the active version for `None`. See
+    /// [`Node::with_collection_version`].
+    pub fn with_collection_version(self, version: Option<String>) -> Self {
+        Self::new(self.node, self.scope.with_collection_version(version))
+    }
+
     /// This scope running in the explicit transaction `id`, begun elsewhere.
     /// See [`Node::with_transaction`].
     pub fn with_transaction(self, id: TxnId) -> TxnNode<'n> {

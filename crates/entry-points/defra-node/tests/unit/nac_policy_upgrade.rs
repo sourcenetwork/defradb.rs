@@ -56,7 +56,7 @@ fn open_store(path: &std::path::Path) -> Arc<RegolithStore> {
     Arc::new(RegolithStore::open(path).expect("the node's store opens"))
 }
 
-fn node_acp_over(store: &Arc<RegolithStore>) -> PersistentZanzibarStore<RegolithStore> {
+fn node_acp_over(store: &Arc<RegolithStore>) -> PersistentZanzibarStore {
     PersistentZanzibarStore::from_store(Arc::clone(store))
 }
 
@@ -888,7 +888,7 @@ fn assert_start_refuses_and_keeps(case: &str, body: Policy, reason: &str) {
 
 /// Seed `zanzibar` as an older build left it: the old body, its owner and a
 /// `patch-collection` grant.
-async fn seed_an_older_node(zanzibar: &PersistentZanzibarStore<RegolithStore>) {
+async fn seed_an_older_node(zanzibar: &PersistentZanzibarStore) {
     zanzibar
         .store_policy(&an_older_body())
         .await

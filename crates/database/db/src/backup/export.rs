@@ -3,21 +3,16 @@ use std::sync::Arc;
 use acp::nac::NodePermission;
 use serde_json::{Map, Value as JsonValue};
 
-use storage::corekv::Store;
-
 use super::{classify_schema_fields, BackupError};
 use crate::{DevelopmentOperation, DB};
 
 /// [`export_database_as`] in [`defra_core::RequestContext::ambient`].
-pub async fn export_database<S>(
-    database: &Arc<DB<S>>,
+pub async fn export_database(
+    database: &Arc<DB>,
     runner: &Arc<dyn query::QueryExecutor>,
     collections: &[String],
     pretty: bool,
-) -> crate::Result<String>
-where
-    S: Store,
-{
+) -> crate::Result<String> {
     export_database_as(
         &defra_core::RequestContext::ambient(),
         database,
@@ -38,16 +33,13 @@ where
 /// - Phase 1: Query all docs, compute initial _docIDNew (including FK fields)
 /// - Phase 2: Remap FK values to _docIDNew and recompute _docIDNew
 /// - Phase 3: Build export output
-pub async fn export_database_as<S>(
+pub async fn export_database_as(
     context: &defra_core::RequestContext,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     runner: &Arc<dyn query::QueryExecutor>,
     collections: &[String],
     pretty: bool,
-) -> crate::Result<String>
-where
-    S: Store,
-{
+) -> crate::Result<String> {
     database.require_development(DevelopmentOperation::BackupExport)?;
     database
         .check_node_access_as(context, NodePermission::DocumentRead)
@@ -60,16 +52,13 @@ where
         })
 }
 
-async fn export<S>(
+async fn export(
     context: &defra_core::RequestContext,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     runner: &Arc<dyn query::QueryExecutor>,
     collections: &[String],
     pretty: bool,
-) -> crate::Result<String>
-where
-    S: Store,
-{
+) -> crate::Result<String> {
     let identity = context
         .identity()
         .map(identity::Did::new)
@@ -288,13 +277,10 @@ where
 
 /// `names` with the chunk collection of every chunked field they hold, so a
 /// parent's export keeps its chunk vectors.
-fn with_chunk_collections<S>(
-    database: &Arc<DB<S>>,
+fn with_chunk_collections(
+    database: &Arc<DB>,
     mut names: Vec<String>,
-) -> Result<Vec<String>, String>
-where
-    S: Store,
-{
+) -> Result<Vec<String>, String> {
     let mut chunk_collections = Vec::new();
     for name in &names {
         let Some(collection) = database

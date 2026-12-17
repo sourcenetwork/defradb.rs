@@ -13,6 +13,8 @@ pub struct InnerAggregateDef {
     pub output_key: String,
     /// Index of the target field in the parent mapping (e.g., Age field index)
     pub field_index: usize,
+    /// Whether the stored numeric field is declared Float, even for whole inputs.
+    pub float: bool,
 }
 
 /// Definition of a _group alias with its specific rendering arguments.

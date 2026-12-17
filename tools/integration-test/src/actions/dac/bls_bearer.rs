@@ -157,6 +157,7 @@ fn present(
         signing: None,
         txn: None,
         origin: None,
+        collection_version: None,
     };
     let node = state.node_on(node)?;
     let response = state.block_on(scope.on(&node).execute_request(QueryRequest::new(request)));

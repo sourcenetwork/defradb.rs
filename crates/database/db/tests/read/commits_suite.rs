@@ -1,7 +1,6 @@
 mod unit_tests {
     use db::*;
     use document::NormalValue;
-    use storage::RegolithStore;
 
     fn commit(doc_id: &str, field_name: &str) -> document::CommitRow {
         let mut commit = document::CommitRow::default();
@@ -23,7 +22,7 @@ mod unit_tests {
 
     #[test]
     fn sort_commits_preserves_document_discovery_order() {
-        let fetcher = CommitsFetcher::<RegolithStore>::detached();
+        let fetcher = CommitsFetcher::detached();
         let mut commits = vec![
             commit("z-first", "_C"),
             commit("z-first", "name"),
@@ -59,22 +58,17 @@ mod additional_tests {
     #[test]
     fn test_looks_like_cidv1() {
         use db::read::commits::CommitsFetcher;
-        use storage::RegolithStore;
 
-        assert!(CommitsFetcher::<RegolithStore>::looks_like_cidv1(
+        assert!(CommitsFetcher::looks_like_cidv1(
             "bafybeid57gpbwi4i6bg7g35hhhhhhhhhhhhhhhhhhhhhhhdoesnotexist"
         ));
-        assert!(CommitsFetcher::<RegolithStore>::looks_like_cidv1(
+        assert!(CommitsFetcher::looks_like_cidv1(
             "bafyreiajq6jmyblg2b6vupjdapzkaodbt7kkwqp4fijekdvydnyxvr4y7q"
         ));
 
-        assert!(!CommitsFetcher::<RegolithStore>::looks_like_cidv1(
-            "fhbnjfahfhfhanfhga"
-        ));
-        assert!(!CommitsFetcher::<RegolithStore>::looks_like_cidv1("short"));
-        assert!(!CommitsFetcher::<RegolithStore>::looks_like_cidv1(
-            "randomtext"
-        ));
+        assert!(!CommitsFetcher::looks_like_cidv1("fhbnjfahfhfhanfhga"));
+        assert!(!CommitsFetcher::looks_like_cidv1("short"));
+        assert!(!CommitsFetcher::looks_like_cidv1("randomtext"));
     }
 }
 

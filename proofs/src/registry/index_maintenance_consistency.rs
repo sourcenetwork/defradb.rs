@@ -92,6 +92,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        family: "Index-maintenance consistency",
+        name: "IndexMaintenance.Truncate.mem_sweep / mem_sweep_pages / covered_grouped — selective cleanup preserves unremoved keys and a drain's ranges cover exactly its planned positions",
+        axis: Lean,
+        anchor: "crates/database/db/src/index/deferred/cleanup.rs remove_page, log_page; crates/database/db/src/index/deferred/drain.rs Plan::runs",
+        model_ref: "IndexMaintenance (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/src/index/deferred/lifecycle_tests.rs cleanup_keeps_a_surviving_documents_deferred_work, a_gapped_page_of_skipped_entries_reports_no_progress",
+    },
+    Property {
         // A document whose migration fails is appended to the log again in
         // the drain's own transaction, so the rest of the plan still drains.
         family: "Index-maintenance consistency",

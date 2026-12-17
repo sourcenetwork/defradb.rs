@@ -3,17 +3,13 @@
 use datastore::BasicTxn;
 use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSend, MaybeSync};
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 
 use super::{PageSize, Target};
 use crate::database::DB;
 
 /// One kind of owed work. Each page is planned, prepared, then applied in a
 /// transaction that may run more than once.
-pub(crate) trait Kind<S>: MaybeSend + MaybeSync + 'static
-where
-    S: Store + 'static,
-{
+pub(crate) trait Kind: MaybeSend + MaybeSync + 'static {
     /// One page of work, read on a snapshot and handed to [`Kind::apply`].
     type Plan: MaybeSend + MaybeSync + 'static;
     type Error: std::error::Error + From<datastore::Error> + MaybeSend + 'static;
@@ -23,13 +19,13 @@ where
 
     /// Every target that may owe work, each with a label for logs. The sweep
     /// visits them all.
-    fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>, Self::Error>;
+    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, Self::Error>;
 
     /// The next page of `target`'s waiting list, read on a snapshot. Work
     /// owed after it stays owed.
     async fn plan(
         &self,
-        db: &DB<S>,
+        db: &DB,
         label: &str,
         target: Target,
         page: &Page,
@@ -37,7 +33,7 @@ where
 
     /// Fetches what the page needs from outside the database, once, before
     /// its transaction: the transaction may run again and must not fetch.
-    async fn prepare(&self, _db: &DB<S>, plan: Self::Plan) -> Result<Self::Plan, Self::Error> {
+    async fn prepare(&self, _db: &DB, plan: Self::Plan) -> Result<Self::Plan, Self::Error> {
         Ok(plan)
     }
 
