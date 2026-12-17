@@ -658,9 +658,9 @@ A node with a replication filter also asks it in the P2P receive path. On arriva
 # `defra.p2p.gossip_admission`: A gossip head refused at admission is kept or reported
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["net::gossip_admission::a_gossip_burst_over_the_admission_limits_loses_no_document", "net::gossip_admission::a_gossip_head_past_the_deferral_budget_is_reported"]
+- **Scenarios:** ["net::gossip_admission::a_gossip_burst_over_the_admission_limits_loses_no_document", "net::gossip_admission::a_gossip_head_past_the_deferral_budget_is_reported", "quarantine::gossip_drops_an_unpaid_repush_without_covering_the_root"]
 
-Gossip has no reply and no retry, so a gossip head a node refuses for its per-peer rate limit or its pending-DAG capacity is kept as a durable pending record that takes no slot, and is fetched once a slot frees: a burst over both limits loses no document. These records are bounded by bytes, per source peer (`gossip_deferral_peer_bytes`) and in all (`gossip_deferral_total_bytes`). Past a budget the head is dropped, and the node reports a `p2p-gossip-head-dropped` event naming the peer and the root, so the application can resync it.
+Gossip has no reply and no retry, so a new gossip head a node refuses for its per-peer rate limit or its pending-DAG capacity is kept as a durable pending record that takes no slot, and is fetched once a slot frees: a burst over both limits loses no document. These records are bounded by bytes, per source peer (`gossip_deferral_peer_bytes`) and in all (`gossip_deferral_total_bytes`). If deferring a head would exceed either budget or require a new paid admission for a quarantined root, the node drops the head and reports a `p2p-gossip-head-dropped` event naming the peer and the root, so the application can resync it.
 
 # `defra.p2p.car_reply_budget`: A rooted CAR above one reply budget completes over later requests
 
@@ -780,6 +780,13 @@ When a collection still needs a rebuild at the snapshot being searched, `BM25` o
 - **Scenarios:** ["query::bm25::simple::ordering_by_the_score_ranks_the_best_match_first"]
 
 `order: {_alias: {score: DESC}}` puts the best-scoring document first and non-matching documents, at `0`, after it.
+
+# `defra.bm25.filtered_cost`: A filtered search scores only its filter's index candidates
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::filtered_cost::a_scalar_filter_bounds_the_documents_scored", "query::bm25::filtered_cost::an_in_filter_bounds_the_documents_scored", "query::bm25::filtered_cost::a_composite_prefix_bounds_the_documents_scored", "query::bm25::filtered_cost::a_unique_index_bounds_the_documents_scored", "query::bm25::filtered_cost::a_filter_matching_nothing_scores_nothing", "query::bm25::filtered_cost::a_narrowed_search_scores_as_the_full_one_does", "query::bm25::filtered_candidates::update_moves_a_document_into_the_filter_and_changes_text", "query::bm25::filtered_candidates::writes_earlier_in_the_transaction_are_candidates", "query::bm25::filtered_candidates::in_null_and_mixed_filters_keep_every_score", "query::bm25::filtered_candidates::composite_prefix_keeps_every_score", "query::bm25::filtered_candidates::unique_index_keeps_every_score", "query::bm25::filtered_candidates::index_created_after_the_transaction_began", "query::bm25::filtered_acp::docs_scored_does_not_count_documents_the_reader_cannot_see", "query::bm25::filtered_acp::docs_scored_under_a_limit_counts_only_what_the_reader_was_given", "query::bm25::filtered_acp::docs_scored_does_not_count_documents_a_scan_condition_drops", "query::bm25::filtered_acp::docs_scored_with_two_searches_hides_the_documents_from_both", "query::bm25::filtered_acp::docs_scored_in_a_nested_selection_counts_only_what_the_reader_was_given"]
+
+When `BM25` is selected on a collection whose query also filters on an indexed scalar field, the search scores only the documents the filter's index names (its candidates); a condition the index does not serve may still discard candidates after they are scored. The rows and scores it returns are the ones it returns without the narrowing. An equality (`user_id: {_eq: …}`), a set (`{_in: […]}`), a null equality and the first field of a composite or unique index each bound the work, whether the documents were written before the transaction or in it; a filter that no index serves, a relation filter, a filter that waits for the score itself, a `groupBy`, a document ID selection and a query that shows deleted rows score the whole collection, which is slower and equally right. The plan reports how many documents it scored. Under access control that count covers only the scored rows that reached the search, which are rows the caller may read, however the query is shaped: the plan checks access below each search, so a document the caller cannot read, one a limit never pulls and one a condition drops are all left out of it. A search on a nested selection's own fields is scored after the plan runs, so its plan reports `docsScored: 0`.
 
 # `defra.bm25.relation_fields`: Scoring across a relation
 

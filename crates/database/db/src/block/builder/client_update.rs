@@ -6,7 +6,9 @@ use document::Document;
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{CType, CollectionVersion, FieldKind, ScalarKind};
 
-use super::{client_waves::ClientWaves, compute_signature, ClientUpdateSnapshot};
+use super::{
+    client_waves::ClientWaves, compute_signature, next_block_priority, ClientUpdateSnapshot,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientUpdateError {
@@ -169,12 +171,7 @@ impl ClientUpdateSignatures {
                 .block_data(value.value(), doc.pending_op(name))
                 .map_err(|error| ClientUpdateError::Build(error.to_string()))?
                 .ok_or(ClientUpdateError::InvalidGraph)?;
-            let priority = snapshot
-                .priorities
-                .get(name)
-                .copied()
-                .unwrap_or(0)
-                .checked_add(1)
+            let priority = next_block_priority(snapshot.priorities.get(name).copied().unwrap_or(0))
                 .ok_or(ClientUpdateError::InvalidSnapshot)?;
             let delta = crdt.delta(crdt::DeltaParts {
                 field_name: name,
@@ -215,10 +212,8 @@ impl ClientUpdateSignatures {
                 waves: ClientWaves::complete(),
             });
         }
-        let priority = snapshot
-            .max_priority
-            .checked_add(1)
-            .ok_or(ClientUpdateError::InvalidSnapshot)?;
+        let priority =
+            next_block_priority(snapshot.max_priority).ok_or(ClientUpdateError::InvalidSnapshot)?;
         let mut composite = Block::new(
             CrdtDelta::Composite(CompositeDeltaPayload {
                 collection_version_id: schema.version_id.clone(),

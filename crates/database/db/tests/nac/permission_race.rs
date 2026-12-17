@@ -90,7 +90,9 @@ impl Store for RacingStore {
     }
 
     async fn allocate(&self, key: &[u8], count: u64) -> storage::Result<std::ops::Range<u64>> {
-        self.script.run().await;
+        if key == b"s/seq/document-part" {
+            self.script.run().await;
+        }
         self.inner.allocate(key, count).await
     }
 

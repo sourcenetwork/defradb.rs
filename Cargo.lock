@@ -3982,6 +3982,9 @@ dependencies = [
  "tracing",
  "tracing-chrome",
  "tracing-subscriber",
+ "url",
+ "vera",
+ "vera-embedded",
  "workers",
  "zeroize",
 ]
@@ -6946,7 +6949,6 @@ dependencies = [
  "pgwire",
  "query",
  "rapidhash",
- "regex",
  "regolith",
  "rustls",
  "schema",
