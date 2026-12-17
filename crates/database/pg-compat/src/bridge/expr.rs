@@ -138,39 +138,12 @@ pub(crate) fn expr_to_field_name(expr: &Expr) -> Result<String, PgCompatError> {
     }
 }
 
-pub(crate) fn expr_to_graphql_value(expr: &Expr) -> Result<String, PgCompatError> {
-    match expr {
-        Expr::Value(vws) => value_to_graphql(&vws.value),
-        Expr::UnaryOp {
-            op: sqlparser::ast::UnaryOperator::Minus,
-            expr,
-        } => {
-            let val = expr_to_graphql_value(expr)?;
-            Ok(format!("-{}", val))
-        }
-        Expr::Cast { expr, .. } => expr_to_graphql_value(expr),
-        _ => Err(PgCompatError::UnsupportedSql(format!(
-            "unsupported value expression: {}",
-            expr
-        ))),
-    }
-}
-
 pub(super) fn graphql_string(text: &str) -> String {
     serde_json::to_string(text).expect("a string always serializes")
 }
 
-pub(crate) fn value_to_graphql(value: &Value) -> Result<String, PgCompatError> {
-    match value {
-        Value::Number(n, _) => Ok(n.clone()),
-        Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => Ok(graphql_string(s)),
-        Value::Boolean(b) => Ok(b.to_string()),
-        Value::Null => Ok("null".to_string()),
-        _ => Err(PgCompatError::UnsupportedSql(format!(
-            "unsupported value: {}",
-            value
-        ))),
-    }
+fn expr_to_graphql_value(expr: &Expr) -> Result<String, PgCompatError> {
+    typed_graphql_value(expr, None)
 }
 
 /// Convert a SQL expression to a GraphQL value with optional schema type hint.
@@ -183,24 +156,52 @@ pub(crate) fn typed_graphql_value(
     expr: &Expr,
     type_hint: Option<&ScalarKind>,
 ) -> Result<String, PgCompatError> {
-    match expr {
-        Expr::Value(vws) => typed_value_to_graphql(&vws.value, type_hint),
-        Expr::UnaryOp {
-            op: sqlparser::ast::UnaryOperator::Minus,
-            expr,
-        } => {
-            let val = typed_graphql_value(expr, type_hint)?;
-            Ok(format!("-{}", val))
+    let mut literal = expr;
+    let mut minus_count = 0usize;
+    let mut explicit_plus = false;
+    let value = loop {
+        match literal {
+            Expr::Cast { expr, .. } => literal = expr,
+            Expr::UnaryOp {
+                op: sqlparser::ast::UnaryOperator::Plus,
+                expr,
+            } => {
+                explicit_plus = true;
+                literal = expr;
+            }
+            Expr::UnaryOp {
+                op: sqlparser::ast::UnaryOperator::Minus,
+                expr,
+            } => {
+                minus_count += 1;
+                literal = expr;
+            }
+            Expr::Value(value) => break &value.value,
+            _ => {
+                return Err(PgCompatError::UnsupportedSql(format!(
+                    "unsupported value expression: {literal}"
+                )))
+            }
         }
-        Expr::Cast { expr, .. } => typed_graphql_value(expr, type_hint),
-        _ => expr_to_graphql_value(expr),
-    }
-}
-
-fn typed_value_to_graphql(
-    value: &Value,
-    type_hint: Option<&ScalarKind>,
-) -> Result<String, PgCompatError> {
+    };
+    let number = match value {
+        Value::Number(number, _) => number,
+        _ if explicit_plus || minus_count != 0 => {
+            return Err(PgCompatError::UnsupportedSql(
+                "unary sign requires a numeric literal".into(),
+            ))
+        }
+        Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => {
+            return Ok(graphql_string(s))
+        }
+        Value::Boolean(b) => return Ok(b.to_string()),
+        Value::Null => return Ok("null".to_string()),
+        _ => {
+            return Err(PgCompatError::UnsupportedSql(format!(
+                "unsupported value: {value}"
+            )))
+        }
+    };
     let is_string_field = type_hint.is_some_and(|kind| {
         matches!(
             kind.base_kind(),
@@ -211,9 +212,19 @@ fn typed_value_to_graphql(
         )
     });
 
-    match value {
-        Value::Number(n, _) if is_string_field => Ok(format!("\"{}\"", n)),
-        _ => value_to_graphql(value),
+    let sign = if !minus_count.is_multiple_of(2) {
+        "-"
+    } else if explicit_plus && is_string_field {
+        "+"
+    } else {
+        ""
+    };
+    if is_string_field {
+        Ok(format!("\"{sign}{number}\""))
+    } else if sign.is_empty() {
+        Ok(number.clone())
+    } else {
+        Ok(format!("{sign}{number}"))
     }
 }
 

@@ -1,12 +1,19 @@
 use identity::auth::Caller;
 use pgwire::api::results::Response;
-use pgwire::error::PgWireResult;
+use pgwire::error::{PgWireError, PgWireResult};
 use rapidhash::RapidHashSet;
 use tracing::debug;
 
 use crate::bridge::MutationKind;
 
-use super::{format_errors, pg_error, DefraQueryHandler};
+use super::{format_errors, pg_error, session_context, DefraQueryHandler, Mutation};
+
+#[derive(Debug, thiserror::Error)]
+#[error("CASCADE delete on {table} failed after the root DELETE succeeded: {detail}")]
+pub(crate) struct CascadeChildError {
+    table: String,
+    detail: String,
+}
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Predicate {
@@ -44,9 +51,8 @@ impl CascadePlan {
 impl DefraQueryHandler {
     pub(super) async fn handle_delete_with_cascade(
         &self,
-        graphql: &str,
+        mutation: Mutation<'_>,
         table_name: String,
-        mutation_name: &str,
         arguments: String,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
@@ -56,25 +62,17 @@ impl DefraQueryHandler {
             arguments,
         };
         if let Some(id) = txn_id {
-            return self
-                .delete_tree(graphql, root, mutation_name, id, caller)
-                .await;
+            return self.delete_tree(mutation, root, id, caller).await;
         }
 
         // Keep the discovery reads and the root predicate on the same
         // snapshot. A later commit must not widen the set of deleted parents.
-        let context = identity::auth::request_context(
-            caller.map(|c| &c.did),
-            None,
-            caller.map(|c| c.expires_at),
-        );
+        let context = session_context(caller);
         let guard = query::TransactionGuard::begin_as(self.executor.as_ref(), context, false)
             .await
             .map_err(|e| pg_error("XX000", e.to_string()))?;
         let id = guard.handle().expect("unfinalized cascade").as_str();
-        let result = self
-            .delete_tree(graphql, root, mutation_name, id, caller)
-            .await;
+        let result = self.delete_tree(mutation, root, id, caller).await;
         if result.is_ok() {
             guard
                 .commit()
@@ -88,9 +86,8 @@ impl DefraQueryHandler {
 
     async fn delete_tree(
         &self,
-        graphql: &str,
+        mutation: Mutation<'_>,
         root: Predicate,
-        mutation_name: &str,
         txn_id: &str,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
@@ -116,9 +113,7 @@ impl DefraQueryHandler {
         let root = deletes.next().expect("the root is scheduled first");
         let response = self
             .handle_mutation_single(
-                graphql,
-                &root.table,
-                mutation_name,
+                mutation,
                 MutationKind::Delete {
                     arguments: root.arguments,
                 },
@@ -136,14 +131,10 @@ impl DefraQueryHandler {
                 .execute_graphql(&child_gql, Some(txn_id), caller)
                 .await?;
             if result.has_errors() {
-                return Err(pg_error(
-                    "XX000",
-                    format!(
-                        "CASCADE delete on {} failed after the root DELETE succeeded: {}",
-                        child.table,
-                        format_errors(&result.errors)
-                    ),
-                ));
+                return Err(PgWireError::ApiError(Box::new(CascadeChildError {
+                    table: child.table,
+                    detail: format_errors(&result.errors),
+                })));
             }
         }
         Ok(response)

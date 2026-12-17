@@ -382,6 +382,15 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// The collection provider for an implicit attempt that uses this fetcher.
+    /// A database-backed batch plans and authorizes against the same snapshot
+    /// as the documents it reads and writes.
+    fn transaction_collection_provider(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn CollectionProvider>>> {
+        Ok(None)
+    }
+
     /// Read the schema visible to this fetcher's transaction.
     async fn transaction_collection(
         &self,

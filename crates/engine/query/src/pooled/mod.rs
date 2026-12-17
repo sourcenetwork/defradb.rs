@@ -35,7 +35,9 @@ use defra_core::thread_bounds::MaybeBoxFuture;
 use defra_core::RequestContext;
 
 use crate::error::{QueryError, Result};
-use crate::executor::{QueryExecutor, QueryRequest, QueryResponse, ResponseCallback};
+use crate::executor::{
+    AtomicOperation, QueryExecutor, QueryRequest, QueryResponse, ResponseCallback,
+};
 use crate::prepared::{PreparedInputRequest, PreparedMutations};
 use crate::txn::TransactionHandle;
 
@@ -143,6 +145,28 @@ impl QueryExecutor for PooledExecutor {
         )
         .await
         .unwrap_or_else(|error| QueryResponse::error(error.to_string()))
+    }
+
+    async fn execute_atomic(
+        &self,
+        context: RequestContext,
+        operation: AtomicOperation,
+    ) -> Result<serde_json::Value> {
+        crate::runner::atomic::drive_atomic(self, context, operation).await
+    }
+
+    async fn execute_atomic_prepared(
+        &self,
+        context: RequestContext,
+        operation: AtomicOperation,
+        prepared: Arc<PreparedMutations>,
+    ) -> Result<serde_json::Value> {
+        self.on_pool(workers::Target::LeastLoaded, move |inner| async move {
+            inner
+                .execute_atomic_prepared(context, operation, prepared)
+                .await
+        })
+        .await?
     }
 
     async fn execute_in_txn(

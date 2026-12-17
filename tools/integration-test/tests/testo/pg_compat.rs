@@ -319,19 +319,31 @@ async fn sql_with_tag(
 }
 
 async fn read_rows(client: &mut TcpStream) -> Result<(Vec<String>, Vec<u8>), WireError> {
-    let mut tag = Vec::new();
-    let mut rows = Vec::new();
+    let Messages { rows, command } = read_messages(client).await?;
+    Ok((rows, command))
+}
+
+#[derive(Debug, Default)]
+struct Messages {
+    rows: Vec<String>,
+    command: Vec<u8>,
+}
+
+async fn read_messages(client: &mut TcpStream) -> Result<Messages, WireError> {
+    let mut messages = Messages::default();
     let mut body = Vec::new();
     let mut error = None;
     loop {
         match read_message(client, &mut body).await? {
-            b'Z' => return error.map_or(Ok((rows, tag)), Err),
-            b'C' => tag = std::mem::take(&mut body),
+            b'Z' => return error.map_or(Ok(messages), Err),
+            b'C' => messages.command = std::mem::take(&mut body),
             b'E' => error = Some(WireError::Server(std::mem::take(&mut body))),
             b'D' => {
-                // DataRow starts with a column count, then the text length and value of bucket.
+                // DataRow starts with a column count, then the first field's length and value.
                 let length = u32::from_be_bytes(body[2..6].try_into().unwrap()) as usize;
-                rows.push(std::str::from_utf8(&body[6..6 + length]).unwrap().into());
+                messages
+                    .rows
+                    .push(std::str::from_utf8(&body[6..6 + length]).unwrap().into());
             }
             _ => {}
         }

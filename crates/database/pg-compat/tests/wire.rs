@@ -105,7 +105,7 @@ fn startup() -> Vec<u8> {
 }
 
 /// The next backend message, with its length checked before its body is read.
-async fn next_message(client: &mut TcpStream) -> (u8, Vec<u8>) {
+async fn receive(client: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut header = [0u8; 5];
     client.read_exact(&mut header).await.unwrap();
     let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
@@ -119,7 +119,7 @@ async fn next_message(client: &mut TcpStream) -> (u8, Vec<u8>) {
 async fn messages_until_ready(client: &mut TcpStream) -> Vec<(u8, Vec<u8>)> {
     let mut messages = Vec::new();
     loop {
-        let (kind, body) = next_message(client).await;
+        let (kind, body) = receive(client).await;
         let ready = kind == b'Z';
         messages.push((kind, body));
         if ready {
@@ -415,14 +415,19 @@ fn an_idle_connection_closes_at_once_when_the_edge_starts_closing() {
 /// it. An explicit transaction it begins is `txn`; `abandoned` says it was
 /// dropped without a COMMIT or ROLLBACK. `dispatched` holds who each request
 /// acted as and when its authorization runs out, as the query runner checks
-/// it at dispatch. Only the cascade conflict case sets `cascade_step`:
-/// one begin, discovery, parent delete, child delete and a refused commit.
+/// it at dispatch. Cascades run one begin, discovery, parent delete, child
+/// delete and commit.
 struct GatedExecutor {
     started: Arc<Event>,
     release: Arc<Event>,
     abandoned: AtomicBool,
-    cascade_step: Option<AtomicUsize>,
+    cascade: Option<(CascadeCase, AtomicUsize)>,
     dispatched: SegQueue<(Option<String>, Option<u64>)>,
+}
+
+enum CascadeCase {
+    Returning,
+    CommitConflict,
 }
 
 impl GatedExecutor {
@@ -431,7 +436,7 @@ impl GatedExecutor {
             started,
             release,
             abandoned: AtomicBool::new(false),
-            cascade_step: None,
+            cascade: None,
             dispatched: SegQueue::new(),
         }
     }
@@ -447,10 +452,7 @@ impl GatedExecutor {
 #[async_trait]
 impl QueryExecutor for GatedExecutor {
     async fn execute(&self, request: QueryRequest) -> QueryResponse {
-        assert!(
-            self.cascade_step.is_none(),
-            "cascade escaped its transaction"
-        );
+        assert!(self.cascade.is_none(), "cascade escaped its transaction");
         self.dispatched.push((
             request.context.identity().map(str::to_owned),
             request.context.authorization_expiration(),
@@ -465,16 +467,28 @@ impl QueryExecutor for GatedExecutor {
         request: QueryRequest,
         handle: &TransactionHandle,
     ) -> QueryResponse {
-        if let Some(step) = &self.cascade_step {
+        if let Some((case, step)) = &self.cascade {
             assert_eq!(handle.as_str(), "txn");
             let data = match step.fetch_add(1, Ordering::SeqCst) {
                 1 => {
-                    assert!(request.query.contains("Users { name }"));
+                    let selector = match case {
+                        CascadeCase::Returning => "Users(filter: {name: {_eq: \"Ada\"}}) { name }",
+                        CascadeCase::CommitConflict => "Users { name }",
+                    };
+                    assert!(request.query.contains(selector));
                     serde_json::json!({"Users": [{"name": "Ada"}]})
                 }
                 2 => {
                     assert!(request.query.contains("delete_Users"));
-                    serde_json::json!({"delete_Users": [{"_docID": "parent"}]})
+                    match case {
+                        CascadeCase::Returning => {
+                            assert!(request.query.contains("{ name }"));
+                            serde_json::json!({"delete_Users": [{"name": "Ada"}]})
+                        }
+                        CascadeCase::CommitConflict => {
+                            serde_json::json!({"delete_Users": [{"_docID": "parent"}]})
+                        }
+                    }
                 }
                 3 => {
                     assert!(request.query.contains("delete_Posts"));
@@ -489,7 +503,7 @@ impl QueryExecutor for GatedExecutor {
     }
 
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
-        if let Some(step) = &self.cascade_step {
+        if let Some((_, step)) = &self.cascade {
             assert_eq!(step.fetch_add(1, Ordering::SeqCst), 0, "cascade retried");
         }
         Ok(TransactionHandle::new("txn".to_owned()))
@@ -497,9 +511,14 @@ impl QueryExecutor for GatedExecutor {
 
     async fn commit_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
         assert_eq!(handle.as_str(), "txn");
-        let step = self.cascade_step.as_ref().expect("unexpected commit");
+        let (case, step) = self.cascade.as_ref().expect("unexpected commit");
         assert_eq!(step.fetch_add(1, Ordering::SeqCst), 4);
-        Err(query::TransactionError::conflict("concurrent parent write").into())
+        match case {
+            CascadeCase::Returning => Ok(()),
+            CascadeCase::CommitConflict => {
+                Err(query::TransactionError::conflict("concurrent parent write").into())
+            }
+        }
     }
 
     async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
@@ -566,16 +585,7 @@ fn the_real_pg_server_drains_an_in_flight_query() {
         })
         .await
         .expect("the server starts listening");
-        // The real server treats a non-anonymous username as a DID and
-        // requests a JWT; use its anonymous startup path here.
-        let mut startup_body = 196_608u32.to_be_bytes().to_vec();
-        startup_body.extend_from_slice(b"user\0anonymous\0database\0test\0\0");
-        let mut startup = (startup_body.len() as u32 + 4).to_be_bytes().to_vec();
-        startup.extend_from_slice(&startup_body);
-        send(&mut client, &startup).await;
-        timeout(LIMIT, until_ready(&mut client))
-            .await
-            .expect("the server completes startup");
+        anonymous_startup(&mut client).await;
         send(&mut client, &message(b'Q', b"SELECT name FROM Users\0")).await;
         timeout(LIMIT, started.wait())
             .await
@@ -612,28 +622,34 @@ async fn real_server(
     scope: &edge::Scope,
     executor: Arc<dyn QueryExecutor>,
 ) -> (std::net::SocketAddr, Task<Result<(), String>>) {
+    server_with_schema(edge, scope, executor, Arc::new(users_schema())).await
+}
+
+fn users_schema() -> StaticCollectionProvider {
+    StaticCollectionProvider::new(vec![schema::CollectionVersion::new(
+        "Users",
+        "version",
+        "collection",
+        vec![schema::FieldDescription::new(
+            "field",
+            "name",
+            schema::FieldKind::Scalar(schema::ScalarKind::String),
+            schema::CType::LwwRegister,
+        )],
+    )])
+}
+
+async fn server_with_schema(
+    edge: &Edge,
+    scope: &edge::Scope,
+    executor: Arc<dyn QueryExecutor>,
+    collections: Arc<dyn query::CollectionProvider>,
+) -> (std::net::SocketAddr, Task<Result<(), String>>) {
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
     drop(reservation);
-    let server = pg_compat::PgServer::new(
-        address,
-        executor,
-        Arc::new(StaticCollectionProvider::new(vec![
-            schema::CollectionVersion::new(
-                "Users",
-                "version",
-                "collection",
-                vec![schema::FieldDescription::new(
-                    "field",
-                    "name",
-                    schema::FieldKind::Scalar(schema::ScalarKind::String),
-                    schema::CType::LwwRegister,
-                )],
-            ),
-        ])),
-        None,
-        scope.edge().clone(),
-    );
+    let server =
+        pg_compat::PgServer::new(address, executor, collections, None, scope.edge().clone());
     let task = scope
         .edge()
         .spawn(async move { server.run().await.map_err(|error| error.to_string()) });
@@ -693,11 +709,498 @@ async fn login(
     (client, kinds, first)
 }
 
+async fn anonymous_startup(client: &mut TcpStream) {
+    let mut body = 196_608u32.to_be_bytes().to_vec();
+    body.extend_from_slice(b"user\0anonymous\0database\0test\0\0");
+    let mut startup = (body.len() as u32 + 4).to_be_bytes().to_vec();
+    startup.extend_from_slice(&body);
+    send(client, &startup).await;
+    timeout(LIMIT, until_ready(client))
+        .await
+        .expect("the server completes startup");
+}
+
 /// Runs `sql` on `client`: the kinds of the messages answering it and the
 /// body of the first.
 async fn statement(client: &mut TcpStream, sql: &str) -> (Vec<u8>, Vec<u8>) {
     send(client, &message(b'Q', format!("{sql}\0").as_bytes())).await;
     timeout(LIMIT, until_ready(client)).await.unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.values_batch")]
+fn resumed_upsert_counts_all_returned_rows_in_each_portal() {
+    struct Users {
+        losing: bool,
+    }
+
+    #[async_trait]
+    impl QueryExecutor for Users {
+        async fn execute_atomic(
+            &self,
+            _: defra_core::RequestContext,
+            operation: query::executor::AtomicOperation,
+        ) -> query::Result<serde_json::Value> {
+            // The first attempt has a different RETURNING stream. Its
+            // uncommitted rows and tag must never reach the portal.
+            operation(Arc::new(Users { losing: true })).await?;
+            operation(Arc::new(Users { losing: false })).await
+        }
+
+        async fn execute(&self, request: QueryRequest) -> QueryResponse {
+            if self.losing {
+                return QueryResponse::success(serde_json::json!({"Users": [{"name":"old"}]}));
+            }
+            if request.query.contains("add_Users") {
+                let name = ["Ada", "Bob"]
+                    .into_iter()
+                    .find(|name| request.query.contains(*name))
+                    .unwrap();
+                QueryResponse::success(serde_json::json!({"add_Users": [{"name": name}]}))
+            } else {
+                QueryResponse::success(serde_json::json!({"Users": []}))
+            }
+        }
+
+        async fn execute_in_txn(&self, _: QueryRequest, _: &TransactionHandle) -> QueryResponse {
+            panic!("implicit upsert used an explicit transaction")
+        }
+
+        async fn begin_txn(&self, _: bool) -> query::Result<TransactionHandle> {
+            Ok(TransactionHandle::new("batch".to_owned()))
+        }
+
+        async fn commit_txn(&self, _: &TransactionHandle) -> query::Result<()> {
+            Ok(())
+        }
+
+        async fn discard_txn(&self, _: &TransactionHandle) -> query::Result<()> {
+            panic!("unexpected rollback")
+        }
+
+        fn abandon_txn(&self, _: &TransactionHandle) {
+            panic!("unexpected abandonment")
+        }
+
+        async fn schema(&self) -> query::Result<String> {
+            Ok(String::new())
+        }
+    }
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (address, server) = real_server(&edge, &scope, Arc::new(Users { losing: false })).await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut client).await;
+
+        let sql = b"q\0INSERT INTO Users (name) VALUES ('Ada'), ('Bob') \
+                    ON CONFLICT (name) DO NOTHING RETURNING name\0\0\0";
+        let bind = (b'B', b"p\0q\0\0\0\0\0\0\0".as_slice());
+        let one = (b'E', b"p\0\0\0\0\x01".as_slice());
+        let all = (b'E', b"p\0\0\0\0\0".as_slice());
+        let mut request = Vec::new();
+        for (kind, body) in [
+            (b'P', sql.as_slice()),
+            bind,
+            one,
+            // Interleave another portal, fetching exactly its row count.
+            (b'B', b"r\0q\0\0\0\0\0\0\0"),
+            (b'E', b"r\0\0\0\0\x02"),
+            all,
+            (b'E', b"r\0\0\0\0\0"),
+            // Abandon a partial result and reuse the same portal name.
+            bind,
+            one,
+            (b'C', b"Pp\0"),
+            bind,
+            all,
+            (b'S', b""),
+        ] {
+            request.extend(message(kind, body));
+        }
+        send(&mut client, &request).await;
+
+        let ada = (b'D', b"\0\x01\0\0\0\x03Ada".as_slice());
+        let bob = (b'D', b"\0\x01\0\0\0\x03Bob".as_slice());
+        let suspended = (b's', b"".as_slice());
+        let complete = (b'C', b"INSERT 0 2\0".as_slice());
+        let bound = (b'2', b"".as_slice());
+        for expected in [
+            (b'1', b"".as_slice()),
+            bound,
+            ada,
+            suspended,
+            bound,
+            ada,
+            bob,
+            suspended,
+            bob,
+            complete,
+            complete,
+            bound,
+            ada,
+            suspended,
+            (b'3', b""),
+            bound,
+            ada,
+            bob,
+            complete,
+            (b'Z', b"I"),
+        ] {
+            let (kind, body) = timeout(LIMIT, receive(&mut client)).await.unwrap();
+            assert_eq!((kind, body.as_slice()), expected);
+        }
+        timeout(LIMIT, check_paging_limits(&mut client))
+            .await
+            .unwrap();
+        drop(client);
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+async fn check_paging_limits(client: &mut TcpStream) {
+    let mut request = Vec::new();
+    for i in 0..128 {
+        request.extend(message(b'B', format!("p{i}\0q\0\0\0\0\0\0\0").as_bytes()));
+        request.extend(message(b'E', format!("p{i}\0\0\0\0\x01").as_bytes()));
+    }
+    // Resuming a portal at capacity must not require a new slot.
+    request.extend(message(b'E', b"p0\0\0\0\0\x01"));
+    request.extend(message(b'B', b"overflow\0q\0\0\0\0\0\0\0"));
+    request.extend(message(b'E', b"overflow\0\0\0\0\x01"));
+    request.extend(message(b'S', b""));
+    send(client, &request).await;
+    for _ in 0..128 {
+        for &tag in b"2Ds" {
+            assert_eq!(receive(client).await.0, tag);
+        }
+    }
+    for &tag in b"Ds2" {
+        assert_eq!(receive(client).await.0, tag);
+    }
+    let (tag, body) = receive(client).await;
+    assert_eq!(tag, b'E');
+    assert!(body.windows(7).any(|field| field == b"C54000\0"));
+    assert_eq!(receive(client).await.0, b'Z');
+
+    // Recovery Sync releases every slot. The name limit is measured in bytes.
+    for (size, expected) in [(1024, b'D'), (1025, b'E')] {
+        let name = "x".repeat(size);
+        request.clear();
+        request.extend(message(b'B', format!("{name}\0q\0\0\0\0\0\0\0").as_bytes()));
+        request.extend(message(b'E', format!("{name}\0\0\0\0\x01").as_bytes()));
+        request.extend(message(b'S', b""));
+        send(client, &request).await;
+        assert_eq!(receive(client).await.0, b'2');
+        let (tag, body) = receive(client).await;
+        assert_eq!(tag, expected);
+        if tag == b'D' {
+            assert_eq!(receive(client).await.0, b's');
+        } else {
+            assert!(body.windows(7).any(|field| field == b"C54000\0"));
+        }
+        assert_eq!(receive(client).await.0, b'Z');
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.values_batch")]
+fn delete_returning_survives_collection_removal_after_dispatch() {
+    struct UntilDispatch(Arc<GatedExecutor>, StaticCollectionProvider);
+
+    #[async_trait]
+    impl query::CollectionProvider for UntilDispatch {
+        async fn get_collection(
+            &self,
+            name: &str,
+        ) -> query::Result<Option<Arc<schema::CollectionVersion>>> {
+            let (_, step) = self.0.cascade.as_ref().unwrap();
+            if step.load(Ordering::SeqCst) <= 1 {
+                self.1.get_collection(name).await
+            } else {
+                Ok(None)
+            }
+        }
+
+        async fn list_collections(&self) -> query::Result<Vec<String>> {
+            self.1.list_collections().await
+        }
+    }
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor {
+            cascade: Some((CascadeCase::Returning, AtomicUsize::new(0))),
+            ..GatedExecutor::released()
+        });
+        let collections = Arc::new(UntilDispatch(executor.clone(), users_schema()));
+        let (address, server) =
+            server_with_schema(&edge, &scope, executor.clone(), collections).await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut client).await;
+        let alter =
+            "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+        assert_eq!(statement(&mut client, alter).await.0, b"CZ");
+        send(
+            &mut client,
+            &message(
+                b'Q',
+                b"DELETE FROM Users WHERE name = 'Ada' RETURNING name\0",
+            ),
+        )
+        .await;
+        assert_eq!(receive(&mut client).await.0, b'T');
+        let (tag, row) = receive(&mut client).await;
+        assert_eq!(tag, b'D');
+        assert_eq!(&row[6..], b"Ada");
+        assert_eq!(receive(&mut client).await, (b'C', b"DELETE 1\0".to_vec()));
+        assert_eq!(receive(&mut client).await.0, b'Z');
+        let (_, step) = executor.cascade.as_ref().unwrap();
+        assert_eq!(step.load(Ordering::SeqCst), 5);
+        drop(client);
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// Drive the real SQL handler through a failure on the second row's
+/// existence check. Every issued operation must share the batch handle.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.values_batch")]
+fn failed_upsert_batch_never_commits_its_prefix() {
+    #[derive(Clone, Copy, Default, PartialEq)]
+    enum Failure {
+        #[default]
+        Lookup,
+        DenyLookup,
+        RefuseLookup,
+        RefuseNode,
+        RefuseRetry,
+        DenyMutation,
+        DenyRetry,
+        Conflict,
+        Exhausted,
+        Commit,
+    }
+    use Failure::*;
+
+    #[derive(Clone, Default)]
+    struct Batch {
+        owner: String,
+        failure: Failure,
+        calls: Arc<AtomicUsize>,
+        discarded: Arc<AtomicBool>,
+        abandoned: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl QueryExecutor for Batch {
+        async fn execute_atomic(
+            &self,
+            context: defra_core::RequestContext,
+            operation: query::executor::AtomicOperation,
+        ) -> query::Result<serde_json::Value> {
+            assert_eq!(context.identity(), Some(self.owner.as_str()));
+            let result = operation(Arc::new(self.clone())).await;
+            if self.failure == RefuseRetry {
+                assert!(result.is_err());
+                return Err(query::QueryError::access_refused("retry access refused"));
+            }
+            if self.failure == DenyRetry {
+                assert!(result.is_err());
+                return Err(query::QueryError::permission_denied(
+                    "retry authorization expired",
+                ));
+            }
+            let result = result?;
+            assert_eq!(result, serde_json::Value::Null);
+            Err(match self.failure {
+                Conflict => query::QueryError::transaction_conflict("commit conflict"),
+                Exhausted => {
+                    query::QueryError::transaction_retry_exhausted("retry attempts exhausted")
+                }
+                Commit => query::QueryError::execution("commit refused"),
+                _ => panic!("a failed operation must not reach commit"),
+            })
+        }
+
+        async fn execute(&self, request: QueryRequest) -> QueryResponse {
+            assert_eq!(request.context.identity(), Some(self.owner.as_str()));
+            assert_eq!(request.identity.as_ref().unwrap().to_string(), self.owner);
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            match call {
+                0 => {
+                    assert!(request.query.contains("Users") && !request.query.contains("add_"));
+                    QueryResponse::success(serde_json::json!({"Users": []}))
+                }
+                1 if self.failure == DenyMutation => {
+                    QueryResponse::error(query::QueryResponseError::from_query_error(
+                        query::QueryError::permission_denied("mutation refused"),
+                    ))
+                }
+                1 => {
+                    assert!(request.query.contains("add_Users"));
+                    QueryResponse::success(serde_json::json!({"add_Users": [{"name":"Ada"}]}))
+                }
+                2 if self.failure == RefuseLookup => {
+                    QueryResponse::error(query::QueryResponseError::from_query_error(
+                        query::QueryError::access_refused("lookup access refused"),
+                    ))
+                }
+                2 if self.failure == RefuseNode => QueryResponse::error(
+                    "not authorized to perform operation. Permission: get-collection",
+                ),
+                2 if self.failure == DenyLookup => {
+                    QueryResponse::error(query::QueryResponseError::from_query_error(
+                        query::QueryError::permission_denied("lookup refused"),
+                    ))
+                }
+                2 if matches!(self.failure, Commit | Exhausted | Conflict) => {
+                    QueryResponse::success(serde_json::json!({"Users": [{"name":"Bob"}]}))
+                }
+                2 => QueryResponse::error("second lookup failed"),
+                _ => panic!("unexpected query after the second lookup"),
+            }
+        }
+
+        async fn execute_in_txn(
+            &self,
+            request: QueryRequest,
+            handle: &TransactionHandle,
+        ) -> QueryResponse {
+            assert_eq!(handle.as_str(), "batch");
+            self.execute(request).await
+        }
+
+        async fn begin_txn(&self, _: bool) -> query::Result<TransactionHandle> {
+            assert_eq!(
+                defra_core::RequestContext::ambient().identity(),
+                Some(self.owner.as_str())
+            );
+            Ok(TransactionHandle::new("batch".to_owned()))
+        }
+
+        async fn commit_txn(&self, _: &TransactionHandle) -> query::Result<()> {
+            assert!(self.failure == Commit);
+            assert_eq!(
+                defra_core::RequestContext::ambient().identity(),
+                Some(self.owner.as_str())
+            );
+            Err(query::TransactionError::execution("commit refused").into())
+        }
+
+        async fn discard_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
+            assert_eq!(handle.as_str(), "batch");
+            assert_eq!(
+                defra_core::RequestContext::ambient().identity(),
+                Some(self.owner.as_str())
+            );
+            assert!(!self.discarded.swap(true, Ordering::SeqCst));
+            Ok(())
+        }
+
+        fn abandon_txn(&self, _: &TransactionHandle) {
+            assert!(!self.abandoned.swap(true, Ordering::SeqCst));
+        }
+
+        async fn schema(&self) -> query::Result<String> {
+            Ok(String::new())
+        }
+    }
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        for (explicit, failure, single) in [
+            (false, Lookup, false),
+            (false, DenyRetry, false),
+            (false, DenyLookup, false),
+            (false, RefuseLookup, false),
+            (true, RefuseLookup, false),
+            (false, RefuseNode, false),
+            (true, RefuseNode, false),
+            (false, RefuseRetry, false),
+            (false, DenyMutation, false),
+            (false, Conflict, false),
+            (false, Exhausted, false),
+            (true, Lookup, false),
+            (false, Commit, false),
+            (true, Commit, false),
+            (false, Commit, true),
+        ] {
+            let fail_commit = matches!(failure, Commit | Exhausted | Conflict);
+            let scope = edge.scope();
+            let (signer, did, now) = alice();
+            let batch = Arc::new(Batch {
+                owner: did.clone(),
+                failure,
+                ..Batch::default()
+            });
+            let (address, server) = real_server(&edge, &scope, batch.clone()).await;
+            let token = token_expiring_at(&signer, &address.to_string(), now + 300);
+            let (mut client, _, _) = login(address, &did, &token).await;
+            if explicit {
+                assert_eq!(statement(&mut client, "BEGIN").await.0, b"CZ");
+            }
+            let sql = if single {
+                "INSERT INTO Users (name) VALUES ('Ada') ON CONFLICT (name) DO UPDATE SET name = 'A'"
+            } else {
+                "INSERT INTO Users (name) VALUES ('Ada'), ('Bob') ON CONFLICT (name) DO NOTHING"
+            };
+            let (kinds, error) = statement(&mut client, sql).await;
+            let (kinds, error) = if explicit && fail_commit {
+                assert_eq!(kinds, b"CZ");
+                statement(&mut client, "COMMIT").await
+            } else {
+                (kinds, error)
+            };
+            assert_eq!(kinds, b"EZ");
+            let (code, message) = match failure {
+                DenyRetry => {
+                    assert!(!String::from_utf8_lossy(&error).contains("second lookup failed"));
+                    ("C42501", "retry authorization expired")
+                }
+                DenyLookup => ("C42501", "lookup refused"),
+                RefuseLookup => ("C42501", "lookup access refused"),
+                RefuseNode => ("C42501", "not authorized to perform operation. Permission: get-collection"),
+                RefuseRetry => ("C42501", "retry access refused"),
+                DenyMutation => ("C42501", "mutation refused"),
+                Conflict => ("C40001", "commit conflict"),
+                Exhausted => ("C40001", "retry attempts exhausted"),
+                Commit => {
+                    if explicit {
+                        assert!(String::from_utf8_lossy(&error).contains("transaction closed after failed commit: "));
+                    }
+                    ("CXX000", "commit refused")
+                }
+                Lookup => ("CXX000", "second lookup failed"),
+            };
+            assert!(error.split(|b| *b == 0).any(|field| field == code.as_bytes()), "{:?}", String::from_utf8_lossy(&error));
+            assert!(String::from_utf8_lossy(&error).contains(message));
+            if fail_commit {
+                assert_eq!(statement(&mut client, "SELECT 1").await.0, b"TDCZ");
+            } else if explicit {
+                let (kinds, error) = statement(&mut client, "SELECT name FROM Users").await;
+                assert_eq!(kinds, b"EZ");
+                assert!(error.split(|b| *b == 0).any(|field| field == b"C25P02"));
+                assert_eq!(statement(&mut client, "COMMIT").await.1, b"ROLLBACK\0");
+            }
+            assert_eq!(batch.calls.load(Ordering::SeqCst), if single || failure == DenyMutation { 2 } else { 3 });
+            assert_eq!(batch.discarded.load(Ordering::SeqCst), explicit && !fail_commit);
+            assert_eq!(batch.abandoned.load(Ordering::SeqCst), explicit && fail_commit);
+            drop(client);
+            scope.close();
+            assert!(scope.drain(LIMIT).await.is_complete());
+            assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+        }
+    })
+    .unwrap();
 }
 
 /// Logs in to `address` as `did` with `token`, then runs one statement: the
@@ -721,7 +1224,7 @@ fn cascade_commit_conflict_is_reported_without_retry() {
     edge.block_on(async {
         let scope = edge.scope();
         let executor = Arc::new(GatedExecutor {
-            cascade_step: Some(AtomicUsize::new(0)),
+            cascade: Some((CascadeCase::CommitConflict, AtomicUsize::new(0))),
             ..GatedExecutor::released()
         });
         let (address, server) = real_server(&edge, &scope, executor.clone()).await;
@@ -737,14 +1240,8 @@ fn cascade_commit_conflict_is_reported_without_retry() {
         assert!(fields.clone().any(|field| field == b"CXX000"));
         assert!(fields.clone().any(|field| field == b"SERROR"));
         assert!(fields.any(|field| field == b"Mtransaction conflict: concurrent parent write"));
-        assert_eq!(
-            executor
-                .cascade_step
-                .as_ref()
-                .unwrap()
-                .load(Ordering::SeqCst),
-            5
-        );
+        let (_, step) = executor.cascade.as_ref().unwrap();
+        assert_eq!(step.load(Ordering::SeqCst), 5);
         assert!(executor.abandoned.load(Ordering::SeqCst));
         drop(client);
         scope.close();
@@ -1004,7 +1501,7 @@ fn bind_requires_exact_prepared_arity() {
 
         send(&mut client, &parse_message("one", "SELECT $1", &[])).await;
         assert_eq!(
-            timeout(LIMIT, next_message(&mut client))
+            timeout(LIMIT, receive(&mut client))
                 .await
                 .expect("the server answers the Parse")
                 .0,

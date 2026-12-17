@@ -31,6 +31,7 @@ use document::Document;
 use lens::{TargetedHistoryLink, TransformStore};
 use query::runner::{DocFetcher, FetchByIdsResult};
 
+use crate::collection::provider::TxnCollectionProvider;
 use crate::database::DB;
 use crate::txn::held::Held;
 use crate::txn::{DbTxn, LentTxn};
@@ -494,6 +495,16 @@ impl DocFetcher for LensedDocFetcher {
             .acpstore()
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
         Ok(provider.transaction_outbox(&view, txn.owed_staged()))
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn transaction_collection_provider(
+        &self,
+    ) -> query::error::Result<Option<Arc<dyn query::CollectionProvider>>> {
+        Ok(Some(Arc::new(TxnCollectionProvider::new(
+            self.db.clone(),
+            &self.shared_txn()?,
+        ))))
     }
 
     async fn transaction_collection(
