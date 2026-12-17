@@ -64,6 +64,9 @@ impl Node {
                         identity::IdentityKeyType::Secp256r1 => {
                             defra_core::signing::SigningKeyType::Secp256r1
                         }
+                        identity::IdentityKeyType::MlDsa65 => {
+                            defra_core::signing::SigningKeyType::MlDsa65
+                        }
                         other => {
                             return Err(Error::InvalidIdentity(format!(
                                 "unsupported identity key type for node signing: {}",
@@ -88,7 +91,8 @@ impl Node {
         let mut db_options = db::DbOptions::new()
             .with_max_txn_retries(config.datastore.max_txn_retries)
             .with_vector_memory_budget(config.datastore.vector_memory_budget)
-            .with_pool(pool.clone());
+            .with_pool(pool.clone())
+            .with_development(config.development);
         if let Some(identity) = node_identity.as_ref() {
             db_options = db_options.with_node_identity_arc(identity.clone());
             info!("Database configured with node identity");
@@ -194,17 +198,15 @@ impl Node {
 
         // Populate the manage-channel serve deps now that the controller exists;
         // until this fires the event loop drops inbound manage requests rather
-        // than serving them. The NAC manager gates authorization.
+        // than serving them. The controller's core checks each op's node access.
         if let (Some(hooks), Some(controller), Some(correlator), Some(query_correlator)) = (
             p2p_setup.manage_hooks.as_ref(),
             p2p_setup.manage_controller.as_ref(),
             p2p_setup.manage_correlator.as_ref(),
             p2p_setup.manage_query_correlator.as_ref(),
         ) {
-            let nac = Arc::clone(&nac.manager);
             let _ = hooks.set(defra_p2p_adapter::manage::hooks::ManageHooks {
                 ops: controller.clone(),
-                nac,
                 correlator: correlator.clone(),
                 query_correlator: query_correlator.clone(),
             });
@@ -295,13 +297,12 @@ impl Node {
         let query_setup = Self::setup_query_runner(
             database.clone(),
             config,
-            user_did.as_ref(),
             acp_setup.document_acp.clone(),
-            nac.configured.then(|| Arc::clone(&nac.adapter)),
             p2p_setup.mutator.clone(),
             p2p_setup.txn_broadcaster.clone(),
             p2p_setup.se_transport.take(),
-        );
+        )
+        .await?;
 
         let txn_cleanup_task = if config.api.transaction_idle_timeout > 0 {
             if config.api.transaction_cleanup_interval == 0 {
@@ -361,25 +362,23 @@ impl Node {
             .map(|gate| database.start_refused_create_cleanup(gate));
         let owed_drainer = acp_setup.owed_gate.map(|gate| {
             workers::spawn_background(Some(pool), "acp::redrive_owed", move || async move {
-                match gate.redrive_owed().await {
-                    Ok(report) if report.settled > 0 => info!(
-                        settled = report.settled,
-                        failed = report.failed,
-                        "Settled ACP registrations owed from a previous run"
-                    ),
-                    Ok(_) => {}
-                    Err(error) => tracing::warn!(
-                        %error,
-                        "Could not read owed ACP registrations; their documents stay readable only by their creators"
-                    ),
-                }
                 acp::drain_owed_changes(gate).await;
             })
         });
 
+        let compiled_query_sharing =
+            match (&p2p_setup.application_topics, &query_setup.compiled_queries) {
+                (Some(topics), Some(queries)) => queries.share().map(|ends| {
+                    defra_p2p_adapter::spawn_compiled_query_sharing(topics.clone(), ends, edge)
+                }),
+                _ => None,
+            };
+
         Ok(ServerSetup {
             database,
             p2p_tasks: p2p_setup.p2p_tasks,
+            compiled_queries: query_setup.compiled_queries,
+            compiled_query_sharing,
             downsample_task,
             vector_rebuild_task,
             deferred_index_task,

@@ -12,8 +12,7 @@
 //! the node makes after losing, which meets the winner's entry. The CLI prints
 //! no error code, so the refusal is checked by its text.
 
-use crate::support;
-use defra_harness::{DefraClient, TestCluster};
+use crate::support::{self, DefraClient, TestCluster};
 use serde_json::Value;
 
 const UNIQUE: &str = "type User { name: String @index(unique: true) age: Int }";

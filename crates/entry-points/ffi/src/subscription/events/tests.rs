@@ -165,6 +165,7 @@ fn an_action_execution_carries_its_execution() {
         subject: "doc".into(),
         status: defra_core::ActionStatus::ERRORED,
         reason: "failed".into(),
+        pending: None,
     };
     let event = super::event_json(&events::Message::action_execution(execution.clone()));
     assert_eq!(event["name"], "action-execution", "{event}");

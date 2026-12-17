@@ -11,6 +11,11 @@ use vera_embedded::{
     SignedAdministrativeRequest,
 };
 
+#[path = "hosted_node/backup_owed.rs"]
+mod backup_owed;
+#[path = "hosted_node/backup_owed_rpc.rs"]
+mod backup_owed_rpc;
+
 const DEPLOYMENT: u64 = 9404;
 const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 const POLICY: &str = "\
@@ -92,7 +97,7 @@ async fn once_the_node_stops_the_provider_verifies_no_new_decision() {
 
     // The owner was admitted a moment ago. With the node gone the provider
     // has nothing to verify a decision against and reads none. What document
-    // ACP may still repeat from memory is `stopped_node_decisions.rs`'s.
+    // ACP may still repeat from memory is covered by the Vera trust period scenario.
     assert!(provider
         .verify_access(&policy, "document", "first", "read", &owner)
         .await

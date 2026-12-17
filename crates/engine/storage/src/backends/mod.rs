@@ -17,5 +17,8 @@ pub mod test_suite;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use regolith::start_pool;
-pub use regolith::{with_worker_io, RegolithStore, RegolithStoreOptions, RegolithTxn, WorkerIo};
+pub use regolith::{
+    with_worker_io, MemoryBudget, RegolithStore, RegolithStoreOptions, RegolithTxn, StoreProfile,
+    StoreTuning, WorkerIo, MIN_STORE_MEMORY_BUDGET,
+};
 pub use shared::{DurabilityMode, TransactionStatsHandle, TransactionStatsSnapshot};

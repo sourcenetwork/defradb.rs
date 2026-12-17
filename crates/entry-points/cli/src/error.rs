@@ -129,6 +129,9 @@ pub enum Error {
     #[error("invalid ACP type: {0}")]
     InvalidAcpType(String),
 
+    #[error(transparent)]
+    SigningOffInVeraMode(#[from] defra_core::signing_mode::SigningOffInVeraMode),
+
     #[error("storage error: {0}")]
     Storage(#[from] storage::Error),
 
@@ -144,6 +147,9 @@ pub enum Error {
     #[error("crypto error: {0}")]
     Crypto(#[from] crypto::Error),
 
+    #[error("{0}")]
+    CompiledQueries(#[from] db::Error),
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
@@ -152,6 +158,16 @@ pub enum Error {
 
     #[error("signal handling error: {0}")]
     Signal(String),
+
+    #[error("failed to serve the hub diagnostics on {address}: {source}")]
+    HubDiagnosticsBind {
+        address: std::net::SocketAddr,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("purge stopped the node without wiping it: {0}")]
+    PurgeTeardown(String),
 
     #[error("JSON serialization error: {0}")]
     JsonSerialization(#[from] serde_json::Error),
@@ -166,6 +182,10 @@ pub enum Error {
         "incomplete TLS configuration: both pubkey_path and privkey_path must be set, or neither"
     )]
     IncompleteTlsConfig,
+    #[error(
+        "incomplete TLS configuration: both --ws-tls-cert and --ws-tls-key must be set, or neither"
+    )]
+    IncompleteHubTls,
 
     #[error("keyring error: {0}")]
     Keyring(String),

@@ -3,9 +3,8 @@
 //! Queries read a document through the lenses between its stored version and
 //! the active one, but a merge indexes the values it stores. When those
 //! versions differ across a lens, the entries may not describe what queries
-//! read, so the merge owes the collection a reindex in its own transaction:
-//! until the rebuild settles, no index answers queries and they scan; the
-//! rebuild migrates the document to the active version and indexes it again.
+//! read, so the merge owes the collection a reindex in its own transaction.
+//! The rebuild indexes the values seen through the active version's lenses.
 //! The post-commit callback requests settlement; maintenance and open retry debt.
 
 use std::borrow::Cow;
@@ -19,11 +18,14 @@ use super::*;
 use crate::definition::lens::build_collection_history;
 use crate::definition::migration::owe_reindex;
 
-/// The part of a stored definition that says whether it has indexes.
+/// Only the lists `IndexManager::from_collection` rebuilds. Vector indexes
+/// are in `Indexes`; encrypted indexes are maintained separately.
 #[derive(Deserialize)]
 struct StoredIndexes {
     #[serde(rename = "Indexes", default)]
     indexes: Option<Vec<IgnoredAny>>,
+    #[serde(rename = "FullTextIndexes", default)]
+    fulltext_indexes: Option<Vec<IgnoredAny>>,
 }
 
 /// The parts of a stored definition its place in the version history needs.
@@ -49,9 +51,8 @@ where
     })
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Owes `collection`'s collection a reindex, in the merge's transaction,
@@ -90,10 +91,12 @@ where
             && collection.definition_wire() == Some(&active_definition[..]))
         .then(|| collection.schema());
         let indexed = match known_active {
-            Some(active) => !active.indexes.is_empty(),
-            None => decode::<StoredIndexes>(active_version, &active_definition)?
-                .indexes
-                .is_some_and(|indexes| !indexes.is_empty()),
+            Some(active) => !active.indexes.is_empty() || !active.fulltext_indexes.is_empty(),
+            None => {
+                let active = decode::<StoredIndexes>(active_version, &active_definition)?;
+                active.indexes.is_some_and(|list| !list.is_empty())
+                    || active.fulltext_indexes.is_some_and(|list| !list.is_empty())
+            }
         };
         if !indexed {
             return Ok(false);

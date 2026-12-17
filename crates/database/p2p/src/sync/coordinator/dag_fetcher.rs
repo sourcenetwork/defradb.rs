@@ -37,7 +37,7 @@ use crate::sync::manager::SyncEvent;
 use crate::sync::manager::{FetchCompletion, SyncDiagnostics};
 use crate::transport::{FetchFailureCause, P2PTransport, PeerId};
 
-const SELECTIVE_FETCH_BATCH_SIZE: usize = 2048;
+pub(crate) const SELECTIVE_FETCH_BATCH_SIZE: usize = 2048;
 /// Outer owner watchdog for a transport block-sync response.
 ///
 /// pinc bounds a CAR fetch at its block sync timeout, 30 seconds by default.
@@ -165,6 +165,27 @@ where
     B: Blockstore + 'static,
     T: P2PTransport,
 {
+    // Local work decides what the first network attempt asks for. It must not
+    // hold the source peer's reservation or a global fetch permit: a slow disk
+    // walk would otherwise delay every other root from that peer.
+    drop(context.take_peer_permit());
+    let local = local_missing_links(blockstore.as_ref(), &root_cid, &diagnostics).await;
+    if let Some((root_data, missing)) = local.as_ref() {
+        if missing.as_ref().is_some_and(Vec::is_empty) {
+            emit_dag_ready(&event_tx, root_cid, &context, root_data).await;
+            return (FetchTaskEnd::Settled, AttemptSample::Complete);
+        }
+        let haves = root_haves(blockstore.as_ref(), root_data, context.haves()).await;
+        context = context.with_haves(haves);
+    }
+    // The walk just taken names the whole DAG, so it is the evidence for
+    // providers outside the resident window — one walk serves discovery and
+    // the fetch, and no stale dispatch result is trusted.
+    if let Some((_, Some(walk))) = local.as_ref() {
+        for peer in context.providers_for(walk) {
+            context = context.with_discovered_provider(peer);
+        }
+    }
     let health = limiter.provider_health();
     let stats = transport.fetch_stats().await.unwrap_or_default();
     let ranking = health.rank(context.providers(), &stats, Instant::now());
@@ -179,21 +200,6 @@ where
         is_explicit_replicator = context.is_explicit_replicator,
         "Starting DAG fetch (CAR-first, selective block fallback)"
     );
-
-    // Local work decides what the first network attempt asks for. It must not
-    // hold the source peer's reservation or a global fetch permit: a slow disk
-    // walk would otherwise delay every other root from that peer.
-    drop(context.take_peer_permit());
-    let local = local_missing_links(blockstore.as_ref(), &root_cid, &diagnostics).await;
-    if let Some((root_data, missing)) = local.as_ref() {
-        if missing.as_ref().is_some_and(Vec::is_empty) {
-            emit_dag_ready(&event_tx, root_cid, &context, root_data).await;
-            return (FetchTaskEnd::Settled, AttemptSample::Complete);
-        }
-        let haves = root_haves(blockstore.as_ref(), root_data, context.haves()).await;
-        context = context.with_haves(haves);
-    }
-
     // A durable provider identity is reconnectable, not continuously
     // connected. When every qualified provider is temporarily unavailable,
     // leave the obligation with the authoritative per-root retry clock. This
@@ -514,61 +520,6 @@ where
                 "Failed to list connected peers for DAG fetch alternates; fetching from source peer only"
             );
             Vec::new()
-        }
-    }
-}
-
-/// Connected peers, then the peers whose service record says they hold
-/// `collection_id`.
-pub(crate) async fn alternate_providers<T>(
-    transport: &T,
-    root_cid: &Cid,
-    collection_id: &str,
-    source_peer: &PeerId,
-) -> Vec<PeerId>
-where
-    T: P2PTransport,
-{
-    let mut providers = connected_alternate_providers(transport, root_cid).await;
-    add_collection_providers(transport, collection_id, source_peer, &mut providers).await;
-    providers
-}
-
-/// Appends the peers whose service record says they hold `collection_id`,
-/// after the ones already listed: the rotation tries them in order, so a
-/// node we would have to dial is asked only once the others fail. The best
-/// of them takes the last alternate slot the fetch context keeps, so a
-/// well-connected node still reaches one.
-pub(crate) async fn add_collection_providers<T>(
-    transport: &T,
-    collection_id: &str,
-    source_peer: &PeerId,
-    providers: &mut Vec<PeerId>,
-) where
-    T: P2PTransport,
-{
-    if collection_id.is_empty() {
-        return;
-    }
-    let records = transport
-        .collection_providers(collection_id)
-        .await
-        .unwrap_or_default();
-    let slot = crate::sync::pending_store::MAX_PENDING_DAG_ALTERNATE_PROVIDERS - 1;
-    if let Some(best) = records.iter().find(|peer| *peer != source_peer) {
-        providers.retain(|peer| peer != source_peer);
-        if providers
-            .iter()
-            .position(|peer| peer == best)
-            .is_none_or(|index| index >= slot)
-        {
-            providers.retain(|peer| peer != best);
-            providers.insert(slot.min(providers.len()), best.clone());
-        }
-    }
-    for peer in records {
-        if !providers.contains(&peer) {
-            providers.push(peer);
         }
     }
 }

@@ -48,7 +48,8 @@ where
         // it is not the explicit-replicator handshake. In particular, a
         // configured relay must not confer its merge authorization on a
         // different origin principal carried by the envelope.
-        if !self.gate_arrival(&message).await {
+        // Gossip has no reply: a head refused for good is dropped and counted.
+        if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
             return Ok(());
         }
         let outcome = if recovery_source.as_str() == propagation_source.as_str() {
@@ -67,11 +68,20 @@ where
         };
         // Gossip has no reply for a capacity nack and the origin never
         // re-announces, so the refusal is kept durably instead (#2489).
+        // An inconclusive admission lookup loses the head just as a refusal
+        // does: gossip has no reply and the origin never re-announces.
         match outcome {
-            Err(Error::PendingDagCapacity { .. }) => {
-                self.manager
+            Err(
+                error @ (Error::PendingDagCapacity { .. } | Error::PendingDagLookupInconclusive),
+            ) => {
+                let retained = self
+                    .manager
                     .defer_gossip_head(&message, recovery_source.as_str())
-                    .await
+                    .await?;
+                if !retained && matches!(error, Error::PendingDagLookupInconclusive) {
+                    return Err(error);
+                }
+                Ok(())
             }
             other => other,
         }
@@ -91,12 +101,17 @@ where
         let kept = match self.authorize_gossip_hint(&propagation_source, &message, &topic) {
             // A head the receive gate refuses is not stored, kept or counted.
             Ok(None) => Ok(()),
-            Ok(Some(_)) if !self.gate_arrival(&message).await => Ok(()),
-            Ok(Some(recovery_source)) => {
-                self.manager
-                    .defer_gossip_head(&message, recovery_source.as_str())
-                    .await
+            Ok(Some(_))
+                if self.arrival_refusal(&message).await.is_some()
+                    || !self.gate_arrival(&message).await =>
+            {
+                Ok(())
             }
+            Ok(Some(recovery_source)) => self
+                .manager
+                .defer_gossip_head(&message, recovery_source.as_str())
+                .await
+                .map(|_| ()),
             Err(error) => Err(error),
         };
         if let Err(error) = kept {
@@ -124,7 +139,7 @@ where
             return;
         };
         // A head the receive gate refuses was never owed, so it is no drop.
-        if !self.gate_arrival(&message).await {
+        if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
             return;
         }
         let _ = self

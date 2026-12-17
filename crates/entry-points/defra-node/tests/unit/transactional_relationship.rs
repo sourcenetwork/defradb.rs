@@ -227,15 +227,17 @@ fn revoking_node_relationship_authority_conflicts_with_pending_grant() {
                 )
                 .await
                 .map_err(crate::Error::NacInit)?;
-            // The reader whose view the test checks reads documents.
-            manager
-                .add_permission_grant(
-                    &nac_owner_copy,
-                    &Did::new(READER).unwrap(),
-                    acp::NodePermission::DocumentRead,
-                )
-                .await
-                .map_err(crate::Error::NacInit)?;
+            // The reader whose view the test checks queries the collection,
+            // which needs `get-collection` as in Go, and reads documents.
+            for permission in [
+                acp::NodePermission::CollectionGet,
+                acp::NodePermission::DocumentRead,
+            ] {
+                manager
+                    .add_permission_grant(&nac_owner_copy, &Did::new(READER).unwrap(), permission)
+                    .await
+                    .map_err(crate::Error::NacInit)?;
+            }
             Ok(())
         })
         .await

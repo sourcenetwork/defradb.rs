@@ -31,14 +31,22 @@ pub struct State {
     pub subscriptions: crate::actions::Subscriptions,
     /// Stream-protocol streams the test keeps open across actions.
     pub streams: crate::actions::stream::KeptStreams,
+    /// Application topic subscriptions the test keeps across actions.
+    pub topics: crate::actions::topic::KeptTopics,
     /// `defradb hub` processes by name, with the rootdir each keeps across
     /// a stop.
     pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
+    /// Root-only pushers kept connected for the rest of the test.
+    pub pushers: crate::actions::KeptPushers,
     /// How many nodes the test has started, Go's next node index.
     pub go_nodes_started: u64,
     /// The Vera node the test's nodes share for document ACP, once a
     /// `NewNode { isDocumentAcpTest }` started it.
     pub vera: Option<Arc<crate::shared_vera::SharedVera>>,
+    pub vera_name: Option<String>,
+    /// The radio the test's nodes with local links are devices on, once a
+    /// `NewNode { localLinks }` made it.
+    pub radio: Option<Arc<defra_node::defra_pinc::MemoryRadio>>,
 }
 
 /// The transactions a test has begun. Shared by every clone of the state, and
@@ -211,9 +219,9 @@ impl State {
         if self.client_type() != ClientType::GoHttp || !spec.network {
             return Ok(());
         }
-        let rust = spec.needs_rust_node();
+        let rust = spec.runs_rust_under_go_http();
         let mixed = self.nodes.0.iter().any(|(other, slot)| {
-            other != name && slot.spec.network && slot.spec.needs_rust_node() != rust
+            other != name && slot.spec.network && slot.spec.runs_rust_under_go_http() != rust
         });
         match mixed {
             true => Err(Failure::unsupported(format!(
@@ -221,6 +229,19 @@ impl State {
                  and libp2p do not reach each other"
             ))),
             false => Ok(()),
+        }
+    }
+
+    /// Takes running node `name` out of the test without stopping it; its
+    /// spec stays, so it can be started again.
+    pub fn take_running(&mut self, name: &str) -> Option<Arc<TestNode>> {
+        self.nodes.0.get_mut(name)?.node.take()
+    }
+
+    /// Running node `name` is now `node`, as when a process node restarts.
+    pub fn replace_running(&mut self, name: &str, node: TestNode) {
+        if let Some(slot) = self.nodes.0.get_mut(name) {
+            slot.node = Some(Arc::new(node));
         }
     }
 
@@ -314,6 +335,12 @@ impl State {
         Ok(())
     }
 
+    /// The merge hold node `name` was started with, running or stopped.
+    pub fn merge_hold(&self, name: &str) -> Option<Arc<crate::merge_hold::MergeHold>> {
+        self.slot(name)
+            .and_then(|slot| slot.spec.merge_hold.clone())
+    }
+
     /// Restart node `name`: start it again when it is stopped; stop and start
     /// it when it keeps its data; leave an in-memory node as it is, as Go's
     /// harness does.
@@ -368,6 +395,7 @@ impl State {
             signing: None,
             txn: self.context(txn).txn(),
             origin: None,
+            collection_version: None,
         }
     }
 
@@ -587,7 +615,16 @@ impl TestCase {
                 _ => None,
             })
             .collect();
+        let process = self.actions().iter().any(starts_process);
         for client_type in clients {
+            // A node in a process of its own is reached over HTTP.
+            let client_type = match (process, client_type) {
+                (true, ClientType::InProcess) => ClientType::RustHttp,
+                (_, other) => other,
+            };
+            if let Some(reason) = first_unsupported(&actions, client_type) {
+                panic!("unsupported op: {reason}");
+            }
             let actions = client_type.apply(&actions);
             let state = State {
                 action_gate_nodes: action_gate_nodes.clone(),
@@ -595,6 +632,44 @@ impl TestCase {
             };
             drop(testo::action::execute(state, &actions));
         }
+    }
+}
+
+/// Whether `action` starts a node in a process of its own, looking inside
+/// `Parallel` groups too.
+fn starts_process(action: &Actions) -> bool {
+    match action {
+        Actions::NewNode(node) => node.process.is_some(),
+        Actions::Parallel(group) => group.actions.iter().any(starts_process),
+        _ => false,
+    }
+}
+
+/// The `unsupported op` reason of the first step in `actions` that no node
+/// can run under `client_type`, so the test stops before running setup that
+/// can only end there. Each reason comes from the action's own check.
+fn first_unsupported(
+    actions: &[ActionInstance<Actions>],
+    client_type: ClientType,
+) -> Option<String> {
+    actions.iter().find_map(|instance| match instance {
+        ActionInstance::Sync(action) | ActionInstance::Async(action) => {
+            unsupported_action(action, client_type)
+        }
+    })
+}
+
+fn unsupported_action(action: &Actions, client_type: ClientType) -> Option<String> {
+    match action {
+        Actions::Benchmark(_) => {
+            crate::actions::Benchmark::unsupported_under(client_type).map(str::to_owned)
+        }
+        Actions::Request(request) => request.unsupported_everywhere(),
+        Actions::Parallel(parallel) => parallel
+            .actions
+            .iter()
+            .find_map(|child| unsupported_action(child, client_type)),
+        _ => None,
     }
 }
 

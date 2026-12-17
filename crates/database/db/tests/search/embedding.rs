@@ -16,6 +16,7 @@ fn embedding_with_provider(provider: &str, url: &str, model: &str) -> VectorEmbe
         provider: provider.to_string(),
         template: String::new(),
         url: url.to_string(),
+        max_tokens: None,
     }
 }
 

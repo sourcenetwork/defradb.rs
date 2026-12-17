@@ -10,9 +10,9 @@
 
 use std::sync::Arc;
 
+use acp::nac::NodePermission;
 use async_trait::async_trait;
-use defra_core::Action;
-use futures::channel::oneshot;
+use defra_core::{Action, RequestContext};
 use schema::IndexDescription;
 use serde::{Deserialize, Serialize};
 use storage::corekv::{
@@ -26,7 +26,7 @@ use crate::collection::Collection;
 use crate::database::action::{
     action_executions, delete_action_record, stage_action_failure, ActionExecutionLease,
 };
-use crate::database::spawn::spawn_task;
+use crate::database::spawn::spawn_reported;
 use crate::error::{Error, Result};
 use crate::index::manager::{retire_index_id, IndexType};
 use crate::index::pages::{Page, PAGE_ITEMS};
@@ -71,22 +71,41 @@ pub(super) struct DroppedIndex {
     pub(super) progress: DropProgress,
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Drop the index `index_name` from `collection_name` and delete its
     /// entries. The entries are deleted by a job of its own, so a caller that
     /// stops waiting does not leave them behind. Once the index is out of the
     /// definition the drop succeeds, even if deleting its entries fails.
-    pub async fn drop_index(self: &Arc<Self>, collection_name: &str, index_name: &str) -> Result<()>
-    where
-        S: 'static,
-    {
+    pub async fn drop_index(
+        self: &Arc<Self>,
+        collection_name: &str,
+        index_name: &str,
+    ) -> Result<()> {
+        self.drop_index_inner(None, collection_name, index_name)
+            .await
+    }
+
+    pub(super) async fn drop_index_with_context(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        collection_name: &str,
+        index_name: &str,
+    ) -> Result<()> {
+        self.drop_index_inner(Some(context), collection_name, index_name)
+            .await
+    }
+
+    async fn drop_index_inner(
+        self: &Arc<Self>,
+        context: Option<&RequestContext>,
+        collection_name: &str,
+        index_name: &str,
+    ) -> Result<()> {
         let attempt = DropIndexAttempt {
             db: Arc::clone(self),
             collection_name: collection_name.to_string(),
             index_name: index_name.to_string(),
+            context: context.cloned(),
         };
         let dropped = match self
             .store()
@@ -108,17 +127,14 @@ where
             dropped.progress.index.id,
         );
         self.publish_started_action(&dropped.lease);
-        let (done, outcome) = oneshot::channel();
         let db = Arc::clone(self);
-        spawn_task(self.pool(), "db::index_drop", async move {
-            let _ = done.send(
-                db.remove_dropped_entries(dropped.lease, dropped.collection_id, dropped.progress)
-                    .await,
-            );
-        });
         // The drop stands once its commit lands: a failed removal is logged
         // and kept on the drop record, which the next start finishes.
-        let _ = outcome.await;
+        let _ = spawn_reported(self.pool(), "db::index_drop", async move {
+            db.remove_dropped_entries(dropped.lease, dropped.collection_id, dropped.progress)
+                .await
+        })
+        .await;
         Ok(())
     }
 
@@ -128,15 +144,36 @@ where
     /// returns, so a create right after the drop works from it.
     pub(super) async fn stage_index_drop(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
+        collection_name: &str,
+        index_name: &str,
+    ) -> Result<DroppedIndex> {
+        self.stage_index_drop_inner(txn, None, collection_name, index_name)
+            .await
+    }
+
+    async fn stage_index_drop_inner(
+        &self,
+        txn: &DbTxn,
+        context: Option<&RequestContext>,
         collection_name: &str,
         index_name: &str,
     ) -> Result<DroppedIndex> {
         let systemstore = txn.systemstore()?;
-        let collection = load_collection_from_systemstore_query(&systemstore, collection_name)
+        let loaded = load_collection_from_systemstore_query(&systemstore, collection_name)
             .await
-            .map_err(|error| Error::Other(error.to_string()))?
-            .ok_or_else(|| Error::CollectionNotFound(collection_name.to_string()))?;
+            .map_err(|error| Error::Other(error.to_string()))?;
+        if let Some(context) = context {
+            self.check_collection_or_node_permissions_in_txn(
+                context,
+                txn.acpstore()?,
+                loaded.as_ref().map(|col| col.collection_id()),
+                &[NodePermission::CollectionGet, NodePermission::IndexDelete],
+            )
+            .await?;
+        }
+        let collection =
+            loaded.ok_or_else(|| Error::CollectionNotFound(collection_name.to_string()))?;
         crate::chunk::ensure_admin_changeable(collection.schema())?;
         let mut schema = collection.schema().clone();
         let index = match schema
@@ -330,19 +367,14 @@ where
 }
 
 /// One attempt of [`DB::drop_index`]'s definition change.
-struct DropIndexAttempt<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+struct DropIndexAttempt {
+    db: Arc<DB>,
     collection_name: String,
     index_name: String,
+    context: Option<RequestContext>,
 }
 
-impl<S> RetryAttemptFn for DropIndexAttempt<S>
-where
-    S: Store + 'static,
-{
+impl RetryAttemptFn for DropIndexAttempt {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;
@@ -355,7 +387,12 @@ where
                 ));
             let dropped = self
                 .db
-                .stage_index_drop(&txn, &self.collection_name, &self.index_name)
+                .stage_index_drop_inner(
+                    &txn,
+                    self.context.as_ref(),
+                    &self.collection_name,
+                    &self.index_name,
+                )
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             let (io, callbacks) = txn
@@ -404,6 +441,7 @@ impl Page for DropPage {
                 index_id,
                 after.filter(|_| past),
                 size,
+                None,
             )
             .await?;
         }

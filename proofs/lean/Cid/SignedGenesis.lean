@@ -33,6 +33,8 @@ blocks never share an address), as `proofs/README.md` records.
 Rust owners:
 * crates/database/db/src/block/builder/compute.rs `compute_document_blocks`
   (field blocks signed before their CIDs; the composite signed before its CID).
+* crates/foundation/crypto/src/keys/ml_dsa.rs `MlDsa65PrivateKey::sign`
+  uses FIPS 204 deterministic signing with an empty context.
 * crates/database/db/src/block/builder/mod.rs `derive_doc_id`
   (the ID is `DocID::new_v0` of the genesis CID).
 * crates/database/db/src/block/builder/verified_client_create.rs
@@ -40,7 +42,7 @@ Rust owners:
   create replays only the client's signatures).
 * crates/entry-points/defra-node/src/node_core/execute.rs `NodeCore::execute_verified_graph`
   (refuses a committed `_docID` other than `graph.doc_id()`).
-* crates/surfaces/http/src/client_signed_create.rs `conversation_on_socket`
+* crates/database/db/src/stream/signing/client.rs `converse`
   (the Rust client refuses an out-of-graph wave and a different `_docID`).
 * crates/database/db/src/write/prepare.rs `PreparedCreateBlocks` and
   crates/database/db/src/write/create.rs `compute` (an attempt reuses the
@@ -311,7 +313,7 @@ def nodeCommitted (w : World) (k : Key) (n : Nonce) (version : Nat)
 
 -- Promise: a node attempt commits the prepared ID when it reuses the prepared
 -- blocks, or when it recomputes against the same schema with a signer that
--- ignores its nonce (Ed25519, Secp256k1). A recomputation after a schema
+-- ignores its nonce (Ed25519, Secp256k1, ML-DSA-65). A recomputation after a schema
 -- change is not covered: it commits the ID of the blocks the current schema
 -- gives, which `node_recompute_after_schema_change_moves_id` shows can differ.
 theorem node_commits_precomputed (w : World) (k : Key) (n : Nonce) (version : Nat)

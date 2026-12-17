@@ -16,8 +16,12 @@ pub(super) struct P2PTasks {
 /// Servers and background tasks produced by store/server initialization.
 pub(super) struct ServerSetup {
     /// Closed last: it stops the worker pool, then closes the store.
-    pub database: Arc<db::DB<storage::DynStore>>,
+    pub database: Arc<db::DB>,
     pub p2p_tasks: Option<P2PTasks>,
+    /// Stopped once in-flight requests have drained.
+    pub compiled_queries: Option<db::compiled_queries::CompiledQueries>,
+    /// Shares compiled query shapes with peers; stopped with the compiled queries.
+    pub compiled_query_sharing: Option<edge::Service>,
     pub downsample_task: Option<db::Background>,
     pub vector_rebuild_task: Option<db::Background>,
     pub deferred_index_task: Option<db::Background>,
@@ -43,8 +47,10 @@ pub(super) struct ServerSetup {
 pub struct Node {
     pub(super) config: Config,
     /// The database, whose close stops the worker pool and then the store.
-    pub(super) database: Arc<db::DB<storage::DynStore>>,
+    pub(super) database: Arc<db::DB>,
     pub(super) p2p_tasks: Option<P2PTasks>,
+    pub(super) compiled_queries: Option<db::compiled_queries::CompiledQueries>,
+    pub(super) compiled_query_sharing: Option<edge::Service>,
     pub(super) downsample_task: Option<db::Background>,
     pub(super) vector_rebuild_task: Option<db::Background>,
     pub(super) deferred_index_task: Option<db::Background>,
@@ -76,7 +82,12 @@ pub struct Node {
     /// Stored for future use in request context injection.
     #[allow(dead_code)]
     user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
+    /// Takes `POST /purge` to the run loop.
+    pub(super) purge: Arc<super::purge::CliPurge>,
+    /// What a purge wipes once the node has closed.
+    pub(super) wipe_target: storage::WipeTarget,
     /// The network runtime the node's servers and listeners run on.
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(super) edge: edge::Edge,
 }
 
@@ -98,7 +109,7 @@ impl Node {
     /// persist a 32-byte key on first use; diagnostics require an existing key.
     ///
     /// Errors if the keyring is disabled or the stored key is not 32 bytes.
-    fn load_encryption_key(config: &Config, create: bool) -> Result<[u8; 32]> {
+    pub(super) fn load_encryption_key(config: &Config, create: bool) -> Result<[u8; 32]> {
         use crate::error::Error;
         use keyring::ENCRYPTION_KEY;
 
@@ -243,6 +254,8 @@ impl Node {
     ) -> Result<Self> {
         config.discover_api_certificates();
         config.api.validate()?;
+        #[cfg(feature = "vera")]
+        super::server_acp::require_vera_identity_key(&config, user_identity.as_deref())?;
         // Reject invalid TLS before starting stores or background tasks.
         let tls = if config.api.tls_enabled() {
             Some(
@@ -294,7 +307,7 @@ impl Node {
                 info!("Using in-memory datastore");
                 let options = Self::encryption_options(
                     &config,
-                    storage::RegolithStoreOptions::memory().placed_on(&pool),
+                    store_open_options(&config)?.placed_on(&pool),
                     true,
                 )?;
                 let backend = storage::RegolithStore::open_with_options("memory", options)?;
@@ -328,7 +341,7 @@ impl Node {
                     config.data_path(),
                     Self::encryption_options(
                         &config,
-                        regolith_options(&config).placed_on(&pool),
+                        store_open_options(&config)?.placed_on(&pool),
                         true,
                     )?,
                 )?;
@@ -352,11 +365,21 @@ impl Node {
         }
 
         let (shutdown_tx, shutdown_rx) = mpsc::channel(1);
+        let wipe_target = super::purge::wipe_target(&config)?;
+        let purge = Arc::new(super::purge::CliPurge::new(
+            shutdown_tx.clone(),
+            config.development,
+        ));
+        servers.http_server = servers.http_server.with_purge_arc(purge.clone());
 
         Ok(Self {
+            purge,
+            wipe_target,
             config,
             database: servers.database,
             p2p_tasks: servers.p2p_tasks,
+            compiled_queries: servers.compiled_queries,
+            compiled_query_sharing: servers.compiled_query_sharing,
             downsample_task: servers.downsample_task,
             vector_rebuild_task: servers.vector_rebuild_task,
             deferred_index_task: servers.deferred_index_task,
@@ -381,19 +404,32 @@ impl Node {
     }
 }
 
+/// The options `defradb start` opens its store with: the memory preset with
+/// the tuning over it for `store: memory`, [`regolith_options`] on disk.
+pub(crate) fn store_open_options(config: &Config) -> Result<storage::RegolithStoreOptions> {
+    match config.datastore.store {
+        DatastoreType::Memory => config.datastore.store_options(),
+        DatastoreType::Regolith => regolith_options(config),
+    }
+}
+
 /// Options for the regolith store, with the value-log-file-size flag
 /// applied when the operator set it.
 ///
 /// Go wires `--valuelogfilesize` to Badger's `ValueLogFileSize`. regolith's
 /// nearest equivalent is the compaction output target, so that is where it
 /// lands.
-fn regolith_options(config: &Config) -> storage::RegolithStoreOptions {
-    let mut opts =
-        storage::RegolithStoreOptions::default().with_durability(config.datastore.durability);
+pub(crate) fn regolith_options(config: &Config) -> Result<storage::RegolithStoreOptions> {
+    let mut opts = config
+        .datastore
+        .store_tuning()
+        .options_for_profile(config.datastore.store_profile.into())
+        .map_err(|error| crate::error::Error::InvalidConfig(error.to_string()))?
+        .with_durability(config.datastore.durability);
     if let Some(bytes) = config.datastore.valuelogfilesize {
         opts.engine = opts.engine.target_file_size(bytes);
     }
-    opts
+    Ok(opts)
 }
 
 /// Stores `generated` under `name` unless a key is already there, and returns
@@ -457,7 +493,8 @@ mod valuelogfilesize_tests {
     /// options, not merely land in the config struct.
     #[test]
     fn an_explicitly_set_value_reaches_the_engine() {
-        let opts = regolith_options(&config_with(DatastoreType::Regolith, Some(4 * 1024 * 1024)));
+        let opts =
+            regolith_options(&config_with(DatastoreType::Regolith, Some(4 * 1024 * 1024))).unwrap();
         assert_eq!(opts.engine.get_target_file_size(), 4 * 1024 * 1024);
     }
 
@@ -469,7 +506,60 @@ mod valuelogfilesize_tests {
         let expected = storage::RegolithStoreOptions::default()
             .engine
             .get_target_file_size();
-        let opts = regolith_options(&config_with(DatastoreType::Regolith, None));
+        let opts = regolith_options(&config_with(DatastoreType::Regolith, None)).unwrap();
         assert_eq!(opts.engine.get_target_file_size(), expected);
+    }
+}
+
+#[cfg(test)]
+mod store_tuning_tests {
+    use super::*;
+
+    /// The tuning a config names reaches the options the store opens with,
+    /// on disk and in memory.
+    #[test]
+    fn configured_tuning_reaches_the_store_options() {
+        let mut config = Config::default();
+        config.datastore.memory_budget = Some(64 * 1024 * 1024);
+        config.datastore.block_cache_size = Some(8 * 1024 * 1024);
+        config.datastore.write_buffer_size = Some(2 * 1024 * 1024);
+
+        let on_disk = store_open_options(&config).unwrap();
+        assert_eq!(on_disk.engine.get_block_cache_size(), 8 * 1024 * 1024);
+        assert_eq!(on_disk.engine.get_write_buffer_size(), 2 * 1024 * 1024);
+        assert_eq!(on_disk.engine.get_max_write_buffer_number(), 2);
+
+        config.datastore.store = DatastoreType::Memory;
+        let in_memory = store_open_options(&config).unwrap();
+        assert_eq!(in_memory.engine.get_block_cache_size(), 8 * 1024 * 1024);
+        assert_eq!(in_memory.engine.get_write_buffer_size(), 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn the_profile_reaches_the_on_disk_options() {
+        let mut config = Config::default();
+        config.datastore.store_profile = crate::config::StoreProfile::Embedded;
+        let embedded = storage::RegolithStoreOptions::embedded();
+        let opts = regolith_options(&config).unwrap();
+        assert_eq!(
+            opts.engine.get_write_buffer_size(),
+            embedded.engine.get_write_buffer_size()
+        );
+        assert_eq!(
+            opts.engine.get_block_cache_size(),
+            embedded.engine.get_block_cache_size()
+        );
+    }
+
+    #[test]
+    fn invalid_tuning_is_reported_as_invalid_config() {
+        let mut config = Config::default();
+        config.datastore.memory_budget = Some(1);
+        let error = regolith_options(&config).unwrap_err();
+        assert!(matches!(
+            error,
+            crate::error::Error::InvalidConfig(message)
+                if message.contains("store memory budget 1 bytes is below the minimum")
+        ));
     }
 }

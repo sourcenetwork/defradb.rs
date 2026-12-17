@@ -2,7 +2,8 @@ use async_trait::async_trait;
 use document::Document;
 
 use crate::error::{QueryError, Result};
-use crate::fetcher::{DocFetcher, FetchByIdsResult};
+use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
+use crate::planner::index_selection::IndexScanParams;
 
 pub(super) struct PreparationFetcher<'a> {
     pub base: &'a dyn DocFetcher,
@@ -105,6 +106,23 @@ impl DocFetcher for PreparationFetcher<'_> {
 
     fn scans_validated(&self) -> bool {
         self.base.scans_validated()
+    }
+
+    fn supports_index_queries(&self) -> bool {
+        self.base.supports_index_queries()
+    }
+
+    /// An index in storage does not hold the documents an earlier statement
+    /// staged here, so it owes them: the caller scans instead.
+    async fn get_by_index_scan(
+        &self,
+        collection: &str,
+        params: &IndexScanParams,
+    ) -> Result<IndexScanResult> {
+        if self.shadows(collection) {
+            return Err(QueryError::IndexOwed(collection.to_owned()));
+        }
+        self.base.get_by_index_scan(collection, params).await
     }
 
     async fn stream_all_with_deleted(

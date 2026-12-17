@@ -6,8 +6,7 @@ use crate::error::HttpError;
 use crate::handlers::collection_selector::CollectionSelectorQuery;
 use crate::handlers::txn_header::call_context;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
-use crate::router::{AppState, NodePermission};
+use crate::router::AppState;
 use schema::CollectionVersion;
 
 /// Request body for adding a view (Go-compatible format).
@@ -42,8 +41,6 @@ pub async fn add_view(
     headers: HeaderMap,
     body: Bytes,
 ) -> crate::Result<Json<Vec<CollectionVersion>>> {
-    require_permission(&state, &identity, NodePermission::ViewAdd).await?;
-
     let body: AddViewRequest = required_body(&body)?;
 
     let client = state.require_view()?;
@@ -94,8 +91,6 @@ pub async fn refresh_views(
     query: CollectionSelectorQuery,
     body: Bytes,
 ) -> crate::Result<Json<serde_json::Value>> {
-    require_permission(&state, &identity, NodePermission::ViewRefresh).await?;
-
     let client = state.require_view()?;
     let context = call_context(&identity, &headers)?;
 
@@ -119,8 +114,6 @@ pub async fn gc_downsample_histories(
     identity: ExtractIdentity,
     body: Bytes,
 ) -> crate::Result<Json<serde_json::Value>> {
-    require_permission(&state, &identity, NodePermission::ViewGc).await?;
-
     let names = view_names_from_body(&body)?;
 
     state

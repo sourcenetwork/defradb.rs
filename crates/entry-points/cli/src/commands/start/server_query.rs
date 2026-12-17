@@ -5,29 +5,28 @@ use std::sync::Arc;
 use tracing::info;
 
 use super::node::Node;
-use crate::config::Config;
-use identity::Did;
+use crate::config::{Config, DatastoreType};
+use crate::error::Result;
 
 pub(super) struct QueryRunnerSetup {
     pub(super) runner: Arc<dyn query::executor::QueryExecutor>,
     pub(super) rest_ops: Arc<dyn query::rest::RestOperations>,
-    pub(super) registry: Arc<db::DbTransactionRegistry<storage::DynStore>>,
+    pub(super) compiled_queries: Option<db::compiled_queries::CompiledQueries>,
+    pub(super) registry: Arc<db::DbTransactionRegistry>,
     #[cfg(feature = "postgres")]
     pub(super) collection_provider: Arc<dyn query::CollectionProvider>,
 }
 
 impl Node {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn setup_query_runner(
-        database: Arc<db::DB<storage::DynStore>>,
+    pub(super) async fn setup_query_runner(
+        database: Arc<db::DB>,
         config: &Config,
-        user_did: Option<&Did>,
         document_acp: Arc<dyn acp::DocumentACP>,
-        nac_adapter: Option<Arc<defra_http::nac_adapter::NacAdapter>>,
         mutator: Arc<dyn query::mutator::DocMutator>,
         txn_broadcaster: Option<Arc<dyn db::event::emission::TxnBroadcaster>>,
         se_transport: Option<Arc<dyn query::SeQueryTransport>>,
-    ) -> QueryRunnerSetup {
+    ) -> Result<QueryRunnerSetup> {
         let fetcher = db::LensedAutoCommitFetcher::new(database.clone());
         let registry = Arc::new(match txn_broadcaster {
             Some(b) => db::DbTransactionRegistry::with_broadcaster(database.clone(), b),
@@ -59,26 +58,32 @@ impl Node {
         })
         .with_introspection_cache(config.api.introspection_cache);
 
+        let compiled_queries = if config.api.compiled_queries {
+            let store_dir = match config.datastore.store {
+                DatastoreType::Memory => None,
+                DatastoreType::Regolith => Some(config.data_path()),
+            };
+            let at_rest_key = if config.datastore.at_rest_encryption {
+                Some(Self::load_encryption_key(config, false)?)
+            } else {
+                None
+            };
+            let options = db::compiled_queries::CompiledQueryOptions::for_store(
+                store_dir.as_deref(),
+                Some(config.api.compiled_query_cache_bytes),
+                at_rest_key,
+                false,
+            )
+            .with_sharing(config.api.compiled_query_sharing);
+            let handle = db::compiled_queries::CompiledQueries::start(&database, options).await?;
+            query_runner = query_runner.with_sagax(handle.runtime().clone());
+            Some(handle)
+        } else {
+            None
+        };
+
         if !config.datastore.no_encryption {
             info!("CRDT delta encryption enabled");
-        }
-
-        if let Some(did) = user_did {
-            #[cfg(feature = "vera")]
-            let remote_acp = config.acp.document_type.is_vera();
-            #[cfg(not(feature = "vera"))]
-            let remote_acp = false;
-            if !remote_acp {
-                info!("Query runner configured with default identity for ACP");
-                query_runner = query_runner.with_default_identity(did.clone());
-            }
-        }
-
-        // Queries check the node's NAC once it is configured, by the flag or by
-        // a previous run: one a previous run enabled is enforced without the
-        // flag. A node never configured stays so for the run (no NAC routes).
-        if let Some(adapter) = nac_adapter {
-            query_runner = query_runner.with_nac(adapter as Arc<dyn query::NacChecker>);
         }
 
         if let Some(transport) = se_transport {
@@ -93,12 +98,13 @@ impl Node {
         // once at the edge.
         let runner = query::pooled::PooledExecutor::wrap(runner, database.pool());
 
-        QueryRunnerSetup {
+        Ok(QueryRunnerSetup {
             runner,
+            compiled_queries,
             rest_ops,
             registry,
             #[cfg(feature = "postgres")]
             collection_provider,
-        }
+        })
     }
 }

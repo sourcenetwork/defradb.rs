@@ -45,6 +45,13 @@ pub(crate) async fn call_on(
     max_bytes: usize,
     deadline: Duration,
 ) -> Result<Value, Failure> {
+    #[cfg(feature = "testing")]
+    if method == "vera_sendNativeTx" && transport.rpc.take_submit_failure() {
+        return Err(Failure::Channel(EmbeddedError::Transient {
+            method: method.to_owned(),
+            reason: "node not yet proposing in its new term",
+        }));
+    }
     let params = positional(method, params).map_err(Failure::Channel)?;
     let answer = rpc.request_raw(method, params);
     let result = bounded(&transport.edge, method, deadline, answer)

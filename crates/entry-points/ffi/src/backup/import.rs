@@ -1,7 +1,6 @@
 use std::ffi::c_char;
 use std::fs;
 
-use acp::nac::NodePermission;
 use db::backup::{DbJob, ImportHost};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::{QueryRequest, QueryResponse};
@@ -48,12 +47,7 @@ pub unsafe fn defra_backup_import(
             Some(r) => r,
             None => return DefraResult::error(ERR_INVALID_NODE_HANDLE),
         };
-        let call = try_ffi!(DocumentCall::begin(
-            node_ptr,
-            &CollectionOptions::default(),
-            identity_ptr,
-            NodePermission::DocumentUpdate,
-        ));
+        let call = try_ffi!(DocumentCall::begin(node_ptr, &CollectionOptions::default(), identity_ptr));
         let context = call.context();
         let target = call.target().clone();
         let host = FfiHost { call, pool };

@@ -7,7 +7,8 @@
 //! Nothing here was measured before, and the curve a deployment picks decides
 //! several of these numbers by an order of magnitude. Signing runs on every
 //! authored commit, verification on every inbound block, AES on every
-//! encrypted field, and ECIES on every key handed to a peer.
+//! encrypted field, and the X-Wing key envelope on every key handed to a peer
+//! (ECIES stays for the classical paths that remain).
 //!
 //! Sizes are swept because these are byte-rate operations: a figure quoted for
 //! one payload size says nothing about another.
@@ -84,6 +85,43 @@ fn ecies(c: &mut Criterion) {
     group.finish();
 }
 
+/// What the X-Wing key envelope costs: the requester's fresh key, the
+/// responder's one encapsulation per reply and the requester's one
+/// decapsulation, and sealing and opening each key of the reply.
+fn hybrid_envelope(c: &mut Criterion) {
+    use crypto::encryption::hybrid_ecies::{Recipient, RequestKey};
+    // The DAG-CBOR bytes of an encryption block holding a 32-byte key.
+    let block = payload(39);
+    let requester = RequestKey::generate();
+    let recipient = Recipient::parse(&requester.public_key()).expect("recipient");
+    let (sealer, encapsulation) = recipient.encapsulate(b"peer").expect("encapsulate");
+    let sealed = sealer.seal(&block, b"cid").expect("seal");
+    let opener = requester
+        .decapsulate(&encapsulation, b"peer")
+        .expect("decapsulate");
+    let mut group = c.benchmark_group("crypto_hybrid_envelope");
+    group.bench_function("generate", |b| b.iter(|| black_box(RequestKey::generate())));
+    group.bench_function("encapsulate", |b| {
+        b.iter(|| black_box(recipient.encapsulate(b"peer").expect("encapsulate")))
+    });
+    group.bench_function("decapsulate", |b| {
+        b.iter(|| {
+            black_box(
+                requester
+                    .decapsulate(black_box(&encapsulation), b"peer")
+                    .expect("decapsulate"),
+            )
+        })
+    });
+    group.bench_function("seal", |b| {
+        b.iter(|| black_box(sealer.seal(black_box(&block), b"cid").expect("seal")))
+    });
+    group.bench_function("open", |b| {
+        b.iter(|| black_box(opener.open(black_box(&sealed), b"cid").expect("open")))
+    });
+    group.finish();
+}
+
 /// Signing and verification across every curve the node supports. BLS signs
 /// but is verified through the threshold path, so only its signing side is
 /// comparable here.
@@ -142,5 +180,5 @@ fn hashing(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, aes, ecies, signatures, hashing);
+criterion_group!(benches, aes, ecies, hybrid_envelope, signatures, hashing);
 criterion_main!(benches);

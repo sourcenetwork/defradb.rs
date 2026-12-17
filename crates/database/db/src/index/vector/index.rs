@@ -29,6 +29,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 mod deferred;
+use deferred::Landing;
 
 /// The only epoch until something triggers a rebuild. The key layout carries
 /// the component so that day does not require migrating every entry.
@@ -56,6 +57,27 @@ pub struct VectorIndex {
     /// The pending writes this index made in the current attempt, added to
     /// the backlog once it commits.
     owed: Arc<AtomicU64>,
+    /// Whether this index takes a peer's writes: a replicated write always
+    /// lands, so a positive `pendingLimit` does not refuse it.
+    replicated: bool,
+}
+
+/// Removes every stored key of vector index `index_id` over
+/// `collection_short_id`, without constructing an engine: what is deleted is
+/// named by a collection, an index and an epoch, so parameters a legacy
+/// definition may hold as invalid must not stand in the way.
+pub(crate) async fn clear_index_epoch<T>(
+    txn: &mut T,
+    collection_short_id: u32,
+    index_id: u32,
+) -> storage::corekv::Result<()>
+where
+    T: Reader + Writer + MaybeSend,
+{
+    KvNodeStore::new(txn, collection_short_id, index_id, LIVE_EPOCH)
+        .clear()
+        .await
+        .map_err(into_storage)
 }
 
 impl VectorIndex {
@@ -142,6 +164,7 @@ impl VectorIndex {
             shared: None,
             backlog: None,
             owed: Arc::default(),
+            replicated: false,
         })
     }
 
@@ -450,6 +473,9 @@ impl CollectionIndex for VectorIndex {
         &self.desc
     }
 
+    /// The build's epoch keys. Its pending log lies outside this prefix, so
+    /// [`VectorIndex::remove_page`] rather than the prefix-only default is what
+    /// pages through every key.
     fn key_prefix(&self) -> Vec<u8> {
         storage::keys::datastore::vector_epoch_prefix(
             self.collection_short_id,
@@ -472,18 +498,22 @@ impl CollectionIndex for VectorIndex {
             return Ok(());
         };
         let id = NodeId(doc_short_id);
-        if self.defers_now() {
-            let vector = match indexable {
-                Indexable::Narrow(v) => self.metric.prepare(v),
-                Indexable::Wide(v) => self.metric.prepare(v),
-                Indexable::Integral(v) => self.metric.prepare(v),
-            };
-            let entry = PendingEntry {
-                id,
-                op: PendingOp::Upsert,
-                vector,
-            };
-            return self.defer(txn, entry).await.map_err(into_storage);
+        match self.landing(txn, id).await.map_err(into_storage)? {
+            Landing::Defer => {
+                let vector = match indexable {
+                    Indexable::Narrow(v) => self.metric.prepare(v),
+                    Indexable::Wide(v) => self.metric.prepare(v),
+                    Indexable::Integral(v) => self.metric.prepare(v),
+                };
+                let entry = PendingEntry {
+                    id,
+                    op: PendingOp::Upsert,
+                    vector,
+                };
+                return self.defer(txn, entry).await.map_err(into_storage);
+            }
+            Landing::Refuse(refusal) => return Err(into_storage(refusal)),
+            Landing::Inline => {}
         }
         self.supersede_pending(txn, id)
             .await
@@ -536,18 +566,32 @@ impl CollectionIndex for VectorIndex {
         T: Reader + Writer + MaybeSend,
     {
         let id = NodeId(doc_short_id);
-        if self.defers_now() {
-            // A document with no vector is not in the graph; a pending delete
-            // of it would only grow the set every search scores.
-            if !values.first().is_some_and(|value| !value.is_nil()) {
-                return Ok(());
+        // The rule `save` indexes by: a document whose value it would not
+        // index (no vector, or one the metric cannot rank, like a zero vector
+        // under cosine) is not in the graph. A pending delete of it would only
+        // grow the set every search scores, and it is never refused for the
+        // pending limit. A value it would refuse may still name a node, so
+        // it is deleted.
+        let has_vector = !matches!(self.vector_of(values), Ok(None));
+        if !has_vector && self.backlog().is_some() {
+            return Ok(());
+        }
+        let landing = if has_vector {
+            self.landing(txn, id).await.map_err(into_storage)?
+        } else {
+            Landing::Inline
+        };
+        match landing {
+            Landing::Defer => {
+                let entry = PendingEntry {
+                    id,
+                    op: PendingOp::Delete,
+                    vector: Vec::new(),
+                };
+                return self.defer(txn, entry).await.map_err(into_storage);
             }
-            let entry = PendingEntry {
-                id,
-                op: PendingOp::Delete,
-                vector: Vec::new(),
-            };
-            return self.defer(txn, entry).await.map_err(into_storage);
+            Landing::Refuse(refusal) => return Err(into_storage(refusal)),
+            Landing::Inline => {}
         }
         self.supersede_pending(txn, id)
             .await
@@ -569,12 +613,33 @@ impl CollectionIndex for VectorIndex {
             .await
             .map_err(into_storage)
     }
+
+    /// Pages through the build's keys and then its pending log: the default,
+    /// which scans [`key_prefix`](CollectionIndex::key_prefix) alone, would
+    /// leave every pending entry behind on a drop or reindex.
+    async fn remove_page<T>(
+        &self,
+        txn: &mut T,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> storage::corekv::Result<(usize, Option<Vec<u8>>)>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH)
+            .remove_page(after, limit)
+            .await
+            .map_err(into_storage)
+    }
 }
 
 /// `CollectionIndex` retains its storage error and unprefixed vector detail.
 fn into_storage(error: Error) -> storage::corekv::Error {
     match error {
         Error::Storage(inner) => inner,
+        refusal @ Error::DeferredVectorPendingLimit { .. } => {
+            storage::corekv::Error::VectorPendingLimit(refusal.to_string())
+        }
         other => storage::corekv::Error::Other(crate::index::error::detail(&other).to_string()),
     }
 }

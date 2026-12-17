@@ -9,16 +9,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-async fn register_replay_failure<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+async fn register_replay_failure(
+    peerstore: &storage::stores::Peerstore,
     peer: &PeerId,
     incarnation: u64,
     doc_id: &str,
     collection_id: &str,
-) -> OwnedReplayDocumentFailure
-where
-    S: storage::corekv::Store,
-{
+) -> OwnedReplayDocumentFailure {
     let generation = peerstore
         .observe_push_head_for_incarnation(peer.as_str(), doc_id, collection_id, incarnation)
         .await
@@ -725,6 +722,112 @@ fn a_live_write_overlapping_initial_replay_is_not_deferred_after_ack() {
     .unwrap()
 }
 
+/// A document the receiver refuses as unsigned is counted on the authority
+/// the replay senders hold, when it is replayed to a new replicator and
+/// again when its retry is sent.
+#[test]
+fn a_replayed_and_a_retried_head_refused_as_unsigned_are_counted() {
+    workers::block_on(async {
+        const COLLECTION: &str = "RefusedNote";
+        let db = Arc::new(
+            db::DB::from_arc(Arc::new(storage::RegolithStore::in_memory().unwrap())).unwrap(),
+        );
+        db.set_network(edge::testing::edge());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type RefusedNote { body: String }",
+        )
+        .await
+        .unwrap();
+        let schema = db.get_collection(COLLECTION).unwrap().unwrap().schema_arc();
+        let collection_id = schema.collection_id.clone();
+        let mut doc = document::Document::new(schema);
+        doc.set("body", "unsigned".to_owned()).unwrap();
+        let doc_id = DocMutator::create(&db::AutoCommitMutator::new(db.clone()), COLLECTION, doc)
+            .await
+            .unwrap()
+            .doc_id
+            .to_string();
+
+        let peer = PeerId::new("peer-refusing-unsigned".to_owned());
+        let peerstore = db.peerstore();
+        let info = p2p::ReplicatorInfo::from_raw(
+            peer.to_string(),
+            vec![collection_id.clone()],
+            Vec::new(),
+        );
+        peerstore
+            .create_replicator(peer.as_str(), &info.to_bytes().unwrap())
+            .await
+            .unwrap();
+        let incarnation = peerstore
+            .get_replicator_incarnation(peer.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let refusing: ReplyScript = Arc::new(|_| {
+            Box::pin(async {
+                Some(Ok(PushLogReply::error(
+                    "refused",
+                    defra_core::merge::MergeOutcome::UNSIGNED_UNDER_POLICY,
+                )))
+            })
+        });
+        let (sent, _received) = regolith::sync::bounded(64);
+        let transport = ConnectedPeerTransport::new("local", peer.as_str())
+            .with_replies(true, sent)
+            .with_reply_script(refusing);
+        let authority = p2p::sync::HeadHintCarAuthority::default();
+
+        let _ = db::merge::push_existing_docs_with_config(
+            &transport,
+            &db,
+            None,
+            &peer,
+            &[COLLECTION.to_owned()],
+            &info,
+            db::merge::PushExistingDocsSeOptions::default(),
+            ReplayPushConfig {
+                install_incarnation: Some(incarnation),
+                ..Default::default()
+            },
+            &p2p::EqOnlyFilterMatcher,
+            &authority,
+        )
+        .await;
+        assert_eq!(
+            authority.replays_refused_unsigned(),
+            1,
+            "the replayed head was refused as unsigned"
+        );
+
+        let marker = peerstore
+            .get_retry_documents(peer.as_str())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|marker| marker.doc_id == doc_id)
+            .expect("the refused document is owed a retry");
+        let retried = db::merge::retry_doc(
+            &transport,
+            &db,
+            None,
+            &peer,
+            &doc_id,
+            &collection_id,
+            marker.generation,
+            &info,
+            &p2p::EqOnlyFilterMatcher,
+            &authority,
+        )
+        .await;
+        assert!(retried.is_err(), "the retry is refused too: {retried:?}");
+        assert_eq!(authority.replays_refused_unsigned(), 2);
+    })
+    .unwrap()
+}
+
 /// A live push can commit a newer marker for one failed document between this
 /// replay's generation allocation and its transaction. That leaves the install
 /// current: the replay must still record the documents after it and mark the
@@ -1096,8 +1199,8 @@ pub(super) struct ConnectedPeerTransport {
     local: PeerId,
     remote: PeerId,
     replies: Option<(bool, regolith::sync::BoundedSender<p2p::PushLogRequest>)>,
-    remove_on_reply: Option<Arc<storage::stores::Peerstore<storage::RegolithStore>>>,
-    require_selected_authority: Option<Arc<storage::stores::Peerstore<storage::RegolithStore>>>,
+    remove_on_reply: Option<Arc<storage::stores::Peerstore>>,
+    require_selected_authority: Option<Arc<storage::stores::Peerstore>>,
     before_reply: Option<Arc<dyn BeforeReplyCallback + Send + Sync>>,
     retry_after_ms: Option<u64>,
     replicators: Option<Vec<p2p::ReplicatorInfo>>,
@@ -1171,7 +1274,7 @@ impl ConnectedPeerTransport {
 
     pub(super) fn removing_subscription_on_reply(
         mut self,
-        store: Arc<storage::stores::Peerstore<storage::RegolithStore>>,
+        store: Arc<storage::stores::Peerstore>,
     ) -> Self {
         self.remove_on_reply = Some(store);
         self
@@ -1179,7 +1282,7 @@ impl ConnectedPeerTransport {
 
     pub(super) fn requiring_selected_authority(
         mut self,
-        store: Arc<storage::stores::Peerstore<storage::RegolithStore>>,
+        store: Arc<storage::stores::Peerstore>,
     ) -> Self {
         self.require_selected_authority = Some(store);
         self

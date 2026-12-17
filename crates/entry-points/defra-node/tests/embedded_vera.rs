@@ -64,6 +64,8 @@ mod device_rebind;
 
 #[path = "embedded_vera/device_terms.rs"]
 mod device_terms;
+#[path = "embedded_vera/switch_retry.rs"]
+mod switch_retry;
 
 #[cfg(feature = "http")]
 #[path = "embedded_vera/verified_edit.rs"]
@@ -97,7 +99,11 @@ resources:
 ";
 
 async fn node(directory: &Path) -> Node {
-    node_as(directory, EmbeddedVeraActor::Secp256k1Key(vec![42; 32])).await
+    node_as(
+        directory,
+        EmbeddedVeraActor::Secp256k1Key(vec![42; 32].into()),
+    )
+    .await
 }
 
 async fn node_as(directory: &Path, actor: EmbeddedVeraActor) -> Node {
@@ -330,7 +336,7 @@ fn now() -> u64 {
 fn a_refused_seed_leaves_the_directory_free_for_a_corrected_one() {
     workers::block_on(async {
         let directory = tempfile::tempdir().unwrap();
-        let actor = || EmbeddedVeraActor::Secp256k1Key(vec![42; 32]);
+        let actor = || EmbeddedVeraActor::Secp256k1Key(vec![42; 32].into());
         let seed = |definition: &str| {
             vec![EmbeddedVeraPolicy {
                 definition: definition.to_string(),
@@ -547,7 +553,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
                 dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),
-                actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),
+                actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32].into()),
                 rpc_listen: None,
                 worker_dir: directory.path().join("worker"),
                 keyring,
@@ -659,7 +665,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
         )
         .with_variables(serde_json::json!({"input": input}));
         let endpoint = format!("ws://{address}/api/v0/graphql/client-sign");
-        assert!(defra_http::client_signed_create::execute(
+        assert!(defra_http::client_signed::execute(
             &endpoint,
             &format!("Bearer {elsewhere}"),
             query.clone(),
@@ -668,7 +674,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
         )
         .await
         .is_err());
-        let signed = defra_http::client_signed_create::execute(
+        let signed = defra_http::client_signed::execute(
             &endpoint,
             &format!("Bearer {delegation}"),
             query,

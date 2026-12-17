@@ -226,9 +226,9 @@ impl kms::KmsService for Kms {
 }
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
-    blocks: Arc<DefraBlockstore<RegolithStore>>,
-    handler: DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    db: Arc<DB>,
+    blocks: Arc<DefraBlockstore>,
+    handler: DbMergeHandler<DefraBlockstore>,
     kms: Arc<Kms>,
 }
 
@@ -286,6 +286,28 @@ impl Node {
 
     async fn close(self) {
         self.db.close().await.unwrap();
+    }
+
+    async fn journal_rows(&self) -> usize {
+        let acp = acp::ZanzibarDocumentACP::new(Arc::new(acp::MemoryZanzibarStore::new()));
+        LensedAutoCommitFetcher::new(self.db.clone())
+            .get_document_updates(
+                &query::fetcher::DocumentUpdateOptions {
+                    collection: "Notes".into(),
+                    after: 0,
+                    limit: 100,
+                },
+                &query::fetcher::DocumentReader {
+                    context: &defra_core::RequestContext::default(),
+                    acp: &acp,
+                    projection: None,
+                    identity: &acp::Identity::Anonymous,
+                },
+            )
+            .await
+            .unwrap()
+            .entries
+            .len()
     }
 
     fn document(&self, doc_id: Option<&DocID>) -> Document {
@@ -458,8 +480,14 @@ fn parked_blocks_of_an_encrypted_document_replay_from_local_keys() {
             false,
         )
         .await;
+        let rows = c.journal_rows().await;
         assert_eq!(c.handler.replay_parked().await.unwrap(), 3);
         assert_eq!(c.body(&doc_id).await, merged);
+        assert_eq!(
+            c.journal_rows().await,
+            rows + 3,
+            "each replayed block is an update"
+        );
         assert_eq!(c.kms.asked.load(Ordering::SeqCst), 0, "no peer is asked");
         c.close().await;
         set_encryption_config(None);

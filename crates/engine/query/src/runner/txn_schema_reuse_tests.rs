@@ -16,7 +16,7 @@ use crate::error::Result;
 use crate::executor::{QueryRequest, QueryResponse};
 use crate::fetcher::{CollectionProvider, DocFetcher};
 use crate::prepared::PreparedInputMemo;
-use crate::runner::turn::Turned;
+use crate::runner::turn::{Start, Turned};
 use crate::runner::QueryRunner;
 use crate::test_utils::MockFetcher;
 use crate::txn::{SharedTurn, TransactionContext};
@@ -155,7 +155,7 @@ impl TransactionContext for Txn {
 async fn statement(runner: &QueryRunner<MockFetcher>, turn: &mut SharedTurn) -> QueryResponse {
     let request = QueryRequest::new(QUERY).with_variables(serde_json::json!({ "v": 1 }));
     match runner
-        .run_turn(turn, request, PreparedInputMemo::default(), None)
+        .run_turn(turn, request, PreparedInputMemo::default(), Start::Text)
         .await
     {
         Turned::Done(response) => response,

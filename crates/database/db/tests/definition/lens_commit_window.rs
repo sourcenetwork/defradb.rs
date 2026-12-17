@@ -17,25 +17,24 @@ use storage::RegolithStore;
 
 use crate::common::gated_lens_store::GatedStore;
 
-type Db = db::DB<RegolithStore>;
+type Db = db::DB;
 
 /// A database with `Users { name }` over a gated lens store.
 async fn node() -> (Arc<Db>, Arc<GatedStore>) {
     let store = GatedStore::new();
     let mut raw = Db::new(RegolithStore::in_memory().unwrap()).unwrap();
     raw.set_lens_store(store.clone());
-    raw.add_collection(
+    let db = Arc::new(raw);
+    db.add_collection(
         &defra_core::RequestContext::ambient(),
         "type Users { name: String }",
     )
     .await
     .unwrap();
-    (Arc::new(raw), store)
+    (db, store)
 }
 
-fn runner(
-    db: &Arc<Db>,
-) -> QueryRunner<LensedAutoCommitFetcher<RegolithStore>, DbTransactionRegistry<RegolithStore>> {
+fn runner(db: &Arc<Db>) -> QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry> {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),
@@ -54,11 +53,7 @@ fn config(source: &str, destination: &str) -> LensConfig {
 
 /// An earlier commit whose ordered hook holds every later commit's ordered
 /// publication until `release` is set; `entered` is set once it holds.
-async fn earlier_commit(
-    db: &Db,
-    entered: &Arc<Event>,
-    release: &Arc<Event>,
-) -> db::txn::DbTxn<RegolithStore> {
+async fn earlier_commit(db: &Db, entered: &Arc<Event>, release: &Arc<Event>) -> db::txn::DbTxn {
     let earlier = db.new_txn(false).await.unwrap();
     earlier
         .systemstore()

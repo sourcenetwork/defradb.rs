@@ -7,7 +7,7 @@ use std::time::Duration;
 use defra_node::DocumentPermission;
 
 use super::actor::Actor;
-use super::peer::{Blocks, Peer};
+use super::peer::Peer;
 use super::wait::{eventually, throughout};
 
 /// The creator's node and a receiver of another deployment holding the
@@ -25,8 +25,8 @@ impl Parked {
     async fn new(root: &std::path::Path, chains: (u64, u64)) -> Self {
         let creator = Actor::new(21);
         let writer = Actor::new(23);
-        let a = Peer::start(&root.join("a"), chains.0, &creator, Blocks::Signed).await;
-        let b = Peer::start(&root.join("b"), chains.1, &Actor::new(22), Blocks::Signed).await;
+        let a = Peer::start(&root.join("a"), chains.0, &creator).await;
+        let b = Peer::start(&root.join("b"), chains.1, &Actor::new(22)).await;
         a.replicate_to(&b).await;
         let doc = a.create(&creator, "Alice").await;
         eventually("the creator's document reaches the receiver", || async {

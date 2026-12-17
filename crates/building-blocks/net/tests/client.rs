@@ -2,12 +2,23 @@
 
 mod support;
 
+use std::error::Error as StdError;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures::StreamExt;
+use http_body_util::Full;
 use net::http::header::AUTHORIZATION;
-use net::http::tls::Version as TlsVersion;
-use net::http::{Client, HeaderMap, HeaderValue, RequestBuilder, StatusCode, Version};
+use net::http::tls::{Certificate, TlsError, Version as TlsVersion};
+use net::http::{
+    Client, Error as HttpError, HeaderMap, HeaderValue, RequestBuilder, Resolve, ResolveFuture,
+    StatusCode, Version,
+};
+use regolith::sync::SegQueue;
 use serde_json::{json, Value};
 
 fn url(address: std::net::SocketAddr, path: &str) -> String {
@@ -278,4 +289,373 @@ fn a_tls_version_range_with_no_version_is_refused() {
         .build();
 
     assert!(built.is_err_and(|error| error.is_builder()));
+}
+
+#[test]
+fn no_redirect_returns_the_redirect_response_directly() {
+    edge::testing::edge()
+        .block_on(async {
+            let address = support::start(None).await;
+            let client = Client::builder(edge::testing::edge())
+                .no_proxy()
+                .no_redirect()
+                .build()
+                .unwrap();
+
+            let response = client
+                .post(url(address, "/redirect/302"))
+                .body("payload")
+                .send()
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::FOUND);
+        })
+        .unwrap();
+}
+
+#[test]
+fn max_redirects_allows_up_to_the_limit_and_reports_the_failing_hop_url() {
+    edge::testing::edge()
+        .block_on(async {
+            let address = support::start(None).await;
+            let client = Client::builder(edge::testing::edge())
+                .no_proxy()
+                .max_redirects(1)
+                .build()
+                .unwrap();
+
+            let ok = client
+                .get(url(address, "/redirect/302?to=/method"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ok.status(), StatusCode::OK);
+            assert_eq!(ok.text().await.unwrap(), "GET");
+
+            let hop_b = url(address, "/redirect/302?to=/method");
+            let error = client
+                .get(url(address, &format!("/redirect/302?to={hop_b}")))
+                .send()
+                .await
+                .unwrap_err();
+            match error {
+                net::Error::Http(HttpError::TooManyRedirects {
+                    url: reported,
+                    limit,
+                }) => {
+                    assert_eq!(limit, 1);
+                    assert_eq!(reported, hop_b);
+                }
+                other => panic!("expected TooManyRedirects, got {other:?}"),
+            }
+
+            let zero = Client::builder(edge::testing::edge())
+                .no_proxy()
+                .max_redirects(0)
+                .build()
+                .unwrap();
+            let hop_a = url(address, "/redirect/302?to=/method");
+            let error = zero.get(&hop_a).send().await.unwrap_err();
+            match error {
+                net::Error::Http(HttpError::TooManyRedirects {
+                    url: reported,
+                    limit,
+                }) => {
+                    assert_eq!(limit, 0);
+                    assert_eq!(reported, hop_a);
+                }
+                other => panic!("expected TooManyRedirects, got {other:?}"),
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+fn pool_idle_timeout_reuses_when_disabled_and_reconnects_after_expiry() {
+    edge::testing::edge()
+        .block_on(async {
+            let edge = edge::testing::edge();
+            let listener = nuclei::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.get_ref().local_addr().unwrap();
+            let accepts = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&accepts);
+            let serve_edge = edge.clone();
+            let _server = edge.spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    drop(serve_edge.spawn(async move {
+                        let service = hyper::service::service_fn(|_req| async {
+                            Ok::<_, std::convert::Infallible>(http::Response::new(Full::new(
+                                Bytes::from_static(b"ok"),
+                            )))
+                        });
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(net::rt::Io::new(stream), service)
+                            .await;
+                    }));
+                }
+            });
+
+            let persistent = Client::builder(edge.clone())
+                .no_proxy()
+                .http1_only()
+                .pool_idle_timeout(Some(Duration::from_millis(50)))
+                .pool_idle_timeout(None)
+                .build()
+                .unwrap();
+            assert_eq!(
+                persistent
+                    .get(url(address, "/"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap(),
+                "ok"
+            );
+            nuclei::time::sleep(Duration::from_millis(120)).await;
+            assert_eq!(
+                persistent
+                    .get(url(address, "/"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap(),
+                "ok"
+            );
+            assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+            let expiring = Client::builder(edge.clone())
+                .no_proxy()
+                .http1_only()
+                .pool_idle_timeout(Some(Duration::from_millis(50)))
+                .build()
+                .unwrap();
+            assert_eq!(
+                expiring
+                    .get(url(address, "/"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap(),
+                "ok"
+            );
+            let after_first = accepts.load(Ordering::SeqCst);
+            nuclei::time::sleep(Duration::from_millis(120)).await;
+            assert_eq!(
+                expiring
+                    .get(url(address, "/"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap(),
+                "ok"
+            );
+            assert_eq!(accepts.load(Ordering::SeqCst), after_first + 1);
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_form_body_sets_content_type_and_encodes_fields() {
+    edge::testing::edge()
+        .block_on(async {
+            let address = support::start(None).await;
+
+            let response = plain()
+                .post(url(address, "/echo"))
+                .form(&[("grant_type", "refresh_token"), ("scope", "a b")])
+                .send()
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers()["x-content-type"],
+                "application/x-www-form-urlencoded"
+            );
+            assert_eq!(
+                response.text().await.unwrap(),
+                "grant_type=refresh_token&scope=a+b"
+            );
+
+            // Top-level primitives cannot be serialized as a URL-encoded form;
+            // verify the typed serde_urlencoded cause survives through send().
+            let error = plain()
+                .post(url(address, "/echo"))
+                .form(&42u32)
+                .send()
+                .await
+                .unwrap_err();
+            assert!(error.is_builder());
+            match &error {
+                net::Error::Http(HttpError::Form(_)) => {
+                    assert!(error.source().is_some());
+                }
+                other => panic!("expected HttpError::Form, got {other:?}"),
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+fn pem_bundle_certificates_are_parsed_and_trusted() {
+    edge::testing::edge()
+        .block_on(async {
+            let first = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+            let second = rcgen::generate_simple_self_signed(vec!["other".to_string()]).unwrap();
+            let bundle = format!("{}\n{}", first.cert.pem(), second.cert.pem());
+
+            let parsed = Certificate::from_pem_bundle(bundle.as_bytes()).unwrap();
+            assert_eq!(parsed.len(), 2);
+            assert!(Certificate::from_pem_bundle(b"").unwrap().is_empty());
+
+            let truncated = format!("{}\n-----BEGIN CERTIFICATE-----\nAAAA", first.cert.pem());
+            let error = Certificate::from_pem_bundle(truncated.as_bytes()).unwrap_err();
+            assert!(
+                matches!(error, net::Error::Tls(TlsError::Pem(_))),
+                "expected typed TlsError::Pem, got {error:?}"
+            );
+
+            let key =
+                rustls::pki_types::PrivateKeyDer::Pkcs8(first.signing_key.serialize_der().into());
+            let mut config = net::tls::ServerConfig::builder_with_provider(net::tls::provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![first.cert.der().clone()], key)
+                .unwrap();
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            let address = support::start(Some(Arc::new(config))).await;
+
+            let mut builder = Client::builder(edge::testing::edge())
+                .no_proxy()
+                .tls_built_in_root_certs(false);
+            for cert in parsed {
+                builder = builder.add_root_certificate(cert);
+            }
+            let client = builder.build().unwrap();
+
+            let response = client
+                .get(format!("https://localhost:{}/method", address.port()))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        })
+        .unwrap();
+}
+
+struct RecordingResolver {
+    allowed: Vec<String>,
+    target: SocketAddr,
+    seen: Arc<SegQueue<String>>,
+}
+
+impl Resolve for RecordingResolver {
+    type Error = io::Error;
+
+    fn resolve(&self, host: String, _port: u16) -> ResolveFuture<Self::Error> {
+        let allowed = self.allowed.clone();
+        let target = self.target;
+        let seen = Arc::clone(&self.seen);
+        Box::pin(async move {
+            seen.push(host.clone());
+            if allowed.iter().any(|name| name == &host) {
+                Ok(vec![target])
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("blocked host {host}"),
+                ))
+            }
+        })
+    }
+}
+
+fn drain_queue(queue: &SegQueue<String>) -> Vec<String> {
+    let mut items = Vec::new();
+    while let Some(item) = queue.pop() {
+        items.push(item);
+    }
+    items
+}
+
+#[test]
+fn a_custom_dns_resolver_controls_hostnames_without_intercepting_literal_ips() {
+    edge::testing::edge()
+        .block_on(async {
+            let address = support::start(None).await;
+            let seen = Arc::new(SegQueue::new());
+            let client = Client::builder(edge::testing::edge())
+                .no_proxy()
+                .dns_resolver(Arc::new(RecordingResolver {
+                    allowed: vec!["first.invalid".to_string(), "second.invalid".to_string()],
+                    target: address,
+                    seen: Arc::clone(&seen),
+                }))
+                .build()
+                .unwrap();
+
+            // Literal IP connects directly without invoking the resolver.
+            let literal = client.get(url(address, "/method")).send().await.unwrap();
+            assert_eq!(literal.status(), StatusCode::OK);
+            assert!(drain_queue(&seen).is_empty());
+
+            // Cross-host redirect invokes the resolver for both hostnames.
+            let target = format!("http://second.invalid:{}/method", address.port());
+            let redirected = client
+                .get(format!(
+                    "http://first.invalid:{}/redirect/302?to={target}",
+                    address.port()
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(redirected.status(), StatusCode::OK);
+            assert_eq!(redirected.text().await.unwrap(), "GET");
+            assert_eq!(
+                drain_queue(&seen),
+                vec!["first.invalid".to_string(), "second.invalid".to_string()]
+            );
+
+            // Denied hostname fails as a connect error.
+            let blocked = client
+                .get(format!("http://blocked.invalid:{}/method", address.port()))
+                .send()
+                .await
+                .unwrap_err();
+            assert!(blocked.is_connect());
+        })
+        .unwrap();
+}
+
+#[test]
+fn tcp_keepalive_options_build_and_complete_requests() {
+    edge::testing::edge()
+        .block_on(async {
+            let address = support::start(None).await;
+            let client = Client::builder(edge::testing::edge())
+                .no_proxy()
+                .tcp_keepalive(Some(Duration::from_secs(15)))
+                .tcp_keepalive_interval(Some(Duration::from_secs(5)))
+                .tcp_keepalive_retries(Some(3))
+                .build()
+                .unwrap();
+            let response = client.get(url(address, "/method")).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.text().await.unwrap(), "GET");
+        })
+        .unwrap();
 }

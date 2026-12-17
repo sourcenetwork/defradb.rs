@@ -33,6 +33,7 @@ pub mod lens_block;
 pub mod merge;
 pub mod request_context;
 pub mod signing;
+pub mod signing_mode;
 pub mod store_backend;
 pub mod text_op;
 pub mod thread_bounds;
@@ -49,7 +50,8 @@ pub use block::{
     CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta, CustomDeltaPayload, DAGLink,
     DocumentStatus, Encryption, FieldDefinitionDeltaPayload, ImmutableDeltaPayload,
     JsonDeltaPayload, LwwDeltaPayload, Signature, SignatureHeader, SignatureType, TextDeltaPayload,
-    DAG_CBOR_CODEC, DEFAULT_SPLITTER_VERSION, IMMUTABLE_LINK_NAME, SHA2_256_CODE,
+    VectorEmbeddingDelta, VectorIndexDimensionsDelta, DAG_CBOR_CODEC, DEFAULT_SPLITTER_VERSION,
+    IMMUTABLE_LINK_NAME, SHA2_256_CODE,
 };
 pub use collection::collection_short_id;
 pub use commit_outcome::CommitOutcome;

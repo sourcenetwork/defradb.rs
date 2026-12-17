@@ -70,16 +70,19 @@ pub(crate) unsafe fn register_bytes(
         if public_key_ptr.is_null() || public_key_len == 0 {
             return Err("invalid public_key_bytes parameter".to_string());
         }
-        if public_key_len > 256 {
-            return Err(format!(
-                "public_key_len {} exceeds maximum 256",
-                public_key_len
-            ));
-        }
         let key_type_str = c_str_to_string(key_type)
             .filter(|key_type| !key_type.is_empty())
             .unwrap_or_else(|| "secp256r1".to_string());
         let signing_key_type = parse_signing_key_type(&key_type_str)?;
+        let max_public_key_len = match signing_key_type {
+            defra_core::signing::SigningKeyType::MlDsa65 => 1952,
+            _ => 256,
+        };
+        if public_key_len > max_public_key_len {
+            return Err(format!(
+                "public_key_len {public_key_len} exceeds maximum {max_public_key_len}"
+            ));
+        }
         // SAFETY: `public_key_ptr` is non-null and `public_key_len` is
         // bounded (checked above). The caller guarantees the pointer is
         // valid for `public_key_len` bytes.
@@ -116,6 +119,7 @@ fn store(
         CString::new(did.clone()).map_err(|_| "did contains an embedded null byte".to_string())?,
         CString::new(key_type.to_string())
             .map_err(|_| "key_type contains an embedded null byte".to_string())?,
+        key_type,
         signer_handle,
         callback,
     );

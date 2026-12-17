@@ -72,7 +72,9 @@ resources:
         let node = Node::builder().enable_signing().with_node_acp_owner(admin_did.clone()).build().await.unwrap();
         let node_did = node.node_identity_did().unwrap().to_owned();
         for did in [&node_did, &user_did, &agent_did] {
-            for permission in [acp::nac::NodePermission::DocumentRead, acp::nac::NodePermission::DocumentUpdate, acp::nac::NodePermission::CollectionGet] {
+            // `verify-signature` reads the signed blocks back, as Go's
+            // `VerifySignature` requires.
+            for permission in [acp::nac::NodePermission::DocumentRead, acp::nac::NodePermission::DocumentUpdate, acp::nac::NodePermission::CollectionGet, acp::nac::NodePermission::SignatureVerify] {
                 node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_nac_actor_relationship(permission.as_str(), did).await.unwrap();
             }
         }
@@ -135,7 +137,7 @@ resources:
         assert!(!first.has_errors(), "{:?}", first.errors);
         let result = node.with_transaction(txn).execute_verified_create(replacement(&user_did, input.clone()), &graph, crate::SignerCredential::None).await;
         assert!(!result.has_errors(), "{:?}", result.errors);
-        let row = &result.data.as_ref().unwrap()["add_Replacement"][0];
+        let row = &result.data.as_ref().unwrap()["create_Replacement"][0];
         assert_eq!(row["_docID"], graph.doc_id());
         let cid = row["_version"][0]["cid"].as_str().unwrap().to_owned();
         node.with_transaction(txn).commit().await.unwrap();
@@ -182,7 +184,8 @@ fn verified_update_and_delete_use_exact_actor_and_transaction_state() {
         let node_did = node.node_identity_did().unwrap().to_owned();
         for did in [&node_did, &user_did, &other_did, &agent_did] {
             for permission in [acp::nac::NodePermission::DocumentRead, acp::nac::NodePermission::DocumentUpdate,
-                acp::nac::NodePermission::DocumentDelete, acp::nac::NodePermission::CollectionGet] {
+                acp::nac::NodePermission::DocumentDelete, acp::nac::NodePermission::CollectionGet,
+                acp::nac::NodePermission::SignatureVerify] {
                 node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_nac_actor_relationship(permission.as_str(), did).await.unwrap();
             }
         }
@@ -379,7 +382,7 @@ fn verified_create_on_an_identity_only_node_is_signed_by_its_caller() {
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         let result = node.with_transaction(txn).execute_verified_create(request, &graph, crate::SignerCredential::None).await;
         assert!(!result.has_errors(), "{:?}", result.errors);
-        let row = &result.data.as_ref().unwrap()["add_PlainVerifiedRecord"][0];
+        let row = &result.data.as_ref().unwrap()["create_PlainVerifiedRecord"][0];
         assert_eq!(row["_docID"], graph.doc_id());
         let cid = row["_version"][0]["cid"].as_str().unwrap().to_owned();
         node.with_transaction(txn).commit().await.unwrap();

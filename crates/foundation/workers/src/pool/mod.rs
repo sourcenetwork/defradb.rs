@@ -25,6 +25,8 @@ mod hook_tests;
 mod monitor;
 mod placer;
 mod report;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod rest_tests;
 mod routing;
 #[cfg(not(target_family = "wasm"))]
 mod start;
@@ -36,7 +38,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use regolith::sync::{Latch, LatchWait};
+use regolith::sync::Latch;
 
 pub use background::{spawn_background, Background};
 pub use deadline::{delay, delay_on, timeout, timeout_on, Delay};
@@ -52,6 +54,8 @@ pub use routing::Target;
 #[cfg(not(target_family = "wasm"))]
 use blocking::Blocking;
 use placer::Placer;
+
+use crate::poll_watch::PollWatch;
 
 use crate::clock::Clock;
 use crate::completion::Completion;
@@ -96,6 +100,8 @@ pub(crate) struct PoolShared {
     placer: Arc<Placer>,
     closing: AtomicBool,
     stopped: Latch,
+    /// Which workers are polling now, for the stuck-poll monitor.
+    polling: Arc<PollWatch>,
     blocking_spawned: AtomicU64,
     #[cfg(not(target_family = "wasm"))]
     blocking: Option<Arc<Blocking>>,
@@ -112,6 +118,7 @@ impl PoolShared {
         parkers: Vec<Parker>,
     ) -> PoolShared {
         let seats = &placer.plan.seats;
+        let polling = PollWatch::new(seats.len());
         let workers: Box<[Arc<WorkerShared>]> = seats
             .iter()
             .zip(parkers)
@@ -127,6 +134,7 @@ impl PoolShared {
                     signal,
                     config.inbox_items,
                     config.inbox_bytes,
+                    Arc::clone(&polling),
                 ))
             })
             .collect();
@@ -157,6 +165,7 @@ impl PoolShared {
             clock,
             placer,
             closing: AtomicBool::new(false),
+            polling,
             blocking_spawned: AtomicU64::new(0),
             #[cfg(not(target_family = "wasm"))]
             blocking: None,
@@ -190,15 +199,28 @@ impl PoolShared {
         }
     }
 
-    /// Stops accepting work and tells every worker to finish and stop.
+    /// Stops accepting work and tells every worker to finish and stop, and
+    /// the blocking threads to run the jobs queued and stop.
     fn shutdown(&self) {
         if self.closing.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.polling.close();
         self.workers.iter().for_each(|worker| worker.shutdown());
         #[cfg(not(target_family = "wasm"))]
         if let Some(blocking) = &self.blocking {
             blocking.close();
+        }
+    }
+
+    /// Completes once every worker and every blocking thread has stopped: a
+    /// blocking job admitted before the stop has run and dropped what it
+    /// held, so nothing it captured outlives the stop.
+    async fn all_stopped(&self) {
+        self.stopped.wait().await;
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(blocking) = &self.blocking {
+            blocking.stopped().await;
         }
     }
 
@@ -482,15 +504,16 @@ impl Pool {
     }
 
     /// Stops accepting work and tells every worker to finish what it admitted
-    /// and stop. Returns at once: await [`stopped`](Self::stopped) with a
-    /// deadline, or call [`shutdown_blocking`](Self::shutdown_blocking).
+    /// and stop, and the blocking threads to run the jobs queued and stop.
+    /// Returns at once: await [`stopped`](Self::stopped) with a deadline, or
+    /// call [`shutdown_blocking`](Self::shutdown_blocking).
     pub fn shutdown(&self) {
         self.handle.shared.shutdown();
     }
 
-    /// Completes once every worker has stopped.
-    pub fn stopped(&self) -> LatchWait<'_> {
-        self.handle.shared.stopped.wait()
+    /// Completes once every worker and every blocking thread has stopped.
+    pub fn stopped(&self) -> impl Future<Output = ()> + '_ {
+        self.handle.shared.all_stopped()
     }
 
     /// Tells every worker to stop now: what it has not finished fails with
@@ -499,17 +522,20 @@ impl Pool {
         self.handle.shared.abandon();
     }
 
-    /// [`shutdown`](Self::shutdown), then completes once every worker has
-    /// stopped or the configured deadline passed, from any executor. Past
-    /// the deadline it abandons what is left and returns
-    /// [`Error::TimedOut`]. Called on a worker it returns
+    /// [`shutdown`](Self::shutdown), then completes once every worker and
+    /// every blocking thread has stopped or the configured deadline passed,
+    /// from any executor. Past the deadline it abandons what is left on the
+    /// workers and returns [`Error::TimedOut`]; a blocking job still running
+    /// keeps its thread until it returns. Called on a worker it returns
     /// [`Error::OnWorker`] at once: a worker cannot wait for itself to stop.
+    /// Called from a blocking job it waits out the whole deadline, since that
+    /// job's own thread cannot stop until it returns.
     pub async fn stop(&self) -> crate::Result<()> {
         if crate::worker::on_worker() {
             return Err(Error::OnWorker);
         }
         self.shutdown();
-        match crate::timeout(self.handle.shutdown_deadline, self.stopped()).await {
+        match self.wait_for_stop().await {
             Ok(()) => Ok(()),
             Err(error) => {
                 self.abandon();
@@ -518,10 +544,44 @@ impl Pool {
         }
     }
 
+    /// Waits for `stopped` from a plain thread: a pool must never start
+    /// another pool merely to bound its own shutdown.
+    ///
+    /// A caller that cannot start the waiting thread is no worker (checked
+    /// before the stop ran), so it waits under the same deadline itself: a
+    /// stop that gave up because no thread could be started would let a
+    /// blocking job outlive the shutdown without the deadline passing.
+    #[cfg(not(target_family = "wasm"))]
+    async fn wait_for_stop(&self) -> Result<(), Error> {
+        let (sender, completion) = crate::completion::channel();
+        let shared = Arc::clone(&self.handle.shared);
+        let deadline = self.handle.shutdown_deadline;
+        let spawned = std::thread::Builder::new()
+            .name("workers::stop-deadline".to_owned())
+            .spawn(move || {
+                sender.send(crate::completion::block_on_timeout(
+                    shared.all_stopped(),
+                    deadline,
+                ));
+            });
+        if spawned.is_err() {
+            return crate::completion::block_on_timeout(self.stopped(), deadline);
+        }
+        completion.await?
+    }
+
+    /// A browser has no thread to run the timer on, so it asks the default
+    /// pool for one and returns `NotOnWorker` when none can answer.
+    #[cfg(target_family = "wasm")]
+    async fn wait_for_stop(&self) -> Result<(), Error> {
+        crate::timeout(self.handle.shutdown_deadline, self.stopped()).await
+    }
+
     /// [`shutdown`](Self::shutdown), then waits on a plain thread up to the
-    /// configured deadline. Past it, abandons what is left and returns
-    /// [`Error::TimedOut`]; workers still inside a poll are left to stop when
-    /// it returns.
+    /// configured deadline for every worker and every blocking thread to
+    /// stop. Past it, abandons what is left and returns [`Error::TimedOut`];
+    /// workers still inside a poll are left to stop when it returns, and a
+    /// blocking job still running keeps its thread until it returns.
     #[cfg(not(target_family = "wasm"))]
     pub fn shutdown_blocking(&self) -> crate::Result<()> {
         self.shutdown();

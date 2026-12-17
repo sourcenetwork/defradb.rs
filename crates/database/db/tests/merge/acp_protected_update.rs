@@ -48,7 +48,7 @@ fn users_collection_id() -> &'static str {
     &ID
 }
 
-type Blocks = DefraBlockstore<RegolithStore>;
+type Blocks = DefraBlockstore;
 
 struct Signer {
     key: crypto::Ed25519PrivateKey,
@@ -62,7 +62,7 @@ fn signer() -> Signer {
 }
 
 struct Fixture {
-    handler: AcpMergeHandler<RegolithStore, Blocks>,
+    handler: AcpMergeHandler<Blocks>,
     strict: bool,
     blockstore: Arc<Blocks>,
     doc_id: String,
@@ -104,7 +104,6 @@ impl Fixture {
         )
         .await
         .unwrap();
-        handler.set_strict_replicated_doc_access(strict);
         let outcome = handler
             .handle_block(
                 &genesis.cid,
@@ -120,6 +119,9 @@ impl Fixture {
             .await
             .unwrap();
         assert_eq!(outcome, MergeOutcome::Merged);
+        // The fixture's genesis is unsigned, which a strict node refuses:
+        // the node holds it from before, and the tests judge its updates.
+        handler.set_strict_replicated_doc_access(strict);
 
         Self {
             handler,
@@ -346,7 +348,6 @@ fn strict_unsigned_update_and_delete_are_refused() {
                 vec![fixture.genesis],
                 vec![],
             );
-            let permission = if status == 2 { "delete" } else { "update" };
             assert_eq!(
                 fixture
                     .merge(
@@ -355,10 +356,7 @@ fn strict_unsigned_update_and_delete_are_refused() {
                         true,
                     )
                     .await,
-                MergeOutcome::rejected(format!(
-                    "signer unsigned lacks {permission} permission on protected document {}",
-                    fixture.doc_id
-                ))
+                MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_POLICY)
             );
         }
     })

@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use futures::channel::oneshot;
+use acp::nac::NodePermission;
+use defra_core::RequestContext;
 use schema::{IndexDescription, IndexKind, IndexedFieldDescription, OrderedIndexDescription};
 use storage::corekv::{
     Key, OnCommit, RetryAttemptError, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue,
@@ -12,9 +13,10 @@ use storage::corekv::{
 };
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
 
+use crate::collection::loader::load_collection_from_systemstore_query;
 use crate::collection::Collection;
 use crate::database::action::{stage_action_start, ActionExecutionLease};
-use crate::database::spawn::spawn_task;
+use crate::database::spawn::{spawn_reported, spawn_task};
 use crate::error::{Error, Result};
 use crate::index::backfill::BackfillPlan;
 use crate::index::duplicate::refuse_duplicate_index;
@@ -37,22 +39,17 @@ pub(super) struct IndexCreation<'name> {
 }
 
 /// One attempt of [`DB::define_index`]'s definition change.
-struct DefineIndexAttempt<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
-    collection: Collection,
+struct DefineIndexAttempt {
+    db: Arc<DB>,
+    collection: Option<Collection>,
     collection_name: String,
     name: Option<String>,
     fields: Vec<IndexedFieldDescription>,
     kind: IndexKind,
+    context: Option<RequestContext>,
 }
 
-impl<S> RetryAttemptFn for DefineIndexAttempt<S>
-where
-    S: Store + 'static,
-{
+impl RetryAttemptFn for DefineIndexAttempt {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;
@@ -63,10 +60,42 @@ where
                     0,
                     self.db.crdts().clone(),
                 ));
-            let collection = txn
-                .load_collection_for_write_attempt(&self.collection_name, &self.collection)
-                .await
-                .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
+            let collection = if let Some(context) = &self.context {
+                let loaded = {
+                    let systemstore = txn
+                        .systemstore()
+                        .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
+                    load_collection_from_systemstore_query(&systemstore, &self.collection_name)
+                        .await
+                        .map_err(|error| {
+                            RetryAttemptError::Abort(Box::new(Error::Other(error.to_string())))
+                        })?
+                };
+                self.db
+                    .check_collection_or_node_permissions_in_txn(
+                        context,
+                        txn.acpstore()
+                            .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?,
+                        loaded.as_ref().map(|col| col.collection_id()),
+                        &[NodePermission::CollectionGet, NodePermission::IndexCreate],
+                    )
+                    .await
+                    .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
+                loaded.ok_or_else(|| {
+                    RetryAttemptError::Abort(Box::new(Error::CollectionNotFound(
+                        self.collection_name.clone(),
+                    )))
+                })?
+            } else {
+                let expected = self.collection.as_ref().ok_or_else(|| {
+                    RetryAttemptError::Abort(Box::new(Error::CollectionNotFound(
+                        self.collection_name.clone(),
+                    )))
+                })?;
+                txn.load_collection_for_write_attempt(&self.collection_name, expected)
+                    .await
+                    .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?
+            };
             txn.validate_collection_for_write(&collection)
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
@@ -101,10 +130,7 @@ where
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Create an index of `kind` over `fields` on `collection_name`, then
     /// index every document the collection already holds. A missing or empty
     /// `name` is generated.
@@ -124,10 +150,7 @@ where
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
+    ) -> Result<IndexDescription> {
         let (index, lease, plan) = self
             .define_index(collection_name, name, fields, kind)
             .await?;
@@ -144,10 +167,7 @@ where
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
+    ) -> Result<IndexDescription> {
         let (index, lease, plan) = self
             .define_index(collection_name, name, fields, kind)
             .await?;
@@ -157,6 +177,47 @@ where
         spawn_task(self.pool(), "db::index_backfill", async move {
             // The build's outcome is on the index's action record. An error
             // here is settling that record, and nothing else reports it.
+            if let Err(error) = db.backfill_index(lease, plan).await {
+                tracing::error!(
+                    collection = %collection,
+                    index_id,
+                    %error,
+                    "index backfill could not be settled"
+                );
+            }
+        });
+        Ok(index)
+    }
+
+    pub(super) async fn create_index_with_context(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        collection_name: &str,
+        name: Option<&str>,
+        fields: Vec<IndexedFieldDescription>,
+        kind: IndexKind,
+    ) -> Result<IndexDescription> {
+        let (index, lease, plan) = self
+            .define_index_inner(Some(context), collection_name, name, fields, kind)
+            .await?;
+        self.backfill_defined_index(index, lease, plan).await
+    }
+
+    pub(super) async fn start_index_with_context(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        collection_name: &str,
+        name: Option<&str>,
+        fields: Vec<IndexedFieldDescription>,
+        kind: IndexKind,
+    ) -> Result<IndexDescription> {
+        let (index, lease, plan) = self
+            .define_index_inner(Some(context), collection_name, name, fields, kind)
+            .await?;
+        let db = Arc::clone(self);
+        let collection = collection_name.to_owned();
+        let index_id = index.id;
+        spawn_task(self.pool(), "db::index_backfill", async move {
             if let Err(error) = db.backfill_index(lease, plan).await {
                 tracing::error!(
                     collection = %collection,
@@ -182,31 +243,65 @@ where
         collection_name: &str,
         name: &str,
         fields: Vec<IndexedFieldDescription>,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
+    ) -> Result<IndexDescription> {
+        self.ensure_ordinary_index_inner(None, collection_name, name, fields)
+            .await
+    }
+
+    /// [`Self::ensure_ordinary_index`] authorized inside the reconciling
+    /// transaction as the identity acting in `context`.
+    pub async fn ensure_ordinary_index_as(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        collection_name: &str,
+        name: &str,
+        fields: Vec<IndexedFieldDescription>,
+    ) -> Result<IndexDescription> {
+        self.ensure_ordinary_index_inner(Some(context), collection_name, name, fields)
+            .await
+    }
+
+    async fn ensure_ordinary_index_inner(
+        self: &Arc<Self>,
+        context: Option<&RequestContext>,
+        collection_name: &str,
+        name: &str,
+        fields: Vec<IndexedFieldDescription>,
+    ) -> Result<IndexDescription> {
         if name.is_empty() {
+            if let Some(context) = context {
+                let target = self.get_collection(collection_name)?;
+                self.check_collection_or_node_permissions_as(
+                    context,
+                    target.as_ref().map(|col| col.collection_id()),
+                    &[NodePermission::IndexCreate, NodePermission::IndexList],
+                )
+                .await?;
+            }
             return Err(Error::Other(
                 "index reconciliation requires a stable name".into(),
             ));
         }
-        let collection = self.require_collection(collection_name)?;
-        let collection_id = collection.collection_id().to_string();
+        let collection = if context.is_some() {
+            self.get_collection(collection_name)?
+        } else {
+            Some(self.require_collection(collection_name)?)
+        };
         let attempt = EnsureIndexAttempt {
             db: Arc::clone(self),
             collection_name: collection_name.to_string(),
             collection,
             name: name.to_string(),
             fields,
+            context: context.cloned(),
         };
-        let definition = match self
+        let (definition, collection_id) = match self
             .store()
             .transact_retry(self.options().retry_options(), Box::new(attempt))
             .await
         {
             Ok(value) => *value
-                .downcast::<IndexDefinition>()
+                .downcast::<(IndexDefinition, String)>()
                 .map_err(|_| Error::Other("invalid index reconciliation result".into()))?,
             Err(error) => {
                 return Err(match error.downcast_abort::<Error>() {
@@ -232,18 +327,13 @@ where
         index: IndexDescription,
         lease: ActionExecutionLease,
         plan: BackfillPlan,
-    ) -> Result<IndexDescription>
-    where
-        S: 'static,
-    {
-        let (done, outcome) = oneshot::channel();
+    ) -> Result<IndexDescription> {
         let db = Arc::clone(self);
-        spawn_task(self.pool(), "db::index_backfill", async move {
-            let _ = done.send(db.backfill_index(lease, plan).await);
-        });
-        outcome
-            .await
-            .map_err(|_| Error::Other("the index backfill ended without reporting".into()))??;
+        spawn_reported(self.pool(), "db::index_backfill", async move {
+            db.backfill_index(lease, plan).await
+        })
+        .await
+        .map_err(|_| Error::Other("the index backfill ended without reporting".into()))??;
         Ok(index)
     }
 
@@ -253,11 +343,24 @@ where
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
-    ) -> Result<(IndexDescription, ActionExecutionLease, BackfillPlan)>
-    where
-        S: 'static,
-    {
-        let collection = self.require_collection(collection_name)?;
+    ) -> Result<(IndexDescription, ActionExecutionLease, BackfillPlan)> {
+        self.define_index_inner(None, collection_name, name, fields, kind)
+            .await
+    }
+
+    async fn define_index_inner(
+        self: &Arc<Self>,
+        context: Option<&RequestContext>,
+        collection_name: &str,
+        name: Option<&str>,
+        fields: Vec<IndexedFieldDescription>,
+        kind: IndexKind,
+    ) -> Result<(IndexDescription, ActionExecutionLease, BackfillPlan)> {
+        let collection = if context.is_some() {
+            self.get_collection(collection_name)?
+        } else {
+            Some(self.require_collection(collection_name)?)
+        };
         let attempt = DefineIndexAttempt {
             db: Arc::clone(self),
             collection,
@@ -265,6 +368,7 @@ where
             name: name.map(str::to_owned),
             fields,
             kind,
+            context: context.cloned(),
         };
         let (index, collection_id) = match self
             .store()
@@ -295,7 +399,7 @@ where
     /// hooks hold back ordered events.
     pub(super) async fn stage_index_definition(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection: &Collection,
         collection_name: &str,
         creation: IndexCreation<'_>,
@@ -427,16 +531,36 @@ where
     /// definition staged in `txn` when it has none.
     async fn reconcile_ordinary_index(
         &self,
-        txn: &DbTxn<S>,
-        expected: &Collection,
+        txn: &DbTxn,
+        context: Option<&RequestContext>,
+        expected: Option<&Collection>,
         collection_name: &str,
         name: &str,
         fields: Vec<IndexedFieldDescription>,
-    ) -> Result<IndexDefinition> {
+    ) -> Result<(IndexDefinition, String)> {
         let kind = IndexKind::Ordered(OrderedIndexDescription { unique: false });
-        let collection = txn
-            .load_collection_for_write_attempt(collection_name, expected)
+        let collection = if let Some(context) = context {
+            let loaded = {
+                let systemstore = txn.systemstore()?;
+                load_collection_from_systemstore_query(&systemstore, collection_name)
+                    .await
+                    .map_err(|error| Error::Other(error.to_string()))?
+            };
+            self.check_collection_or_node_permissions_in_txn(
+                context,
+                txn.acpstore()?,
+                loaded.as_ref().map(|col| col.collection_id()),
+                &[NodePermission::IndexCreate, NodePermission::IndexList],
+            )
             .await?;
+            loaded.ok_or_else(|| Error::CollectionNotFound(collection_name.to_string()))?
+        } else {
+            let expected =
+                expected.ok_or_else(|| Error::CollectionNotFound(collection_name.to_string()))?;
+            txn.load_collection_for_write_attempt(collection_name, expected)
+                .await?
+        };
+        let collection_id = collection.collection_id().to_string();
         let Some(index) = collection
             .schema()
             .indexes
@@ -455,7 +579,7 @@ where
                     },
                 )
                 .await?;
-            return Ok(IndexDefinition::Defined(index));
+            return Ok((IndexDefinition::Defined(index), collection_id));
         };
         if index.fields != fields || index.clone().normalized().kind != Some(kind) {
             return Err(Error::Other(format!(
@@ -463,14 +587,13 @@ where
                 index.name
             )));
         }
-        let collection_id = collection.collection_id();
         let actions =
-            crate::database::action::index_action_executions(&txn.systemstore()?, collection_id)
+            crate::database::action::index_action_executions(&txn.systemstore()?, &collection_id)
                 .await?;
         if let Some(action) = actions.get(&index.id) {
             if action.status == defra_core::ActionStatus::IN_PROGRESS {
                 return Err(Error::ActionInProgress {
-                    collection_id: collection_id.to_string(),
+                    collection_id,
                     action: defra_core::Action::BACKFILL_INDEX.value(),
                 });
             }
@@ -479,25 +602,20 @@ where
                 index.name, action.reason
             )));
         }
-        Ok(IndexDefinition::Ready(index.clone()))
+        Ok((IndexDefinition::Ready(index.clone()), collection_id))
     }
 }
 
-struct EnsureIndexAttempt<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+struct EnsureIndexAttempt {
+    db: Arc<DB>,
     collection_name: String,
-    collection: Collection,
+    collection: Option<Collection>,
     name: String,
     fields: Vec<IndexedFieldDescription>,
+    context: Option<RequestContext>,
 }
 
-impl<S> RetryAttemptFn for EnsureIndexAttempt<S>
-where
-    S: Store + 'static,
-{
+impl RetryAttemptFn for EnsureIndexAttempt {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;
@@ -508,11 +626,12 @@ where
                     0,
                     self.db.crdts().clone(),
                 ));
-            let definition = self
+            let result = self
                 .db
                 .reconcile_ordinary_index(
                     &txn,
-                    &self.collection,
+                    self.context.as_ref(),
+                    self.collection.as_ref(),
                     &self.collection_name,
                     &self.name,
                     self.fields.clone(),
@@ -523,7 +642,7 @@ where
                 .into_retry_attempt()
                 .map_err(crate::error::retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
-            Ok(Box::new(definition) as RetryAttemptValue)
+            Ok(Box::new(result) as RetryAttemptValue)
         })
     }
 }

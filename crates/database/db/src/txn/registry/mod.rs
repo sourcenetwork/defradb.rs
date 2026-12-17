@@ -25,7 +25,7 @@ use futures::future::LocalBoxFuture;
 use query::error::TransactionError;
 use std::sync::Arc;
 use std::time::Duration;
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 
 use crate::collection::Collection;
 use crate::database::DB;
@@ -99,27 +99,21 @@ pub enum TxnOwnership {
 /// workers of a [`workers::Pool`]: the one given at construction, else the
 /// database's, else the process's default pool. In a browser the page's
 /// one worker owns them all.
-pub struct DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+pub struct DbTransactionRegistry {
+    db: Arc<DB>,
     /// The workers' tables; an error when no pool could be had, which every
     /// request then reports.
-    owners: std::result::Result<Owners<OwnedTxn<S>, Caller>, workers::Error>,
+    owners: std::result::Result<Owners<OwnedTxn, Caller>, workers::Error>,
     broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ownership: TxnOwnership,
 }
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// A registry whose transactions live on the database's pool.
     ///
     /// Use `with_broadcaster` when running with the P2P stack so that
     /// committed transactional writes are forwarded to peers.
-    pub fn new(db: Arc<DB<S>>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         let pool = pool_of(&db);
         Self::on(db, pool, None)
     }
@@ -129,7 +123,7 @@ where
     /// call `broadcaster.broadcast_update` in addition to publishing to the
     /// local event bus.
     pub fn with_broadcaster(
-        db: Arc<DB<S>>,
+        db: Arc<DB>,
         broadcaster: Arc<dyn crate::event::emission::TxnBroadcaster>,
     ) -> Self {
         let pool = pool_of(&db);
@@ -139,7 +133,7 @@ where
     /// A registry whose transactions live on the workers of `pool`, each
     /// owned by the worker that began it.
     pub fn with_pool(
-        db: Arc<DB<S>>,
+        db: Arc<DB>,
         pool: workers::Pool,
         broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ) -> Self {
@@ -147,7 +141,7 @@ where
     }
 
     fn on(
-        db: Arc<DB<S>>,
+        db: Arc<DB>,
         pool: std::result::Result<workers::Pool, workers::Error>,
         broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ) -> Self {
@@ -175,7 +169,7 @@ where
     }
 
     /// Get the database instance.
-    pub fn db(&self) -> &Arc<DB<S>> {
+    pub fn db(&self) -> &Arc<DB> {
         &self.db
     }
 
@@ -223,7 +217,136 @@ where
         .await
     }
 
-    fn owners(&self) -> std::result::Result<&Owners<OwnedTxn<S>, Caller>, Unavailable> {
+    /// Go's `checkNodeAccess` for `context`'s caller, read inside transaction
+    /// `txn_id`: the grants it decides on are the transaction's own reads, so
+    /// a revocation that commits first aborts the transaction at its commit,
+    /// as an autocommit operation's check in its own transaction does.
+    pub async fn check_node_access_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let view = owned.alone()?.acpstore()?;
+                db.check_node_access_in_txn(&request, view, permission)
+                    .await
+            })
+        })
+        .await
+    }
+
+    /// Check `permissions` in order on the node object inside transaction
+    /// `txn_id`, in one evaluation.
+    pub async fn check_node_permissions_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let permissions = permissions.to_vec();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let view = owned.alone()?.acpstore()?;
+                db.check_node_permissions_in_txn(&request, view, &permissions)
+                    .await
+            })
+        })
+        .await
+    }
+
+    /// Check `permission` against `collection:<collection_id>` inside
+    /// transaction `txn_id`, in one evaluation.
+    pub async fn check_collection_access_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let collection_id = collection_id.to_owned();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let view = owned.alone()?.acpstore()?;
+                db.check_collection_access_in_txn(&request, view, &collection_id, permission)
+                    .await
+            })
+        })
+        .await
+    }
+
+    /// Check `permissions` in order against `collection:<collection_id>`
+    /// inside transaction `txn_id`, in one evaluation.
+    pub async fn check_collection_permissions_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        collection_id: &str,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let collection_id = collection_id.to_owned();
+        let permissions = permissions.to_vec();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let view = owned.alone()?.acpstore()?;
+                db.check_collection_permissions_in_txn(&request, view, &collection_id, &permissions)
+                    .await
+            })
+        })
+        .await
+    }
+
+    /// Stage a collection-level NAC relationship change inside an explicit
+    /// transaction `txn_id`. A refusal or failure rolls back its statement
+    /// savepoint without touching earlier staged work in `txn_id`, and any
+    /// audit event runs only when `txn_id` commits.
+    pub(crate) async fn change_nac_collection_relationship_in_txn(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        change: crate::nac::NacChange,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> Result<bool> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let collection = collection.to_owned();
+        let relation = relation.to_owned();
+        let target_actor = target_actor.to_owned();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                if owned.alone()?.is_readonly()? {
+                    return Err(Error::Storage(storage::Error::ReadOnlyTxn));
+                }
+                owned.begin_operation_statement()?;
+                let outcome = db
+                    .change_nac_collection_relationship_with_txn(
+                        owned.alone()?,
+                        &request,
+                        change,
+                        &collection,
+                        &relation,
+                        &target_actor,
+                    )
+                    .await
+                    .map_err(Error::from);
+                finish_statement(owned, outcome)
+            })
+        })
+        .await
+    }
+
+    fn owners(&self) -> std::result::Result<&Owners<OwnedTxn, Caller>, Unavailable> {
         self.owners
             .as_ref()
             .map_err(|error| Unavailable::Pool(error.clone()))
@@ -235,7 +358,7 @@ where
     async fn in_txn<T, W>(&self, context: &RequestContext, txn_id: &str, work: W) -> Result<T>
     where
         T: MaybeSend + 'static,
-        W: InTxnCallback<S, T> + MaybeSend + 'static,
+        W: InTxnCallback<T> + MaybeSend + 'static,
     {
         self.in_txn_for(context, context, txn_id, work).await
     }
@@ -251,7 +374,7 @@ where
     ) -> Result<T>
     where
         T: MaybeSend + 'static,
-        W: InTxnCallback<S, T> + MaybeSend + 'static,
+        W: InTxnCallback<T> + MaybeSend + 'static,
     {
         let not_found = || Error::TransactionNotFound(txn_id.to_string());
         let id = TxnId::parse(txn_id).ok_or_else(not_found)?;
@@ -279,10 +402,7 @@ where
 /// operation: kept when it succeeded, rolled back when it failed, so a
 /// failure part way leaves none of its writes, catalog changes or commit
 /// callbacks in the caller's transaction.
-fn finish_statement<S, T>(owned: &mut OwnedTxn<S>, outcome: Result<T>) -> Result<T>
-where
-    S: Store,
-{
+fn finish_statement<T>(owned: &mut OwnedTxn, outcome: Result<T>) -> Result<T> {
     owned.end_operation_statement(outcome.is_ok())?;
     outcome
 }
@@ -304,10 +424,7 @@ fn unavailable(error: Unavailable, handle: &query::txn::TransactionHandle) -> qu
 
 /// The pool a registry built without one runs on: the database's, else the
 /// process's default pool (a test, a one-shot tool).
-fn pool_of<S>(db: &DB<S>) -> std::result::Result<workers::Pool, workers::Error>
-where
-    S: Store,
-{
+fn pool_of(db: &DB) -> std::result::Result<workers::Pool, workers::Error> {
     db.resolve_pool()
 }
 
@@ -339,19 +456,17 @@ where
     Ok(Owners::here(Arc::clone(fences)))
 }
 
-trait InTxnCallback<S, T>:
-    for<'input> FnOnce(&'input mut OwnedTxn<S>) -> LocalBoxFuture<'input, Result<T>>
+trait InTxnCallback<T>:
+    for<'input> FnOnce(&'input mut OwnedTxn) -> LocalBoxFuture<'input, Result<T>>
 where
-    S: Store + 'static,
     T: MaybeSend + 'static,
 {
 }
 
-impl<CallbackImplementation, S, T> InTxnCallback<S, T> for CallbackImplementation
+impl<CallbackImplementation, T> InTxnCallback<T> for CallbackImplementation
 where
-    S: Store + 'static,
     T: MaybeSend + 'static,
     CallbackImplementation:
-        for<'input> FnOnce(&'input mut OwnedTxn<S>) -> LocalBoxFuture<'input, Result<T>> + ?Sized,
+        for<'input> FnOnce(&'input mut OwnedTxn) -> LocalBoxFuture<'input, Result<T>> + ?Sized,
 {
 }

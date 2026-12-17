@@ -135,3 +135,17 @@ pub fn node_did(seed: u64) -> String {
         .expect("a valid secp256k1 key has a DID")
         .to_string()
 }
+
+/// The Ed25519 seed of pinc peer key `seed`, apart from every identity key.
+pub fn peer_key_seed(seed: u64) -> [u8; 32] {
+    let mut key = [0x50; 32];
+    key[24..].copy_from_slice(&seed.to_be_bytes());
+    key
+}
+
+/// The pinc peer id of peer key `seed`: the hex of its Ed25519 public key.
+pub fn peer_id(seed: u64) -> String {
+    let pair = crypto::keys::ed25519::ed25519_key_from_seed(&peer_key_seed(seed))
+        .expect("a 32-byte seed is an Ed25519 key");
+    hex::encode(&pair[32..])
+}

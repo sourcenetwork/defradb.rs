@@ -6,12 +6,12 @@ pub(super) const CRATES: &str = "crdt, schema, db-merge, p2p (#2183)";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Custom CRDT types",
-        name: "INV_ChangedRefused / INV_EqualMerged: a changed chunk rolls back; an equal checked value can publish a head",
+        name: "INV_ChangedRefused / INV_EqualMerged / INV_FirstMerges: a changed chunk from a later composite rolls back; an equal checked value can publish a head; a first block stays first when parked again",
         axis: Tla,
-        anchor: "crates/database/db/src/merge/merge_handler/parked.rs replay_in_txn, replay_page; crates/database/db/src/chunk/guard.rs check_chunk_merge",
-        model_ref: "MC_ParkedChunkGuard_Green.cfg / MC_ParkedChunkGuard_Red_NoGuard.cfg",
+        anchor: "crates/database/db/src/merge/merge_handler/parked.rs park, replay_in_txn, replay_page; crates/database/db/src/chunk/guard.rs check_chunk_merge",
+        model_ref: "MC_ParkedChunkGuard_Green.cfg / MC_ParkedChunkGuard_Red_NoGuard.cfg / MC_ParkedChunkGuard_Red_FieldDecides.cfg / MC_ParkedChunkGuard_Red_RelinkOverwrites.cfg",
         tiers: &[Contract],
-        bound_by: "tools/integration-test/tests/testo/chunk/parked_replay.rs a_parked_custom_chunk_cannot_change_after_registration, an_encrypted_partial_chunk_replays_when_checked_fields_agree",
+        bound_by: "tools/integration-test/tests/testo/chunk/parked_replay.rs a_parked_custom_chunk_cannot_change_after_registration, a_parked_vector_under_a_later_composite_cannot_change, a_relinked_parked_vector_stays_a_first_block, an_encrypted_partial_chunk_replays_when_checked_fields_agree",
     },
     Property {
         family: "Custom CRDT types",
@@ -48,9 +48,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Custom CRDT types",
         name: "native_unchanged / custom_not_native / decode_encode / encode_injective / old_codes_read_back: custom types leave native definitions byte-identical and round-trip",
         axis: Lean,
-        anchor: "crates/foundation/schema/src/ctype.rs CType::to_u8, CType::custom_name, CType::from_definition; crates/foundation/schema/src/cid.rs field_to_delta_with_priority; crates/foundation/defra-core/src/block_delta.rs FieldDefinitionDeltaPayload; crates/entry-points/defra-node/tests/definition_cids.rs",
+        anchor: "crates/foundation/schema/src/ctype.rs CType::to_u8, CType::custom_name, CType::from_definition; crates/foundation/schema/src/cid.rs field_to_delta_with_priority; crates/foundation/defra-core/src/block_delta.rs FieldDefinitionDeltaPayload; crates/entry-points/defra-node/tests/integration/definition_cids.rs",
         model_ref: "CustomCrdtCode (lake build)",
         tiers: &[Contract],
-        bound_by: "crates/entry-points/defra-node/tests/definition_cids.rs native_definitions_keep_their_ids",
+        bound_by: "crates/entry-points/defra-node/tests/integration/definition_cids.rs native_definitions_keep_their_ids",
     },
 ];

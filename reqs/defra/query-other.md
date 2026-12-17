@@ -45,6 +45,13 @@ For a `type Users @branchable` (or `@branchable(if: true)`) collection, every cr
 
 Unfiltered `_commits` on a non-branchable collection returns one commit per field plus one composite (`fieldName: "_C"`) per create (3 for one doc, 6 for two) and one more field and composite commit per update. Each commit exposes `cid`, `collectionVersionId`, `delta`, `docID`, `fieldName`, `height`, `links`, `heads`, `signature` (null when unsigned) and `__typename: "Commit"`; the query can be aliased (`history: _commits`). After the document is deleted, its commits, including the delete composite at height 2 heading to the create composite, are still returned.
 
+# `defra.query.commits.status`: A composite commit says whether it deleted the document
+
+- **Parents:** ["go.query.commits"]
+- **Scenarios:** ["query::commits::with_status::status_marks_the_delete_composite_and_leaves_field_commits_null", "query::commits::with_status::version_shows_each_composite_status", "query::commits::with_status::branchable_collection_commits_have_no_status", "query::commits::with_status::commit_status_introspects_as_an_enum"]
+
+Every `Commit`, at the top of `_commits`, in `_version`, and nested in `links` and `heads`, has a `status` field of the enum `CommitStatus`, whose values are `ACTIVE` and `DELETED`. A document's composite commit (`fieldName: "_C"`) is `ACTIVE` when a create or an update wrote it and `DELETED` when a delete wrote it. A field commit and a branchable collection's collection-level commit are `null`, because those blocks carry no document status. So after a create, an update and a delete, `_commits(filter: {fieldName: {_eq: "_C"}})` returns three composites with `status` `ACTIVE`, `ACTIVE` and `DELETED` from height 1 to 3, and the `DELETED` one's `heads` are the height-2 composite, which is `ACTIVE`; a collection-level commit's `links` show the status of each composite it points to. Go has no `status` field.
+
 # `go.query.commits.links.structure`: Link and head structure
 
 - **Parents:** ["go.query.commits.links"]
@@ -119,6 +126,13 @@ Passing `null` for `depth`, `cid`, `docID`, `order`, `limit`, `offset` or `group
 
 `{custom: {_eq: {tree: "oak", age: 450}}}` matches documents whose JSON equals that object (deep, including nested arrays in order); `_eq: null` matches a null value but not `{}`; an object literal never matches strings, numbers, bools or arrays. A path filter (`{custom: {tree: {_eq: "oak"}}}`, `{custom: {nested: {_eq: {foo: "bar"}}}}`) compares the value at that path, combines under `_and`, and works inside `COUNT(Users: {filter: ...})` (returns 1).
 
+# `defra.query.json.sub-paths`: JSON path filters and scalar sub-selections
+
+- **Parents:** ["go.query.json"]
+- **Scenarios:** ["query::json::with_subpath_filter::a_two_level_json_path_filter_matches", "query::json::with_subpath_filter::a_two_level_json_path_filter_matches_through_an_index", "query::json::with_sub_selection::a_json_scalar_rejects_a_sub_selection"]
+
+A filter two levels under a JSON field returns the documents whose nested value matches, with or without an index on the JSON field; with the index, an execute explain reports index fetches. Selecting a sub-field under a JSON scalar fails with `Field "jsonField" of type "JSON" must not have a sub selection.`.
+
 # `go.query.json.neq`: JSON inequality
 
 - **Parents:** ["go.query.json"]
@@ -191,6 +205,19 @@ Null sorts below every value: `_gt: null` matches only docs with a non-null valu
 - **Scenarios:** ["query.inline_array.with-floats-empty-list", "query.inline_array.with-floats-not-empty", "query.inline_array.with-floats-null", "query.inline_array.with-nillable-floats", "query.inline_array.with-nillable-string", "query.inline_array.with-strings-empty-list", "query.inline_array.with-strings-not-empty", "query.inline_array.with-strings-null"]
 
 `[Float!]`, `[Float]`, `[String!]` and `[String]` fields return null, `[]`, or the stored elements in order, preserving precision (`0.00000000001`, `-0.00000000001`), empty strings and null elements in nillable arrays.
+
+# `defra.query.float_json_boundary`: Exact JSON numbers at the signed integer boundary
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["query.float-json-boundary", "query.float-json-boundary-volcano"]
+
+When a client stores `9223372036854775808.0` in a `Float` field and selects that field, the result has the exact JSON integer value `9223372036854775808`, not `9223372036854775807`. For a stored `Float` value of `-0.0`, the result remains negative zero rather than becoming an unsigned or positive zero.
+
+For `SUM` over a grouped `Float` field, a group containing one `9223372036854775808.0` value and a group containing two `4611686018427387904.0` values both return the same finite floating-point number, `9223372036854775808.0`, rather than saturating at `9223372036854775807`.
+
+A group containing `9223372036854775808.0` and `-4611686018427387904.0` returns the signed integer `4611686018427387904`: the unsigned projection did not make the operand fractional. A group containing `1.25` twice still returns `2.5`. Both cases apply with compiled queries enabled or disabled.
+
+A grouped `SUM` of a single `Int` at `9223372036854775807` still returns that signed integer. A whole `Float` looking like an integer in JSON does not change its declared field kind.
 
 # `go.query.inline_array.non-nillable.scalar-required`: Non-nillable DateTime, Blob and JSON fields
 
@@ -392,10 +419,9 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 # `go.query.one_to_many.time-travel`: Querying a parent at a commit with its relation
 
 - **Parents:** ["go.query.one_to_many"]
-- **Scenarios:** ["query.one_to_many.with-child-update-and-first-cid-and-doc-id", "query.one_to_many.with-cid-and-doc-id", "query.one_to_many.with-parent-update-and-first-cid-and-doc-id", "query.one_to_many.with-parent-update-and-last-cid-and-doc-id"]
-- **Go-Bug-Suspect:** "TestQueryOneToManyWithChildUpdateAndFirstCidAndDocID is marked 'for documentation reasons only. This is not desired behaviour': the related author renders at its latest state (age 22), not as of the book's commit"
+- **Scenarios:** ["query.one_to_many.with-child-update-and-first-cid-and-doc-id", "query.one_to_many.with-cid-and-doc-id", "query.one_to_many.with-parent-update-and-first-cid-and-doc-id", "query.one_to_many.with-parent-update-and-last-cid-and-doc-id", "acp::dac::deleted_history::a_historical_relation_checks_the_related_documents_read_permission", "query::one_to_many::with_cid_historical_relation::a_cid_written_in_the_transaction_resolves_its_relation", "query::one_to_many::with_cid_historical_relation::a_related_document_deleted_before_the_cutoff_is_null", "query::one_to_many::with_cid_historical_relation::a_cid_written_in_the_transaction_sees_the_transactions_related_writes", "query::one_to_many::with_cid_historical_relation::a_pruned_related_version_fails_with_history_pruned", "db::read::historical_relation::a_version_without_a_recorded_cutoff_reads_the_current_related_document"]
 
-`Book(cid: C, docID: X) { author { ... } }` returns the book's fields as of commit C (first CID gives rating 4.9 after an update to 4.5; last CID gives 4.5) while the related author is rendered at its current state.
+`Book(cid: C, docID: X) { author { ... } }` returns the book's fields as of commit C (first CID gives rating 4.9 after an update to 4.5; last CID gives 4.5). Its stored author reference resolves against the related document versions applied by this node through C's first application to X, in the node's durable history order. Each CID in a list supplies its own cutoff. Related commits applied later on this node, including late replication, do not advance that cutoff. Inside an explicit transaction, a C the transaction itself wrote and has not committed takes everything committed plus the transaction's own writes as its cutoff. Read permissions are checked when the query runs. An unreadable related document, or a related document absent or deleted at the cutoff, yields null for the relation. A related version that a retention prune removed fails the read with the history-pruned error, as the parent's own pruned version does. A parent version without a recorded cutoff falls back to the related document's current state, as reads did before cutoffs were recorded: this covers every version written before this change (an existing database opened by this release) and a document CID this node records no position for.
 
 # `go.query.one_to_many.child-order-paging`: Ordering and limiting rendered children
 

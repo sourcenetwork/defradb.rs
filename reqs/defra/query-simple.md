@@ -189,6 +189,13 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 
 `order: [{Name: ASC}, {Age: DESC}]` sorts by the first entry and breaks ties with the next, in every ASC/DESC combination.
 
+# `defra.query.numeric.exact_comparison`: Adjacent large Int values filter and sort separately
+
+- **Parents:** ["go.query.simple"]
+- **Scenarios:** ["query::numeric_comparison::adjacent_large_ints_filter_and_sort_separately"]
+
+For documents with `Age` values `9007199254740992` and `9007199254740993`, `_eq` on either value matches only that document, `_gt` on the lower value matches only the higher one, and `_lt` on the higher value matches only the lower one. Ordering by `Age` puts the lower value first in ASC and the higher value first in DESC, even if a secondary sort would put them in the opposite order.
+
 # `go.query.simple.order.validation`: Invalid order arguments are rejected
 
 - **Parents:** ["go.query.simple.order"]
@@ -209,6 +216,15 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 - **Scenarios:** ["query.simple.with-average-with-order-succeeds", "query.simple.with-max-with-order-succeeds", "query.simple.with-min-with-order-succeeds", "query.simple.with-sum-with-order-succeeds"]
 
 Inside a document, `total: AVG(HeightM: {}, Age: {})` (and `MAX`, `MIN`, `SUM`) aggregates over the listed scalar fields of that document, and `order: {_alias: {total: DESC}}` / `ASC` sorts documents by that computed value.
+
+# `defra.query.numeric.empty_max_alias`: An empty relation's MAX is null, not zero
+
+- **Parents:** ["go.query.one_to_many.aggregate"]
+- **Scenarios:** ["query::numeric_comparison::an_empty_relation_max_is_not_zero"]
+
+For an author with no published books, `maxRating: MAX(published: {field: rating})` returns `null`. Filtering on `_alias: {maxRating: ...}` with a numeric bound never matches that null under `_lt`, `_leq`, `_gt`, or `_geq`, and `_eq: 0` does not match it either. Ordering by `_alias: {maxRating: ASC}` puts the empty author's row before authors with numeric maxima, including a maximum of zero.
+
+When the aggregate values tie, a secondary string key compares the strings themselves: `"Z\nEmpty"` sorts before `"Z Empty"`, not after it as the escaped JSON spelling would.
 
 # `go.query.simple.limit-offset`: `limit` and `offset`
 
@@ -244,6 +260,15 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 - **Scenarios:** ["query.simple.with-sum", "query.simple.with-sum-on-empty-collection", "query.simple.with-sum-with-filter"]
 
 `SUM(Users: {field: Age})` returns the total of the field over all documents (0 on an empty collection), restricted to filter matches when `filter` is given.
+
+# `defra.query.sum.exact_integer`: `SUM` preserves exact Int totals
+
+- **Parents:** ["go.query.simple.aggregate.sum", "go.query.simple.group.aggregate.of-same"]
+- **Scenarios:** ["query::exact_sum::nested_integer_sums_preserve_exact_totals", "query::exact_sum::mixed_sources_sum_in_floating_point_from_the_first_value"]
+
+`SUM` over signed 64-bit Int values returns the exact total when it fits in a signed 64-bit integer, including odd totals above `2^53` and cancellation between large positive and negative values. For nested `SUM(GROUP: {field: SUM})`, this applies when the inner totals and the final total all fit: the `Cancel` group in the tagged scenario has inner totals of `9007199254740993` and `-9007199254740992`, and returns `1`. A `SUM` over a floating-point source still uses floating-point arithmetic, even if a subtotal is rendered as a whole JSON number and read by an outer `SUM` under an alias. Exactness applies to the selected operands; it does not specify filter comparisons, ordering, or what an executor returns for a total outside `i64`.
+
+When one `SUM` names both Int and floating-point sources, it adds in floating point from the first value, in the requested order. A declared floating-point source selects that arithmetic even if it is empty or comes last. For example, with `testScores: [9007199254740992, 1, 1]` and `pageRatings: [0.5]`, both `SUM(testScores: {}, pageRatings: {})` and `SUM(pageRatings: {}, testScores: {})` return `9007199254740992`. An inline Float32 array still adds its own values in Float32 before contributing its subtotal; a Float32 field of a related document is widened before it is added.
 
 # `go.query.simple.aggregate.average`: `AVG`
 
@@ -501,6 +526,13 @@ Within `_version`, `links` and `heads` can be selected several times under diffe
 - **Scenarios:** ["query.simple.query-simple-with-similarity-on-vector-index-excludes-deleted-doc", "query.simple.query-simple-with-similarity-on-vector-index-is-magnitude-invariant", "query.simple.query-simple-with-similarity-on-vector-index-reflects-updated-vector", "query.simple.query-simple-with-similarity-on-vector-index-respects-offset", "query.simple.query-simple-with-similarity-on-vector-index-returns-k-nearest"]
 
 On a field with `@index(vector: {dimensions: 3, hnsw: {metric: COSINE}})`, `User(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with `sim: SIMILARITY(vector: {...})` returns the k nearest documents after skipping m, reading only those through the index (`@explain(type: execute)` shows a positive index-fetch count and k doc fetches; Go reports 1, defradb.rs the index entries the search read, see `defra.explain.execute.vector_index_fetches`). Updated vectors are re-ranked, deleted documents are excluded, and similarity ignores magnitude (`[10,0,0]` and `[1,0,0]` both score 1).
+
+# `defra.query.simple.similarity.hnsw_repeated_vectors`: HNSW keeps routes beyond the search breadth
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_hnsw_repeated_vectors::hnsw_finds_a_distinct_match_beyond_the_search_breadth"]
+
+With default HNSW settings, inserting 100 copies of `[0, 1, 0]` followed by one `[1, 0, 0]` returns the latter at similarity 1 for a `[1, 0, 0]` query with `limit: 1`.
 
 # `defra.query.simple.similarity.filtered_vector_warning`: Exact scoring for top-level filtered similarity
 

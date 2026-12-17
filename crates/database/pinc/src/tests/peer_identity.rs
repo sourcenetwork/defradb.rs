@@ -45,7 +45,7 @@ fn a_bls_identity_token_is_a_transport_error() {
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "transport error: invalid peer identity token: Bls12381 is not supported for identity operations"
+            "transport error: peer identity token rejected: Bls12381 is not supported for identity operations"
         );
         answered.await;
         drop(running);

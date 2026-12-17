@@ -6,8 +6,8 @@
 # would pull the CLI's pinc into every tree.
 set -euo pipefail
 
-# Always `-p defra-node`, `-p cli`, `-p db`, `-p ffi` or `-p vera-delegation`.
-# Workspace trees are forbidden.
+# Always one package: `-p defra-node`, `-p cli`, `-p db`, `-p ffi`,
+# `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 assert_present() {
@@ -48,6 +48,7 @@ unique_crate_names() {
 
 assert_present defra-node vera
 assert_present defra-node wasmtime
+assert_present defra-node cranelift-codegen
 # The CLI always runs P2P, over pinc.
 assert_present cli pinc
 
@@ -55,20 +56,53 @@ assert_present cli pinc
 # transport.
 assert_absent defra-node pinc
 assert_absent db pinc --no-default-features --features native
+# Vera clients stay off arkworks (vera-client default features).
+assert_absent defra-node ark-bls12-381
+assert_absent defra-node ark-ff
+assert_absent defra-node ark-bls12-381 --features embedded-vera
+# TLS runs on AWS-LC everywhere; rustls never enables its ring provider, and
+# default defra-node/cli/ffi graphs stay ring-free (postgres/pgwire still pulls
+# ring via x509-certificate).
+assert_absent defra-node ring
+assert_absent defra-node ring --features embedded-vera
+assert_absent defra-node ring --no-default-features --features native
+assert_absent defra-node ring --no-default-features --features native,http,p2p
+assert_absent cli ring
+assert_absent ffi ring
+# Native full-text uses build-time stop words without bm25/default_tokenizer -> cached.
+assert_absent defra-node cached
+assert_absent cli cached
+# async-graphql stays on dynamic-schema only (no graphiql/handlebars/email-validator).
+assert_absent defra-node handlebars
+assert_absent defra-node fast_chemail
+assert_absent cli handlebars
+assert_absent cli fast_chemail
+# The library never pulls the process allocator (only binaries/benches do).
+assert_absent defra-node mimalloc
+# sha2 0.11 uses built-in Rust hardware intrinsics; no external sha2-asm crate.
+assert_absent defra-node sha2-asm
 
-# Lean local-ACP + native host. No Vera, no Wasmtime, no transport.
+# Lean local-ACP + native host. No Vera, no Wasmtime, no transport. Its TLS
+# stack runs on AWS-LC, which offers the hybrid key exchange.
 assert_absent defra-node vera --no-default-features --features native
 assert_absent defra-node acp-light-client --no-default-features --features native
 assert_absent defra-node commonware-cryptography --no-default-features --features native
-assert_absent defra-node aws-lc-rs --no-default-features --features native
 assert_absent defra-node cosmrs --no-default-features --features native
 assert_absent defra-node wasmtime --no-default-features --features native
 assert_absent defra-node cranelift-codegen --no-default-features --features native
 assert_absent defra-node pinc --no-default-features --features native
+assert_absent defra-node async-compat --no-default-features --features native
+assert_absent defra-node futures-timer --no-default-features --features native
+assert_absent defra-node h2 --no-default-features --features native
+assert_absent defra-node tokio-util --no-default-features --features native
 
 # Lean P2P: pinc present. `p2p` implies native, so listing native is redundant
 # but matches the advertised combo.
 assert_present defra-node pinc --no-default-features --features native,p2p
+assert_absent defra-node h2 --no-default-features --features native,http,p2p
+assert_absent defra-node tokio-util --no-default-features --features native,http,p2p
+assert_absent defra-pinc tokio
+assert_absent defra-pinc hyper
 
 # Lean-embedded ffi (#1345): pinc in, wasmtime/vera out.
 LEAN_FFI=(--no-default-features --features "native,p2p")
@@ -80,10 +114,10 @@ assert_absent  ffi cosmrs "${LEAN_FFI[@]}"
 # No-transport ffi (#1653): no pinc anywhere in the graph.
 assert_absent ffi pinc --no-default-features --features native
 
-# Default ffi carries pinc and Lens migrations, and no Vera client: no FFI
-# option configures one.
+# Default ffi carries pinc, Lens migrations and the Vera client the vera_
+# options configure (#4122). The lean builds above still leave Vera out.
 assert_present ffi pinc
-assert_absent ffi vera
+assert_present ffi vera
 assert_present ffi wasmtime
 
 # Delegation minting (#3038) builds wherever a client runs: no vera.rs client
@@ -106,29 +140,11 @@ assert_graph_free_of() {
 for target in all x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
   assert_graph_free_of vera-delegation "$target" \
     commonware-runtime commonware-glue commonware-consensus commonware-p2p commonware-storage \
-    vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest
+    vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest \
+    ark-bls12-381 ark-ec ark-ff ark-serialize ark-poly jubjub borsh orbis-reporting imbl prost
 done
 
 # Unique crate names. Log only — not a gate and not binary size. Main may move.
 echo "defra-node default unique crate names: $(unique_crate_names)"
 echo "defra-node --no-default-features --features native unique crate names: $(unique_crate_names --no-default-features --features native)"
 echo "defra-node --no-default-features --features native,p2p unique crate names: $(unique_crate_names --no-default-features --features native,p2p)"
-
-assert_sha2_backend() {
-  local target=$1 expected=$2 actual=portable graph
-  graph="$(cargo tree -p defra-node -e normal --locked --target "$target" --prefix none)"
-  if [[ "$graph" == *$'\nsha2-asm v'* ]]; then
-    actual=assembly
-  fi
-  if [[ "$actual" != "$expected" ]]; then
-    printf 'error: %s selects %s SHA-2, expected %s\n' "$target" "$actual" "$expected" >&2
-    exit 1
-  fi
-  printf 'ok: %s selects %s SHA-2\n' "$target" "$actual"
-}
-
-assert_sha2_backend x86_64-pc-windows-msvc portable
-assert_sha2_backend aarch64-pc-windows-msvc portable
-assert_sha2_backend x86_64-pc-windows-gnu assembly
-assert_sha2_backend x86_64-unknown-linux-gnu assembly
-assert_sha2_backend aarch64-apple-darwin assembly

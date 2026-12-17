@@ -1,6 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
 use defra_p2p_adapter::peer;
 
 use super::{json, ok, run, timeout};
@@ -21,7 +20,7 @@ pub unsafe fn defra_p2p_document_add(
 ) -> DefraResult {
     ffi_entry! {
         let doc_ids = split_comma_separated(&go_string(doc_ids));
-        ok(run(node_ptr, identity_ptr, NodePermission::P2pDocumentAdd, None, |ops| async move {
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::add_p2p_documents(&*ops, &doc_ids).await
         }))
     }
@@ -40,7 +39,7 @@ pub unsafe fn defra_p2p_document_delete(
 ) -> DefraResult {
     ffi_entry! {
         let doc_ids = split_comma_separated(&go_string(doc_ids));
-        ok(run(node_ptr, identity_ptr, NodePermission::P2pDocumentDelete, None, |ops| async move {
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::delete_p2p_documents(&*ops, &doc_ids).await
         }))
     }
@@ -50,7 +49,7 @@ pub unsafe fn defra_p2p_document_delete(
 /// array.
 pub fn defra_p2p_document_list(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
-        json(run(node_ptr, identity_ptr, NodePermission::P2pDocumentList, None, |ops| async move {
+        json(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::list_p2p_documents(&*ops).await
         }))
     }
@@ -74,7 +73,7 @@ pub unsafe fn defra_p2p_document_sync(
         let limit = try_ffi!(timeout(timeout_str));
         let collection = go_string(collection);
         let doc_ids = split_comma_separated(&go_string(doc_ids));
-        ok(run(node_ptr, identity_ptr, NodePermission::P2pSyncDocuments, limit, |ops| async move {
+        ok(run(node_ptr, identity_ptr, limit, |ops| async move {
             peer::sync_documents(&*ops, &collection, &doc_ids, limit).await
         }))
     }

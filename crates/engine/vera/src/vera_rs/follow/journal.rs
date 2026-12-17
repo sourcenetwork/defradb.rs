@@ -217,11 +217,22 @@ impl Journal {
         self.prune()
     }
 
+    /// Removes the oldest entries past the journal's bounds, but none a
+    /// marked replay still sends: until the term is recorded as checked,
+    /// such an entry is the only durable record of what its replay found, and
+    /// a replay records it again with its new height, which may grow it.
     fn prune(&mut self) -> Result<(), JournalError> {
         while self.entries.len() > 1
             && (self.entries.len() > self.keep || self.bytes > MAX_CONFIRMATION_BYTES)
         {
             let oldest = self.entries[0];
+            if self
+                .meta
+                .replaying
+                .is_some_and(|replaying| oldest.sequence >= replaying.from)
+            {
+                break;
+            }
             let pruned = self.entry(oldest.sequence)?;
             // The floor is stored before the entry goes, so a crash between
             // the two leaves an entry the floor already vouches for.

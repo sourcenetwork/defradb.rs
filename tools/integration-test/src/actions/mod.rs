@@ -1,14 +1,18 @@
 mod backup;
 mod block;
 mod collection;
+mod compiled_queries;
 mod dac;
 mod document;
 mod embedding;
 mod encrypted_index;
 mod expect;
+mod graphql_get;
+mod http_auth;
 mod hub;
 mod index;
 mod lens;
+mod link;
 mod list_actions;
 mod nac;
 mod node;
@@ -20,6 +24,7 @@ mod replicator;
 pub mod shared;
 mod storage_stats;
 pub mod stream;
+pub mod topic;
 mod txn;
 mod view;
 mod wait;
@@ -27,13 +32,22 @@ mod wait;
 pub use backup::*;
 pub use block::*;
 pub use collection::*;
+pub use compiled_queries::{CompiledQueryFiles, CompiledQueryReport};
 pub use dac::*;
 pub use document::*;
 pub use embedding::*;
 pub use encrypted_index::*;
-pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub};
+pub use graphql_get::GraphqlGet;
+pub use http_auth::HttpAuth;
+pub use hub::{
+    CliHub, HubSignal, StartCliHub, StopCliHub, WaitForCliHubCarriers, WaitForCliHubRefusal,
+};
 pub use index::*;
 pub use lens::*;
+pub use link::{
+    LinkCutNextOpen, LinkFailNextOpen, LinkHandles, LinkInRange, LinkOutOfRange, LinkReportedAgain,
+    PeerPath,
+};
 pub use list_actions::ListActions;
 pub use nac::*;
 pub use node::*;
@@ -47,6 +61,7 @@ pub use stream::{
     AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream,
     UnblockStreamHandlers,
 };
+pub use topic::{PublishP2pTopic, ReceiveP2pTopic, SubscribeP2pTopic};
 pub use txn::*;
 pub use view::*;
 pub use wait::Wait;
@@ -73,6 +88,9 @@ macro_rules! client_actions {
             )*
 
             /// Every action a test can run, named after the action Go's suite has for it.
+            // This is the scenario wire format; boxing a shared action would
+            // change every typed constructor without changing what tests hold.
+            #[allow(clippy::large_enum_variant)]
             #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Action)]
             #[TState = "State"]
             pub enum Actions {
@@ -128,6 +146,7 @@ client_actions! {
         AddDocumentSubscription,
         AddLens,
         AddNACActorRelationship,
+        AddNACCollectionRelationship,
         AddReplicator,
         AddView,
         ChangeNACSourcePermission,
@@ -141,6 +160,7 @@ client_actions! {
         DeleteEncryptedIndex,
         DeleteIndex,
         DeleteNACActorRelationship,
+        DeleteNACCollectionRelationship,
         DeleteReplicator,
         DeleteWithFilter,
         DisableNAC,
@@ -149,6 +169,8 @@ client_actions! {
         ExportBackup,
         GetCollections,
         GetNACStatus,
+        GetNodeIdentity,
+        HttpAuth,
         ImportBackup,
         IntrospectionRequest,
         ListActions,
@@ -160,6 +182,7 @@ client_actions! {
         ListReplicators,
         NewEncryptedIndex,
         NewIndex,
+        NodeOptions,
         OpenApiDocument,
         PatchCollection,
         PeerInfo,
@@ -184,27 +207,44 @@ client_actions! {
     ],
     shared: [
         ParkedChunkReplay,
+        ReceiveCollectionVersion,
         LensFile,
+        CorruptCollectionDefinition,
         StartCliHub,
         StopCliHub,
+        WaitForCliHubRefusal,
+        LinkCutNextOpen,
+        LinkFailNextOpen,
+        LinkHandles,
+        LinkInRange,
+        LinkOutOfRange,
+        LinkReportedAgain,
+        PeerPath,
+        WaitForCliHubCarriers,
         ArmCommitFault,
         StorageStats,
+        CompiledQueryFiles,
+        CompiledQueryReport,
         Connect,
         Parallel,
         AllowStreamPeer,
         DenyStreamPeer,
+        PublishP2pTopic,
+        ReceiveP2pTopic,
+        SubscribeP2pTopic,
         NewStreamNode,
         OpenStream,
+        PushCommit,
         ReadKeptStream,
         UnblockStreamHandlers,
         Await,
+        GraphqlGet,
         Benchmark,
         BlsBearer,
         ClientSigningSession,
         Close,
         CrashCommit,
         EmbeddingModel,
-        GetNodeIdentity,
         ListAllEncryptedIndexes,
         NewNode,
         NodeVersion,
@@ -212,6 +252,10 @@ client_actions! {
         HoldCommit,
         Kill,
         ReleaseCommit,
+        Purge,
+        WaitMergeHeld,
+        ExpectHeldMergesEnded,
+        ReleaseMerges,
         SaveDocs,
         Restart,
         Start,

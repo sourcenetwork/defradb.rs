@@ -7,7 +7,8 @@ use serde_json::Value;
 use super::{defra_backup_export, defra_backup_import};
 use crate::identities::{defra_identity_free, defra_identity_new};
 use crate::test_support::{
-    add_collection, close, cstr, err, local_options, node, node_with, ok, ok_json, query, query_as,
+    add_collection, close, cstr, development_node, development_options, err, node, node_with, ok,
+    ok_json, query, query_as,
 };
 use crate::types::NodeInitOptions;
 
@@ -22,7 +23,7 @@ fn file_with(content: &str) -> (tempfile::TempDir, std::ffi::CString) {
 
 #[test]
 fn an_export_of_named_collections_holds_only_those() {
-    let node = node();
+    let node = development_node();
     add_collection(
         node,
         "type User { name: String } type Address { city: String }",
@@ -55,7 +56,7 @@ fn an_export_of_named_collections_holds_only_those() {
 
 #[test]
 fn an_import_refuses_a_missing_file() {
-    let node = node();
+    let node = development_node();
     let path = cstr("/nonexistent/path/file.json");
     let error = err(unsafe { defra_backup_import(node, path.as_ptr(), 0) });
     assert!(error.contains("failed to open file"), "{error}");
@@ -64,7 +65,7 @@ fn an_import_refuses_a_missing_file() {
 
 #[test]
 fn an_import_refuses_a_file_that_is_not_an_object_of_collections() {
-    let node = node();
+    let node = development_node();
     add_collection(node, "type User { name: String }");
     for content in ["[]", "not json", r#"{"User": {"name": "x"}}"#] {
         let (_directory, path) = file_with(content);
@@ -79,7 +80,7 @@ fn an_import_refuses_a_file_that_is_not_an_object_of_collections() {
 
 #[test]
 fn an_import_refuses_a_collection_the_node_does_not_have() {
-    let node = node();
+    let node = development_node();
     add_collection(node, "type User { name: String }");
     let (_directory, path) = file_with(r#"{"Missing": [{"name": "x"}]}"#);
     err(unsafe { defra_backup_import(node, path.as_ptr(), 0) });
@@ -109,7 +110,7 @@ fn node_access_control_refuses_an_export_to_a_stranger() {
     let node = node_with(NodeInitOptions {
         identity_ptr: owner,
         enable_node_acp: 1,
-        ..local_options()
+        ..development_options()
     });
     let sdl = cstr("type User { name: String }");
     ok_json(unsafe { crate::collection::defra_collection_add(node, sdl.as_ptr(), owner) });

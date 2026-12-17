@@ -32,7 +32,9 @@ mod dac_bypass;
 mod encrypted_select_tests;
 mod executor;
 mod explain;
+mod export;
 mod fetcher;
+mod filter_index;
 #[cfg(test)]
 mod general_join_limits_tests;
 pub(crate) mod introspection;
@@ -41,6 +43,7 @@ mod json_conflicts;
 mod json_conflicts_tests;
 mod mutation;
 mod mutation_inputs;
+mod nac_scope;
 mod owner_confirmation;
 mod owners;
 mod pinned;
@@ -54,7 +57,12 @@ mod prepare_fetcher;
 #[cfg(test)]
 mod prepare_parse_tests;
 mod query;
+mod remembered;
 mod remote_authority;
+mod scoped_fetcher;
+#[cfg(test)]
+#[path = "scoped_fetcher_install_tests.rs"]
+mod scoped_fetcher_install_tests;
 mod se_transport;
 #[cfg(test)]
 mod similarity_validation_tests;
@@ -69,7 +77,6 @@ mod version;
 pub use executor::within_deadline;
 pub use se_transport::SeQueryTransport;
 
-use acp::nac::NodePermission;
 use acp::{DocumentACP, Identity as AcpIdentity};
 use async_trait::async_trait;
 use defra_core::RequestContext;
@@ -90,23 +97,6 @@ use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, Transaction
 
 // Re-export for backwards compatibility
 pub use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
-
-/// Minimal NAC checker for query-level enforcement.
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-pub trait NacChecker: Send + Sync {
-    async fn check_permission(&self, identity: &Did, permission: NodePermission) -> bool;
-}
-
-struct NoOpNacChecker;
-
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl NacChecker for NoOpNacChecker {
-    async fn check_permission(&self, _identity: &Did, _permission: NodePermission) -> bool {
-        true
-    }
-}
 
 struct NoOpDocumentAcp;
 
@@ -203,17 +193,8 @@ where
     pub(crate) acp: Arc<dyn DocumentACP>,
     /// Explicit transaction/request projection for external ACP registrations.
     pub(crate) acp_registration_projection: Option<Arc<AcpRegistrationProjection>>,
-    /// Default identity for ACP permission checks.
-    ///
-    /// Used when a request doesn't include an explicit identity (e.g., no bearer token).
-    /// Typically set from the `--identity` CLI flag.
-    pub(crate) default_identity: Option<Did>,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
-    /// NAC checker for query-level enforcement.
-    ///
-    /// Defaults to a no-op checker that allows every request.
-    pub(crate) nac: Arc<dyn NacChecker>,
     /// Query execution timeout in seconds (0 = no timeout). Default: 30.
     pub(crate) query_timeout: u64,
     /// Pool that owns this runner's off-worker deadline timers.
@@ -236,6 +217,26 @@ where
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
     /// Parent cuts keyed by text digest and splitter settings.
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
+    /// The collections the request's access walk decided, when a backstop
+    /// must refuse a read of any other collection
+    /// ([`scoped_fetcher::ScopedFetcher`]). Set only when node access control
+    /// is on, the walk decided a collection, and the caller holds no
+    /// node-wide `get-collection`.
+    pub(crate) backstop: Option<Arc<scoped_fetcher::DecidedCollections>>,
+    /// A test's replacement for the set a walk's decided set installs, so a
+    /// runner-level test can tell the backstop's refusal from the walk's and
+    /// fail when an install point goes missing.
+    #[cfg(test)]
+    pub(crate) backstop_doctor: Option<Arc<BackstopDoctor>>,
+    /// Optional embedded `sagax` vectorized/JIT query runtime.
+    pub(crate) sagax: Option<Arc<crate::sagax_bridge::SagaxRuntime>>,
+    /// Whether this runner executes inside an explicit transaction rather than
+    /// a standalone autocommit read.
+    pub(crate) in_explicit_txn: bool,
+    /// When running inside a writable transaction, the committed collection
+    /// provider used to verify that a collection schema is committed before
+    /// touching the global `sagax` runtime.
+    pub(crate) committed_collection_provider: Option<Arc<dyn CollectionProvider>>,
     #[cfg(feature = "testing")]
     plan_ready: Option<Arc<PlanReady>>,
     /// The context of the request this runner serves; `None` for a runner
@@ -246,6 +247,13 @@ where
 
 #[cfg(feature = "testing")]
 type PlanReady = dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync;
+
+#[cfg(test)]
+type BackstopDoctor = dyn Fn(
+        Option<Arc<scoped_fetcher::DecidedCollections>>,
+    ) -> Option<Arc<scoped_fetcher::DecidedCollections>>
+    + Send
+    + Sync;
 
 impl<F, R> Clone for QueryRunner<F, R>
 where
@@ -261,9 +269,7 @@ where
             collection_truncator: self.collection_truncator.clone(),
             acp: self.acp.clone(),
             acp_registration_projection: self.acp_registration_projection.clone(),
-            default_identity: self.default_identity.clone(),
             lens_store: self.lens_store.clone(),
-            nac: self.nac.clone(),
             query_timeout: self.query_timeout,
             deadline_pool: self.deadline_pool.clone(),
             query_limits: self.query_limits,
@@ -273,6 +279,12 @@ where
             write_validator: self.write_validator.clone(),
             introspection_cache: self.introspection_cache.clone(),
             chunk_cuts: self.chunk_cuts.clone(),
+            backstop: self.backstop.clone(),
+            #[cfg(test)]
+            backstop_doctor: self.backstop_doctor.clone(),
+            sagax: self.sagax.clone(),
+            in_explicit_txn: self.in_explicit_txn,
+            committed_collection_provider: self.committed_collection_provider.clone(),
             context: self.context.clone(),
             #[cfg(feature = "testing")]
             plan_ready: self.plan_ready.clone(),
@@ -297,9 +309,7 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -311,6 +321,12 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            backstop: None,
+            #[cfg(test)]
+            backstop_doctor: None,
+            sagax: None,
+            in_explicit_txn: false,
+            committed_collection_provider: None,
             context: None,
         }
     }
@@ -328,9 +344,7 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -342,6 +356,12 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            backstop: None,
+            #[cfg(test)]
+            backstop_doctor: None,
+            sagax: None,
+            in_explicit_txn: false,
+            committed_collection_provider: None,
             context: None,
         }
     }
@@ -365,9 +385,7 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -379,6 +397,12 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            backstop: None,
+            #[cfg(test)]
+            backstop_doctor: None,
+            sagax: None,
+            in_explicit_txn: false,
+            committed_collection_provider: None,
             context: None,
         }
     }
@@ -401,9 +425,7 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -415,6 +437,12 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            backstop: None,
+            #[cfg(test)]
+            backstop_doctor: None,
+            sagax: None,
+            in_explicit_txn: false,
+            committed_collection_provider: None,
             context: None,
         }
     }
@@ -436,9 +464,7 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -450,6 +476,12 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            backstop: None,
+            #[cfg(test)]
+            backstop_doctor: None,
+            sagax: None,
+            in_explicit_txn: false,
+            committed_collection_provider: None,
             context: None,
         }
     }
@@ -658,33 +690,58 @@ where
         self
     }
 
-    /// Set the NAC checker for query-level permission enforcement.
-    ///
-    /// When set, queries will be checked against NAC permissions before execution.
-    /// Denied operations return a GraphQL error (HTTP 200) matching Go behavior.
-    pub fn with_nac(mut self, nac: Arc<dyn NacChecker>) -> Self {
-        self.nac = nac;
-        self
-    }
-
-    /// Set the default identity for ACP permission checks.
-    ///
-    /// This identity is used when a request doesn't include an explicit identity
-    /// (e.g., no `Authorization: Bearer <token>` header). Typically set from
-    /// the `--identity` CLI flag.
-    ///
-    /// When a request DOES include an identity, that identity takes precedence
-    /// over the default.
-    pub fn with_default_identity(mut self, identity: Did) -> Self {
-        self.default_identity = Some(identity);
-        self
-    }
-
     /// Set the limit on preparing a request, and on each attempt at running
     /// it, in seconds (0 = no limit).
     pub fn with_query_timeout(mut self, timeout_secs: u64) -> Self {
         self.query_timeout = timeout_secs;
         self
+    }
+
+    /// This runner with the walk's decided set installed: every read it makes
+    /// through [`Self::read_fetcher`] is refused outside the set.
+    pub(crate) fn with_backstop(
+        mut self,
+        decided: Arc<scoped_fetcher::DecidedCollections>,
+    ) -> Self {
+        self.backstop = Some(decided);
+        self
+    }
+
+    /// Replace the set each path installs for the walk's decided set, for a
+    /// test that must tell the backstop's refusal from the walk's.
+    #[cfg(test)]
+    pub(crate) fn with_backstop_doctor(mut self, doctor: Arc<BackstopDoctor>) -> Self {
+        self.backstop_doctor = Some(doctor);
+        self
+    }
+
+    /// The set `walked` installs under this request's reads, if any: the
+    /// walk's own, unless a test doctor's it.
+    pub(crate) fn installable_backstop(
+        &self,
+        walked: &nac_scope::WalkedTargets,
+    ) -> Option<Arc<scoped_fetcher::DecidedCollections>> {
+        #[cfg(test)]
+        if let Some(doctor) = &self.backstop_doctor {
+            return doctor(walked.backstop());
+        }
+        walked.backstop()
+    }
+
+    /// The fetcher this request's reads go through: this runner's own, or the
+    /// same one behind the walk's backstop when the request has a decided set
+    /// (see [`scoped_fetcher`]). With no backstop it is a plain share of the
+    /// runner's fetcher.
+    pub(crate) fn read_fetcher(&self) -> Arc<dyn DocFetcher> {
+        let inner: Arc<dyn DocFetcher> = self.fetcher.clone();
+        self.guard(inner)
+    }
+
+    /// `inner` under this request's backstop, when it has one. A path reading
+    /// through a transaction's or a batch's own fetcher wraps that fetcher
+    /// here, so the guard sees the transaction's reads.
+    pub(crate) fn guard(&self, inner: Arc<dyn DocFetcher>) -> Arc<dyn DocFetcher> {
+        scoped_fetcher::guarded(self.backstop.as_ref(), inner)
     }
 
     /// Set the pool that owns off-worker deadline timers for this runner.
@@ -700,6 +757,24 @@ where
         self
     }
 
+    /// Attach a shared embedded `sagax` vectorized/JIT query runtime.
+    pub fn with_sagax(mut self, runtime: Arc<crate::sagax_bridge::SagaxRuntime>) -> Self {
+        self.sagax = Some(runtime);
+        self
+    }
+
+    /// Enable the embedded `sagax` query engine with default configuration.
+    pub fn with_default_sagax(self) -> Result<Self> {
+        let runtime =
+            crate::sagax_bridge::SagaxRuntime::new(crate::sagax_bridge::SagaxConfig::default())?;
+        Ok(self.with_sagax(Arc::new(runtime)))
+    }
+
+    /// Return the attached `sagax` runtime, if configured.
+    pub fn sagax_runtime(&self) -> Option<&Arc<crate::sagax_bridge::SagaxRuntime>> {
+        self.sagax.as_ref()
+    }
+
     /// Enable or disable the introspection schema cache.
     pub fn with_introspection_cache(mut self, enabled: bool) -> Self {
         self.introspection_cache =
@@ -710,16 +785,6 @@ where
     #[cfg(test)]
     pub(crate) fn introspection_build_count(&self) -> u64 {
         self.introspection_cache.build_count()
-    }
-
-    /// Resolve the effective identity for a request.
-    ///
-    /// Priority:
-    /// 1. Request-provided identity (from bearer token)
-    /// 2. Default identity (from --identity CLI flag)
-    /// 3. Anonymous (None)
-    pub(crate) fn resolve_identity(&self, request_identity: Option<Did>) -> Option<Did> {
-        request_identity.or_else(|| self.default_identity.clone())
     }
 
     /// The provider this runner resolves collections through: a transaction's
@@ -933,7 +998,7 @@ where
     fn promote_head(
         &self,
         provider: &Arc<dyn CollectionProvider>,
-        epoch: Option<u64>,
+        epoch: Option<crate::collection_provider::SchemaEpoch>,
         schema: &async_graphql::dynamic::Schema,
     ) {
         if let Some(epoch) = epoch {

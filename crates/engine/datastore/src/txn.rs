@@ -279,6 +279,12 @@ impl BasicTxn {
         self.shared_txn.catalog_writes()
     }
 
+    /// The committed schema version this transaction's snapshot sees
+    /// ([`SharedTxn::schema_version`]).
+    pub async fn schema_version(&self) -> Result<Option<u64>> {
+        self.shared_txn.schema_version().await
+    }
+
     /// Drop all namespace views and recover the restricted IO capability plus
     /// callbacks for the store to attach to the winning commit.
     pub fn into_retry_attempt(self) -> crate::Result<(Box<dyn RetryAttemptIO>, TxnCallbacks)> {

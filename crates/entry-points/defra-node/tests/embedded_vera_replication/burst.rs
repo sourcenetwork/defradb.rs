@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::actor::Actor;
-use super::peer::{Blocks, Peer};
+use super::peer::Peer;
 use super::wait::{eventually_within, steady};
 
 /// Past the per-document bound of the index of parked changes.
@@ -21,14 +21,8 @@ fn a_burst_past_the_per_document_bound_is_applied_once_when_its_grant_lands() {
         let directory = tempfile::tempdir().unwrap();
         let creator = Actor::new(41);
         let writer = Actor::new(43);
-        let a = Peer::start(&directory.path().join("a"), 9441, &creator, Blocks::Signed).await;
-        let b = Peer::start(
-            &directory.path().join("b"),
-            9442,
-            &Actor::new(42),
-            Blocks::Signed,
-        )
-        .await;
+        let a = Peer::start(&directory.path().join("a"), 9441, &creator).await;
+        let b = Peer::start(&directory.path().join("b"), 9442, &Actor::new(42)).await;
         a.replicate_to(&b).await;
         let doc = a.create(&creator, "Alice").await;
         eventually_within(

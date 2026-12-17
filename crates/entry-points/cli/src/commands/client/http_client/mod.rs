@@ -3,7 +3,7 @@
 use regolith::sync::OnceCell;
 use std::time::Duration;
 
-use net::http::{Client, RequestBuilder, Response, StatusCode};
+use net::http::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value as JsonValue;
 use url::Url;
@@ -61,19 +61,20 @@ pub const RETRYABLE_STATUS_CODES: &[u16] = &[408, 429, 500, 502, 503, 504];
 static SHARED_CLIENT: OnceCell<std::result::Result<Client, String>> = OnceCell::new();
 
 fn get_shared_client(edge: &edge::Edge) -> Result<&'static Client> {
-    let result = SHARED_CLIENT.get_or_init_racy(|| {
-        Client::builder(edge.clone())
-            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
-            .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
-            .pool_max_idle_per_host(5)
-            .build()
-            .map_err(|e| format!("{}", e))
-    });
+    let result = SHARED_CLIENT.get_or_init_racy(|| build_client(edge).map_err(|e| e.to_string()));
 
     match result {
         Ok(client) => Ok(client),
         Err(msg) => Err(Error::HttpClientInit(msg.clone())),
     }
+}
+
+fn build_client(edge: &edge::Edge) -> net::Result<Client> {
+    Client::builder(edge.clone())
+        .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+        .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
+        .pool_max_idle_per_host(5)
+        .build()
 }
 
 /// Declares a simple endpoint method with no parameters.
@@ -100,7 +101,7 @@ macro_rules! endpoint {
 
 /// HTTP client for DefraDB server communication
 pub struct HttpClient {
-    client: &'static Client,
+    client: Client,
     base_url: String,
     auth_token: Option<String>,
     origin: Option<String>,
@@ -155,12 +156,18 @@ impl HttpClient {
             .map_err(|e| Error::InvalidUrl(normalized_url.to_string(), e.to_string()))?;
 
         Ok(Self {
-            client: get_shared_client(edge)?,
+            client: get_shared_client(edge)?.clone(),
             base_url: normalized_url.to_string(),
             auth_token: None,
             origin: None,
             verbose: false,
         })
+    }
+
+    pub fn with_fresh_connection_pool(mut self, edge: &edge::Edge) -> Result<Self> {
+        self.client =
+            build_client(edge).map_err(|error| Error::HttpClientInit(error.to_string()))?;
+        Ok(self)
     }
 
     /// Set the authentication token (JWT Bearer token) for ACP-protected operations
@@ -531,18 +538,24 @@ impl HttpClient {
         response.json().await
     }
 
-    /// Helper for POST requests with a pre-serialized JSON body in
+    /// Helper for requests with a pre-serialized JSON body in
     /// transaction `txn_id`: a statement there commits nothing, so a lost
     /// answer is not a commit's.
-    async fn post_json_text(&self, url: &str, text: &str, txn_id: &str) -> Result<Answer> {
+    async fn txn_json_text(
+        &self,
+        method: Method,
+        url: &str,
+        text: &str,
+        txn_id: &str,
+    ) -> Result<Answer> {
         let request = self
-            .add_auth_header(self.client.post(url))
+            .add_auth_header(self.client.request(method.clone(), url))
             .header("Content-Type", "application/json")
             .header("x-defradb-tx", txn_id)
             .body(text.to_string());
 
         if self.verbose {
-            eprintln!(">>> POST {}", url);
+            eprintln!(">>> {method} {url}");
             eprintln!(">>> Body: {}", text);
         }
 

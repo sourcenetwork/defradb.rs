@@ -24,6 +24,7 @@ pub mod se_key_handle;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod se_query_transport;
 pub mod txn_broadcaster;
+pub mod unsigned;
 
 pub use acp_merge_handler::{AcpMergeError, AcpMergeHandler};
 pub use broadcast_mutator::{

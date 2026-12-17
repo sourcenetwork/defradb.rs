@@ -11,12 +11,12 @@ mod error;
 mod in_txn;
 mod observe;
 mod settle;
+mod write;
 
 use std::sync::Arc;
 
 use defra_core::RequestContext;
 use identity::Did;
-use storage::corekv::Store;
 
 use crate::DbTransactionRegistry;
 use checks::ChangeKind;
@@ -29,39 +29,42 @@ pub use settle::{settle_owed_changes, OWED_SETTLE_DEADLINE};
 
 type Result<T> = std::result::Result<T, DocAcpError>;
 
+const DEFAULT_RELATIONSHIP_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The document relationship operations of one node, over its transaction
 /// registry and its document ACP provider.
-pub struct DocumentRelationships<S>
-where
-    S: Store + 'static,
-{
-    registry: Arc<DbTransactionRegistry<S>>,
+pub struct DocumentRelationships {
+    registry: Arc<DbTransactionRegistry>,
     provider: Arc<dyn acp::DocumentACP>,
+    relationship_lookup_timeout: std::time::Duration,
 }
 
-impl<S> Clone for DocumentRelationships<S>
-where
-    S: Store + 'static,
-{
+impl Clone for DocumentRelationships {
     fn clone(&self) -> Self {
         Self {
             registry: Arc::clone(&self.registry),
             provider: Arc::clone(&self.provider),
+            relationship_lookup_timeout: self.relationship_lookup_timeout,
         }
     }
 }
 
-impl<S> DocumentRelationships<S>
-where
-    S: Store + 'static,
-{
+impl DocumentRelationships {
     /// The operations over `registry`, deciding through `provider`, the
     /// document ACP the node installed on its database.
-    pub fn new(
-        registry: Arc<DbTransactionRegistry<S>>,
-        provider: Arc<dyn acp::DocumentACP>,
-    ) -> Self {
-        Self { registry, provider }
+    pub fn new(registry: Arc<DbTransactionRegistry>, provider: Arc<dyn acp::DocumentACP>) -> Self {
+        Self {
+            registry,
+            provider,
+            relationship_lookup_timeout: DEFAULT_RELATIONSHIP_LOOKUP_TIMEOUT,
+        }
+    }
+
+    /// Set how long an explicit transaction waits for a remote provider to
+    /// decide a relationship change before the statement fails.
+    pub fn with_relationship_lookup_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.relationship_lookup_timeout = timeout;
+        self
     }
 
     /// Whether a change in a named transaction is made in it: applied there
@@ -76,7 +79,7 @@ where
     pub fn caller_of_delegation(
         &self,
         token: &str,
-    ) -> Option<crate::Result<acp::AuthenticatedCaller>> {
+    ) -> Option<crate::Result<identity::auth::Caller>> {
         self.provider
             .caller_of_delegation(token)
             .map(|caller| caller.map_err(crate::Error::DocumentAcp))

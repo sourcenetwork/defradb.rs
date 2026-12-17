@@ -27,10 +27,9 @@ pub enum Cached {
 /// the key. Entries are stored by ID, with a name index and a version index
 /// kept beside them, so all three lookups are direct.
 ///
-/// Names and entries are one-to-one: every entry is reachable by exactly one
-/// name, and a name reaches at most one entry. GraphQL resolves a collection
-/// by name, so a name has to answer with a single collection; the two ways of
-/// writing an entry differ only in how they settle a name that is taken.
+/// A name resolves to at most one entry. A registered spelling and a synced
+/// schema name can both reach the same ID. Losing a name to another collection
+/// does not invalidate the original entry's ID or version.
 #[derive(Debug, Clone, Default)]
 pub struct CollectionMap {
     by_id: RapidHashMap<String, Collection>,
@@ -81,12 +80,20 @@ impl CollectionMap {
         Cached::Taken
     }
 
-    /// Remove the collection holding `name`, returning it.
+    /// Remove the collection holding `name` and all names still owned by it.
     pub fn remove(&mut self, name: &str) -> Option<Collection> {
         let id = self.id_by_name.remove(name)?;
-        let entry = self.by_id.remove(&id)?;
+        self.remove_id(&id)
+    }
+
+    /// A synced inactive definition can be cached without a registered
+    /// name, or its name may now belong to a different collection.
+    pub(crate) fn remove_id(&mut self, id: &str) -> Option<Collection> {
+        let entry = self.by_id.remove(id)?;
+        // A synced name and the registered spelling can both point here.
+        self.id_by_name.retain(|_, owner| owner != id);
         self.id_by_version.remove(entry.version_id());
-        self.unindex_root(&id, &entry);
+        self.unindex_root(id, &entry);
         Some(entry)
     }
 
@@ -180,8 +187,8 @@ impl CollectionMap {
     /// Whoever held `name` loses the name but keeps its entry, reachable by
     /// ID and by version: a name collision must not delete another
     /// collection's data, only `offer` decides whether to take a held name at
-    /// all. This collection's previous name — an old spelling after a rename
-    /// — is dropped so an entry stays reachable by exactly one name.
+    /// all. A rename drops the previous schema name if still owned by this
+    /// collection. A separate registered spelling may remain.
     fn take_name(&mut self, name: &str, collection: Collection) {
         let id = collection.collection_id().to_string();
         if let Some(previous) = self.by_id.remove(&id) {

@@ -2,7 +2,7 @@
 //! document value exactly once. The applied key is the one-winner race that
 //! makes a redelivered block a no-op.
 use super::*;
-use crdt::stored::StoredDocument;
+use crdt::stored::StoredParts;
 use crdt::FieldCrdt;
 use defra_core::block::FieldDelta;
 
@@ -19,7 +19,7 @@ use super::field::FieldMergeResult;
 /// counter or leaves it alone; a lens that sets or scales it needs an inverse.
 async fn counter_on_active_version(
     datastore: &NamespaceView,
-    db: &crate::database::DB<impl Store>,
+    db: &crate::database::DB,
     collection: &Collection,
     field: &FieldDescription,
     delta: &FieldDelta<'_>,
@@ -112,9 +112,8 @@ fn counter_apply(
         .map_err(|error| MergeError::MergeFailed(error.to_string()))
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Apply a block's operation to `field` once. A `standalone` block finds
@@ -249,8 +248,8 @@ where
                         .await
                         .map_err(|error| MergeError::Storage(error.to_string()))?
                         .as_deref()
-                        .and_then(StoredDocument::decode)
-                        .and_then(|stored| stored.fields.get(&part)?.materialize(self.db.crdts()))
+                        .and_then(StoredParts::decode)
+                        .and_then(|parts| parts.fields.get(&part)?.materialize(self.db.crdts()))
                 }
                 None => {
                     if !applied {

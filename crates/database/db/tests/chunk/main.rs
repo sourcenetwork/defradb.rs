@@ -8,6 +8,7 @@ mod delete;
 mod embedding;
 mod follow;
 mod guard;
+mod id;
 mod key_owners;
 mod kms_release;
 mod lookup;

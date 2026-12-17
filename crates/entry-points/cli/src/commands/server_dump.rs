@@ -21,8 +21,7 @@ impl ServerDumpArgs {
                 ));
             }
             DatastoreType::Regolith => {
-                let opts = storage::RegolithStoreOptions::default()
-                    .with_durability(config.datastore.durability);
+                let opts = crate::commands::start::regolith_options(config)?;
                 let backend = storage::RegolithStore::open_with_options(
                     config.data_path(),
                     Node::encryption_options(config, opts, false)?,
@@ -31,7 +30,10 @@ impl ServerDumpArgs {
                 let database = db::DB::open_from_arc(store)
                     .await
                     .map_err(Error::DatabaseServer)?;
-                database.print_dump().await.map_err(Error::DatabaseServer)?
+                database
+                    .print_dump_offline()
+                    .await
+                    .map_err(Error::DatabaseServer)?
             }
         };
 

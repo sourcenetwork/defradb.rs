@@ -18,7 +18,7 @@ Compatible with Go DefraDB v1.0.0-rc1. Full feature parity across CLI, HTTP API 
 ## Features
 
 - **GraphQL query engine** — queries, mutations, subscriptions, aggregates, explain - full coverage of the defradb test suite
-- **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc): direct QUIC connections, and topics through hubs (`defradb hub`)
+- **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc) (encrypted, over UDP): blocks move on direct peer sessions; update announcements and KMS key exchange go through hubs (`defradb hub`). A hub admits only the nodes it lists with `--member <peer-id>`; `--open` admits every node, as hubs did before members existed. `--diagnostics` serves a hub's counters, such as the peers it refused, at `GET /api/v1/hub/stats` (loopback by default)
 - **Access control** — local Zanzibar engine, and remote via [`vera.rs`](https://github.com/sourcenetwork/vera.rs) (Commonware)
 - **Full-text search** — (rust only) BM25 ranking with language-aware tokenization
 - **Schema migration** — non-destructive evolution via WASM transforms (Lens)
@@ -107,8 +107,9 @@ just ci                # Reproduce the CI pipeline locally
 ### FFI release variants
 
 Every release ships FFI families that differ in what they carry: **full**
-(`defra-ffi_*`), with P2P over pinc and Lens migrations; and **lean**
-(`defra-ffi-lean_*`), with P2P over pinc and no Lens migrations. All of them
+(`defra-ffi_*`), with P2P over pinc, Lens migrations and Vera document ACP;
+and **lean** (`defra-ffi-lean_*`), with P2P over pinc and neither Lens
+migrations nor Vera. All of them
 expose the same `defra.h`
 and the same mobile JSON schema, so the choice is a size tradeoff and not an API
 one: configuring a capability the build does not carry fails with an explicit

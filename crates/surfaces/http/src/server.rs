@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Json};
 use axum::Router;
 use edge::Edge;
 use nuclei::net::TcpListener;
-use tower::limit::ConcurrencyLimitLayer;
+use nuclei::sync::Semaphore;
 use tower::Layer;
 use tower_http::cors::CorsLayer;
 use tower_http::normalize_path::NormalizePathLayer;
@@ -26,7 +26,7 @@ use crate::error::Result;
 use crate::router::{
     create_router_with_state_and_body_limits, AppState, AppStateBuilder, BodyLimits,
     CollectionLookup, CollectionManagementOperations, IndexOperations, ManageRequester,
-    NodeAcpOperations, P2POperations,
+    NodeAcpOperations, P2POperations, PurgeOperations,
 };
 
 /// Default cap on an inline backup import body (100 MiB).
@@ -112,30 +112,6 @@ fn is_commit_request(request: &axum::extract::Request) -> bool {
     })
 }
 
-/// Whether a request may commit, so that a node stopping while it runs
-/// cannot say what it did: any unsafe method, and a GraphQL GET whose
-/// operation is a mutation, which `graphql_get` runs as a POST would. Only
-/// a GET whose query names `mutation` is parsed.
-fn may_commit(request: &axum::extract::Request, limits: QueryLimits) -> bool {
-    if !request.method().is_safe() {
-        return true;
-    }
-    let graphql = crate::go_paths::API_PREFIXES
-        .iter()
-        .any(|prefix| request.uri().path().strip_prefix(prefix) == Some("/graphql"));
-    graphql
-        && request.method() == Method::GET
-        && axum::extract::Query::<crate::handlers::GraphqlQueryParams>::try_from_uri(request.uri())
-            .is_ok_and(|axum::extract::Query(params)| {
-                params.query.contains("mutation")
-                    && crate::handlers::graphql::graphql_is_write(
-                        &params.query,
-                        params.operation_name.as_deref(),
-                        limits,
-                    )
-            })
-}
-
 /// HTTP server for DefraDB.
 pub struct Server {
     config: ServerConfig,
@@ -156,10 +132,11 @@ pub struct Server {
     nac: Option<Arc<dyn NodeAcpOperations>>,
     collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
     collection_lookup: Option<Arc<dyn CollectionLookup>>,
+    purge: Option<Arc<dyn PurgeOperations>>,
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
-    dev_mode: bool,
+    signing_fallback_did: Option<String>,
     extra_routes: Option<Router>,
     authenticated_routes: Option<Router>,
     router_transform: Option<RouterTransform>,
@@ -219,10 +196,11 @@ impl Server {
             nac: None,
             collection_mgmt: None,
             collection_lookup: None,
+            purge: None,
             event_bus: None,
             node_options: None,
             node_identity_did: None,
-            dev_mode: false,
+            signing_fallback_did: None,
             extra_routes: None,
             authenticated_routes: None,
             router_transform: None,
@@ -324,10 +302,7 @@ impl Server {
     }
 
     /// Serve storage statistics from the node's open database.
-    pub fn with_storage_stats<S>(mut self, database: Arc<db::DB<S>>) -> Self
-    where
-        S: storage::corekv::Store + 'static,
-    {
+    pub fn with_storage_stats(mut self, database: Arc<db::DB>) -> Self {
         self.storage_stats = Some(Arc::new(
             crate::handlers::storage_stats::StorageStatsScans::new(database),
         ));
@@ -355,6 +330,13 @@ impl Server {
         collection_lookup: Arc<dyn CollectionLookup>,
     ) -> Self {
         self.collection_lookup = Some(collection_lookup);
+        self
+    }
+
+    /// Set what `/purge` asks to wipe and restart the node. Without it the
+    /// route answers 501.
+    pub fn with_purge_arc(mut self, purge: Arc<dyn PurgeOperations>) -> Self {
+        self.purge = Some(purge);
         self
     }
 
@@ -389,15 +371,17 @@ impl Server {
         self
     }
 
-    /// Set the node identity DID for signing config fallback.
+    /// Set the node identity DID and use it for anonymous request signing.
     pub fn with_node_identity_did(mut self, did: String) -> Self {
-        self.node_identity_did = Some(did);
+        self.node_identity_did = Some(did.clone());
+        self.signing_fallback_did.get_or_insert(did);
         self
     }
 
-    /// Enable development mode (allows purge and other dev-only operations).
-    pub fn with_dev_mode(mut self, dev_mode: bool) -> Self {
-        self.dev_mode = dev_mode;
+    /// Set the identity anonymous requests sign with when it differs from the
+    /// node identity.
+    pub fn with_signing_fallback_did(mut self, did: String) -> Self {
+        self.signing_fallback_did = Some(did);
         self
     }
 
@@ -443,6 +427,9 @@ impl Server {
         if let Some(ref collection_lookup) = self.collection_lookup {
             builder = builder.with_collection_lookup(Arc::clone(collection_lookup));
         }
+        if let Some(ref purge) = self.purge {
+            builder = builder.with_purge(Arc::clone(purge));
+        }
         if let Some(ref event_bus) = self.event_bus {
             builder = builder.with_event_bus(Arc::clone(event_bus));
         }
@@ -451,10 +438,13 @@ impl Server {
         }
         if let Some(ref did) = self.node_identity_did {
             builder = builder.with_node_identity_did(did.clone());
+        }
+        if let Some(ref did) = self.signing_fallback_did {
+            builder = builder.with_signing_fallback_did(did.clone());
             builder = builder.with_signing_enabled(self.signing_enabled());
         }
-        builder = builder.with_dev_mode(self.dev_mode);
         builder = builder.with_query_limits(self.config.query_limits);
+        builder = builder.with_allowed_origins(&self.config.allowed_origins);
         builder.build()
     }
 
@@ -513,12 +503,12 @@ impl Server {
         // wait, while the handler, and the pool work it started, run to their
         // end inside the drain. Accepted connections outlive the accept loop.
         let edge = self.edge.clone();
-        let limits = self.config.query_limits;
         let admitted = axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
-                // A read commits nothing, so a node that stops while it runs
-                // has no commit to describe.
-                let commits = may_commit(&request, limits);
+                // A safe method commits nothing, so a node that stops while it
+                // runs has no commit to describe. A GraphQL GET runs no
+                // mutation (`defra.http.graphql_get_read_only`).
+                let commits = !request.method().is_safe();
                 let handled = edge.spawn(next.run(request)).within(Duration::MAX);
                 async move {
                     match handled.await {
@@ -582,8 +572,21 @@ impl Server {
 
         // Apply concurrency limit (0 = unlimited)
         if self.config.max_concurrent_requests > 0 {
-            router = router.layer(ConcurrencyLimitLayer::new(
-                self.config.max_concurrent_requests,
+            let slots = Arc::new(Semaphore::new(
+                self.config
+                    .max_concurrent_requests
+                    .min(Semaphore::MAX_PERMITS),
+            ));
+            router = router.layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let slots = Arc::clone(&slots);
+                    async move {
+                        let Ok(_permit) = slots.acquire_owned().await else {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        };
+                        next.run(request).await
+                    }
+                },
             ));
         }
 
@@ -756,7 +759,7 @@ impl Server {
     /// ACP purposes and gates only the signature
     /// (`cli/start.go:194`, `internal/db/db.go:164`).
     fn signing_enabled(&self) -> bool {
-        self.node_identity_did.is_some() && !self.config.no_signing
+        self.signing_fallback_did.is_some() && !self.config.no_signing
     }
 
     /// Resolve a per-route body cap, clamped so it can never raise the

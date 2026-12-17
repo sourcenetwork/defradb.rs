@@ -24,21 +24,19 @@ pub trait TransportVersionSyncer: defra_core::thread_bounds::MaybeSendSync {
 /// A sync is storage work (block reads, merges, lens registrations): it runs
 /// on the database's worker pool, its requests to peers and its waits on the
 /// node's network edge (`db::DB::network`).
-pub struct DbTransportVersionSyncer<S, B, T>
+pub struct DbTransportVersionSyncer<B, T>
 where
-    S: storage::corekv::Store,
     B: Blockstore,
     T: P2PTransport,
 {
     blockstore: Arc<B>,
-    merge_handler: Arc<db::merge::DbMergeHandler<S, B>>,
-    db: Arc<db::DB<S>>,
+    merge_handler: Arc<db::merge::DbMergeHandler<B>>,
+    db: Arc<db::DB>,
     transport: T,
 }
 
-impl<S, B, T> Clone for DbTransportVersionSyncer<S, B, T>
+impl<B, T> Clone for DbTransportVersionSyncer<B, T>
 where
-    S: storage::corekv::Store,
     B: Blockstore,
     T: P2PTransport,
 {
@@ -69,16 +67,15 @@ where
         .unwrap_or_else(|| Err(p2p::Error::Transport("the network is shutting down".into())))
 }
 
-impl<S, B, T> DbTransportVersionSyncer<S, B, T>
+impl<B, T> DbTransportVersionSyncer<B, T>
 where
-    S: storage::corekv::Store + 'static,
     B: Blockstore + 'static,
     T: P2PTransport,
 {
     pub fn new(
         blockstore: Arc<B>,
-        merge_handler: Arc<db::merge::DbMergeHandler<S, B>>,
-        db: Arc<db::DB<S>>,
+        merge_handler: Arc<db::merge::DbMergeHandler<B>>,
+        db: Arc<db::DB>,
         transport: T,
     ) -> Self {
         Self {
@@ -91,8 +88,8 @@ where
 
     pub fn new_arc(
         blockstore: Arc<B>,
-        merge_handler: Arc<db::merge::DbMergeHandler<S, B>>,
-        db: Arc<db::DB<S>>,
+        merge_handler: Arc<db::merge::DbMergeHandler<B>>,
+        db: Arc<db::DB>,
         transport: T,
     ) -> Arc<dyn TransportVersionSyncer> {
         Arc::new(Self::new(blockstore, merge_handler, db, transport))
@@ -133,15 +130,14 @@ where
     )))
 }
 
-async fn sync_lens<S, B, T>(
+async fn sync_lens<B, T>(
     transform_cid: &cid::Cid,
     blockstore: &Arc<B>,
     transport: &T,
-    db: &Arc<db::DB<S>>,
+    db: &Arc<db::DB>,
     connected_peers: &[PeerId],
 ) -> P2PResult<()>
 where
-    S: storage::corekv::Store + 'static,
     B: Blockstore,
     T: P2PTransport,
 {
@@ -251,9 +247,8 @@ where
 }
 
 #[async_trait]
-impl<S, B, T> TransportVersionSyncer for DbTransportVersionSyncer<S, B, T>
+impl<B, T> TransportVersionSyncer for DbTransportVersionSyncer<B, T>
 where
-    S: storage::corekv::Store + 'static,
     B: Blockstore + 'static,
     T: P2PTransport,
 {
@@ -272,9 +267,8 @@ where
     }
 }
 
-impl<S, B, T> DbTransportVersionSyncer<S, B, T>
+impl<B, T> DbTransportVersionSyncer<B, T>
 where
-    S: storage::corekv::Store + 'static,
     B: Blockstore + 'static,
     T: P2PTransport,
 {

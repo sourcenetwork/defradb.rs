@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 use storage::keys::{index_pending_log, index_position_key};
 
 use crate::collection::loader::load_collection_from_systemstore;
@@ -19,15 +18,29 @@ const YIELD_EVERY: u32 = 256;
 /// What one drain will apply, read from a snapshot.
 pub(crate) struct Plan {
     pub(crate) size: PageSize,
-    pub(crate) first: u64,
-    pub(crate) through: u64,
+    /// The log positions this page actually read. They need not be dense: a
+    /// selective sweep can leave a gap, and only what was read may be removed.
+    pub(crate) positions: Vec<u64>,
     pub(crate) docs: Vec<u64>,
 }
 
 impl Plan {
-    /// Positions are dense from the head, so this is how many entries it takes.
+    /// How many log rows this page holds.
     pub(crate) fn entries(&self) -> usize {
-        usize::try_from(self.through - self.first + 1).unwrap_or(usize::MAX)
+        self.positions.len()
+    }
+
+    /// The contiguous position runs to truncate after the page is applied: a
+    /// gap may separate them, and a truncate covers only a range.
+    pub(crate) fn runs(&self) -> Vec<std::ops::RangeInclusive<u64>> {
+        let mut runs: Vec<std::ops::RangeInclusive<u64>> = Vec::new();
+        for position in self.positions.iter().copied() {
+            match runs.last_mut() {
+                Some(run) if *run.end() + 1 == position => *run = *run.start()..=position,
+                _ => runs.push(position..=position),
+            }
+        }
+        runs
     }
 
     /// Whether the plan stopped at its size, so more may be owed behind it.
@@ -44,15 +57,12 @@ impl Plan {
 
 /// The oldest entries of the log, read on a snapshot. Entries committed after
 /// it take later positions, so they stay owed.
-pub(crate) async fn plan<S>(
-    db: &DB<S>,
+pub(crate) async fn plan(
+    db: &DB,
     short_id: u32,
     index_id: u32,
     size: PageSize,
-) -> Result<Option<Plan>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<Plan>> {
     let snapshot = db.new_txn(true).await?;
     let read = async {
         let datastore = snapshot.datastore()?;
@@ -62,26 +72,25 @@ where
     let entries = read.await;
     let _ = snapshot.discard();
     let entries = entries?;
-    let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+    if entries.is_empty() {
         return Ok(None);
-    };
-    let (first, through) = (first.0, last.0);
+    }
+    let mut positions: Vec<u64> = entries.iter().map(|(position, _)| *position).collect();
+    positions.sort_unstable();
     let mut docs: Vec<u64> = entries.into_iter().map(|(_, doc)| doc).collect();
     docs.sort_unstable();
     docs.dedup();
     Ok(Some(Plan {
         size,
-        first,
-        through,
+        positions,
         docs,
     }))
 }
 
-/// Moves each planned document's entries to its live value and truncates the
-/// log through the plan. The position record is the one read that decides: a
-/// drain racing this one on a document makes one of them run again. A
-/// document that cannot be read or decoded is appended again instead, so it
-/// stays owed without holding back the others.
+/// Moves the planned entries to their live values, then trims the planned log
+/// rows. The position record validates a competing move. The deletion marker
+/// and version validate liveness; the field values are only hints. A
+/// document that cannot be read or decoded stays owed without blocking others.
 pub(crate) async fn apply(
     txn: &mut datastore::BasicTxn,
     name: &str,
@@ -105,9 +114,9 @@ pub(crate) async fn apply(
             .cloned()
     });
     let (Some(collection), Some(desc)) = (collection, desc) else {
-        datastore
-            .truncate_log(&log, plan.first..=plan.through)
-            .await?;
+        for run in plan.runs() {
+            datastore.truncate_log(&log, run).await?;
+        }
         return Ok(Worked {
             moved: plan.docs.clone(),
             progressed: true,
@@ -136,21 +145,19 @@ pub(crate) async fn apply(
             continue;
         }
         let entries = async {
-            let new = match live_docs.get(doc).await? {
-                Some(live) => IndexManager::entry_keys(
-                    index,
-                    doc,
-                    &manager.extract_index_values(&live, &desc, schema)?,
-                )?,
-                None => Vec::new(),
-            };
+            let live = live_docs.get(doc).await?;
             // Read only once the live value is known, so a document carried
             // forward validates nothing.
             let record = datastore
                 .get(&index_position_key(short_id, index_id, doc))
                 .await?;
             let frame = super::Frame::new(&prefix, doc);
-            Ok::<_, Error>((IndexManager::recorded(&frame, record.as_deref())?, new))
+            let old = frame.recorded(record.as_deref(), &desc)?;
+            let new = match live {
+                Some(live) => manager.live_entry_keys(index, doc, &live, schema, &frame, &old)?,
+                None => Vec::new(),
+            };
+            Ok::<_, Error>((old, new))
         };
         match entries.await {
             Ok((old, new)) => {
@@ -181,9 +188,9 @@ pub(crate) async fn apply(
     for doc in carry {
         datastore.append(&log, &doc.to_be_bytes(), None).await?;
     }
-    datastore
-        .truncate_log(&log, plan.first..=plan.through)
-        .await?;
+    for run in plan.runs() {
+        datastore.truncate_log(&log, run).await?;
+    }
     drained.progressed = shrinks;
     Ok(drained)
 }
@@ -201,10 +208,7 @@ async fn move_entries(
     if old == new {
         return Ok(());
     }
-    for key in old
-        .iter()
-        .filter(|key| key.starts_with(prefix) && !new.contains(key))
-    {
+    for key in old.iter().filter(|key| !new.contains(key)) {
         datastore.delete(key).await?;
     }
     for key in new.iter().filter(|key| !old.contains(key)) {
@@ -251,13 +255,13 @@ pub(super) mod tests {
 
     use super::*;
     use crate::index::deferred::kind::drain_index;
-    use crate::index::deferred::record::encode_keys;
-    use crate::index::deferred::{decode_record, Frame};
+    use crate::index::deferred::record::{decode_record, encode_keys};
+    use crate::index::deferred::Frame;
     use crate::AutoCommitMutator;
 
     pub(crate) const NAME: &str = "Tallies";
 
-    pub(crate) async fn indexed() -> (Arc<DB<RegolithStore>>, u32, u32) {
+    pub(crate) async fn indexed() -> (Arc<DB>, u32, u32) {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(
             &defra_core::RequestContext::ambient(),
@@ -281,7 +285,7 @@ pub(super) mod tests {
         (db, short_id, index.id)
     }
 
-    pub(crate) async fn create(db: &Arc<DB<RegolithStore>>, count: i64) -> DocID {
+    pub(crate) async fn create(db: &Arc<DB>, count: i64) -> DocID {
         let mut doc = Document::new(db.require_collection(NAME).unwrap().schema_arc());
         doc.set("count", NormalValue::Int(count)).unwrap();
         AutoCommitMutator::new(Arc::clone(db))
@@ -291,7 +295,7 @@ pub(super) mod tests {
             .doc_id
     }
 
-    pub(crate) async fn increment(db: &Arc<DB<RegolithStore>>, id: &DocID) {
+    pub(crate) async fn increment(db: &Arc<DB>, id: &DocID) {
         let mut doc = Document::new(db.require_collection(NAME).unwrap().schema_arc());
         doc.set_id(id.clone());
         doc.edit("count", FieldOp::Increment(NormalValue::Int(1)))
@@ -304,7 +308,7 @@ pub(super) mod tests {
             .unwrap();
     }
 
-    async fn apply_committed(db: &DB<RegolithStore>, short_id: u32, index_id: u32, plan: Plan) {
+    async fn apply_committed(db: &DB, short_id: u32, index_id: u32, plan: Plan) {
         let plan = Arc::new(plan);
         let lens_store = Arc::clone(db.lens_store());
         datastore::transact(
@@ -333,6 +337,7 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.mutation.json_depth")]
     fn moving_and_rebuilding_preserve_foreign_recorded_keys() {
         workers::block_on(async {
             let (db, short_id, index_id) = indexed().await;
@@ -359,7 +364,12 @@ pub(super) mod tests {
             let new_keys =
                 IndexManager::entry_keys(index, doc, &[vec![NormalValue::Int(2)]]).unwrap();
             let foreign = b"/i/pk/legacy".to_vec();
-            let old = vec![old_key.clone(), foreign.clone()];
+            // 12039 encodes as f9 2f 07: its tail is also doc 7's suffix.
+            let other = IndexManager::entry_keys(index, 12_039, &[vec![NormalValue::Int(1)]])
+                .unwrap()
+                .pop()
+                .unwrap();
+            let old = vec![old_key.clone(), foreign.clone(), other.clone()];
             let txn = db.new_txn(false).await.unwrap();
             let data = txn.datastore().unwrap();
             let record = index_position_key(short_id, index_id, doc);
@@ -367,11 +377,13 @@ pub(super) mod tests {
             let frame = Frame::new(&prefix, doc);
             for operation in 0..2 {
                 data.set(&foreign, b"preserve").await.unwrap();
+                data.set(&other, b"").await.unwrap();
                 data.set(&old_key, b"").await.unwrap();
                 data.set(&record, &encode_keys(&old)).await.unwrap();
                 if operation == 0 {
                     let recorded = data.get(&record).await.unwrap().unwrap();
-                    let recorded = IndexManager::recorded(&frame, Some(&recorded)).unwrap();
+                    let recorded = frame.recorded(Some(&recorded), desc).unwrap();
+                    assert_eq!(recorded, std::slice::from_ref(&old_key));
                     move_entries(&data, index, short_id, doc, &prefix, &recorded, &new_keys)
                         .await
                         .unwrap();
@@ -385,6 +397,7 @@ pub(super) mod tests {
                     data.get(&foreign).await.unwrap().unwrap().as_ref(),
                     b"preserve"
                 );
+                assert!(data.get(&other).await.unwrap().is_some());
                 assert!(data.get(&old_key).await.unwrap().is_none());
                 assert!(data.get(&new_keys[0]).await.unwrap().is_some());
                 assert_eq!(
@@ -461,6 +474,90 @@ pub(super) mod tests {
             {}
 
             assert!(first.commit().await.is_err());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_drain_of_a_document_created_after_truncate_cannot_commit_after_its_removal() {
+        workers::block_on(async {
+            for truncate in [false, true] {
+                let (db, short_id, index_id) = indexed().await;
+                let context = defra_core::RequestContext::ambient();
+                db.truncate_collection_as(&context, NAME, None)
+                    .await
+                    .unwrap();
+                let id = create(&db, 1).await;
+                increment(&db, &id).await;
+                let planned = plan(&db, short_id, index_id, PageSize::default())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut staged = datastore::BasicTxn::new(db.store().as_ref(), 0, false)
+                    .await
+                    .unwrap();
+                let worked = apply(
+                    &mut staged,
+                    NAME,
+                    short_id,
+                    index_id,
+                    &planned,
+                    &RapidHashSet::new(),
+                    db.lens_store(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(worked.moved, planned.docs);
+
+                if truncate {
+                    db.truncate_collection_as(&context, NAME, None)
+                        .await
+                        .unwrap();
+                } else {
+                    assert_eq!(
+                        db.purge_by_doc_ids_as(&context, NAME, &[id]).await.unwrap(),
+                        1
+                    );
+                }
+                assert!(
+                    staged.commit().await.is_err(),
+                    "the live read must be invalidated by removal (truncate: {truncate})"
+                );
+                if !truncate {
+                    // Purge leaves the old index entry for its owed drain.
+                    let drained = drain_index(
+                        &db,
+                        NAME,
+                        index_id,
+                        &RapidHashSet::new(),
+                        PageSize::default(),
+                    )
+                    .await
+                    .unwrap()
+                    .expect("purge owes the removal of its previously indexed value");
+                    assert_eq!(drained.moved, planned.docs);
+                }
+                let snapshot = datastore::BasicTxn::new(db.store().as_ref(), 0, true)
+                    .await
+                    .unwrap();
+                let datastore = snapshot.datastore();
+                let collection = db.require_collection(NAME).unwrap();
+                let key = collection.doc_key(planned.docs[0]);
+                assert!(
+                    !datastore.has(&key).await.unwrap(),
+                    "removal did not commit"
+                );
+                let prefix = storage::keys::IndexDataStoreKey::index_prefix(short_id, index_id);
+                let mut entries = datastore
+                    .iterator(datastore::IterOptions::new().with_prefix(prefix))
+                    .await
+                    .unwrap();
+                assert!(
+                    entries.next().await.unwrap().is_none(),
+                    "the stale drain left an entry"
+                );
+                entries.close().await.unwrap();
+            }
         })
         .unwrap();
     }
@@ -585,8 +682,7 @@ pub(super) mod tests {
     fn only_a_short_plan_only_renumbers() {
         let plan = |size: usize, entries: u64| Plan {
             size: PageSize::of(size),
-            first: 1,
-            through: entries,
+            positions: (1..=entries).collect(),
             docs: (1..=entries).collect(),
         };
         assert!(plan(8192, 300).only_renumbers(300));

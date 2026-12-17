@@ -52,7 +52,11 @@ mod transport_doc_pusher;
 mod transport_version_syncer;
 
 #[cfg(feature = "pinc")]
+mod compiled_query_sharing;
+#[cfg(feature = "pinc")]
 pub use bootstrap::{bootstrap_dials, BootstrapDials};
+#[cfg(feature = "pinc")]
+pub use compiled_query_sharing::spawn_compiled_query_sharing;
 pub use peer_details::PeerPushRetries;
 #[cfg(feature = "pinc")]
 pub use pinc::PincP2PAdapter;
@@ -60,8 +64,10 @@ pub use pinc::PincP2PAdapter;
 pub use pinc_peer::KmsBinder;
 #[cfg(feature = "pinc")]
 pub use pinc_peer::{
-    PincBlockstore, PincCoordinator, PincManageChannel, PincPeer, PincPeerConfig, PincPeerShutdown,
-    PincReplicationStack,
+    ApplicationTopicMessage, ApplicationTopicSubscription, ApplicationTopics, PincBlockstore,
+    PincCoordinator, PincManageChannel, PincPeer, PincPeerConfig, PincPeerShutdown,
+    PincReplicationStack, TopicPublishers, APPLICATION_TOPIC_PREFIX, MAX_APPLICATION_TOPIC_NAME,
+    SUBSCRIPTION_CAPACITY,
 };
 pub use pooled_doc_pusher::pooled;
 pub use read_gate::{DbBlockClassifier, DbBlockReadGate};

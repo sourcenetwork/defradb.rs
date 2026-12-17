@@ -3,9 +3,7 @@
 
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
-use super::{admit, drive, json, ok, run};
+use super::{drive, json, ok, peer_ops, run};
 use crate::ffi_entry;
 use crate::target::go_string;
 use crate::types::DefraResult;
@@ -15,7 +13,7 @@ use crate::types::DefraResult;
 /// node runs without P2P, or its transport has no dialable address).
 pub fn defra_mobile_shareable_address(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
-        match admit(node_ptr, identity_ptr, NodePermission::P2pPeerInfo) {
+        match peer_ops(node_ptr, identity_ptr) {
             Ok(Some(ops)) => json(drive(ops, None, |ops| async move { ops.shareable_address().await })),
             Ok(None) => DefraResult::success("null"),
             Err(error) => error,
@@ -28,7 +26,7 @@ pub fn defra_mobile_shareable_address(node_ptr: usize, identity_ptr: usize) -> D
 /// counters.
 pub fn defra_mobile_sync_status(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
-        json(run(node_ptr, identity_ptr, NodePermission::P2pPeerInfo, None, |ops| async move {
+        json(run(node_ptr, identity_ptr, None, |ops| async move {
             ops.sync_status().await
         }))
     }
@@ -51,7 +49,7 @@ pub unsafe fn defra_mobile_peer_details(
             Ok(peer_id) => peer_id,
             Err(error) => return DefraResult::error(error.to_string()),
         };
-        json(run(node_ptr, identity_ptr, NodePermission::P2pPeerInfo, None, |ops| async move {
+        json(run(node_ptr, identity_ptr, None, |ops| async move {
             ops.peer_details(&peer_id).await
         }))
     }
@@ -62,7 +60,7 @@ pub unsafe fn defra_mobile_peer_details(
 /// at once instead of waiting to notice.
 pub fn defra_mobile_notify_network_change(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
-        ok(run(node_ptr, identity_ptr, NodePermission::P2pPeerConnect, None, |ops| async move {
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
             ops.notify_network_change().await
         }))
     }

@@ -104,6 +104,7 @@ pub enum PreparedInputKind {
     Encryption,
     AcpDecision,
     ProjectionAcp,
+    RelationshipAcp,
     /// Whether an actor may create a document in a collection whose policy
     /// gates creates, decided on the provider's certified state.
     CreateDecision,
@@ -154,15 +155,14 @@ pub struct PreparedInputMemo {
 /// by many requests. A request copies only the ones it reads.
 pub type KnownInputs = Arc<rapidhash::RapidHashMap<PreparedInputRequest, Arc<[u8]>>>;
 
-/// The misses a pass recorded, and the projection authorities prepared for
-/// the request. The authorities' map is made only when a projection asks for
-/// one, so a request without a projector allocates nothing for it.
+/// The misses a pass recorded, and the relationship authorities prepared for
+/// the request. The map is allocated only when a relationship change uses it.
 struct Wanted {
     queue: SegQueue<PreparedInputRequest>,
-    projection_authorities: regolith::sync::OnceCell<ProjectionAuthorities>,
+    relationship_authorities: regolith::sync::OnceCell<RelationshipAuthorities>,
 }
 
-type ProjectionAuthorities =
+type RelationshipAuthorities =
     HopscotchMap<PreparedInputRequest, Arc<acp::outbox::PreparedRelationship>, RandomState>;
 
 impl Default for PreparedInputMemo {
@@ -174,7 +174,7 @@ impl Default for PreparedInputMemo {
             answers: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             wanted: Arc::new(Wanted {
                 queue: SegQueue::new(),
-                projection_authorities: regolith::sync::OnceCell::new(),
+                relationship_authorities: regolith::sync::OnceCell::new(),
             }),
             known: None,
         }
@@ -192,20 +192,20 @@ impl std::fmt::Debug for PreparedInputMemo {
 }
 
 impl PreparedInputMemo {
-    pub fn projection_authority(
+    pub fn relationship_authority(
         &self,
         request: &PreparedInputRequest,
     ) -> Option<Arc<acp::outbox::PreparedRelationship>> {
-        self.wanted.projection_authorities.get()?.get(request)
+        self.wanted.relationship_authorities.get()?.get(request)
     }
 
-    pub fn insert_projection_authority(
+    pub fn insert_relationship_authority(
         &self,
         request: PreparedInputRequest,
         authority: Arc<acp::outbox::PreparedRelationship>,
     ) {
         self.wanted
-            .projection_authorities
+            .relationship_authorities
             .get_or_init_racy(|| HopscotchMap::with_hasher(RandomState::default()))
             .get_or_insert(request, authority);
     }

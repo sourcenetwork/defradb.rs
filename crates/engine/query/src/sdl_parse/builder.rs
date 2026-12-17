@@ -850,6 +850,9 @@ impl<'a> SdlParser<'a> {
             policy_cid: None,
             chunked_fields: &type_def.directives.chunked_fields,
             chunk_of: type_def.directives.chunk_of.as_ref(),
+            embedding_generation: None,
+            vector_embeddings: &[],
+            indexes: &[],
         };
         let collection_id = generate_collection_id(&type_def.name, &fields, headstore, commitments);
 
@@ -1070,6 +1073,7 @@ impl<'a> SdlParser<'a> {
                             _ => None,
                         },
                         maintenance: config.maintenance.unwrap_or_default(),
+                        deferred: config.deferred,
                     }),
                 );
             }
@@ -1106,6 +1110,7 @@ impl<'a> SdlParser<'a> {
                         .with_fields(emb.fields.clone())
                         .with_url(&emb.url)
                         .with_template(&emb.template)
+                        .with_optional_max_tokens(emb.max_tokens)
                 })
             })
             .collect();

@@ -14,7 +14,7 @@ use acp::nac::NodePermission;
 use acp::nac::NodePermission::*;
 
 /// The operation's raw DB method(s) call `check_node_access`, so even a direct
-/// `DB<S>` handle holder is gated (no bypass). Verified locations:
+/// `DB` handle holder is gated (no bypass). Verified locations:
 /// - `CollectionPatch`: gated on the raw DB methods (`create_collection`/
 ///   `add_collection`/`delete_collection`/`delete_collections`/
 ///   `delete_collection_version`/`delete_collection_versions_batch`/
@@ -22,6 +22,8 @@ use acp::nac::NodePermission::*;
 ///   `patch/mod.rs`); `add_collection_in_txn` also gates on the registry.
 ///   `create_view_collections_as` is not: AddView needs only `add-view`, as
 ///   in Go, and its callers check that.
+/// - `CollectionCreate`: the same add sites as `CollectionPatch`, through
+///   `check_any_node_access_as`/`check_any_node_permission_in_txn`.
 /// - `CollectionTruncate`: `truncate_collection_as` (`collection_ops/truncate/`).
 /// - `DacPolicyAdd`: `add_dac_policy_as` (`access/dac/`).
 /// - `NacStatus`, `NacRelationAdd`, `NacRelationDelete`: the NAC operations in
@@ -32,8 +34,21 @@ use acp::nac::NodePermission::*;
 /// - `DocumentUpdate`: `doc_mutator` create/update, `auto_commit_mutator`
 ///   create/update/create_many/batch. (Go uses update-document for create too.)
 /// - `DocumentDelete`: `doc_mutator` delete, `auto_commit_mutator` delete/batch.
+/// - `CollectionGet`: the client-facing lookups (`get_collection_by_name_as`,
+///   `get_collections_as`, `has_collection_as` in `collection/ops/lookup.rs`,
+///   `select.rs`), the index operations, and every request the query runner
+///   (`check_nac`) or REST reads (`check_read_access`) take to the core. The
+///   internal getter stays ungated, as Go's internal fetch is.
+/// - `DocumentRead`: `print_dump_as`, `export_as` (`backup/`), REST reads.
+/// - `DacStatus`: the policy reads in `access/dac/`.
+/// - `SignatureVerify`: `block/verify.rs` (`check_signature_access`), before
+///   any block is read.
 const DB_METHOD_GATED: &[NodePermission] = &[
     CollectionPatch,
+    // Adding a collection checks `create-collection` or `patch-collection` in
+    // one evaluation (`defra.acp.nac_collection_scope.create`); every site
+    // that gates `CollectionPatch` on an add gates it too.
+    CollectionCreate,
     CollectionTruncate,
     DacPolicyAdd,
     NacStatus,
@@ -43,6 +58,10 @@ const DB_METHOD_GATED: &[NodePermission] = &[
     MigrationSet,
     DocumentUpdate, // Go uses update-document for both create and update
     DocumentDelete,
+    CollectionGet,
+    DocumentRead,
+    DacStatus,
+    SignatureVerify,
 ];
 
 /// Gated at a boundary that holds a DB handle (cli adapter, `TxnRegistry` txn
@@ -82,6 +101,7 @@ const ADAPTER_GATED: &[NodePermission] = &[
     P2pDocumentAdd,
     P2pDocumentDelete,
     P2pDocumentList,
+    P2pPeerInfo, // the P2P adapter's `check_nac` (`p2p-adapter/src/pinc.rs`) for the peer-info reads
 ];
 
 /// Authorization enforced inside `NacManager` itself, in the write it guards:
@@ -91,28 +111,16 @@ const ADAPTER_GATED: &[NodePermission] = &[
 /// write, so a revocation committing first would not stop it.
 const NAC_MANAGER_ENFORCED: &[NodePermission] = &[NacPurge, NacDisable, NacReEnable];
 
-/// Enforced only at the HTTP boundary (`auth_middleware` + `route_permissions`,
-/// plus per-handler `require_permission`). DB-layer gating is either unsafe
-/// (pervasive internal callers — reads) or not a discrete adapter op. Mirrors
-/// Go, which leaves the internal collection/document fetch ungated and relies
-/// on DAC. `P2pPeerInfo` is served by transport-info handlers (`local_peer_id`/
-/// `listen_addresses`/`shareable_address`), not a gated management op, so it
-/// stays HTTP-boundary-only.
-const HTTP_BOUNDARY_ONLY: &[NodePermission] = &[
-    CollectionGet, // pervasive internal getter; gating it would break internal lookups
-    DocumentRead,  // query fetch is DAC-gated, like Go's ungated fetch
-    DacStatus,     // also gated by the DB policy reads (`access/dac/`); decide is HTTP-only
-    DacBypass,     // resolved during request setup, not a gated DB op
-    DacEnable,
-    DacDisable,
-    DacPurge,
-    SignatureVerify,
-    P2pPeerInfo, // transport-info handlers, not a discrete management op
-];
+/// Asked by no operation's refusal. `DacBypass` only decides whether a read
+/// skips document access control (`dac_bypass`, `canDACBypass` in Go); it
+/// never refuses. `DacEnable`, `DacDisable` and `DacPurge` are named in Go's
+/// NAC policy, but no operation in Go or here asks for them.
+const NOT_AN_OPERATION: &[NodePermission] = &[DacBypass, DacEnable, DacDisable, DacPurge];
 
 /// Ungated by design, mirroring Go: the merge/replication apply path and the
 /// peer-driven sync ops are not `checkNodeAccess`-gated in Go (`Merge()` even
 /// clears identity). Only document-level DAC applies during merge.
+///
 const UNGATED_BY_DESIGN: &[NodePermission] = &[
     P2pSyncDocuments,
     P2pSyncCollectionVersions,
@@ -130,8 +138,8 @@ fn category_of(perm: NodePermission) -> Vec<&'static str> {
     if NAC_MANAGER_ENFORCED.contains(&perm) {
         found.push("NAC_MANAGER_ENFORCED");
     }
-    if HTTP_BOUNDARY_ONLY.contains(&perm) {
-        found.push("HTTP_BOUNDARY_ONLY");
+    if NOT_AN_OPERATION.contains(&perm) {
+        found.push("NOT_AN_OPERATION");
     }
     if UNGATED_BY_DESIGN.contains(&perm) {
         found.push("UNGATED_BY_DESIGN");
@@ -157,7 +165,7 @@ fn categories_account_for_all_permissions() {
     let total = DB_METHOD_GATED.len()
         + ADAPTER_GATED.len()
         + NAC_MANAGER_ENFORCED.len()
-        + HTTP_BOUNDARY_ONLY.len()
+        + NOT_AN_OPERATION.len()
         + UNGATED_BY_DESIGN.len();
     assert_eq!(
         total,

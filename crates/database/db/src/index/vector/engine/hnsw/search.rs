@@ -7,7 +7,7 @@ use std::collections::BinaryHeap;
 use super::{Candidate, Hnsw};
 use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, AdmitAll, Neighbor};
-use crate::index::vector::engine::flat::search_prepared;
+use crate::index::vector::engine::flat::{scan_nearest, search_prepared};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 use defra_core::vector::Element;
 
@@ -17,9 +17,11 @@ where
 {
     /// Up to `k` nearest live nodes to `query`, nearest first.
     ///
-    /// Scan exactly when the stored node count fits `max(ef_search, k)`.
-    /// Otherwise descend greedily from the entry point to layer 1 and
-    /// search layer 0 with that breadth. An empty graph gives no results.
+    /// Scan exactly when the stored node count fits `max(ef_search, k)`,
+    /// which a corpus that fits within the search breadth is. Otherwise
+    /// descend greedily from the entry point at the top layer down to layer
+    /// 1, then search layer 0 with `ef = max(ef_search, k)`. An empty graph
+    /// gives no results, not an error.
     pub async fn search_with_ef<E>(
         &self,
         query: &[E],
@@ -36,9 +38,11 @@ where
     /// [`search_with_ef`](Self::search_with_ef) restricted to the nodes
     /// `admit` accepts.
     ///
-    /// The exact scan ranks every live, admitted node. The graph walk can
-    /// stop once it holds `ef >= k` admitted results and the frontier cannot
-    /// improve them. Otherwise it exhausts the reachable graph.
+    /// The exact scan ranks every live, admitted node, so a repeated vector
+    /// keeps its matches. The graph walk returns a full `k` whenever `k`
+    /// admitted nodes are reachable: it stops early only once it holds
+    /// `ef >= k` *admitted* results nothing in the frontier can improve on,
+    /// and otherwise runs until the reachable graph is exhausted.
     pub async fn search_with_ef_where<E, A>(
         &self,
         query: &[E],
@@ -75,6 +79,16 @@ where
         if meta.rebuilds != 0 && meta.live.saturating_add(meta.waste) <= ef as u64 {
             return search_prepared(&self.store, self.metric, &query, k, admit).await;
         }
+        // The metadata is a hint. The bounded scan checks the actual size,
+        // including graphs whose legacy metadata did not count their nodes.
+        if meta.live <= ef as u64 {
+            if let Some(found) =
+                scan_nearest(&self.store, self.metric, &query, k, ef, admit).await?
+            {
+                return Ok(found);
+            }
+        }
+
         let mut current = self.candidate(&query, entry);
 
         for layer in (1..=meta.top_layer).rev() {

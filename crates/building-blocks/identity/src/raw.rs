@@ -1,5 +1,6 @@
 //! RawIdentity implementation
 
+use crypto::keys::ml_dsa::MlDsa65PrivateKey;
 use crypto::keys::{Key, PrivateKey, PublicKey};
 use crypto::{
     Ed25519PrivateKey, Ed25519PublicKey, KeyType, Secp256k1PrivateKey, Secp256k1PublicKey,
@@ -14,7 +15,7 @@ use crate::{FullIdentity, Identity, Result};
 /// A concrete identity implementation backed by raw key material.
 ///
 /// RawIdentity stores the private key and caches the derived public key.
-/// It supports Ed25519, secp256k1, and secp256r1 key types.
+/// It supports Ed25519, secp256k1, secp256r1, and ML-DSA-65.
 pub struct RawIdentity {
     inner: IdentityInner,
 }
@@ -22,6 +23,7 @@ pub struct RawIdentity {
 /// Internal enum to hold different key types without dynamic dispatch.
 #[allow(clippy::large_enum_variant)]
 enum IdentityInner {
+    MlDsa65(Box<MlDsa65PrivateKey>),
     Ed25519 {
         private_key: Ed25519PrivateKey,
         public_key: Ed25519PublicKey,
@@ -97,6 +99,7 @@ impl RawIdentity {
                     .map_err(|e| Error::InvalidKeyBytes(KeyType::Secp256r1, e.to_string()))?;
                 Self::from_secp256r1(secp256r1_key)
             }
+            KeyType::MlDsa65 => Self::from_bytes(KeyType::MlDsa65, private_key.raw()),
             KeyType::Bls12381 => Err(Error::UnsupportedKeyType(private_key.key_type())),
             _ => Err(Error::UnsupportedKeyType(private_key.key_type())),
         }
@@ -119,6 +122,13 @@ impl RawIdentity {
                 let private_key = Secp256r1PrivateKey::from_bytes(bytes)
                     .map_err(|e| Error::InvalidKeyBytes(KeyType::Secp256r1, e.to_string()))?;
                 Self::from_secp256r1(private_key)
+            }
+            KeyType::MlDsa65 => {
+                let private_key = MlDsa65PrivateKey::from_bytes(bytes)
+                    .map_err(|e| Error::InvalidKeyBytes(key_type, e.to_string()))?;
+                Ok(Self {
+                    inner: IdentityInner::MlDsa65(Box::new(private_key)),
+                })
             }
             KeyType::Bls12381 => Err(Error::UnsupportedKeyType(key_type)),
             _ => Err(Error::UnsupportedKeyType(key_type)),
@@ -143,6 +153,7 @@ impl RawIdentity {
                     .map_err(|e| Error::InvalidKeyBytes(KeyType::Secp256r1, e.to_string()))?;
                 Self::from_secp256r1(private_key)
             }
+            IdentityKeyType::MlDsa65 => Self::from_bytes(KeyType::MlDsa65, bytes),
             IdentityKeyType::Bls12381 => Err(Error::UnsupportedKeyType(KeyType::Bls12381)),
         }
     }
@@ -153,6 +164,7 @@ impl RawIdentity {
             IdentityInner::Ed25519 { .. } => KeyType::Ed25519,
             IdentityInner::Secp256k1 { .. } => KeyType::Secp256k1,
             IdentityInner::Secp256r1 { .. } => KeyType::Secp256r1,
+            IdentityInner::MlDsa65(_) => KeyType::MlDsa65,
         }
     }
 
@@ -162,6 +174,7 @@ impl RawIdentity {
             IdentityInner::Ed25519 { .. } => IdentityKeyType::Ed25519,
             IdentityInner::Secp256k1 { .. } => IdentityKeyType::Secp256k1,
             IdentityInner::Secp256r1 { .. } => IdentityKeyType::Secp256r1,
+            IdentityInner::MlDsa65(_) => IdentityKeyType::MlDsa65,
         }
     }
 
@@ -171,6 +184,7 @@ impl RawIdentity {
             IdentityInner::Ed25519 { private_key, .. } => private_key.raw_owned(),
             IdentityInner::Secp256k1 { private_key, .. } => private_key.raw_owned(),
             IdentityInner::Secp256r1 { private_key, .. } => private_key.raw_owned(),
+            IdentityInner::MlDsa65(key) => key.raw_owned(),
         }
     }
 
@@ -180,6 +194,7 @@ impl RawIdentity {
             IdentityInner::Ed25519 { public_key, .. } => public_key.raw_owned(),
             IdentityInner::Secp256k1 { public_key, .. } => public_key.raw_owned(),
             IdentityInner::Secp256r1 { public_key, .. } => public_key.raw_owned(),
+            IdentityInner::MlDsa65(key) => key.public_key().raw_owned(),
         }
     }
 }
@@ -190,6 +205,7 @@ impl Identity for RawIdentity {
             IdentityInner::Ed25519 { public_key, .. } => public_key,
             IdentityInner::Secp256k1 { public_key, .. } => public_key,
             IdentityInner::Secp256r1 { public_key, .. } => public_key,
+            IdentityInner::MlDsa65(key) => key.public_key(),
         }
     }
 
@@ -208,6 +224,7 @@ impl FullIdentity for RawIdentity {
             IdentityInner::Ed25519 { private_key, .. } => private_key,
             IdentityInner::Secp256k1 { private_key, .. } => private_key,
             IdentityInner::Secp256r1 { private_key, .. } => private_key,
+            IdentityInner::MlDsa65(key) => key.as_ref(),
         }
     }
 }

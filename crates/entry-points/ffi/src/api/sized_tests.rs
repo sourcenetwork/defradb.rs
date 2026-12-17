@@ -19,8 +19,8 @@ use super::schema::{
 use super::timeout;
 use crate::identities::{defra_identity_free, defra_identity_new};
 use crate::test_support::{
-    add_collection, close, cstr, err, local_options, node, node_with, ok, ok_json, query, query_as,
-    take,
+    add_collection, close, cstr, development_node, development_options, err, node, node_with, ok,
+    ok_json, query, query_as, take,
 };
 
 fn size_of_val<T>(_: &T) -> u32 {
@@ -226,7 +226,7 @@ fn a_sync_timeout_too_long_for_a_go_duration_is_the_longest_one() {
 
 #[test]
 fn the_dump_takes_a_caller() {
-    let node = node();
+    let node = development_node();
     let none = DefraPrintDumpOptions { identity: 0 };
     ok(unsafe { defra_print_dump_sized(node, &none, size_of_val(&none)) });
     let unknown = DefraPrintDumpOptions { identity: 0xdead };
@@ -269,9 +269,10 @@ fn new_identity() -> usize {
     result.identity_ptr
 }
 
-/// A node whose `User` collection is under `OWNER_POLICY`, added by `owner`.
+/// A node in development mode whose `User` collection is under
+/// `OWNER_POLICY`, added by `owner`.
 fn node_with_owned_users(owner: usize) -> usize {
-    let node = node_with(local_options());
+    let node = node_with(development_options());
     let policy = cstr(OWNER_POLICY);
     let added =
         ok_json(unsafe { crate::acp::defra_acp_dac_policy_add(node, owner, policy.as_ptr()) });

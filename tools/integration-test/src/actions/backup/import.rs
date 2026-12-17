@@ -94,7 +94,7 @@ impl CliRun for ImportBackup {
             if !action.missing_file {
                 file.write(action.import_content.as_str())?;
             }
-            let args = ["--development", "backup", "import", file.as_str()];
+            let args = ["backup", "import", file.as_str()];
             state
                 .defra_client_as_harness(action.common.node(), None, identity, &args)
                 .map(|_| json!({}))

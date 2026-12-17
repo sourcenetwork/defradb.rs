@@ -5,7 +5,9 @@ use std::ptr;
 
 use serde_json::{json, Value};
 
-use crate::test_support::{add_collection, close, cstr, err, node, ok, ok_json, query, Named};
+use crate::test_support::{
+    add_collection, close, cstr, development_node, err, node, ok, ok_json, query, Named,
+};
 use crate::types::CollectionOptions;
 
 #[test]
@@ -111,7 +113,7 @@ fn an_index_is_created_listed_and_deleted() {
 
 #[test]
 fn an_exported_backup_imports_into_another_node() {
-    let source = node();
+    let source = development_node();
     add_collection(source, "type User { name: String }");
     query(
         source,
@@ -127,7 +129,7 @@ fn an_exported_backup_imports_into_another_node() {
     let exported: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(exported["User"].as_array().unwrap().len(), 2);
 
-    let target = node();
+    let target = development_node();
     add_collection(target, "type User { name: String }");
     ok(unsafe { crate::backup::defra_backup_import(target, path.as_ptr(), 0) });
     let names = query(target, "{ User(order: {name: ASC}) { name } }");

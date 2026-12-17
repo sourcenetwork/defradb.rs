@@ -4,7 +4,6 @@ use bytes::Bytes;
 use cid::Cid;
 use defra_core::block::Block;
 use defra_core::thread_bounds::MaybeSendSync;
-use storage::corekv::Store;
 
 use crate::database::spawn::spawn_task;
 use crate::merge::merge_handler::DbMergeHandler;
@@ -22,21 +21,24 @@ pub trait LocalCommitRelease: MaybeSendSync {
     /// Called in commit-receipt order from the ordered event dispatch, which
     /// must not wait, so the re-drive this triggers runs off the caller's task.
     fn committed(&self, cid: Cid, block_data: Bytes);
+
+    /// `version_id` was activated locally (patch or `SetActiveCollectionVersion`).
+    /// Composites deferred awaiting that version are released and re-driven off
+    /// the caller's task.
+    fn version_activated(&self, _version_id: String) {}
 }
 
 /// [`LocalCommitRelease`] backed by the node's merge handler, which owns the
 /// deferred index. Held weakly: the handler holds the database that holds this.
-pub(crate) struct HandlerRelease<S, B>
+pub(crate) struct HandlerRelease<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
-    handler: Weak<DbMergeHandler<S, B>>,
+    handler: Weak<DbMergeHandler<B>>,
 }
 
-impl<S, B> LocalCommitRelease for HandlerRelease<S, B>
+impl<B> LocalCommitRelease for HandlerRelease<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + MaybeSendSync + 'static,
 {
     fn committed(&self, cid: Cid, block_data: Bytes) {
@@ -53,11 +55,24 @@ where
             handler.redrive_deferred().await;
         });
     }
+
+    fn version_activated(&self, version_id: String) {
+        let Some(handler) = self.handler.upgrade() else {
+            return;
+        };
+        if !handler.deferred.has_waiters() {
+            return;
+        }
+        let pool = handler.db.pool().cloned();
+        spawn_task(pool.as_ref(), "db::version_activated_redrive", async move {
+            handler.release_collection_version(&version_id);
+            handler.redrive_deferred().await;
+        });
+    }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + MaybeSendSync + 'static,
 {
     /// Release deferred composites awaiting what this node's own writes

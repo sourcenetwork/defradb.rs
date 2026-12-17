@@ -5,10 +5,13 @@ use std::time::{Duration, Instant};
 
 use crate::provider::{
     AcpLightClientStatus, ActorRelationshipQuery, AssignmentQuery, CertifiedAssignments,
-    ProviderError, ProviderPolicyInfo, SubjectRef, VeraProvider,
+    ObjectRegistration, ProviderError, ProviderPolicyInfo, SubjectRef, VeraProvider,
 };
 use crate::tuning::AcpTuning;
-use acp_light_client::{AcpLightClient, AcpTransport, FreshnessPolicy, HttpWsTransport};
+use acp_light_client::{
+    AcpLightClient, AcpTransport, FreshnessPolicy, HttpWsTransport,
+    ObjectRegistration as LightObjectRegistration,
+};
 use alloy_primitives::{Bytes, FixedBytes, B256};
 use alloy_sol_types::SolCall;
 use async_trait::async_trait;
@@ -21,7 +24,8 @@ use super::abi::{IAcp, ACP_ADDRESS};
 use super::bearer;
 use super::client::{HttpTransport, VeraRsClient};
 use super::did_spelling;
-use super::follow::{Follow, ProviderChain};
+use super::follow::{Follow, ProviderChain, ReadScope};
+use super::header_catchup::NetworkHeaders;
 use super::policy_cmd;
 #[cfg(test)]
 use super::provider_commands::resolve_registered_or_passthrough_bearer_token;
@@ -39,7 +43,9 @@ mod assignments;
 mod audience_tests;
 mod create_policy;
 mod exact_relationship;
+mod foreign;
 mod genesis;
+mod lineage;
 mod owed_request;
 mod reach;
 #[cfg(test)]
@@ -55,6 +61,7 @@ mod terms;
 mod transport_tests;
 mod verified;
 
+pub use foreign::{ForeignProvider, HomeStateListener};
 pub use genesis::GenesisSource;
 use terms::Follower;
 use verified::{verified, ProofReadError};
@@ -81,16 +88,50 @@ pub struct VeraRsProvider {
     edge: edge::Edge,
 }
 
-fn derive_ws_url(rpc_url: &str) -> String {
-    rpc_url
-        .replacen("http://", "ws://", 1)
-        .replacen("https://", "wss://", 1)
+/// What a policy record of `id` says, once its bytes are the record of that
+/// ID.
+fn policy_info(id: &str, bytes: Option<&[u8]>) -> crate::Result<Option<ProviderPolicyInfo>> {
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let record: PolicyRecord = serde_json::from_slice(bytes)
+        .map_err(|e| ProviderError::Query(format!("policy JSON: {e}")))?;
+    if record.policy.id.as_str() != id {
+        return Err(ProviderError::Query(
+            "policy record identity mismatch".into(),
+        ));
+    }
+    Ok(Some(ProviderPolicyInfo {
+        id: id.to_owned(),
+        name: record.policy.name,
+        raw_policy: Some(record.raw_policy),
+    }))
+}
+
+/// Why text is not a deployment's consensus public key.
+#[derive(Debug, thiserror::Error)]
+pub enum ConsensusKeyError {
+    /// The text is not hex.
+    #[error("{0}")]
+    Hex(#[from] hex::FromHexError),
+    /// The bytes are not a consensus public key.
+    #[error("{0}")]
+    Key(#[from] commonware_codec::Error),
+}
+
+/// The consensus public key `encoded` spells in hex, with or without `0x`;
+/// [`ProviderError::ConsensusKey`] says why it is not one.
+pub fn decode_consensus_key(encoded: &str) -> crate::Result<ConsensusPublicKey> {
+    Ok(consensus_key(encoded)?)
+}
+
+fn consensus_key(encoded: &str) -> Result<ConsensusPublicKey, ConsensusKeyError> {
+    let bytes = hex::decode(encoded.strip_prefix("0x").unwrap_or(encoded))?;
+    Ok(ConsensusPublicKey::decode(bytes)?)
 }
 
 fn trusted_key(encoded: &str) -> crate::Result<ConsensusPublicKey> {
-    let encoded = hex::decode(encoded.strip_prefix("0x").unwrap_or(encoded))
-        .map_err(|e| ProviderError::Config(format!("invalid trusted consensus key: {e}")))?;
-    ConsensusPublicKey::decode(encoded)
+    consensus_key(encoded)
         .map_err(|e| ProviderError::Config(format!("invalid trusted consensus key: {e}")))
 }
 
@@ -129,8 +170,14 @@ impl VeraRsProvider {
     ) -> crate::Result<Self> {
         // A bad key is reported before either client is built.
         trusted_key(trusted_consensus_key)?;
-        let acp = HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
-            .map_err(|e| ProviderError::Config(format!("light client: {e}")))?;
+        let acp = NetworkHeaders {
+            inner: Arc::new(
+                HttpWsTransport::new(&rpc_url, &crate::ws_url::ws_url(&rpc_url))
+                    .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
+            ),
+            timeout: tuning.request_timeout,
+            edge: edge.clone(),
+        };
         let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)?;
         Self::with_transport(
             Arc::new(rpc),
@@ -159,8 +206,14 @@ impl VeraRsProvider {
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
         trusted_key(trusted_consensus_key)?;
-        let acp = HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
-            .map_err(|e| ProviderError::Config(format!("light client: {e}")))?;
+        let acp = NetworkHeaders {
+            inner: Arc::new(
+                HttpWsTransport::new(&rpc_url, &crate::ws_url::ws_url(&rpc_url))
+                    .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
+            ),
+            timeout: tuning.request_timeout,
+            edge: edge.clone(),
+        };
         let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)?;
         Self::with_signer(
             Arc::new(rpc),
@@ -247,6 +300,11 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
+        AcpTuning::validate_trust_period(tuning.trust_period)?;
+        let freshness = FreshnessPolicy {
+            max_age: tuning.trust_period,
+            ..FreshnessPolicy::default()
+        };
         let trusted = trusted_key(trusted_consensus_key)?;
         let genesis_id = Arc::new(regolith::sync::OnceCell::new());
         let light_client = edge::compat(async {
@@ -268,14 +326,14 @@ impl VeraRsProvider {
                         trusted_consensus_key,
                         B256::from(id),
                         ROOT_BOUND_CACHE_STALENESS,
-                        FreshnessPolicy::default(),
+                        freshness,
                     )
                 }
                 None => AcpLightClient::with_transport(
                     acp,
                     trusted_consensus_key,
                     ROOT_BOUND_CACHE_STALENESS,
-                    FreshnessPolicy::default(),
+                    freshness,
                 ),
             }
             .map_err(|e| ProviderError::Config(format!("light client: {}", e)))?;
@@ -333,7 +391,10 @@ impl VeraRsProvider {
                 client: client.clone(),
                 light_client: light_client.clone(),
                 trusted,
-                timeout: tuning.receipt_timeout,
+                timeout: super::follow::replay_bound(
+                    tuning.request_timeout,
+                    tuning.receipt_timeout,
+                ),
                 fallback: receipt_fallback.clone(),
             },
             worker: worker.clone(),
@@ -391,18 +452,42 @@ impl VeraRsProvider {
         }
     }
 
-    /// The answer of `read`, served only when the provider is admitted
-    /// before it and still admitted at the same checked term after it: a
-    /// term certified, or checked, while the read was on its way may void
-    /// the state it was answered at. A read so overtaken is asked again once
-    /// the term is checked ([`term_read::at_one_term`]): the first revision
-    /// of a new term may be the very one the read is answered at.
-    async fn admitted_read<Value, Read, ReadFuture>(&self, read: Read) -> crate::Result<Value>
+    /// Whether the provider may answer a read about `scope` now, and the
+    /// epoch it answers at. A switch not yet checked is checked here, on the
+    /// caller's task, unless requests it voided wait for this device to be
+    /// active: a read they refuse is refused at once.
+    async fn admitted_to_read(&self, scope: &ReadScope<'_>) -> crate::Result<u64> {
+        match self.follower.admit_read(scope) {
+            Ok(epoch) => Ok(epoch),
+            Err(error) if self.follower.waits() => Err(error),
+            Err(_) => {
+                self.follower.check_with(self).await;
+                self.follower.admit_read(scope)
+            }
+        }
+    }
+
+    /// The answer of `read`, about `scope`, served only when the provider is
+    /// admitted before it and still admitted at the same checked term after
+    /// it: a term certified, or checked, while the read was on its way may
+    /// void the state it was answered at. A read so overtaken is asked again
+    /// once the term is checked ([`term_read::at_one_term`]): the first
+    /// revision of a new term may be the very one the read is answered at.
+    async fn admitted_read<Value, Read, ReadFuture>(
+        &self,
+        scope: ReadScope<'_>,
+        read: Read,
+    ) -> crate::Result<Value>
     where
         Read: term_read::ReadAttempt<Value, ReadFuture>,
         ReadFuture: Future<Output = crate::Result<Value>>,
     {
-        term_read::at_one_term(|| self.admitted(), |epoch| self.follower.still(epoch), read).await
+        term_read::at_one_term(
+            || self.admitted_to_read(&scope),
+            |epoch| self.follower.still(epoch, &scope),
+            read,
+        )
+        .await
     }
 
     /// How many waits for a receipt ended at
@@ -540,6 +625,16 @@ async fn run_light_client_observer(
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl VeraProvider for VeraRsProvider {
+    /// A live policy may have public documents that were never registered:
+    /// the ones whose signed first block states they have no owner. The
+    /// provider tells an absent object from an archived one and a retired
+    /// policy (`query_object_registration`), so those still fail closed, and
+    /// the node's own record of the statement decides whether an absent one
+    /// is public (`acp::unowned`).
+    fn unregistered_documents_are_public(&self) -> bool {
+        true
+    }
+
     fn authorized_account(&self) -> String {
         self.worker_did.clone()
     }
@@ -653,6 +748,10 @@ impl VeraProvider for VeraRsProvider {
         nonce: Option<acp::PolicyNonce>,
     ) -> crate::Result<String> {
         self.create_policy_with(policy_yaml, nonce).await
+    }
+
+    async fn create_policy_pending(&self, policy_id: &str) -> crate::Result<bool> {
+        self.pending_policy_create(policy_id).await
     }
 
     async fn register_object(
@@ -880,7 +979,7 @@ impl VeraProvider for VeraRsProvider {
     async fn query_policy(&self, policy_id: &str) -> crate::Result<Option<ProviderPolicyInfo>> {
         let id = hex::encode(Self::policy_id_to_bytes32(policy_id)?);
         let proof = self
-            .admitted_read(|| async {
+            .admitted_read(ReadScope::Unscoped, || async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.read_policy(&id)
                 })
@@ -888,21 +987,42 @@ impl VeraProvider for VeraRsProvider {
                 .map_err(|e| ProviderError::Query(format!("policy proof: {e}")))
             })
             .await?;
-        let Some(bytes) = proof.value.as_deref() else {
-            return Ok(None);
-        };
-        let record: PolicyRecord = serde_json::from_slice(bytes)
-            .map_err(|e| ProviderError::Query(format!("policy JSON: {e}")))?;
-        if record.policy.id.as_str() != id {
-            return Err(ProviderError::Query(
-                "policy record identity mismatch".into(),
-            ));
-        }
-        Ok(Some(ProviderPolicyInfo {
-            id,
-            name: record.policy.name,
-            raw_policy: Some(record.raw_policy),
-        }))
+        policy_info(&id, proof.value.as_deref())
+    }
+
+    /// [`Self::query_policy`] fetched now rather than answered from a record
+    /// verified earlier. A policy another client made on this deployment
+    /// changes the state root, but the light client still holds the root
+    /// before it until it verifies a newer head, and its cache answers this
+    /// policy as absent at that older revision.
+    async fn query_policy_current(
+        &self,
+        policy_id: &str,
+    ) -> crate::Result<Option<ProviderPolicyInfo>> {
+        let id = hex::encode(Self::policy_id_to_bytes32(policy_id)?);
+        let key = acp_light_client::cache::keys::policy_key(&id);
+        let value = self
+            .admitted_read(ReadScope::Unscoped, || async {
+                let minimum = self
+                    .light_client
+                    .header_chain()
+                    .fresh_state()
+                    .map_err(|error| {
+                        ProviderError::Query(format!("current policy state: {error}"))
+                    })?
+                    .height;
+                verified(self.light_client.header_chain(), || async {
+                    self.light_client
+                        .proof_client()
+                        .fetch_and_verify_record(acp_light_client::ModuleId::Acp, &key, minimum)
+                        .await
+                        .map(|response| response.record.value.map(|value| value.to_vec()))
+                        .map_err(|error| ProviderError::Query(format!("policy proof: {error}")))
+                })
+                .await
+            })
+            .await?;
+        policy_info(&id, value.as_deref())
     }
 
     async fn query_object_owner(
@@ -917,7 +1037,7 @@ impl VeraProvider for VeraRsProvider {
             id: object_id.into(),
         };
         let owner = self
-            .admitted_read(|| async {
+            .admitted_read(ReadScope::Policy { policy: &policy }, || async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.read_object_owner(&policy, &object)
                 })
@@ -931,11 +1051,82 @@ impl VeraProvider for VeraRsProvider {
         })
     }
 
+    async fn query_object_registration(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+    ) -> Result<ObjectRegistration, ProviderError> {
+        let policy = hex::encode(Self::policy_id_to_bytes32(policy_id)?);
+        let object = acp_light_client::Object {
+            resource: resource.into(),
+            id: object_id.into(),
+        };
+        self.admitted_read(ReadScope::Policy { policy: &policy }, || async {
+            verified(self.light_client.header_chain(), || async {
+                let minimum = self
+                    .light_client
+                    .header_chain()
+                    .fresh_state()
+                    .map_err(|error| {
+                        ProviderError::Query(format!("fresh object registration state: {error}"))
+                    })?
+                    .height;
+                let (revision, registration) = self
+                    .light_client
+                    .proof_client()
+                    .read_current_object_registration(&policy, &object, minimum)
+                    .await
+                    .map_err(|error| {
+                        reach::read_error(&self.light_client, "object registration proof", error)
+                    })?;
+
+                let registration = match registration {
+                    LightObjectRegistration::Live(owner) => {
+                        ObjectRegistration::Live(did_spelling::defra(owner.0.as_str()).into_owned())
+                    }
+                    LightObjectRegistration::Archived => ObjectRegistration::Archived,
+                    LightObjectRegistration::Absent => {
+                        let policy_record =
+                            self.light_client
+                                .read_policy(&policy)
+                                .await
+                                .map_err(|error| {
+                                    reach::read_error(
+                                        &self.light_client,
+                                        "policy liveness proof",
+                                        error,
+                                    )
+                                })?;
+                        if policy_record.module_state_root != revision.module_state_root {
+                            return Err(ProviderError::ProofsOvertaken("policy liveness"));
+                        }
+                        if policy_record.value.is_some() {
+                            ObjectRegistration::Absent
+                        } else {
+                            ObjectRegistration::RetiredPolicy
+                        }
+                    }
+                };
+
+                Ok(registration)
+            })
+            .await
+        })
+        .await
+    }
+
     async fn read_certified_assignments(
         &self,
         query: AssignmentQuery<'_>,
     ) -> crate::Result<CertifiedAssignments> {
-        self.admitted_read(|| assignments::read(self, query)).await
+        self.admitted_read(
+            ReadScope::Policy {
+                policy: query.policy,
+            },
+            || assignments::read(self, query),
+        )
+        .await
     }
 
     async fn query_actor_relationship(
@@ -944,16 +1135,21 @@ impl VeraProvider for VeraRsProvider {
     ) -> crate::Result<bool> {
         // An observation overtaken by a block between its reads is asked
         // again from the policy read, as every overtaken read is.
-        self.admitted_read(|| async {
-            verified(self.light_client.header_chain(), || {
-                exact_relationship::query(&self.light_client, query)
-            })
-            .await
-            .map_err(|error| match error {
-                ProofReadError::Provider(error) => error,
-                other => reach::read_error(&self.light_client, "exact relationship", other),
-            })
-        })
+        self.admitted_read(
+            ReadScope::Policy {
+                policy: query.policy,
+            },
+            || async {
+                verified(self.light_client.header_chain(), || {
+                    exact_relationship::query(&self.light_client, query)
+                })
+                .await
+                .map_err(|error| match error {
+                    ProofReadError::Provider(error) => error,
+                    other => reach::read_error(&self.light_client, "exact relationship", other),
+                })
+            },
+        )
         .await
     }
 
@@ -961,16 +1157,21 @@ impl VeraProvider for VeraRsProvider {
         &self,
         query: &acp::TransportSentinelQuery,
     ) -> crate::Result<bool> {
-        self.admitted_read(|| async {
-            verified(self.light_client.header_chain(), || {
-                exact_relationship::sentinel(&self.light_client, query)
-            })
-            .await
-            .map_err(|error| match error {
-                ProofReadError::Provider(error) => error,
-                other => reach::read_error(&self.light_client, "transport sentinel", other),
-            })
-        })
+        self.admitted_read(
+            ReadScope::Policy {
+                policy: &query.policy,
+            },
+            || async {
+                verified(self.light_client.header_chain(), || {
+                    exact_relationship::sentinel(&self.light_client, query)
+                })
+                .await
+                .map_err(|error| match error {
+                    ProofReadError::Provider(error) => error,
+                    other => reach::read_error(&self.light_client, "transport sentinel", other),
+                })
+            },
+        )
         .await
     }
 
@@ -979,8 +1180,13 @@ impl VeraProvider for VeraRsProvider {
         group: &acp::ReplicaGroup,
         signer: &identity::Did,
     ) -> crate::Result<bool> {
-        self.admitted_read(|| assignments::group_member(self, group, signer))
-            .await
+        self.admitted_read(
+            ReadScope::Policy {
+                policy: &group.policy,
+            },
+            || assignments::group_member(self, group, signer),
+        )
+        .await
     }
 
     async fn verify_access(
@@ -992,7 +1198,7 @@ impl VeraProvider for VeraRsProvider {
         actor_did: &str,
     ) -> crate::Result<bool> {
         let request = access_request(resource, object_id, permission, actor_did)?;
-        self.admitted_read(|| async {
+        self.admitted_read(ReadScope::Policy { policy: policy_id }, || async {
             verified(self.light_client.header_chain(), || {
                 self.light_client.verify_access(policy_id, &request)
             })
@@ -1029,7 +1235,7 @@ impl VeraProvider for VeraRsProvider {
             request,
         };
         let decision = self
-            .admitted_read(|| async {
+            .admitted_read(ReadScope::Policy { policy: policy_id }, || async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.verify_access_decision(&expected)
                 })
@@ -1041,7 +1247,7 @@ impl VeraProvider for VeraRsProvider {
     }
 
     /// Every decision is a permission proof the light client verifies at a
-    /// revision no older than `FreshnessPolicy::default().max_age`.
+    /// revision younger than the configured trust period.
     fn proves_decisions(&self) -> bool {
         true
     }
@@ -1051,10 +1257,15 @@ impl VeraProvider for VeraRsProvider {
     /// is none, so no decision made at it is given again: the check goes to
     /// the light client, which refuses a stale state. The state names the
     /// last term checked, so nothing remembered before a switch of the
-    /// deployment's active device is given after it, and there is none
-    /// while a switch is unchecked.
+    /// deployment's active device is given after it. There is none while a
+    /// switch is unchecked, nor while its check waits on a backup: each
+    /// decision then goes to `verify_access`, which refuses one a waiting
+    /// request could change.
     fn decision_state(&self) -> Option<String> {
-        self.follower.admit().ok()?;
+        if self.follower.waits() {
+            return None;
+        }
+        self.follower.admit_read(&ReadScope::Unscoped).ok()?;
         self.light_client
             .header_chain()
             .fresh_state()
@@ -1079,8 +1290,13 @@ impl VeraProvider for VeraRsProvider {
                 .as_ref()
                 .map_or_else(String::new, |state| format_root(state.module_state_root)),
             cache_entries: self.light_client.cache().len(),
+            owner_cache_entries: 0,
+            owner_cache_bytes: 0,
+            owner_cache_hits: 0,
+            owner_cache_misses: 0,
             last_invalidation_height,
             connected: sync.is_some(),
+            owed_replays: self.follower.follow.owed_replays(),
         })
     }
 
@@ -1114,7 +1330,7 @@ impl VeraProvider for VeraRsProvider {
         })
     }
 
-    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<acp::AuthenticatedCaller>> {
+    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<identity::auth::Caller>> {
         bearer::is_delegation(token).then(|| {
             bearer::caller_of_delegation(token, &self.worker_did, self.deployment)
                 .map_err(|error| refused("caller delegation", error))

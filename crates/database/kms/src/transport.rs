@@ -14,9 +14,7 @@ use crate::service::PeerIdentity;
 use crate::wire::{FetchEncryptionKeyReply, FetchEncryptionKeyRequest};
 
 /// A CBOR-encoded `FetchEncryptionKeyRequest` ready to publish on a
-/// `KeyTransport`. KMS wire is bare CBOR (matching Go's
-/// `internal/kms/pubsub.go`); peer identity is authenticated separately by
-/// the transport.
+/// `KeyTransport`. Peer identity is authenticated separately by the transport.
 ///
 /// `request_id` is local-only for tracing/correlation; NOT on the wire.
 #[derive(Debug, Clone)]
@@ -30,9 +28,8 @@ pub struct EncodedFetchRequest {
 /// Receiver channel for incoming replies to a fetch request.
 ///
 /// Each successful item carries the reply plus the responder's peer id, needed
-/// to reconstruct the ECIES AAD (which binds the responder peer id per Go's
-/// `makeAssociatedData`). Transport failures are surfaced in-band so callers
-/// can distinguish a timeout from an explicit empty reply.
+/// to reconstruct the envelope's authenticated context. Transport failures
+/// are surfaced in-band so callers can distinguish a timeout from a refusal.
 ///
 /// Closes when the transport stops listening for replies (timeout
 /// elapsed, peer set exhausted). Callers drain until close.

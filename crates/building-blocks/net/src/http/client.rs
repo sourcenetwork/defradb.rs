@@ -1,5 +1,6 @@
 //! The HTTP client and its builder.
 
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,9 +21,9 @@ use super::request::{Parts, RequestBuilder};
 use super::response::{within, Response};
 use super::url::IntoUrl;
 use super::Error;
-use crate::connect::Connector;
+use crate::connect::{Connector, Resolve, TcpKeepaliveConfig};
 use crate::rt::{Busy, ClientExecutor, Inflight, Timer};
-use crate::tls::{Certificate, ClientTls, TlsConnector, Version};
+use crate::tls::{Certificate, ClientTls, LazyTls, Version};
 
 /// How many redirects a request follows before it fails.
 const REDIRECT_LIMIT: usize = 10;
@@ -43,6 +44,7 @@ struct Inner {
     timeout: Option<Duration>,
     default_headers: HeaderMap,
     proxies: Option<Arc<Matcher>>,
+    max_redirects: Option<usize>,
 }
 
 impl std::fmt::Debug for Client {
@@ -58,12 +60,7 @@ impl Client {
     /// TLS configuration cannot be built, the client still serves plain HTTP
     /// and every HTTPS request fails with the reason.
     pub fn new(edge: Edge) -> Self {
-        let builder = ClientBuilder::new(edge);
-        let tls = builder
-            .tls
-            .config()
-            .map_err(|error| Arc::from(error.to_string()));
-        builder.assemble(tls)
+        ClientBuilder::new(edge).assemble()
     }
 
     /// A builder of a client on `edge`.
@@ -125,17 +122,24 @@ impl Client {
         deadline: Option<Instant>,
         busy: Busy,
     ) -> Result<Response, Error> {
-        for _ in 0..=REDIRECT_LIMIT {
+        let Some(limit) = self.inner.max_redirects else {
+            let response = self.exchange(&parts).await?;
+            return Ok(Response::new(response, parts.url, deadline, busy));
+        };
+        for hop in 0..=limit {
             let response = self.exchange(&parts).await?;
             match redirect(&parts, &response)? {
-                Some(next) => parts = next,
+                Some(next) if hop < limit => parts = next,
+                Some(_) => {
+                    return Err(Error::TooManyRedirects {
+                        url: parts.url.to_string(),
+                        limit,
+                    });
+                }
                 None => return Ok(Response::new(response, parts.url, deadline, busy)),
             }
         }
-        Err(Error::TooManyRedirects {
-            url: parts.url.to_string(),
-            limit: REDIRECT_LIMIT,
-        })
+        unreachable!("loop returns on the final allowed exchange")
     }
 
     async fn exchange(&self, parts: &Parts) -> Result<http::Response<Incoming>, Error> {
@@ -204,16 +208,36 @@ fn redirect(parts: &Parts, response: &http::Response<Incoming>) -> Result<Option
 }
 
 /// Builds a [`Client`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientBuilder {
     edge: Edge,
     timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
+    tcp_keepalive: TcpKeepaliveConfig,
     pool_idle_timeout: Option<Duration>,
     pool_max_idle_per_host: usize,
     proxies: bool,
+    max_redirects: Option<usize>,
+    resolver: Option<Arc<dyn Resolve<Error = io::Error>>>,
     tls: ClientTls,
     default_headers: HeaderMap,
+}
+
+impl std::fmt::Debug for ClientBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientBuilder")
+            .field("timeout", &self.timeout)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("tcp_keepalive", &self.tcp_keepalive)
+            .field("pool_idle_timeout", &self.pool_idle_timeout)
+            .field("pool_max_idle_per_host", &self.pool_max_idle_per_host)
+            .field("proxies", &self.proxies)
+            .field("max_redirects", &self.max_redirects)
+            .field("resolver", &self.resolver.is_some())
+            .field("tls", &self.tls)
+            .field("default_headers", &self.default_headers)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ClientBuilder {
@@ -222,9 +246,12 @@ impl ClientBuilder {
             edge,
             timeout: None,
             connect_timeout: None,
+            tcp_keepalive: TcpKeepaliveConfig::default(),
             pool_idle_timeout: Some(Duration::from_secs(90)),
             pool_max_idle_per_host: usize::MAX,
             proxies: true,
+            max_redirects: Some(REDIRECT_LIMIT),
+            resolver: None,
             tls: ClientTls::default(),
             default_headers: HeaderMap::new(),
         }
@@ -242,6 +269,30 @@ impl ClientBuilder {
         self
     }
 
+    /// Enables TCP keepalive probes after a connection is idle for `idle`.
+    pub fn tcp_keepalive(mut self, idle: Option<Duration>) -> Self {
+        self.tcp_keepalive.idle = idle;
+        self
+    }
+
+    /// Sets the interval between unanswered TCP keepalive probes.
+    pub fn tcp_keepalive_interval(mut self, interval: Option<Duration>) -> Self {
+        self.tcp_keepalive.interval = interval;
+        self
+    }
+
+    /// Sets the maximum number of unanswered TCP keepalive probes before the
+    /// kernel closes the connection.
+    pub fn tcp_keepalive_retries(mut self, retries: Option<u32>) -> Self {
+        self.tcp_keepalive.retries = retries;
+        self
+    }
+
+    pub fn pool_idle_timeout(mut self, limit: Option<Duration>) -> Self {
+        self.pool_idle_timeout = limit;
+        self
+    }
+
     pub fn pool_max_idle_per_host(mut self, max: usize) -> Self {
         self.pool_max_idle_per_host = max;
         self
@@ -256,6 +307,29 @@ impl ClientBuilder {
     /// Ignores the system's proxies.
     pub fn no_proxy(mut self) -> Self {
         self.proxies = false;
+        self
+    }
+
+    /// Maximum redirects followed per request before failing with
+    /// [`Error::TooManyRedirects`]. Default is 10; use [`no_redirect`](Self::no_redirect)
+    /// to return redirect responses directly instead of failing.
+    pub fn max_redirects(mut self, limit: usize) -> Self {
+        self.max_redirects = Some(limit);
+        self
+    }
+
+    /// Returns redirect responses directly instead of following them.
+    pub fn no_redirect(mut self) -> Self {
+        self.max_redirects = None;
+        self
+    }
+
+    /// Resolves hostnames through `resolver` instead of the default system
+    /// lookup. Literal IP addresses connect directly without calling `resolver`.
+    /// When a proxy intercepts a request, `resolver` resolves the proxy's host
+    /// locally and origin resolution stays with the proxy.
+    pub fn dns_resolver(mut self, resolver: Arc<dyn Resolve<Error = io::Error>>) -> Self {
+        self.resolver = Some(resolver);
         self
     }
 
@@ -287,16 +361,18 @@ impl ClientBuilder {
     }
 
     pub fn build(self) -> crate::Result<Client> {
-        let tls = self.tls.config().map_err(Error::builder)?;
-        Ok(self.assemble(Ok(tls)))
+        self.tls.validate().map_err(Error::builder)?;
+        Ok(self.assemble())
     }
 
-    fn assemble(self, tls: Result<Arc<rustls::ClientConfig>, Arc<str>>) -> Client {
+    fn assemble(self) -> Client {
         let proxies = self.proxies.then(|| Arc::new(Matcher::from_system()));
         let connector = Connector {
-            tls: tls.map(TlsConnector::from),
+            tls: LazyTls::new(self.tls),
             connect_timeout: self.connect_timeout,
+            tcp_keepalive: self.tcp_keepalive,
             proxies: proxies.clone(),
+            resolver: self.resolver,
         };
         let inflight = Inflight::default();
         let hyper = legacy::Client::builder(ClientExecutor::new(self.edge, inflight.clone()))
@@ -312,6 +388,7 @@ impl ClientBuilder {
                 timeout: self.timeout,
                 default_headers: self.default_headers,
                 proxies,
+                max_redirects: self.max_redirects,
             }),
         }
     }

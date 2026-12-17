@@ -3,10 +3,10 @@
 \*
 \* Who acts: a reclamation worker (`ProllyNodes::reclaim`, `node_keys`,
 \* `ReclaimNodes::run` and `mark_roots` in
-\* crates/engine/storage/src/stores/prolly_nodes.rs), which `reclaim_every`
+\* crates/engine/storage/src/stores/prolly_nodes.rs), whose `run_schedule`
 \* in crates/engine/storage/src/stores/prolly_nodes/schedule.rs runs one page
-\* per period, and one writer of a prolly tree. Publication and sweeping
-\* use the same stored root list (`read_roots`).
+\* per period, and the store's single publication owner. The owner supplies
+\* every live root. Publication and sweeping use the same list (`read_roots`).
 \*
 \* What can happen: the worker scans a page of stored node keys. Then, in one
 \* transaction, it reads the live root, marks every node that root names, and
@@ -14,9 +14,13 @@
 \* edit's puts wait in memory (`ProllyNodes::put`; `collapse` in
 \* crates/foundation/prolly/src/tree.rs no longer writes them), and then one
 \* transaction writes those nodes and the new root together
-\* (`ProllyNodes::publish`, `PublishNodes::run`). One of the new root's nodes
-\* is an old one that came back: it already sits in the store, named by no
-\* root, so the page holds it as something to delete.
+\* (`ProllyNodes::publish`, `PublishNodes::run`, `PublishNodes::write_reachable`
+\* and `PreviousTree::contains` in
+\* crates/engine/storage/src/stores/prolly_nodes/publish.rs). The writer
+\* follows a single path by upper key in each previous tree to prove a
+\* subtree is still live. A stored node without that proof is written again
+\* and its children are checked too. A sweep can already have deleted one of
+\* those children, or it can delete a node after the writer read its bytes.
 \*
 \* What must never happen: a node the live root names is missing from the
 \* store (SweepKeepsLiveRoots).
@@ -25,8 +29,9 @@
 \* validated root read changed. A node write is blind: the later commit wins.
 \* Publication keeps already-live subtrees through a validated root-list read.
 \* Any other subtree it uses is staged with the new root, even when its bytes
-\* already exist in storage. Here "kept" stands for an already-live subtree
-\* and "back" for a subtree the writer stages again.
+\* already exist in storage. The only bytes it can stage come from its edit
+\* or its own snapshot. If neither holds a node it needs, the attempt cannot
+\* commit. Here "kept" is already live and "back" is the orphan branch.
 \* PutAlone commits staged nodes separately before publishing their root.
 EXTENDS Naturals, FiniteSets
 
@@ -35,26 +40,81 @@ CONSTANTS
   RootsInTxn,        \* the delete transaction reads the live root itself
   ValidateRoots,     \* a root that changed before the commit re-runs the delete
   PublishWithNodes,  \* the root's nodes commit in the transaction that publishes it (`ProllyNodes::publish`)
-  OnlyDeleteUnmarked \* a delete skips every marked node
+  OnlyDeleteUnmarked, \* a delete skips every marked node
+  ProveReuse,         \* only a matching path from a previous live root lets the writer skip a subtree
+  RestageStored,     \* write unproven nodes whose bytes came from storage
+  AbortMissing,      \* stop when an unproven node's bytes cannot be read
+  EditHasDetail      \* whether the edit has the abandoned branch's leaf
 
-\* The nodes. "old" is the root live at the start and "new" is the root the
-\* writer publishes. Both name "kept". Only the old root names "gone". Only
-\* the new root names "back", the old node that comes back.
-Nodes == {"old", "new", "kept", "gone", "back"}
-\* The two roots.
+\* The old tree reaches "kept" through "branch". The new tree reaches it
+\* directly and also names "back", an abandoned branch with its own child.
+Nodes == {"old", "new", "branch", "kept", "shared", "gone", "back", "detail"}
+\* The two published roots.
 Roots == {"old", "new"}
-\* The nodes each node names directly: a root names two children, a child none.
+\* Each branch's direct children, as recorded in its immutable bytes.
 Children ==
   [n \in Nodes |->
-    \* The old root names the shared child and the one that goes away.
-    IF n = "old" THEN {"kept", "gone"}
-    \* The new root names the shared child and the one that comes back.
-    ELSE IF n = "new" THEN {"kept", "back"}
-    \* A child is a leaf: it names nothing.
-    ELSE {}]
-\* The nodes the writer puts for the new root. It does not put "kept": the
-\* edit did not touch it, and the old root already names it.
-Wrote == {"new", "back"}
+    \* The old root has another branch that goes away.
+    CASE n = "old" -> {"branch", "gone"}
+    \* The new root is shorter and includes the abandoned branch.
+      [] n = "new" -> {"kept", "back"}
+    \* The old branch contains the subtree shared with the new tree.
+      [] n = "branch" -> {"kept"}
+    \* A shared subtree includes its own leaf.
+      [] n = "kept" -> {"shared"}
+    \* The abandoned branch is stored, but its child may be missing.
+      [] n = "back" -> {"detail"}
+    \* The other nodes have no children.
+      [] OTHER -> {}]
+\* The largest key under each node. Siblings have distinct upper keys.
+Upper == [n \in Nodes |-> IF n \in {"branch", "kept", "shared"} THEN 1 ELSE 2]
+\* Levels tell the search when it has descended far enough. "gone" stands
+\* for an unrelated subtree whose internal links are outside the model.
+Level == [n \in Nodes |->
+  \* The old root is one level taller than its replacement.
+  CASE n = "old" -> 3
+    \* The new root and the old root's children sit at level two.
+    [] n \in {"new", "branch", "gone"} -> 2
+    \* The shared and abandoned branches sit above the leaves.
+    [] n \in {"kept", "back"} -> 1
+    \* A leaf sits at level zero.
+    [] OTHER -> 0]
+\* The writer has bytes for the new root and may also have the abandoned
+\* branch's child. It must read the branch itself from storage.
+Wrote == {"new"} \cup (IF EditHasDetail THEN {"detail"} ELSE {})
+
+\* Follow the first child whose upper key covers the candidate's key.
+RECURSIVE OnPath(_, _)
+OnPath(from, target) ==
+  \* An equal hash proves reachability right here.
+  IF from = target THEN TRUE
+  \* An unequal hash at or below the target level is a miss.
+  ELSE IF Level[from] <= Level[target] THEN FALSE
+  \* Otherwise collect the children whose ranges could cover the key.
+  ELSE LET eligible == {c \in Children[from] : Upper[target] <= Upper[c]}
+       \* No child covers the key, so this path cannot prove reuse.
+       IN IF eligible = {} THEN FALSE
+          \* Only the child with the smallest covering upper key owns the key.
+          ELSE LET child == CHOOSE c \in eligible :
+                              \A e \in eligible : Upper[c] <= Upper[e]
+               \* Continue along that one link.
+               IN OnPath(child, target)
+
+\* Compute the nodes the new tree needs written, stopping at proven matches.
+RECURSIVE NeedsWrites(_, _, _)
+NeedsWrites(fringe, previous, snapshot) ==
+  \* An empty fringe adds nothing.
+  IF fringe = {} THEN {}
+  \* Handle one node and then the rest.
+  ELSE LET n == CHOOSE x \in fringe : TRUE
+           \* Search from each previous root, never from a stored orphan.
+           live == \E r \in previous : OnPath(r, n)
+           \* The broken version trusts that stored bytes alone prove reuse.
+           reuse == live \/ (~ProveReuse /\ n \in snapshot \ Wrote)
+           \* An unproven node needs both its bytes and its children checked.
+           rest == (fringe \ {n}) \cup (IF reuse THEN {} ELSE Children[n])
+       \* Skip an entire proven subtree, otherwise add the node to the writes.
+       IN (IF reuse THEN {} ELSE {n}) \cup NeedsWrites(rest, previous, snapshot)
 
 \* Every node reachable from `frontier`, the frontier included.
 RECURSIVE Closure(_)
@@ -69,6 +129,7 @@ VARIABLES
   stored,    \* the node keys regolith holds
   liveRoots, \* the roots published, as the root keys hold them
   pending,   \* the new root's nodes the writer put, waiting in its memory
+  held,      \* keys whose bytes the publication snapshot made available, wrapped in a set that is empty before it reads
   written,   \* the new root's nodes the writer committed on their own
   phase,     \* the worker: "idle", "scanned" (has a page) or "running" (in its transaction)
   page,      \* the keys the page scan found
@@ -76,7 +137,7 @@ VARIABLES
   txnRoots   \* the roots the running transaction read and marks from
 
 \* Every variable, for the steps that leave some unchanged.
-vars == <<stored, liveRoots, pending, written, phase, page, argRoots, txnRoots>>
+vars == <<stored, liveRoots, pending, held, written, phase, page, argRoots, txnRoots>>
 
 \* Each variable holds the kind of value it should.
 TypeOK ==
@@ -84,6 +145,8 @@ TypeOK ==
   /\ stored \subseteq Nodes
   \* The live roots are roots.
   /\ liveRoots \subseteq Roots
+  \* The writer has either not taken its snapshot or can read these node bytes.
+  /\ held \in SUBSET (SUBSET Nodes) /\ Cardinality(held) <= 1
   \* The writer only writes the new root's nodes.
   /\ written \subseteq Wrote
   \* The writer only puts the new root's nodes.
@@ -100,12 +163,14 @@ TypeOK ==
 \* The start: the old tree is stored and live, "back" is a leftover no root
 \* names, and the new root does not exist yet.
 Init ==
-  \* The old root, its two children, and the leftover.
-  /\ stored = {"old", "kept", "gone", "back"}
+  \* The old tree and the leftover branch, whose child is absent.
+  /\ stored = {"old", "branch", "kept", "shared", "gone", "back"}
   \* Only the old root is published.
   /\ liveRoots = {"old"}
   \* The writer has put nothing.
   /\ pending = {}
+  \* The writer has not read a publication snapshot.
+  /\ held = {}
   \* The writer has written nothing.
   /\ written = {}
   \* The worker has not started.
@@ -132,7 +197,7 @@ PutAlone(n) ==
   \* The writer remembers it wrote it.
   /\ written' = written \cup {n}
   \* Nothing else changes.
-  /\ UNCHANGED <<liveRoots, pending, phase, page, argRoots, txnRoots>>
+  /\ UNCHANGED <<liveRoots, pending, held, phase, page, argRoots, txnRoots>>
 
 \* The writer's edit puts one node of the new root (`ProllyNodes::put`): it
 \* waits in memory, so the store and every page see nothing of it.
@@ -144,24 +209,45 @@ Put(n) ==
   \* It waits in the writer's memory.
   /\ pending' = pending \cup {n}
   \* Nothing else changes: the store holds nothing new.
-  /\ UNCHANGED <<stored, liveRoots, written, phase, page, argRoots, txnRoots>>
+  /\ UNCHANGED <<stored, liveRoots, held, written, phase, page, argRoots, txnRoots>>
+
+\* Publication starts after the edit and uses the node bytes in its snapshot.
+ReadForPublish ==
+  \* Only the transactional writer uses a snapshot.
+  /\ PublishWithNodes
+  \* The writer has not published or started an attempt.
+  /\ liveRoots = {"old"} /\ held = {}
+  \* The edit has buffered all the bytes it produced.
+  /\ pending = Wrote
+  \* A later sweep cannot take away bytes the writer read in its snapshot.
+  /\ held' = {stored}
+  \* Reading changes no other state.
+  /\ UNCHANGED <<stored, liveRoots, pending, written, phase, page, argRoots, txnRoots>>
 
 \* The writer publishes the new root (`ProllyNodes::publish`).
 Publish ==
   \* Once: only while the old root is the live one.
   /\ liveRoots = {"old"}
-  \* The edit is done: every node of the new root was put.
+  \* The edit is done: every node produced by the edit was put.
   /\ pending = Wrote
   \* With the guard, the same commit writes the new root's nodes.
   /\ IF PublishWithNodes
-       \* The puts that waited in memory and the root land together.
-       THEN stored' = stored \cup pending
+       \* A sweep may have committed since this snapshot was taken.
+       THEN /\ held # {}
+            /\ LET needed == NeedsWrites({"new"}, liveRoots, UNION held)
+                   \* A writer has bytes only from its edit or its snapshot.
+                   available == pending \cup UNION held
+                   \* Only stage bytes the writer actually holds.
+                   stage == IF RestageStored THEN available ELSE pending
+               IN /\ AbortMissing => needed \subseteq available
+                  \* With the missing-node guard off, absent bytes stay absent.
+                  /\ stored' = stored \cup (needed \cap stage)
        \* Without it, the nodes were written before, and may be gone by now.
        ELSE written = Wrote /\ stored' = stored
   \* The root key now names the new root.
   /\ liveRoots' = {"new"}
   \* Nothing else changes.
-  /\ UNCHANGED <<pending, written, phase, page, argRoots, txnRoots>>
+  /\ UNCHANGED <<pending, held, written, phase, page, argRoots, txnRoots>>
 
 \* The worker scans one page of stored keys (`node_keys`).
 Scan ==
@@ -174,7 +260,7 @@ Scan ==
   \* It has a page to decide on.
   /\ phase' = "scanned"
   \* Nothing else changes.
-  /\ UNCHANGED <<stored, liveRoots, pending, written, txnRoots>>
+  /\ UNCHANGED <<stored, liveRoots, pending, held, written, txnRoots>>
 
 \* The delete transaction starts, or starts again (`ReclaimNodes::run`).
 Begin ==
@@ -185,7 +271,7 @@ Begin ==
   \* The transaction is running.
   /\ phase' = "running"
   \* Nothing else changes.
-  /\ UNCHANGED <<stored, liveRoots, pending, written, page, argRoots>>
+  /\ UNCHANGED <<stored, liveRoots, pending, held, written, page, argRoots>>
 
 \* The keys the transaction deletes: the page without the marked nodes, or,
 \* with the guard off, the whole page.
@@ -205,7 +291,7 @@ Commit ==
        \* Otherwise the deletes land and the page is done.
        ELSE phase' = "idle" /\ stored' = stored \ Doomed
   \* Nothing else changes.
-  /\ UNCHANGED <<liveRoots, pending, written, page, argRoots, txnRoots>>
+  /\ UNCHANGED <<liveRoots, pending, held, written, page, argRoots, txnRoots>>
 
 \* One step of the writer or of the worker.
 Next ==
@@ -213,7 +299,9 @@ Next ==
   \/ \E n \in Nodes : Put(n)
   \* The writer commits a node on its own (only with the guard off).
   \/ \E n \in Nodes : PutAlone(n)
-  \* The writer publishes the new root.
+  \* The writer takes a snapshot before staging nodes.
+  \/ ReadForPublish
+  \* The writer publishes the new root if its attempt can finish.
   \/ Publish
   \* The worker scans a page.
   \/ Scan

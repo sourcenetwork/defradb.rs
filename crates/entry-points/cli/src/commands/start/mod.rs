@@ -6,6 +6,7 @@ mod node;
 pub(crate) mod node_identity;
 pub(crate) mod p2p;
 mod pool_args;
+mod purge;
 mod run;
 mod server;
 mod server_acp;
@@ -17,11 +18,12 @@ mod server_query;
 
 use clap::Args;
 
-use crate::config::Config;
+use crate::config::{Config, NetSetting};
 use crate::error::{Error, Result};
 use identity::Identity;
 use storage::backends::DurabilityMode;
 
+pub(crate) use node::regolith_options;
 pub use node::Node;
 pub use pool_args::{StartCommand, WorkerArgs};
 
@@ -51,7 +53,9 @@ pub struct StartArgs {
     #[arg(long)]
     pub pinc_bind_addr: Option<std::net::IpAddr>,
 
-    /// The UDP port the pinc endpoint binds (default: one the OS picks)
+    /// The UDP port the pinc endpoint binds (default: 9171, Go's, so the
+    /// node keeps its address across restarts; 0 lets the OS pick one, which
+    /// may change on each start)
     #[arg(long)]
     pub pinc_bind_port: Option<u16>,
 
@@ -60,13 +64,27 @@ pub struct StartArgs {
     #[arg(long, value_delimiter = ',')]
     pub pinc_public_addrs: Option<Vec<std::net::SocketAddr>>,
 
-    /// The pinc hubs topics run through, each `<peer id>@<udp address>`
+    /// The pinc hubs topics run through, each `<peer id>@<address>` with one
+    /// address: `<ip>:<port>` for UDP, `tcp://<ip>:<port>` for a plain TCP
+    /// carrier, `ws://<ip>:<port>` or `wss://<ip>:<port>` for a WebSocket one
     #[arg(long, value_delimiter = ',')]
     pub pinc_hubs: Option<Vec<String>>,
+
+    /// A PEM certificate the node trusts besides the system's roots when it
+    /// dials a `wss://` hub carrier (a self-signed hub's own)
+    #[arg(long)]
+    pub pinc_hub_ca: Option<std::path::PathBuf>,
 
     /// Peer ids allowed to open an inbound connection (default: any peer)
     #[arg(long, value_delimiter = ',')]
     pub pinc_allowed_peers: Option<Vec<String>>,
+
+    /// The most established pinc sessions with peers, 1 to 65536 (default: 64).
+    /// pinc reserves about 360 KiB per slot when the node starts, for the
+    /// power of two at or above this; the node's hubs share those slots. A
+    /// peer past the limit is refused; no open session is closed for it
+    #[arg(long)]
+    pub pinc_max_connections: Option<usize>,
 
     /// Specify the maximum number of retries per transaction
     #[arg(long)]
@@ -76,9 +94,25 @@ pub struct StartArgs {
     #[arg(long)]
     pub store: Option<String>,
 
+    /// Store sizing profile for an on-disk store: server, embedded or wasm (sizing only; key and value limits stay the server's)
+    #[arg(long, env = "DEFRA_STORE_PROFILE")]
+    pub store_profile: Option<String>,
+
     /// Specify the datastore value log file size (in bytes)
     #[arg(long)]
     pub valuelogfilesize: Option<u64>,
+
+    /// Total store memory budget in bytes, split between the block cache and the memtables
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_MEMORY_BUDGET")]
+    pub store_memory_budget: Option<u64>,
+
+    /// Store block-cache size in bytes; zero disables the cache
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_BLOCK_CACHE_SIZE")]
+    pub store_block_cache_size: Option<u64>,
+
+    /// Store write-buffer size in bytes
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_WRITE_BUFFER_SIZE")]
+    pub store_write_buffer_size: Option<u64>,
 
     /// Bytes vector indexes may keep in memory between searches, across every
     /// index on the node (default: 268435456, 256 MiB)
@@ -122,11 +156,11 @@ pub struct StartArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub at_rest_encryption: Option<bool>,
 
-    /// Hex formatted private key used to authenticate with ACP.
+    /// Private key used to authenticate with ACP: hex, its type read by its
+    /// length, or `<type>:<hex>` for any type (`secp256r1:<hex>`).
     ///
-    /// The key type is auto-detected from the key length:
-    /// - 64 bytes (128 hex chars) -> Ed25519
-    /// - 32 bytes (64 hex chars) -> secp256k1
+    /// Hex is a bare key (64 bytes -> Ed25519, 32 bytes -> secp256k1) or a
+    /// typed key as `defradb keyring get` prints it.
     #[arg(short = 'i', long)]
     pub identity: Option<String>,
 
@@ -216,6 +250,18 @@ pub struct StartArgs {
     #[arg(long)]
     pub query_timeout: Option<u64>,
 
+    /// Run queries without compiling them
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
+    pub no_compiled_queries: Option<bool>,
+
+    /// Do not tell peers the query shapes compiled, and do not prepare theirs
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
+    pub no_compiled_query_sharing: Option<bool>,
+
+    /// On-disk limit of the compiled queries in bytes (at least 16777216, default: 536870912)
+    #[arg(long)]
+    pub compiled_query_cache_bytes: Option<u64>,
+
     /// Max idle age for explicit HTTP transactions in seconds (0 = disabled, default: 600)
     #[arg(long)]
     pub transaction_idle_timeout: Option<u64>,
@@ -265,6 +311,11 @@ pub struct StartArgs {
     /// Max concurrent DAG fetches across all peers. Default: 4.
     #[arg(long, env = "DEFRA_P2P_MAX_CONCURRENT_DAG_FETCHES")]
     pub p2p_max_concurrent_dag_fetches: Option<usize>,
+
+    /// Max CAR serves run at once for peers catching up from this node.
+    /// Default: 16.
+    #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_CAR_SERVES")]
+    pub p2p_max_active_car_serves: Option<usize>,
 
     /// Seconds an unacknowledged pending-DAG entry lives before eviction; an
     /// acknowledged entry does not expire. Default: 300.
@@ -342,31 +393,63 @@ impl StartArgs {
         // Parse user identity from --identity flag if provided
         let user_identity = self.parse_user_identity()?;
 
-        // Set up Orbis remote signer if configured
+        // Set up Orbis remote signer if configured, held across every run
+        // of the node a purge starts.
         #[cfg(feature = "orbis")]
-        if self.signer_type.as_deref() == Some("orbis") {
-            self.setup_orbis_signer(&user_identity, &edge).await?;
-        }
+        let _orbis_signer = match self.signer_type.as_deref() == Some("orbis") {
+            true => Some(self.setup_orbis_signer(&user_identity, &edge).await?),
+            false => None,
+        };
 
         // regolith keeps a descriptor per live SSTable; a service manager's
         // default soft limit (256 under macOS launchd) runs out.
         fd_limit::raise_nofile_limit();
 
-        // Start the node
-        let node = Node::new(config, user_identity, edge).await?;
-        node.run().await
+        // A purge restarts the node on the address it served, as Go's
+        // PurgeAndRestart does: bound once, so a port 0 stays the same port.
+        let address: std::net::SocketAddr =
+            config
+                .api
+                .address
+                .parse()
+                .map_err(|e: std::net::AddrParseError| {
+                    crate::error::Error::InvalidApiAddress(
+                        config.api.address.clone(),
+                        e.to_string(),
+                    )
+                })?;
+        let listener = std::net::TcpListener::bind(address).map_err(|e| {
+            crate::error::Error::InvalidConfig(format!("failed to bind to {address}: {e}"))
+        })?;
+        config.api.address = listener.local_addr()?.to_string();
+        let mut signals = run::Signals::new()?;
+        loop {
+            let node = Node::new(config.clone(), user_identity.clone(), edge.clone())
+                .await?
+                .with_http_listener(listener.try_clone()?);
+            match node.run_until(&mut signals).await? {
+                run::RunOutcome::Stopped => return Ok(()),
+                run::RunOutcome::Purged(target) => {
+                    tracing::info!("Purging the store and restarting the node");
+                    edge.spawn_blocking(move || storage::wipe(&target))
+                        .await
+                        .map_err(|e| crate::error::Error::PurgeTeardown(e.to_string()))??;
+                }
+            }
+        }
     }
 
     /// Set up Orbis ring threshold signing.
     ///
-    /// Connects to the Orbis ring, derives the BLS public key, and stores
-    /// a SigningConfig with a remote signer under the signer's DID.
+    /// Connects to the Orbis ring, derives the BLS public key, and holds
+    /// a SigningConfig with a remote signer under the signer's DID until the
+    /// returned hold is dropped.
     #[cfg(feature = "orbis")]
     async fn setup_orbis_signer(
         &self,
         user_identity: &Option<std::sync::Arc<identity::RawIdentity>>,
         edge: &edge::Edge,
-    ) -> Result<()> {
+    ) -> Result<defra_core::signing::IdentityHold> {
         let service_identity = match self.parse_orbis_service_identity()? {
             Some(identity) => identity,
             None => user_identity.as_ref().cloned().ok_or_else(|| {
@@ -409,7 +492,7 @@ impl StartArgs {
         let public_key_bytes = client.public_key_bytes().to_vec();
         let public_key_hex = client.public_key_hex().to_string();
 
-        defra_core::signing::store_identity(
+        let hold = Self::hold_remote_signer(
             &signer_did,
             defra_core::signing::SigningConfig {
                 key_type: defra_core::signing::SigningKeyType::BlsAugV1,
@@ -419,15 +502,27 @@ impl StartArgs {
                 remote_signer: Some(std::sync::Arc::new(client)),
                 signing_authorization: None,
             },
-        )
-        .map_err(|e| Error::InvalidConfig(format!("Orbis signer setup failed: {}", e)))?;
+        )?;
 
         tracing::info!(
             signer_did = %signer_did,
             "Orbis remote signer configured"
         );
 
-        Ok(())
+        Ok(hold)
+    }
+
+    /// Registers the Orbis signer under `did` and holds it until the hold is
+    /// dropped: each run of the node clears the identity store as it ends,
+    /// and only a held signer is still there when a purge starts the next
+    /// run (INV_SignerSurvivesRestart in `proofs/tla/StorePurge.tla`).
+    #[cfg(feature = "orbis")]
+    fn hold_remote_signer(
+        did: &str,
+        config: defra_core::signing::SigningConfig,
+    ) -> Result<defra_core::signing::IdentityHold> {
+        defra_core::signing::IdentityHold::new(did, config)
+            .map_err(|e| Error::InvalidConfig(format!("Orbis signer setup failed: {}", e)))
     }
 
     /// Parse `--signer-orbis-identity`, the key used only to authenticate to
@@ -497,32 +592,20 @@ impl StartArgs {
         )))
     }
 
-    /// Build an identity from a hex private key, choosing the key type by
-    /// length: 64 bytes is ed25519 (seed + public key), 32 is secp256k1.
+    /// Build an identity from an `--identity` value
+    /// ([`stored_identity::from_hex`](crate::commands::stored_identity::from_hex)):
+    /// a bare hex key is typed by its length, 64 bytes ed25519 (seed + public
+    /// key) and 32 secp256k1.
     fn identity_from_hex(hex_key: &str) -> Result<identity::RawIdentity> {
-        let hex_str = hex_key.strip_prefix("0x").unwrap_or(hex_key);
-        let key_bytes = hex::decode(hex_str)
-            .map_err(|e| Error::InvalidIdentity(format!("invalid hex in identity key: {}", e)))?;
-
-        let key_type = match key_bytes.len() {
-            64 => identity::IdentityKeyType::Ed25519,
-            32 => identity::IdentityKeyType::Secp256k1,
-            n => {
-                return Err(Error::InvalidIdentity(format!(
-                    "invalid key length {} bytes: expected 64 (ed25519) or 32 (secp256k1)",
-                    n
-                )));
-            }
-        };
-
-        Ok(identity::RawIdentity::from_identity_key_type(
-            key_type, &key_bytes,
-        )?)
+        let key = crate::commands::stored_identity::from_hex(hex_key)?;
+        crate::commands::client::raw_identity_from_key_bytes("--identity", &key)
     }
 
-    /// Apply start command flags to config
+    /// Apply start command flags to config, then check the config they leave
     ///
-    /// Returns an error if any flag value fails to parse.
+    /// Returns an error if any flag value fails to parse, or the config fails
+    /// [`Config::validate`]: the loader checked the file before the flags
+    /// were applied, so a flag's value is checked here.
     pub fn apply_to_config(&self, config: &mut Config) -> Result<()> {
         if let Some(ref peers) = self.peers {
             config.net.peers = peers.clone();
@@ -532,9 +615,11 @@ impl StartArgs {
         }
         if let Some(addr) = self.pinc_bind_addr {
             config.net.pinc_bind_addr = Some(addr);
+            config.net_setting_replaced(NetSetting::BindAddr);
         }
         if let Some(port) = self.pinc_bind_port {
             config.net.pinc_bind_port = Some(port);
+            config.net_setting_replaced(NetSetting::BindPort);
         }
         if let Some(addrs) = &self.pinc_public_addrs {
             config.net.pinc_public_addrs = addrs.clone();
@@ -542,8 +627,22 @@ impl StartArgs {
         if let Some(ref hubs) = self.pinc_hubs {
             config.net.pinc_hubs = hubs.clone();
         }
+        if let Some(ref ca) = self.pinc_hub_ca {
+            // `Config::load` resolved the file's paths against `rootdir`
+            // already; a flag given here is relative to the same directory,
+            // and the endpoint reads it from whatever the process's working
+            // directory is, so resolve it now.
+            config.net.pinc_hub_ca = Some(match ca.is_absolute() {
+                true => ca.clone(),
+                false => config.rootdir.join(ca),
+            });
+        }
         if let Some(ref peers) = self.pinc_allowed_peers {
             config.net.pinc_allowed_peers = peers.clone();
+            config.net_setting_replaced(NetSetting::Allowlist);
+        }
+        if let Some(max) = self.pinc_max_connections {
+            config.net.pinc_max_connections = max;
         }
         if let Some(retries) = self.max_txn_retries {
             config.datastore.max_txn_retries = retries;
@@ -551,8 +650,20 @@ impl StartArgs {
         if let Some(ref store) = self.store {
             config.datastore.store = store.parse()?;
         }
+        if let Some(ref profile) = self.store_profile {
+            config.datastore.store_profile = profile.parse()?;
+        }
         if let Some(size) = self.valuelogfilesize {
             config.datastore.valuelogfilesize = Some(size);
+        }
+        if let Some(bytes) = self.store_memory_budget {
+            config.datastore.memory_budget = Some(bytes);
+        }
+        if let Some(bytes) = self.store_block_cache_size {
+            config.datastore.block_cache_size = Some(bytes);
+        }
+        if let Some(bytes) = self.store_write_buffer_size {
+            config.datastore.write_buffer_size = Some(bytes);
         }
         if let Some(bytes) = self.vector_memory_budget {
             config.datastore.vector_memory_budget = bytes;
@@ -601,6 +712,9 @@ impl StartArgs {
         }
         if let Some(max) = self.p2p_max_concurrent_dag_fetches {
             config.net.p2p_max_concurrent_dag_fetches = max;
+        }
+        if let Some(max) = self.p2p_max_active_car_serves {
+            config.net.p2p_max_active_car_serves = max;
         }
         if let Some(secs) = self.p2p_pending_dag_ttl_secs {
             config.net.p2p_pending_dag_ttl_secs = secs;
@@ -653,6 +767,15 @@ impl StartArgs {
         if let Some(timeout) = self.query_timeout {
             config.api.query_timeout = timeout;
         }
+        if let Some(off) = self.no_compiled_queries {
+            config.api.compiled_queries = !off;
+        }
+        if let Some(off) = self.no_compiled_query_sharing {
+            config.api.compiled_query_sharing = !off;
+        }
+        if let Some(bytes) = self.compiled_query_cache_bytes {
+            config.api.compiled_query_cache_bytes = bytes;
+        }
         if let Some(timeout) = self.transaction_idle_timeout {
             config.api.transaction_idle_timeout = timeout;
         }
@@ -693,8 +816,12 @@ impl StartArgs {
         if let Some(ref api_key_env) = self.embedding_api_key_env {
             config.embedding.api_key_env = api_key_env.clone();
         }
-        config.api.validate()?;
+        config.validate()?;
+        // The datastore is validated here, past the flags, so an override can fix it.
+        config.datastore.validate()?;
+        config.datastore.store_options()?;
         config.retry_schedule()?;
+        config.signs_blocks()?;
         Ok(())
     }
 }
@@ -703,7 +830,48 @@ impl StartArgs {
 mod tests {
     use super::*;
 
+    /// `--pinc-hub-ca` reaches the pinc endpoint the start path builds: a
+    /// node naming a self-signed `wss://` hub must dial with the CA trusted.
+    /// The embedder path copies it in `pinc_runtime`, and this is the CLI's.
+    #[test]
+    fn the_hub_ca_flag_reaches_the_pinc_endpoint() {
+        let mut config = Config::default();
+        config.net.pinc_hub_ca = Some(std::path::PathBuf::from("/srv/node/certs/hub.pem"));
+        let endpoint = Node::pinc_endpoint_config(
+            &config,
+            zeroize::Zeroizing::new([7u8; 32]),
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            None,
+        );
+        assert_eq!(
+            endpoint.hub_ca,
+            Some(std::path::PathBuf::from("/srv/node/certs/hub.pem")),
+            "a `wss://` hub's CA must reach the endpoint, or the handshake fails"
+        );
+    }
+
     const SECP256K1_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[cfg(feature = "orbis")]
+    #[test]
+    fn the_orbis_signer_outlives_the_identity_clear_between_runs() {
+        let did = "did:key:orbis-signer-across-purge";
+        let config = defra_core::signing::SigningConfig {
+            key_type: defra_core::signing::SigningKeyType::BlsAugV1,
+            private_key_bytes: vec![],
+            public_key_bytes: vec![1, 2, 3],
+            public_key_hex: "010203".into(),
+            remote_signer: None,
+            signing_authorization: None,
+        };
+        let _hold = StartArgs::hold_remote_signer(did, config).unwrap();
+        // What `run_until` does at the end of every run, a purge's included.
+        defra_core::signing::clear_identity_store();
+        assert!(
+            defra_core::signing::get_identity(did).is_some(),
+            "the restarted node must still find the Orbis signer"
+        );
+    }
 
     /// 64 bytes: seed followed by public key, the layout DefraDB stores an
     /// ed25519 private key in. RFC 8032 test vector 1, so the public half

@@ -245,6 +245,65 @@ fn a_raw_publish_of_one_whole_topic_message_is_delivered() {
     });
 }
 
+/// A revoked publisher reaches no subscriber through another connected peer.
+#[test]
+fn a_relayed_raw_publish_from_a_revoked_origin_is_not_delivered() {
+    run(async {
+        let hub = hub().await;
+        let a = node_on(&hub).await;
+        let mut b = node_on(&hub).await;
+        let relay = node_on(&hub).await;
+        b.transport.subscribe(DefraTopic::Encryption).await.unwrap();
+        b.transport
+            .register_pubsub_rpc_topic("encryption".to_owned())
+            .await
+            .unwrap();
+        connect(&a.transport, &relay.transport).await;
+        connect(&relay.transport, &b.transport).await;
+
+        a.transport
+            .publish_raw("encryption".to_owned(), b"before".to_vec())
+            .await
+            .unwrap();
+        let before = b
+            .next(|event| match event {
+                TransportEvent::GossipRawMessage { topic, data, .. } if topic == "encryption" => {
+                    Some(data)
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(before, b"before");
+
+        b.transport.deny_peer(&a.id).await.unwrap();
+        a.transport
+            .publish_raw("encryption".to_owned(), b"after".to_vec())
+            .await
+            .unwrap();
+        let after = p2p::rt::time::timeout(IO_TIMEOUT, async {
+            loop {
+                match b.events.recv().await {
+                    Some(TransportEvent::GossipRawMessage { topic, data, .. })
+                        if topic == "encryption" =>
+                    {
+                        break Some(data);
+                    }
+                    Some(_) => continue,
+                    None => break None,
+                }
+            }
+        })
+        .await;
+        assert!(
+            after.is_err(),
+            "a revoked origin reached the subscriber: {after:?}"
+        );
+        a.shutdown().await;
+        b.shutdown().await;
+        relay.shutdown().await;
+    });
+}
+
 /// The KMS shape: a raw request on one topic, answered on the requester's own
 /// response topic, neither decoded as a PushLog.
 #[test]

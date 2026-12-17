@@ -8,16 +8,14 @@ use db::DbTransactionRegistry;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::txn::{txn_job, TransactionContext, TransactionRegistry};
 use query::TransactionHandle;
-use storage::corekv::Store;
 
 /// Runs `work` on the transaction `handle` names, with its context.
-pub async fn in_txn<S, T, W>(
-    registry: &DbTransactionRegistry<S>,
+pub async fn in_txn<T, W>(
+    registry: &DbTransactionRegistry,
     handle: &TransactionHandle,
     work: W,
 ) -> T
 where
-    S: Store + 'static,
     T: Send + 'static,
     W: InTxnCallback<T> + Send + 'static,
 {

@@ -62,6 +62,9 @@ mod embedded_vera_devices;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_switch;
 mod error;
+#[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
+mod foreign_policies;
+mod genesis_readers;
 #[cfg(feature = "managed-p2p")]
 mod managed_p2p;
 mod network;
@@ -84,6 +87,8 @@ mod peer_key;
 mod peer_keyring;
 #[cfg(feature = "p2p")]
 mod pinc_runtime;
+#[cfg(not(target_arch = "wasm32"))]
+mod purge;
 mod request_path;
 mod scope;
 mod signed_query;
@@ -134,9 +139,15 @@ pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
 /// The hook [`NodeBuilder::with_action_start_gate`] takes.
 pub use db::{ActionStartGate, ActionStartWait};
 pub use db::{CommitGate, CommitWait, TxnOwnership};
+#[cfg(feature = "p2p")]
+pub use defra_p2p_adapter::{
+    ApplicationTopicMessage as P2pTopicMessage,
+    ApplicationTopicSubscription as P2pTopicSubscription, TopicPublishers as P2pTopicPublishers,
+};
 #[cfg(feature = "managed-p2p")]
 pub use defra_p2p_adapter::{
     ReplicationFilter, ReplicationFilters, ReplicatorPushOptions, ReplicatorPushOptionsState,
+    TransportPeerId,
 };
 /// The pinc transport crate whose types `PincConfig` and the stream
 /// protocol API name (`PincAllowlistConfig`, `StreamProtocol`,
@@ -158,6 +169,7 @@ pub use embedded_vera_config::{
 };
 pub use error::{Error, Result};
 pub use events::EventName;
+pub use genesis_readers::GenesisReaders;
 pub use keyring;
 pub use keyring::Keyring;
 pub use lens::{LensConfig, LensModule, TransformId};
@@ -165,16 +177,23 @@ pub use lens::{LensConfig, LensModule, TransformId};
 pub use managed_p2p::{ManagedP2PSystem, ShutdownHandle};
 pub use node_builder::{NodeBuilder, StorageBackend, StoreProfile};
 pub use peer_keyring::PeerKeyring;
+#[cfg(not(target_arch = "wasm32"))]
+pub use purge::PurgeHandler;
 pub use query::owners::{DocumentAccessDecision, DocumentAccessMode};
+pub use query::sagax_bridge::CompiledQueryStats;
 pub use query::QueryLimits;
 pub use query::{QueryExecutor, QueryRequest, QueryResponse, TransactionHandle};
 pub use schema::CollectionVersion;
 pub use scope::{ActingFor, ScopedNode, TxnNode};
 pub use signer_credential::SignerCredential;
 pub use start_peer_key::StartPeerKey;
+#[cfg(not(target_arch = "wasm32"))]
+pub use storage::WipeTarget;
 pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
+#[cfg(feature = "vera")]
+pub use vera::ForeignHome;
 #[cfg(feature = "vera")]
 pub use vera_config::{VeraActor, VeraConfig};
 /// The embedded Vera host's types: a deployment's key material, the
@@ -187,8 +206,8 @@ use network::NodeEdge;
 
 /// An embedded DefraDB node with query execution and event subscription.
 pub struct Node {
-    database: Arc<db::DB<storage::RegolithStore>>,
-    txn_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+    database: Arc<db::DB>,
+    txn_registry: Arc<db::DbTransactionRegistry>,
     nac_manager: Arc<dyn db::NacManagerApi>,
     local_zanzibar_store: Option<Arc<dyn acp::ZanzibarStore>>,
     #[cfg(feature = "vera")]
@@ -231,13 +250,27 @@ pub struct Node {
     remote_acp: bool,
     #[cfg(not(target_arch = "wasm32"))]
     transaction_stats: Option<storage::TransactionStatsHandle>,
-    /// Vector index rebuild, downsample view refresh, parked-block replay,
-    /// the Vera redrive and the HTTP transaction sweep. Each holds the
-    /// database open until aborted; dropping the set aborts them.
+    /// Vector index rebuild, downsample view refresh, Prolly node reclaim,
+    /// parked-block replay, the Vera redrive and the HTTP transaction sweep.
+    /// Dropping the set aborts the tasks and releases their storage handles.
     #[cfg(not(target_arch = "wasm32"))]
     background_tasks: Arc<BackgroundTasks>,
+    /// The compiled queries' runtime; its job task and sharing task are in `background_tasks`.
+    #[cfg(not(target_arch = "wasm32"))]
+    compiled_queries: Option<Arc<query::sagax_bridge::SagaxRuntime>>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    prolly_reclaim: Arc<background_tasks::ReclaimLifecycle>,
     #[cfg(feature = "managed-p2p")]
     p2p: Option<Arc<ManagedP2PSystem>>,
+    /// Application-owned raw topics on the pinc peer.
+    #[cfg(feature = "p2p")]
+    application_topics: Option<defra_p2p_adapter::ApplicationTopics>,
+    /// Takes the node's purge requests to its handler.
+    #[cfg(not(target_arch = "wasm32"))]
+    purge: Arc<purge::PurgeGate>,
+    /// What [`Node::shutdown_and_wipe`] wipes.
+    #[cfg(not(target_arch = "wasm32"))]
+    wipe_target: storage::WipeTarget,
     /// Idempotency guard for [`Node::shutdown`]: set by its first caller.
     shutdown_started: std::sync::atomic::AtomicBool,
     /// Set once the teardown has finished.
@@ -566,6 +599,54 @@ impl Node {
             .subscribe_collection_changes(collection_ids.into_iter().collect())
     }
 
+    #[cfg(feature = "p2p")]
+    fn application_topics(&self) -> Result<&defra_p2p_adapter::ApplicationTopics> {
+        self.application_topics
+            .as_ref()
+            .ok_or(Error::P2pTopicTransport)
+    }
+
+    /// The largest application P2P topic payload, in bytes: one pinc topic
+    /// message.
+    #[cfg(feature = "p2p")]
+    pub fn max_p2p_topic_payload(&self) -> Result<usize> {
+        Ok(self.application_topics()?.max_payload())
+    }
+
+    /// Subscribe to the application P2P topic `topic` over pinc, accepting
+    /// messages only from `publishers`.
+    ///
+    /// The wire topic is namespaced as `/defra-app/<topic>`, away from every
+    /// DefraDB document, collection and KMS topic. Each delivered message
+    /// names the pinc identity that published it. A message from a peer the
+    /// allow-list does not name is dropped on this node and counted
+    /// ([`P2pTopicSubscription::refused_publishers`]). Once the node shuts
+    /// down, the subscription's `recv` returns what it already holds and then
+    /// `None`, and a new subscription is refused.
+    #[cfg(feature = "p2p")]
+    pub async fn subscribe_p2p_topic(
+        &self,
+        topic: &str,
+        publishers: P2pTopicPublishers,
+    ) -> Result<P2pTopicSubscription> {
+        self.application_topics()?
+            .subscribe(topic, publishers)
+            .await
+            .map_err(Error::P2pTopic)
+    }
+
+    /// Publish `payload` on the application P2P topic `topic` over pinc.
+    ///
+    /// The payload is limited by [`Self::max_p2p_topic_payload`].
+    #[cfg(feature = "p2p")]
+    pub async fn publish_p2p_topic(&self, topic: &str, payload: Vec<u8>) -> Result<()> {
+        self.application_topics()?
+            .publish(topic, payload)
+            .await
+            .map(|_| ())
+            .map_err(Error::P2pTopic)
+    }
+
     async fn begin_owned_transaction(
         &self,
         context: RequestContext,
@@ -610,6 +691,15 @@ impl Node {
         &self.embedding_config
     }
 
+    /// What the node's compiled queries have done since it started, or `None`
+    /// when the node runs without them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn compiled_query_stats(&self) -> Option<CompiledQueryStats> {
+        self.compiled_queries
+            .as_ref()
+            .map(|runtime| runtime.stats())
+    }
+
     /// Capture backend-neutral transaction conflict and commit-gate diagnostics.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn transaction_stats(&self) -> Option<storage::TransactionStatsSnapshot> {
@@ -643,12 +733,12 @@ impl Node {
     }
 
     /// The database the node runs on.
-    pub fn database(&self) -> &Arc<db::DB<storage::RegolithStore>> {
+    pub fn database(&self) -> &Arc<db::DB> {
         &self.database
     }
 
     /// The registry of the node's explicit transactions.
-    pub fn txn_registry(&self) -> &Arc<db::DbTransactionRegistry<storage::RegolithStore>> {
+    pub fn txn_registry(&self) -> &Arc<db::DbTransactionRegistry> {
         &self.txn_registry
     }
 
@@ -707,6 +797,15 @@ impl Node {
         self.embedded_vera
             .as_ref()
             .map(vera_embedded::HostedNode::consensus_addr)
+    }
+
+    /// How many registrations and relationship changes this node still owes
+    /// its external document ACP provider, split between retryable and parked
+    /// entries. Returns zeros under local ACP.
+    pub async fn owed_acp_count(&self) -> Result<acp::OwedCount> {
+        let acp = self.ops().document_acp;
+        self.on_acp(move || async move { Ok(acp.owed_count().await?) })
+            .await
     }
 
     /// The limits queries on this node run under.
@@ -829,6 +928,11 @@ impl Node {
             self.wait_for_shutdown().await;
             return Ok(());
         }
+        self.teardown().await
+    }
+
+    /// The teardown [`Node::shutdown`]'s first caller runs.
+    async fn teardown(&self) -> Result<()> {
         tracing::info!("node shutdown: begin");
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -846,6 +950,11 @@ impl Node {
         #[cfg(feature = "managed-p2p")]
         if let Some(p2p) = &self.p2p {
             p2p.stop_transport().await;
+        }
+        // An embedder may still hold a subscription: its `recv` ends now.
+        #[cfg(feature = "p2p")]
+        if let Some(topics) = &self.application_topics {
+            topics.close();
         }
 
         // No request and no peer asks for an access decision any more, and
@@ -1390,6 +1499,9 @@ mod transactional_relationship_tests;
 #[cfg(test)]
 #[path = "../tests/unit/dac_bypass_denied.rs"]
 mod dac_bypass_denied_tests;
+#[cfg(test)]
+#[path = "../tests/unit/nac_policy_upgrade.rs"]
+mod nac_policy_upgrade_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/administrative_relationship.rs"]
@@ -1429,6 +1541,10 @@ mod verified_edit_tests;
 #[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
 #[path = "../tests/unit/owed_report.rs"]
 mod owed_report_tests;
+
+#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
+#[path = "../tests/unit/vera_mode_signing.rs"]
+mod vera_mode_signing_tests;
 
 #[cfg(all(test, feature = "http"))]
 mod http_signing_tests;

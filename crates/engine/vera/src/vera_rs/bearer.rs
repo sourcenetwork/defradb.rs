@@ -69,7 +69,7 @@ pub(super) fn caller_of_delegation(
     token: &str,
     worker: &str,
     deployment_id: u64,
-) -> Result<acp::AuthenticatedCaller, CallerDelegationError> {
+) -> Result<identity::auth::Caller, CallerDelegationError> {
     let claims = vera_crypto::jwt::verify_bearer_token(token)?;
     if claims.relay.is_some()
         || claims.request.is_some()
@@ -82,7 +82,7 @@ pub(super) fn caller_of_delegation(
         .map_err(|_| CallerDelegationError::Clock)?
         .as_secs();
     authorize_at(&claims, worker, deployment_id, now)?;
-    Ok(acp::AuthenticatedCaller {
+    Ok(identity::auth::Caller {
         did: identity::Did::new(super::did_spelling::defra(&claims.iss).into_owned())?,
         expires_at: claims.exp,
     })

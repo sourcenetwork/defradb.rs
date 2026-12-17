@@ -9,6 +9,9 @@ pub enum Error {
     /// The request or the client could not be built.
     #[error("invalid HTTP request: {0}")]
     Builder(String),
+    /// Encoding a form body failed.
+    #[error("invalid HTTP form body: {0}")]
+    Form(#[source] std::sync::Arc<serde_urlencoded::ser::Error>),
     /// No connection to the server could be made.
     #[error("cannot connect to {url}: {source}")]
     Connect {
@@ -89,7 +92,7 @@ impl Error {
     }
 
     pub fn is_builder(&self) -> bool {
-        matches!(self, Self::Builder(_))
+        matches!(self, Self::Builder(_) | Self::Form(_))
     }
 
     /// The status the server answered, when that is the failure.

@@ -10,8 +10,14 @@ repository.workspace = true
 [lib]
 bench = false
 
+[package.metadata.cargo-machete]
+# Named for its `jit` feature only: `machine-code` turns the code generator on.
+ignored = ["sagax-jit"]
+
 [features]
 testing = []
+# Compile hot queries to machine code, on the targets the code generator supports.
+machine-code = ["dep:sagax-jit"]
 
 [dependencies]
 # Query deadlines on the worker pool's deadline queue.
@@ -52,6 +58,9 @@ serde.workspace = true
 serde_json.workspace = true
 ciborium.workspace = true
 
+# Accelerated compiled query engine
+sagax.workspace = true
+
 # Error handling
 thiserror.workspace = true
 
@@ -73,22 +82,20 @@ graphql-parser.workspace = true
 # Regex (SDL preprocessing)
 regex = "1"
 
-# GraphQL introspection execution
-async-graphql = "7"
+# GraphQL introspection execution (dynamic schema only; no graphiql/playground/handlebars/email-validator)
+async-graphql = { version = "7", default-features = false, features = ["dynamic-schema"] }
 
 # Time handling (for DateTime parsing in mutations)
 chrono = { version = "0.4", features = ["serde"] }
 
-[target.'cfg(not(target_env = "msvc"))'.dependencies]
-sha2 = { workspace = true, features = ["asm"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-bm25 = { workspace = true, features = ["default_tokenizer"] }
+[target.'cfg(all(not(target_arch = "wasm32"), any(target_arch = "x86_64", target_arch = "aarch64"), any(target_os = "linux", target_os = "macos", target_os = "windows")))'.dependencies]
+sagax-jit = { workspace = true, features = ["jit"], optional = true }
 
 [dev-dependencies]
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 mantra-macros = "0.9"
-query = { path = ".", features = ["testing"] }
+proptest.workspace = true
+query = { path = ".", features = ["testing", "machine-code"] }
 
 [lints]
 workspace = true

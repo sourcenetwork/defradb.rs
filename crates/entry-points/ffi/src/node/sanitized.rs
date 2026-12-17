@@ -1,5 +1,7 @@
-//! The node's options as Go's `SanitizedMap` reports them: every value that
-//! could locate or unlock the node (a path, an address, a key) redacted.
+//! The node's options in the shape Go's `SanitizedMap` reports them, every
+//! value that could locate or unlock the node (a path, an address, a key)
+//! redacted. The `P2P` section names pinc's settings, as `defradb start`'s
+//! `/node/options` does, not Go's libp2p ones.
 
 use serde_json::{json, Value};
 
@@ -34,20 +36,10 @@ pub(crate) unsafe fn options_json(
 ) -> Value {
     let redacted = |present: bool| present.then_some(REDACTED);
     let redacted_text = |present: bool| if present { REDACTED } else { "" };
-    let redacted_list = |values: &[String]| vec![REDACTED; values.len()];
+    let redacted_count = |count: usize| vec![REDACTED; count];
     let config = &setup.config;
     let persistent = matches!(setup.store, super::options::StoreLocation::Path(_));
-
-    let (listen_addrs, peers, topics, block_sync_timeout) = match transport {
-        #[cfg(feature = "p2p")]
-        defra_node::TransportConfig::Pinc(pinc) => (
-            vec![pinc.bind.to_string()],
-            pinc.bootstrap_peers.clone(),
-            true,
-            json!(u64::try_from(pinc.block_sync_timeout.as_nanos()).unwrap_or(u64::MAX)),
-        ),
-        _ => (Vec::new(), Vec::new(), false, Value::Null),
-    };
+    let p2p = P2pReport::of(transport);
     let document_acp_type = match config.document_acp {
         defra_node::DocumentAcpConfig::Local => "local",
         #[allow(unreachable_patterns)]
@@ -88,16 +80,17 @@ pub(crate) unsafe fn options_json(
                 .copied()
                 .map(seconds_as_nanos)
                 .collect::<Vec<_>>(),
-            "P2PBlockSyncTimeout": block_sync_timeout,
+            "P2PBlockSyncTimeout": p2p.block_sync_timeout,
             "LensRuntime": "wasmtime",
             "LensPoolSize": 0,
             "ChunkSize": config.chunk_size,
         },
         "P2P": {
-            "ListenAddresses": redacted_list(&listen_addrs),
-            "BootstrapPeers": redacted_list(&peers),
-            "EnablePubSub": topics,
-            "EnableRelay": options.enable_relay != 0,
+            "BindAddress": redacted(p2p.bound),
+            "PublicAddresses": redacted_count(p2p.public_addrs),
+            "BootstrapPeers": redacted_count(p2p.peers),
+            "Hubs": redacted_count(p2p.hubs),
+            "AllowedPeers": redacted_count(p2p.allowed_peers),
             "EnableClearBackoffOnRetry": false,
             "PrivateKey": redacted(setup.peer_key.is_some()),
         },
@@ -108,4 +101,39 @@ pub(crate) unsafe fn options_json(
             "TLSKeyPath": "",
         },
     })
+}
+
+/// What the report says of the node's pinc transport: whether it binds, how
+/// many of each address list it holds, and its block sync timeout in
+/// nanoseconds; nothing for a node without one.
+#[derive(Default)]
+struct P2pReport {
+    bound: bool,
+    public_addrs: usize,
+    peers: usize,
+    hubs: usize,
+    allowed_peers: usize,
+    block_sync_timeout: Value,
+}
+
+impl P2pReport {
+    fn of(transport: &defra_node::TransportConfig) -> Self {
+        match transport {
+            #[cfg(feature = "p2p")]
+            defra_node::TransportConfig::Pinc(pinc) => Self {
+                bound: true,
+                public_addrs: pinc.public_addrs.len(),
+                peers: pinc.bootstrap_peers.len(),
+                hubs: pinc.hubs.len(),
+                allowed_peers: match &pinc.allowlist {
+                    defra_pinc::PincAllowlistConfig::Explicit(ids) => ids.len(),
+                    _ => 0,
+                },
+                block_sync_timeout: json!(
+                    u64::try_from(pinc.block_sync_timeout.as_nanos()).unwrap_or(u64::MAX)
+                ),
+            },
+            _ => Self::default(),
+        }
+    }
 }

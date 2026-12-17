@@ -1,6 +1,7 @@
 //! SQL execution dispatch for the Postgres wire protocol handler.
 
 use futures::Sink;
+use identity::auth::Caller;
 use pgwire::api::results::Response;
 use pgwire::api::ClientInfo;
 use pgwire::error::PgWireResult;
@@ -24,6 +25,11 @@ impl DefraQueryHandler {
     where
         C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
     {
+        if let Err(expired) = auth::ensure_session_live(client) {
+            // The FATAL error ends the session: its open transaction goes too.
+            self.abandon_open_txn(client);
+            return Err(expired);
+        }
         if is_system_catalog_query(sql) {
             debug!(sql, "Handling system catalog query");
             return self.handle_system_catalog(sql).await;
@@ -39,12 +45,31 @@ impl DefraQueryHandler {
         };
 
         let txn_id = client.metadata().get(TXN_ID_KEY).cloned();
-        let identity_did = client.metadata().get(auth::IDENTITY_DID_KEY).cloned();
+        let caller = auth::session_caller(client);
 
         match statement {
             SqlStatement::Query(graphql) => {
-                self.handle_query_single(&graphql, txn_id.as_deref(), identity_did.as_deref())
+                self.handle_query_single(&graphql, txn_id.as_deref(), caller.as_ref())
                     .await
+            }
+            SqlStatement::Mutation {
+                graphql,
+                table_name,
+                mutation_name,
+                kind: MutationKind::Delete { arguments },
+            } if self
+                .ddl_metadata
+                .peek(|meta| !meta.cascade_children_of(&table_name).is_empty()) =>
+            {
+                self.handle_delete_with_cascade(
+                    &graphql,
+                    table_name,
+                    &mutation_name,
+                    arguments,
+                    txn_id.as_deref(),
+                    caller.as_ref(),
+                )
+                .await
             }
             SqlStatement::Mutation {
                 graphql,
@@ -52,29 +77,13 @@ impl DefraQueryHandler {
                 mutation_name,
                 kind,
             } => {
-                if kind == MutationKind::Delete {
-                    let has_cascade = self
-                        .ddl_metadata
-                        .peek(|meta| !meta.cascade_children_of(&table_name).is_empty());
-                    if has_cascade {
-                        return self
-                            .handle_delete_with_cascade(
-                                &graphql,
-                                &table_name,
-                                txn_id.as_deref(),
-                                identity_did.as_deref(),
-                            )
-                            .await;
-                    }
-                }
-
                 self.handle_mutation_single(
                     &graphql,
                     &table_name,
                     &mutation_name,
                     kind,
                     txn_id.as_deref(),
-                    identity_did.as_deref(),
+                    caller.as_ref(),
                 )
                 .await
             }
@@ -94,7 +103,7 @@ impl DefraQueryHandler {
                     &insert_mutation_name,
                     &update_mutation_name,
                     txn_id.as_deref(),
-                    identity_did.as_deref(),
+                    caller.as_ref(),
                 )
                 .await
             }
@@ -170,7 +179,7 @@ impl DefraQueryHandler {
                     &aggregates,
                     filter.as_deref(),
                     txn_id.as_deref(),
-                    identity_did.as_deref(),
+                    caller.as_ref(),
                 )
                 .await
             }
@@ -188,41 +197,32 @@ impl DefraQueryHandler {
                     &aggregates,
                     &non_agg_columns,
                     filter.as_deref(),
-                    having_filter.as_deref(),
+                    having_filter.as_ref(),
                     txn_id.as_deref(),
-                    identity_did.as_deref(),
+                    caller.as_ref(),
                 )
                 .await
             }
             SqlStatement::Join {
-                primary_table,
-                joins,
+                selection,
                 filter,
                 order,
                 limit,
                 offset,
-                all_select_columns,
-                group_columns,
-                group_aggregates,
             } => {
                 self.handle_join(
-                    &primary_table,
-                    &joins,
+                    &selection,
                     filter.as_deref(),
                     order.as_deref(),
                     limit.as_deref(),
                     offset.as_deref(),
-                    &all_select_columns,
-                    &group_columns,
-                    &group_aggregates,
                     txn_id.as_deref(),
-                    identity_did.as_deref(),
+                    caller.as_ref(),
                 )
                 .await
             }
             SqlStatement::Distinct { inner } => {
-                self.handle_distinct(*inner, client, txn_id, identity_did)
-                    .await
+                self.handle_distinct(*inner, client, txn_id, caller).await
             }
             SqlStatement::SetOperation {
                 left_query,
@@ -234,7 +234,7 @@ impl DefraQueryHandler {
                     &right_query,
                     &op,
                     txn_id.as_deref(),
-                    identity_did.as_deref(),
+                    caller.as_ref(),
                 )
                 .await
             }
@@ -256,7 +256,7 @@ impl DefraQueryHandler {
                     &join_column,
                     negated,
                     txn_id.as_deref(),
-                    identity_did.as_deref(),
+                    caller.as_ref(),
                 )
                 .await
             }
@@ -290,13 +290,11 @@ impl DefraQueryHandler {
         insert_mutation_name: &str,
         update_mutation_name: &str,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         debug!(check_graphql, "Upsert: checking for existing row");
 
-        let check_response = self
-            .execute_graphql(check_graphql, txn_id, identity_did)
-            .await?;
+        let check_response = self.execute_graphql(check_graphql, txn_id, caller).await?;
         let exists = check_response
             .data
             .as_ref()
@@ -315,7 +313,7 @@ impl DefraQueryHandler {
                 update_mutation_name,
                 MutationKind::Update,
                 txn_id,
-                identity_did,
+                caller,
             )
             .await
         } else {
@@ -326,7 +324,7 @@ impl DefraQueryHandler {
                 insert_mutation_name,
                 MutationKind::Insert,
                 txn_id,
-                identity_did,
+                caller,
             )
             .await
         }

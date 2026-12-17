@@ -33,19 +33,17 @@ fn test_p2p_config() -> PincConfig {
     }
 }
 
-/// A hub on loopback, running until the task is dropped. Topics and the KMS
-/// key exchange reach peers only through one.
+/// An open hub on loopback, running until the task is dropped. Topics and
+/// the KMS key exchange reach peers only through one.
 async fn hub() -> (String, edge::Task<()>) {
     let seed = defra_pinc::generate_seed().expect("hub seed");
-    crate::spawn_pinc_hub(
-        crate::PincHubConfig::new(
-            seed,
-            std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)),
-        ),
-        edge::testing::edge(),
-    )
-    .await
-    .expect("hub")
+    let bind = std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
+    let mut config = crate::PincHubConfig::new(seed, bind);
+    config.members = defra_pinc::PincAllowlistConfig::AcceptAll;
+    let (ticket, _, task) = crate::spawn_pinc_hub(config, edge::testing::edge())
+        .await
+        .expect("hub");
+    (ticket, task)
 }
 
 /// `test_p2p_config` on `hub`.
@@ -2107,7 +2105,7 @@ fn encrypted_create_replicates_plaintext_to_replicator() {
 
     let response = writer
         .execute(
-            r#"mutation { create_SecretNote(encrypt: true, input: {name: "classified", age: 7}) { _docID } }"#,
+            r#"mutation { add_SecretNote(encrypt: true, input: {name: "classified", age: 7}) { _docID } }"#,
         )
         .await;
     assert!(
@@ -2175,7 +2173,7 @@ fn encrypted_create_replicates_plaintext_to_replicator() {
     .unwrap()
 }
 
-/// The accept-side allowlist can close QUIC after the local handshake, so
+/// The accept-side allowlist can close the pinc session after the local handshake, so
 /// rejection can surface either before or during the adapter's connected wait.
 fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
     if let Err(error) = result {
@@ -2510,6 +2508,19 @@ async fn wait_for_projector_peer(node: &Node, context: &defra_core::RequestConte
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
+    /// The projector reads the replica's registered owner, which a Local ACP
+    /// receiver records only for a collection opted into genesis read
+    /// access; the genesis names no reader in a field the collection lacks.
+    fn genesis_read_access(
+        &self,
+        collection: &str,
+        _policy: &str,
+        _resource: &str,
+    ) -> Option<db::GenesisReadAccess> {
+        (collection == "ProjectedPeerDoc")
+            .then(|| db::GenesisReadAccess::AddressedBy("addressee".to_owned()))
+    }
+
     async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
@@ -2775,7 +2786,7 @@ fn remote_key_arrival_wakes_a_parked_encrypted_merge() {
             install_one_way_replicator(&writer, &replica, &["SecretNote"]).await;
             let mut merges = replica.subscribe(&[crate::EventName::MergeComplete]);
             let response = writer
-                .execute(r#"mutation { create_SecretNote(encrypt: true, input: {name: "classified", age: 7}) { _docID } }"#)
+                .execute(r#"mutation { add_SecretNote(encrypt: true, input: {name: "classified", age: 7}) { _docID } }"#)
                 .await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
             let data = response.data.unwrap();

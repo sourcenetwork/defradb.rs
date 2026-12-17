@@ -223,3 +223,29 @@ fn completed_entries_keep_their_recovery_window_without_capacity_pressure() {
     assert!(access.allows_root(&peer, &old_root));
     assert!(access.allows_root(&peer, &new_root));
 }
+
+/// The replay senders hand every refused reply to the authority they hold:
+/// a receiver's refusal of an unsigned document is counted, any other reply
+/// is not.
+#[test]
+fn a_replayed_head_refused_as_unsigned_is_counted() {
+    let access = Arc::new(SelectiveCarAccess::default());
+    let authority = HeadHintCarAuthority::new(access.clone());
+    assert_eq!(authority.replays_refused_unsigned(), 0);
+
+    authority.record_reply(&crate::message::PushLogReply::error("other", "rejected"));
+    authority.record_reply(&crate::message::PushLogReply::success("fine"));
+    assert_eq!(access.replays_refused_unsigned(), 0);
+
+    authority.record_reply(&crate::message::PushLogReply::error(
+        "refused",
+        defra_core::merge::MergeOutcome::UNSIGNED_UNDER_POLICY,
+    ));
+    authority
+        .clone()
+        .record_reply(&crate::message::PushLogReply::error(
+            "refused again",
+            defra_core::merge::MergeOutcome::UNSIGNED_UNDER_POLICY,
+        ));
+    assert_eq!(access.replays_refused_unsigned(), 2);
+}

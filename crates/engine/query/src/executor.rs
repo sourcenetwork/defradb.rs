@@ -41,8 +41,10 @@ pub const WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE: &str = "WRITE_AUTHORITY_UNAVAI
 /// so the write may be made again with one.
 pub const DELEGATION_OUTSIDE_WINDOW_ERROR_CODE: &str = "DELEGATION_OUTSIDE_WINDOW";
 
-/// The storage operation failed with a typed disk-full cause. Commit outcome
-/// remains unknown; clients must not infer that replaying a mutation is safe.
+/// The storage operation failed with a typed disk-full cause. A write the WAL
+/// latch refused carries `outcome: aborted`, so replaying it is safe; any other
+/// disk-full failure leaves the commit outcome unknown, and replaying that one
+/// is not safe.
 pub const STORAGE_FULL_ERROR_CODE: &str = "STORAGE_FULL";
 
 /// A mutation input named the secondary side of a relation. The collection
@@ -70,6 +72,10 @@ pub const SUBSCRIPTION_NEEDS_SSE_ERROR_CODE: &str = "SUBSCRIPTION_NEEDS_SSE";
 /// write changed nothing, and writing the value again fails the same way
 /// until it is free.
 pub const UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE: &str = "UNIQUE_CONSTRAINT_VIOLATION";
+/// A write a deferred vector index refused because the pending set it saw
+/// holds the index's `pendingLimit`. The write changed nothing, and the same
+/// write can succeed once the drain has applied pending writes.
+pub const VECTOR_PENDING_LIMIT_ERROR_CODE: &str = "VECTOR_PENDING_LIMIT";
 
 /// Stable conflict message recognized by the remote DefraDB client.
 pub const TXN_CONFLICT_MESSAGE: &str = "transaction conflict. Please retry";
@@ -417,6 +423,14 @@ impl QueryResponseError {
             provider_time: None,
         });
         self
+    }
+
+    /// Whether the engine already decided what this error's write did, so
+    /// that a later pass over the response cannot replace it.
+    pub fn has_commit_outcome(&self) -> bool {
+        self.extensions
+            .as_ref()
+            .is_some_and(|extensions| extensions.outcome.is_some())
     }
 
     /// Record whether a write was applied. Only `aborted` is safe for a
@@ -984,6 +998,46 @@ pub trait QueryExecutor: MaybeSendSync {
         )
     }
 
+    /// [`TransactionRegistry::check_node_access_as`](crate::txn::TransactionRegistry::check_node_access_as):
+    /// the core's node access decision, for a client operation a surface
+    /// composes from several core calls (a subscription it opens, a
+    /// document it reads through a query). An executor with no node access
+    /// control, as this default, refuses nothing.
+    async fn check_node_access_as(
+        &self,
+        context: &RequestContext,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        let _ = (context, permission);
+        Ok(())
+    }
+
+    /// [`Self::check_node_access_as`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        _collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        self.check_node_access_as(context, permission).await
+    }
+
+    /// The core's access check for opening a GraphQL subscription: checks
+    /// `get-collection` on every collection the subscription reads (root,
+    /// relations, joins and filters), falling back to `node#get-collection`
+    /// when the subscription names no single collection (e.g. `_commits`).
+    async fn check_subscription_access_as(
+        &self,
+        context: &RequestContext,
+        _query: &str,
+        _variables: Option<&serde_json::Value>,
+        _operation_name: Option<&str>,
+    ) -> crate::Result<()> {
+        self.check_node_access_as(context, acp::nac::NodePermission::CollectionGet)
+            .await
+    }
+
     /// [`TransactionRegistry::nac_status_as`](crate::txn::TransactionRegistry::nac_status_as).
     async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         let _ = context;
@@ -1059,6 +1113,36 @@ pub trait QueryExecutor: MaybeSendSync {
         target_actor: &str,
     ) -> crate::Result<bool> {
         let _ = (context, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported by this executor",
+        )
+        .into())
+    }
+
+    /// [`TransactionRegistry::add_nac_collection_relationship_as`](crate::txn::TransactionRegistry::add_nac_collection_relationship_as).
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported by this executor",
+        )
+        .into())
+    }
+
+    /// [`TransactionRegistry::delete_nac_collection_relationship_as`](crate::txn::TransactionRegistry::delete_nac_collection_relationship_as).
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
         Err(TransactionError::not_supported(
             "node access control is not supported by this executor",
         )

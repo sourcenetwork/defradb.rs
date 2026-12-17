@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use cli::commands::client::http_client::HttpClient;
 use defra_node::{HttpConfig, Node, TxnOwnership};
-use events::{EventName, Message, MessageData};
+use events::{EventName, MessageData};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use regolith::sync::Atom;
 use tempfile::TempDir;
@@ -17,7 +17,7 @@ use tempfile::TempDir;
 use crate::actions::shared::KeyType;
 use crate::client_type::{go_binary, network_edge, ClientType};
 use crate::crash::NodeProcess;
-use crate::go_node::{GoNode, GoOptions};
+use crate::process::{StartOptions, StartProcess};
 
 mod action_events;
 
@@ -46,8 +46,6 @@ pub struct NodeSpec {
     /// Development mode; `None` turns it on, as Go's harness starts every
     /// node with `EnableDevelopment`.
     pub development: Option<bool>,
-    /// The identity the query runner uses when a request carries none.
-    pub default_identity: Option<u64>,
     /// The node's admission limits, if not the defaults.
     pub admission: Option<crate::actions::AdmissionSpec>,
     /// The node's initial-replay pacing, if not the default.
@@ -55,12 +53,21 @@ pub struct NodeSpec {
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
+    /// The collection the node's host opts into genesis read access.
+    pub genesis_read_access: Option<crate::actions::GenesisReadAccessSpec>,
+    /// The most blocks of one history a merge takes in one go; `None` keeps the default.
+    pub max_merge_depth: Option<usize>,
+    /// The model URL the node embeds with when an `@embedding` gives none.
+    pub embedding_url: Option<String>,
     pub accept_truncate: Option<bool>,
     pub expected_truncate_filters: Vec<serde_json::Value>,
     /// The node was configured through the Rust CLI's loader, from a
     /// Go-written `config.yaml` or `defradb start` flags, so it is a Rust
     /// node under every client.
     pub go_config: bool,
+    /// The store sizing the CLI's loader resolved for a node it configured.
+    pub store_tuning: storage::StoreTuning,
+    pub store_profile: storage::StoreProfile,
     /// The node starts on a directory holding Go DefraDB's Badger store,
     /// which only a Rust node's refusal is checked against.
     pub go_datastore: bool,
@@ -72,15 +79,32 @@ pub struct NodeSpec {
     /// The addresses a node started from a Go config lists first, from its
     /// `net.pinc_public_addrs`.
     pub pinc_public_addrs: Vec<std::net::SocketAddr>,
+    /// Inbound peer IDs from `net.pinc_allowed_peers`.
+    pub pinc_allowed_peers: Vec<String>,
+    /// A node configured through the CLI's loader keeps `defradb start`'s
+    /// default pinc port, and binds `pinc_bind` on every start as the CLI
+    /// does, not the address it had.
+    pub cli_default_port: bool,
     /// The node names `RELAY_HUB` in place of `PINC_HUB`: a Rust node
     /// under every client.
     pub relay_hub: bool,
+    /// The hubs the node names in place of the process's shared ones: a
+    /// Rust node under every client.
+    pub pinc_hubs: Vec<String>,
+    /// The certificate the node trusts besides the system's roots for a
+    /// `wss://` hub carrier, as a PEM path.
+    pub pinc_hub_ca: Option<std::path::PathBuf>,
+    /// The node's pinc key seed for every start, so its peer id is known
+    /// before it starts: a Rust node under every client.
+    pub peer_key: Option<[u8; 32]>,
     /// The pinc addresses the node dials at start, its `bootstrap_peers`
     /// (`net.peers`): a Rust node under every client.
     pub bootstrap_peers: Vec<String>,
     /// The most target documents one general join may index, in place of the
     /// default.
     pub max_join_rows: Option<usize>,
+    /// The maximum number of active named spreads on a Rust query's fragment path.
+    pub max_fragment_nesting: Option<usize>,
     /// The node's own identity, Go's `NodeIdentity(seed)`; the node signs as it.
     pub node_identity: Option<u64>,
     /// The node takes `node_identity` from the process's signing registry,
@@ -118,6 +142,12 @@ pub struct NodeSpec {
     pub commit_timeout: Option<Duration>,
     /// The node's bound on each step of a request; `None` keeps the default.
     pub query_timeout: Option<Duration>,
+    /// Compiled queries on or off; `None` keeps the node default.
+    pub compiled_queries: Option<bool>,
+    /// Sharing compiled queries with peers on or off; `None` keeps the node default.
+    pub compiled_query_sharing: Option<bool>,
+    /// The on-disk limit of the compiled queries; `None` keeps the default.
+    pub compiled_query_cache_bytes: Option<u64>,
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.
     pub stream: Option<crate::actions::stream::StreamNodeSpec>,
@@ -133,30 +163,160 @@ pub struct NodeSpec {
     /// The embedder's write validator the node asks before each local
     /// mutation; access hooks need a transport, so the node runs pinc.
     pub write_validator: Option<Arc<dyn query::access_hooks::WriteValidator>>,
+    /// The node is `defradb start` in a process of its own, of this binary,
+    /// whatever the client, with its `start_args` and `process_start`.
+    pub process: Option<ProcessBinary>,
+    /// What the harness adds to that `defradb start`, and the config it
+    /// loads.
+    pub process_start: ProcessStart,
+    /// A Rust node built without a purge handler.
+    pub no_purge_handler: bool,
+    /// A process node keeps its keyring on, so its peer key lives there.
+    pub keyring: bool,
+    /// More `start` flags for a process node.
+    pub start_args: Vec<String>,
     /// The embedder's replication filter the node asks about each
     /// replicated document, on arrival and at the merge.
     pub replication_filter: Option<Arc<dyn db::replication_filter::ReplicationFilter>>,
+    /// The embedder's merge validator, which holds the replicated merges of
+    /// one collection until the scenario releases them; it lives across a
+    /// restart. Access hooks need a transport, so the node runs pinc.
+    pub merge_hold: Option<Arc<crate::merge_hold::MergeHold>>,
+    /// The node's place on the test's radio and its local links. A node
+    /// with links names no hub, so nothing tells it another node's UDP
+    /// address: what it reaches, it reaches over a link or by a dial the
+    /// test makes.
+    pub local_links: Option<NodeLinks>,
+}
+
+/// A node's place on the test's radio, and the link configuration it
+/// starts with.
+#[derive(Clone)]
+pub struct NodeLinks {
+    pub side: usize,
+    pub config: defra_node::defra_pinc::LinkConfig,
+}
+
+/// Which `defradb` a process node runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ProcessBinary {
+    /// This workspace's `defradb` (`crate::rust_binary`).
+    Rust,
+    /// Go's (`DEFRA_GO_BINARY`).
+    Go,
+}
+
+/// What the harness adds to a process node's `defradb start`. A Rust node
+/// takes its settings from its flags and config, so a default is added only
+/// where neither names it: an injected flag would win over the file.
+#[derive(Clone)]
+pub struct ProcessStart {
+    /// Which binary the child is: the harness's own flags differ between
+    /// them.
+    pub binary: ProcessBinary,
+    /// The `config.yaml` body the node's rootdir holds, which `defradb
+    /// start` loads.
+    pub config: Option<String>,
+    /// The store to name when neither the flags nor the config name one:
+    /// `None` keeps the binary's default.
+    pub default_store: Option<String>,
+    /// Name the harness's hub: neither the flags nor the config name one.
+    pub default_hub: bool,
+    /// Bind a pinc port the OS picks: neither the flags nor the config name
+    /// one, and the test does not keep `defradb start`'s 9171.
+    pub any_port: bool,
+    /// Run without P2P, as the harness's config says and no flag overrides.
+    pub no_p2p: bool,
+    /// The level the node logs at, as a tracing directive.
+    pub log_level: &'static str,
+    /// Whether the harness's config check refused the config: the binary's
+    /// own check then decides, and a node it serves anyway fails the start.
+    pub config_refused: bool,
+}
+
+impl Default for ProcessStart {
+    fn default() -> Self {
+        Self {
+            binary: ProcessBinary::Rust,
+            config: None,
+            default_store: None,
+            default_hub: false,
+            any_port: false,
+            no_p2p: false,
+            log_level: "info",
+            config_refused: false,
+        }
+    }
+}
+
+/// The Rust nodes' purge handler: the test drives the wipe and the restart
+/// itself once a purge is accepted ([`crate::actions::Purge`]).
+struct TestPurgeHandler;
+
+impl defra_node::PurgeHandler for TestPurgeHandler {
+    fn purge_requested(&self) {}
+}
+
+/// A node served by `defradb start` in a process of its own.
+#[derive(Clone)]
+pub struct Started {
+    /// The process, which a purge restarts in place.
+    node: Arc<StartProcess>,
+    /// Which `defradb` it runs.
+    pub binary: ProcessBinary,
+}
+
+impl Started {
+    /// How many times the node has said it serves HTTP.
+    pub fn ready_count(&self) -> usize {
+        self.node.ready_count()
+    }
+
+    /// Wait for the node to serve again after `seen` ready lines, and answer
+    /// the URL it serves at.
+    pub fn wait_restarted(&self, seen: usize) -> crate::Result<String> {
+        self.node.wait_restarted(seen)
+    }
 }
 
 impl NodeSpec {
     /// Admission limits, replay pacing, a loaded Go config, a refused-reads
     /// hook, a write validator, a replication filter, a Badger datastore, a
-    /// relaying hub, a pinc bind and bootstrap peers are a Rust node's
-    /// options: under go-http such a node is a Rust node reached over HTTP,
-    /// as rust-http does.
+    /// relaying hub, a pinc bind, bootstrap peers and an inbound allowlist are
+    /// a Rust node's options: under go-http such a node is a Rust node reached
+    /// over HTTP, as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
             || self.replay_pacing.is_some()
             || self.go_config
             || self.max_join_rows.is_some()
+            || self.max_fragment_nesting.is_some()
             || self.go_datastore
             || self.refused_reads.is_some()
+            || self.embedding_url.is_some()
+            || self.genesis_read_access.is_some()
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
             || self.replication_filter.is_some()
+            || self.merge_hold.is_some()
             || self.relay_hub
             || self.pinc_bind.is_some()
+            || self.cli_default_port
+            || !self.pinc_allowed_peers.is_empty()
             || !self.bootstrap_peers.is_empty()
+            || !self.pinc_hubs.is_empty()
+            || self.peer_key.is_some()
+            || self.local_links.is_some()
+    }
+
+    /// Whether the node runs the Rust binary under go-http: a `process` node
+    /// runs the binary it names, whatever its options; any other node runs
+    /// Rust when it needs a Rust node's options.
+    pub fn runs_rust_under_go_http(&self) -> bool {
+        match self.process {
+            Some(binary) => binary == ProcessBinary::Rust,
+            None => self.needs_rust_node(),
+        }
     }
 }
 
@@ -170,6 +330,8 @@ pub struct TestNode {
     embedded: Option<Arc<Node>>,
     /// The process of a Rust node that runs in one of its own.
     process: Option<Arc<NodeProcess>>,
+    /// The `defradb start` process serving the node, when it runs in one.
+    started: Option<Started>,
     _held: Vec<Arc<dyn Any + Send + Sync>>,
     events: Atom<Option<Arc<Events>>>,
     /// The node's collection action events, once a `ListActions { listen }`
@@ -202,6 +364,9 @@ impl TestNode {
         }
         if spec.own_process && matches!(client_type, ClientType::RustHttp | ClientType::Cli) {
             return Self::start_process(spec);
+        }
+        if let Some(binary) = spec.process {
+            return Self::start_started(binary, spec);
         }
         let listen = match spec.listen.first() {
             Some(address) => address.clone(),
@@ -248,33 +413,7 @@ impl TestNode {
                 let node = Arc::new(build(&spec, &listen, Some(config))?);
                 Ok(Self::new(None, Some(url), spec, Some(node), Vec::new()))
             }
-            ClientType::GoHttp => {
-                let binary = if spec.action_gate.is_some() {
-                    crate::client_type::go_action_gate_binary()
-                        .map_err(|error| crate::Error::operation(error.to_string()))?
-                } else {
-                    go_binary().unwrap_or_else(|error| panic!("{error}"))
-                };
-                let options = GoOptions {
-                    p2p: spec.network.then_some(listen),
-                    dir: spec.dir.as_ref().map(|dir| dir.path().to_owned()),
-                    nac: spec.enable_nac,
-                    identity: spec
-                        .nac_owner
-                        .map(crate::scenario::identity::private_key_hex),
-                    node_key: go_node_key(&spec),
-                    signing: spec.signing.is_some(),
-                    se_key: spec.se_key,
-                    action_gate_dir: spec
-                        .action_gate
-                        .as_deref()
-                        .and_then(crate::action_gate::TestActionGate::go_dir)
-                        .map(std::path::Path::to_owned),
-                };
-                let node = GoNode::start(&binary, &options)?;
-                let url = node.api_url().to_owned();
-                Ok(Self::new(None, Some(url), spec, None, vec![Arc::new(node)]))
-            }
+            ClientType::GoHttp => Self::start_started(ProcessBinary::Go, spec),
         }
     }
 
@@ -285,6 +424,60 @@ impl TestNode {
         let mut node = Self::new(None, Some(process.url().to_owned()), spec, None, Vec::new());
         node.process = Some(process);
         Ok(node)
+    }
+
+    /// Start `defradb start` of `binary` in a process of its own: Go's
+    /// libp2p node, or this binary's node from the flags and config the
+    /// scenario writes, with the harness's defaults only where neither names
+    /// them.
+    fn start_started(binary: ProcessBinary, spec: NodeSpec) -> crate::Result<Self> {
+        let path = match (binary, &spec.action_gate) {
+            (ProcessBinary::Go, Some(_)) => crate::client_type::go_action_gate_binary()
+                .map_err(|error| crate::Error::operation(error.to_string()))?,
+            (ProcessBinary::Go, None) => go_binary().unwrap_or_else(|error| panic!("{error}")),
+            (ProcessBinary::Rust, _) => crate::rust_binary(),
+        };
+        let listen = match spec.listen.first() {
+            Some(address) => address.clone(),
+            None => "/ip4/127.0.0.1/tcp/0".to_owned(),
+        };
+        let process = Arc::new(StartProcess::start(&StartOptions {
+            binary,
+            path,
+            p2p: spec.network,
+            // Go listens for libp2p there; a Rust node's pinc endpoint binds
+            // where its own flags and config say.
+            p2p_addr: (binary == ProcessBinary::Go).then_some(listen),
+            dir: spec.dir.as_ref().map(|dir| dir.path().to_owned()),
+            nac: spec.enable_nac,
+            identity: spec
+                .nac_owner
+                .map(crate::scenario::identity::private_key_hex),
+            // The Rust binary makes its own identity in its keyring.
+            node_key: go_node_key(&spec).filter(|_| binary == ProcessBinary::Go),
+            signing: spec.signing.is_some(),
+            se_key: spec.se_key,
+            development: spec.development.unwrap_or(false),
+            keyring: spec.keyring,
+            start_args: spec.start_args.clone(),
+            start: spec.process_start.clone(),
+            action_gate_dir: spec
+                .action_gate
+                .as_deref()
+                .and_then(crate::action_gate::TestActionGate::go_dir)
+                .map(std::path::Path::to_owned),
+            hub: (binary == ProcessBinary::Rust).then(|| match spec.relay_hub {
+                true => RELAY_HUB.clone(),
+                false => PINC_HUB.clone(),
+            }),
+        })?);
+        let url = process.url()?;
+        let mut started = Self::new(None, Some(url), spec, None, Vec::new());
+        started.started = Some(Started {
+            node: process,
+            binary,
+        });
+        Ok(started)
     }
 
     fn new(
@@ -300,6 +493,7 @@ impl TestNode {
             spec,
             embedded,
             process: None,
+            started: None,
             _held: held,
             events: Atom::new(None),
             actions: Atom::new(None),
@@ -308,7 +502,10 @@ impl TestNode {
 
     /// The node runs Go's defradb in another process.
     pub fn is_go(&self) -> bool {
-        self.embedded.is_none() && self.process.is_none()
+        match &self.started {
+            Some(started) => started.binary == ProcessBinary::Go,
+            None => self.embedded.is_none() && self.process.is_none(),
+        }
     }
 
     /// The process of a Rust node that runs in one of its own.
@@ -316,13 +513,27 @@ impl TestNode {
         self.process.as_ref()
     }
 
+    /// The `defradb start` process serving the node, and which binary it is.
+    pub fn started(&self) -> Option<&Started> {
+        self.started.as_ref()
+    }
+
+    /// This node, now serving at `url`: a purge restarts its process in
+    /// place, so the spec and the process stay.
+    pub fn served_at(&self, url: String) -> Self {
+        let mut node = Self::new(None, Some(url), self.spec.clone(), None, self._held.clone());
+        node.process = self.process.clone();
+        node.started = self.started.clone();
+        node
+    }
+
     /// The Rust node behind any client; `None` for a Go node.
     pub fn core(&self) -> Option<Arc<Node>> {
         self.embedded.clone()
     }
 
-    /// Stop the node through the core's shutdown; a Go node is stopped when
-    /// it is dropped.
+    /// Stop the node through the core's shutdown; a Go node and a CLI node
+    /// are stopped when they are dropped.
     pub async fn stop(&self) {
         if let Some(node) = &self.embedded {
             node.shutdown().await.unwrap();
@@ -410,10 +621,7 @@ impl TestNode {
             .subscribe(&[EventName::ReplicatorCompleted])
             .into_receiver();
         let done = action()?;
-        drop(workers::block_on(workers::timeout(
-            deadline,
-            completed.recv(),
-        )));
+        drop(workers::block_on_timeout(completed.recv(), deadline));
         Ok(done)
     }
 
@@ -484,7 +692,11 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
             )) as Arc<dyn query::access_hooks::WriteValidator>
         })
         .or_else(|| spec.write_validator.clone());
-    if spec.network || spec.refused_reads.is_some() || write_validator.is_some() {
+    if spec.network
+        || spec.refused_reads.is_some()
+        || write_validator.is_some()
+        || spec.merge_hold.is_some()
+    {
         builder = pinc_transport(builder, spec, listen);
     }
     if let Some(config) = http {
@@ -499,8 +711,13 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     // `with_access_hooks` replaces the hooks it holds, so a node that both
     // refuses reads and validates writes gets both validators on one value.
-    if spec.refused_reads.is_some() || write_validator.is_some() {
-        let mut hooks = defra_node::AccessHooks::default();
+    if spec.refused_reads.is_some() || write_validator.is_some() || spec.merge_hold.is_some() {
+        let mut hooks = match &spec.merge_hold {
+            Some(hold) => {
+                defra_node::AccessHooks::new([hold.collection()]).with_merge_validator(hold.clone())
+            }
+            None => defra_node::AccessHooks::default(),
+        };
         if let Some(collection) = &spec.refused_reads {
             let validator = crate::refused_reads::RefusedReads::new(collection.clone());
             hooks = hooks.with_read_validator(Arc::new(validator));
@@ -509,6 +726,22 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
             hooks = hooks.with_write_validator(validator);
         }
         builder = builder.with_access_hooks(hooks);
+    }
+    if let Some(links) = &spec.local_links {
+        builder = builder.with_local_links(links.config.clone());
+    }
+    if let Some(access) = &spec.genesis_read_access {
+        builder = builder
+            .with_document_projector(Arc::new(crate::genesis_read_access::OptIn::new(access)));
+    }
+    if let Some(retries) = spec.max_txn_retries {
+        builder = builder.with_max_txn_retries(retries);
+    }
+    builder = builder
+        .with_store_tuning(spec.store_tuning)
+        .with_store_profile(spec.store_profile);
+    if let Some(url) = &spec.embedding_url {
+        builder = builder.with_embedding_url(url.clone());
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
@@ -522,11 +755,24 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(timeout) = spec.query_timeout {
         builder = builder.with_query_timeout(timeout);
     }
-    if let Some(rows) = spec.max_join_rows {
-        builder = builder.with_query_limits(query::QueryLimits {
-            max_join_rows: rows,
-            ..query::QueryLimits::default()
-        });
+    if let Some(enabled) = spec.compiled_queries {
+        builder = builder.with_compiled_queries(enabled);
+    }
+    if let Some(enabled) = spec.compiled_query_sharing {
+        builder = builder.with_compiled_query_sharing(enabled);
+    }
+    if let Some(bytes) = spec.compiled_query_cache_bytes {
+        builder = builder.with_compiled_query_cache_bytes(bytes);
+    }
+    if spec.max_join_rows.is_some() || spec.max_fragment_nesting.is_some() {
+        let mut limits = query::QueryLimits::default();
+        if let Some(rows) = spec.max_join_rows {
+            limits.max_join_rows = rows;
+        }
+        if let Some(depth) = spec.max_fragment_nesting {
+            limits.max_fragment_nesting = depth;
+        }
+        builder = builder.with_query_limits(limits);
     }
     if let Some(gate) = &spec.action_gate {
         builder = builder.with_action_start_gate(gate.clone());
@@ -550,9 +796,14 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         builder = builder.with_signing_key(signing_key(spec));
     }
     // Go keeps the identity and the signing apart: a node with an identity
-    // signs only when the scenario turns signing on.
+    // signs only when the scenario turns signing on, and its requests act as
+    // their callers either way. A node on Vera signs with its identity
+    // whatever the scenario says.
     if spec.node_identity.is_some() && spec.signing.is_none() {
-        builder = builder.with_identity_only();
+        builder = match spec.vera {
+            Some(_) => builder.with_requests_as_callers(),
+            None => builder.with_identity_only(),
+        };
     }
     if let Some((vera, home)) = &spec.vera {
         // The node acts on Vera as its own identity, Go's `NodeIdentity(i)`,
@@ -571,14 +822,15 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         };
     }
     builder = builder.with_development(spec.development.unwrap_or(true));
-    if let Some(seed) = spec.default_identity {
-        let did = identity::Did::new(crate::scenario::identity::did(seed))
-            .map_err(|error| crate::Error::operation(error.to_string()))?;
-        builder = builder.with_default_identity(did);
+    if !spec.no_purge_handler {
+        builder = builder.with_purge_handler(Arc::new(TestPurgeHandler));
     }
     let node = workers::block_on(builder.build())
         .expect("run builder")
         .map_err(|error| crate::Error::operation(error.to_string()))?;
+    if let Some(hold) = &spec.merge_hold {
+        hold.watch(node.database());
+    }
     if let Some(key) = spec.se_key {
         let system = node.p2p_system().ok_or_else(|| {
             crate::Error::operation("searchable encryption needs a node with P2P".to_owned())
@@ -596,34 +848,71 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
 /// Run `builder`'s node over pinc, on loopback unless `spec.pinc_bind`
 /// says otherwise. A node restarted on its old address binds the port that
 /// address names; its key lives in its store, so a restart keeps its peer id.
+/// A node the CLI's loader configured with no pinc port arrives here on a
+/// port the OS picks unless the test keeps `defradb start`'s default
+/// (`cli_default_port`): such a node binds its configured address on every
+/// start, as `defradb start` does.
 fn pinc_transport(
     builder: defra_node::NodeBuilder,
     spec: &NodeSpec,
     listen: &str,
 ) -> defra_node::NodeBuilder {
-    let bind = listen
+    let configured = spec.pinc_bind;
+    let held = listen
         .split_once('@')
         .and_then(|(_, addrs)| addrs.split(',').next())
-        .and_then(|addr| addr.parse().ok())
-        .or(spec.pinc_bind)
-        .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
-    let hub = match spec.relay_hub {
-        true => RELAY_HUB.clone(),
-        false => PINC_HUB.clone(),
+        .and_then(|addr| addr.parse().ok());
+    let bind = match spec.cli_default_port {
+        true => configured.or(held),
+        false => held.or(configured),
+    }
+    .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
+    let hubs = match (spec.pinc_hubs.is_empty(), spec.relay_hub) {
+        (false, _) => spec.pinc_hubs.clone(),
+        (true, true) => vec![RELAY_HUB.clone()],
+        (true, false) => vec![PINC_HUB.clone()],
+    };
+    let builder = match spec.peer_key {
+        Some(seed) => {
+            let pair = crypto::keys::ed25519::ed25519_key_from_seed(&seed)
+                .expect("a 32-byte seed is an Ed25519 seed");
+            builder.with_start_peer_key(
+                defra_node::StartPeerKey::from_ed25519_private_key(&pair)
+                    .expect("a seed and its public key are an Ed25519 key"),
+            )
+        }
+        None => builder,
     };
     let mut config = defra_node::PincConfig {
         bind,
         public_addrs: spec.pinc_public_addrs.clone(),
+        allowlist: if spec.pinc_allowed_peers.is_empty() {
+            defra_pinc::PincAllowlistConfig::AcceptAll
+        } else {
+            defra_pinc::PincAllowlistConfig::Explicit(
+                spec.pinc_allowed_peers.iter().cloned().collect(),
+            )
+        },
         peer_key: defra_node::PeerKeySource::Store,
         max_connections: 16,
-        hubs: vec![hub],
+        hubs: match spec.local_links {
+            Some(_) => Vec::new(),
+            None => hubs,
+        },
+        hub_ca: spec.pinc_hub_ca.clone(),
         bootstrap_peers: spec.bootstrap_peers.clone(),
         ..Default::default()
     };
+    if let Some(depth) = spec.max_merge_depth {
+        config.max_merge_depth = depth;
+    }
     if let Some(limits) = &spec.admission {
         config.sync.max_pending_dags = limits.max_pending_dags;
         config.sync.rate_limit_burst = limits.rate_limit_burst;
         config.sync.rate_limit_rate = limits.rate_limit_rate;
+        if let Some(max) = limits.max_active_car_serves {
+            config.sync.max_active_car_serves = max;
+        }
         if let Some(bytes) = limits.deferral_peer_bytes {
             config.sync.gossip_deferral_peer_bytes = bytes;
         }
@@ -648,13 +937,14 @@ static PINC_HUB: regolith::sync::Lazy<String> =
 static RELAY_HUB: regolith::sync::Lazy<String> =
     regolith::sync::Lazy::new(|| spawn_hub(0x52, true));
 
-/// A hub on loopback for the rest of the process, and its ticket.
+/// An open hub on loopback for the rest of the process, and its ticket.
 fn spawn_hub(seed: u8, relay: bool) -> String {
     let edge = edge::testing::edge();
     let bind = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
     let mut config = defra_node::PincHubConfig::new(defra_node::Zeroizing::new([seed; 32]), bind);
     config.relay = relay;
-    let (ticket, task) = workers::block_on(
+    config.members = defra_node::defra_pinc::PincAllowlistConfig::AcceptAll;
+    let (ticket, _, task) = workers::block_on(
         edge.clone()
             .spawn(async move { defra_node::spawn_pinc_hub(config, edge).await }),
     )
@@ -674,6 +964,7 @@ fn signing_key(spec: &NodeSpec) -> defra_node::SigningKey {
     let key = crate::scenario::identity::node_private_key(seed).to_vec();
     match spec.signing.unwrap_or_default() {
         KeyType::Secp256k1 => defra_node::SigningKey::Secp256k1(key),
+        KeyType::MlDsa65 => defra_node::SigningKey::MlDsa65(key),
         // An Ed25519 key is stored as its seed and its public key.
         KeyType::Ed25519 => defra_node::SigningKey::Ed25519(
             crypto::keys::ed25519::ed25519_key_from_seed(&key)
@@ -692,6 +983,7 @@ fn register_node_identity(spec: &NodeSpec) -> Result<String, String> {
     let (key_type, signing_key_type) = match spec.signing.unwrap_or_default() {
         KeyType::Secp256k1 => (::identity::KeyType::Secp256k1, SigningKeyType::Secp256k1),
         KeyType::Ed25519 => (::identity::KeyType::Ed25519, SigningKeyType::Ed25519),
+        KeyType::MlDsa65 => (::identity::KeyType::MlDsa65, SigningKeyType::MlDsa65),
     };
     let raw = ::identity::RawIdentity::from_bytes(
         key_type,
@@ -719,7 +1011,7 @@ fn register_node_identity(spec: &NodeSpec) -> Result<String, String> {
 
 /// The node identity a Go node started as `spec` loads from its keyring: the
 /// key a Rust node started the same way signs with.
-fn go_node_key(spec: &NodeSpec) -> Option<crate::go_node::NodeKey> {
+fn go_node_key(spec: &NodeSpec) -> Option<crate::process::NodeKey> {
     if spec.node_identity.is_none() && spec.signing.is_none() {
         return None;
     }
@@ -729,7 +1021,7 @@ fn go_node_key(spec: &NodeSpec) -> Option<crate::go_node::NodeKey> {
         defra_node::SigningKey::Ed25519(pair) => ("ed25519", pair),
         _ => unreachable!("a test node signs with secp256k1 or Ed25519"),
     };
-    Some(crate::go_node::NodeKey { key_type, raw })
+    Some(crate::process::NodeKey { key_type, raw })
 }
 
 /// The public key (hex) and key type a node started as `spec` signs blocks
@@ -746,6 +1038,7 @@ pub fn signer_public_key(spec: &NodeSpec) -> Option<(String, KeyType)> {
         defra_node::SigningKey::Secp256k1(key) => public(::identity::KeyType::Secp256k1, key),
         // The seed, then the public key.
         defra_node::SigningKey::Ed25519(pair) => pair[32..].to_vec(),
+        defra_node::SigningKey::MlDsa65(seed) => public(::identity::KeyType::MlDsa65, seed),
         _ => unreachable!("a test node signs with secp256k1 or Ed25519"),
     };
     Some((hex::encode(public), spec.signing.unwrap_or_default()))
@@ -775,6 +1068,8 @@ struct EventLog {
     heads: RapidHashMap<String, String>,
     /// Topic events not yet awaited: (topic, peer, JOINED or LEFT).
     topics: VecDeque<(String, String, String)>,
+    /// Peers that opened a connection, not yet awaited, oldest first.
+    connected: VecDeque<String>,
     /// Peers whose last connection closed, not yet awaited, oldest first.
     disconnected: VecDeque<String>,
     /// Gossip heads the node dropped past a deferral budget, not yet awaited.
@@ -794,7 +1089,7 @@ struct EventLog {
 
 /// A node's recorded events.
 pub struct Events {
-    receiver: async_channel::Receiver<Message>,
+    receiver: events::SubscriptionReceiver,
     log: Atom<EventLog>,
 }
 
@@ -805,10 +1100,12 @@ pub enum EventWaitError {
     Closed,
     #[error("no event within {0:?}")]
     Timeout(Duration),
+    #[error("could not wait for the node's next event: {0}")]
+    Wait(#[source] workers::Error),
 }
 
 impl Events {
-    fn new(receiver: async_channel::Receiver<Message>) -> Self {
+    fn new(receiver: events::SubscriptionReceiver) -> Self {
         Self {
             receiver,
             log: Atom::new(EventLog::default()),
@@ -824,12 +1121,15 @@ impl Events {
         self.log.store(log);
     }
 
-    /// Receive one event within `deadline` and record it.
-    async fn receive(&self, deadline: Duration) -> Result<(), EventWaitError> {
-        let message = match workers::timeout(deadline, self.receiver.recv()).await {
-            Ok(Ok(message)) => message,
-            Ok(Err(_)) => return Err(EventWaitError::Closed),
-            Err(_) => return Err(EventWaitError::Timeout(deadline)),
+    /// Receive one event within `deadline` and record it. The wait parks the
+    /// calling test thread: an off-worker timer would run on the process's
+    /// default pool, the first node's, and end the wait when that node stops.
+    fn receive(&self, deadline: Duration) -> Result<(), EventWaitError> {
+        let message = match workers::block_on_timeout(self.receiver.recv(), deadline) {
+            Ok(Some(message)) => message,
+            Ok(None) => return Err(EventWaitError::Closed),
+            Err(workers::Error::TimedOut) => return Err(EventWaitError::Timeout(deadline)),
+            Err(error) => return Err(EventWaitError::Wait(error)),
         };
         match message.data {
             MessageData::Update(update) if !update.is_relay => {
@@ -862,7 +1162,10 @@ impl Events {
                         .push_back((event.topic, event.peer_id, event.event_type))
                 });
             }
-            MessageData::PeerConnection(event) if !event.connected => {
+            MessageData::PeerConnection(event) if event.connected => {
+                self.update(|log| log.connected.push_back(event.peer_id))
+            }
+            MessageData::PeerConnection(event) => {
                 self.update(|log| log.disconnected.push_back(event.peer_id))
             }
             MessageData::P2PGossipHeadDropped(event) => {
@@ -895,17 +1198,12 @@ impl Events {
     /// The heads of the next local updates, one for each of `keys` (a
     /// document ID, or a branchable collection's ID), in any order, as Go's
     /// harness reads them.
-    pub async fn next_updates(
-        &self,
-        keys: &[&str],
-        deadline: Duration,
-    ) -> crate::Result<Vec<String>> {
+    pub fn next_updates(&self, keys: &[&str], deadline: Duration) -> crate::Result<Vec<String>> {
         self.next_updates_harness(keys, deadline)
-            .await
             .map_err(crate::Error::operation)
     }
 
-    pub(crate) async fn next_updates_harness(
+    pub(crate) fn next_updates_harness(
         &self,
         keys: &[&str],
         deadline: Duration,
@@ -914,9 +1212,7 @@ impl Events {
         while heads.len() < keys.len() {
             let mut log = self.log.load_clone();
             let Some((key, head)) = log.updates.pop_front() else {
-                self.receive(deadline)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                self.receive(deadline).map_err(|error| error.to_string())?;
                 continue;
             };
             self.log.store(log);
@@ -930,13 +1226,12 @@ impl Events {
 
     /// Wait until a searchable-encryption artifact arrived for each of
     /// `doc_ids`, as Go's `WaitForSESync` waits for `SEArtifactReceived`.
-    pub async fn se_synced(&self, doc_ids: &[String], deadline: Duration) -> crate::Result<()> {
+    pub fn se_synced(&self, doc_ids: &[String], deadline: Duration) -> crate::Result<()> {
         self.se_synced_harness(doc_ids, deadline)
-            .await
             .map_err(crate::Error::operation)
     }
 
-    pub(crate) async fn se_synced_harness(
+    pub(crate) fn se_synced_harness(
         &self,
         doc_ids: &[String],
         deadline: Duration,
@@ -951,20 +1246,18 @@ impl Events {
                 return Ok(());
             }
             self.receive(deadline)
-                .await
                 .map_err(|reason| format!("no SE artifact for {missing:?}: {reason}"))?;
         }
     }
 
     /// Wait until `doc_id` has merged `head`, or already holds it as its
     /// newest head.
-    pub async fn merged(&self, doc_id: &str, head: &str, deadline: Duration) -> crate::Result<()> {
+    pub fn merged(&self, doc_id: &str, head: &str, deadline: Duration) -> crate::Result<()> {
         self.merged_harness(doc_id, head, deadline)
-            .await
             .map_err(crate::Error::operation)
     }
 
-    pub(crate) async fn merged_harness(
+    pub(crate) fn merged_harness(
         &self,
         doc_id: &str,
         head: &str,
@@ -978,23 +1271,21 @@ impl Events {
                 return Ok(());
             }
             self.receive(deadline)
-                .await
                 .map_err(|reason| format!("{doc_id} did not merge {head}: {reason}"))?;
         }
     }
 
     /// The next `count` gossip heads the node dropped past a deferral budget.
-    pub async fn gossip_dropped(
+    pub fn gossip_dropped(
         &self,
         count: usize,
         deadline: Duration,
     ) -> crate::Result<Vec<events::P2PGossipHeadDroppedData>> {
         self.gossip_dropped_harness(count, deadline)
-            .await
             .map_err(crate::Error::operation)
     }
 
-    pub(crate) async fn gossip_dropped_harness(
+    pub(crate) fn gossip_dropped_harness(
         &self,
         count: usize,
         deadline: Duration,
@@ -1009,7 +1300,7 @@ impl Events {
                 continue;
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
-            self.receive(left).await.map_err(|reason| {
+            self.receive(left).map_err(|reason| {
                 format!(
                     "{} of {count} dropped gossip heads: {reason}",
                     dropped.len()
@@ -1019,9 +1310,65 @@ impl Events {
         Ok(dropped)
     }
 
+    /// Wait until every peer in `wanted` has opened a connection to the node,
+    /// consuming one connection event per peer; events from other peers stay
+    /// for a later wait.
+    pub fn connected(
+        &self,
+        mut wanted: RapidHashSet<String>,
+        deadline: Duration,
+    ) -> crate::Result<()> {
+        let end = std::time::Instant::now() + deadline;
+        loop {
+            let mut log = self.log.load_clone();
+            log.connected.retain(|peer| !wanted.remove(peer));
+            self.log.store(log);
+            if wanted.is_empty() {
+                return Ok(());
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if let Err(reason) = self.receive(left) {
+                return Err(crate::Error::MissingConnections {
+                    peers: wanted,
+                    reason,
+                });
+            }
+        }
+    }
+
+    /// Watch the node's events for `window` and fail if any peer in `peers`
+    /// opens a connection to it meanwhile: the window in which a redial
+    /// after an explicit disconnect would land. The window ending is the
+    /// pass; connection events from other peers stay for a later wait.
+    pub fn no_connection(
+        &self,
+        peers: RapidHashSet<String>,
+        window: Duration,
+    ) -> crate::Result<()> {
+        let end = std::time::Instant::now() + window;
+        loop {
+            let log = self.log.load_clone();
+            if let Some(peer) = log.connected.iter().find(|peer| peers.contains(*peer)) {
+                return Err(crate::Error::Reconnected {
+                    peer: peer.clone(),
+                    window,
+                });
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            match self.receive(left) {
+                Ok(()) => {}
+                Err(EventWaitError::Timeout(_)) => return Ok(()),
+                Err(reason) => return Err(crate::Error::ReconnectWatch { peers, reason }),
+            }
+        }
+    }
+
     /// Wait until every peer in `wanted` has lost its last connection to the
     /// node, consuming the disconnection events before it.
-    pub async fn disconnected(
+    pub fn disconnected(
         &self,
         mut wanted: RapidHashSet<String>,
         deadline: Duration,
@@ -1037,7 +1384,7 @@ impl Events {
                 return Ok(());
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
-            if let Err(reason) = self.receive(left).await {
+            if let Err(reason) = self.receive(left) {
                 return Err(crate::Error::MissingDisconnections {
                     peers: wanted,
                     reason,
@@ -1049,11 +1396,7 @@ impl Events {
     /// Wait until the node read a peer list from each of `peers` (peer IDs)
     /// and every discovery dial the list scheduled settled, consuming one
     /// such event per peer; events from other peers stay for a later wait.
-    pub async fn peers_learned(
-        &self,
-        mut peers: Vec<String>,
-        deadline: Duration,
-    ) -> crate::Result<()> {
+    pub fn peers_learned(&self, mut peers: Vec<String>, deadline: Duration) -> crate::Result<()> {
         let end = std::time::Instant::now() + deadline;
         loop {
             let mut log = self.log.load_clone();
@@ -1069,7 +1412,7 @@ impl Events {
                 return Ok(());
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
-            if let Err(reason) = self.receive(left).await {
+            if let Err(reason) = self.receive(left) {
                 return Err(crate::Error::MissingPeerLists { peers, reason });
             }
         }
@@ -1077,7 +1420,7 @@ impl Events {
 
     /// Wait until the initial replay to replicator `peer` finished,
     /// consuming that completion.
-    pub async fn replicator_completed(&self, peer: &str, deadline: Duration) -> crate::Result<()> {
+    pub fn replicator_completed(&self, peer: &str, deadline: Duration) -> crate::Result<()> {
         let end = std::time::Instant::now() + deadline;
         loop {
             let mut log = self.log.load_clone();
@@ -1088,7 +1431,6 @@ impl Events {
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
             self.receive(left)
-                .await
                 .map_err(|reason| crate::Error::IncompleteReplay {
                     peer: peer.to_owned(),
                     reason,
@@ -1098,18 +1440,17 @@ impl Events {
 
     /// Wait until every (topic, peer) in `wanted` has an event of `kind`,
     /// consuming the topic events before it.
-    pub async fn topics(
+    pub fn topics(
         &self,
         wanted: RapidHashSet<(String, String)>,
         kind: &str,
         deadline: Duration,
     ) -> crate::Result<()> {
         self.topics_harness(wanted, kind, deadline)
-            .await
             .map_err(crate::Error::operation)
     }
 
-    pub(crate) async fn topics_harness(
+    pub(crate) fn topics_harness(
         &self,
         mut wanted: RapidHashSet<(String, String)>,
         kind: &str,
@@ -1129,7 +1470,6 @@ impl Events {
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
             self.receive(left)
-                .await
                 .map_err(|reason| format!("missing {kind} events {wanted:?}: {reason}"))?;
         }
     }

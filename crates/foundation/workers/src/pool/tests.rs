@@ -94,15 +94,15 @@ fn the_monitor_reports_a_stuck_poll_once_and_routes_around_it() {
     stuck.heartbeat.begin(0, 5, "blocker");
     clock.advance(9_000);
     assert_eq!(
-        monitor::scan(&shared, clock.now_micros()),
+        monitor::scan(&shared, clock.now_micros(), None),
         0,
         "within the 10 ms limit"
     );
     clock.advance(2_000);
-    assert_eq!(monitor::scan(&shared, clock.now_micros()), 1);
+    assert_eq!(monitor::scan(&shared, clock.now_micros(), None), 1);
     assert!(stuck.is_stuck());
     assert_eq!(stuck.stats().long_polls, 1);
-    monitor::scan(&shared, clock.now_micros());
+    monitor::scan(&shared, clock.now_micros(), None);
     assert_eq!(stuck.stats().long_polls, 1, "reported once per task");
     for _ in 0..50 {
         assert_eq!(shared.route(Target::LeastLoaded).unwrap().id.index, 1);
@@ -121,7 +121,7 @@ fn an_idle_worker_is_never_marked_stuck() {
     shared.workers[0].heartbeat.begin(0, 5, "short");
     shared.workers[0].heartbeat.idle();
     clock.advance(20_000);
-    assert_eq!(monitor::scan(&shared, clock.now_micros()), 0);
+    assert_eq!(monitor::scan(&shared, clock.now_micros(), None), 0);
     assert!(!shared.workers[0].is_stuck());
 }
 
@@ -131,7 +131,7 @@ fn a_task_reported_before_is_not_reported_again() {
     let shared = bare(2, clock.clone());
     shared.workers[1].heartbeat.begin(0, 7 | REPORTED, "again");
     clock.advance(50_000);
-    assert_eq!(monitor::scan(&shared, clock.now_micros()), 1);
+    assert_eq!(monitor::scan(&shared, clock.now_micros(), None), 1);
     assert_eq!(shared.workers[1].stats().long_polls, 0);
     assert!(shared.workers[1].is_stuck(), "still routed around");
 }
@@ -146,7 +146,7 @@ fn a_stuck_workers_movable_work_moves_and_its_bound_work_stays() {
     let bound = queue(&shared, 0, Target::Worker(0));
     shared.workers[0].heartbeat.begin(0, 1, "blocker");
     clock.advance(20_000);
-    monitor::scan(&shared, clock.now_micros());
+    monitor::scan(&shared, clock.now_micros(), None);
     assert_eq!(shared.workers[0].stats().moved_out, 2);
     assert_eq!(shared.workers[0].load(), 1, "the bound job keeps its place");
     assert_eq!(shared.workers[1].load(), 2);
@@ -163,7 +163,7 @@ fn moved_work_stays_put_when_no_peer_has_room() {
     let waiting = queue(&shared, 0, Target::LeastLoaded);
     shared.workers[0].heartbeat.begin(0, 1, "blocker");
     clock.advance(20_000);
-    monitor::scan(&shared, clock.now_micros());
+    monitor::scan(&shared, clock.now_micros(), None);
     assert_eq!(shared.workers[0].load(), 1);
     assert_eq!(shared.workers[0].stats().moved_out, 0);
     drop((full, waiting));
@@ -414,6 +414,148 @@ fn shutdown_past_its_deadline_abandons_what_is_left() {
 }
 
 #[test]
+fn async_stop_past_its_deadline_abandons_what_is_left() {
+    let pool = Pool::start(Config {
+        shutdown_deadline: Duration::from_millis(20),
+        ..small(1)
+    })
+    .unwrap();
+    let never = block_on(pool.submit(Target::Worker(0), std::future::pending::<()>))
+        .unwrap()
+        .unwrap();
+    assert_eq!(block_on(pool.stop()).unwrap(), Err(Error::TimedOut));
+    assert_eq!(never.wait(), Err(Error::ShutDown));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+fn stop_waits_for_a_running_blocking_job_to_drop_what_it_holds() {
+    let pool = Pool::start(Config {
+        shutdown_deadline: Duration::from_millis(20),
+        ..small(1)
+    })
+    .unwrap();
+    let held = Arc::new(());
+    let running = Arc::new(Event::new());
+    let release = Arc::new(Event::new());
+    let job = (
+        Arc::clone(&held),
+        Arc::clone(&running),
+        Arc::clone(&release),
+    );
+    let done = block_on(pool.spawn_blocking(move || {
+        let (held, running, release) = job;
+        running.set();
+        block_on(release.wait()).unwrap();
+        drop(held);
+    }))
+    .unwrap()
+    .unwrap();
+    block_on(running.wait()).unwrap();
+    assert_eq!(
+        block_on(pool.stop()).unwrap(),
+        Err(Error::TimedOut),
+        "the stop returned while a blocking job still held what it captured"
+    );
+    release.set();
+    block_on(pool.stopped()).unwrap();
+    assert_eq!(
+        Arc::strong_count(&held),
+        1,
+        "once stopped, no blocking job holds what it captured"
+    );
+    assert_eq!(done.wait(), Ok(()));
+}
+
+/// A value whose destructor panics. Storing a finished job's value can drop
+/// it on the blocking thread itself, when the caller already let its
+/// completion go.
+struct PanickingDrop;
+
+impl Drop for PanickingDrop {
+    fn drop(&mut self) {
+        panic!("a destructor that panics");
+    }
+}
+
+/// A detached blocking job's value is destroyed on the blocking thread. A
+/// panic in its destructor stays in the job: the thread still counts itself
+/// out, so the pool's stop completes instead of waiting out its deadline.
+#[test]
+#[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+fn a_blocking_jobs_panicking_destructor_does_not_hold_the_stop() {
+    // Five seconds, not the default 30: the job waits for one event the test
+    // sets at once, so a stop that has to wait it out is the failure this test
+    // is for, and no plausible load makes five seconds look like one.
+    let pool = Pool::start(Config {
+        shutdown_deadline: Duration::from_secs(5),
+        ..small(1)
+    })
+    .unwrap();
+    // The job returns only once the completion is gone, so its `send` holds
+    // the last reference and the value is destroyed on the blocking thread on
+    // every schedule.
+    let release = Arc::new(Event::new());
+    let waiting = {
+        let release = Arc::clone(&release);
+        block_on(pool.spawn_blocking(move || {
+            block_on(release.wait()).unwrap();
+            PanickingDrop
+        }))
+        .unwrap()
+        .unwrap()
+    };
+    drop(waiting);
+    release.set();
+    assert_eq!(
+        block_on(pool.stop()).unwrap(),
+        Ok(()),
+        "the blocking thread's exit was lost to a panicking destructor"
+    );
+}
+
+/// A caller that stops waiting for room in the blocking queue (its task was
+/// stopped, its timeout passed) handed the pool no job, so the pool's stop
+/// waits for nothing of its: it completes as soon as the queued jobs ran.
+#[test]
+#[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+fn a_submitter_that_stopped_waiting_for_room_does_not_hold_the_stop() {
+    let pool = Pool::start(Config {
+        blocking_queue: 1,
+        shutdown_deadline: Duration::from_secs(5),
+        ..small(1)
+    })
+    .unwrap();
+    let running = Arc::new(Event::new());
+    let release = Arc::new(Event::new());
+    let gate = (Arc::clone(&running), Arc::clone(&release));
+    let first = block_on(pool.spawn_blocking(move || {
+        let (running, release) = gate;
+        running.set();
+        block_on(release.wait()).unwrap();
+    }))
+    .unwrap()
+    .unwrap();
+    block_on(running.wait()).unwrap();
+    let second = block_on(pool.spawn_blocking(|| ())).unwrap().unwrap();
+    {
+        let mut third = std::pin::pin!(pool.spawn_blocking(|| ()));
+        assert!(
+            poll_once(third.as_mut()).is_pending(),
+            "the queue is full, so the third job waits for room"
+        );
+    }
+    release.set();
+    assert_eq!(first.wait(), Ok(()));
+    assert_eq!(second.wait(), Ok(()));
+    assert_eq!(
+        block_on(pool.stop()).unwrap(),
+        Ok(()),
+        "the stop waited for a submitter that had already gone"
+    );
+}
+
+#[test]
 fn a_one_worker_pool_serves_every_target_and_measures_its_own_polls() {
     let pool = Pool::start(Config {
         stuck_after: Duration::from_millis(1),
@@ -630,6 +772,58 @@ fn every_worker_runs_pinned_where_the_plan_put_it() {
         0
     );
     pool.shutdown_blocking().unwrap();
+}
+
+/// The `Auto` opt-in pins only a pool started on a thread whose CPU set
+/// leaves out an online CPU, and then within that set.
+#[cfg(target_os = "linux")]
+#[test]
+fn auto_pins_only_within_a_cpu_set_narrowed_for_it() {
+    let allowed = crate::os::current_affinity().unwrap();
+    if allowed.len() < 2 {
+        return;
+    }
+    let start = |narrow: bool| {
+        std::thread::spawn(move || {
+            let mut cpus = crate::os::current_affinity().unwrap();
+            if narrow {
+                let last = cpus.iter().last().unwrap();
+                cpus.remove_all(&std::iter::once(last).collect());
+                crate::os::set_current_affinity(&cpus).unwrap();
+            }
+            let narrowed = Topology::detect().narrowed;
+            let pool = Pool::start(Config {
+                placement: Placement::Auto,
+                ..small(2)
+            })
+            .unwrap();
+            let report = pool.report().clone();
+            pool.shutdown_blocking().unwrap();
+            (narrowed, cpus, report)
+        })
+        .join()
+        .unwrap()
+    };
+    let (narrowed, _, shared) = start(false);
+    if !narrowed {
+        assert!(
+            shared
+                .workers
+                .iter()
+                .all(|worker| worker.placement.pinning.granted == "unpinned"),
+            "a process on every online CPU pins nothing: {shared}"
+        );
+    }
+    let (narrowed, cpus, given) = start(true);
+    assert!(narrowed);
+    for worker in &given.workers {
+        let pinning = &worker.placement.pinning;
+        let pinned = CpuSet::parse(pinning.granted.trim_start_matches("CPUs ")).unwrap();
+        assert!(
+            !pinned.is_empty() && pinned.iter().all(|cpu| cpus.contains(cpu)),
+            "pinned within {cpus}: {given}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

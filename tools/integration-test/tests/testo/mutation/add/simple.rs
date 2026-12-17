@@ -174,6 +174,41 @@ fn mutation_add_given_empty_input() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.mutation.add.create_alias_key")]
+fn a_create_mutation_answers_under_its_own_name() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: r#"
+                    type Users {
+                        name: String
+                    }
+                "#
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"
+                    mutation {
+                        create_Users(input: { name: "John" }) {
+                            name
+                        }
+                    }
+                "#
+                .into(),
+                expected_data: json!({ "create_Users": [{ "name": "John" }] }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("go.mutation.add.basic")]
 fn mutation_add_with10_collections() {
     TestCase {

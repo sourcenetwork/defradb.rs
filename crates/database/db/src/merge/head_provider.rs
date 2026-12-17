@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use cid::Cid;
 use defra_core::{Block, CrdtDelta};
 use document::DocID;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 use storage::keys::headstore::{HeadstoreDocKey, HeadstorePriorityKey};
 
 use p2p::sync::DocumentHeadProvider;
@@ -22,29 +22,20 @@ use crate::database::DB;
 ///
 /// This implementation queries the headstore for composite head CIDs
 /// to respond to DocSync requests from peers.
-pub struct DbHeadProvider<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+pub struct DbHeadProvider {
+    db: Arc<DB>,
 }
 
-impl<S> DbHeadProvider<S>
-where
-    S: Store,
-{
+impl DbHeadProvider {
     /// Create a new DbHeadProvider with the given database.
-    pub fn new(db: Arc<DB<S>>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         Self { db }
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocumentHeadProvider for DbHeadProvider<S>
-where
-    S: Store + 'static,
-{
+impl DocumentHeadProvider for DbHeadProvider {
     async fn get_document_heads(&self, doc_id: &str) -> p2p::error::Result<Vec<Cid>> {
         // Create a read-only transaction to access the headstore
         let txn = self.db.new_txn(true).await.map_err(|e| {

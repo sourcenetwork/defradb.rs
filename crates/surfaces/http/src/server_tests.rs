@@ -1,20 +1,19 @@
 use axum::body::Body;
-use axum::http::header::{AUTHORIZATION, HOST};
 use axum::http::{Method, Request, StatusCode};
-use identity::{new_token, Identity, RawIdentity};
-use std::sync::Arc;
-use std::time::Duration;
 use tower::ServiceExt;
 
-use crate::mock::{MockClient, MockNodeAcpOperations, MockQueryExecutor};
-use crate::router::{NodeAcpOperations, NodePermission};
+use crate::mock::{MockClient, MockQueryExecutor};
 use crate::server::{Server, ServerConfig};
 
 const OVERSIZED: usize = 64;
 const LIMIT: u64 = 8;
 
 fn server(config: ServerConfig) -> Server {
-    Server::with_config(MockQueryExecutor::new(), config, edge::testing::edge()).with_client_arc(
+    server_on(config, edge::testing::edge())
+}
+
+fn server_on(config: ServerConfig, edge: edge::Edge) -> Server {
+    Server::with_config(MockQueryExecutor::new(), config, edge).with_client_arc(
         std::sync::Arc::new(MockClient::new().without_document_acp()),
     )
 }
@@ -75,56 +74,6 @@ async fn trailing_slash_normalization_preserves_the_method() {
     let canonical = post(ServerConfig::default(), "/api/v0/collections", 0).await;
     let trailing = post(ServerConfig::default(), "/api/v0/collections/", 0).await;
     assert_eq!(trailing, canonical);
-}
-
-fn bearer_identity() -> (identity::Did, String) {
-    let identity = RawIdentity::from_private_key(crypto::generate_ed25519().unwrap()).unwrap();
-    let did = identity.did().unwrap();
-    let token = new_token(
-        &identity,
-        Duration::from_secs(60),
-        Some("localhost:9181".to_string()),
-        None,
-    )
-    .unwrap();
-    (did, format!("Bearer {}", String::from_utf8(token).unwrap()))
-}
-
-async fn trailing_collection_status(granted: NodePermission) -> StatusCode {
-    let (owner, _) = bearer_identity();
-    let (caller, token) = bearer_identity();
-    let nac =
-        Arc::new(MockNodeAcpOperations::enabled_with_owner(owner).with_grant(caller, granted));
-    let router = server(ServerConfig::default())
-        .with_nac_arc(nac as Arc<dyn NodeAcpOperations>)
-        .router()
-        .unwrap();
-
-    router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/v0/collections/Users/")
-                .header(HOST, "localhost:9181")
-                .header(AUTHORIZATION, token)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-        .status()
-}
-
-#[nuclei::test]
-async fn normalized_parameterized_routes_keep_their_matched_permission() {
-    assert_ne!(
-        trailing_collection_status(NodePermission::CollectionGet).await,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        trailing_collection_status(NodePermission::DocumentRead).await,
-        StatusCode::UNAUTHORIZED
-    );
 }
 
 fn schema_limited() -> ServerConfig {
@@ -349,6 +298,23 @@ fn signing_stays_off_without_a_node_identity() {
     assert!(!server.app_state().signing_enabled);
 }
 
+#[test]
+fn an_explicit_signing_fallback_is_not_replaced_by_the_node_identity() {
+    let server = Server::with_config(
+        MockQueryExecutor::new(),
+        ServerConfig::default(),
+        edge::testing::edge(),
+    )
+    .with_signing_fallback_did("did:key:zSigner".into())
+    .with_node_identity_did("did:key:zNode".into());
+    let state = server.app_state();
+    assert_eq!(state.node_identity_did.as_deref(), Some("did:key:zNode"));
+    assert_eq!(
+        state.signing_fallback_did.as_deref(),
+        Some("did:key:zSigner")
+    );
+}
+
 #[nuclei::test]
 async fn router_construction_includes_extra_routes_without_a_transform() {
     let router = server(ServerConfig::default())
@@ -368,4 +334,137 @@ async fn router_construction_includes_extra_routes_without_a_transform() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+fn gated_graphql_request(
+    entered: std::sync::Arc<regolith::sync::Event>,
+    release: std::sync::Arc<regolith::sync::Event>,
+) -> Request<Body> {
+    let stream = async_stream::stream! {
+        entered.set();
+        release.wait().await;
+        yield Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(
+            br#"{"query":"{__typename}"}"#,
+        ));
+    };
+    Request::builder()
+        .method(Method::POST)
+        .uri("/api/v0/graphql")
+        .header("content-type", "application/json")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+/// A bound that passes only once the runtime runs out of work. These tests run
+/// on a paused clock, which moves only while every task is idle: a request
+/// that can reach its handler has done so before the bound passes, and a
+/// request still waiting when it passes is parked, whatever the machine's load.
+/// The requests they spawn carry no deadline of their own (an edge task's
+/// default is shorter than this bound), so the jump cannot end them first.
+const UNTIL_IDLE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+#[test]
+#[mantra_macros::req_test("defra.http.max_concurrent_requests")]
+fn concurrency_limit_holds_second_request_until_first_releases() {
+    edge::testing::paused(|edge| async move {
+        let router = server_on(
+            ServerConfig {
+                max_concurrent_requests: 1,
+                request_timeout: 0,
+                ..Default::default()
+            },
+            edge.clone(),
+        )
+        .router()
+        .expect("router builds");
+
+        let entered = std::sync::Arc::new(regolith::sync::Event::new());
+        let release = std::sync::Arc::new(regolith::sync::Event::new());
+        let first = edge
+            .spawn(
+                router
+                    .clone()
+                    .oneshot(gated_graphql_request(entered.clone(), release.clone())),
+            )
+            .within(std::time::Duration::MAX);
+        entered.wait().await;
+
+        let second_entered = std::sync::Arc::new(regolith::sync::Event::new());
+        let open = std::sync::Arc::new(regolith::sync::Event::new());
+        open.set();
+        let second = edge
+            .spawn(router.oneshot(gated_graphql_request(second_entered.clone(), open)))
+            .within(std::time::Duration::MAX);
+        assert!(
+            nuclei::time::timeout(UNTIL_IDLE, second_entered.wait())
+                .await
+                .is_err(),
+            "second request reached its handler while the single concurrency permit was held"
+        );
+
+        release.set();
+        assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+        assert_eq!(second.await.unwrap().unwrap().status(), StatusCode::OK);
+        assert!(second_entered.is_set());
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.http.max_concurrent_requests")]
+fn cancelled_waiter_does_not_leak_concurrency_permit() {
+    edge::testing::paused(|edge| async move {
+        let router = server_on(
+            ServerConfig {
+                max_concurrent_requests: 1,
+                request_timeout: 0,
+                ..Default::default()
+            },
+            edge.clone(),
+        )
+        .router()
+        .expect("router builds");
+
+        let entered = std::sync::Arc::new(regolith::sync::Event::new());
+        let release = std::sync::Arc::new(regolith::sync::Event::new());
+        let first = edge
+            .spawn(
+                router
+                    .clone()
+                    .oneshot(gated_graphql_request(entered.clone(), release.clone())),
+            )
+            .within(std::time::Duration::MAX);
+        entered.wait().await;
+
+        let mut waiter = Box::pin(
+            router.clone().oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/health-check")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        );
+        assert!(
+            nuclei::time::timeout(UNTIL_IDLE, waiter.as_mut())
+                .await
+                .is_err(),
+            "queued waiter was answered while the single concurrency permit was held"
+        );
+        drop(waiter);
+
+        release.set();
+        assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+
+        let third = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/health-check")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(third.status(), StatusCode::OK);
+    });
 }

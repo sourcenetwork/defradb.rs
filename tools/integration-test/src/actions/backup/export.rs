@@ -88,7 +88,7 @@ impl CliRun for ExportBackup {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
             let file = BackupFile::new(action.missing_file)?;
-            let mut args = vec!["--development", "backup", "export", file.as_str()];
+            let mut args = vec!["backup", "export", file.as_str()];
             for collection in &action.collections {
                 args.extend(["--collections", collection.as_str()]);
             }

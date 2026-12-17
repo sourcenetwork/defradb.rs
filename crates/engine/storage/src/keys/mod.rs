@@ -61,7 +61,9 @@ pub use doc_id_index::{
     DocIDToDocRefKey, DocRef, DocShortIDSequenceKey, DocShortIDToDocIDAliasKey,
     DocShortIDToDocIDKey, DOC_ID_INDEX, DOC_SHORT_ID_SEQ,
 };
-pub use document::{deleted_doc_key, doc_key, DELETED_KEY_PREFIX, DOC_KEY_PREFIX};
+pub use document::{
+    deleted_doc_key, deleted_doc_prefix, doc_key, DELETED_KEY_PREFIX, DOC_KEY_PREFIX,
+};
 pub use encstore::EncstoreKey;
 pub use headstore::{
     HeadstoreColPublishedKey, HeadstoreColSetKey, HeadstoreCollectionDefinition,

@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use identity::Did;
 
 pub(super) struct HttpServerArgs<'a> {
-    pub(super) database: Arc<db::DB<storage::DynStore>>,
+    pub(super) database: Arc<db::DB>,
     pub(super) config: &'a Config,
     pub(super) event_bus: Arc<dyn events::Bus>,
     pub(super) query_setup: &'a QueryRunnerSetup,
@@ -86,6 +86,7 @@ impl Node {
 
         let query_limits = query_limits(config);
 
+        let signs_blocks = config.signs_blocks()?;
         let server_config = defra_http::ServerConfig {
             address: api_address,
             allowed_origins: config.api.allowed_origins.clone(),
@@ -95,7 +96,7 @@ impl Node {
             request_timeout: config.api.request_timeout,
             commit_timeout_ms: config.api.commit_timeout_ms,
             max_concurrent_requests: config.api.max_concurrent_requests,
-            no_signing: config.datastore.no_signing,
+            no_signing: !signs_blocks,
             query_limits,
         };
 
@@ -104,8 +105,7 @@ impl Node {
             server_config,
             edge,
         )
-        .with_rest_arc(query_setup.rest_ops.clone())
-        .with_dev_mode(config.development);
+        .with_rest_arc(query_setup.rest_ops.clone());
 
         let remote_signer_did = defra_core::signing::find_remote_signer_did();
         let user_identity_present = user_did.is_some();
@@ -113,20 +113,23 @@ impl Node {
         let signing_did = remote_signer_did
             .clone()
             .or_else(|| user_did.map(ToString::to_string))
-            .or(node_identity_did);
+            .or_else(|| node_identity_did.clone());
         server = server.with_node_options(sanitized_node_options(
             config,
             user_identity_present,
             node_identity_present,
-            signing_did.is_some() && !config.datastore.no_signing,
+            signing_did.is_some() && signs_blocks,
         ));
+        if let Some(did) = node_identity_did {
+            server = server.with_node_identity_did(did);
+        }
         if let Some(did) = signing_did {
             info!(
                 signing_did = %did,
                 remote_signer_fallback = remote_signer_did.is_some(),
                 "Configured HTTP signing fallback identity"
             );
-            server = server.with_node_identity_did(did);
+            server = server.with_signing_fallback_did(did);
         }
 
         if let Some(adapter) = &p2p_adapter {

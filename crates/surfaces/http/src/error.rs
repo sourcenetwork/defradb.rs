@@ -23,7 +23,7 @@ pub enum HttpError {
     Acp(#[source] std::sync::Arc<acp::Error>),
     #[cfg(feature = "server")]
     #[error("{0}")]
-    ClientSigning(#[source] std::sync::Arc<crate::client_signed_create::ClientSignedCreateError>),
+    ClientSigning(#[source] std::sync::Arc<crate::client_signed::ClientSignedError>),
     #[cfg(feature = "server")]
     #[error("{0}")]
     Identity(#[source] std::sync::Arc<crate::identity_extractor::IdentityExtractionError>),
@@ -369,6 +369,8 @@ fn classify_backend_message(message: &str) -> Option<ErrorStatus> {
         &message,
         &[
             "developer mode",
+            // an operation only a node in development mode serves
+            "development mode",
             "nac is disabled",
             "missing permission",
             "missing required permission",
@@ -436,6 +438,12 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
             HttpError::NotFound(message())
         }
         QueryError::Storage(source) if source.is_not_found() => HttpError::NotFound(message()),
+        QueryError::Storage(source @ storage::Error::WalLatched(_)) if source.is_storage_full() => {
+            HttpError::StorageFull(message()).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
+        QueryError::Storage(storage::Error::WalLatched(_)) => {
+            HttpError::Internal(message()).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
         QueryError::Storage(source) if source.is_storage_full() => {
             HttpError::StorageFull(message())
         }
@@ -449,9 +457,17 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
         | QueryError::AcpRegistrationFailed { .. }
         | QueryError::AcpCheckFailed { .. }
         | QueryError::AcpRegistrationCheckFailed { .. } => HttpError::Unauthorized(message()),
-        QueryError::Execution(message) => http_error_from_backend_message(message.clone()),
+        // The walk's words and the backstop's are one refusal: the same
+        // status, from the same classifier.
+        QueryError::AccessRefused(message) | QueryError::Execution(message) => {
+            http_error_from_backend_message(message.clone())
+        }
         QueryError::DocumentAlreadyExists(_) => HttpError::DocumentAlreadyExists(message()),
         QueryError::DocumentDeleted(_) => HttpError::DocumentDeleted(message()),
+        QueryError::VectorPendingLimit(_) => HttpError::Refused {
+            message: message(),
+            code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
+        },
         _ => HttpError::BadRequest(message()),
     }
 }
@@ -480,6 +496,17 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         | DbError::EncryptedIndexMissing(_)
         | DbError::TransactionNotFound(_) => HttpError::NotFound(message),
         DbError::Storage(source) if source.is_not_found() => HttpError::NotFound(message),
+        // A latched store refuses the commit before it applies anything. The
+        // database reaches it through either wrapper: `Storage` on one path
+        // and `Datastore(Storage(..))` on the autocommit path a delete takes,
+        // so the latch class comes from the accessor
+        // (`defra.txn.commit_outcome.not_committed`).
+        error if error.is_wal_latched() && error.is_storage_full() => {
+            HttpError::StorageFull(message).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
+        error if error.is_wal_latched() => {
+            HttpError::Internal(message).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
         error if error.is_storage_full() => HttpError::StorageFull(message),
         DbError::CollectionAlreadyExists(_)
         | DbError::IndexDefinitionExists(_)
@@ -499,6 +526,8 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         DbError::Other(message) | DbError::Acp(message) | DbError::Lens(message) => {
             http_error_from_backend_message(message.clone())
         }
+        // An operation only a node in development mode serves.
+        DbError::DevelopmentModeRequired(_) => HttpError::Forbidden(message),
         DbError::VectorEntryPointNotFound { .. }
         | DbError::DiskAnnCodeLength { .. }
         | DbError::DiskAnnCodeSlots { .. } => http_error_from_backend_message(message),
@@ -541,6 +570,10 @@ pub(crate) fn document_refused(error: &query::documents::Error) -> HttpError {
         Error::DocumentNotFound => HttpError::NotFound(message()),
         Error::Conflict => HttpError::TransactionConflict,
         Error::UniqueViolation(_) => HttpError::UniqueViolation(message()),
+        Error::VectorPendingLimit(_) => HttpError::Refused {
+            message: message(),
+            code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
+        },
         Error::Request(_)
         | Error::SecondaryRelation(_)
         | Error::CollectionNotFound
@@ -691,8 +724,15 @@ mod tests {
         use axum::response::IntoResponse;
         use std::sync::Arc;
         let source = Arc::new(db::Error::DatabaseClosed);
-        let legacy =
-            IdentityExtractionError::TokenVerificationFailed(source.to_string()).into_response();
+        let legacy = (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(super::ErrorResponse {
+                error: format!("Token verification failed: {source}"),
+                code: None,
+                outcome: None,
+            }),
+        )
+            .into_response();
         let error = super::HttpError::from(IdentityExtractionError::Delegation(
             super::HttpError::Database(Arc::clone(&source)),
         ));
@@ -772,6 +812,19 @@ mod tests {
             http_error_from_backend_message("ACP provider unavailable: timed out".into()),
             HttpError::ServiceUnavailable(_)
         ));
+    }
+
+    /// The walk's refusal and the backstop's are one answer: the same status
+    /// for the same words, so a client sees the refusal it would see over any
+    /// surface, and a subscription closes the same way.
+    #[test]
+    #[mantra_macros::req_test("defra.acp.nac_collection_scope.isolation")]
+    fn the_backstops_refusal_is_classified_as_the_walks() {
+        let words = "not authorized to perform operation. Permission: get-collection";
+        let walk = http_error_from_query_error(&QueryError::Execution(words.to_owned()));
+        let backstop = http_error_from_query_error(&QueryError::access_refused(words));
+        assert_eq!(status(walk.clone()), StatusCode::UNAUTHORIZED);
+        assert_eq!(status(walk), status(backstop));
     }
 
     #[test]
@@ -1027,6 +1080,43 @@ mod storage_failure_tests {
                 .unwrap();
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(body["code"], query::executor::STORAGE_FULL_ERROR_CODE);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_latched_storage_full_commit_keeps_its_status_code_and_reports_aborted() {
+        workers::block_on(async {
+            let cause = || {
+                storage::Error::from(regolith::Error::WalLatched {
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::StorageFull,
+                        "injected full storage",
+                    ),
+                })
+            };
+            for error in [
+                QueryError::from(TransactionError::Storage(cause())),
+                QueryError::Storage(cause()),
+            ] {
+                let response = HttpError::from(error).into_response();
+                assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+                let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["code"], query::executor::STORAGE_FULL_ERROR_CODE);
+                assert_eq!(body["outcome"], "aborted", "{body}");
+            }
+
+            let response = HttpError::from(DbError::Storage(cause())).into_response();
+            assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], query::executor::STORAGE_FULL_ERROR_CODE);
+            assert_eq!(body["outcome"], "aborted", "{body}");
         })
         .unwrap();
     }
@@ -1354,8 +1444,8 @@ impl From<crate::identity_extractor::IdentityExtractionError> for HttpError {
 }
 
 #[cfg(feature = "server")]
-impl From<crate::client_signed_create::ClientSignedCreateError> for HttpError {
-    fn from(source: crate::client_signed_create::ClientSignedCreateError) -> Self {
+impl From<crate::client_signed::ClientSignedError> for HttpError {
+    fn from(source: crate::client_signed::ClientSignedError) -> Self {
         Self::ClientSigning(std::sync::Arc::new(source))
     }
 }

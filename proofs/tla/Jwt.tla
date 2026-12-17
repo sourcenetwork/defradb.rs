@@ -14,12 +14,9 @@
 \* match those ground-truth fields. The adversary may forge every CLAIM field of
 \* a token (header alg, key_type claim, sub, iss) but cannot forge a signature.
 \*
-\* Anchors (Rust, this tree):
-\*   crates/building-blocks/identity/src/token/mod.rs:263-333  from_token (alg-match + iss-bind)
-\*   crates/building-blocks/identity/src/token/mod.rs:284-294  expected_alg from key_type; header!=expected => reject
-\*   crates/building-blocks/identity/src/token/mod.rs:296-323  reconstruct pubkey from sub; iss == did(pubkey)
-\*   crates/building-blocks/identity/src/token/decoding.rs:61-109  verify_signature under curve chosen by header alg
-\*   crates/building-blocks/identity/src/key_type.rs:19-26  three curves: Ed25519 / Secp256k1 / Secp256r1
+\* Rust owners: identity/src/token/mod.rs from_token and
+\* identity/src/token/decoding.rs verify_signature; ML-DSA-65 uses
+\* the same binding checks as the classical signing identities.
 \* Anchors (Go, origin/develop):
 \*   acp/identity/factory.go:57-90  FromToken: jwt.Parse(WithVerify(false)); NO sig verify,
 \*                                  NO alg<->key check, NO iss<->did check at construction
@@ -49,13 +46,14 @@ CONSTANTS
   CheckIssBinding, \* enforce iss == did(reconstructed pubkey)
   IssAuthoritative,    \* TRUE = buggy build that returns the DID from the iss
                        \* CLAIM instead of the reconstructed/verified pubkey. Rust
-                       \* derives the DID from the verified pubkey (mod.rs:308-312),
+                       \* derives the DID from the verified pubkey (from_token),
                        \* so the hardened build sets this FALSE.
   IdentityCurveFromClaim \* TRUE = buggy alg-confusion build that derives the actor
                        \* DID under the kt_claim curve while verifying under the
                        \* header alg. Hardened build derives under the verify curve.
 
-ASSUME Algs = {"EdDSA", "ES256K", "ES256"}
+\* Each signing identity selects one distinct verification algorithm.
+ASSUME Algs = {"EdDSA", "ES256K", "ES256", "ML-DSA-65"}
 ASSUME KeyCurve \in [Keys -> Algs]
 ASSUME DidOf \in [Keys -> STRING]
 ASSUME HeaderAlg \in [Tokens -> Algs]
@@ -91,10 +89,10 @@ Init ==
 ----------------------------------------------------------------------------
 \* Mechanism, faithful to from_token's structure.
 \*
-\* The decode path selects the verification curve from the HEADER alg
-\* (decoding.rs dispatch on header_alg -> decode_ed25519 / _secp256k1 / _secp256r1)
+\* The decode path selects the verification algorithm from the HEADER alg
+\* (from_token selects the key type for decoding.rs decode_and_verify)
 \* and reconstructs the pubkey from `sub` under that curve, deriving the actor DID
-\* from it. So in the hardened build BOTH the verification curve AND the identity
+\* from that same verified key. So BOTH the verification algorithm AND the identity
 \* curve are HeaderAlg. The alg-binding check (header == expected_alg(kt_claim))
 \* additionally forces the kt_claim to agree. We model the algorithm-confusion bug
 \* class as IdentityCurveFromClaim: a build that derives the actor identity (the
@@ -130,7 +128,7 @@ SigVerifies(t) ==
   /\ SigBy[t] = SubKey[t]
   /\ SigAlg[t] = HeaderAlg[t]
 
-\* expected_alg from the key_type CLAIM (mod.rs:284-288).
+\* expected_alg from the key_type CLAIM (from_token).
 ExpectedAlg(t) == KtClaim[t]
 
 AlgBindingOk(t) == (~CheckAlgBinding) \/ (HeaderAlg[t] = ExpectedAlg(t))
@@ -140,7 +138,7 @@ IssBindingOk(t) == (~CheckIssBinding) \/ (IssClaim[t] = ReconDid(t))
 Accepts(t) == AlgBindingOk(t) /\ SigOk(t) /\ IssBindingOk(t)
 
 \* On accept, the hardened build returns DID = did(reconstructed/verified pubkey)
-\* (mod.rs:308-312). A buggy IssAuthoritative build returns the iss CLAIM verbatim.
+\* (from_token). A buggy IssAuthoritative build returns the iss CLAIM verbatim.
 ResolvedDid(t) ==
   IF IssAuthoritative THEN IssClaim[t] ELSE ReconDid(t)
 

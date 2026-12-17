@@ -17,7 +17,7 @@ use crate::access_hooks::read::app_allows;
 use crate::access_hooks::AppReadCheck;
 use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::planner::{index_selection::CursorSeek, Doc, PlanNode};
+use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
 use crate::txn::AcpRegistrationProjection;
 
 // Keep enough remote checks moving to hide latency without letting one query
@@ -545,6 +545,18 @@ impl PlanNode for PermissionFilterNode {
             subtract_scan_metrics(&mut explanation, self.hidden_docs, self.hidden_fields);
         }
         explanation
+    }
+
+    // A join reads its child plan's counters from here rather than from the
+    // explanation, so it gets the same counts: the source's reads less the
+    // hidden rows'.
+    fn exec_info(&self) -> ExecInfo {
+        let mut info = self.source.exec_info();
+        info.iterations = info.iterations.saturating_sub(self.hidden_docs);
+        info.docs_fetched = info.docs_fetched.saturating_sub(self.hidden_docs);
+        info.fields_fetched = info.fields_fetched.saturating_sub(self.hidden_fields);
+        info.indexes_fetched = info.indexes_fetched.saturating_sub(self.hidden_docs);
+        info
     }
 }
 

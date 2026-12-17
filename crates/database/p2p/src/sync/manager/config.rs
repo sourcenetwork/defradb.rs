@@ -7,7 +7,7 @@ use crate::message::MAX_DOC_IDS;
 /// Default maximum number of concurrent DAG fetch tasks.
 ///
 /// Lowered from 16 to 4 for mobile client compatibility — 16 concurrent
-/// fetchers exhaust rate limiters and crash QUIC on constrained networks.
+/// fetchers exhaust rate limiters and crash the transport on constrained networks.
 pub const DEFAULT_MAX_CONCURRENT_DAG_FETCHES: usize = 4;
 
 /// Default maximum number of concurrent push tasks.
@@ -34,6 +34,14 @@ pub const DEFAULT_PUSH_QUEUE_BYTE_CAPACITY: usize = 32 * 1024 * 1024;
 /// cannot occupy every worker. Peers whose last send failed on transport
 /// share one such cap, so any number of them cannot either.
 pub const DEFAULT_MAX_ACTIVE_PUSHES_PER_PEER: usize = 4;
+
+/// Default number of CAR serves a node runs at once for its peers (#2536).
+///
+/// Each serve holds up to twice `CAR_MAX_BYTES` (the collected blocks and the
+/// encoded response) until its write finishes, so this bounds serve memory
+/// at 512 MiB. Four peers fetching at the default
+/// `max_concurrent_dag_fetches` fit without waiting.
+pub const DEFAULT_MAX_ACTIVE_CAR_SERVES: usize = 16;
 
 /// Default maximum document IDs accepted in one DocSync request.
 pub const DEFAULT_MAX_DOC_SYNC_REQUEST_DOC_IDS: usize = MAX_DOC_IDS;
@@ -69,6 +77,12 @@ pub const DEFAULT_BROADCAST_PENDING_BYTES: usize = 64 * 1024 * 1024;
 /// can be resolved via block sync. Overflow is nacked back to the pusher with
 /// `RATE_LIMITED_MESSAGE` (#1088 W1) so its retry ladder keeps the doc queued.
 pub const DEFAULT_MAX_PENDING_DAGS: usize = 1000;
+
+/// Default bound on the forward frontier one pending root may hold: the
+/// distinct absent links a peer names in the blocks it pushes. The registry's
+/// reverse index allocates an entry per frontier CID, so without this bound a
+/// peer chooses the size of an index that outlives its connection.
+pub const DEFAULT_MAX_PENDING_FRONTIER_PER_ROOT: usize = 1024;
 
 /// Default byte budget for one peer's deferred gossip heads: room for a
 /// million Shinzo Log heads, measured at 653 bytes each (record key and value
@@ -114,6 +128,11 @@ pub struct SyncConfig {
     /// Maximum push jobs concurrently in flight to a single peer.
     pub max_active_pushes_per_peer: usize,
 
+    /// Maximum CAR serves run at once for peers. A request that finds them
+    /// all busy waits briefly for one, the peer holding the fewest going first,
+    /// and is answered busy past that wait. Values below 1 are normalized to 1.
+    pub max_active_car_serves: usize,
+
     /// Maximum document IDs accepted in a single DocSync request.
     ///
     /// Keeps pull-based document sync bounded while allowing deployments to tune
@@ -138,6 +157,13 @@ pub struct SyncConfig {
     /// Values below 1 are normalized to 1 (a zero cap would reject every
     /// missing-link push forever).
     pub max_pending_dags: usize,
+
+    /// Maximum distinct absent links one pending root keeps resident. A wider
+    /// DAG is admitted and completed a window at a time: the reverse index
+    /// charges memory per link, and the frontier is the peer's choice, so only
+    /// this many are indexed until arriving blocks refill the window. Values
+    /// below 1 are normalized to 1.
+    pub max_pending_frontier_per_root: usize,
 
     /// How long an unacknowledged pending-DAG entry lives before it is
     /// evicted (`PendingDag::is_expired`); an acknowledged entry never
@@ -172,12 +198,14 @@ impl Default for SyncConfig {
             push_queue_capacity: DEFAULT_PUSH_QUEUE_CAPACITY,
             push_queue_byte_capacity: DEFAULT_PUSH_QUEUE_BYTE_CAPACITY,
             max_active_pushes_per_peer: DEFAULT_MAX_ACTIVE_PUSHES_PER_PEER,
+            max_active_car_serves: DEFAULT_MAX_ACTIVE_CAR_SERVES,
             max_doc_sync_request_doc_ids: DEFAULT_MAX_DOC_SYNC_REQUEST_DOC_IDS,
             rate_limit_burst: DEFAULT_RATE_LIMIT_BURST,
             rate_limit_rate: DEFAULT_RATE_LIMIT_RATE,
             rate_limit_backoff: default_rate_limit_backoff(),
             push_send_timeout: DEFAULT_PUSH_SEND_TIMEOUT,
             max_pending_dags: DEFAULT_MAX_PENDING_DAGS,
+            max_pending_frontier_per_root: DEFAULT_MAX_PENDING_FRONTIER_PER_ROOT,
             pending_dag_ttl: super::pending::PENDING_DAG_TTL,
             gossip_deferral_peer_bytes: DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES,
             gossip_deferral_total_bytes: DEFAULT_GOSSIP_DEFERRAL_TOTAL_BYTES,

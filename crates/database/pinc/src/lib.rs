@@ -4,18 +4,19 @@
 //! DefraDB needs: identity from the shared Ed25519 seed, dial by address or by
 //! a peer id seen before, every request service with its reply on the
 //! request's own stream, CAR sync, urgency by service class, admission and
-//! revocation, the service-record pointer, path info, `network_change`, peer
-//! exchange (peers of a peer connect), and topic pubsub (gossip head hints and
-//! the raw topics KMS uses) through the hubs the node names.
+//! revocation, path info, `network_change`, peer exchange (peers of a peer
+//! connect), local links to nearby devices, and topic pubsub (gossip head
+//! hints and the raw topics KMS uses) through the hubs the node names.
 //!
 //! One part is transport independent and builds for wasm32 as it does
-//! natively: address text, the service classes and their urgency, the stream
-//! tags and registrations, the reply table, admission, the disconnect gate,
-//! the fetch statistics, the inbound budget and the wire format. A browser
-//! carrier drives those over its own carrier. What is native only is the
-//! endpoint and everything that owns pinc state: the hub, the carrier itself
-//! (a nuclei UDP socket), the request and serve paths, peer exchange, the seed
-//! file and topics.
+//! natively: address text, configuration, the command queue, the service
+//! classes and their urgency, the stream tags and registrations, the reply
+//! table, admission, the disconnect gate, the fetch statistics, the inbound
+//! budget and the wire format. A browser carrier drives those over its own
+//! carrier. What is native only is the endpoint and everything that owns pinc
+//! state: the hub and its WebSocket and TCP carriers, the carrier itself (a
+//! nuclei UDP socket or TLS stream), local links to nearby devices, the request
+//! and serve paths, peer exchange, the seed file and topics.
 //!
 //! # Shape
 //!
@@ -65,6 +66,8 @@ pub mod wire;
 // The endpoint, the hub and the paths that own pinc state: native only, they
 // run on a nuclei UDP socket.
 #[cfg(not(target_arch = "wasm32"))]
+mod carrier_stream;
+#[cfg(not(target_arch = "wasm32"))]
 mod direct_push;
 #[cfg(not(target_arch = "wasm32"))]
 mod endpoint;
@@ -72,6 +75,16 @@ mod endpoint;
 mod exchange;
 #[cfg(not(target_arch = "wasm32"))]
 mod hub;
+#[cfg(not(target_arch = "wasm32"))]
+mod hub_carrier;
+#[cfg(not(target_arch = "wasm32"))]
+mod hub_members;
+#[cfg(not(target_arch = "wasm32"))]
+mod hub_ticket;
+#[cfg(not(target_arch = "wasm32"))]
+mod local_link;
+#[cfg(not(target_arch = "wasm32"))]
+mod node_carrier;
 #[cfg(not(target_arch = "wasm32"))]
 mod requests;
 #[cfg(not(target_arch = "wasm32"))]
@@ -92,12 +105,12 @@ mod transport;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-pub use admission::AdmissionAuthority;
+pub use admission::{check_allowed_peer, AdmissionAuthority};
 pub use config::{PincAllowlistConfig, PincEndpointConfig};
 pub use error::{Error, Result};
 pub use inbound_budget::peer_share_bytes;
 pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};
-pub use services::{Priority, ALPN_MUX, SERVICE_POINTER_LEN};
+pub use services::{Priority, ALPN_MUX};
 pub use stream_protocols::{
     InboundStream, ProtocolRequest, StreamHandler, StreamProtocol, StreamRegistration,
     MAX_STREAM_DEADLINE, RESERVED_TAG_PREFIX,
@@ -113,6 +126,18 @@ pub use addr::{
 pub use endpoint::spawn_endpoint;
 #[cfg(not(target_arch = "wasm32"))]
 pub use hub::{spawn_hub, HubConfig};
+#[cfg(not(target_arch = "wasm32"))]
+pub use hub_members::{hub_member_count, HubRefusals, MAX_COUNTED_PEERS};
+#[cfg(not(target_arch = "wasm32"))]
+pub use hub_ticket::{check_hub_count, check_hub_tickets};
+/// An in-memory radio for tests of local links.
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "testing")))]
+pub use local_link::memory::{MemoryHost, MemoryRadio, RADIO_NODES};
+#[cfg(not(target_arch = "wasm32"))]
+pub use local_link::{
+    DeviceToken, LinkAddr, LinkConfig, LinkHost, LinkId, LinkPort, LinkRequest, LocalLinks,
+    Received,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use seed::{generate_seed, load_or_generate_seed};
 #[cfg(not(target_arch = "wasm32"))]

@@ -17,6 +17,7 @@ use super::timers::Timers;
 use super::{drop_quietly, micros, panic_message, report_long_poll, Tuning};
 use crate::clock::Clock;
 use crate::completion::{self, Completion, Fail};
+use crate::poll_watch::Polling;
 use crate::Error;
 
 /// What a worker attaches to a task.
@@ -26,6 +27,20 @@ struct Meta {
     _admitted: Option<Admitted>,
     /// Shutdown does not wait for it; it is dropped when the worker stops.
     daemon: bool,
+    /// Its polls are work the stuck-poll monitor times. The pool's own
+    /// bookkeeping (the monitor, the recheck) is not: counting it would let
+    /// a watcher wake itself.
+    watched: bool,
+}
+
+/// What one [`Local::poll`] found.
+pub(super) enum Polled {
+    /// The task was already gone: a stale wake.
+    Stale,
+    /// Polled; its work is not the stuck-poll monitor's to time.
+    Unwatched,
+    /// Polled, with the pool marked as polling until the guard drops.
+    Watched(Polling),
 }
 
 struct Task {
@@ -111,6 +126,7 @@ impl Local {
         name: &'static str,
         future: F,
         daemon: bool,
+        watched: bool,
     ) -> crate::Result<Completion<F::Output>>
     where
         F: Future + 'static,
@@ -131,6 +147,7 @@ impl Local {
                 key: None,
                 _admitted: None,
                 daemon,
+                watched,
             },
         );
         Ok(completion)
@@ -195,14 +212,14 @@ impl Local {
                 key,
                 _admitted: Some(admitted),
                 daemon: false,
+                watched: true,
             },
         );
     }
 
-    /// Polls the task `key`; `false` when it no longer exists (a stale wake).
-    /// With `then_hook` the heartbeat moves straight on to the hook poll the
-    /// caller makes next; otherwise it goes idle.
-    pub(super) fn poll(&self, key: Key, then_hook: bool) -> bool {
+    /// Polls the task `key`. With `then_hook` the heartbeat moves straight on
+    /// to the hook poll the caller makes next; otherwise it goes idle.
+    pub(super) fn poll(&self, key: Key, then_hook: bool) -> Polled {
         let taken = self.tasks.borrow_mut().get_mut(key).and_then(|task| {
             task.waker.clear();
             let future = task.future.take()?;
@@ -211,10 +228,11 @@ impl Local {
                 Waker::from(task.waker.clone()),
                 task.name,
                 task.reported,
+                task.meta.watched,
             ))
         });
-        let Some((mut future, waker, name, reported)) = taken else {
-            return false;
+        let Some((mut future, waker, name, reported, watched)) = taken else {
+            return Polled::Stale;
         };
         let start = self.now();
         let flag = if reported { REPORTED } else { 0 };
@@ -224,6 +242,10 @@ impl Local {
         self.close_hook(|| start);
         bump(&self.shared.counters.polls);
         let mut cx = Context::from_waker(&waker);
+        // A poll is what the stuck-poll monitor times: it scans only while
+        // one runs, so an idle pool wakes nothing. The guard outlives the
+        // hook poll that follows, which is the same work.
+        let polling = watched.then(|| self.shared.polling.begin(self.shared.id.index));
         let result = panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut cx)));
         let end = self.own_now();
         if then_hook {
@@ -243,7 +265,10 @@ impl Local {
             Ok(Poll::Ready(())) => self.finish(key, future, None),
             Err(payload) => self.finish(key, future, Some(panic_message(payload.as_ref()))),
         }
-        true
+        match polling {
+            Some(polling) => Polled::Watched(polling),
+            None => Polled::Unwatched,
+        }
     }
 
     /// Whether the poll that started at `start` and ended at `end` ran past

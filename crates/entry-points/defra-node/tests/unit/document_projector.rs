@@ -100,10 +100,10 @@ fn raw_document_mutations_stage_sources_in_the_same_transaction() {
             .build().await.unwrap();
         let owner = defra_core::RequestContext::default().with_identity(Some(node.node_identity_did().unwrap().to_owned()));
         node.with_identity(identity::Did::new(node.node_identity_did().unwrap().to_owned()).unwrap()).add_collection("type ProjectedTool { enabled: Boolean, name: String }").await.unwrap();
-        let created = node.execute_request(request("mutation { create_ProjectedTool(input:{enabled:true, name:\"one\"}) { _docID } }".into())).await;
+        let created = node.execute_request(request("mutation { add_ProjectedTool(input:{enabled:true, name:\"one\"}) { _docID } }".into())).await;
         assert!(!created.has_errors(), "{:?}", created.errors);
         let id = created.data.unwrap()["add_ProjectedTool"][0]["_docID"].as_str().unwrap().to_owned();
-        let second = node.execute_request(request("mutation { create_ProjectedTool(input:{enabled:true, name:\"two\"}) { _docID } }".into())).await;
+        let second = node.execute_request(request("mutation { add_ProjectedTool(input:{enabled:true, name:\"two\"}) { _docID } }".into())).await;
         assert!(!second.has_errors(), "{:?}", second.errors);
         let second_id = second.data.unwrap()["add_ProjectedTool"][0]["_docID"].as_str().unwrap().to_owned();
         assert!(allowed(&node).await);
@@ -169,7 +169,7 @@ fn refused_projection_rolls_back_document_and_staged_native_changes() {
             .await
             .unwrap();
         let result = node
-            .execute("mutation { create_ProjectedTool(input:{enabled:true}) { _docID } }")
+            .execute("mutation { add_ProjectedTool(input:{enabled:true}) { _docID } }")
             .await;
         assert!(result.has_errors());
         let docs = node.execute("{ ProjectedTool { _docID } }").await;
@@ -298,7 +298,7 @@ fn scoped_projection_uses_owner_authority_without_read_bypass() {
         let policy = node.with_identity(identity::Did::new(owner.did().unwrap().to_string()).unwrap()).add_dac_policy("name: Scoped projection\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n      - name: reader_manager\n        types: [actor]\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n", None).await.unwrap();
         node.with_identity(identity::Did::new(owner.did().unwrap().to_string()).unwrap()).add_collection(&format!("type ScopedProjected @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let result = node.execute_request(crate::EmbeddedSigner::from_config(signing).unwrap().attach(
-            QueryRequest::new("mutation { create_ScopedProjected(input:{name:\"one\"}) { _docID } }")
+            QueryRequest::new("mutation { add_ScopedProjected(input:{name:\"one\"}) { _docID } }")
                 .with_identity(Some(Did::new(&node_did).unwrap())))).await;
         assert!(!result.has_errors(), "{:?}", result.errors);
         let doc_id = result.data.unwrap()["add_ScopedProjected"][0]["_docID"].as_str().unwrap().to_owned();
@@ -316,7 +316,7 @@ fn scoped_projection_uses_owner_authority_without_read_bypass() {
             signing_authorization: None,
         };
         let foreign = node.execute_request(crate::EmbeddedSigner::from_config(owner_signing).unwrap().attach(
-            QueryRequest::new("mutation { create_ScopedProjected(input:{name:\"foreign\"}) { _docID } }")
+            QueryRequest::new("mutation { add_ScopedProjected(input:{name:\"foreign\"}) { _docID } }")
                 .with_identity(Some(owner.did().unwrap())))).await;
         assert!(!foreign.has_errors(), "{:?}", foreign.errors);
         let foreign_doc = foreign.data.unwrap()["add_ScopedProjected"][0]["_docID"].as_str().unwrap().to_owned();
@@ -414,7 +414,7 @@ fn local_signed_foreign_creator_is_registered_before_projector_admin_grant() {
         }
         let policy = node.with_identity(identity::Did::new(node_did.clone()).unwrap()).add_dac_policy("name: Projection fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n", None).await.unwrap();
         node.with_identity(identity::Did::new(node_did).unwrap()).add_collection(&format!("type ForeignProjected @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
-        let response = node.execute_request(crate::EmbeddedSigner::from_config(signing).unwrap().attach(QueryRequest::new("mutation { create_ForeignProjected(input:{name:\"one\"}) { _docID } }")
+        let response = node.execute_request(crate::EmbeddedSigner::from_config(signing).unwrap().attach(QueryRequest::new("mutation { add_ForeignProjected(input:{name:\"one\"}) { _docID } }")
                 .with_identity(Some(user_did.clone())))).await;
         assert!(!response.has_errors(), "{:?}", response.errors);
         let doc_id = response.data.unwrap()["add_ForeignProjected"][0]["_docID"].as_str().unwrap().to_owned();
@@ -451,7 +451,7 @@ fn foreign_owner_projection_without_node_bypass_is_refused() {
         let policy = node.with_identity(identity::Did::new(user_did.to_string()).unwrap()).add_dac_policy("name: Projection fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n", None).await.unwrap();
         node.with_identity(identity::Did::new(user_did.to_string()).unwrap()).add_collection(&format!("type ForeignProjected @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let response = node.execute_request(crate::EmbeddedSigner::from_config(signing).unwrap().attach(
-            QueryRequest::new("mutation { create_ForeignProjected(input:{name:\"one\"}) { _docID } }")
+            QueryRequest::new("mutation { add_ForeignProjected(input:{name:\"one\"}) { _docID } }")
                 .with_identity(Some(user_did)))).await;
         assert!(
             format!("{:?}", response.errors).contains("native node-administrator relationship authority is required"),
@@ -583,7 +583,7 @@ fn source_projection_authorizes_the_actual_mutation_actor_atomically() {
             node.with_identity(identity::Did::new(node.node_identity_did().unwrap().to_owned()).unwrap()).add_nac_actor_relationship(permission.as_str(), user.as_str()).await.unwrap();
         }
         node.with_identity(identity::Did::new(node.node_identity_did().unwrap().to_owned()).unwrap()).add_collection("type ActorProjectedTool { enabled: Boolean, name: String }").await.unwrap();
-        let created = node.execute_request(request("mutation { create_ActorProjectedTool(input:{enabled:false,name:\"before\"}) {_docID} }".into())).await;
+        let created = node.execute_request(request("mutation { add_ActorProjectedTool(input:{enabled:false,name:\"before\"}) {_docID} }".into())).await;
         assert!(!created.has_errors(), "{:?}", created.errors);
         let id = created.data.unwrap()["add_ActorProjectedTool"][0]["_docID"].as_str().unwrap().to_owned();
         let user_request = |body: String| QueryRequest::new(body).with_identity(Some(user.clone()));
@@ -640,7 +640,7 @@ fn revoked_source_manager_conflicts_with_the_staged_document_and_grant() {
         }
         node.with_identity(identity::Did::new(node.node_identity_did().unwrap().to_owned()).unwrap()).add_nac_actor_relationship("admin", actor.as_str()).await.unwrap();
         node.with_identity(identity::Did::new(node.node_identity_did().unwrap().to_owned()).unwrap()).add_collection("type ActorProjectedTool { enabled: Boolean, name: String }").await.unwrap();
-        let created = node.execute_request(request("mutation { create_ActorProjectedTool(input:{enabled:false,name:\"before\"}) {_docID} }".into())).await;
+        let created = node.execute_request(request("mutation { add_ActorProjectedTool(input:{enabled:false,name:\"before\"}) {_docID} }".into())).await;
         assert!(!created.has_errors(), "{:?}", created.errors);
         let id = created.data.unwrap()["add_ActorProjectedTool"][0]["_docID"].as_str().unwrap().to_owned();
         let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();

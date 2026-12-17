@@ -138,6 +138,12 @@ impl MergeOutcome {
     /// already holds every document head it links.
     pub const NO_LINKED_COMPOSITES_NEEDED_MERGING: &'static str =
         "no linked composites needed merging";
+    /// Rejection reason, and the text a pusher is answered with: a node in
+    /// Vera mode takes only signed documents into a collection under a
+    /// policy, because an unsigned document names nobody whose registration
+    /// it could wait for.
+    pub const UNSIGNED_UNDER_POLICY: &'static str =
+        "unsigned document refused: its collection is under an access policy and this node, in Vera mode, takes only signed blocks";
 
     /// Whether a terminal skip for `reason` means this node already holds the
     /// block's content, as opposed to refusing or deferring it.
@@ -348,7 +354,9 @@ impl<'a> BlockMetadata<'a> {
             return self.explicit_replay_authorizer_for(collection_id).is_some();
         }
 
-        self.is_explicit_replicator
+        // Compare the envelope's collection with the collection the caller
+        // resolved. This predicate does not look up schema versions.
+        self.is_explicit_replicator && self.collection_id == Some(collection_id)
     }
 
     /// Check if any metadata is missing.
@@ -535,6 +543,30 @@ mod tests {
         assert!(!RecoveredBlockMetadata::new("", "col1", "did:key:creator").is_complete());
         assert!(!RecoveredBlockMetadata::new("doc1", "", "did:key:creator").is_complete());
         assert!(!RecoveredBlockMetadata::new("doc1", "col1", "").is_complete());
+    }
+
+    /// The resolved collection can differ from the one named in the envelope.
+    #[test]
+    fn a_grant_does_not_cross_collections() {
+        let meta = BlockMetadata::normal("doc1", "A", "did:key:creator", None, true);
+        assert!(
+            meta.allows_explicit_replay_for("A"),
+            "the granted collection"
+        );
+        assert!(
+            !meta.allows_explicit_replay_for("B"),
+            "a grant for A does not authorise B"
+        );
+        // A metadata with no collection cannot be said to match any: a missing
+        // scope must deny, not accept everything.
+        let unscoped = BlockMetadata {
+            collection_id: None,
+            ..BlockMetadata::normal("doc1", "A", "did:key:creator", None, true)
+        };
+        assert!(
+            !unscoped.allows_explicit_replay_for("A"),
+            "a missing scope denies rather than matches everything"
+        );
     }
 
     #[test]

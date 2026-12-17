@@ -8,11 +8,70 @@ use bytes::Bytes;
 use document::{CommitRow, Document, NormalValue};
 use identity::Did;
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
-use storage::corekv::MaybeSendSync;
+use storage::corekv::{MaybeSend, MaybeSendSync};
 
 use crate::doc_stream::DocStream;
 use crate::error::Result;
 use crate::planner::index_selection::IndexScanParams;
+
+/// Maximum documents returned per bounded raw page in [`RawDocStream::next_page`].
+pub const RAW_PAGE_MAX_DOCS: usize = 256;
+
+/// Maximum encoded payload bytes returned per bounded raw page in [`RawDocStream::next_page`].
+pub const RAW_PAGE_MAX_BYTES: usize = 512 * 1024;
+
+/// Raw storage entry returned by zero-copy `DFV\x01` collection/short-ID scans.
+#[derive(Debug, Clone)]
+pub struct RawDocEntry {
+    /// Node-local document short ID.
+    pub short_id: u64,
+    /// Shared raw value slice (`DFV\x01` or legacy CBOR) directly from storage.
+    pub raw_bytes: Bytes,
+    /// Explicit deletion state loaded from collection metadata (never inferred from `doc_id`).
+    pub deleted: bool,
+    /// Public `_docID`, resolved only when requested by the query.
+    pub doc_id: Option<String>,
+}
+
+/// Pull-based bounded page stream of raw `DFV\x01` storage entries.
+///
+/// Keeps a single read transaction snapshot alive for the duration of the scan
+/// (including late `_docID` resolution) and releases it on [`RawDocStream::close`]
+/// or drop.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait RawDocStream: MaybeSend {
+    /// Fetch the next bounded page of raw documents, returning at most
+    /// `max_docs` entries or `max_bytes` of raw document payload (`Vec::new()` when exhausted).
+    async fn next_page(&mut self, max_docs: usize, max_bytes: usize) -> Result<Vec<RawDocEntry>>;
+
+    /// Batch-resolve node-local `u64` short IDs into public `_docID` strings on the
+    /// same snapshot held by this stream.
+    async fn resolve_doc_ids(&mut self, short_ids: &[u64]) -> Result<Vec<Option<String>>>;
+
+    /// Close the stream and release any held read transaction immediately.
+    async fn close(&mut self) -> Result<()>;
+}
+
+/// The document version whose application bounds a historical relation read.
+#[derive(Clone, Copy)]
+pub struct HistoricalAnchor<'query> {
+    pub cid: &'query str,
+    pub doc_id: &'query str,
+}
+
+/// What a historical relation read found at a parent version's cutoff.
+#[derive(Debug, Clone)]
+pub enum AnchoredDocument {
+    /// The related document as the cutoff saw it.
+    At(Box<Document>),
+    /// The related document was not written yet, or deleted, at the cutoff.
+    Absent,
+    /// The parent version has no recorded cutoff (a version written before
+    /// cutoffs were recorded, or one this fetcher cannot place), so the read
+    /// takes the current related document instead.
+    Unrecorded,
+}
 
 /// Result of fetching documents by ID, including information about missing documents.
 #[derive(Debug, Clone)]
@@ -141,6 +200,12 @@ impl IndexScanResult {
         self.doc_ids
     }
 
+    /// Take ownership of the document IDs and, when the fetcher has them,
+    /// their storage-local short IDs in the same order.
+    pub fn into_parts(self) -> (Vec<String>, Option<Vec<u64>>) {
+        (self.doc_ids, self.doc_short_ids)
+    }
+
     /// Get the raw number of index entries fetched (before deduplication).
     ///
     /// This is used for explain metrics (indexFetches count).
@@ -179,32 +244,78 @@ pub trait DocFetcher: MaybeSendSync {
         Err(acp::Error::UnsupportedAdministrativeRelationship.into())
     }
 
-    /// An active NAC must make its decision in this fetcher's transaction.
-    /// None means that an enforcing provider cannot bind to that transaction.
-    async fn check_verified_node_permission(
+    /// An active NAC must decide `permissions`, in order and in one
+    /// evaluation, in this fetcher's transaction. None means that an
+    /// enforcing provider cannot bind to that transaction.
+    async fn check_verified_node_permissions(
         &self,
         _identity: &identity::Did,
-        _permission: acp::nac::NodePermission,
-    ) -> Result<Option<bool>> {
+        _permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
         Ok(None)
     }
 
-    async fn check_node_permission(
+    /// Decide `permissions` in order, in one evaluation, in this fetcher's
+    /// transaction.
+    async fn check_node_permissions(
         &self,
         _identity: &identity::Did,
-        _permission: acp::nac::NodePermission,
-    ) -> Result<Option<bool>> {
+        _permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
         Ok(None)
     }
 
-    /// Evaluate node authorization only when bound to this transaction.
-    async fn check_bound_node_permission(
+    /// Decide `permissions` in order, in one evaluation, only when bound to
+    /// this transaction.
+    async fn check_bound_node_permissions(
         &self,
         _identity: &identity::Did,
-        _permission: acp::nac::NodePermission,
+        _permissions: &[acp::nac::NodePermission],
         _require_active: bool,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Option<acp::nac::NodeDecision>> {
         Ok(None)
+    }
+
+    /// [`Self::check_verified_node_permissions`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_verified_collection_permissions(
+        &self,
+        _collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
+        self.check_verified_node_permissions(identity, permissions)
+            .await
+    }
+
+    /// Whether node access control is currently enabled on the backing node.
+    /// Defaults to `true` so fetchers that do not know remain fail-closed.
+    fn nac_enabled(&self) -> bool {
+        true
+    }
+
+    /// [`Self::check_node_permissions`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_collection_permissions(
+        &self,
+        _collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
+        self.check_node_permissions(identity, permissions).await
+    }
+
+    /// [`Self::check_bound_node_permissions`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_bound_collection_permissions(
+        &self,
+        _collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+        require_active: bool,
+    ) -> Result<Option<acp::nac::NodeDecision>> {
+        self.check_bound_node_permissions(identity, permissions, require_active)
+            .await
     }
 
     /// Stage a source-scoped node grant in this transaction, when supported.
@@ -579,6 +690,21 @@ pub trait DocFetcher: MaybeSendSync {
         false
     }
 
+    /// The document short IDs `params` names, read from the index alone.
+    ///
+    /// A caller that has already narrowed a query by an index uses this to
+    /// work from those documents instead of the collection. `None` when this
+    /// fetcher cannot read index entries, or the index cannot answer at this
+    /// snapshot (a reindex is owed), so the caller keeps its own scan.
+    async fn index_candidate_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+    ) -> Result<Option<Vec<u64>>> {
+        let _ = (collection_name, params);
+        Ok(None)
+    }
+
     /// Estimate the index entries `params` would visit, bounded by `cap`.
     ///
     /// Index selection uses this to prefer the most selective usable index.
@@ -715,6 +841,17 @@ pub trait DocFetcher: MaybeSendSync {
         ))
     }
 
+    /// Read a related document at the parent version's local history position.
+    async fn get_document_at_anchor(
+        &self,
+        _collection: &std::sync::Arc<schema::CollectionVersion>,
+        _doc_id: &str,
+        _anchor: HistoricalAnchor<'_>,
+        _reader: Option<&Did>,
+    ) -> Result<AnchoredDocument> {
+        Ok(AnchoredDocument::Unrecorded)
+    }
+
     /// Get all cached view items for a materialized view.
     ///
     /// Returns serialized view items (JSON bytes) that can be deserialized
@@ -745,8 +882,80 @@ pub trait DocFetcher: MaybeSendSync {
         field_name: &str,
         query: &str,
     ) -> Result<RapidHashMap<String, f64>> {
-        let _ = (collection_name, field_name, query);
+        self.search_fulltext_scored_within(collection_name, field_name, query, None)
+            .await
+    }
+
+    /// [`Self::search_fulltext_scored`] over `candidates` alone when they are
+    /// given: the documents the query's other conditions already selected.
+    ///
+    /// A filtered BM25 query knows which documents it can return before it
+    /// scores anything, so the search reads those documents' postings instead
+    /// of the whole collection's. Scores are unchanged: a document's score is
+    /// its own postings and the corpus-wide statistics, and neither depends on
+    /// the candidate set. The candidates must therefore be a superset of the
+    /// query's possible answers.
+    ///
+    /// `None` scores every matching document, which is the answer when nothing
+    /// narrows the query.
+    async fn search_fulltext_scored_within(
+        &self,
+        collection_name: &str,
+        field_name: &str,
+        query: &str,
+        candidates: Option<&[u64]>,
+    ) -> Result<RapidHashMap<String, f64>> {
+        let _ = (collection_name, field_name, query, candidates);
         Ok(RapidHashMap::new())
+    }
+
+    /// Open a pull-based bounded raw collection stream without hydrating `Document` objects.
+    ///
+    /// Implementations MUST verify on the snapshot-loaded collection that its
+    /// `version_id` equals `expected_version_id` and that it is eligible for raw
+    /// execution (`is_sagax_eligible_collection`); returning `Ok(None)` otherwise.
+    async fn open_raw_collection_stream(
+        &self,
+        collection_name: &str,
+        expected_version_id: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> Result<Option<Box<dyn RawDocStream>>> {
+        let _ = (
+            collection_name,
+            expected_version_id,
+            show_deleted,
+            need_doc_id,
+            limit_hint,
+        );
+        Ok(None)
+    }
+
+    /// Open a pull-based bounded raw index stream (matching index entries joined with raw
+    /// storage blobs and late `_docID` resolution inside one snapshot).
+    ///
+    /// Implementations MUST verify on the snapshot-loaded collection that its
+    /// `version_id` equals `expected_version_id` and that it is eligible for raw
+    /// execution (`is_sagax_eligible_collection`); returning `Ok(None)` otherwise.
+    async fn open_raw_index_stream(
+        &self,
+        collection_name: &str,
+        expected_version_id: &str,
+        params: &IndexScanParams,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> Result<Option<Box<dyn RawDocStream>>> {
+        let _ = (
+            collection_name,
+            expected_version_id,
+            params,
+            show_deleted,
+            need_doc_id,
+            limit_hint,
+        );
+        Ok(None)
     }
 }
 
@@ -770,7 +979,9 @@ pub struct CommitsQueryOptions {
 /// Provides collection schemas on-demand.
 ///
 /// This trait abstracts collection resolution, allowing the QueryRunner to
-pub use crate::collection_provider::{CollectionProvider, StaticCollectionProvider, ViewStamp};
+pub use crate::collection_provider::{
+    CollectionProvider, SchemaEpoch, StaticCollectionProvider, ViewStamp,
+};
 
 #[cfg(test)]
 mod tests {

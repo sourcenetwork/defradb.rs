@@ -1,0 +1,125 @@
+//! The commit the `PushCommit` action pushes, built outside any node from the
+//! production block types.
+
+use cid::Cid;
+use crypto::keys::PrivateKey;
+use defra_core::block::{
+    Block, CompositeDeltaPayload, CrdtDelta, DAGLink, LwwDeltaPayload, Signature, SignatureHeader,
+    SignatureType,
+};
+use document::{DocID, NormalValue};
+
+pub struct Author {
+    key: crypto::Secp256k1PrivateKey,
+    pub did: String,
+}
+
+pub fn author(seed: u8) -> Author {
+    let key = crypto::Secp256k1PrivateKey::from_bytes(&[seed; 32]).expect("a valid scalar");
+    let did = crypto::public_key_from_string(
+        crypto::KeyType::Secp256k1,
+        &hex::encode(key.public_key().raw()),
+    )
+    .expect("public key parses")
+    .did()
+    .expect("public key has a DID")
+    .to_string();
+    Author { key, did }
+}
+
+const ACTIVE: u8 = 1;
+
+pub struct Fields(Vec<(String, NormalValue)>);
+
+impl Fields {
+    pub fn new(fields: Vec<(String, NormalValue)>) -> Self {
+        Self(fields)
+    }
+}
+
+/// One commit as it goes on the wire: the blocks, children before the root,
+/// and the document ID and creator the PushLog envelope claims for them.
+pub struct Fragment {
+    pub doc_id: String,
+    pub creator: String,
+    pub root: Cid,
+    pub blocks: Vec<(Cid, Vec<u8>)>,
+}
+
+/// A new document's genesis: one LWW block per field, linked from a
+/// composite that `signer` signs.
+pub fn genesis(fields: &Fields, version_id: &str, signer: &Author) -> Fragment {
+    let mut blocks = Vec::new();
+    let mut links = Vec::new();
+    for (name, value) in &fields.0 {
+        let field = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: name.clone(),
+                priority: 1,
+                collection_version_id: version_id.to_string(),
+                data: cbor(value),
+            }),
+            vec![],
+            vec![],
+        );
+        let (cid, bytes) = encode(&field);
+        links.push(DAGLink::new(name.clone(), cid));
+        blocks.push((cid, bytes));
+    }
+
+    let mut composite = Block::new(
+        CrdtDelta::Composite(CompositeDeltaPayload {
+            collection_version_id: version_id.to_string(),
+            priority: 1,
+            status: ACTIVE,
+        }),
+        vec![],
+        links,
+    );
+    let (sig_cid, sig_bytes) = sign(&composite, &signer.key);
+    blocks.push((sig_cid, sig_bytes));
+    composite.signature = Some(sig_cid);
+    let (root, root_bytes) = encode(&composite);
+    blocks.push((root, root_bytes));
+
+    Fragment {
+        doc_id: DocID::new_v0(root).to_string(),
+        creator: signer.did.clone(),
+        root,
+        blocks,
+    }
+}
+
+fn cbor(value: &NormalValue) -> Vec<u8> {
+    let mut data = Vec::new();
+    ciborium::into_writer(value, &mut data).expect("value encodes");
+    data
+}
+
+fn encode(block: &Block) -> (Cid, Vec<u8>) {
+    let bytes = block.to_dag_cbor().expect("block encodes");
+    (
+        defra_core::block::generate_cid_from_bytes(&bytes).expect("block CID"),
+        bytes,
+    )
+}
+
+/// The preimage is the block without its own signature link, which is what
+/// the receiving node reconstructs to verify.
+fn sign(block: &Block, key: &crypto::Secp256k1PrivateKey) -> (Cid, Vec<u8>) {
+    let mut unsigned = block.clone();
+    unsigned.signature = None;
+    let preimage = unsigned.to_dag_cbor().expect("preimage encodes");
+    let signature = Signature::new(
+        SignatureHeader::new(
+            SignatureType::ES256K,
+            hex::encode(key.public_key().raw()).into_bytes(),
+        ),
+        key.sign(&preimage).expect("signs"),
+    );
+    let bytes = signature.to_dag_cbor().expect("signature encodes");
+    (
+        defra_core::block::generate_cid_from_bytes(&bytes).expect("signature CID"),
+        bytes,
+    )
+}

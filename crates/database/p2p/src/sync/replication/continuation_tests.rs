@@ -6,11 +6,11 @@ use crate::sync::pending_store::{
 };
 use defra_core::{Block, CompositeDeltaPayload, CrdtDelta, DAGLink, LwwDeltaPayload};
 
-type TestCoordinator = SyncCoordinator<DefraBlockstore<RegolithStore>, NoopTransport>;
+type TestCoordinator = SyncCoordinator<DefraBlockstore, NoopTransport>;
 
 async fn restart(
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
-    pending: Arc<PendingDagStore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
+    pending: Arc<PendingDagStore>,
 ) -> (TestCoordinator, crate::sync::SyncEventReceiver) {
     let (coordinator, events) = SyncCoordinator::with_access_control(
         NoopTransport::new(),
@@ -31,11 +31,7 @@ async fn restart(
     (coordinator, events)
 }
 
-async fn seed(
-    blockstore: &DefraBlockstore<RegolithStore>,
-    pending: &PendingDagStore<RegolithStore>,
-    doc: &str,
-) -> Cid {
+async fn seed(blockstore: &DefraBlockstore, pending: &PendingDagStore, doc: &str) -> Cid {
     let child = Block::new(
         CrdtDelta::Lww(LwwDeltaPayload {
             field_name: "name".to_string(),
@@ -84,10 +80,7 @@ async fn seed(
     cid
 }
 
-fn stores() -> (
-    Arc<DefraBlockstore<RegolithStore>>,
-    Arc<PendingDagStore<RegolithStore>>,
-) {
+fn stores() -> (Arc<DefraBlockstore>, Arc<PendingDagStore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     (
         Arc::new(DefraBlockstore::new(store.clone(), true)),
@@ -469,6 +462,7 @@ async fn duplicate_continuation_batch_completes_only_after_final_turn() {
 }
 
 #[nuclei::test(start_paused = true)]
+#[mantra_macros::req_test("defra.net.sync.quarantine.status")]
 async fn rejected_continuation_releases_slot_and_quarantines_without_marking() {
     let (blockstore, pending) = stores();
     let root = seed(&blockstore, &pending, "long-history").await;
@@ -705,7 +699,7 @@ async fn a_fetch_task_keeps_its_slot_until_it_ends_after_its_dag_ready() {
     let (open, gate) = futures::channel::oneshot::channel::<()>();
     let event_tx = coordinator.manager().event_sender();
     assert!(
-        coordinator.spawn_pending_dag_fetch_task(root, "gated_fetch", async move {
+        coordinator.spawn_pending_dag_fetch_task(root, None, "gated_fetch", async move {
             event_tx.clone().send(dag_ready_event(root)).await.unwrap();
             gate.await.unwrap();
         })

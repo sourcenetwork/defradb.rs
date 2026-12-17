@@ -26,10 +26,8 @@
 
 use async_trait::async_trait;
 use identity::Did;
-use storage::corekv::Store;
 
-use super::ExternalDocumentAcp;
-use super::OwedScope;
+use super::{ExternalDocumentAcp, RedriveMode};
 use crate::error::{Error, Result};
 use crate::outbox::{NewOwedChange, OwedAuthority, OwedTuple, StagedCount};
 use crate::pending::{PendingRegistration, PendingRegistrations};
@@ -69,10 +67,7 @@ pub trait OweAgain: defra_core::thread_bounds::MaybeSendSync {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> OweAgain for ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl OweAgain for ExternalDocumentAcp {
     async fn owe_again(&self, effects: &[VoidedEffect]) -> Result<()> {
         if effects.is_empty() {
             return Ok(());
@@ -142,7 +137,7 @@ where
             .map_err(|error| Error::Storage(error.to_string()))?;
         self.changed.notify_waiters();
         // The drainer waits for a commit that staged changes; this is one.
-        self.wake.notify_one();
+        self.wake.wake_now();
         tracing::warn!(
             target: "acp::audit",
             voided = effects.len(),
@@ -153,11 +148,40 @@ where
     }
 
     async fn settle_owed(&self) {
-        if let Err(error) = self.redrive_owed().await {
-            tracing::warn!(%error, "Could not read owed ACP registrations");
+        if let Err(error) = self.owed_layout().await {
+            if matches!(error, Error::LegacyOwedChanges { .. }) {
+                tracing::error!(
+                    %error,
+                    "Owed ACP changes are in a layout this version cannot read"
+                );
+            } else {
+                tracing::warn!(%error, "Could not read owed ACP layout");
+                self.schedule_owed_retry(true);
+            }
+            return;
         }
-        if let Err(error) = self.settle_owed_changes_once(OwedScope::All).await {
-            tracing::warn!(%error, "Could not read owed ACP relationship changes");
+        // `settle_owed` can be invoked re-entrantly from inside a provider
+        // call while an active pass already holds `self.settling` (for example
+        // `Follower::check_with` during `is_doc_registered`). Never block on
+        // the mutex: schedule the drainer to run a follow-up pass once the
+        // active pass releases it.
+        let Some(_pass) = self.settling.try_lock() else {
+            self.schedule_owed_retry(true);
+            return;
+        };
+        let retry = match self.drain_owed_pass_locked(RedriveMode::StagedOnly).await {
+            Ok((registrations, changes, _)) => {
+                registrations.wants_another_pass() || changes.wants_another_pass()
+            }
+            Err(Error::LegacyOwedChanges { .. }) => return,
+            Err(error) => {
+                tracing::warn!(%error, "Could not drain owed ACP work");
+                true
+            }
+        };
+        drop(_pass);
+        if retry {
+            self.schedule_owed_retry(true);
         }
     }
 }

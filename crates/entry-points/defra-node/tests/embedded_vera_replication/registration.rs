@@ -5,7 +5,7 @@
 use defra_node::DocumentPermission;
 
 use super::actor::Actor;
-use super::peer::{Blocks, Peer};
+use super::peer::Peer;
 use super::wait::eventually;
 
 /// The creator's document and the changes it makes before it replicates
@@ -21,14 +21,8 @@ fn a_foreign_creators_document_is_registered_by_the_receiver_and_every_change_fo
         let creator = Actor::new(11);
         let receiver_owner = Actor::new(12);
         let stranger = Actor::new(13);
-        let a = Peer::start(&directory.path().join("a"), 9411, &creator, Blocks::Signed).await;
-        let b = Peer::start(
-            &directory.path().join("b"),
-            9412,
-            &receiver_owner,
-            Blocks::Signed,
-        )
-        .await;
+        let a = Peer::start(&directory.path().join("a"), 9411, &creator).await;
+        let b = Peer::start(&directory.path().join("b"), 9412, &receiver_owner).await;
         assert_eq!(a.policy, b.policy, "one policy ID on both deployments");
 
         let doc = a.create(&creator, "Alice").await;

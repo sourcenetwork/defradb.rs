@@ -172,7 +172,7 @@ where
             .with_chunk_cut_cache(self.chunk_cuts.clone());
         if explain_type == ExplainType::Predict {
             planner = planner.with_index_estimates(
-                estimate_select(self.fetcher.as_ref(), root_collection, select).await?,
+                estimate_select(self.read_fetcher().as_ref(), root_collection, select).await?,
             );
         }
         if let Some(ref lens_store) = self.lens_store {

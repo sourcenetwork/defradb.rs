@@ -9,9 +9,10 @@
 //!
 //! Two things the generated operations do not have yet, because the table
 //! carries no request or response types: a request body, and a typed success
-//! response. Both say so in the document rather than staying silent. The error
-//! response is Go's `#/components/responses/error`, so the envelope is right
-//! even while the bodies are not.
+//! response. Both say so in the document rather than staying silent. A
+//! generated operation declares the JSON envelope returned by `HttpError`;
+//! axum extractor rejections and the empty timeout and admitted-task failure
+//! responses are not that envelope.
 //!
 //! The document declares [`OPENAPI_VERSION`]; Go's is 3.0.3 and its schemas are
 //! written in that dialect, so this one is too until the schemas are derived
@@ -74,9 +75,46 @@ pub fn document() -> Value {
     }
     doc["paths"] = paths;
     doc["openapi"] = json!(OPENAPI_VERSION);
+    add_rust_error_response(&mut doc);
     describe_bearer_scheme(&mut doc);
     add_missing_tags(&mut doc);
     doc
+}
+
+/// The JSON envelope returned by `HttpError`: `error` is always present, `code`
+/// and `outcome` only when the refusal carries one. Go's `error` response stays
+/// untouched for Go's operations.
+///
+/// The schema below restates the fields of `ErrorResponse` by hand, because the
+/// error type carries no schema derive yet (#3263): rename or add a field there
+/// and this must change with it. `outcome` lists the two values `wire_parts`
+/// can put on the wire, `of_commit`'s and `StorageFull`'s, not every
+/// `WriteOutcome` variant.
+fn add_rust_error_response(doc: &mut Value) {
+    doc["components"]["schemas"]["rust_error"] = json!({
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+            "error": { "type": "string" },
+            "code": {
+                "type": "string",
+                "description": "A stable refusal code, when the handler classifies the error."
+            },
+            "outcome": {
+                "type": "string",
+                "enum": ["aborted", "indeterminate"],
+                "description": "Whether a failed write is known not to have committed, or its commit state is unknown."
+            }
+        }
+    });
+    doc["components"]["responses"]["rust_error"] = json!({
+        "description": "The JSON error envelope returned by the Rust `HttpError` type. It does not describe axum extractor rejections or the empty timeout and admitted-task failure responses.",
+        "content": {
+            "application/json": {
+                "schema": { "$ref": "#/components/schemas/rust_error" }
+            }
+        }
+    });
 }
 
 /// Go's bearer scheme says authentication is optional unless DAC or NAC is
@@ -166,7 +204,7 @@ fn operation(row: &Route, path: &str, method: &str) -> Value {
             "200": {
                 "description": "The operation's result. No response schema is derived yet (#3263)."
             },
-            "default": { "$ref": "#/components/responses/error" }
+            "default": { "$ref": "#/components/responses/rust_error" }
         },
         "x-defra-permission": permission_name(&row.permission),
     });
@@ -201,11 +239,12 @@ fn responses_for(path: &str, operation: &mut Value) {
             });
         }
         "/graphql/ws" => {
-            operation["responses"] = json!({
-                "501": {
-                    "description": "Not Implemented: subscriptions over a WebSocket are not served yet."
-                },
-                "default": { "$ref": "#/components/responses/error" }
+            operation["responses"]
+                .as_object_mut()
+                .expect("generated responses are an object")
+                .remove("200");
+            operation["responses"]["501"] = json!({
+                "description": "Not Implemented: subscriptions over a WebSocket are not served yet."
             });
         }
         _ => {}
@@ -225,40 +264,30 @@ fn description(path: &str) -> &'static str {
 /// `bearerToken` is the scheme Go's document already defines; an exempt route
 /// declares no security, which is how OpenAPI spells "nothing required".
 ///
-/// A `Dynamic` route decides for itself and runs unauthenticated when DAC and
-/// NAC are both off, so it declares the scheme as optional — the same
-/// `[{}, {bearerToken: []}]` Go's document puts at the root.
-///
-/// `Required` and `IdentityOnly` fit the same shape for a different reason: the
-/// permission is checked *against a caller*, and with NAC off there is no check
-/// to fail, so the request is served without a token. Only `IdentityOnly`
-/// routes that cannot act without an identity — and `Dynamic` handlers that
-/// reject an unidentified caller, which is what `caller_required` marks — need
-/// the token unconditionally.
+/// A `Dynamic` route's operation decides, and runs unauthenticated when DAC
+/// and NAC are both off, so it declares the scheme as optional — the same
+/// `[{}, {bearerToken: []}]` Go's document puts at the root. Only
+/// `IdentityOnly` routes that cannot act without an identity — and `Dynamic`
+/// handlers that reject an unidentified caller, which is what
+/// `caller_required` marks — need the token unconditionally.
 fn security(row: &Route) -> Value {
     if row.caller_required || row.permission == RoutePermission::IdentityOnly {
         return json!([{ "bearerToken": [] }]);
     }
     match row.permission {
         RoutePermission::Exempt => json!([]),
-        RoutePermission::Dynamic | RoutePermission::IdentityOnly | RoutePermission::Required(_) => {
+        RoutePermission::Dynamic | RoutePermission::IdentityOnly => {
             json!([{}, { "bearerToken": [] }])
         }
     }
 }
 
-/// What the edge enforces, as the permission table names it, so a reader can
-/// tell a route that decides in the handler from one that gates on a node
-/// permission.
-fn permission_name(permission: &RoutePermission) -> String {
+/// What the edge does with the caller, as the route table names it.
+fn permission_name(permission: &RoutePermission) -> &'static str {
     match permission {
-        RoutePermission::Exempt => "exempt".to_string(),
-        RoutePermission::IdentityOnly => "identity-only".to_string(),
-        RoutePermission::Dynamic => "dynamic".to_string(),
-        RoutePermission::Required(required) => serde_json::to_value(required)
-            .ok()
-            .and_then(|value| value.as_str().map(str::to_string))
-            .unwrap_or_else(|| "required".to_string()),
+        RoutePermission::Exempt => "exempt",
+        RoutePermission::IdentityOnly => "identity-only",
+        RoutePermission::Dynamic => "dynamic",
     }
 }
 
@@ -418,6 +447,44 @@ mod tests {
                 row.path
             );
         }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.http.openapi")]
+    fn generated_operations_use_the_rust_error_envelope() {
+        let document = document();
+        assert_eq!(
+            document["components"]["responses"]["rust_error"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/rust_error"
+        );
+        let schema = &document["components"]["schemas"]["rust_error"];
+        assert_eq!(schema["required"], json!(["error"]));
+        assert_eq!(schema["properties"]["error"]["type"], "string");
+        assert_eq!(schema["properties"]["code"]["type"], "string");
+        assert_eq!(
+            schema["properties"]["outcome"]["enum"],
+            json!(["aborted", "indeterminate"])
+        );
+
+        let go: Value = serde_json::from_str(OPENAPI_GO).expect("the pinned Go document parses");
+        let mut generated_operations = 0;
+        for (path, item) in document["paths"].as_object().expect("paths") {
+            for (method, generated) in item.as_object().expect("path item") {
+                if !is_operation(method) || go["paths"][path].get(method).is_some() {
+                    continue;
+                }
+                generated_operations += 1;
+                assert_eq!(
+                    generated["responses"]["default"]["$ref"], "#/components/responses/rust_error",
+                    "{method} {path} does not use the Rust error envelope"
+                );
+            }
+        }
+        assert!(
+            generated_operations > 0,
+            "the document has no generated operations"
+        );
     }
 
     /// And the other way: the document lists nothing this server does not
@@ -585,16 +652,13 @@ mod tests {
         );
     }
 
-    /// The edge's permission travels with a generated operation, which is what a
-    /// reader needs to know before wiring a client. The paths here are the ones
-    /// Go does not document, because Go's operations are carried verbatim.
+    /// What the edge does with the caller travels with a generated operation,
+    /// which is what a reader needs to know before wiring a client. The paths
+    /// here are the ones Go does not document, because Go's operations are
+    /// carried verbatim.
     #[test]
     fn the_edge_permission_travels_with_the_operation() {
         let document = document();
-        assert_eq!(
-            document["paths"]["/p2p/manage"]["post"]["x-defra-permission"],
-            "P2pPeerConnect"
-        );
         assert_eq!(
             document["paths"]["/batch/start"]["post"]["x-defra-permission"],
             "dynamic"
@@ -604,17 +668,11 @@ mod tests {
             "exempt"
         );
         assert_eq!(document["paths"]["/version"]["get"]["security"], json!([]));
-        assert_eq!(
-            document["paths"]["/p2p/manage"]["post"]["security"],
-            json!([{}, { "bearerToken": [] }])
-        );
     }
 
-    /// A `Dynamic` route decides for itself and runs with no caller when DAC and
-    /// NAC are off, so it declares the scheme as optional. A node permission is
-    /// checked against a caller and there is no check to fail while NAC is off,
-    /// so it is optional for the same reason. Only a handler that rejects a
-    /// caller it cannot identify declares the scheme required.
+    /// A `Dynamic` route's operation decides and runs with no caller when DAC
+    /// and NAC are off, so it declares the scheme as optional. Only a handler
+    /// that rejects a caller it cannot identify declares the scheme required.
     #[test]
     #[mantra_macros::req_test("defra.http.openapi")]
     fn security_matches_what_the_edge_actually_requires() {

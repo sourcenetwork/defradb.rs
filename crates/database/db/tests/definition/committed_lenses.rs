@@ -16,18 +16,21 @@ use storage::RegolithStore;
 use crate::common::gated_lens_store::GatedStore;
 use crate::common::refusing_lens_store::RefusingStore;
 
-/// A database with a `Users` collection whose lens store refuses registration.
-async fn node() -> (Arc<DB<RegolithStore>>, Arc<RefusingStore>) {
+/// A database with a `Users` collection whose lens store refuses registration,
+/// in development mode so a lens may name its module by a path.
+async fn node() -> (Arc<DB>, Arc<RefusingStore>) {
     let store = RefusingStore::refusing();
-    let mut db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
-    db.set_lens_store(store.clone());
+    let options = db::DbOptions::new().with_development(true);
+    let mut raw = DB::with_options(RegolithStore::in_memory().unwrap(), options).unwrap();
+    raw.set_lens_store(store.clone());
+    let db = Arc::new(raw);
     db.add_collection(
         &defra_core::RequestContext::ambient(),
         "type Users { name: String }",
     )
     .await
     .unwrap();
-    (Arc::new(db), store)
+    (db, store)
 }
 
 fn config(source: &str, destination: &str) -> LensConfig {
@@ -38,7 +41,7 @@ fn config(source: &str, destination: &str) -> LensConfig {
     )
 }
 
-async fn run(db: &DB<RegolithStore>, id: &TransformId) -> lens::Result<Vec<LensDoc>> {
+async fn run(db: &DB, id: &TransformId) -> lens::Result<Vec<LensDoc>> {
     let mut doc = LensDoc::new();
     doc.insert("name".to_string(), serde_json::json!("Ada"));
     let docs: LensDocStream = Box::pin(futures::stream::iter(vec![doc]));
@@ -47,7 +50,7 @@ async fn run(db: &DB<RegolithStore>, id: &TransformId) -> lens::Result<Vec<LensD
 
 /// The committed lens `id` is owed: known, refused while registration fails,
 /// and registered by its first use once registration succeeds.
-async fn assert_owed_until_used(db: &DB<RegolithStore>, store: &RefusingStore, id: &TransformId) {
+async fn assert_owed_until_used(db: &DB, store: &RefusingStore, id: &TransformId) {
     assert!(!store.inner.has_transform(id), "registration was refused");
     assert!(
         db.has_migration(id),
@@ -201,7 +204,7 @@ fn a_lens_added_in_a_transaction_is_durable_with_its_commit() {
 }
 
 /// The transform a patched version names, once the version is visible.
-fn visible_transform(db: &DB<RegolithStore>) -> TransformId {
+fn visible_transform(db: &DB) -> TransformId {
     let collection = db.require_collection("Users").unwrap();
     let transform = collection
         .schema()
@@ -222,13 +225,13 @@ fn a_patched_version_finds_its_transform_before_registration_finishes() {
         let store = GatedStore::new();
         let mut raw = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
         raw.set_lens_store(store.clone());
-        raw.add_collection(
+        let db = Arc::new(raw);
+        db.add_collection(
             &defra_core::RequestContext::ambient(),
             "type Users { name: String }",
         )
         .await
         .unwrap();
-        let db = Arc::new(raw);
 
         let context = defra_core::RequestContext::ambient();
         let patch = db.patch_collection(
@@ -261,13 +264,13 @@ fn a_transaction_migration_finds_its_transform_before_registration_finishes() {
         let store = GatedStore::new();
         let mut raw = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
         raw.set_lens_store(store.clone());
-        raw.add_collection(
+        let db = Arc::new(raw);
+        db.add_collection(
             &defra_core::RequestContext::ambient(),
             "type Users { name: String }",
         )
         .await
         .unwrap();
-        let db = Arc::new(raw);
         let v1 = db
             .require_collection("Users")
             .unwrap()

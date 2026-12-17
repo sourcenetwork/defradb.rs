@@ -40,6 +40,9 @@ pub async fn start_hub_cluster() -> vera_harness::cluster::TestCluster {
 }
 
 /// Configure document ACP through arguments retained by the harness on restart.
+///
+/// The nodes sign: `defradb start` refuses `--no-signing`, which the harness
+/// passes otherwise, together with a Vera document ACP type.
 pub fn vera_builder(hub_rpc_url: &str, identity: &str, n_nodes: usize) -> TestClusterBuilder {
     let keys = vera_harness::cluster::KeySet::builder()
         .nodes(1)
@@ -50,6 +53,7 @@ pub fn vera_builder(hub_rpc_url: &str, identity: &str, n_nodes: usize) -> TestCl
     let mut builder = TestCluster::builder()
         .rust_nodes(n_nodes)
         .with_keyring()
+        .with_signing()
         .with_rust_binary(BinarySource::Path(defra_binary()))
         .with_extra_rust_args([
             "--vera-address".to_owned(),

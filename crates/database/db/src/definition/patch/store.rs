@@ -2,10 +2,7 @@ use super::*;
 use std::sync::Arc;
 use storage::corekv::{OnAbort, OnCommit};
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Create and store a new schema version from a validated patched schema.
     ///
     /// Handles unique index creation, CID generation, placeholder/pending
@@ -14,7 +11,7 @@ where
     /// passes the result to [`Self::after_version_stored`].
     pub(crate) async fn store_new_version(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         mut new_schema: CollectionVersion,
         old_schema: &CollectionVersion,
         context: &defra_core::RequestContext,
@@ -27,8 +24,14 @@ where
             lens_store,
         } = options;
         let old_version_id = old_schema.version_id.as_str();
-        let actual_name = old_schema.name.as_str();
         let collection_id = old_schema.collection_id.as_str();
+        let registered_name = {
+            let systemstore = txn.systemstore()?;
+            crate::collection::ops::registered_name_for_collection(&systemstore, collection_id)
+                .await?
+        };
+        let actual_name = registered_name.unwrap_or_else(|| old_schema.name.clone());
+        let actual_name = actual_name.as_str();
         let collection_name = actual_name;
 
         let all_existing = self.get_all_collection_versions_with_txn(txn).await?;
@@ -117,26 +120,30 @@ where
             }
         }
 
-        // Read current heads from schema_heads (emulates Go's persistent headstore).
-        // For branching patches (v1→v2 then v1→v3), the headstore tracks the latest
-        // CID after v2, so v3 gets heads=[v2_cid] and priority=3, matching Go.
+        // A branch hashes the most recent collection head, even when it
+        // branches from an older version or the head has yet to commit.
         let persisted_version_count = all_existing
             .iter()
             .filter(|version| version.collection_id == collection_id && !version.is_placeholder)
             .count() as u64;
+        let matches_versions = |(heads, height): &(Vec<cid::Cid>, u64)| {
+            *height == persisted_version_count
+                && !heads.is_empty()
+                && heads.iter().all(|head| {
+                    all_existing.iter().any(|version| {
+                        version.collection_id == collection_id
+                            && version.version_id == head.to_string()
+                    })
+                })
+        };
         let (collection_heads, collection_priority) = {
-            match self
-                .schema_heads
-                .get(actual_name)
-                .filter(|(heads, height)| {
-                    *height == persisted_version_count
-                        && !heads.is_empty()
-                        && heads.iter().all(|head| {
-                            all_existing.iter().any(|version| {
-                                version.collection_id == collection_id
-                                    && version.version_id == head.to_string()
-                            })
-                        })
+            match txn
+                .schema_head(collection_id)
+                .filter(|head| matches_versions(head))
+                .or_else(|| {
+                    self.schema_heads
+                        .get(collection_id)
+                        .filter(matches_versions)
                 }) {
                 Some((heads, h)) => (heads, h + 1),
                 None => {
@@ -188,6 +195,7 @@ where
         // When set_migration is called before patch_collection, it creates a placeholder
         // with previous_version.transform set. We need to copy that transform to preserve
         // the migration link.
+        let mut replaced_version_index_collection_id = None;
         let placeholder_transform = {
             let systemstore = txn.systemstore()?;
             let placeholder_key = CollectionKey::new(&new_version_id);
@@ -212,6 +220,9 @@ where
                         "patch_collection: found existing version"
                     );
                     if placeholder.is_placeholder {
+                        if placeholder.collection_id != collection_id {
+                            replaced_version_index_collection_id = Some(placeholder.collection_id);
+                        }
                         // Found a placeholder - extract its transform
                         placeholder.previous_version.and_then(|pv| pv.transform)
                     } else {
@@ -227,11 +238,6 @@ where
             source_collection_id: old_version_id.to_string(),
             transform: placeholder_transform.clone(),
         });
-
-        if policy_bound {
-            self.register_retained_documents_for_binding(txn, old_schema, &new_schema, context)
-                .await?;
-        }
 
         if placeholder_transform.is_some() {
             tracing::debug!(
@@ -256,6 +262,32 @@ where
                     }
                 }
             }
+        }
+
+        // Attaching a lens to this collection's edge — either inline on the
+        // patch or by adopting a pre-registered placeholder / pending
+        // migration — is a migration decision and requires `set-migration` on
+        // this collection before any version or lens is written
+        // (`defra.acp.nac_collection_scope.set_migration`).
+        let attaches_lens = migration.is_some()
+            || new_schema
+                .previous_version
+                .as_ref()
+                .and_then(|pv| pv.transform.as_ref())
+                .is_some();
+        if attaches_lens {
+            self.check_collection_access_in_txn(
+                context,
+                txn.acpstore()?,
+                collection_id,
+                acp::nac::NodePermission::MigrationSet,
+            )
+            .await?;
+        }
+
+        if policy_bound {
+            self.register_retained_documents_for_binding(txn, old_schema, &new_schema, context)
+                .await?;
         }
 
         {
@@ -348,11 +380,7 @@ where
             config.source_collection_version_id = old_version_id.to_string();
             config.destination_collection_version_id = new_version_id.clone();
 
-            let lens = crate::definition::migration::committed_lenses::PreparedLens::new(
-                config.clone(),
-                self.pool(),
-            )
-            .await?;
+            let lens = self.prepare_lens(config.clone()).await?;
             let config = lens.config.clone();
             lens_store
                 .add_with_id(lens.id.clone(), config.clone())
@@ -429,6 +457,9 @@ where
             // 3. Update /collection/name/{name} - only point to new version if it's active.
             // If new version is inactive, keep name pointing to old version (which stays active).
             if new_schema.is_active {
+                // The source of the patch can be an inactive sibling. The
+                // name handoff retires the collection's current claim.
+                crate::database::action::retire_active_refresh(&systemstore, collection_id).await?;
                 systemstore
                     .set(&name_key.bytes(), new_version_id.as_bytes())
                     .await
@@ -453,6 +484,15 @@ where
                 .set(&old_version_index_key.bytes(), b"1")
                 .await
                 .map_err(Error::from)?;
+
+            if let Some(previous_collection_id) = replaced_version_index_collection_id {
+                let stale_index_key =
+                    CollectionVersionKey::new(previous_collection_id, &new_version_id);
+                systemstore
+                    .delete(&stale_index_key.bytes())
+                    .await
+                    .map_err(Error::from)?;
+            }
 
             if let Some(lens) = &committed_migration {
                 lens.write(&txn.blockstore()?, &systemstore).await?;
@@ -525,10 +565,11 @@ where
         }
 
         if let Ok(new_cid) = cid::Cid::try_from(new_version_id.as_str()) {
+            txn.stage_schema_head(collection_id, new_cid, collection_priority);
             let schema_heads = std::sync::Arc::clone(&self.schema_heads);
-            let head_name = actual_name.to_string();
+            let head_collection_id = collection_id.to_owned();
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-                schema_heads.insert(head_name.clone(), (vec![new_cid], collection_priority));
+                schema_heads.insert(head_collection_id, (vec![new_cid], collection_priority));
             })))?;
         }
 
@@ -540,13 +581,11 @@ where
         } else {
             None
         };
-        if txn.is_explicit() {
-            if let Some(collection) = &cached_collection {
-                if new_schema.name != actual_name {
-                    txn.uncache_collection(actual_name);
-                }
-                txn.cache_collection(collection.clone());
+        if let Some(collection) = &cached_collection {
+            if new_schema.name != actual_name {
+                txn.uncache_collection(actual_name);
             }
+            txn.cache_collection_named(&registered_name, collection.clone());
         }
         let published_binding = pending_binding;
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
@@ -572,7 +611,7 @@ where
         // non-array relation that targets this collection and now forms a one-to-one,
         // and add the missing unique index.
         if new_schema.is_active {
-            self.create_cross_collection_one_to_one_indexes(txn, &new_schema)
+            self.create_cross_collection_one_to_one_indexes(context, txn, &new_schema)
                 .await?;
         }
 
@@ -588,7 +627,7 @@ where
     /// policy before its retained documents are registered.
     async fn register_retained_documents_for_binding(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         old_schema: &CollectionVersion,
         new_schema: &CollectionVersion,
         context: &defra_core::RequestContext,
@@ -688,7 +727,8 @@ where
     /// `just_patched` and now form one-to-one relations needing unique indexes.
     async fn create_cross_collection_one_to_one_indexes(
         &self,
-        txn: &mut DbTxn<S>,
+        context: &defra_core::RequestContext,
+        txn: &mut DbTxn,
         just_patched: &CollectionVersion,
     ) -> Result<()> {
         // Candidates are the other active versions as this transaction sees
@@ -762,6 +802,15 @@ where
             }
 
             if !index_changes.is_empty() {
+                // Adding an automatic unique index mutates `updated_schema`'s
+                // collection, so the caller must hold `patch-collection` on it.
+                self.check_collection_access_in_txn(
+                    context,
+                    txn.acpstore()?,
+                    &updated_schema.collection_id,
+                    acp::nac::NodePermission::CollectionPatch,
+                )
+                .await?;
                 // Store updated schema with new indexes
                 let key = CollectionKey::new(&updated_schema.version_id);
                 let data = serde_json::to_vec(&updated_schema).map_err(|e| {
@@ -783,6 +832,7 @@ where
                 let cached_collection =
                     Collection::load_index_actions(updated_schema.clone(), &txn.systemstore()?)
                         .await?;
+                txn.cache_collection(cached_collection.clone());
                 let collections = std::sync::Arc::clone(&self.collections);
                 let registered_name = coll_name.to_string();
                 txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
@@ -798,7 +848,7 @@ where
 /// A version [`crate::database::DB::store_new_version`] wrote, and the lens it
 /// committed, for the follow-up once its transaction commits.
 pub(crate) struct StoredVersion {
-    schema: CollectionVersion,
+    pub(super) schema: CollectionVersion,
     pub(crate) migration: Option<crate::definition::migration::committed_lenses::PreparedLens>,
 }
 

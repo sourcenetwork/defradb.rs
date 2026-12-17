@@ -107,13 +107,20 @@ pub mod index;
 pub mod stores;
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub mod testing;
+#[cfg(not(target_arch = "wasm32"))]
+mod wipe;
+#[cfg(not(target_arch = "wasm32"))]
+pub use wipe::{check as check_wipe, wipe, WipeTarget};
 
 // See #19 for transaction wrapper module
 
 // Re-export commonly used types for convenience.
 #[cfg(not(target_arch = "wasm32"))]
 pub use backends::start_pool;
-pub use backends::{with_worker_io, RegolithStore, RegolithStoreOptions, WorkerIo};
+pub use backends::{
+    with_worker_io, MemoryBudget, RegolithStore, RegolithStoreOptions, StoreProfile, StoreTuning,
+    WorkerIo, MIN_STORE_MEMORY_BUDGET,
+};
 pub use corekv::{
     Error, IterOptions, Iterator, KvPair, Reader, ReaderWriter, Result, Store, Txn, Writer,
 };
