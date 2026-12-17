@@ -257,3 +257,5 @@ testo query::commits::with_status::status_marks_the_delete_composite_and_leaves_
 testo query::commits::with_status::version_shows_each_composite_status
 testo query::commits::with_status::branchable_collection_commits_have_no_status
 testo query::commits::with_status::commit_status_introspects_as_an_enum
+# Go v1.2.0 has no JSON CRDT type (`@crdt(type: json)` is refused as an invalid CRDTType), so it cannot create the schema; Rust merges JSON per path.
+testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch

@@ -76,12 +76,15 @@ impl Planner {
     /// Add BM25Node(s) to the plan for each BM25 field in the select.
     ///
     /// Scores are pre-computed from the inverted index and injected here.
+    /// `reads_gated` is whether a permission filter below `plan` hides rows from
+    /// the reader, which decides what a node may report of its search.
     pub(super) fn add_bm25_nodes(
         &self,
         mut plan: Box<dyn PlanNode>,
         select: &Select,
         mapping: &DocumentMapping,
         scope_path: &[String],
+        reads_gated: bool,
     ) -> Result<Box<dyn PlanNode>> {
         for field in &select.fields {
             if let Requestable::FullTextSearch(fts) = field {
@@ -103,6 +106,7 @@ impl Planner {
                     score_index,
                     fts.query.clone(),
                     precomputed,
+                    reads_gated,
                 ));
             }
         }

@@ -14,7 +14,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/query/src/query_parse/filter_shape/walk.rs literal, literal_fields; crates/engine/query/src/query_parse/filter_shape/mod.rs check; crates/engine/query/src/query_parse/validation.rs check_filter_shapes",
         model_ref: "FilterInputShape (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/engine/query/tests/filter_source.rs a_nested_variable_is_recorded_at_its_position; tools/integration-test/tests/testo/query/simple/with_filter_unknown.rs a_bad_literal_is_reported_before_its_variables, unknown_operator_in_a_nested_variable_is_rejected",
+        bound_by: "crates/engine/query/tests/integration/filter_source.rs a_nested_variable_is_recorded_at_its_position; tools/integration-test/tests/testo/query/simple/with_filter_unknown.rs a_bad_literal_is_reported_before_its_variables, unknown_operator_in_a_nested_variable_is_rejected",
     },
     Property {
         // An unknown key is one error: the walk does not look below it.
@@ -35,7 +35,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/query/src/query_parse/filter_shape/walk.rs shape_at, variable_list; crates/engine/query/src/query_parse/filter_shape/mod.rs check",
         model_ref: "FilterInputShape (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/engine/query/tests/filter_shape_checks.rs a_whole_list_variable_under_and_is_checked; tools/integration-test/tests/testo/query/simple/with_filter_unknown.rs unknown_field_in_a_whole_and_list_variable_is_rejected",
+        bound_by: "crates/engine/query/tests/integration/filter_shape_checks.rs a_whole_list_variable_under_and_is_checked; tools/integration-test/tests/testo/query/simple/with_filter_unknown.rs unknown_field_in_a_whole_and_list_variable_is_rejected",
     },
     Property {
         // A literal error under any root, an excluded mutation included,

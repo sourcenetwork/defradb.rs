@@ -40,6 +40,43 @@ pub(super) async fn charge(
     systemstore.set(&charge_key(root), &count).await
 }
 
+/// A recovery provider may differ from the peer that paid for this root.
+/// A missing charge (legacy record) is distinct from an anonymous payer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Charge {
+    Source,
+    Other(Option<String>),
+    Uncharged,
+}
+
+pub(super) async fn charge_of(
+    systemstore: &NamespaceView,
+    root: &Cid,
+    source: Option<&str>,
+) -> Result<Charge> {
+    let Some(key) = systemstore.get(&charge_key(root)).await? else {
+        return Ok(Charge::Uncharged);
+    };
+    let payer = if key.as_ref() == COUNT_KEY {
+        None
+    } else {
+        let Some(peer) = key
+            .strip_prefix(COUNT_KEY)
+            .and_then(|tail| tail.strip_prefix(b"/"))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        else {
+            tracing::warn!(%root, "Ignoring an unreadable pending DAG charge");
+            return Ok(Charge::Uncharged);
+        };
+        Some(peer)
+    };
+    Ok(if payer == source {
+        Charge::Source
+    } else {
+        Charge::Other(payer.map(str::to_owned))
+    })
+}
+
 /// Hands the charge `older` holds, if any, to `root`.
 pub(super) async fn hand_over(systemstore: &NamespaceView, older: &Cid, root: &Cid) -> Result<()> {
     let key = charge_key(older);
