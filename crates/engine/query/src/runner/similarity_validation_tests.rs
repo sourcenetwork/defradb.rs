@@ -119,5 +119,132 @@ fn similarity_on_unknown_field_keeps_unknown_argument_error() {
 
 #[test]
 fn similarity_on_vector_field_passes_validation() {
-    assert!(errors("query { User { SIMILARITY(points: {vector: [1.1]}) } }").is_empty());
+    for selector in [
+        "SIMILARITY(points: {vector: [1.1]})",
+        "SIMILARITY(points: {vector: [1.1], includePending: false})",
+    ] {
+        assert!(errors(&format!("query {{ User {{ {selector} }} }}")).is_empty());
+    }
+}
+
+#[test]
+fn graph_only_subscription_on_a_diskann_index_is_refused_before_opening() {
+    let collections = crate::parse_sdl(
+        r#"type User {
+            name: String
+            vector: [Float32!] @index(vector: {
+                dimensions: 2,
+                diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
+            })
+        }"#,
+    )
+    .unwrap();
+    let runner = QueryRunner::new(MockFetcher::new(), collections);
+    let request = QueryRequest::new(
+        "subscription { User(order: {_alias: {sim: DESC}}, limit: 1) { \
+         name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }",
+    );
+    let error = workers::block_on(runner.validate_subscription_request(&request))
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("includePending: false"));
+}
+
+/// A `_group` is a virtual field, not in the collection's schema, so resolving
+/// it as a relation skipped the whole group; its members are the parent
+/// collection's documents, and a chunk collection's `_group` can carry the
+/// graph-only similarity the open check has to refuse.
+#[test]
+fn a_graph_only_selection_under_a_group_is_refused_before_opening() {
+    let collections = crate::parse_sdl(
+        r#"type Article {
+            title: String
+            body: String @chunk(maxChars: 64)
+            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m")
+                @index(vector: {
+                    dimensions: 3,
+                    diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
+                })
+        }"#,
+    )
+    .unwrap();
+    let chunk = collections
+        .iter()
+        .find(|collection| collection.chunk_of.is_some())
+        .expect("the chunk collection")
+        .name
+        .clone();
+    let runner = QueryRunner::new(MockFetcher::new(), collections);
+    let request = QueryRequest::new(format!(
+        "subscription {{ {chunk}(groupBy: [_sourceID], limit: 2) {{ _sourceID \
+             GROUP(limit: 2, order: {{_alias: {{score: DESC}}}}) {{ \
+             text score: SIMILARITY(body_v: {{vector: [1, 0, 0], includePending: false}}) }} }} }}"
+    ));
+    let error = workers::block_on(runner.validate_subscription_request(&request))
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("includePending: false"),
+        "{error}"
+    );
+}
+
+/// A `_join` names its target collection outright and is no relation field of
+/// the parent, so the open check has to take the target from the join itself;
+/// resolving it as a relation skipped the whole nested selection.
+#[test]
+fn a_graph_only_selection_under_a_join_target_is_refused_before_opening() {
+    let collections = crate::parse_sdl(
+        r#"type User {
+            name: String
+            books: [Book]
+        }
+        type Book {
+            name: String
+            vector: [Float32!] @index(vector: {
+                dimensions: 2,
+                diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
+            })
+        }"#,
+    )
+    .unwrap();
+    let runner = QueryRunner::new(MockFetcher::new(), collections);
+    let request = QueryRequest::new(
+        "subscription { User { _join(collection: \"Book\", on: {name: \"name\"}) { \
+         sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } } }",
+    );
+    let error = workers::block_on(runner.validate_subscription_request(&request))
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("includePending: false"),
+        "{error}"
+    );
+}
+
+/// The same join with no opt-out opens: nothing is left out.
+#[test]
+fn a_join_target_selected_with_pending_writes_is_not_refused() {
+    let collections = crate::parse_sdl(
+        r#"type User {
+            name: String
+            books: [Book]
+        }
+        type Book {
+            name: String
+            vector: [Float32!] @index(vector: {
+                dimensions: 2,
+                diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
+            })
+        }"#,
+    )
+    .unwrap();
+    let runner = QueryRunner::new(MockFetcher::new(), collections);
+    let request = QueryRequest::new(
+        "subscription { User { _join(collection: \"Book\", on: {name: \"name\"}) { \
+         sim: SIMILARITY(vector: {vector: [1, 0]}) } } }",
+    );
+    workers::block_on(runner.validate_subscription_request(&request))
+        .unwrap()
+        .unwrap();
 }

@@ -88,4 +88,19 @@ where
     {
         dispatch!(self, e => e.search_where(query, k, effort, admit).await)
     }
+
+    async fn search_where_with_pending<E, A>(
+        &self,
+        query: &[E],
+        k: usize,
+        effort: Option<usize>,
+        admit: &A,
+        include_pending: bool,
+    ) -> Result<(Vec<Neighbor>, bool)>
+    where
+        E: Element,
+        A: Admit,
+    {
+        dispatch!(self, e => e.search_where_with_pending(query, k, effort, admit, include_pending).await)
+    }
 }

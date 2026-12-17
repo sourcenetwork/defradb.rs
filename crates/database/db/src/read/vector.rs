@@ -6,6 +6,14 @@ use datastore::NamespaceView;
 
 use crate::collection::Collection;
 
+/// The knobs one vector-index lookup uses.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct VectorSearchParams {
+    pub k: usize,
+    pub effort: Option<usize>,
+    pub include_pending: bool,
+}
+
 /// Resolve `index_id` against the collection and search it.
 ///
 /// Both halves of this must agree with the rest of the engine or the search
@@ -20,8 +28,7 @@ pub(crate) async fn search_vector_index(
     codes: &CodeCaches,
     index_id: u32,
     query_vector: &[f64],
-    k: usize,
-    effort: Option<usize>,
+    params: VectorSearchParams,
 ) -> query::error::Result<query::fetcher::VectorCandidates> {
     let execution = query::error::QueryError::execution;
 
@@ -38,12 +45,21 @@ pub(crate) async fn search_vector_index(
 
     let mut view = datastore.clone();
     index
-        .search_counted(&mut view, query_vector, k, effort)
+        .search_counted(
+            &mut view,
+            query_vector,
+            params.k,
+            params.effort,
+            params.include_pending,
+        )
         .await
-        .map(|(hits, index_reads)| query::fetcher::VectorCandidates {
-            short_ids: hits.into_iter().map(|hit| hit.id.0).collect(),
-            index_reads,
-        })
+        .map(
+            |(hits, index_reads, left_out_pending)| query::fetcher::VectorCandidates {
+                short_ids: hits.into_iter().map(|hit| hit.id.0).collect(),
+                index_reads,
+                left_out_pending,
+            },
+        )
         .map_err(|e| {
             execution(format!(
                 "vector search: {}",

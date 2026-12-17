@@ -228,9 +228,7 @@ async fn prepare(args: ExecArgs) -> Result<Prepared, DefraResult> {
     };
 
     if query_str.trim_start().starts_with("subscription") {
-        return Err(subscribe(
-            node_ptr, query_str, did, op_name, variables, context,
-        )?);
+        return Err(subscribe(node_ptr, query_str, did, op_name, variables, context).await?);
     }
 
     // Go only generates the encrypted_<Collection> GraphQL field when P2P is
@@ -286,7 +284,7 @@ async fn prepare(args: ExecArgs) -> Result<Prepared, DefraResult> {
 /// store state each result reflects is the event's: a service processes
 /// events as they arrive, runs the query scoped to the changed document, and
 /// buffers the GraphQL results for polling.
-fn subscribe(
+async fn subscribe(
     node_ptr: usize,
     query_str: String,
     did: Option<identity::Did>,
@@ -300,13 +298,27 @@ fn subscribe(
     query::subscription::validate_subscription(&query_str, op_name.as_deref())
         .map_err(|error| DefraResult::error(error.to_string()))?;
 
-    let (mut subscription, query_runner, query_limits) = NODES
+    let mut subscription_check =
+        query::QueryRequest::new(query_str.clone()).with_context(context.clone());
+    if let Some(ref op_name) = op_name {
+        subscription_check = subscription_check.with_operation_name(op_name.clone());
+    }
+    if let Some(ref variables) = variables {
+        subscription_check = subscription_check.with_variables(variables.clone());
+    }
+
+    let (query_runner, query_limits) = NODES
         .get(node_ptr, |state| {
-            (
-                state.event_bus.subscribe(&[events::EventName::Update]),
-                state.query_runner.clone(),
-                state.query_limits,
-            )
+            (state.query_runner.clone(), state.query_limits)
+        })
+        .ok_or_else(|| DefraResult::error(ERR_INVALID_NODE_HANDLE))?;
+    query_runner
+        .validate_subscription_request(&subscription_check)
+        .await
+        .map_err(|error| DefraResult::error(error.to_string()))?;
+    let mut subscription = NODES
+        .get(node_ptr, |state| {
+            state.event_bus.subscribe(&[events::EventName::Update])
         })
         .ok_or_else(|| DefraResult::error(ERR_INVALID_NODE_HANDLE))?;
     let sub_id = subscription.id();

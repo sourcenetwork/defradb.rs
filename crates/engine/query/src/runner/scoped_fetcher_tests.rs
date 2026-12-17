@@ -181,6 +181,7 @@ impl DocFetcher for Recording {
         _query_vector: &[f64],
         _k: usize,
         _effort: Option<usize>,
+        _include_pending: bool,
     ) -> Result<VectorCandidates> {
         self.note("vector_search");
         Ok(VectorCandidates::default())
@@ -362,7 +363,7 @@ fn a_guarded_read_of_an_undecided_collection_never_reaches_the_fetcher() {
         assert_refused(scoped.estimate_index_scan("B", &params(), 16).await);
         assert_refused(scoped.estimate_document_scan("B", false, 16).await);
         assert_refused(scoped.search_fulltext_scored("B", "name", "x").await);
-        assert_refused(scoped.vector_search("B", 0, &[1.0], 1, None).await);
+        assert_refused(scoped.vector_search("B", 0, &[1.0], 1, None, true).await);
         assert_refused(
             scoped
                 .open_raw_collection_stream("B", "v-b", false, false, None)

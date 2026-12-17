@@ -343,6 +343,12 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the vector rebuild and merge sweep interval.
+    pub fn with_vector_rebuild_sweep(mut self, every: Duration) -> Self {
+        self.config.vector_rebuild_sweep = Some(every);
+        self
+    }
+
     /// Set the bytes vector indexes may keep in memory between searches,
     /// across every index on the node.
     pub fn with_vector_memory_budget(mut self, bytes: u64) -> Self {

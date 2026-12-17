@@ -291,6 +291,11 @@ impl Planner {
         } else {
             None
         };
+        crate::planner::vector_routing::refuse_unrouted_graph_only(
+            nested_select,
+            &self.similarity_indexes(nested_select, &target_collection),
+            vector_route.is_some(),
+        )?;
 
         // A child limit/offset applies to each parent. Passing either into the
         // scan bounds the whole relation once and shortchanges later parents,

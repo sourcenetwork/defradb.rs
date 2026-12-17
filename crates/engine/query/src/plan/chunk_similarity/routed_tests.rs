@@ -26,6 +26,7 @@ fn target() -> ChunkTarget {
         field: "body_v".into(),
         vector: vec![1.0],
         metric: Metric::Cosine,
+        include_pending: true,
         app: None,
         splitter: ChunkConfig::new(defra_core::DEFAULT_SPLITTER_VERSION, 64, 0).ok(),
     }

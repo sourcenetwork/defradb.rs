@@ -5,7 +5,7 @@
 use crate::diskann_engine::{
     all, built, corpus, count, params, pending, recall, CORPUS, DIMENSIONS, K,
 };
-use db::index::vector::engine::ann::VectorIndexEngine;
+use db::index::vector::engine::ann::{AdmitAll, VectorIndexEngine};
 use db::index::vector::engine::diskann::codec;
 use db::index::vector::index::VectorIndex;
 use db::index::vector::store::{KvNodeStore, NodeId, VectorNodeStore};
@@ -45,6 +45,35 @@ fn an_insert_after_training_only_joins_the_pending_set() {
         assert_eq!(hits[0].id, id, "a pending vector is searchable at once");
     })
     .unwrap()
+}
+
+#[test]
+fn graph_only_search_skips_a_pending_insert() {
+    workers::block_on(async {
+        let (vectors, _) = corpus();
+        let mut index = built(&vectors).await;
+        let id = NodeId(CORPUS as u64 + 1);
+        let vector = fresh(0xA11D);
+        index.insert(id, &vector).await.unwrap();
+
+        let (default_hits, left_out) = index
+            .search_where_with_pending(vector.as_slice(), K, None, &AdmitAll, true)
+            .await
+            .unwrap();
+        assert_eq!(default_hits[0].id, id);
+        assert!(!left_out);
+
+        let (graph_hits, left_out) = index
+            .search_where_with_pending(vector.as_slice(), K, None, &AdmitAll, false)
+            .await
+            .unwrap();
+        assert!(left_out);
+        assert!(
+            graph_hits.iter().all(|hit| hit.id != id),
+            "graph-only search returned pending {id:?}: {graph_hits:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]

@@ -95,6 +95,10 @@ fn unavailable(error: workers::Error) -> QueryError {
 
 #[async_trait]
 impl QueryExecutor for PooledExecutor {
+    async fn validate_subscription_request(&self, request: &QueryRequest) -> Result<()> {
+        self.inner.validate_subscription_request(request).await
+    }
+
     async fn prepare_request(
         &self,
         request: &QueryRequest,
