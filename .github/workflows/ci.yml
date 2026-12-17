@@ -946,12 +946,40 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - uses: actions/setup-java@v6
+      # TLC's verdicts depend on nothing but proofs/tla (the specs, their configs and
+      # the pinned tools/tlc), so a pass is recorded under that directory's git tree
+      # and the next run with the same tree skips the 13-minute suite. A pass recorded
+      # on main serves every pull request and queue entry that leaves proofs/tla alone.
+      - name: Look up a TLA+ pass for these models
+        id: tla
+        run: |
+          tree=$(git rev-parse HEAD:proofs/tla)
+          echo "key=tla-pass-java21-$tree" >> "$GITHUB_OUTPUT"
+      - id: tla-pass
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tla-pass
+          key: ${{ steps.tla.outputs.key }}
+          lookup-only: true
+      - if: steps.tla-pass.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
       - name: Check TLA ownership and convergence models
-        run: proofs/tla/run-all.sh
+        if: steps.tla-pass.outputs.cache-hit != 'true'
+        run: |
+          proofs/tla/run-all.sh
+          mkdir -p "$RUNNER_TEMP/tla-pass"
+          echo "${{ steps.tla.outputs.key }}" > "$RUNNER_TEMP/tla-pass/passed"
+      # The marker is a few bytes, so every run records its pass, not only main's:
+      # any later run the cache lets read it skips the suite for the same tree.
+      - name: Record the TLA+ pass
+        if: steps.tla-pass.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tla-pass
+          key: ${{ steps.tla.outputs.key }}
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
