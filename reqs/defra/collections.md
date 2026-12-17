@@ -500,6 +500,13 @@ Concurrent refreshes can evaluate different source snapshots. An older
 evaluation can still publish after a newer one, including when its cache write
 retries. Preserving source snapshot order at publication is follow-up work.
 
+# `defra.view.query_arguments`: Views retain and apply the arguments of their source query
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::query_arguments::view_top_level_arguments_are_stored_and_applied", "view::query_arguments::view_nested_relation_arguments_are_stored_and_applied", "view::query_arguments::view_aggregate_target_arguments_are_stored_and_applied", "view::query_arguments::view_query_order_and_limit_reach_a_lens", "view::query_arguments::view_relation_within_relation_keeps_its_nested_fields"]
+
+A view stores the source query's order, limit, offset, groupBy, filters, and nested selection arguments. Running the view applies them at every relation depth, including aggregate target filters, limits, offsets, ordering, and grouping. Source ordering reaches a lens in that order. Materialized views keep the same arguments after a refresh as on-demand views do, and a relation within a relation keeps all of its selected fields. A view added before its arguments were stored cannot recover arguments that were discarded as `null`; it must be removed and added again.
+
 # `defra.wasm.collection_objects`: The wasm client returns Go-shaped collection version objects
 
 - **Parents:** ["go.collection_version"]

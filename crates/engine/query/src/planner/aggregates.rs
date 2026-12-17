@@ -3,6 +3,8 @@
 //! Contains methods for adding aggregate nodes (count, sum, avg, min, max)
 //! and similarity nodes to query plans.
 
+use rapidhash::RapidHashMap;
+
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::{AggregateType, Requestable, Select};
@@ -123,6 +125,7 @@ impl Planner {
         mut plan: Box<dyn PlanNode>,
         select: &Select,
         mapping: &DocumentMapping,
+        aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
     ) -> Result<Box<dyn PlanNode>> {
         for field in &select.fields {
             if let Requestable::Aggregate(agg) = field {
@@ -138,6 +141,7 @@ impl Planner {
                 let mut is_array_aggregate = false;
                 let mut array_field_index = 0usize;
                 let mut target_field_name = String::new();
+                let mut child_target = None;
                 let mut field_index = 0usize;
 
                 if !agg.targets.is_empty() {
@@ -164,10 +168,16 @@ impl Planner {
                             }
                         }
                     } else if !host_name.is_empty() {
-                        if let Some(idx) = mapping.first_index_of_name(host_name) {
+                        let internal_index = aggregate_internal_keys
+                            .get(agg.output_name())
+                            .and_then(|(_, key)| mapping.try_find_index_from_render_key(key));
+                        if let Some(idx) =
+                            internal_index.or_else(|| mapping.first_index_of_name(host_name))
+                        {
                             is_array_aggregate = true;
                             array_field_index = idx;
                             target_field_name = target.field_name.clone().unwrap_or_default();
+                            child_target = Some(target.clone());
                         }
                     } else if let Some(ref fname) = target.field_name {
                         field_index = mapping.first_index_of_name(fname).ok_or_else(|| {
@@ -198,6 +208,9 @@ impl Planner {
                                 array_field_index,
                                 target_field_name.clone(),
                             );
+                            if let Some(target) = child_target.clone() {
+                                node = node.with_child_aggregate_target(target);
+                            }
                         }
                         if let Some(ref filter) = target_filter {
                             node = node.with_filter(filter.clone());
@@ -234,6 +247,9 @@ impl Planner {
                                 array_field_index,
                                 target_field_name.clone(),
                             );
+                            if let Some(target) = child_target.clone() {
+                                node = node.with_child_aggregate_target(target);
+                            }
                         }
                         if let Some(ref filter) = target_filter {
                             node = node.with_filter(filter.clone());
@@ -266,6 +282,9 @@ impl Planner {
                                 array_field_index,
                                 target_field_name.clone(),
                             );
+                            if let Some(target) = child_target.clone() {
+                                node = node.with_child_aggregate_target(target);
+                            }
                         }
                         if let Some(ref filter) = target_filter {
                             node = node.with_filter(filter.clone());
@@ -297,6 +316,9 @@ impl Planner {
                                 array_field_index,
                                 target_field_name.clone(),
                             );
+                            if let Some(target) = child_target.clone() {
+                                node = node.with_child_aggregate_target(target);
+                            }
                         }
                         if let Some(ref filter) = target_filter {
                             node = node.with_filter(filter.clone());
@@ -328,6 +350,9 @@ impl Planner {
                                 array_field_index,
                                 target_field_name.clone(),
                             );
+                            if let Some(target) = child_target.clone() {
+                                node = node.with_child_aggregate_target(target);
+                            }
                         }
                         if let Some(ref filter) = target_filter {
                             node = node.with_filter(filter.clone());

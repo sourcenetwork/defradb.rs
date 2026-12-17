@@ -1,0 +1,93 @@
+use rapidhash::RapidHashSet;
+use schema::CollectionVersion;
+use serde_json::Value as JsonValue;
+
+use crate::mapper::{AggregateTarget, GroupBy, OrderDirection};
+use crate::plan::{compare_json_values, resolve_nested_field};
+
+/// Select the items a relation or inline-array aggregate target reads.
+pub(crate) fn select_target_items<'a>(
+    items: &'a [JsonValue],
+    target: &AggregateTarget,
+) -> Vec<&'a JsonValue> {
+    let mut selected: Vec<&JsonValue> = if let Some(ref filter) = target.filter {
+        let field_name = target.field_name.as_deref();
+        let has_field_conditions = filter.has_field_conditions();
+        items
+            .iter()
+            .filter(|item| {
+                if has_field_conditions {
+                    filter.matches_json_object(item).unwrap_or(false)
+                } else {
+                    let value = match field_name {
+                        Some(field) => item
+                            .as_object()
+                            .and_then(|object| object.get(field))
+                            .unwrap_or(&JsonValue::Null),
+                        None => *item,
+                    };
+                    filter.matches_scalar_value(value).unwrap_or(false)
+                }
+            })
+            .collect()
+    } else {
+        items.iter().collect()
+    };
+
+    if let Some(ref order) = target.order {
+        if let Some(condition) = order.conditions.first() {
+            let fields = &condition.fields;
+            let descending = matches!(condition.direction, OrderDirection::Desc);
+            selected.sort_by(|left, right| {
+                let value = |item: &&JsonValue| {
+                    if fields.is_empty() || (fields.len() == 1 && fields[0].is_empty()) {
+                        Some((*item).clone())
+                    } else {
+                        resolve_nested_field(Some(*item), fields)
+                    }
+                };
+                let comparison = compare_json_values(value(left).as_ref(), value(right).as_ref());
+                if descending {
+                    comparison.reverse()
+                } else {
+                    comparison
+                }
+            });
+        }
+    }
+
+    if let Some(ref limit) = target.limit {
+        let offset = (limit.offset as usize).min(selected.len());
+        let limit = limit.limit.map(|value| value as usize);
+        let available = &selected[offset..];
+        match limit {
+            Some(limit) => available.iter().take(limit).copied().collect(),
+            None => available.to_vec(),
+        }
+    } else {
+        selected
+    }
+}
+
+/// Number of distinct `group_by` keys across relation items.
+pub(crate) fn distinct_group_count(items: &[&JsonValue], group_by: &GroupBy) -> i64 {
+    items
+        .iter()
+        .map(|item| {
+            group_by
+                .fields
+                .iter()
+                .map(|name| {
+                    item.get(name.as_str())
+                        .or_else(|| {
+                            item.get(CollectionVersion::relation_id_field_name(name).as_str())
+                        })
+                        .unwrap_or(&JsonValue::Null)
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("\u{1}")
+        })
+        .collect::<RapidHashSet<_>>()
+        .len() as i64
+}
