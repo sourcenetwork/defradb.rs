@@ -26,7 +26,7 @@ type StackEntry = { number: number; queued: boolean; built: boolean | number; at
 async function scope(
   eventName: "pull_request" | "merge_group",
   notes: { title: string; message: string }[] = [],
-  { conclusion = "success", labels = [] as string[], stack = null as StackEntry[] | null, jobs = [] as Record<string, string>[] } = {},
+  { conclusion = "success", labels = [] as string[], stack = null as StackEntry[] | null, jobs = [] as Record<string, string>[], prStack = undefined as { number: number; position: number; size: number } | undefined } = {},
 ): Promise<Scope & { reads: number }> {
   const outputs: Scope = {};
   let reads = 0;
@@ -36,7 +36,7 @@ async function scope(
       sha: "commit",
       repo: { owner: "o", repo: "r" },
       payload: {
-        pull_request: { labels: labels.map((name) => ({ name })) },
+        pull_request: { labels: labels.map((name) => ({ name })), stack: prStack },
         merge_group: { head_ref: "refs/heads/gh-readonly-queue/main/pr-1-abc" },
       },
     },
@@ -178,6 +178,32 @@ test("any ci: label runs the suite on the pull request", async () => {
   expect(kache.single).toBe("true");
   expect(kache.compiler_cache).toBe("kache");
   expect((await scope("pull_request")).compiler_cache).toBe("sccache");
+});
+
+test("a pull request below the top of its stack runs no suite, whatever its labels", async () => {
+  // A bot's push and a queue-failure label reach the scope as the same payload:
+  // the labels stay on the pull request, and its stack position decides.
+  for (const position of [1, 2]) {
+    for (const labels of [["ci:full"], ["ci:lean"], ["ci:feature-tests", "ci:macos"], []]) {
+      const outputs = await scope("pull_request", [], { labels, prStack: { number: 9, position, size: 3 } });
+      expect(outputs.single).toBe("true");
+      for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
+      expect(Object.values(JSON.parse(outputs.run)).every((wanted) => wanted === false)).toBe(true);
+      const run = gateRun(outputs);
+      expect(run.exitCode).toBe(0);
+      expect(run.stdout.toString()).toContain("::notice title=Single pull request::");
+    }
+  }
+});
+
+test("the top of a stack runs its labelled suite", async () => {
+  const top = await scope("pull_request", [], { labels: ["ci:full"], prStack: { number: 9, position: 3, size: 3 } });
+  expect(top.single).toBe("false");
+  expect(top.full).toBe("true");
+  expect(top.heavy).toBe("true");
+  expect(gateRun(top).exitCode).toBe(0);
+  // Unlabelled, the top is a single pull request like any other.
+  expect((await scope("pull_request", [], { prStack: { number: 9, position: 3, size: 3 } })).single).toBe("true");
 });
 
 test("ci:full asks for everything and ci:<job> for one job", async () => {

@@ -60,11 +60,13 @@ jobs:
   # ci: label, or a batch's branch) waits until a maintainer approves it in the
   # ci-approval environment, as a fork's run waits for its approval. A single
   # pull request runs only jobs on GitHub's hosted runners, so it starts at
-  # once. Main, the queue and forks never wait here.
+  # once, as does one below the top of its stack, which runs no suite whatever
+  # its labels (ci-scope's `lower`). Main, the queue and forks never wait here.
   approval:
     name: Approve run
     if: >-
       github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size) &&
       (startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') ||
       contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:'))
     runs-on: ubuntu-latest
@@ -217,15 +219,22 @@ jobs:
         with:
           script: |
             const pr = context.eventName === 'pull_request';
+            // Only the top of a stack runs CI: a pull request below it is tested by
+            // the top's run, which holds its commits. Its labels count for nothing
+            // there, so a ci: label, or one queue-failure-labels.yml added, starts no
+            // suite on a lower pull request, whichever push or label event started it.
+            const stack = pr ? context.payload.pull_request.stack : null;
+            const lower = !!stack && stack.position < stack.size;
+            if (lower) core.info(`stack #${stack.number} pos ${stack.position}/${stack.size}: below the top, runs no suite`);
             // A ci:<job> label on a pull request also runs that merge-queue job,
             // and ci:full runs all of them. queue-failure-labels.yml adds the
             // label of each job that ejected the pull request from the queue.
-            const labels = pr ? context.payload.pull_request.labels.map((l) => l.name) : [];
+            const labels = pr && !lower ? context.payload.pull_request.labels.map((l) => l.name) : [];
             // A pull request runs only Merge gate's own review checks. The merge
             // queue runs the suite for it, once per stack. A ci: label brings jobs
-            // back on the pull request. perf-pr.yml and native-consumer.yml repeat
-            // this predicate for their own suites.
-            const single = pr && !labels.some((l) => l.startsWith('ci:'));
+            // back on the pull request, at the top of its stack or in none. perf-pr.yml
+            // and native-consumer.yml repeat this predicate for their own suites.
+            const single = pr && (lower || !labels.some((l) => l.startsWith('ci:')));
             // The tree this run tests. A pull request run tests its head merged with
             // its base, which is not always the head's own tree.
             const tree = async (sha) => (await github.rest.git.getCommit({ ...context.repo, commit_sha: sha })).data.tree.sha;
@@ -311,9 +320,9 @@ jobs:
             core.setOutput('mirror', mirror ? String(mirror) : '');
             const heavy = !reused && (!pr || labels.includes('ci:full'));
             const want = (job) => heavy || labels.includes(`ci:${job}`);
-            // A labelled pull request runs its jobs wherever it sits in a stack. A
-            // single pull request, one in the middle of a stack included, runs no
-            // suite at all, so its position in the stack decides nothing.
+            // A labelled pull request at the top of its stack, or in none, runs its
+            // jobs. A single pull request, every one below the top of a stack
+            // included, runs no suite at all.
             const full = !reused && !single;
             // Every gate below is a plain boolean, so a skipped job is a job the
             // scope did not ask for, whenever it was skipped. `fast` is the cheap
@@ -1730,7 +1739,7 @@ jobs:
           # A single pull request runs none of the suite, so the gate says so
           # rather than leaving the skipped checks unexplained.
           if [ "$failed" = 0 ] && [ "$SINGLE" = true ]; then
-            echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to run it here"
+            echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to the top of its stack, or here when it is in none, to run it"
           fi
           # The notice names the tree this run tested; a queue entry with that tree skips the heavy suite.
           if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ]; then
