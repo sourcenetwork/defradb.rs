@@ -29,6 +29,18 @@
 \*   versions that differ from peers it may fetch from, then merges them by
 \*   running the view again (its drain); a node set to Off never fetches.
 \*
+\* The group may be the whole of an All-scope view (Scope "All"). Then a
+\* source write never reruns it: only a refresh does, and owed[n] means a
+\* refresh is still to come after node n's documents changed. Admitting a
+\* received version owes nothing (#3647 option a): the node serves whichever
+\* head wins, without running the view. A user may also refresh any group at
+\* any time, with nothing owed (RefreshRule), on maintainers of either scope.
+\*
+\* A refresh writes nothing when a current head's history, the head included,
+\* already has a version with the root the node's documents give: that
+\* version's writer held every write the node holds, so the node has nothing
+\* to add (the same reason as fix 6 below).
+\*
 \* WHAT MUST NEVER HAPPEN. Once writes stop and everything is delivered and
 \* drained, two nodes serve different heads (Convergence); a node that holds
 \* every source write serves something other than the view over the merged
@@ -90,6 +102,14 @@
 \*    version with the maintainer's own root, since that head's writer held
 \*    the maintainer's writes. This is exact only under "Heads".
 \*
+\* 7. A refresh (RefreshRule). A refresh that always writes its own version
+\*    lets a maintainer holding fewer writes than the head it serves write its
+\*    older state over that head with nothing new: the new version forks off
+\*    the node's own last version, ties the merged head on priority, and wins
+\*    on CID, so every node serves an output missing writes a maintainer holds
+\*    (Red_RefreshOverwrites). Fix ("Included"): a refresh whose root is
+\*    already in a current head's history writes nothing.
+\*
 \* Under head-hash leaves the cases behind fixes 1 and 3 do not arise within
 \* these bounds, since they need a root to come back; their REDs run under
 \* the value leaf, and both guards stay in the design.
@@ -111,7 +131,8 @@
 \* hash-match precondition); view::group::drain drain_group (the drain, with
 \* "whichever version exists first"); view::group::admit admit_version (the
 \* admission of a received version, and the drain it owes);
-\* view::group::reexecute (the fetch for ReExecute).
+\* view::group::reexecute (the fetch for ReExecute); view::refresh
+\* refresh_view (a user's refresh, the only run of an All-scope view).
 EXTENDS Integers, FiniteSets
 
 \* The nodes taking part.
@@ -163,6 +184,14 @@ CONSTANTS AdmitRule
 \* What a member's leaf hashes: "Heads" (the fix), the head CIDs of the
 \* fields the view reads; "Values" (#3647 before), the read values.
 CONSTANTS LeafRule
+\* "Single": a source write owes the group a drain, which runs by itself.
+\* "All": the group is a whole All-scope view; a source write only leaves a
+\* refresh to come, and admitting a received version never owes anything.
+CONSTANTS Scope
+\* Refreshes a user starts at any time, with nothing owed: "None" (no such
+\* refresh); "Included" (the fix: a refresh whose root a current head's
+\* history already has writes nothing); "Always" (RED: it writes anyway).
+CONSTANTS RefreshRule
 \* "Merge" (#3647 now): a drain whose root matches a head still writes a merge
 \* over every competing head it can list (reusing the matching head's items);
 \* "Drop" (#3647 as first written): it writes nothing, and a stale head is
@@ -379,9 +408,12 @@ Fetch(n, m, d) ==
   /\ owed' = [owed EXCEPT ![n] = TRUE]
   /\ UNCHANGED <<nextId, held, heads, written, ran, base>>
 
-\* The drain of maintainer n: compare the root its documents give with the
-\* heads, reuse a match, or write a version over the heads it can list.
-Drain(n) ==
+\* One run of the view on maintainer n (a drain or a refresh): compare the
+\* root its documents give with the heads, reuse a match, or write a version
+\* over the heads it can list. With covered TRUE, a root that a current
+\* head's history already has writes nothing: that head's writer held every
+\* write n holds.
+Run(n, covered) ==
   LET r == Cur(n)
       H == heads[n]
       S == heldW[n]
@@ -392,7 +424,6 @@ Drain(n) ==
       \* already descends from it: n ran its values itself.
       P == IF \E p \in P0 : base[n] \in {p} \cup AncAt(n, p) THEN P0 ELSE P0 \cup {base[n]}
   IN /\ n \in Maintainers
-     /\ owed[n]
      /\ owed' = [owed EXCEPT ![n] = FALSE]
      /\ UNCHANGED <<heldW, nextId>>
      /\ IF match \cap H # {}
@@ -408,8 +439,20 @@ Drain(n) ==
                  /\ heads' = [heads EXCEPT ![n] = {m}]
                  /\ base' = [base EXCEPT ![n] = m]
                  /\ UNCHANGED <<held, written, ran>>
+        \* Under the refresh fix, a root in a head's history adds nothing.
+        ELSE IF covered /\ \E a \in AncSet(n, H) : a.root = r
+          THEN UNCHANGED <<held, heads, written, ran, base>>
         \* No match: run the query and lens and write a new version.
         ELSE Record(n, V(r, P))
+
+\* The drain of maintainer n, once something is owed. For an All-scope view
+\* this is the refresh that follows a change of n's documents.
+Drain(n) == /\ owed[n]
+            /\ Run(n, Scope = "All" /\ RefreshRule # "Always")
+
+\* A user's refresh on maintainer n, at any time, with nothing owed.
+Refresh(n) == /\ RefreshRule # "None"
+              /\ Run(n, RefreshRule = "Included")
 
 \* Delivery: node n admits a version some node wrote. Under the fix, a
 \* maintainer left with a head whose root differs from its own owes a drain.
@@ -424,7 +467,8 @@ Deliver(n, v) ==
      \* own root owes nothing: its writer held n's writes (the precondition),
      \* so n has nothing to add. Exact only under "Heads", where a root names
      \* writes and never comes back.
-     /\ owed' = IF /\ AdmitDrains /\ n \in Maintainers
+     \* An All-scope view owes nothing on admission (#3647 option a).
+     /\ owed' = IF /\ Scope = "Single" /\ AdmitDrains /\ n \in Maintainers
                    /\ \E h \in nh : /\ h.root # Cur(n)
                                    /\ (AdmitRule = "Included" =>
                                          ~\E a \in {h} \cup AncAt(n, h) : a.root = Cur(n))
@@ -465,7 +509,7 @@ Next ==
   \/ \E n \in Nodes, d \in Docs, x \in Vals : SourceWrite(n, d, x)
   \/ \E a, b \in Nodes : SyncDoc(a, b)
   \/ \E n, m \in Nodes, d \in Docs : Fetch(n, m, d)
-  \/ \E n \in Nodes : Drain(n) \/ StaleDrop(n)
+  \/ \E n \in Nodes : Drain(n) \/ StaleDrop(n) \/ Refresh(n)
   \/ \E n \in Nodes, v \in written : Deliver(n, v)
 
 \* The whole behaviour.
@@ -473,7 +517,8 @@ Spec == Init /\ [][Next]_vars
 
 \* Every step but a source write is taken once it stays possible: a drain
 \* owed, a version to deliver, a document to sync or fetch, a stale drop.
-\* Source writes are bounded by MaxWrites, so they stop.
+\* Source writes are bounded by MaxWrites, so they stop. A refresh with
+\* nothing owed is the user's choice, so nothing forces it.
 Fairness ==
   /\ \A n \in Nodes : WF_vars(Drain(n)) /\ WF_vars(StaleDrop(n))
   /\ \A n \in Nodes : WF_vars(\E v \in written : Deliver(n, v))
