@@ -118,6 +118,7 @@ impl DocFetcher for Recording {
         _collection_name: &str,
         _index_name: &str,
         _prefixes: &[Vec<NormalValue>],
+        _limit: Option<u64>,
     ) -> Result<Option<Vec<Vec<IndexEntryValues>>>> {
         self.note("index_prefix_entries");
         Ok(Some(Vec::new()))
@@ -352,7 +353,7 @@ fn a_guarded_read_of_an_undecided_collection_never_reaches_the_fetcher() {
         );
         assert_refused(scoped.get_by_field_value("B", "name", "x").await);
         assert_refused(scoped.get_by_index_scan("B", &params()).await);
-        assert_refused(scoped.index_prefix_entries("B", "idx", &[]).await);
+        assert_refused(scoped.index_prefix_entries("B", "idx", &[], None).await);
         assert_refused(scoped.index_entries_outside("B", "idx", &known, 10).await);
         assert_refused(
             scoped

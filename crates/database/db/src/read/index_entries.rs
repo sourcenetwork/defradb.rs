@@ -18,8 +18,16 @@ use crate::index::IndexManager;
 /// How many entries a scan reads before it lets other tasks run.
 const YIELD_EVERY: u32 = 256;
 
-/// The entries of `index_name` under each of `prefixes`, with their indexed
-/// values, all read from one index handle.
+/// Which entries a prefix read wants: those of `index_name` under each of
+/// `prefixes`, at most `limit` in all.
+pub(crate) struct PrefixRead<'a> {
+    pub(crate) index_name: &'a str,
+    pub(crate) prefixes: &'a [Vec<NormalValue>],
+    pub(crate) limit: Option<u64>,
+}
+
+/// The entries `read` names, with their indexed values, all read from one
+/// index handle.
 /// `None` when a reindex is owed, so the caller reads the documents instead.
 pub(crate) async fn prefix_entries(
     index_manager: &IndexManager,
@@ -27,9 +35,13 @@ pub(crate) async fn prefix_entries(
     systemstore: &NamespaceView,
     lens_store: Option<&Arc<dyn TransformStore>>,
     collection: &Collection,
-    index_name: &str,
-    prefixes: &[Vec<NormalValue>],
+    read: PrefixRead<'_>,
 ) -> query::error::Result<Option<Vec<Vec<IndexEntryValues>>>> {
+    let PrefixRead {
+        index_name,
+        prefixes,
+        limit,
+    } = read;
     let Some(index) = readable(
         index_manager,
         datastore,
@@ -42,16 +54,27 @@ pub(crate) async fn prefix_entries(
     else {
         return Ok(None);
     };
+    let failed = |e| QueryError::execution(format!("index iteration error: {e}"));
     let mut found = Vec::with_capacity(prefixes.len());
+    // The limit spans every prefix, so a full earlier prefix leaves the rest empty.
+    let mut remaining = limit.unwrap_or(u64::MAX);
     for prefix in prefixes {
-        let entries = index
-            .scan_prefix(datastore, prefix, false)
-            .await
-            .map_err(|e| index_read_query_error(e, Some("index error")))?
-            .collect_all()
-            .await
-            .map_err(|e| QueryError::execution(format!("index iteration error: {e}")))?;
-        found.push(entries.into_iter().map(values_of).collect());
+        let mut entries = Vec::new();
+        if remaining > 0 {
+            let mut iter = index
+                .scan_prefix(datastore, prefix, false)
+                .await
+                .map_err(|e| index_read_query_error(e, Some("index error")))?;
+            while remaining > 0 {
+                let Some(entry) = iter.next().await.map_err(failed)? else {
+                    break;
+                };
+                entries.push(values_of(entry));
+                remaining -= 1;
+            }
+            iter.close().await.map_err(failed)?;
+        }
+        found.push(entries);
     }
     Ok(Some(found))
 }

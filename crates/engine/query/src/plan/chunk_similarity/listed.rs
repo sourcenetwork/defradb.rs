@@ -205,7 +205,7 @@ async fn page_chunks(
             .map(|parent| vec![NormalValue::String(parent.to_string())])
             .collect();
         if let Some(found) = fetcher
-            .index_prefix_entries(&target.chunks, index, &prefixes)
+            .index_prefix_entries(&target.chunks, index, &prefixes, None)
             .await?
         {
             reads.index_lookups += 1;

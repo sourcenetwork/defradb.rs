@@ -53,7 +53,7 @@ use crate::fetcher::{
     AnchoredDocument, CommitsQueryOptions, DocFetcher, DocumentArrivalOptions, DocumentArrivalPage,
     DocumentReader, DocumentUpdateOptions, DocumentUpdatePage, FetchByIdsResult, HistoricalAnchor,
     IndexEntryValues, IndexScanEntry, IndexScanResult, JsonConflict, JsonConflictOptions,
-    RawDocStream, VectorCandidates,
+    RawDocStream, VectorCandidates, VectorSearchOptions,
 };
 use crate::planner::index_selection::IndexScanParams;
 
@@ -488,10 +488,11 @@ impl DocFetcher for ScopedFetcher {
         collection_name: &str,
         index_name: &str,
         prefixes: &[Vec<NormalValue>],
+        limit: Option<u64>,
     ) -> Result<Option<Vec<Vec<IndexEntryValues>>>> {
         self.allowed(collection_name)?;
         self.inner
-            .index_prefix_entries(collection_name, index_name, prefixes)
+            .index_prefix_entries(collection_name, index_name, prefixes, limit)
             .await
     }
 
@@ -564,6 +565,24 @@ impl DocFetcher for ScopedFetcher {
         self.inner
             .vector_search(collection_name, index_id, query_vector, k, effort)
             .await
+    }
+
+    async fn vector_search_with_options(
+        &self,
+        collection_name: &str,
+        index_id: u32,
+        query_vector: &[f64],
+        k: usize,
+        options: VectorSearchOptions<'_>,
+    ) -> Result<VectorCandidates> {
+        self.allowed(collection_name)?;
+        self.inner
+            .vector_search_with_options(collection_name, index_id, query_vector, k, options)
+            .await
+    }
+
+    fn supports_vector_search_excluding(&self) -> bool {
+        self.inner.supports_vector_search_excluding()
     }
 
     fn supports_vector_search(&self) -> bool {

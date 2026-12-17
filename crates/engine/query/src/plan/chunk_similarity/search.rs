@@ -2,14 +2,14 @@
 
 use async_trait::async_trait;
 use defra_core::thread_bounds::MaybeSendSync;
-use document::Document;
+use document::{Document, NormalValue};
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use tracing::debug;
 
-use super::best::{best_per_parent, top_with_ties};
+use super::best::{best_per_parent, passed_kth, top_with_ties};
 use super::listed::{drain, rest_of, Held, Rest};
 use super::target::{ChunkTarget, Reads};
-use super::widen::{Candidates, GaveUp, Widened, Widening};
+use super::widen::{Candidates, GaveUp, Taken, Widened, Widening};
 use crate::error::Result;
 use crate::fetcher::DocFetcher;
 use crate::plan::chunk_parent::{chunk_parent_id, verified_hash};
@@ -82,6 +82,7 @@ impl ChunkSearch<'_> {
             held: RapidHashMap::new(),
             reads: Reads::default(),
             seen: RapidHashSet::new(),
+            placed: Vec::new(),
             dropped: Dropped::default(),
         };
         let Widened { searches, gave_up } = Widening {
@@ -90,6 +91,7 @@ impl ChunkSearch<'_> {
             index_id: self.index_id,
             vector: &self.target.vector,
             k: self.k,
+            source_index: self.target.source_index.as_deref(),
         }
         .run(&mut found)
         .await?;
@@ -142,6 +144,8 @@ struct Found<'a, C> {
     reads: Reads,
     /// Every chunk the index returned.
     seen: RapidHashSet<u64>,
+    /// The parents the chunks of the last batch put on the page.
+    placed: Vec<String>,
     dropped: Dropped,
 }
 
@@ -233,11 +237,13 @@ impl<C> Candidates for Found<'_, C>
 where
     C: ParentCheck,
 {
-    async fn take(&mut self, fresh: &[u64]) -> Result<usize> {
+    async fn take(&mut self, fresh: &[u64]) -> Result<Taken> {
         let target = self.search.target;
         self.seen.extend(fresh);
+        let batch_start = self.hits.len();
         let chunks = self.read_chunks(fresh).await?;
         self.decide_parents(&chunks).await?;
+        self.placed.clear();
         for chunk in &chunks {
             let accepted = match (chunk_parent_id(chunk), verified_hash(chunk)) {
                 (Some(parent), Some(hash)) => self
@@ -261,16 +267,64 @@ where
                 continue;
             };
             self.hits.push((parent.to_string(), score));
-            self.held
-                .entry(parent.to_string())
-                .or_default()
+            let copies = self.held.entry(parent.to_string()).or_default();
+            if copies.is_empty() {
+                self.placed.push(parent.to_string());
+            }
+            copies
                 .entry(hash.to_string())
                 .and_modify(|held| held.add(score))
                 .or_insert_with(|| Held::new(score));
         }
         self.best = best_per_parent(self.hits.iter().cloned());
         debug!(chunks = %target.chunks, dropped = ?self.dropped, "chunks that ranked nothing");
-        Ok(self.best.len())
+        Ok(Taken {
+            results: self.best.len(),
+            settled: passed_kth(&self.best, &self.hits[batch_start..], self.search.k),
+        })
+    }
+
+    async fn skip(&mut self, remaining: usize) -> Result<Option<RapidHashSet<u64>>> {
+        let Some(index) = &self.search.target.source_index else {
+            return Ok(None);
+        };
+        if remaining == 0 {
+            return Ok(None);
+        }
+        if self.placed.is_empty() {
+            return Ok(Some(RapidHashSet::new()));
+        }
+        let prefixes: Vec<_> = self
+            .placed
+            .iter()
+            .map(|parent| vec![NormalValue::String(parent.clone())])
+            .collect();
+        let Some(entries) = self
+            .search
+            .fetcher
+            .index_prefix_entries(
+                &self.search.target.chunks,
+                index,
+                &prefixes,
+                Some(remaining as u64),
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        self.reads.index_lookups += 1;
+        // A lookup that filled its limit may have left the chunks of these
+        // parents unlisted: a scoped search would return them again.
+        if entries.iter().map(Vec::len).sum::<usize>() >= remaining {
+            return Ok(None);
+        }
+        Ok(Some(
+            entries
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.doc_short_id)
+                .collect(),
+        ))
     }
 }
 

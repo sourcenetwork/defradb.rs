@@ -1,4 +1,4 @@
-use super::{best_per_parent, top_with_ties};
+use super::{best_per_parent, passed_kth, top_with_ties};
 
 fn hit(parent: &str, score: f64) -> (String, f64) {
     (parent.to_string(), score)
@@ -40,4 +40,17 @@ fn a_top_no_longer_than_k_keeps_everything() {
 fn a_nan_score_keeps_every_parent() {
     let best = vec![hit("a", f64::NAN), hit("b", 0.9), hit("c", 0.1)];
     assert_eq!(top_with_ties(best, 1).len(), 3);
+}
+
+#[test]
+fn only_a_hit_below_the_kth_passes_it() {
+    let best = vec![hit("a", 0.9), hit("b", 0.7), hit("c", 0.7)];
+    assert!(!passed_kth(&best, &[hit("c", 0.7)], 2));
+    assert!(passed_kth(&best, &[hit("c", 0.7), hit("d", 0.6)], 2));
+}
+
+#[test]
+fn fewer_than_k_parents_never_pass_the_kth() {
+    let best = vec![hit("a", 0.9)];
+    assert!(!passed_kth(&best, &[hit("b", 0.1)], 2));
 }
