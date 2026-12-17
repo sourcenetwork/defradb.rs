@@ -24,7 +24,7 @@ pub use catalog::{
     catalog_classification, catalog_shape, is_system_catalog_query, CatalogPlan, CatalogQuery,
     CatalogStatement, Cell,
 };
-pub use params::{count_params, is_transaction_control, substitute_params};
+pub use params::{count_params, is_abort_transaction, is_transaction_control, substitute_params};
 pub(crate) use params::{extract_table_from_set_expr, statement_table};
 
 /// Map of field name → scalar kind, used for schema-aware type coercion.
@@ -213,6 +213,12 @@ pub fn sql_to_graphql_typed(
 }
 
 pub(crate) fn parse_statement(sql: &str) -> crate::Result<Statement> {
+    if is_abort_transaction(sql) {
+        return Ok(Statement::Rollback {
+            chain: false,
+            savepoint: None,
+        });
+    }
     Parser::parse_sql(&PostgreSqlDialect {}, sql)
         .map_err(|e| PgCompatError::SqlParse(e.to_string()))?
         .into_iter()

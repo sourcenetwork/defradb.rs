@@ -11,7 +11,7 @@ use outcome::Result;
 fn pinc_uses_the_application_keyring_identity_after_restart() -> Result<()> {
     edge::testing::edge()
         .block_on(async {
-            use crypto::{Key, PrivateKey};
+            use crypto::Key;
             use defra_node::PincConfig;
 
             let dir = tempfile::tempdir()?;
@@ -21,7 +21,10 @@ fn pinc_uses_the_application_keyring_identity_after_restart() -> Result<()> {
             )?);
             let key = crypto::generate_ed25519()?;
             keyring.set(keyring::PEER_KEY, key.raw())?;
-            let expected = hex::encode(key.public_key().raw());
+            let seed: [u8; 32] = key.raw()[..32].try_into()?;
+            let expected = defra_pinc::peer_id_from_seed(&seed)
+                .map_err(|error| error.to_string())?
+                .to_string();
             for _ in 0..2 {
                 let node = NodeBuilder::default()
                     .data_path(dir.path().join("node"))

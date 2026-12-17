@@ -349,6 +349,29 @@ fn begin_commit_discard() {
     assert_eq!(sql_to_graphql("ROLLBACK").unwrap(), SqlStatement::Rollback);
 }
 
+#[test]
+fn abort_rolls_back_and_lookalikes_are_not_transaction_control() {
+    for sql in ["ABORT", " abort ", "ABORT;", "/* comment */ ABORT ;"] {
+        assert!(is_transaction_control(sql), "{sql}");
+        assert_eq!(
+            sql_to_graphql(sql).unwrap(),
+            SqlStatement::Rollback,
+            "{sql}"
+        );
+    }
+
+    for sql in [
+        r#""ABORT""#,
+        "'ABORT'",
+        "ABORTED",
+        "SELECT 'ABORT'",
+        r#"SELECT "ABORT" FROM User"#,
+        "SELECT 1; ABORT",
+    ] {
+        assert!(!is_transaction_control(sql), "{sql}");
+    }
+}
+
 // ── Parameter substitution tests ──
 
 #[test]

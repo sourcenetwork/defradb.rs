@@ -1,6 +1,9 @@
 use std::ops::Range;
 
 use sqlparser::ast::{FromTable, SetExpr, Statement, TableObject};
+use sqlparser::dialect::PostgreSqlDialect;
+use sqlparser::keywords::Keyword;
+use sqlparser::tokenizer::{Token, Tokenizer};
 
 use super::{extract_table_name, object_name_to_string};
 use crate::error::PgCompatError;
@@ -298,4 +301,20 @@ pub fn is_transaction_control(sql: &str) -> bool {
         || upper.starts_with("START TRANSACTION")
         || upper.starts_with("COMMIT")
         || upper.starts_with("ROLLBACK")
+        || is_abort_transaction(sql)
+}
+
+/// Whether `sql` is exactly the top-level `ABORT` transaction command.
+pub fn is_abort_transaction(sql: &str) -> bool {
+    let Ok(tokens) = Tokenizer::new(&PostgreSqlDialect {}, sql).tokenize() else {
+        return false;
+    };
+    let mut tokens = tokens
+        .into_iter()
+        .filter(|token| !matches!(token, Token::Whitespace(_)));
+    let command = matches!(
+        tokens.next(),
+        Some(Token::Word(word)) if word.quote_style.is_none() && word.keyword == Keyword::ABORT
+    );
+    command && matches!(tokens.next(), None | Some(Token::SemiColon)) && tokens.next().is_none()
 }

@@ -83,6 +83,19 @@ impl DocFetcher for PreparationFetcher<'_> {
             .await
     }
 
+    /// Storage does not hold the documents an earlier statement staged
+    /// here, so a shadowed collection has no candidate read.
+    async fn get_candidates_by_ids(
+        &self,
+        collection: &str,
+        ids: &[String],
+    ) -> Result<Option<Vec<Document>>> {
+        if self.shadows(collection) {
+            return Ok(None);
+        }
+        self.base.get_candidates_by_ids(collection, ids).await
+    }
+
     async fn stream_by_doc_short_ids(
         &self,
         collection: &str,
