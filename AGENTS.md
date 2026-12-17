@@ -539,11 +539,13 @@ How a PR reaches main, stacks included, is "Getting a Change to Main"; these rul
 - A PR labelled `DO NOT MERGE` never goes into a stack or the merge queue; check the label when picking
   the PR and again right before its stack is pushed.
 - A PR labelled `human review` goes into a stack only after a person has actually reviewed it.
-- A fix a stack needs goes into the commit of the PR it belongs to, never a separate commit or PR, and a
-  comment on that PR says what changed. A PR whose own diff moved that way is reviewed again before the
-  stack is queued.
-- Don't rebase an approved PR onto main by hand unless it conflicts: stacking rebases it anyway, and a
-  rebase alone leaves the PR's own diff unchanged.
+- Stacks are merge-based: main is merged into the bottom PR and each branch into the one above it, with
+  plain pushes. A PR branch is never squashed, amended or force-pushed; the queue squashes each PR on merge.
+- A fix a stack needs is a new commit on the PR it belongs to, then merged up through the PRs above it, and a
+  comment on that PR says what changed. A merge-up moves every head above it: a PR whose own diff changed
+  needs a fresh approval before the stack is queued.
+- A failed queue run can name the lowest entry while the failure is in the combined tree: read the top
+  entry's run before blaming a PR.
 - Keep CI on a PR to what answers a question: a `ci:full` or `ci:<job>` label only when asked for, or to
   find the PR that broke an ejected stack, never a rerun or repeated push just to see a run pass.
 
