@@ -979,7 +979,8 @@ jobs:
     needs: ci-scope
     if: ${{ !cancelled() && !failure() && fromJson(needs.ci-scope.outputs.run).lean }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
-    timeout-minutes: 20
+    # TLC takes ~14 min; a cold conformance build adds ~5.5 min (#4382).
+    timeout-minutes: 30
     env:
       DEFRA_REQUIRE_LAKE: '1'
     steps:
