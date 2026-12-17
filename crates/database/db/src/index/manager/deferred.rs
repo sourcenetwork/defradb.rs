@@ -9,7 +9,7 @@ use schema::{CollectionVersion, IndexDescription};
 use storage::keys::{index_pending_log, index_position_key};
 
 use super::{IndexManager, IndexType};
-use crate::index::deferred::{decode_record, encode_record, target, Frame};
+use crate::index::deferred::{encode_record, target, Frame};
 use crate::index::error::{Error, Result};
 
 impl IndexManager {
@@ -85,6 +85,41 @@ impl IndexManager {
             .map_err(Error::Storage)
     }
 
+    /// Both the read overlay and the drain move a deferred document from
+    /// its recorded keys. Only a legacy field needs those keys decoded.
+    pub(crate) fn live_entry_keys(
+        &self,
+        index: &IndexType,
+        doc_short_id: u64,
+        doc: &document::Document,
+        schema: &CollectionVersion,
+        frame: &Frame<'_>,
+        recorded: &[Vec<u8>],
+    ) -> Result<Vec<Vec<u8>>> {
+        let desc = index.description();
+        let values = match self.extract_index_values(doc, desc, schema) {
+            Err(Error::Document(document::Error::StoredJsonTooDeep)) if !recorded.is_empty() => {
+                let mut old = Vec::with_capacity(recorded.len());
+                for mut bytes in recorded.iter().filter_map(|key| frame.values(key)) {
+                    let mut row = Vec::with_capacity(desc.fields.len());
+                    for field in &desc.fields {
+                        let (rest, value) = storage::field_value::decode_field_value(
+                            bytes,
+                            field.descending,
+                            &schema::FieldKind::blob(),
+                        )?;
+                        row.push(value);
+                        bytes = rest;
+                    }
+                    old.push(row);
+                }
+                Self::carry_index_values(doc, desc, schema, &old)?
+            }
+            result => result?,
+        };
+        Self::entry_keys(index, doc_short_id, &values)
+    }
+
     /// Writes a document's entries and its position record. Only a writer
     /// that knows nothing else holds them may: a create, or a backfill that
     /// found no record.
@@ -145,15 +180,12 @@ impl IndexManager {
             self.collection_short_id,
             index.description().id,
         );
-        let old = Self::recorded(
-            &Frame::new(&prefix, doc_short_id),
+        let old = Frame::new(&prefix, doc_short_id).recorded(
             datastore.get_parts(&record, &[]).await?.as_deref(),
+            index.description(),
         )?;
         let new = Self::entry_keys(index, doc_short_id, value_sets)?;
-        for key in old
-            .iter()
-            .filter(|key| key.starts_with(&prefix) && !new.contains(key))
-        {
+        for key in old.iter().filter(|key| !new.contains(key)) {
             datastore.delete(key).await?;
         }
         self.place_with_prefix(datastore, index, doc_short_id, value_sets, &prefix)
@@ -179,10 +211,5 @@ impl IndexManager {
             return Ok(());
         }
         self.place(datastore, index, doc_short_id, value_sets).await
-    }
-
-    /// The entry keys a position record of the document `frame` frames names.
-    pub(crate) fn recorded(frame: &Frame<'_>, bytes: Option<&[u8]>) -> Result<Vec<Vec<u8>>> {
-        bytes.map_or(Ok(Vec::new()), |bytes| decode_record(frame, bytes))
     }
 }

@@ -61,7 +61,7 @@ fn indexes(version: &CollectionVersion) -> crate::Result<Vec<IndexDef>> {
     }
     for index in &version.fulltext_indexes {
         defs.push(IndexDef {
-            name: index.field_name.clone(),
+            name: crate::index::fulltext_index_name(&index.field_name),
             unique: false,
             fields: vec![IndexField {
                 name: index.field_name.clone(),

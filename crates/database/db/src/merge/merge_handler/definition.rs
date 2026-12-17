@@ -374,12 +374,11 @@ where
             if let Some(error) = self.chunk_parent_error(&systemstore, &schema).await? {
                 return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
             }
-            schema.root_id = crate::collection::ensure_persisted_collection_short_id(
-                &systemstore,
-                &collection_id,
-            )
-            .await
-            .map_err(MergeError::Database)?;
+            schema.root_id = self
+                .db
+                .ensure_persisted_collection_short_id(&systemstore, &collection_id)
+                .await
+                .map_err(MergeError::Database)?;
 
             crate::collection::parts::prepare(self.db.store().as_ref(), &systemstore, &schema)
                 .await

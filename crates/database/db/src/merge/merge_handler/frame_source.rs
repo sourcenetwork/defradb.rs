@@ -77,7 +77,7 @@ where
             FrameSource::Root(block, payload) => return Ok(Some((block, payload))),
             FrameSource::Parent { child_cid } => child_cid,
         };
-        let data = match self.blockstore.get(cid).await {
+        let data = match self.cached_block_bytes(cid).await {
             Ok(Some(data)) => data,
             Ok(None) if metadata.is_restore => {
                 return Err(MergeError::RestoreMissingParent(Box::new((

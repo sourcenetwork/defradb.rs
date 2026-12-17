@@ -40,7 +40,7 @@
 \*   - a change committing for a caller some target refused.
 \*
 \* Rust: crates/database/db/src/collection/ops/version.rs
-\* DB::delete_collection_versions_batch_with_txn (the deletion set is expanded
+\* DeleteVersions::delete_selected_versions (the deletion set is expanded
 \* with `chunk_versions_to_add` and authorized as a whole before a version is
 \* deleted), DB::delete_collection_version_as,
 \* DB::delete_collection_versions_batch_as; crates/database/db/src/collection/ops/delete.rs

@@ -375,6 +375,9 @@ pub enum Error {
     /// The caller's per-start peer key is not an Ed25519 private key.
     #[error("invalid p2p private key: {0}")]
     InvalidStartPeerKey(String),
+    /// A genesis readers list is not a list of `Collection=field` pairs.
+    #[error("genesis readers: {0}")]
+    InvalidGenesisReaders(String),
     /// The store holds a plaintext peer key, which a keyring cannot take over.
     #[cfg(feature = "p2p")]
     #[error("plaintext peerstore /p2p/local-peer-key requires explicit keyring migration")]

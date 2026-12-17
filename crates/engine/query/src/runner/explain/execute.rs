@@ -290,12 +290,18 @@ where
             .iter()
             .any(|f| matches!(f, Requestable::Similarity(_)));
 
+        let has_fulltext_search = select
+            .fields
+            .iter()
+            .any(|f| matches!(f, Requestable::FullTextSearch(_)));
+
         if can_use_index
             || has_relation_aggregates
             || has_nested
             || filter_has_relations
             || order_has_relations
             || has_similarity
+            || has_fulltext_search
             || collection.chunk_of.is_some()
         {
             // Use Planner path for index-based queries, relation aggregates,
@@ -309,6 +315,12 @@ where
             let collections: Vec<CollectionVersion> =
                 collections_map.values().map(|c| (**c).clone()).collect();
 
+            // The plan scores BM25 through these, so an explain that skipped
+            // them would report a plan whose scores are all zero.
+            let fts_scores = self
+                .precompute_fulltext_scores(select, fetcher, &collections_map)
+                .await?;
+
             let mut planner = Planner::new(collections)
                 .with_query_limits(self.query_limits)
                 .with_fetcher(Arc::new(fetcher_arc))
@@ -320,6 +332,9 @@ where
                 .with_retry_inputs(self.retry_inputs.clone())
                 .with_chunk_cut_cache(self.chunk_cuts.clone())
                 .with_index_estimates(index_estimates);
+            if !fts_scores.is_empty() {
+                planner = planner.with_fts_scores(fts_scores);
+            }
             if let Some(ref lens_store) = self.lens_store {
                 planner = planner.with_lens_store(lens_store.clone());
             }
