@@ -338,6 +338,21 @@ mod tests {
     }
 
     #[test]
+    fn the_chain_media_type_is_read_case_insensitively_with_parameters() {
+        assert!(is_chain_content_type(CHAIN_CONTENT_TYPE));
+        assert!(is_chain_content_type(
+            "APPLICATION/VND.DEFRADB.BACKUP-CHAIN"
+        ));
+        assert!(is_chain_content_type(
+            "Application/Vnd.Defradb.Backup-Chain; charset=utf-8"
+        ));
+        assert!(!is_chain_content_type(
+            "application/vnd.defradb.backup-chain-extra"
+        ));
+        assert!(!is_chain_content_type("application/json"));
+    }
+
+    #[test]
     #[mantra_macros::req_test("defra.backup.car.import.size")]
     fn an_import_under_a_cap_declares_a_length_within_it() {
         let cap = ImportLimits {
