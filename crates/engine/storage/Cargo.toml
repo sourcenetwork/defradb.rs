@@ -76,7 +76,7 @@ uuid = { workspace = true, features = ["v4", "js"] }
 
 [build-dependencies]
 deunicode = "1.6"
-stop-words = { version = "0.9", default-features = false, features = ["nltk"] }
+stop-words = { version = "0.10", default-features = false, features = ["nltk"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Catches a panicking post-commit hook; the conformance suite joins its tasks.
