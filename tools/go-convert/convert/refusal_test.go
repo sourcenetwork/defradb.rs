@@ -1,6 +1,7 @@
 package convert_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,6 +179,7 @@ func TestAnAutoEmbeddingStoreIsRefused(t *testing.T) {
 	embedding.Name = "Book"
 	embedding.VectorEmbeddings = []client.VectorEmbeddingDescription{{
 		FieldName: "summary",
+		Fields:    []string{"title"},
 	}}
 	writeVersion(t, root, embedding)
 
@@ -190,10 +192,102 @@ func TestAnAutoEmbeddingStoreIsRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("a store holding a collection with automatic embeddings converted")
 	}
-	for _, want := range []string{"Book", "embedding vectors"} {
+	for _, want := range []string{"Book", "summary", "title", "embedding vectors"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refusal does not say %q: %v", want, err)
 		}
+	}
+}
+
+// TestASecondaryRelationStoreIsRefused requires a store holding a collection
+// with a relation's secondary side to be refused by name: Go saves no
+// definition block for that side, so a restored collection would lose the
+// field and the reverse side of its relation.
+func TestASecondaryRelationStoreIsRefused(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "plain")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+
+	author := plainVersion(t, root)
+	author.Name = "Author"
+	author.Fields = append(author.Fields, client.CollectionFieldDescription{
+		Name:         "books",
+		Kind:         &client.CollectionKind{CollectionID: author.CollectionID, Array: true},
+		Typ:          client.LWW_REGISTER,
+		RelationName: immutable.Some("book_author"),
+		IsPrimary:    false,
+	})
+	writeVersion(t, root, author)
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+	_, err = convert.Run(s, discard{}, convert.Options{})
+	if err == nil {
+		t.Fatal("a store holding a secondary relation field converted")
+	}
+	for _, want := range []string{"Author", "books", "secondary relation"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal does not say %q: %v", want, err)
+		}
+	}
+}
+
+// TestWriteFileRefusesAPathInsideTheStore requires a backup destination inside
+// the source node's root, directly or through a symlinked directory, to be
+// refused before anything is written: an archive renamed over a store file
+// such as Badger's MANIFEST would change the read-only source store.
+func TestWriteFileRefusesAPathInsideTheStore(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "plain")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+
+	dataDir := filepath.Join(root, "data")
+	manifest := filepath.Join(dataDir, "MANIFEST")
+	before, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatalf("read the fixture's manifest: %v", err)
+	}
+
+	refused := func(path string) {
+		t.Helper()
+		if _, err := convert.WriteFile(path, s, convert.Options{Created: fixtureCreated}); err == nil {
+			t.Fatalf("a backup inside the source store was written to %s", path)
+		} else if !strings.Contains(err.Error(), "inside the source store") {
+			t.Fatalf("the refusal for %s does not say why: %v", path, err)
+		}
+	}
+
+	refused(manifest)
+	after, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatalf("read the manifest after the refusal: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("a refused write changed the store's manifest")
+	}
+
+	link := filepath.Join(t.TempDir(), "store-data-link")
+	if err := os.Symlink(dataDir, link); err != nil {
+		t.Fatalf("link to the store data directory: %v", err)
+	}
+	viaLink := filepath.Join(link, "backup.car")
+	refused(viaLink)
+	if _, err := os.Stat(filepath.Join(dataDir, "backup.car")); !os.IsNotExist(err) {
+		t.Fatalf("a failed write through a symlink left a file in the store: %v", err)
+	}
+
+	outside := filepath.Join(t.TempDir(), "backup.car")
+	if _, err := convert.WriteFile(outside, s, convert.Options{Created: fixtureCreated}); err != nil {
+		t.Fatalf("a backup outside the source store was refused: %v", err)
 	}
 }
 

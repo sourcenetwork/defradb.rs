@@ -33,6 +33,9 @@
 #              cannot set a chunk size, so this one runs cmd/go-fixture-node.
 #   migrated   a collection with a lens migration, and a vector index: the two
 #              things a store's blocks alone do not carry.
+#   secondary  a one-sided relation whose secondary field Go stores only on
+#              the node and no definition block carries; archived with the
+#              refusal it gave, and no store.car.
 #   policied   a store with a policied collection, which the converter must
 #              refuse until phase 3 carries a policy's body (#4198); archived
 #              with the refusal it gave, and no store.car.
@@ -41,7 +44,7 @@ set -euo pipefail
 
 tool_dir="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$tool_dir/../.." && pwd)"
-if [[ $# -gt 0 && "${1:0:1}" != "-" && ! "$1" =~ ^(encrypted|plain|chunked|migrated|policied)$ ]]; then
+if [[ $# -gt 0 && "${1:0:1}" != "-" && ! "$1" =~ ^(encrypted|plain|chunked|migrated|secondary|policied)$ ]]; then
     out="$1"
     shift
 else
@@ -271,6 +274,24 @@ expected() {
         "$root/collections.json" > "$out"
 }
 
+# A store with a one-sided relation: Go stores the secondary side only on the
+# node and no definition block carries it, so the converter refuses it.
+fill_secondary() {
+    local root="$1"
+    cli collection add '
+        type Author {
+            name: String
+            books: [Book]
+        }
+
+        type Book {
+            title: String
+            author: Author @primary
+        }
+    ' >/dev/null
+    cli collection describe > "$root/collections.json"
+}
+
 # A store with a policied collection: phase 1 refuses it, since it carries the
 # policy reference but not the body (see issue #4198).
 fill_policied() {
@@ -341,10 +362,13 @@ fixture() {
         "$(du -h "$out/$name/store.car" | cut -f1) backup"
 }
 
-# fixture_refused <name> <fill>: a node the converter must refuse, archived with
-# the refusal it must give. No store.car is written.
+# fixture_refused <name> <fill> [<want>...]: a node the converter must refuse,
+# archived with the refusal it must give. The refusal must name each <want>;
+# with none, it must name the policied fixture's collection, policy and phase.
+# No store.car is written.
 fixture_refused() {
-    local name="$1" fill_fn="$2"
+    local name="$1" fill_fn="$2"; shift 2
+    local wants=("$@")
     local work="$out/.work-$name"
     rm -rf "$work" "$out/$name"
     mkdir -p "$work"
@@ -357,9 +381,12 @@ fixture_refused() {
     mkdir -p "$out/$name"
     printf '%s\n' "$secret" > "$out/$name/secret"
     # What the refusal must name, read before the describe goes.
-    local policied_policy
-    policied_policy="$(jq -r '.[] | select(.Name == "Article") | .Policy.ID' \
-        "$work/collections.json" 2>/dev/null || true)"
+    if [[ ${#wants[@]} -eq 0 ]]; then
+        local policied_policy
+        policied_policy="$(jq -r '.[] | select(.Name == "Article") | .Policy.ID' \
+            "$work/collections.json" 2>/dev/null || true)"
+        wants=(Article "$policied_policy" "#4198")
+    fi
     rm -f "$work/collections.json"
     tar -C "$work" --exclude=./collections.json -cf - . |
         zstd -q -19 -o "$out/$name/node.tar.zst"
@@ -377,11 +404,10 @@ fixture_refused() {
     sed 's/^error: //' "$out/$name/refusal.txt.raw" > "$out/$name/refusal.txt"
     rm -f "$out/$name/refusal.txt.raw" "$out/$name/store.car"
     # A refusal naming something else reads as a successful generation and
-    # fails only in the Rust test: the generator says so itself, naming the
-    # policied collection, its policy and the phase that carries its body.
-    local refused
+    # fails only in the Rust test: the generator says so itself.
+    local refused want
     refused="$(cat "$out/$name/refusal.txt")"
-    for want in Article "$policied_policy" "#4198"; do
+    for want in "${wants[@]}"; do
         if [[ -z "$want" || "$refused" != *"$want"* ]]; then
             printf 'error: the %s fixture was refused without naming %s: %s\n' \
                 "$name" "${want:-its collection policy}" "$refused" >&2
@@ -394,7 +420,7 @@ fixture_refused() {
 
 mkdir -p "$out"
 names=("$@")
-if [[ ${#names[@]} -eq 0 ]]; then names=(encrypted plain chunked migrated policied); fi
+if [[ ${#names[@]} -eq 0 ]]; then names=(encrypted plain chunked migrated secondary policied); fi
 
 for name in "${names[@]}"; do
     case "$name" in
@@ -402,6 +428,7 @@ for name in "${names[@]}"; do
         plain) fixture "$name" --no-encryption --no-searchable-encryption ;;
         chunked) fixture "$name" --chunked ;;
         migrated) fixture "$name" fill_migrated ;;
+        secondary) fixture_refused "$name" fill_secondary Author books "secondary relation" ;;
         policied) fixture_refused "$name" fill_policied ;;
         *) echo "error: unknown fixture $name" >&2; exit 1 ;;
     esac

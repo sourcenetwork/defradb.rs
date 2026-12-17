@@ -37,6 +37,7 @@ var ErrNeedsReplay = errors.New("the Go store was not closed cleanly")
 type Store struct {
 	db   *badger.DB
 	keys keyring.Keyring
+	root string
 }
 
 // Open opens the Go node whose root directory is root.
@@ -89,7 +90,7 @@ func Open(root string) (*Store, error) {
 		}
 		return nil, fmt.Errorf("open %s read-only: %w", dataDir, err)
 	}
-	return &Store{db: db, keys: keys}, nil
+	return &Store{db: db, keys: keys, root: root}, nil
 }
 
 func openKeyring(root string) (keyring.Keyring, error) {
@@ -120,6 +121,9 @@ func isReplayRefusal(err error) bool {
 	return errors.Is(err, badger.ErrTruncateNeeded) ||
 		strings.Contains(err.Error(), "Log truncate required")
 }
+
+// Root returns the node root the store was opened from.
+func (s *Store) Root() string { return s.root }
 
 // Close releases the store's lock.
 func (s *Store) Close() error { return s.db.Close() }

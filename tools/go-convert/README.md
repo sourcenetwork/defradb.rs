@@ -22,15 +22,19 @@ the blocks of the wasm it runs, so reads through the migration still migrate.
 Documents are not carried: moving them is the phase that follows.
 
 A store holding a migration placeholder, a collection in a relation set, a
-policied collection, a view whose query has a lens transform, a collection that
-generates embedding vectors automatically, or a materialized view is refused by
-name: Go mints placeholder versions it holds no definition of, defradb.rs's
-backup format does not carry a relation set yet (#4214), a policy's body is
-phase 3 (#4198), a reference alone being a body nobody chose, a view's transform
-is registered on the Rust node only from a lens record (which a version
-migration writes, a view never does), Go keeps an embedding configuration out of
-the definition block the format carries, and the block a view is does not say
-whether it is materialized.
+collection with a relation field's secondary side, a policied collection, a
+view whose query has a lens transform, a collection that generates embedding
+vectors automatically, or a materialized view is refused by name: Go mints
+placeholder versions it holds no definition of, defradb.rs's backup format does
+not carry a relation set yet (#4214), Go stores a relation's secondary side only
+on the node and no definition block carries it, a policy's body is phase 3
+(#4198), a reference alone being a body nobody chose, a view's transform is
+registered on the Rust node only from a lens record (which a version migration
+writes, a view never does), Go keeps an embedding configuration out of the
+definition block the format carries, and the block a view is does not say
+whether it is materialized. A backup path inside the source node's root is
+refused before anything is written, since the conversion never changes the store
+it reads.
 
 The same store converts to the same bytes when given the same `--created` time,
 so a fixture's backup is reproducible, on any machine.
@@ -74,7 +78,7 @@ fixture directory holds:
 - `store.car`: the converter's output for that node, which the Rust tests verify
   and import.
 
-Five fixtures:
+Six fixtures:
 
 - `encrypted`: the Go default, a store encrypted at rest through its keyring,
   holding four collections: a plain one, a `@branchable` one, one with a unique
@@ -86,6 +90,9 @@ Five fixtures:
 - `migrated`: `Note` with a lens migration from a wasm module, and `Embedding`
   with a COSINE/HNSW vector index: the two things a store's blocks alone do not
   carry;
+- `secondary`: a one-sided relation whose secondary field Go stores only on the
+  node and no definition block carries, which the converter must refuse: it
+  holds the refusal and no `store.car`;
 - `policied`: a collection under a document access-control policy, which the
   converter must refuse: it holds the refusal and no `store.car`.
 

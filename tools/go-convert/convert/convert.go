@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
 	"github.com/ipfs/go-cid"
 	"github.com/sourcenetwork/defradb/client"
@@ -172,9 +173,9 @@ func groupVersions(versions []client.CollectionVersion) ([]collection, error) {
 			// the backup format has no record for it, so a restored collection
 			// would generate no vector from the configured text.
 			return nil, fmt.Errorf(
-				"collection %s generates embedding vectors automatically, whose "+
-					"configuration this converter does not carry: convert a store without "+
-					"one", version.Name)
+				"collection %s generates embedding vectors automatically for fields %s, "+
+					"whose configuration this converter does not carry: convert a store "+
+					"without one", version.Name, strings.Join(embeddingFields(version), ", "))
 		}
 		if policy := version.Policy.Value(); policy.ID != "" {
 			// Phase 1 carries the policy reference, never its body, so a
@@ -191,6 +192,15 @@ func groupVersions(versions []client.CollectionVersion) ([]collection, error) {
 					"backup format does not carry yet (see issue #4214): convert a store "+
 					"without one",
 				version.Name, set.CollectionSetID, id)
+		}
+		if fields := secondaryRelationFields(version); len(fields) > 0 {
+			// Go saves no definition block for a relation's secondary side: it is
+			// only in the version the node holds, so a restore from the blocks
+			// alone would lose that side of the relation.
+			return nil, fmt.Errorf(
+				"collection %s has secondary relation fields %s, which Go stores only on "+
+					"the node and no definition block carries: convert a store without one",
+				version.Name, strings.Join(fields, ", "))
 		}
 		byID[id] = append(byID[id], version)
 	}
@@ -291,6 +301,37 @@ func oldestFirst(versions []client.CollectionVersion) ([]client.CollectionVersio
 		ordered[position] = versions[index]
 	}
 	return ordered, nil
+}
+
+// embeddingFields returns the fields a version's automatic embedding
+// configurations name, sorted and without repeats.
+func embeddingFields(version client.CollectionVersion) []string {
+	seen := make(map[string]bool)
+	var fields []string
+	for _, embedding := range version.VectorEmbeddings {
+		for _, name := range append([]string{embedding.FieldName}, embedding.Fields...) {
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			fields = append(fields, name)
+		}
+	}
+	sort.Strings(fields)
+	return fields
+}
+
+// secondaryRelationFields returns the names of the version's relation fields
+// Go does not save in any definition block, sorted.
+func secondaryRelationFields(version client.CollectionVersion) []string {
+	var fields []string
+	for _, field := range version.Fields {
+		if field.RelationName.HasValue() && !field.IsPrimary {
+			fields = append(fields, field.Name)
+		}
+	}
+	sort.Strings(fields)
+	return fields
 }
 
 // placeNamed names a version for a refusal: its collection's name, or the fact

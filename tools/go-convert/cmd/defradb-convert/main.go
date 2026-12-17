@@ -16,8 +16,8 @@
 // A store holding a policied collection is refused rather than converted: the
 // policy's body and relationships live in the node's separate ACP store, and a
 // reference alone would let the Rust node synthesize a policy nobody chose. A
-// store holding a relation set or a migration placeholder is refused too, since
-// this backup format carries neither yet.
+// store holding a relation set, a relation's secondary side or a migration
+// placeholder is refused too, since this backup format carries none of them.
 package main
 
 import (
@@ -54,11 +54,13 @@ Not carried, because this backup format holds none of it:
   - the node's keys and identity.
 
 A store holding a policied collection, a collection in a relation set, a
-migration placeholder, a view whose query has a lens transform, a materialized
-view, or a collection that generates embedding vectors automatically is refused
-by name rather than converted: this backup format does not carry a policy's
-body, a relation set, a placeholder's definition, a view's transform or
-materialization, or an embedding configuration.
+collection with a relation field's secondary side, a migration placeholder, a
+view whose query has a lens transform, a materialized view, or a collection that
+generates embedding vectors automatically is refused by name rather than
+converted: this backup format does not carry a policy's body, a relation set, a
+relation's secondary side, a placeholder's definition, a view's transform or
+materialization, or an embedding configuration. A backup path inside the source
+node's root is refused before anything is written.
 `
 
 func main() {
