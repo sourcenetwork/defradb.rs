@@ -4,11 +4,12 @@
 The story, in plain words. While a block backup import runs, it marks each
 document and collection it creates under the backup's header. The mark's value
 is the importing caller's identity bytes, empty when the caller has no
-identity. A later run by the same caller reads its own mark as its creation; a
-run by a different caller must not read it as its own creation, so it cannot
-restore a relationship on an object the other caller's cut-off import created.
-Absent is not the same as present with empty bytes: an anonymous caller's mark
-is still a present mark.
+identity. All anonymous callers share the empty value. A document's created
+mark is written once: a later create by a different caller neither claims nor
+overwrites it, so it cannot restore a relationship on an object the other
+caller's cut-off import created. A later run by the same caller reads its own
+mark as its creation. Absent is not the same as present with empty bytes: an
+anonymous caller's mark is still a present mark.
 
 A backup also carries collection version records. Each record names a version
 ID and a collection ID. The stored collection version under that version ID
@@ -26,6 +27,9 @@ What must never happen:
 - a relationship is restored on an object whose created mark carries a
   different caller's identity (`INV_OwnCreatedOnly` analog:
   `other_caller_refused`, `old_accepts_another_caller`);
+- a different caller claims or overwrites a created mark another caller left
+  (`other_caller_neither_claims_nor_overwrites`,
+  `flush_keeps_first_writer`, `old_overwrite_loses_creator`);
 - a relationship is restored on an object with no created mark
   (`absent_mark_refused`);
 - a version whose stored collection differs from the record's collection
@@ -43,14 +47,10 @@ the served-name read, staging the version, indexes and policies) is outside
 this model and covered by the TLA+ model `BackupCreatedMark.tla` and the
 integration tests.
 
-Rust anchors: `caller_value`, `genesis_mark`, `doc_mark`, `collection_mark`
-and `has_genesis_mark` in
-`crates/database/db/src/backup/car_import/record.rs`; `Restore::created` and
-`Restore::flush` in `crates/database/db/src/backup/car_import/restore.rs`;
-`store_relationships` and `activate_unserved` in
-`crates/database/db/src/backup/car_import/state.rs`;
-`BackupError::CollectionVersionMismatch` in
-`crates/database/db/src/backup/error.rs`.
+Rust anchors: `crates/database/db/src/backup/car_import/record.rs` `caller_value`, `genesis_mark`, `doc_mark`, `collection_mark`, `has_genesis_mark`, `held_by_other`;
+`crates/database/db/src/backup/car_import/restore.rs` `Restore::created`, `Restore::span`, `Restore::flush`;
+`crates/database/db/src/backup/car_import/state.rs` `store_relationships`, `activate_unserved`;
+`crates/database/db/src/backup/error.rs` `BackupError::CollectionVersionMismatch`.
 -/
 
 namespace BackupCreatedMark
@@ -131,6 +131,107 @@ theorem old_accepts_another_caller :
   constructor
   · simp [oldMarkAllows]
   · simp [markAllows, callerValue]
+
+-- Whether `Restore::created` lets caller `c` claim the document: an absent
+-- mark, or a mark already carrying `c`'s value, lets it; another caller's
+-- present mark (`held_by_other`) refuses it.
+def createdAllows (stored : StoredMark) (c : Caller) : Bool :=
+  match stored with
+  -- No mark yet: `c` is the first caller and may claim the document.
+  | none => true
+  -- A present mark: only its owner's exact caller value may claim it.
+  | some _ => markAllows stored c
+
+-- The mark `Restore::flush` leaves after caller `c` queues a write: an absent
+-- mark takes `c`'s value; a present mark stays exactly as it is, even when it
+-- belongs to another caller.
+def storeMark (stored : StoredMark) (c : Caller) : StoredMark :=
+  match stored with
+  -- Nothing stored yet: write this caller's value.
+  | none => some (callerValue c)
+  -- A mark is already stored: first writer keeps it.
+  | some _ => stored
+
+-- The old last-writer-wins store: every queued write replaces the mark with
+-- the writer's value whichever caller left it.
+def oldStoreMark (_stored : StoredMark) (c : Caller) : StoredMark :=
+  some (callerValue c)
+
+-- No mark lets its claimant create the document.
+theorem absent_mark_create_allowed (c : Caller) :
+    createdAllows none c = true := by
+  -- An absent mark is the no-mark branch.
+  rfl
+
+-- The same caller may claim a mark it wrote earlier.
+theorem same_caller_create_allowed (c : Caller) :
+    createdAllows (some (callerValue c)) c = true := by
+  -- The present mark carries this caller's exact value.
+  simp [createdAllows, markAllows]
+
+-- A different caller may not claim a present mark.
+theorem other_caller_create_refused (actual requested : Caller)
+    (different : callerValue actual ≠ callerValue requested) :
+    createdAllows (some (callerValue actual)) requested = false := by
+  -- The mark carries `actual`'s value, not `requested`'s.
+  simp [createdAllows, markAllows, different]
+
+-- The first write to an absent mark stores the writer's value.
+theorem store_from_absent (c : Caller) :
+    storeMark none c = some (callerValue c) := by
+  -- The absent branch writes the writer's caller value.
+  rfl
+
+-- A flushed mark another caller holds is left unchanged.
+theorem flush_keeps_first_writer (stored : StoredMark) (c : Caller)
+    (present : ∃ bytes, stored = some bytes) :
+    storeMark stored c = stored := by
+  -- The present branch ignores the writer and returns the stored mark.
+  obtain ⟨bytes, rfl⟩ := present
+  rfl
+
+-- A different caller neither claims nor overwrites another caller's mark.
+theorem other_caller_neither_claims_nor_overwrites (actual requested : Caller)
+    (different : callerValue actual ≠ callerValue requested) :
+    createdAllows (some (callerValue actual)) requested = false ∧
+      storeMark (some (callerValue actual)) requested =
+        some (callerValue actual) := by
+  -- The claim is refused by the exact comparison, and the flush leaves the
+  -- present mark as the first caller wrote it.
+  constructor
+  · simp [createdAllows, markAllows, different]
+  · rfl
+
+-- After `Restore::span` flushes the genesis mark, `has_genesis_mark` is true
+-- only for the caller that wrote it.
+theorem flushed_mark_owner_writes_doc_mark (c : Caller) :
+    markAllows (storeMark none c) c = true := by
+  -- Flushing writes `c`'s value, which `c`'s exact check accepts.
+  simp [storeMark, markAllows]
+
+-- A different caller's span finds the flushed genesis mark does not allow it,
+-- so it does not write a DocID mark or mark the document created.
+theorem flushed_mark_refuses_other (owner other : Caller)
+    (different : callerValue owner ≠ callerValue other) :
+    markAllows (storeMark none owner) other = false := by
+  -- The flushed mark carries `owner`'s value, which differs from `other`'s.
+  simp [storeMark, markAllows, different]
+
+-- The old overwrite lets a second caller claim the first caller's mark and
+-- loses the first caller's ownership, while the write-once mark refuses both.
+theorem old_overwrite_loses_creator :
+    oldStoreMark (some (callerValue (some 1))) (some 2) =
+        some (callerValue (some 2)) ∧
+      storeMark (some (callerValue (some 1))) (some 2) =
+        some (callerValue (some 1)) ∧
+      createdAllows (oldStoreMark (some (callerValue (some 1))) (some 2)) (some 2) =
+        true ∧
+      createdAllows (storeMark (some (callerValue (some 1))) (some 2)) (some 2) =
+        false := by
+  -- Caller 2's old write replaces caller 1's mark, so caller 2's check accepts
+  -- it. The write-once store keeps caller 1's mark, so caller 2's check
+  -- refuses it.
+  simp [oldStoreMark, storeMark, createdAllows, markAllows, callerValue]
 
 -- A stored collection version as `activate_unserved` reads it under the
 -- record's version ID.

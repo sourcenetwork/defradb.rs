@@ -10,7 +10,9 @@
 //! While it runs, an import marks each document and collection it creates,
 //! under its backup's header CID, with the caller's identity as the mark's
 //! value: the genesis before any of the document's blocks is stored, the
-//! DocID once it is known, and the collection when it is activated. A
+//! DocID once it is known, and the collection when it is activated. All
+//! anonymous callers share the empty value, and a document's created mark is
+//! written once: a different caller neither claims nor overwrites it. A
 //! relationship is restored only on an object so marked for the same caller
 //! (`defra.backup.car.import.access_control`), and a run by that caller
 //! after one cut short still knows what the first run created.
@@ -83,6 +85,19 @@ pub(super) async fn imported_trailer(database: &Arc<DB>, trailer: &Cid) -> crate
     has(database, key(BY_TRAILER, trailer)).await
 }
 
+/// Whether the created mark `mark` carries a caller's value other than
+/// `caller`, so `caller` must not claim or overwrite it.
+pub(super) async fn held_by_other(
+    database: &Arc<DB>,
+    mark: &[u8],
+    caller: &RequestContext,
+) -> crate::Result<bool> {
+    let expected = caller_value(caller);
+    Ok(stored_mark(database, mark)
+        .await?
+        .is_some_and(|held| held.as_slice() != expected.as_slice()))
+}
+
 /// Whether the backup `header` created the document whose genesis is
 /// `genesis`, for `caller`, in an earlier run of its import.
 pub(super) async fn has_genesis_mark(
@@ -93,10 +108,17 @@ pub(super) async fn has_genesis_mark(
 ) -> crate::Result<bool> {
     let key = genesis_mark(header, genesis);
     let expected = caller_value(caller);
+    Ok(stored_mark(database, &key).await?.as_deref() == Some(expected.as_slice()))
+}
+
+async fn stored_mark(database: &Arc<DB>, mark: &[u8]) -> crate::Result<Option<Vec<u8>>> {
     let txn = database.new_txn(true).await?;
     let found = async {
         Ok::<_, crate::Error>(
-            txn.systemstore()?.get(&key).await?.as_deref() == Some(expected.as_slice()),
+            txn.systemstore()?
+                .get(mark)
+                .await?
+                .map(|bytes| bytes.to_vec()),
         )
     }
     .await;

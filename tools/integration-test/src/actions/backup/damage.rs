@@ -49,6 +49,11 @@ use crate::test_case::State;
 ///   ended before the trailer, the section before it left out with it, so
 ///   an import reads every frame but the last and stops for want of a
 ///   trailer;
+/// - `cut_after_document_blocks`: each section a frame of its own, and the
+///   file ended after the first document record and this many blocks after
+///   it, before any later record: an import reads those blocks and a full
+///   write batch of them is stored, with the document's genesis mark, while
+///   its head is never merged;
 /// - `two_records_one_head`: the first two document records with a head
 ///   past their genesis both name the second's head, whose block is written
 ///   just before the trailer, so two records claim a head the file has not
@@ -101,6 +106,8 @@ pub struct DamageBackup {
     pub forge_parent: bool,
     #[serde(default)]
     pub cut_before_trailer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_after_document_blocks: Option<usize>,
     #[serde(default)]
     pub two_records_one_head: bool,
 }
@@ -122,6 +129,7 @@ impl DamageBackup {
             || self.forge_coll
             || self.forge_parent
             || self.cut_before_trailer
+            || self.cut_after_document_blocks.is_some()
             || self.two_records_one_head
     }
 }
@@ -331,7 +339,8 @@ fn rewrite(
 ) -> car::Result<Vec<u8>> {
     // A cut file has a frame a section, so every section before the cut is a
     // whole frame a reader applies.
-    let options = match damage.cut_before_trailer {
+    let cut = damage.cut_before_trailer || damage.cut_after_document_blocks.is_some();
+    let options = match cut {
         true => WriterOptions {
             frame_target: 1,
             ..WriterOptions::default()
@@ -343,6 +352,7 @@ fn rewrite(
     let mut held: Vec<(Cid, Vec<u8>)> = Vec::new();
     let mut late_policies: Vec<Record> = Vec::new();
     let mut first_doc = true;
+    let mut doc_blocks = 0usize;
     let mut repeated_head: Option<Cid> = None;
     let mut repeated_block: Option<(Cid, Vec<u8>)> = None;
     let all = events(bytes)?;
@@ -384,6 +394,14 @@ fn rewrite(
         captured.extend([("forged", forged.cid), ("ghost", forged.ghost)]);
     }
     for event in all {
+        if let Some(limit) = damage.cut_after_document_blocks {
+            if !first_doc
+                && doc_blocks >= limit
+                && !matches!(event, Event::Unknown { .. } | Event::End)
+            {
+                break;
+            }
+        }
         let mut chunks = Vec::new();
         let mut release = false;
         match event {
@@ -411,6 +429,9 @@ fn rewrite(
                 chunks.extend(writer.block(&cid, &bytes)?);
                 if let Some(forged) = forged.as_ref().filter(|forged| forged.head == cid) {
                     chunks.extend(writer.block(&forged.cid, &forged.bytes)?);
+                }
+                if !first_doc && damage.cut_after_document_blocks.is_some() {
+                    doc_blocks += 1;
                 }
             }
             Event::Record(Record::Doc(doc))
@@ -482,7 +503,7 @@ fn rewrite(
                 }
                 release = true;
             }
-            Event::Trailer { .. } if damage.cut_before_trailer => break,
+            Event::Trailer { .. } if cut => break,
             Event::Trailer { .. } => {
                 for (cid, bytes) in held.drain(..) {
                     chunks.extend(writer.block(&cid, &bytes)?);

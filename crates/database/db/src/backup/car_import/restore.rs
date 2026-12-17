@@ -399,10 +399,11 @@ impl Restore {
     }
 
     /// Whether the document whose genesis is `genesis` is one this backup
-    /// creates: the node has not merged it, or an earlier run of this
-    /// import created it. Its genesis is marked created in the next store
-    /// write, before any of its blocks is stored, so a run cut short after
-    /// storing them still knows the document as this backup's.
+    /// creates: the node has not merged it and no other caller holds its
+    /// genesis mark, or an earlier run of this import created it for this
+    /// caller. Its genesis is marked created in the next store write, before
+    /// any of its blocks is stored, so a run cut short after storing them
+    /// still knows the document as this backup's.
     async fn created(&mut self, genesis: &Cid) -> crate::Result<bool> {
         let held = self
             .blockstore
@@ -413,7 +414,11 @@ impl Restore {
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
         if !held {
-            self.marks.push(record::genesis_mark(&header, genesis));
+            let mark = record::genesis_mark(&header, genesis);
+            if record::held_by_other(&self.database, &mark, &self.caller).await? {
+                return Ok(false);
+            }
+            self.marks.push(mark);
             return Ok(true);
         }
         record::has_genesis_mark(&self.database, &header, genesis, &self.caller).await
@@ -578,7 +583,7 @@ impl Restore {
     /// newest state from its stored history.
     async fn span(&mut self) -> crate::Result<()> {
         self.flush().await?;
-        let Some(span) = self.span.take() else {
+        let Some(mut span) = self.span.take() else {
             return Ok(());
         };
         let doc_id = match &span.genesis {
@@ -601,7 +606,17 @@ impl Restore {
                     let header = self
                         .header
                         .ok_or(BackupError::Archive(car::Error::NotABackup))?;
-                    self.marks.push(record::doc_mark(&header, &doc_id));
+                    // The mark just flushed may have been left for another
+                    // caller: this import cannot then claim the document or
+                    // mark its DocID, and merges it as a document the node
+                    // already holds.
+                    if record::has_genesis_mark(&self.database, &header, genesis, &self.caller)
+                        .await?
+                    {
+                        self.marks.push(record::doc_mark(&header, &doc_id));
+                    } else {
+                        span.created = false;
+                    }
                 }
                 doc_id
             }
@@ -747,7 +762,8 @@ impl Restore {
 
     /// Writes what is held, in one transaction that checks the caller may
     /// still import: the encryption blocks, the marks of what this backup
-    /// created, and each block the node does not hold yet, pending
+    /// created (leaving a mark another caller holds unchanged), and each
+    /// block the node does not hold yet, pending
     /// (`defra.backup.car.import.local`). A block the node holds unmerged
     /// and untagged, a peer's fetch, is tagged pending, its age kept, since
     /// this import needs it; a merged one, or one already pending, is left
@@ -781,6 +797,11 @@ impl Restore {
                     let systemstore = txn.systemstore()?;
                     let mark_value = record::caller_value(&caller);
                     for mark in marks.iter() {
+                        if let Some(held) = systemstore.get(mark).await? {
+                            if held.as_ref() != mark_value.as_slice() {
+                                continue;
+                            }
+                        }
                         systemstore.set(mark, &mark_value).await?;
                     }
                     let blockstore = txn.blockstore()?;
