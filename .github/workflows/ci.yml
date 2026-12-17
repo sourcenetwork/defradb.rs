@@ -162,6 +162,7 @@ jobs:
       io_variants: ${{ steps.decide.outputs.io_variants }}
       run: ${{ steps.decide.outputs.run }}
       compiler_cache: ${{ steps.decide.outputs.compiler_cache }}
+      kache_pr: ${{ steps.decide.outputs.kache_pr }}
       mirror: ${{ steps.decide.outputs.mirror }}
     steps:
       - id: decide
@@ -236,16 +237,20 @@ jobs:
                 const head = (await github.rest.pulls.get({ ...context.repo, pull_number: number })).data.head.sha;
                 // A stamp counts only on a job of this repository's own pull_request run of
                 // the workflow, never on a check run another workflow or an app created.
-                const passed = async (workflow, sha, name) => {
-                  const runs = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: workflow, head_sha: sha, event: 'pull_request', per_page: 20 })).data.workflow_runs;
-                  const jobs = [];
+                const runs = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: 'ci.yml', head_sha: head, event: 'pull_request', per_page: 20 })).data.workflow_runs;
+                const jobs = async (filter) => {
+                  const all = [];
                   for (const run of runs) {
-                    jobs.push(...(await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 }))
-                      .filter((j) => j.name === name && j.conclusion === 'success'));
+                    all.push(...await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter, per_page: 100 }));
                   }
-                  return jobs;
+                  return all;
                 };
-                const gates = await passed('ci.yml', head, 'Merge gate');
+                // kache-promote shares what runs of the head uploaded once a maintainer
+                // approved one: the first CI scope job that ran, in any attempt (#4297).
+                const approved = (await jobs('all')).filter((j) => j.name === 'CI scope' && j.conclusion === 'success')
+                  .map((j) => j.started_at).sort()[0];
+                if (approved) core.setOutput('kache_pr', JSON.stringify({ number: Number(number), since: approved }));
+                const gates = (await jobs('latest')).filter((j) => j.name === 'Merge gate' && j.conclusion === 'success');
                 for (const gate of gates) {
                   const notes = await github.paginate(github.rest.checks.listAnnotations, { ...context.repo, check_run_id: gate.id });
                   if (!notes.some((a) => a.title === 'Heavy suite passed' && a.message === `tree ${tested}`)) continue;
@@ -331,6 +336,30 @@ jobs:
             }
             core.setOutput('io_variants', JSON.stringify(ioVariants));
 
+  # A pull request's run writes the crates it compiles to its own kache prefix,
+  # and the queue reads only the shared one, so a queue entry compiled again
+  # what its pull request's run had just built (#4297). This copies those
+  # entries into the shared prefix, server-side, while the build jobs start.
+  # Only what runs of the queued head uploaded after a maintainer approved one
+  # is copied. A failure here costs compile time, never the queue entry.
+  kache-promote:
+    name: Share the pull request's kache
+    needs: ci-scope
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.compiler_cache == 'kache' && needs.ci-scope.outputs.kache_pr != '' }}
+    continue-on-error: true
+    timeout-minutes: 10
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}/spot=false/cpu=2/family=c7*/env=v3
+    steps:
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      - run: python3 -m pip install --quiet --break-system-packages --require-hashes -r .github/scripts/kache-promote.requirements.txt
+      - env:
+          PR: ${{ fromJSON(needs.ci-scope.outputs.kache_pr).number }}
+          SINCE: ${{ fromJSON(needs.ci-scope.outputs.kache_pr).since }}
+        run: python3 .github/scripts/kache-promote.py "$SCCACHE_BUCKET" "$SCCACHE_REGION" "$PR" "$SINCE"
+
   code-shape:
     name: Code shape
     needs: ci-scope
@@ -354,6 +383,7 @@ jobs:
           bun-version: 1.3.6
       - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/start-waiting.test.ts
       - run: python3 .github/scripts/test-ci-timings.py
+      - run: python3 .github/scripts/test-kache-promote.py
       - run: cargo fmt --all -- --check
 
   lint-default:
