@@ -322,15 +322,30 @@ impl Restore {
         record::record(&self.caller, &self.database, header, trailer).await
     }
 
+    /// Stops an upload its sender aborted: settles the documents whose
+    /// records ended, records nothing, and ends the import.
+    pub(super) async fn abort(mut self) -> crate::Result<()> {
+        self.settle_pending().await;
+        Err(BackupError::ImportStopped.into())
+    }
+
+    /// Settle the documents whose records ended before the import stopped, as
+    /// they would have been had the file gone on: a file cut short keeps what
+    /// its whole records held. A failure to settle them leaves them to the
+    /// next run.
+    async fn settle_pending(&mut self) {
+        if self.header.is_some() && self.recorded.is_none() {
+            let _ = self.merge_pending().await;
+        }
+    }
+
     /// `error`, which stops the import, once the documents whose records
     /// ended before it are settled, as they would have been had the file
     /// gone on: a file cut short keeps what its whole records held. A
     /// failure to settle them leaves them to the next run and does not hide
     /// `error`.
     async fn stopped(&mut self, error: crate::Error) -> crate::Error {
-        if self.header.is_some() && self.recorded.is_none() {
-            let _ = self.merge_pending().await;
-        }
+        self.settle_pending().await;
         error
     }
 

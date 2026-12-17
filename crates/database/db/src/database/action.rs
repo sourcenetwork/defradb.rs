@@ -1,6 +1,7 @@
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::{HashMapExt, RapidHashMap};
+use regolith::sync::Notify;
 use std::sync::Arc;
 
 use defra_core::{Action, ActionExecution, ActionStatus};
@@ -59,12 +60,14 @@ pub struct ActionKey {
 
 pub struct ActionRegistry {
     pub active: HopscotchMap<ActionKey, (), RandomState>,
+    finished: Notify,
 }
 
 impl Default for ActionRegistry {
     fn default() -> Self {
         Self {
             active: HopscotchMap::with_hasher(RandomState::default()),
+            finished: Notify::new(),
         }
     }
 }
@@ -73,6 +76,10 @@ impl ActionRegistry {
     /// True when no process-local action claim is held.
     pub(crate) fn is_empty(&self) -> bool {
         self.active.is_empty()
+    }
+
+    fn is_active(&self, key: &ActionKey) -> bool {
+        self.active.contains_key(key)
     }
 }
 
@@ -187,10 +194,30 @@ pub(crate) async fn stage_action_failure(
 impl Drop for ActionExecutionLease {
     fn drop(&mut self) {
         self.registry.active.remove(&self.key);
+        self.registry.finished.notify_waiters();
     }
 }
 
 impl crate::database::DB {
+    /// Wait until no process-local lease holds `action` for `subject`, or
+    /// the database starts to close.
+    pub(crate) async fn wait_for_action(&self, collection_id: &str, action: Action, subject: &str) {
+        let key = ActionKey {
+            collection_id: collection_id.to_string(),
+            action,
+            subject: subject.to_string(),
+        };
+        loop {
+            let finished = self.active_actions.finished.notified();
+            if !self.active_actions.is_active(&key) || self.is_closed() {
+                return;
+            }
+            let closing = self.closing();
+            let _ =
+                futures::future::select(std::pin::pin!(finished), std::pin::pin!(closing)).await;
+        }
+    }
+
     pub async fn register_action(
         &self,
         collection_id: &str,

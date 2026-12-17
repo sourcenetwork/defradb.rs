@@ -381,6 +381,7 @@ pub(super) async fn activate(
         for field in encrypted {
             database.add_encrypted_index(&name, field).await?;
         }
+        database.await_index_backfills(&collection_id).await?;
         built(database, &collection_id, &version.indexes).await?;
     }
     Ok(())
