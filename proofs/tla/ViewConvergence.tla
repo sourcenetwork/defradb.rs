@@ -74,9 +74,12 @@
 \*    node that received it beside an older head and kept on one that
 \*    received it beside that head's descendant, so two nodes hold different
 \*    head sets and serve different heads. Fix ("Branch", now in #3647): the
-\*    covered head's parents must also be ancestors of that ancestor (it
-\*    forked off the covering line, as G2' does), and the covering head must
-\*    beat the covered one in head choice.
+\*    covered head's parents must also be that ancestor or its ancestors (it
+\*    forked off the covering line, as G2' does, or repeats the ancestor's
+\*    members on it, as a late drain does), and the covering head must beat
+\*    the covered one in head choice. Without that guard, a late drain that
+\*    ties the covering head and wins on CID, the head every node serves, is
+\*    removed (Red_CoverNoBeats fails ServedStays).
 \* 4. The precondition (MatchRule). Checking only members whose leaves differ
 \*    between competing heads lets a group with one head be listed always, so
 \*    a version claims a merge of values its writer never held. With fixes 1-3
@@ -199,10 +202,10 @@ CONSTANTS RefreshRule
 CONSTANTS StaleRule
 \* Which heads the covered-head rule removes: "Root" (#3647 as first
 \* written), a head whose root an ancestor of another head has;
-\* "BranchNoBeats", only such a head whose own parents are ancestors of that
-\* ancestor (it forked off the other head's line and reached the same
-\* members); "Branch" (#3647 now), that, and the covering head must beat the
-\* covered one in head choice; "None", no head.
+\* "BranchNoBeats", only such a head whose own parents are that ancestor or
+\* its ancestors (it forked off the other head's line and reached the same
+\* members), without the beats guard (RED); "Branch" (#3647 now), that, and
+\* the covering head must beat the covered one in head choice; "None", no head.
 CONSTANTS CoverRule
 
 \* heldW[n]: the source writes node n holds (none on a view-only peer).
@@ -326,18 +329,21 @@ Judged(H) == IF SplitByRoots THEN TrulySplit(H) ELSE Cardinality(H) > 1
 DiffDocs(H) == {d \in Docs : \E a, b \in H : a.root[d] # b.root[d]}
 \* o covers h on node n, under each rule. "Branch" (#3647 now): o beats h in head
 \* choice, and a strict ancestor a of o has h's root while every parent of h
-\* is an ancestor of a. "BranchNoBeats": the same without the beats guard,
-\* for heads of different roots. "Root" (#3647 before): different roots, and
+\* is a itself or an ancestor of a. A parent equal to a counts: h may repeat
+\* a's members on a (a late drain does), and then h can tie o in priority and
+\* win on CID, which is what the beats guard is for. "BranchNoBeats": the same
+\* without the beats guard (RED). "Root" (#3647 before): different roots, and
 \* any ancestor of o has h's root.
 CovBy(n, h, o, rule) ==
   /\ o # h
   \* Under "Branch" the covering head must win the head choice over h.
   /\ rule = "Branch" => Beats(o, h, "Binary")
-  \* The older rules compare only heads whose roots differ.
-  /\ rule # "Branch" => o.root # h.root
-  \* An ancestor of o has h's root, and (except under "Root") h forked off o's line before it.
+  \* The oldest rule compares only heads whose roots differ.
+  /\ rule = "Root" => o.root # h.root
+  \* An ancestor a of o has h's root, and (except under "Root") every parent
+  \* of h is a itself or below it: h forked off o's line at or before a.
   /\ \E a \in AncAt(n, o) : /\ a.root = h.root
-                            /\ rule # "Root" => h.par \subseteq AncAt(n, a)
+                            /\ rule # "Root" => h.par \subseteq ({a} \cup AncAt(n, a))
 \* o covers h under the rule this node runs.
 Cov(n, h, o) == CovBy(n, h, o, CoverRule)
 \* The heads removed by the covered-head rule, against the head set as it
@@ -569,6 +575,13 @@ EquivalentNotSplit == \A n \in Nodes : Judged(heads[n]) = TrulySplit(heads[n])
 \* with the headers it has when a version arrives, so it can keep one longer.
 CoveredNeverKept == \A n \in Nodes \ ShortWalk :
   ~\E h, o \in heads[n] : CovBy(n, h, o, "Branch")
+
+\* The covered-head rule never removes the head a node serves: a version
+\* covers another only if it beats it, and the served head beats every head,
+\* so nothing covers it. Checked over every pair of versions a node holds, as
+\* any two of them could stand as heads together.
+ServedStays == \A n \in Nodes : \A h, o \in held[n] :
+  Cov(n, h, o) /\ ~Cov(n, o, h) => Beats(o, h, "Binary")
 
 \* Even where the history between two heads cannot be walked, a node never
 \* serves a version that another of its heads descends from.
