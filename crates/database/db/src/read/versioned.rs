@@ -1177,7 +1177,7 @@ fn replay_field(
             &undeclared
         }
     };
-    let incoming = match crdt.block_state(field, field_delta.priority, field_delta.data) {
+    let incoming = match crate::collection::value::replay_block_state(crdt, field, field_delta) {
         Ok(incoming) => incoming,
         Err(error) => {
             tracing::warn!(field_name = %name, %error, "Undecodable field block during replay");

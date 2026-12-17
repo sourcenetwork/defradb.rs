@@ -38,7 +38,7 @@ where
     match access? {
         GenesisReadAccess::Public => Some(Did::wildcard()),
         GenesisReadAccess::AddressedBy(field) => {
-            let address: String = ciborium::from_reader(immutable_field(field)?).ok()?;
+            let address: String = ciborium::from_reader(immutable_field(&field)?).ok()?;
             receiver
                 .filter(|receiver| receiver.as_str() == address)
                 .cloned()
@@ -60,7 +60,7 @@ where
 {
     match access? {
         GenesisReadAccess::Public => Some(Did::wildcard()),
-        GenesisReadAccess::AddressedBy(field) => Did::new(address(field)?).ok(),
+        GenesisReadAccess::AddressedBy(field) => Did::new(address(&field)?).ok(),
     }
 }
 

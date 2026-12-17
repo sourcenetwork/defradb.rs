@@ -1,13 +1,25 @@
 //! Helper methods for extracting data from CRDT deltas.
 
 use cid::Cid;
-use defra_core::block::CrdtDelta;
+use defra_core::block::{CrdtDelta, DocumentStatus};
 
 use crate::txn::DbTxn;
 
 use super::CommitsFetcher;
 
 impl CommitsFetcher {
+    /// The `status` a commit shows: a document composite's `ACTIVE` or
+    /// `DELETED`, and `null` for every other block, which carries no
+    /// document status.
+    pub(super) fn get_status(&self, delta: &CrdtDelta) -> Option<&'static str> {
+        match delta {
+            CrdtDelta::Composite(payload) => {
+                DocumentStatus::from_u8(payload.status).map(DocumentStatus::commit_status_name)
+            }
+            _ => None,
+        }
+    }
+
     /// Get field name from delta
     pub(super) fn get_field_name(&self, delta: &CrdtDelta) -> Option<String> {
         if let Some(field) = delta.field() {

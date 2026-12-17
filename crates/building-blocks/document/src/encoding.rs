@@ -6,7 +6,9 @@ use crate::error::{Error, Result};
 use crate::NormalValue;
 
 // Re-export CBOR encoding functions
-pub use crate::encoding_cbor::{cbor_to_normal_value, normal_value_to_cbor};
+pub use crate::encoding_cbor::{
+    cbor_to_normal_value, lossless_float_json_to_cbor, normal_value_to_cbor, register_json_to_cbor,
+};
 
 /// Format a DateTime to RFC3339 matching Go's time.RFC3339Nano behavior.
 ///
@@ -66,16 +68,24 @@ pub fn trim_rfc3339_trailing_zeros(s: &str) -> String {
     }
 }
 
-/// Convert a JSON value to a NormalValue.
-///
-/// Returns an error if a JSON number cannot be represented as i64 or f64.
+/// Infer a value without a field definition. Commit rows and encrypted
+/// equality queries use Float64 for numbers outside the signed integer range.
 pub fn json_to_normal_value(value: serde_json::Value) -> Result<NormalValue> {
+    infer_json_value(value, None)
+}
+
+pub(crate) fn infer_json_value(
+    value: serde_json::Value,
+    kind: Option<&schema::FieldKind>,
+) -> Result<NormalValue> {
     match value {
         serde_json::Value::Null => Ok(NormalValue::Null),
         serde_json::Value::Bool(b) => Ok(NormalValue::Bool(b)),
         serde_json::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 Ok(NormalValue::Int(i))
+            } else if n.is_u64() && kind.is_some_and(|kind| !kind.is_float()) {
+                Ok(NormalValue::Json(serde_json::Value::Number(n)))
             } else if let Some(f) = n.as_f64() {
                 Ok(NormalValue::Float64(f))
             } else {
@@ -112,14 +122,29 @@ pub fn json_to_normal_value(value: serde_json::Value) -> Result<NormalValue> {
                     }
                     Ok(NormalValue::IntArray(ints))
                 }
-                serde_json::Value::Number(_) => {
+                serde_json::Value::Number(first) => {
+                    let preserve_integers = match kind {
+                        None => false,
+                        Some(schema::FieldKind::ScalarArray(array)) => {
+                            !array.element_kind().is_float()
+                        }
+                        Some(_) => true,
+                    };
+                    if preserve_integers && first.is_u64() {
+                        return Ok(NormalValue::JsonArray(arr));
+                    }
                     let mut floats = Vec::with_capacity(arr.len());
                     for v in &arr {
-                        if let Some(f) = v.as_f64() {
-                            floats.push(f);
-                        } else {
+                        let Some(n) = v.as_number() else {
+                            return Ok(NormalValue::JsonArray(arr));
+                        };
+                        let Some(f) = n.as_f64() else {
+                            return Ok(NormalValue::JsonArray(arr));
+                        };
+                        if preserve_integers && rounded_integer(n, f).is_some() {
                             return Ok(NormalValue::JsonArray(arr));
                         }
+                        floats.push(f);
                     }
                     Ok(NormalValue::Float64Array(floats))
                 }
@@ -426,7 +451,7 @@ pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalVal
 /// Conversion is all-or-nothing: a single element that is not RFC3339 leaves
 /// the value exactly as stored, so a malformed array stays visible to the
 /// validator instead of becoming valid.
-pub(crate) fn retype_stored_value(value: NormalValue, kind: &schema::FieldKind) -> NormalValue {
+pub fn retype_stored_value(value: NormalValue, kind: &schema::FieldKind) -> NormalValue {
     use schema::{FieldKind, ScalarArrayKind};
     use serde_json::Value;
 
@@ -782,20 +807,85 @@ fn from_hex_digit(b: u8) -> Option<u8> {
     }
 }
 
-/// Convert an f64 to JSON, rejecting NaN and infinity in Go's error wording.
-///
-/// `i64::MAX as f64` rounds up to 2^63. The signed integer range therefore
-/// ends strictly below 2^63, which is emitted as an unsigned integer.
-/// Negative zero retains its sign instead of being cast to an integer.
-pub fn float64_to_json(f: f64) -> Result<serde_json::Value> {
-    const TWO_POW_63: u64 = 1_u64 << 63;
-    const END: f64 = TWO_POW_63 as f64;
+const TWO_POW_63: u64 = 1_u64 << 63;
 
-    if f == END {
+/// The signed integer a JSON float materializes as, if any. `i64::MAX as f64`
+/// rounds up to 2^63, so the upper bound is exclusive. Preserve negative zero.
+pub(crate) fn json_i64_from_float(f: f64) -> Option<i64> {
+    const END: f64 = TWO_POW_63 as f64;
+    if (-END..END).contains(&f) && f.fract() == 0.0 && !(f == 0.0 && f.is_sign_negative()) {
+        Some(f as i64)
+    } else {
+        None
+    }
+}
+
+/// Compare in i128: a cast back to i64 or u64 would saturate at the maximum
+/// and hide rounding to 2^63 or 2^64.
+pub(crate) fn rounded_integer(n: &serde_json::Number, f: f64) -> Option<i128> {
+    n.as_i128().filter(|&i| f as i128 != i)
+}
+
+/// The numeric identity shared by register encoding and unchanged-field
+/// checks. Never round an integer through f64.
+#[derive(PartialEq)]
+pub(crate) enum RegisterNumber {
+    Integer(i64),
+    Unsigned(u64),
+    Float(u64),
+}
+
+pub(crate) fn register_number(n: &serde_json::Number) -> Option<RegisterNumber> {
+    if let Some(i) = n.as_i64() {
+        return Some(RegisterNumber::Integer(i));
+    }
+    if let Some(u) = n.as_u64() {
+        return Some(RegisterNumber::Unsigned(u));
+    }
+    let f = n.as_f64()?;
+    // Every binary64 in [2^63, 2^64) is an exact unsigned integer.
+    const START: f64 = TWO_POW_63 as f64;
+    if (START..2.0 * START).contains(&f) {
+        return Some(RegisterNumber::Unsigned(f as u64));
+    }
+    Some(match json_i64_from_float(f) {
+        Some(i) => RegisterNumber::Integer(i),
+        None => RegisterNumber::Float(f.to_bits()),
+    })
+}
+
+/// Compare JSON register values without allocating CBOR trees or sorting
+/// object keys. A failed conversion must not equate two invalid numbers.
+pub fn same_register_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (register_number(x), register_number(y)) {
+            (Some(x), Some(y)) => x == y,
+            _ => x == y,
+        },
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(key, value)| y.get(key).is_some_and(|v| same_register_json(value, v)))
+        }
+        (Value::Array(x), Value::Array(y)) => same_register_json_array(x, y),
+        _ => a == b,
+    }
+}
+
+/// Compare array elements in register order, including nested numbers.
+pub fn same_register_json_array(a: &[serde_json::Value], b: &[serde_json::Value]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_register_json(x, y))
+}
+
+/// Convert an f64 to JSON, rejecting NaN and infinity in Go's error wording.
+/// The first float above the signed range, 2^63, is an unsigned integer.
+pub fn float64_to_json(f: f64) -> Result<serde_json::Value> {
+    if f == TWO_POW_63 as f64 {
         return Ok(serde_json::Value::from(TWO_POW_63));
     }
-    if (-END..END).contains(&f) && f.fract() == 0.0 && !(f == 0.0 && f.is_sign_negative()) {
-        return Ok(serde_json::Value::from(f as i64));
+    if let Some(i) = json_i64_from_float(f) {
+        return Ok(serde_json::Value::from(i));
     }
     serde_json::Number::from_f64(f)
         .map(serde_json::Value::Number)

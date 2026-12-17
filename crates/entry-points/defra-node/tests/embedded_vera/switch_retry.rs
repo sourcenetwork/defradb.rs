@@ -2,9 +2,11 @@
 //! transiently, and keeping final refusals final (`defra.acp.owed_drain_retry`).
 
 use acp::{DocumentACP as _, DocumentPermission, Identity, OwedCount, OwedState, OwedWhat};
-use defra_node::{EmbeddedVeraDevice, Node, QueryRequest};
+use defra_node::{Node, QueryRequest};
 
-use super::switching::{certify, device, eventually, identity, pair, until_settled, vera};
+use super::switching::{
+    certify, eventually, identity, pair, paired_devices, until_settled, vera, PICKED,
+};
 use super::{chain_reads, create_user, created, users, POLICY, STRANGER};
 
 /// A book's author is an `author` the creator must be allowed to publish
@@ -113,27 +115,13 @@ async fn chain_reads_resource(
 fn a_registration_whose_first_drain_after_takeover_fails_once_lands_without_a_restart() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-        let [laptop_device, phone_device] = pair();
-        let deployment = identity().deal(laptop_device.listen).expect("deployment");
-        let laptop = device(
-            directories[0].path(),
-            42,
-            laptop_device.listen,
-            EmbeddedVeraDevice::Active {
-                deployment: Box::new(deployment.clone()),
-                switching: laptop_device.switching(),
-            },
-        )
-        .await;
-        let phone = device(
-            directories[1].path(),
-            43,
-            phone_device.listen,
-            EmbeddedVeraDevice::Backup {
-                record: deployment.record().to_vec(),
-                active: laptop_device.listen,
-                switching: phone_device.switching(),
-            },
+        let mut pairing = pair();
+        let deployment = identity().deal(PICKED).expect("deployment");
+        let [laptop, phone] = paired_devices(
+            [directories[0].path(), directories[1].path()],
+            &mut pairing,
+            &deployment,
+            vera::AcpTuning::default(),
         )
         .await;
 
@@ -233,27 +221,13 @@ fn a_registration_whose_first_drain_after_takeover_fails_once_lands_without_a_re
 fn a_final_create_refusal_after_takeover_stays_final_and_is_not_retried() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-        let [laptop_device, phone_device] = pair();
-        let deployment = identity().deal(laptop_device.listen).expect("deployment");
-        let laptop = device(
-            directories[0].path(),
-            42,
-            laptop_device.listen,
-            EmbeddedVeraDevice::Active {
-                deployment: Box::new(deployment.clone()),
-                switching: laptop_device.switching(),
-            },
-        )
-        .await;
-        let phone = device(
-            directories[1].path(),
-            43,
-            phone_device.listen,
-            EmbeddedVeraDevice::Backup {
-                record: deployment.record().to_vec(),
-                active: laptop_device.listen,
-                switching: phone_device.switching(),
-            },
+        let mut pairing = pair();
+        let deployment = identity().deal(PICKED).expect("deployment");
+        let [laptop, phone] = paired_devices(
+            [directories[0].path(), directories[1].path()],
+            &mut pairing,
+            &deployment,
+            vera::AcpTuning::default(),
         )
         .await;
 

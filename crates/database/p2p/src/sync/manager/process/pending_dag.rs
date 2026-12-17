@@ -513,6 +513,8 @@ where
 
     /// Exact CID waiters are global. One budget covers every candidate,
     /// including suspended storage reads and a possible revalidation pass.
+    /// The caller records a deferral only if it returns the inconclusive
+    /// error: retained evidence may still allow registration.
     pub(super) async fn awaits_block(
         &self,
         cid: &Cid,
@@ -520,17 +522,12 @@ where
     ) -> crate::error::Result<bool> {
         const LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
         let deadline = crate::rt::time::Instant::now() + LOOKUP_BUDGET;
-        let result = workers::timeout(
+        workers::timeout(
             LOOKUP_BUDGET,
             self.probe_pending(cid, collection_id, deadline),
         )
         .await
-        .unwrap_or(Err(Error::PendingDagLookupInconclusive));
-        if matches!(result, Err(Error::PendingDagLookupInconclusive)) {
-            self.diagnostics.record_pending_dag_lookup_inconclusive();
-            tracing::debug!(%cid, %collection_id, "Deferring inconclusive pending DAG lookup");
-        }
-        result
+        .unwrap_or(Err(Error::PendingDagLookupInconclusive))
     }
 
     async fn probe_pending(

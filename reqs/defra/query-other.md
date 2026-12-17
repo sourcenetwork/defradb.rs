@@ -45,6 +45,13 @@ For a `type Users @branchable` (or `@branchable(if: true)`) collection, every cr
 
 Unfiltered `_commits` on a non-branchable collection returns one commit per field plus one composite (`fieldName: "_C"`) per create (3 for one doc, 6 for two) and one more field and composite commit per update. Each commit exposes `cid`, `collectionVersionId`, `delta`, `docID`, `fieldName`, `height`, `links`, `heads`, `signature` (null when unsigned) and `__typename: "Commit"`; the query can be aliased (`history: _commits`). After the document is deleted, its commits, including the delete composite at height 2 heading to the create composite, are still returned.
 
+# `defra.query.commits.status`: A composite commit says whether it deleted the document
+
+- **Parents:** ["go.query.commits"]
+- **Scenarios:** ["query::commits::with_status::status_marks_the_delete_composite_and_leaves_field_commits_null", "query::commits::with_status::version_shows_each_composite_status", "query::commits::with_status::branchable_collection_commits_have_no_status", "query::commits::with_status::commit_status_introspects_as_an_enum"]
+
+Every `Commit`, at the top of `_commits`, in `_version`, and nested in `links` and `heads`, has a `status` field of the enum `CommitStatus`, whose values are `ACTIVE` and `DELETED`. A document's composite commit (`fieldName: "_C"`) is `ACTIVE` when a create or an update wrote it and `DELETED` when a delete wrote it. A field commit and a branchable collection's collection-level commit are `null`, because those blocks carry no document status. So after a create, an update and a delete, `_commits(filter: {fieldName: {_eq: "_C"}})` returns three composites with `status` `ACTIVE`, `ACTIVE` and `DELETED` from height 1 to 3, and the `DELETED` one's `heads` are the height-2 composite, which is `ACTIVE`; a collection-level commit's `links` show the status of each composite it points to. Go has no `status` field.
+
 # `go.query.commits.links.structure`: Link and head structure
 
 - **Parents:** ["go.query.commits.links"]
