@@ -11,6 +11,7 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use edge::{Edge, TaskSet};
+use net::tls::TlsAcceptor;
 use nuclei::net::TcpListener;
 use query::{CollectionProvider, QueryExecutor};
 use tracing::{error, info};
@@ -28,6 +29,8 @@ pub struct PgServer {
     address: SocketAddr,
     factory: Arc<DefraHandlerFactory>,
     edge: Edge,
+    tls: Option<TlsAcceptor>,
+    require_tls: bool,
 }
 
 impl PgServer {
@@ -49,7 +52,34 @@ impl PgServer {
             address,
             factory,
             edge,
+            tls: None,
+            require_tls: false,
         }
+    }
+
+    /// Serve TLS on this endpoint using the certificate chain and private key
+    /// at `cert` and `key`. Clients may upgrade with an SSLRequest or start
+    /// TLS directly.
+    pub async fn with_tls(
+        self,
+        cert: impl AsRef<std::path::Path>,
+        key: impl AsRef<std::path::Path>,
+    ) -> Result<Self> {
+        let config = net::tls::server_config_from_pem(cert, key, &self.edge).await?;
+        Ok(self.with_tls_config(config))
+    }
+
+    /// Serve TLS using an already built server configuration.
+    pub fn with_tls_config(mut self, config: Arc<net::tls::ServerConfig>) -> Self {
+        self.tls = Some(TlsAcceptor::from(config));
+        self
+    }
+
+    /// Refuse plaintext clients when true. TLS must also be configured with
+    /// [`with_tls`](Self::with_tls).
+    pub fn require_tls(mut self, required: bool) -> Self {
+        self.require_tls = required;
+        self
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -61,6 +91,9 @@ impl PgServer {
     /// progress and closes, an idle one at once, and the server returns once
     /// they have.
     pub async fn run(self) -> Result<()> {
+        if self.require_tls && self.tls.is_none() {
+            return Err(PgCompatError::TlsRequiredWithoutCertificate);
+        }
         let listener = TcpListener::bind(self.address).await?;
         info!(
             "Postgres wire protocol server listening on {}",
@@ -80,8 +113,12 @@ impl PgServer {
 
             let factory = self.factory.clone();
             let edge = self.edge.clone();
+            let tls = self.tls.clone();
+            let require_tls = self.require_tls;
             connections.spawn(async move {
-                if let Err(e) = wire::serve(socket, peer, factory, edge).await {
+                if let Err(e) =
+                    wire::serve_with_tls(socket, peer, factory, edge, tls, require_tls).await
+                {
                     error!("PG connection error from {}: {}", peer, e);
                 }
             });

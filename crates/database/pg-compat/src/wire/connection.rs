@@ -9,8 +9,9 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 
 use bytes::{Buf, BytesMut};
-use futures::io::AsyncWrite;
+use futures::io::{AsyncRead, AsyncWrite};
 use futures::Sink;
+use net::tls::ServerTlsStream;
 use nuclei::net::TcpStream;
 use pgwire::api::{ClientInfo, ClientPortalStore, DefaultClient, PgWireConnectionState};
 use pgwire::error::PgWireResult;
@@ -28,7 +29,7 @@ const READ_CHUNK: usize = 16 * 1024;
 const WRITE_HIGH_WATER: usize = 64 * 1024;
 
 pub(crate) struct Connection<S> {
-    socket: TcpStream,
+    socket: ConnectionStream,
     read: BytesMut,
     chunk: Box<[u8]>,
     write: BytesMut,
@@ -37,16 +38,76 @@ pub(crate) struct Connection<S> {
     closed: bool,
 }
 
+enum ConnectionStream {
+    Plain(TcpStream),
+    Tls(Box<ServerTlsStream<TcpStream>>),
+}
+
+impl AsyncRead for ConnectionStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            ConnectionStream::Plain(socket) => Pin::new(socket).poll_read(cx, buf),
+            ConnectionStream::Tls(socket) => Pin::new(socket.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for ConnectionStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            ConnectionStream::Plain(socket) => Pin::new(socket).poll_write(cx, buf),
+            ConnectionStream::Tls(socket) => Pin::new(socket.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            ConnectionStream::Plain(socket) => Pin::new(socket).poll_flush(cx),
+            ConnectionStream::Tls(socket) => Pin::new(socket.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            ConnectionStream::Plain(socket) => Pin::new(socket).poll_close(cx),
+            ConnectionStream::Tls(socket) => Pin::new(socket.as_mut()).poll_close(cx),
+        }
+    }
+}
+
 impl<S> Connection<S> {
     pub(crate) fn new(socket: TcpStream, peer: SocketAddr) -> Self {
+        Self::with_stream(ConnectionStream::Plain(socket), peer, false)
+    }
+
+    pub(crate) fn tls(socket: ServerTlsStream<TcpStream>, peer: SocketAddr) -> Self {
+        Self::with_stream(ConnectionStream::Tls(Box::new(socket)), peer, true)
+    }
+
+    fn with_stream(socket: ConnectionStream, peer: SocketAddr, secure: bool) -> Self {
         Self {
             socket,
             read: BytesMut::with_capacity(READ_CHUNK),
             chunk: vec![0; READ_CHUNK].into_boxed_slice(),
             write: BytesMut::with_capacity(READ_CHUNK),
-            client: DefaultClient::new(peer, false),
+            client: DefaultClient::new(peer, secure),
             decode: DecodeContext::default(),
             closed: false,
+        }
+    }
+
+    pub(crate) fn into_plain(self) -> Option<TcpStream> {
+        match self.socket {
+            ConnectionStream::Plain(socket) => Some(socket),
+            ConnectionStream::Tls(_) => None,
         }
     }
 

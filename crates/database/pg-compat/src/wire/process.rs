@@ -1,5 +1,5 @@
-//! A connection's life: SSL and GSS requests refused (the server speaks
-//! plain TCP) and the startup, all within one time limit, then each
+//! A connection's life: TLS negotiation (SSLRequest or direct TLS) and the
+//! startup, all within one time limit, then each
 //! frontend message handed to pgwire's handlers, with pgwire's state
 //! machine and error recovery, until either side closes the connection or
 //! the server's edge stops accepting: then a connection waiting for its
@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use edge::Edge;
 use futures::SinkExt;
+use net::tls::TlsAcceptor;
 use nuclei::time::{timeout_at, Instant};
 use pgwire::api::auth::StartupHandler;
 use pgwire::api::cancel::CancelHandler;
@@ -29,19 +30,31 @@ use super::connection::Connection;
 /// How long a client may take from connecting to the end of its startup.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The first byte of a TLS ClientHello: a client that starts TLS directly,
-/// which this server does not accept.
+/// The first byte of a TLS ClientHello, for a client that starts TLS directly.
 const TLS_HANDSHAKE: u8 = 0x16;
 
 /// Serves one client connection with `handlers` until either side closes
-/// it, or `edge` stops accepting and the message in progress is done. A
-/// client that starts TLS directly is closed at once: this server speaks
-/// plain TCP.
+/// it, or `edge` stops accepting and the message in progress is done.
 pub async fn serve<H>(
     socket: nuclei::net::TcpStream,
     peer: std::net::SocketAddr,
     handlers: H,
     edge: Edge,
+) -> crate::Result<()>
+where
+    H: PgWireServerHandlers,
+{
+    serve_with_tls(socket, peer, handlers, edge, None, false).await
+}
+
+/// [`serve`] with optional TLS and a setting that refuses plaintext clients.
+pub async fn serve_with_tls<H>(
+    socket: nuclei::net::TcpStream,
+    peer: std::net::SocketAddr,
+    handlers: H,
+    edge: Edge,
+    tls: Option<TlsAcceptor>,
+    require_tls: bool,
 ) -> crate::Result<()>
 where
     H: PgWireServerHandlers,
@@ -59,11 +72,47 @@ where
         return Ok(());
     };
     if peeked? == 1 && first[0] == TLS_HANDSHAKE {
-        return Ok(());
+        let Some(acceptor) = tls.as_ref() else {
+            return Ok(());
+        };
+        let Some(Ok(Ok(socket))) = unless_closing(
+            closing.as_mut(),
+            timeout_at(deadline, acceptor.accept(socket)),
+        )
+        .await
+        else {
+            return Ok(());
+        };
+        let connection = Connection::tls(socket, peer);
+        return Ok(run(
+            connection,
+            deadline,
+            &edge,
+            closing,
+            handlers.startup_handler(),
+            handlers.simple_query_handler(),
+            handlers.extended_query_handler(),
+            handlers.copy_handler(),
+            handlers.cancel_handler(),
+            handlers.error_handler(),
+        )
+        .await?);
     }
+
+    let connection = Connection::new(socket, peer);
+    let Some(connection) = unless_closing(
+        closing.as_mut(),
+        negotiate_tls(connection, tls.as_ref(), require_tls, peer, deadline),
+    )
+    .await
+    else {
+        return Ok(());
+    };
+    let Some(connection) = connection? else {
+        return Ok(());
+    };
     Ok(run(
-        socket,
-        peer,
+        connection,
         deadline,
         &edge,
         closing,
@@ -79,8 +128,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 async fn run<G, A, Q, EQ, C, CR, E>(
-    socket: nuclei::net::TcpStream,
-    peer: std::net::SocketAddr,
+    mut connection: Connection<EQ::Statement>,
     deadline: Instant,
     edge: &Edge,
     mut closing: Pin<&mut G>,
@@ -101,18 +149,6 @@ where
     CR: CancelHandler,
     E: ErrorHandler,
 {
-    let mut connection = Connection::<EQ::Statement>::new(socket, peer);
-    let Some(Ok(negotiated)) = unless_closing(
-        closing.as_mut(),
-        timeout_at(deadline, refuse_ssl(&mut connection)),
-    )
-    .await
-    else {
-        return Ok(());
-    };
-    if !negotiated? {
-        return Ok(());
-    }
     connection.set_state(PgWireConnectionState::AwaitingStartup);
 
     loop {
@@ -179,35 +215,71 @@ where
     }
 }
 
-/// Answers SSL and GSS encryption requests with a refusal. `false` when
-/// the client closed the connection during them. The first packet that is
-/// neither (the startup, or a cancel request) stays unread.
-async fn refuse_ssl<S>(connection: &mut Connection<S>) -> io::Result<bool> {
-    let (mut ssl_done, mut gss_done) = (false, false);
-    while !(ssl_done && gss_done) {
-        match connection.next().await {
-            Some(Ok(PgWireFrontendMessage::SslNegotiation(
-                SslNegotiationMetaMessage::PostgresSsl(_),
+/// Upgrades an SSLRequest to TLS and refuses GSS encryption requests. The
+/// first packet that is neither (the startup, or a cancel request) stays
+/// unread. `None` when the client closed the connection or TLS is required
+/// and the client tried to continue in plaintext.
+async fn negotiate_tls<S>(
+    mut connection: Connection<S>,
+    tls: Option<&TlsAcceptor>,
+    require_tls: bool,
+    peer: std::net::SocketAddr,
+    deadline: Instant,
+) -> io::Result<Option<Connection<S>>> {
+    loop {
+        let message = match timeout_at(deadline, connection.next()).await {
+            Ok(Some(message)) => message,
+            Ok(None) | Err(_) => return Ok(None),
+        };
+        match message {
+            Ok(PgWireFrontendMessage::SslNegotiation(SslNegotiationMetaMessage::PostgresSsl(
+                _,
             ))) => {
+                let Some(acceptor) = tls else {
+                    connection
+                        .send(PgWireBackendMessage::SslResponse(SslResponse::Refuse))
+                        .await?;
+                    connection.flush().await?;
+                    continue;
+                };
                 connection
-                    .send(PgWireBackendMessage::SslResponse(SslResponse::Refuse))
+                    .send(PgWireBackendMessage::SslResponse(SslResponse::Accept))
                     .await?;
-                ssl_done = true;
+                connection.flush().await?;
+                let Some(plain) = connection.into_plain() else {
+                    return Err(io::Error::other("TLS is already active on this connection"));
+                };
+                let Ok(Ok(socket)) = timeout_at(deadline, acceptor.accept(plain)).await else {
+                    return Ok(None);
+                };
+                return Ok(Some(Connection::tls(socket, peer)));
             }
-            Some(Ok(PgWireFrontendMessage::SslNegotiation(
-                SslNegotiationMetaMessage::PostgresGss(_),
+            Ok(PgWireFrontendMessage::SslNegotiation(SslNegotiationMetaMessage::PostgresGss(
+                _,
             ))) => {
                 connection
                     .send(PgWireBackendMessage::GssEncResponse(GssEncResponse::Refuse))
                     .await?;
-                gss_done = true;
+                connection.flush().await?;
             }
-            Some(Ok(_)) => break,
-            Some(Err(error)) => return Err(io::Error::other(error)),
-            None => return Ok(false),
+            Ok(_) => break,
+            Err(error) => return Err(io::Error::other(error)),
         }
     }
-    Ok(true)
+    if require_tls && !connection.is_secure() {
+        let info = ErrorInfo::new(
+            "FATAL".to_owned(),
+            "28000".to_owned(),
+            "TLS is required on this Postgres endpoint".to_owned(),
+        );
+        connection
+            .send(PgWireBackendMessage::ErrorResponse(info.into()))
+            .await?;
+        connection.flush().await?;
+        connection.close().await?;
+        return Ok(None);
+    }
+    Ok(Some(connection))
 }
 
 /// One frontend message through pgwire's handlers, by connection state.

@@ -11,6 +11,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use edge::{Edge, Scope, Task};
 use futures::Sink;
+use net::tls::{ClientConfig, ServerConfig, TlsAcceptor, TlsConnector};
 use nuclei::io::{AsyncReadExt, AsyncWriteExt};
 use nuclei::net::{TcpListener, TcpStream};
 use nuclei::time::{timeout, Instant};
@@ -23,6 +24,8 @@ use query::{
     QueryExecutor, QueryRequest, QueryResponse, StaticCollectionProvider, TransactionHandle,
 };
 use regolith::sync::{Event, SegQueue};
+use rustls::pki_types::{PrivateKeyDer, ServerName};
+use rustls::RootCertStore;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -67,6 +70,29 @@ impl PgWireServerHandlers for Gated {
     }
 }
 
+/// Records whether the query handler saw the session as secure.
+#[derive(Clone)]
+struct SecureProbe(Arc<AtomicBool>);
+
+#[async_trait]
+impl SimpleQueryHandler for SecureProbe {
+    async fn do_query<C>(&self, client: &mut C, _query: &str) -> PgWireResult<Vec<Response>>
+    where
+        C: ClientInfo + ClientPortalStore + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        C::Error: std::fmt::Debug,
+        PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
+    {
+        self.0.store(client.is_secure(), Ordering::SeqCst);
+        Ok(vec![Response::Execution(Tag::new("SELECT"))])
+    }
+}
+
+impl PgWireServerHandlers for SecureProbe {
+    fn simple_query_handler(&self) -> Arc<impl SimpleQueryHandler> {
+        Arc::new(self.clone())
+    }
+}
+
 /// A client connected to a listener, and the server's task on `edge` for
 /// that one connection.
 async fn connection<H>(edge: &Edge, handlers: H) -> (TcpStream, Task<pg_compat::Result<()>>)
@@ -84,8 +110,18 @@ where
 }
 
 /// Completes the startup of `client`.
-async fn start_up(client: &mut TcpStream) {
-    send(client, &startup()).await;
+async fn start_up<S>(client: &mut S)
+where
+    S: nuclei::io::AsyncRead + nuclei::io::AsyncWrite + Unpin,
+{
+    start_up_with(client, &startup()).await;
+}
+
+async fn start_up_with<S>(client: &mut S, startup: &[u8])
+where
+    S: nuclei::io::AsyncRead + nuclei::io::AsyncWrite + Unpin,
+{
+    send(client, startup).await;
     until_ready(client).await;
 }
 
@@ -104,8 +140,19 @@ fn startup() -> Vec<u8> {
     bytes
 }
 
+fn anonymous_startup() -> Vec<u8> {
+    let mut body = 196_608u32.to_be_bytes().to_vec();
+    body.extend_from_slice(b"user\0anonymous\0database\0test\0\0");
+    let mut bytes = (body.len() as u32 + 4).to_be_bytes().to_vec();
+    bytes.extend_from_slice(&body);
+    bytes
+}
+
 /// The next backend message, with its length checked before its body is read.
-async fn next_message(client: &mut TcpStream) -> (u8, Vec<u8>) {
+async fn next_message<S>(client: &mut S) -> (u8, Vec<u8>)
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
     let mut header = [0u8; 5];
     client.read_exact(&mut header).await.unwrap();
     let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
@@ -116,7 +163,10 @@ async fn next_message(client: &mut TcpStream) -> (u8, Vec<u8>) {
 }
 
 /// The backend messages up to and including ReadyForQuery, bodies included.
-async fn messages_until_ready(client: &mut TcpStream) -> Vec<(u8, Vec<u8>)> {
+async fn messages_until_ready<S>(client: &mut S) -> Vec<(u8, Vec<u8>)>
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
     let mut messages = Vec::new();
     loop {
         let (kind, body) = next_message(client).await;
@@ -130,7 +180,10 @@ async fn messages_until_ready(client: &mut TcpStream) -> Vec<(u8, Vec<u8>)> {
 
 /// The types of the backend messages up to and including ReadyForQuery,
 /// and the body of the first.
-async fn until_ready(client: &mut TcpStream) -> (Vec<u8>, Vec<u8>) {
+async fn until_ready<S>(client: &mut S) -> (Vec<u8>, Vec<u8>)
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
     let mut messages = messages_until_ready(client).await;
     let first = messages.first_mut().map(|(_, body)| std::mem::take(body));
     (
@@ -294,9 +347,61 @@ async fn shut_down(scope: Scope, mut client: TcpStream, server: Task<Result<(), 
     assert!(matches!(served, Ok(Ok(()))), "{served:?}");
 }
 
-async fn send(client: &mut TcpStream, bytes: &[u8]) {
+async fn send<S>(client: &mut S, bytes: &[u8])
+where
+    S: nuclei::io::AsyncWrite + Unpin,
+{
     client.write_all(bytes).await.unwrap();
     client.flush().await.unwrap();
+}
+
+fn tls_pair() -> (
+    Arc<ServerConfig>,
+    ClientConfig,
+    rustls::pki_types::CertificateDer<'static>,
+) {
+    let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let key = PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+    let server = ServerConfig::builder_with_provider(net::tls::provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certified.cert.der().clone()], key)
+        .unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(certified.cert.der().clone()).unwrap();
+    let client = ClientConfig::builder_with_provider(net::tls::provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    (Arc::new(server), client, certified.cert.der().clone())
+}
+
+async fn connection_with_tls<H>(
+    edge: &Edge,
+    handlers: H,
+    acceptor: Option<TlsAcceptor>,
+    require_tls: bool,
+) -> (TcpStream, Task<pg_compat::Result<()>>)
+where
+    H: PgWireServerHandlers + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.get_ref().local_addr().unwrap();
+    let client = TcpStream::connect(address).await.unwrap();
+    let (socket, peer) = listener.accept().await.unwrap();
+    let server = edge
+        .spawn(pg_compat::wire::serve_with_tls(
+            socket,
+            peer,
+            handlers,
+            edge.clone(),
+            acceptor,
+            require_tls,
+        ))
+        .within(Duration::MAX);
+    (client, server)
 }
 
 #[test]
@@ -343,6 +448,185 @@ fn a_client_that_starts_tls_directly_is_closed() {
         assert!(rest.is_empty());
         let served = timeout(Duration::from_secs(5), server).await;
         assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_tls_session_reports_secure_and_serves_queries() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, client_config, _certificate) = tls_pair();
+        let secure = Arc::new(AtomicBool::new(false));
+        let (mut client, server) = connection_with_tls(
+            &edge,
+            SecureProbe(Arc::clone(&secure)),
+            Some(TlsAcceptor::from(acceptor)),
+            false,
+        )
+        .await;
+
+        send(&mut client, &[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]).await;
+        let mut accepted = [0u8; 1];
+        client.read_exact(&mut accepted).await.unwrap();
+        assert_eq!(accepted, *b"S");
+
+        let mut client = TlsConnector::from(Arc::new(client_config))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                client,
+            )
+            .await
+            .unwrap();
+        start_up(&mut client).await;
+        send(&mut client, &message(b'Q', b"SELECT 1\0")).await;
+        assert_eq!(until_ready(&mut client).await.0, b"CZ");
+        assert!(
+            secure.load(Ordering::SeqCst),
+            "ClientInfo::is_secure is true"
+        );
+
+        drop(client);
+        let served = timeout(Duration::from_secs(5), server).await;
+        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_direct_tls_session_serves_queries() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, client_config, _certificate) = tls_pair();
+        let secure = Arc::new(AtomicBool::new(false));
+        let (client, server) = connection_with_tls(
+            &edge,
+            SecureProbe(Arc::clone(&secure)),
+            Some(TlsAcceptor::from(acceptor)),
+            false,
+        )
+        .await;
+
+        let mut client = TlsConnector::from(Arc::new(client_config))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                client,
+            )
+            .await
+            .unwrap();
+        start_up(&mut client).await;
+        send(&mut client, &message(b'Q', b"SELECT 1\0")).await;
+        assert_eq!(until_ready(&mut client).await.0, b"CZ");
+        assert!(
+            secure.load(Ordering::SeqCst),
+            "ClientInfo::is_secure is true"
+        );
+
+        drop(client);
+        let served = timeout(Duration::from_secs(5), server).await;
+        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_real_pg_server_with_tls_serves_an_upgraded_and_a_direct_session() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (server_config, client_config, _certificate) = tls_pair();
+        let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reservation.local_addr().unwrap();
+        drop(reservation);
+        let server = pg_compat::PgServer::new(
+            address,
+            Arc::new(GatedExecutor::released()),
+            Arc::new(StaticCollectionProvider::new(vec![
+                schema::CollectionVersion::new(
+                    "Users",
+                    "version",
+                    "collection",
+                    vec![schema::FieldDescription::new(
+                        "name",
+                        "name",
+                        schema::FieldKind::Scalar(schema::ScalarKind::String),
+                        schema::CType::LwwRegister,
+                    )],
+                ),
+            ])),
+            None,
+            scope.edge().clone(),
+        )
+        .with_tls_config(server_config);
+        let task = scope
+            .edge()
+            .spawn(async move { server.run().await.map_err(|error| error.to_string()) });
+        timeout(LIMIT, async {
+            while TcpStream::connect(address).await.is_err() {
+                edge.sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the TLS server starts listening");
+
+        let mut plain = TcpStream::connect(address).await.unwrap();
+        send(&mut plain, &[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]).await;
+        let mut accepted = [0u8; 1];
+        plain.read_exact(&mut accepted).await.unwrap();
+        assert_eq!(accepted, *b"S");
+        let mut upgraded = TlsConnector::from(Arc::new(client_config.clone()))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                plain,
+            )
+            .await
+            .unwrap();
+        start_up_with(&mut upgraded, &anonymous_startup()).await;
+        drop(upgraded);
+
+        let plain = TcpStream::connect(address).await.unwrap();
+        let mut direct = TlsConnector::from(Arc::new(client_config))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                plain,
+            )
+            .await
+            .unwrap();
+        start_up_with(&mut direct, &anonymous_startup()).await;
+        drop(direct);
+
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, task).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+#[test]
+fn require_tls_refuses_a_plaintext_startup() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, _client_config, _certificate) = tls_pair();
+        let (mut client, server) =
+            connection_with_tls(&edge, Defaults, Some(TlsAcceptor::from(acceptor)), true).await;
+
+        send(&mut client, &startup()).await;
+        let (kind, body) = next_message(&mut client).await;
+        assert_eq!(kind, b'E');
+        assert_eq!(
+            error_fields(&body),
+            (
+                "28000".to_string(),
+                "TLS is required on this Postgres endpoint".to_string()
+            )
+        );
+        let mut rest = Vec::new();
+        client.read_to_end(&mut rest).await.unwrap();
+        assert!(rest.is_empty());
+        assert!(matches!(
+            timeout(Duration::from_secs(5), server).await,
+            Ok(Ok(Ok(())))
+        ));
     })
     .unwrap();
 }

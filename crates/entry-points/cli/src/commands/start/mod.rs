@@ -355,6 +355,18 @@ pub struct StartArgs {
     #[arg(long)]
     pub pg_address: Option<String>,
 
+    /// Refuse plaintext clients on the Postgres wire endpoint (requires TLS)
+    #[cfg(feature = "postgres")]
+    #[arg(
+        long,
+        env = "DEFRA_PG_REQUIRE_TLS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        value_parser = crate::cli::bool_value_parser()
+    )]
+    pub pg_require_tls: Option<bool>,
+
     /// ACP request timeout in seconds for vera.rs calls (default: 5)
     #[arg(long, env = "DEFRA_ACP_REQUEST_TIMEOUT")]
     pub acp_request_timeout: Option<u64>,
@@ -800,6 +812,10 @@ impl StartArgs {
         #[cfg(feature = "postgres")]
         if let Some(ref addr) = self.pg_address {
             config.api.pg_address = addr.clone();
+        }
+        #[cfg(feature = "postgres")]
+        if let Some(require) = self.pg_require_tls {
+            config.api.pg_require_tls = require;
         }
         if let Some(timeout) = self.acp_request_timeout {
             config.acp.request_timeout = timeout;
