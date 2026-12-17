@@ -265,32 +265,6 @@ pub fn is_select_or_returning(sql: &str) -> bool {
     stripped.starts_with("SELECT") || upper.contains("RETURNING")
 }
 
-/// Check if a SQL string references system catalog tables.
-///
-/// postgres.js sends type discovery queries against pg_catalog on connect.
-/// We return empty results for these rather than failing translation.
-pub fn is_system_catalog_query(sql: &str) -> bool {
-    let lower = sql.to_lowercase();
-    lower.contains("pg_catalog")
-        || lower.contains("information_schema")
-        || lower.contains("current_schema")
-        || has_pg_system_table(&lower)
-}
-
-/// Check if the query references a Postgres system table (pg_*).
-fn has_pg_system_table(lower: &str) -> bool {
-    for keyword in ["from ", "join "] {
-        for segment in lower.split(keyword).skip(1) {
-            let table = segment.split_whitespace().next().unwrap_or("");
-            let table = table.trim_matches('"');
-            if table.starts_with("pg_") {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 fn extract_table_from_set_expr(body: &SetExpr) -> Option<String> {
     match body {
         SetExpr::Select(select) => select

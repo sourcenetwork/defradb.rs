@@ -51,21 +51,6 @@ pub fn encode_empty_query_response() -> Response {
     Response::Query(QueryResponse::new(schema, stream::iter(vec![])))
 }
 
-/// Build a zero-row SELECT response with proper column headers.
-///
-/// Parses the SQL to extract column names/aliases and returns a RowDescription
-/// with those columns but zero DataRows. This matches real Postgres behavior
-/// where an empty result still includes column metadata.
-pub fn encode_empty_select_with_columns(sql: &str) -> Response {
-    let columns = extract_select_columns(sql);
-    if columns.is_empty() {
-        return encode_empty_query_response();
-    }
-    let field_infos: Vec<FieldInfo> = columns.iter().map(|name| text_field(name)).collect();
-    let schema = Arc::new(field_infos);
-    Response::Query(QueryResponse::new(schema, stream::iter(vec![])))
-}
-
 /// Build a single-row, single-column response with a text value.
 ///
 /// Used for synthetic responses like `SELECT current_schema()`.
@@ -87,31 +72,24 @@ pub fn encode_single_value_response(column_name: &str, value: &str) -> PgWireRes
     )))
 }
 
-/// Build a multi-row response where all columns are TEXT.
-///
-/// Each row is a Vec of (column_name, value) pairs. Column names come from
-/// the first row (all rows must have the same columns).
-pub fn encode_text_rows(rows: &[Vec<(String, String)>]) -> PgWireResult<Response> {
-    if rows.is_empty() {
-        return Ok(encode_empty_query_response());
-    }
-
-    let col_names: Vec<&str> = rows[0].iter().map(|(name, _)| name.as_str()).collect();
-    let field_infos: Vec<FieldInfo> = col_names
+/// Encode named text columns even when there are no rows.
+pub fn encode_text_projection(
+    columns: &[String],
+    rows: &[Vec<Option<String>>],
+) -> PgWireResult<Response> {
+    let field_infos = columns
         .iter()
-        .map(|name| FieldInfo::new(name.to_string(), None, None, Type::TEXT, FieldFormat::Text))
-        .collect();
+        .map(|name| FieldInfo::new(name.clone(), None, None, Type::TEXT, FieldFormat::Text))
+        .collect::<Vec<_>>();
     let schema = Arc::new(field_infos);
-
     let mut encoded_rows = Vec::with_capacity(rows.len());
     for row in rows {
         let mut encoder = DataRowEncoder::new(schema.clone());
-        for (_name, value) in row {
-            encoder.encode_field(&value.as_str())?;
+        for value in row {
+            encoder.encode_field(&value.as_deref())?;
         }
         encoded_rows.push(Ok(encoder.take_row()));
     }
-
     Ok(Response::Query(QueryResponse::new(
         schema,
         stream::iter(encoded_rows),
@@ -142,106 +120,21 @@ pub fn encode_synthetic_response(columns: &[(String, String)]) -> PgWireResult<R
     )))
 }
 
-/// Return basic pg_type rows for type discovery queries.
-///
-/// postgres.js queries pg_catalog.pg_type on connect to discover type OIDs.
-/// We return a minimal set of common types.
-pub fn encode_pg_types() -> Response {
-    let types = vec![
-        ("16", "bool"),
-        ("20", "int8"),
-        ("21", "int2"),
-        ("23", "int4"),
-        ("25", "text"),
-        ("114", "json"),
-        ("700", "float4"),
-        ("701", "float8"),
-        ("1043", "varchar"),
-        ("1114", "timestamp"),
-        ("1184", "timestamptz"),
-        ("3802", "jsonb"),
-    ];
-
-    let field_infos = vec![
-        FieldInfo::new("oid".to_string(), None, None, Type::TEXT, FieldFormat::Text),
-        FieldInfo::new(
-            "typname".to_string(),
-            None,
-            None,
-            Type::TEXT,
-            FieldFormat::Text,
-        ),
-    ];
-    let schema = Arc::new(field_infos);
-
-    let mut rows = Vec::new();
-    for (oid, name) in types {
-        let mut encoder = DataRowEncoder::new(schema.clone());
-        let _ = encoder.encode_field(&oid);
-        let _ = encoder.encode_field(&name);
-        rows.push(Ok(encoder.take_row()));
-    }
-
-    Response::Query(QueryResponse::new(schema, stream::iter(rows)))
-}
-
-/// Return field infos for describe responses on system catalog queries.
-pub fn describe_system_catalog(sql: &str) -> Vec<FieldInfo> {
-    let lower = sql.to_lowercase();
-
-    if lower.contains("current_schema") && !lower.contains("information_schema") {
-        return vec![text_field("current_schema")];
-    }
-
-    if lower.contains("information_schema.tables") {
-        return vec![
-            text_field("table_schema"),
-            text_field("table_name"),
-            text_field("table_type"),
-        ];
-    }
-
-    if lower.contains("information_schema.columns") {
-        return vec![
-            text_field("table_schema"),
-            text_field("table_name"),
-            text_field("column_name"),
-            text_field("ordinal_position"),
-            text_field("data_type"),
-            text_field("is_nullable"),
-        ];
-    }
-
-    if lower.contains("pg_indexes") {
-        return vec![
-            text_field("schemaname"),
-            text_field("tablename"),
-            text_field("indexname"),
-        ];
-    }
-
-    if lower.contains("table_constraints") && lower.contains("constraint_column_usage") {
-        return vec![
-            text_field("table_name"),
-            text_field("constraint_name"),
-            text_field("foreign_table_name"),
-        ];
-    }
-
-    if lower.contains("pg_index") && lower.contains("pg_attribute") {
-        return vec![text_field("attname")];
-    }
-
-    if lower.contains("pg_type") {
-        return vec![text_field("oid"), text_field("typname")];
-    }
-
-    // Fallback: extract column names from the SELECT clause
-    extract_select_columns(sql)
-        .iter()
-        .map(|name| text_field(name))
-        .collect()
-}
+/// Type OIDs postgres.js discovers from `pg_catalog.pg_type` on connect.
+pub(crate) const PG_TYPES: &[(&str, &str)] = &[
+    ("16", "bool"),
+    ("20", "int8"),
+    ("21", "int2"),
+    ("23", "int4"),
+    ("25", "text"),
+    ("114", "json"),
+    ("700", "float4"),
+    ("701", "float8"),
+    ("1043", "varchar"),
+    ("1114", "timestamp"),
+    ("1184", "timestamptz"),
+    ("3802", "jsonb"),
+];
 
 /// Return field infos for describe responses on synthetic queries (SELECT without FROM).
 pub fn describe_synthetic_query(sql: &str) -> Vec<FieldInfo> {

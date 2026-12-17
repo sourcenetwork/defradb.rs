@@ -214,7 +214,7 @@ impl DefraQueryHandler {
         sql: &str,
     ) -> PgWireResult<Vec<FieldInfo>> {
         if is_system_catalog_query(sql) {
-            return Ok(encode::describe_system_catalog(sql));
+            return self.describe_system_catalog(sql);
         }
 
         let statement = first_statement(sql);
