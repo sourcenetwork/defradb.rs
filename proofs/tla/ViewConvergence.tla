@@ -23,8 +23,8 @@
 \* * a head covered by another head's history is removed from the heads;
 \* * a new version lists a head as a parent only if, for every member whose
 \*   leaf differs, the node holds a version of that document whose read value
-\*   equals the head's leaf (the hash-match precondition); it always lists the
-\*   version it computed from; otherwise the split stays;
+\*   equals the head's leaf (the hash-match precondition); when it can list
+\*   none, it follows the version it last wrote or reused; the split stays;
 \* * a node set to ReExecute that holds competing heads fetches the source
 \*   versions that differ from peers it may fetch from, then merges them by
 \*   running the view again (its drain); a node set to Off never fetches.
@@ -53,8 +53,8 @@
 \* (PROP_Settles), or a path is cut short by the priority bound with a drain
 \* still owed, so the settled checks never see it (PrioBoundUnreached).
 \*
-\* DESIGN ERRORS THIS MODEL FOUND. #3647 as written fails four ways; each
-\* as-written rule is a RED configuration and its fix the GREEN switch value.
+\* DESIGN ERRORS THIS MODEL FOUND. #3647 as first written failed four ways; each
+\* old rule is a RED configuration and its fix the GREEN switch value.
 \* 1. Admission (AdmitDrains). Admitting a received version owes nothing. A
 \*    maintainer whose own write took the group back to the current head's
 \*    root writes nothing, then admits a descendant of that head made from
@@ -76,10 +76,11 @@
 \*    head sets and serve different heads. Fix ("Branch", now in #3647): the
 \*    covered head's parents must also be that ancestor or its ancestors (it
 \*    forked off the covering line, as G2' does, or repeats the ancestor's
-\*    members on it, as a late drain does), and the covering head must beat
-\*    the covered one in head choice. Without that guard, a late drain that
-\*    ties the covering head and wins on CID, the head every node serves, is
-\*    removed (Red_CoverNoBeats fails ServedStays).
+\*    members on it, as a merge written by a node missing that ancestor's
+\*    history does), and the covering head must beat the covered one in head
+\*    choice. Without that guard, such a merge that ties the covering head and
+\*    wins on CID, the head every node serves, is removed (Red_CoverNoBeats
+\*    fails ServedStays).
 \* 4. The precondition (MatchRule). Checking only members whose leaves differ
 \*    between competing heads lets a group with one head be listed always, so
 \*    a version claims a merge of values its writer never held. With fixes 1-3
@@ -344,8 +345,8 @@ DiffDocs(H) == {d \in Docs : \E a, b \in H : a.root[d] # b.root[d]}
 \* o covers h on node n, under each rule. "Branch" (#3647 now): o beats h in head
 \* choice, and a strict ancestor a of o has h's root while every parent of h
 \* is a itself or an ancestor of a. A parent equal to a counts: h may repeat
-\* a's members on a (a late drain does), and then h can tie o in priority and
-\* win on CID, which is what the beats guard is for. "BranchNoBeats": the same
+\* a's members on a (a merge by a node missing a's history does), and then h
+\* can tie o in priority and win on CID, which is what the beats guard is for. "BranchNoBeats": the same
 \* without the beats guard (RED). "Root" (#3647 before): different roots, and
 \* any ancestor of o has h's root.
 CovBy(n, h, o, rule) ==
@@ -440,9 +441,9 @@ Run(n, covered) ==
       pool == IF ReuseAncestor THEN held[n] ELSE H
       match == {h \in pool : h.root = r}
       P0 == Parents(S, H, r)
-      \* The version it computed from is always listed, unless a listed head
-      \* already descends from it: n ran its values itself.
-      P == IF \E p \in P0 : base[n] \in {p} \cup AncAt(n, p) THEN P0 ELSE P0 \cup {base[n]}
+      \* It lists exactly the heads it can list; only when it can list none
+      \* does it follow the version it last wrote or reused (base[n]).
+      P == IF P0 = {} THEN {base[n]} ELSE P0
   IN /\ n \in Maintainers
      /\ owed' = [owed EXCEPT ![n] = FALSE]
      /\ UNCHANGED <<heldW, nextId>>
