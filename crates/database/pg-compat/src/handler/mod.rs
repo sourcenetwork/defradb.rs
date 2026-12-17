@@ -24,10 +24,15 @@ use crate::bridge::MutationKind;
 use crate::encode;
 use crate::metadata::DdlMetadata;
 
+pub(crate) use cascade::CascadeChildError;
 pub use protocol::DefraHandlerFactory;
 use protocol::DefraQueryParser;
 
 const TXN_ID_KEY: &str = "txn_id";
+
+fn session_context(caller: Option<&Caller>) -> defra_core::RequestContext {
+    request_context(caller.map(|c| &c.did), None, caller.map(|c| c.expires_at))
+}
 
 /// Trait for creating DefraDB schemas from SQL DDL.
 #[async_trait::async_trait]
@@ -82,8 +87,26 @@ impl DefraQueryHandler {
             .await
     }
 
+    async fn execute_on(
+        executor: &dyn QueryExecutor,
+        graphql: &str,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<query::QueryResponse> {
+        Self::execute_request_on(executor, QueryRequest::new(graphql), txn_id, caller).await
+    }
+
     async fn execute_request(
         &self,
+        request: QueryRequest,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<query::QueryResponse> {
+        Self::execute_request_on(self.executor.as_ref(), request, txn_id, caller).await
+    }
+
+    async fn execute_request_on(
+        executor: &dyn QueryExecutor,
         mut request: QueryRequest,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
@@ -93,25 +116,36 @@ impl DefraQueryHandler {
             // login token's exp: the runner refuses it at dispatch after that.
             request = request
                 .with_identity(Some(caller.did.clone()))
-                .with_context(request_context(
-                    Some(&caller.did),
-                    None,
-                    Some(caller.expires_at),
-                ));
+                .with_context(session_context(Some(caller)));
         }
         match txn_id {
             Some(id) => {
                 let handle: TransactionHandle = id
                     .parse()
                     .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
-                Ok(self.executor.execute_in_txn(request, &handle).await)
+                Ok(executor.execute_in_txn(request, &handle).await)
             }
-            None => Ok(self.executor.execute(request).await),
+            None => Ok(executor.execute(request).await),
         }
     }
 }
 
 // -- Core query/mutation handlers --
+
+// A failed guard commit abandons the handle, unlike a direct QueryExecutor call.
+fn commit_error(error: query::QueryError) -> PgWireError {
+    pg_error(
+        "XX000",
+        format!("transaction closed after failed commit: {error}"),
+    )
+}
+
+struct Mutation<'a> {
+    graphql: &'a str,
+    name: &'a str,
+    /// None when the GraphQL selection is only for internal row counting.
+    returning: Option<(Arc<schema::CollectionVersion>, &'a str)>,
+}
 
 impl DefraQueryHandler {
     async fn handle_query_single(
@@ -160,16 +194,14 @@ impl DefraQueryHandler {
 
     async fn handle_mutation_single(
         &self,
-        graphql: &str,
-        table_name: &str,
-        mutation_name: &str,
+        mutation: Mutation<'_>,
         kind: MutationKind,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        debug!(graphql, "Translated to GraphQL mutation");
+        debug!(graphql = mutation.graphql, "Translated to GraphQL mutation");
 
-        let mut request = QueryRequest::new(graphql);
+        let mut request = QueryRequest::new(mutation.graphql);
         if let MutationKind::Delete { selector, .. } = &kind {
             request.variables = selector.variables();
         }
@@ -179,45 +211,53 @@ impl DefraQueryHandler {
             return Err(pg_error("XX000", format_errors(&response.errors)));
         }
 
-        let data = match &response.data {
-            Some(d) => d,
-            None => return Ok(execution_tag(&kind, 0)),
-        };
+        let docs = response
+            .data
+            .as_ref()
+            .and_then(|data| data.get(mutation.name))
+            .and_then(|docs| docs.as_array())
+            .map_or(&[][..], Vec::as_slice);
 
-        let docs = match data.get(mutation_name) {
-            Some(serde_json::Value::Array(arr)) => arr,
-            _ => return Ok(execution_tag(&kind, 0)),
-        };
-
-        self.encode_mutation_result(table_name, graphql, kind, docs, docs.len())
-            .await
+        Self::encode_mutation_result(mutation.returning, kind, docs, docs.len())
     }
 
-    async fn encode_mutation_result(
+    async fn returning_collection<'a>(
         &self,
         table_name: &str,
-        graphql: &str,
+        returning: Option<&'a str>,
+    ) -> PgWireResult<Option<(Arc<schema::CollectionVersion>, &'a str)>> {
+        let Some(fields) = returning else {
+            return Ok(None);
+        };
+        let collection = self
+            .collections
+            .get_collection(table_name)
+            .await
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?
+            .ok_or_else(|| {
+                pg_error("42P01", format!("relation \"{table_name}\" does not exist"))
+            })?;
+        Ok(Some((collection, fields)))
+    }
+
+    fn encode_mutation_result(
+        returning: Option<(Arc<schema::CollectionVersion>, &str)>,
         kind: MutationKind,
         docs: &[serde_json::Value],
         row_count: usize,
     ) -> PgWireResult<Response> {
-        let fields_str = extract_fields_from_graphql(graphql);
-        let has_returning = match &kind {
-            MutationKind::Delete { returning, .. } => *returning,
-            _ => fields_str != "_docID",
-        };
-
-        if has_returning {
-            let collection = self
-                .collections
-                .get_collection(table_name)
-                .await
-                .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-
-            if let Some(col) = collection {
-                let requested = encode::extract_requested_fields(&fields_str);
-                return encode::encode_response(docs, &col, &requested);
+        if let Some((col, fields_str)) = returning {
+            let requested = encode::extract_requested_fields(fields_str);
+            let mut response = encode::encode_response(docs, &col, &requested)?;
+            if let Response::Query(rows) = &mut response {
+                // pgwire appends the number of DataRows to this prefix.
+                rows.set_command_tag(match kind {
+                    MutationKind::Insert => "INSERT 0",
+                    MutationKind::Update => "UPDATE",
+                    MutationKind::Delete { .. } => "DELETE",
+                });
             }
+            return Ok(response);
         }
 
         Ok(execution_tag(&kind, row_count))
@@ -236,7 +276,10 @@ impl DefraQueryHandler {
 
         let handle = self
             .executor
-            .begin_txn(false)
+            .begin_txn_as(
+                &session_context(auth::session_caller(client).as_ref()),
+                false,
+            )
             .await
             .map_err(|e| pg_error("XX000", e.to_string()))?;
 
@@ -260,12 +303,15 @@ impl DefraQueryHandler {
             .parse()
             .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
 
-        self.executor
-            .commit_txn(&handle)
-            .await
-            .map_err(|e| pg_error("XX000", e.to_string()))?;
-
+        let owner = session_context(auth::session_caller(client).as_ref());
         client.metadata_mut().remove(TXN_ID_KEY);
+        // The guard finalizes or abandons the handle even on failure. Report
+        // errors outside the block so the next statement can start afresh.
+        client.set_transaction_status(pgwire::messages::response::TransactionStatus::Idle);
+        query::TransactionGuard::adopt(self.executor.as_ref(), owner, handle)
+            .commit()
+            .await
+            .map_err(commit_error)?;
 
         Ok(Response::TransactionEnd(Tag::new("COMMIT")))
     }
@@ -283,12 +329,13 @@ impl DefraQueryHandler {
             .parse()
             .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
 
-        self.executor
-            .discard_txn(&handle)
+        let owner = session_context(auth::session_caller(client).as_ref());
+        client.metadata_mut().remove(TXN_ID_KEY);
+        client.set_transaction_status(pgwire::messages::response::TransactionStatus::Idle);
+        query::TransactionGuard::adopt(self.executor.as_ref(), owner, handle)
+            .discard()
             .await
             .map_err(|e| pg_error("XX000", e.to_string()))?;
-
-        client.metadata_mut().remove(TXN_ID_KEY);
 
         Ok(Response::TransactionEnd(Tag::new("ROLLBACK")))
     }

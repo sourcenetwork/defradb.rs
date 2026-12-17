@@ -11,6 +11,7 @@ repository.workspace = true
 bench = false
 
 [dependencies]
+defra-core = { path = "../../foundation/defra-core", default-features = false }
 # Internal crates
 query = { path = "../../engine/query" }
 schema = { path = "../../foundation/schema" }

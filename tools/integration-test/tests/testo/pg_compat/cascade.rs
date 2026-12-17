@@ -572,6 +572,20 @@ impl Action for Failures {
     }
 }
 
+async fn failed_delete(
+    client: &mut TcpStream,
+    query: &str,
+    expected_status: u8,
+) -> Result<Vec<u8>, WireError> {
+    send_query(client, query).await?;
+    let mut error = Vec::new();
+    assert_eq!(read_message(client, &mut error).await?, b'E', "{query}");
+    let mut status = Vec::new();
+    assert_eq!(read_message(client, &mut status).await?, b'Z', "{query}");
+    assert_eq!(status, [expected_status], "{query}");
+    Ok(error)
+}
+
 impl Session for Failures {
     type Output = FailureResult;
 
@@ -598,9 +612,20 @@ impl Session for Failures {
             sql(&mut client, statement).await?;
         }
         let discovery = sql(&mut client, "DELETE FROM FirstRoot").await;
+        sql(&mut client, "BEGIN").await?;
+        let failed = failed_delete(&mut client, "DELETE FROM FirstRoot", b'E').await?;
+        assert!(failed.split(|b| *b == 0).any(|field| field == b"CXX000"));
+        let Err(WireError::Server(aborted)) = sql(&mut client, "SELECT name FROM FirstRoot").await
+        else {
+            panic!("discovery failure must abort the transaction");
+        };
+        assert!(aborted.split(|b| *b == 0).any(|field| field == b"C25P02"));
+        sql(&mut client, "ROLLBACK").await?;
         let first_roots = sql(&mut client, "SELECT name FROM FirstRoot").await?;
         sql(&mut client, "BEGIN").await?;
-        let staged_error = sql(&mut client, "DELETE FROM SecondRoot").await;
+        let staged_error = Err(WireError::Server(
+            failed_delete(&mut client, "DELETE FROM SecondRoot", b'T').await?,
+        ));
         let staged_roots = sql(&mut client, "SELECT name FROM SecondRoot").await?;
         sql(&mut client, "ROLLBACK").await?;
         let rolled_back = sql(&mut client, "SELECT name FROM SecondRoot").await?;

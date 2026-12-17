@@ -26,6 +26,51 @@ fn select_with_where() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.signed_literals")]
+fn unary_plus_in_numeric_predicates_preserves_the_value() {
+    assert_eq!(
+        sql_to_graphql("SELECT name FROM User WHERE age IN (+22, 3, + -4)").unwrap(),
+        SqlStatement::Query("query { User(filter: {age: {_in: [22, 3, -4]}}) { name } }".into())
+    );
+    for query in [
+        "SELECT name FROM User WHERE age = +22",
+        "SELECT name FROM User WHERE age = +CAST(22 AS INTEGER)",
+        "SELECT name FROM User WHERE age BETWEEN +22 AND +25",
+        "UPDATE User SET age = 1 WHERE age = +22",
+    ] {
+        assert_eq!(
+            sql_to_graphql(query).unwrap(),
+            sql_to_graphql(&query.replace('+', "")).unwrap(),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.signed_literals")]
+fn signs_require_numeric_literals() {
+    for sql in [
+        "SELECT name FROM User WHERE name = +'Alice'",
+        "SELECT name FROM User WHERE active = +true",
+        "SELECT name FROM User WHERE age = +NULL",
+        "SELECT name FROM User WHERE age IN (1, +CAST('2' AS INTEGER))",
+        "SELECT name FROM User WHERE age BETWEEN 1 AND CAST(+NULL AS INTEGER)",
+        "SELECT name FROM User WHERE name = - -'Alice'",
+        "INSERT INTO t (a) VALUES (+NULL) ON CONFLICT (a) DO NOTHING",
+        "UPDATE t SET a = -false",
+    ] {
+        assert!(
+            matches!(
+                sql_to_graphql(sql),
+                Err(PgCompatError::UnsupportedSql(msg))
+                    if msg == "unary sign requires a numeric literal"
+            ),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn select_with_order() {
     let stmt = sql_to_graphql("SELECT name FROM User ORDER BY name").unwrap();
     assert_eq!(
@@ -101,6 +146,7 @@ fn insert_single_row() {
             table_name,
             mutation_name,
             kind,
+            ..
         } => {
             assert_eq!(kind, MutationKind::Insert);
             assert_eq!(table_name, "User");
@@ -147,13 +193,26 @@ fn insert_without_columns_fails() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.values_batch")]
+fn upsert_validates_every_row_before_execution() {
+    for (values, width) in [("(1)", 1), ("(1, 2), (3)", 1), ("(1, 2, 3)", 3)] {
+        for action in ["DO NOTHING", "DO UPDATE SET a = 3"] {
+            let sql = format!("INSERT INTO t (a, b) VALUES {values} ON CONFLICT (b) {action}");
+            assert!(
+                matches!(
+                    sql_to_graphql(&sql),
+                    Err(PgCompatError::UnsupportedSql(msg))
+                        if msg == format!("VALUES row has {width} values but 2 columns specified")
+                ),
+                "{sql}"
+            );
+        }
+    }
+}
+
+#[test]
 #[mantra_macros::req_test("defra.pg_compat.upsert.conflict_target")]
 fn upsert_rejects_conflict_column_missing_from_insert() {
-    let short = "INSERT INTO t (a, b) VALUES (1) ON CONFLICT (a, b) DO UPDATE SET a = 2";
-    assert!(matches!(
-        sql_to_graphql(short),
-        Err(PgCompatError::UnsupportedSql(msg)) if msg == "ON CONFLICT column `b` has no INSERT value"
-    ));
     for sql in [
         "INSERT INTO t (a) VALUES (1) ON CONFLICT (b) DO UPDATE SET a = 2",
         "INSERT INTO t (a) VALUES (1) ON CONFLICT (a, b) DO UPDATE SET a = 2",
@@ -187,30 +246,98 @@ fn upsert_do_update_requires_column_target() {
 
 #[test]
 #[mantra_macros::req_test("defra.pg_compat.upsert.conflict_target")]
+fn upsert_do_nothing_rejects_named_constraint() {
+    let sql = "INSERT INTO t (a) VALUES (1) ON CONFLICT ON CONSTRAINT k DO NOTHING";
+    match sql_to_graphql(sql) {
+        Err(PgCompatError::UnsupportedSql(msg)) => assert_eq!(
+            msg,
+            "ON CONFLICT DO NOTHING requires a column conflict target"
+        ),
+        other => panic!("expected UnsupportedSql, got {other:?}"),
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.conflict_target")]
+fn upsert_rejects_conditional_update_instead_of_ignoring_predicate() {
+    let sql = "INSERT INTO t (a) VALUES (1), (2) ON CONFLICT (a) DO UPDATE SET b = 3 WHERE false";
+    match sql_to_graphql(sql) {
+        Err(PgCompatError::UnsupportedSql(msg)) => {
+            assert_eq!(msg, "ON CONFLICT DO UPDATE WHERE is not supported");
+        }
+        other => panic!("expected UnsupportedSql, got {other:?}"),
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.conflict_target")]
 fn upsert_filters_check_and_update_by_every_conflict_column() {
     let mut types = FieldTypeMap::new();
     types.insert("b".to_string(), ScalarKind::NillableString);
+    let signed = sql_to_graphql_typed(
+        "INSERT INTO t (a, b) VALUES (+11, +22), (12, - +22) ON CONFLICT (b, a) DO NOTHING",
+        Some(&types),
+    )
+    .unwrap();
+    let SqlStatement::Upsert { rows, .. } = signed else {
+        panic!("expected Upsert")
+    };
+    assert_eq!(
+        rows[0].insert_graphql,
+        r#"mutation { add_t(input: {a: 11, b: "22"}) { _docID } }"#
+    );
+    assert_eq!(
+        rows[0].check_graphql.as_deref(),
+        Some(r#"query { t(filter: {b: {_eq: "22"}, a: {_eq: 11}}) { _docID } }"#)
+    );
+    assert_eq!(
+        rows[1].insert_graphql,
+        r#"mutation { add_t(input: {a: 12, b: "-22"}) { _docID } }"#
+    );
+    assert_eq!(
+        rows[1].check_graphql.as_deref(),
+        Some(r#"query { t(filter: {b: {_eq: "-22"}, a: {_eq: 12}}) { _docID } }"#)
+    );
     let stmt = sql_to_graphql_typed(
         "INSERT INTO t (a, b) VALUES (11, 22) ON CONFLICT (b, a) DO UPDATE SET c = 33",
         Some(&types),
     )
     .unwrap();
     match stmt {
-        SqlStatement::Upsert {
-            check_graphql,
-            update_graphql,
-            ..
-        } => {
+        SqlStatement::Upsert { rows, .. } => {
             assert_eq!(
-                check_graphql,
-                "query { t(filter: {b: {_eq: \"22\"}, a: {_eq: 11}}) { _docID } }"
+                rows[0].insert_graphql,
+                "mutation { add_t(input: {a: 11, b: \"22\"}) { _docID } }"
             );
             assert_eq!(
-                update_graphql,
-                "mutation { update_t(filter: {b: {_eq: \"22\"}, a: {_eq: 11}}, input: {c: 33}) { _docID } }"
+                rows[0].check_graphql.as_deref(),
+                Some("query { t(filter: {b: {_eq: \"22\"}, a: {_eq: 11}}) { _docID } }")
+            );
+            assert_eq!(
+                rows[0].update_graphql.as_deref(),
+                Some(
+                    "mutation { update_t(filter: {b: {_eq: \"22\"}, a: {_eq: 11}}, input: {c: 33}) { _docID } }"
+                )
             );
         }
         _ => panic!("expected Upsert"),
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.values_batch")]
+fn targetless_do_nothing_on_distinct_keys_stays_an_insert() {
+    // No conflict target asserts nothing; one row must not suppress another.
+    let stmt = sql_to_graphql("INSERT INTO t (a) VALUES (1), (2) ON CONFLICT DO NOTHING").unwrap();
+    match stmt {
+        SqlStatement::Mutation { graphql, kind, .. } => {
+            assert_eq!(kind, MutationKind::Insert);
+            assert_eq!(
+                graphql,
+                "mutation { add_t(input: [{a: 1}, {a: 2}]) { _docID } }"
+            );
+        }
+        other => panic!("expected an insert, got {other:?}"),
     }
 }
 
@@ -227,6 +354,45 @@ fn upsert_do_nothing_without_target_stays_on_insert_path() {
     ));
 }
 
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.values_batch")]
+fn upsert_translates_every_values_row_in_order() {
+    let stmt =
+        sql_to_graphql("INSERT INTO t (a) VALUES (1), (2) ON CONFLICT (a) DO UPDATE SET a = 3")
+            .unwrap();
+    match stmt {
+        SqlStatement::Upsert {
+            table_name, rows, ..
+        } => {
+            assert_eq!(table_name, "t");
+            let checks: Vec<&str> = rows
+                .iter()
+                .map(|r| r.check_graphql.as_deref().unwrap())
+                .collect();
+            assert_eq!(
+                checks,
+                [
+                    "query { t(filter: {a: {_eq: 1}}) { _docID } }",
+                    "query { t(filter: {a: {_eq: 2}}) { _docID } }",
+                ]
+            );
+            let inserts: Vec<&str> = rows.iter().map(|r| r.insert_graphql.as_str()).collect();
+            assert_eq!(
+                inserts,
+                [
+                    "mutation { add_t(input: {a: 1}) { _docID } }",
+                    "mutation { add_t(input: {a: 2}) { _docID } }",
+                ]
+            );
+            assert_eq!(
+                rows[1].update_graphql.as_deref(),
+                Some("mutation { update_t(filter: {a: {_eq: 2}}, input: {a: 3}) { _docID } }")
+            );
+        }
+        _ => panic!("expected Upsert"),
+    }
+}
+
 // ── UPDATE tests ──
 
 #[test]
@@ -239,6 +405,7 @@ fn update_with_where() {
             table_name,
             mutation_name,
             kind,
+            ..
         } => {
             assert_eq!(kind, MutationKind::Update);
             assert_eq!(table_name, "User");
@@ -299,6 +466,7 @@ fn delete_with_where() {
             table_name,
             mutation_name,
             kind,
+            ..
         } => {
             let MutationKind::Delete { selector, .. } = kind else {
                 panic!("expected DELETE");
@@ -529,17 +697,16 @@ fn prepared_conflict_values_follow_the_column() {
          ON CONFLICT (active, label) DO UPDATE SET phone = $2",
         &[Some("true".into()), Some("+15551234567".into())],
     );
-    let SqlStatement::Upsert {
-        insert_graphql,
-        check_graphql,
-        update_graphql,
-        ..
-    } = sql_to_graphql_typed(&sql, Some(&types)).unwrap()
+    let SqlStatement::Upsert { rows, .. } = sql_to_graphql_typed(&sql, Some(&types)).unwrap()
     else {
         panic!("expected an upsert")
     };
-    assert!(insert_graphql.contains(r#"active: true, label: "true", phone: "+15551234567""#));
-    for graphql in [check_graphql, update_graphql] {
+    let row = &rows[0];
+    assert!(row
+        .insert_graphql
+        .contains(r#"active: true, label: "true", phone: "+15551234567""#));
+    for graphql in [row.check_graphql.as_deref(), row.update_graphql.as_deref()] {
+        let graphql = graphql.expect("a conflict target is checked and updated");
         assert!(
             graphql.contains(r#"active: {_eq: true}, label: {_eq: "true"}"#),
             "{graphql}"
@@ -1176,7 +1343,9 @@ fn a_catalog_comment_does_not_change_the_answer() {
         Some(CatalogQuery::PgIndexes)
     );
     assert_eq!(
-        catalog_query("SELECT a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_index i ON a.attrelid = i.indrelid"),
+        catalog_query(
+            "SELECT a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_index i ON a.attrelid = i.indrelid"
+        ),
         None,
         "the key-membership conjunct is part of the shape"
     );
@@ -1264,7 +1433,11 @@ fn catalog_classification_resolves_known_relations() {
         "SELECT * FROM information_schema.table_constraints",
         "SELECT * FROM information_schema.table_constraints JOIN information_schema.constraint_column_usage ON 1 = 1",
     ] {
-        assert_eq!(catalog_classification(sql), CatalogStatement::Unsupported, "{sql}");
+        assert_eq!(
+            catalog_classification(sql),
+            CatalogStatement::Unsupported,
+            "{sql}"
+        );
     }
     assert_eq!(
         catalog_query("SELECT * FROM pg_catalog.pg_attribute JOIN pg_catalog.pg_index ON 1 = 1"),
@@ -1689,7 +1862,9 @@ fn a_regclass_lookup_uses_the_indrelid_predicate() {
     );
     // A disjunction is not a conjunct, so this statement is not a plan at all.
     assert_eq!(
-        table(&format!("{join} WHERE (i.indrelid = 'project'::regclass OR TRUE) AND i.indrelid = 'todo'::regclass")),
+        table(&format!(
+            "{join} WHERE (i.indrelid = 'project'::regclass OR TRUE) AND i.indrelid = 'todo'::regclass"
+        )),
         None
     );
     // A plan without a cast literal has no table to read.

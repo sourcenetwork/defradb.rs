@@ -152,6 +152,7 @@ pub enum SqlStatement {
         table_name: String,
         mutation_name: String,
         kind: MutationKind,
+        returning: Option<String>,
     },
     Begin,
     Commit,
@@ -176,14 +177,11 @@ pub enum SqlStatement {
     SyntheticQuery {
         columns: Vec<(String, String)>,
     },
-    /// INSERT ... ON CONFLICT DO UPDATE — check-then-insert-or-update.
+    /// INSERT ... ON CONFLICT — one ordered set of rows.
     Upsert {
-        insert_graphql: String,
-        update_graphql: String,
-        check_graphql: String,
         table_name: String,
-        insert_mutation_name: String,
-        update_mutation_name: String,
+        rows: Vec<UpsertRow>,
+        returning: Option<String>,
     },
     /// Aggregate query (COUNT, SUM, AVG, MIN, MAX) without GROUP BY.
     Aggregate {
@@ -229,6 +227,17 @@ pub enum SqlStatement {
         join_column: String,
         negated: bool,
     },
+}
+
+/// One row of an `INSERT ... ON CONFLICT`: the statements the handler runs for
+/// it, in order, as the single-row path builds them today.
+#[derive(Debug, PartialEq)]
+pub struct UpsertRow {
+    /// A NULL component makes the key distinct without a lookup.
+    pub check_graphql: Option<String>,
+    pub insert_graphql: String,
+    /// `None` for `DO NOTHING`.
+    pub update_graphql: Option<String>,
 }
 
 /// Parse a SQL string and translate it to a structured statement (no type coercion).

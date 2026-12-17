@@ -1,3 +1,12 @@
+# `defra.pg_compat.signed_literals`: Unary signs on SQL literals
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::conflict_target::upsert_values_batch_is_atomic", "bridge::tests::unary_plus_in_numeric_predicates_preserves_the_value", "bridge::tests::signs_require_numeric_literals"]
+
+In a `WHERE` comparison, `IN` list or `BETWEEN` bound, unary `+` preserves a numeric literal's value and unary `-` negates it. A cast around a literal does not change this rule. For example, `age = +22` matches the same rows as `age = 22`.
+
+In these predicates, `VALUES` rows and `SET` assignments, applying either sign to a string, boolean or `NULL` fails before execution with SQLSTATE `42601` and `unsupported SQL: unary sign requires a numeric literal`. Quoted text whose destination column is numeric is coerced first: text that parses as an integer or float becomes that number and the sign applies to it, so `+$1` bound to `+42` compares as `42` in an integer column. A sign inside quoted text is part of the text, not an operator.
+
 # `defra.pg_compat.having.exact_equality`: HAVING compares computed numbers without a tolerance
 
 - **Parents:** ["defra"]

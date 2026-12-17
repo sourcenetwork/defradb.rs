@@ -373,6 +373,9 @@ fn resolve_fields(collection: &CollectionVersion, requested: &[String]) -> Vec<(
         requested
             .iter()
             .filter_map(|name| {
+                if name == "_docID" {
+                    return Some((name.clone(), Type::TEXT));
+                }
                 collection
                     .field_by_name(name)
                     .map(|f| (f.name.clone(), field_kind_to_pg_type(&f.kind)))
