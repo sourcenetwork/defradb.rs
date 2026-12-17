@@ -82,7 +82,20 @@ pub(crate) fn plan_chunks(
             Some(text) => {
                 let cutter = crate::chunk::chunk_cutter(&schema.name, chunked, cutters)
                     .map_err(|error| QueryError::execution(error.to_string()))?;
-                distinct(&cutter.cut(text))
+                let cut = cutter.cut(text);
+                let chunks = distinct(&cut);
+                // Peers refuse a chunk whose hash is not its text's, so a
+                // cutter that misreports one must not get it stored here.
+                if let Some(chunk) = chunks
+                    .iter()
+                    .find(|chunk| chunk.hash != chunk_split::hash::text_hash(&chunk.text))
+                {
+                    return Err(QueryError::execution(format!(
+                        "@chunk cutter for {}.{field} returned a chunk whose hash {} is not its text's",
+                        schema.name, chunk.hash
+                    )));
+                }
+                chunks
                     .into_iter()
                     .map(|chunk| (chunk.text.clone(), chunk.hash.clone()))
                     .collect()
@@ -372,6 +385,49 @@ mod tests {
             plan_chunks(&schema, &doc, None, None, &cutters),
             Err(QueryError::Execution(message))
                 if message == "cannot cut or check the chunks of Note.body: @chunk cutter 'scenes' is not provided by this node, which provides 'text'. Upgrade the node to write or check these chunks"
+        ));
+    }
+
+    /// A cutter that reports a hash other than its text's refuses the write,
+    /// since peers would refuse the chunk.
+    #[test]
+    fn a_chunk_whose_hash_is_not_its_texts_is_refused() {
+        struct Misreporting;
+        impl chunk_split::split::Cutter for Misreporting {
+            fn name(&self) -> &'static str {
+                "misreporting"
+            }
+            fn version(&self) -> u32 {
+                1
+            }
+            fn cut(&self, source: &str) -> Vec<chunk_split::split::Chunk> {
+                vec![chunk_split::split::Chunk {
+                    start: 0,
+                    end: source.chars().count(),
+                    text: source.to_string(),
+                    hash: "00".repeat(32),
+                }]
+            }
+        }
+        let cutters = chunk_split::split::Cutters::new([chunk_split::split::Registration::new(
+            "misreporting",
+            |_| Misreporting,
+        )])
+        .unwrap();
+        let mut schema = query::parse_sdl("type Note { body: String @chunk }")
+            .unwrap()
+            .into_iter()
+            .find(|collection| collection.name == "Note")
+            .unwrap();
+        schema.chunked_fields[0].cutter = "misreporting".into();
+        let mut doc = Document::new(schema.clone());
+        doc.set("body", NormalValue::String("plain text".into()))
+            .unwrap();
+
+        assert!(matches!(
+            plan_chunks(&schema, &doc, None, None, &cutters),
+            Err(QueryError::Execution(message))
+                if message.contains("returned a chunk whose hash")
         ));
     }
 }
