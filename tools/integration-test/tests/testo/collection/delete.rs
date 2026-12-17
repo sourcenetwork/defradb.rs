@@ -29,17 +29,19 @@ fn alice() -> Actions {
 }
 
 fn refused(name: &str) -> Actions {
-    let refusal = "invalid patch: cannot delete a collection that has documents, \
-                   first delete the documents and then delete the version";
+    let reason = "cannot delete a collection that has documents, \
+                  first delete the documents and then delete the version";
     DeleteCollection {
         names: vec![name.into()],
         common: Common {
             envelope: true,
             ..Default::default()
         },
+        // Rust prefixes the refusal with `invalid patch:`, while Go appends the
+        // collection's name and version; both carry the same reason.
         expected_data: json!({
             "result": null,
-            "error": m::any_of(json!([refusal, format!("server returned error: {refusal}")]))
+            "error": m::substring(reason)
         }),
         ..Default::default()
     }
