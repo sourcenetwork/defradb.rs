@@ -18,7 +18,7 @@ mod server_query;
 
 use clap::Args;
 
-use crate::config::Config;
+use crate::config::{Config, NetSetting};
 use crate::error::{Error, Result};
 use identity::Identity;
 use storage::backends::DurabilityMode;
@@ -615,9 +615,11 @@ impl StartArgs {
         }
         if let Some(addr) = self.pinc_bind_addr {
             config.net.pinc_bind_addr = Some(addr);
+            config.net_setting_replaced(NetSetting::BindAddr);
         }
         if let Some(port) = self.pinc_bind_port {
             config.net.pinc_bind_port = Some(port);
+            config.net_setting_replaced(NetSetting::BindPort);
         }
         if let Some(addrs) = &self.pinc_public_addrs {
             config.net.pinc_public_addrs = addrs.clone();
@@ -637,6 +639,7 @@ impl StartArgs {
         }
         if let Some(ref peers) = self.pinc_allowed_peers {
             config.net.pinc_allowed_peers = peers.clone();
+            config.net_setting_replaced(NetSetting::Allowlist);
         }
         if let Some(max) = self.pinc_max_connections {
             config.net.pinc_max_connections = max;

@@ -20,9 +20,8 @@ pub(super) struct ChunkFrame<'a, 'b> {
     pub(super) doc_id: &'a str,
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Refuses, in the merge's transaction, a peer's new chunk whose parent is
@@ -326,8 +325,7 @@ where
                 continue;
             }
             let Some(data) = self
-                .blockstore
-                .get(&link.link)
+                .cached_block_bytes(&link.link)
                 .await
                 .map_err(|error| MergeError::Storage(error.to_string()))?
             else {

@@ -3,10 +3,7 @@
 
 use super::*;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// [`DB::purge_by_doc_ids_as`], run in the transaction `context` carries
     /// when it carries one: nothing is removed until that transaction
     /// commits, and nothing at all if it is discarded. The node permission is
@@ -28,16 +25,16 @@ where
         self.in_txn(context, &id.to_string(), move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                db.check_node_access_in_txn(
+                let collection = txn.get_collection(&name).await?;
+                db.check_collection_or_node_access_in_txn(
                     &acting,
                     txn.acpstore()?,
+                    collection.as_ref().map(|col| col.collection_id()),
                     acp::nac::NodePermission::CollectionTruncate,
                 )
                 .await?;
-                let collection = txn
-                    .get_collection(&name)
-                    .await?
-                    .ok_or_else(|| Error::CollectionNotFound(name.clone()))?;
+                let collection =
+                    collection.ok_or_else(|| Error::CollectionNotFound(name.clone()))?;
                 txn.validate_collection_for_write(&collection).await?;
                 db.purge_documents(
                     txn,

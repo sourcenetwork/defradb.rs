@@ -3,8 +3,6 @@
 //! Handles BM25 score precomputation, scoped relation scoring,
 //! and sorting/top-k selection for nested relation FTS fields.
 
-#[cfg(not(target_arch = "wasm32"))]
-use bm25::Language;
 use bm25::{Document as Bm25Document, SearchEngineBuilder};
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{CollectionVersion, FieldDescription};
@@ -47,6 +45,8 @@ where
         )];
 
         while let Some((current_select, current_collection, scope_path)) = worklist.pop() {
+            // The candidates a select's own filter names, once a field asks.
+            let mut candidate_scan: Option<Option<Vec<u64>>> = None;
             for field in &current_select.fields {
                 match field {
                     Requestable::FullTextSearch(fts) => {
@@ -63,6 +63,28 @@ where
                             continue;
                         }
 
+                        // A dotted path's documents are its leaf's, which this
+                        // select's own index does not name, so only a direct
+                        // field can use them: working them out otherwise would
+                        // be an index scan thrown away. Several fields of one
+                        // select share the one scan.
+                        let candidates: Option<&[u64]> =
+                            if fts.target_fields.iter().any(|field| !field.contains('.')) {
+                                if candidate_scan.is_none() {
+                                    candidate_scan = Some(
+                                        self.fulltext_candidate_short_ids(
+                                            current_select,
+                                            &current_collection,
+                                            &scope_path,
+                                            fetcher,
+                                        )
+                                        .await?,
+                                    );
+                                }
+                                candidate_scan.as_ref().and_then(|scan| scan.as_deref())
+                            } else {
+                                None
+                            };
                         let mut combined_scores: RapidHashMap<String, f64> = RapidHashMap::new();
                         for target_field in &fts.target_fields {
                             match self
@@ -72,6 +94,7 @@ where
                                     &fts.query,
                                     fetcher,
                                     collections_map,
+                                    candidates,
                                 )
                                 .await
                             {
@@ -85,6 +108,12 @@ where
                                 }
                                 #[cfg(target_arch = "wasm32")]
                                 Err(error @ QueryError::FullTextAnalyzerUnavailable(_)) => {
+                                    return Err(error);
+                                }
+                                // The backstop's refusal is the request's, as
+                                // the walk's would be: it fails the whole
+                                // batch, not just this query's scores.
+                                Err(error @ QueryError::AccessRefused(_)) => {
                                     return Err(error);
                                 }
                                 Err(_) => {}
@@ -132,6 +161,69 @@ where
         Ok(fts_scores)
     }
 
+    /// The documents of `collection` that a BM25 on `select` can score, when
+    /// the select's own filter already narrows them.
+    ///
+    /// A filtered BM25 query scores every document in the collection today,
+    /// then drops the ones its filter rejects (#4335). Where the filter has a
+    /// condition a secondary index serves, that index names the only documents
+    /// the query can return, and the search reads those postings instead.
+    ///
+    /// `None` is the answer whenever the narrowing cannot be proved exactly:
+    /// a filter with no index-serviceable condition, a grouping or a `_alias`
+    /// condition whose rows the scan cannot see, a relation filter, a select
+    /// whose rows this scope does not own (a nested one), or a fetcher that
+    /// cannot read indexes. `None` scores the whole collection, which is
+    /// always right and only slower.
+    async fn fulltext_candidate_short_ids(
+        &self,
+        select: &Select,
+        collection: &Arc<CollectionVersion>,
+        scope_path: &[String],
+        fetcher: &dyn DocFetcher,
+    ) -> Result<Option<Vec<u64>>> {
+        // Only this select's own rows are the collection's: a nested select's
+        // are its parent's children, which the collection index does not name.
+        if scope_path.len() != 1 || !fetcher.supports_index_queries() {
+            return Ok(None);
+        }
+        if select.group_by.is_some() || select.show_deleted || select.doc_ids.is_some() {
+            return Ok(None);
+        }
+        let Some(filter) = select.filter.as_ref() else {
+            return Ok(None);
+        };
+        // A part that waits for scores is evaluated against the scored rows, so
+        // the rows it keeps are the ones being scored: it cannot narrow them.
+        let (Some(row_filter), None) = filter.split_for_scores() else {
+            return Ok(None);
+        };
+        if row_filter.conditions().is_empty() || row_filter.has_relation_filters() {
+            return Ok(None);
+        }
+        let scan =
+            crate::planner::index_selection::select_best_index(&row_filter, &collection.indexes)
+                .and_then(|index| {
+                    crate::planner::index_selection::filter_to_index_scan(
+                        &row_filter,
+                        index,
+                        None,
+                        &collection.fields,
+                        None,
+                        0,
+                    )
+                });
+        let Some(scan) = scan else {
+            return Ok(None);
+        };
+        // The fetcher answers `None` for a scan whose exact entry set this build
+        // cannot prove, such as a range's: that keeps the full walk, which is
+        // slower and never wrong.
+        fetcher
+            .index_candidate_short_ids(&collection.name, &scan)
+            .await
+    }
+
     pub(crate) async fn compute_fulltext_path_scores(
         &self,
         root_collection: Arc<CollectionVersion>,
@@ -139,6 +231,7 @@ where
         query: &str,
         fetcher: &dyn DocFetcher,
         collections_map: &RapidHashMap<String, Arc<CollectionVersion>>,
+        candidates: Option<&[u64]>,
     ) -> Result<RapidHashMap<String, f64>> {
         let path_segments: Vec<&str> = path
             .split('.')
@@ -193,7 +286,14 @@ where
         #[cfg(target_arch = "wasm32")]
         Self::check_fulltext_analyzer(&current_collection, leaf_field)?;
         let mut scores = fetcher
-            .search_fulltext_scored(&current_collection.name, leaf_field, query)
+            .search_fulltext_scored_within(
+                &current_collection.name,
+                leaf_field,
+                query,
+                // A dotted path's candidates are its leaf's documents, which
+                // this select's own index does not name.
+                path_segments.len().eq(&1).then_some(candidates).flatten(),
+            )
             .await?;
 
         for (parent_collection, relation_field, target_collection) in
@@ -262,9 +362,26 @@ where
             return Some(current_collection.clone());
         }
 
-        collections_map
-            .get(target_collection_id)
-            .cloned()
+        let by_collection_set = match &relation_field.kind {
+            schema::FieldKind::SelfRef { relative_id, .. } => current_collection
+                .collection_set
+                .as_ref()
+                .and_then(|p_set| {
+                    collections_map.values().find_map(|collection| {
+                        collection
+                            .collection_set
+                            .as_ref()
+                            .is_some_and(|set| {
+                                set.collection_set_id == p_set.collection_set_id
+                                    && set.relative_id.to_string() == *relative_id
+                            })
+                            .then(|| collection.clone())
+                    })
+                }),
+            _ => None,
+        };
+        by_collection_set
+            .or_else(|| collections_map.get(target_collection_id).cloned())
             .or_else(|| {
                 collections_map.values().find_map(|collection| {
                     (collection.collection_id == target_collection_id
@@ -710,13 +827,12 @@ where
 
             profile.docs_indexed += documents.len();
             #[cfg(not(target_arch = "wasm32"))]
-            let search_engine =
-                SearchEngineBuilder::<String>::with_documents(Language::English, documents).build();
+            let tokenizer = storage::index::FullTextTokenizer::default();
             #[cfg(target_arch = "wasm32")]
+            let tokenizer = storage::index::english_fulltext::EnglishTokenizer::default();
             let search_engine =
                 SearchEngineBuilder::<String, u32, _>::with_tokenizer_and_documents(
-                    storage::index::english_fulltext::EnglishTokenizer::default(),
-                    documents,
+                    tokenizer, documents,
                 )
                 .build();
             for result in search_engine.search(&fts.query, limit) {

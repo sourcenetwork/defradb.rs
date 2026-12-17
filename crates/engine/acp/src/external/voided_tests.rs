@@ -132,7 +132,7 @@ fn registration(doc: &str) -> VoidedEffect {
     }
 }
 
-fn gate() -> (Arc<Recording>, ExternalDocumentAcp<RegolithStore>) {
+fn gate() -> (Arc<Recording>, ExternalDocumentAcp) {
     let provider = Arc::new(Recording::default());
     let gate = ExternalDocumentAcp::new(
         provider.clone(),
@@ -141,7 +141,7 @@ fn gate() -> (Arc<Recording>, ExternalDocumentAcp<RegolithStore>) {
     (provider, gate)
 }
 
-async fn reads(gate: &ExternalDocumentAcp<RegolithStore>, who: &str, doc: &str) -> bool {
+async fn reads(gate: &ExternalDocumentAcp, who: &str, doc: &str) -> bool {
     gate.check_doc_access(
         &Identity::Authenticated(did(who)),
         DocumentPermission::Read,

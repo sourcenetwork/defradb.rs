@@ -62,6 +62,9 @@ mod embedded_vera_devices;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_switch;
 mod error;
+#[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
+mod foreign_policies;
+mod genesis_readers;
 #[cfg(feature = "managed-p2p")]
 mod managed_p2p;
 mod network;
@@ -166,6 +169,7 @@ pub use embedded_vera_config::{
 };
 pub use error::{Error, Result};
 pub use events::EventName;
+pub use genesis_readers::GenesisReaders;
 pub use keyring;
 pub use keyring::Keyring;
 pub use lens::{LensConfig, LensModule, TransformId};
@@ -189,6 +193,8 @@ pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
 #[cfg(feature = "vera")]
+pub use vera::ForeignHome;
+#[cfg(feature = "vera")]
 pub use vera_config::{VeraActor, VeraConfig};
 /// The embedded Vera host's types: a deployment's key material, the
 /// account's devices, term certificates and what a switch reports.
@@ -200,8 +206,8 @@ use network::NodeEdge;
 
 /// An embedded DefraDB node with query execution and event subscription.
 pub struct Node {
-    database: Arc<db::DB<storage::RegolithStore>>,
-    txn_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+    database: Arc<db::DB>,
+    txn_registry: Arc<db::DbTransactionRegistry>,
     nac_manager: Arc<dyn db::NacManagerApi>,
     local_zanzibar_store: Option<Arc<dyn acp::ZanzibarStore>>,
     #[cfg(feature = "vera")]
@@ -727,12 +733,12 @@ impl Node {
     }
 
     /// The database the node runs on.
-    pub fn database(&self) -> &Arc<db::DB<storage::RegolithStore>> {
+    pub fn database(&self) -> &Arc<db::DB> {
         &self.database
     }
 
     /// The registry of the node's explicit transactions.
-    pub fn txn_registry(&self) -> &Arc<db::DbTransactionRegistry<storage::RegolithStore>> {
+    pub fn txn_registry(&self) -> &Arc<db::DbTransactionRegistry> {
         &self.txn_registry
     }
 

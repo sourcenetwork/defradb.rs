@@ -237,6 +237,9 @@ where
                             String::new(),
                             peer_id.clone(),
                         )
+                        // The grant is for the collection the reply names, and
+                        // the merge refuses it on any other collection, so the
+                        // block's own id is only filled when it is unknown.
                         .with_explicit_replicator(
                             self.is_registered_replicator(peer_id.as_str(), &reply.collection_id),
                         );
@@ -296,6 +299,9 @@ where
                 let diagnostics = diagnostics.clone();
                 let completions = completions.clone();
                 let source_peer = peer_id.clone();
+                // The grant is for the collection the reply names, and the merge
+                // refuses it on any other, so the fetch carries the same
+                // reply-scoped boolean local re-merge uses.
                 let is_explicit_replicator =
                     self.is_registered_replicator(peer_id.as_str(), &collection_id);
 

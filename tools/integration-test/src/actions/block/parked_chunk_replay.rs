@@ -218,7 +218,7 @@ async fn replay(fixture: ParkedChunkReplay) {
     database.close().await.unwrap();
 }
 
-async fn install_custom_vector_fixture(database: &db::DB<RegolithStore>) -> db::Collection {
+async fn install_custom_vector_fixture(database: &db::DB) -> db::Collection {
     let collection = database.get_collection(CHUNKS).unwrap().unwrap();
     let mut definition = collection.schema().clone();
     let field = definition
@@ -234,7 +234,7 @@ async fn install_custom_vector_fixture(database: &db::DB<RegolithStore>) -> db::
     database.get_collection(CHUNKS).unwrap().unwrap()
 }
 
-async fn records(database: &db::DB<RegolithStore>, prefix: &[u8]) -> Entries {
+async fn records(database: &db::DB, prefix: &[u8]) -> Entries {
     let txn = database.new_txn(true).await.unwrap();
     let mut iter = txn
         .systemstore()
@@ -250,7 +250,7 @@ async fn records(database: &db::DB<RegolithStore>, prefix: &[u8]) -> Entries {
     records
 }
 
-async fn snapshot(database: &db::DB<RegolithStore>) -> Vec<Entries> {
+async fn snapshot(database: &db::DB) -> Vec<Entries> {
     let txn = database.new_txn(true).await.unwrap();
     let mut snapshots = Vec::new();
     for namespace in [txn.datastore().unwrap(), txn.headstore().unwrap()] {

@@ -1,9 +1,6 @@
 use super::*;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Write a patch that keeps its collection's version: an `IsActive`-only
     /// change, a lens link (`PreviousVersion` only), or a
     /// metadata-only change. Returns `false` when the patch needs a new
@@ -12,7 +9,7 @@ where
     /// Its reads and writes run in `txn`, which the caller commits.
     pub(crate) async fn update_version_in_place(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         patched: &PendingPatch,
     ) -> Result<bool> {
         let PendingPatch {
@@ -59,13 +56,8 @@ where
 
         new_schema.version_id = old_version_id.clone();
 
-        if !new_schema.is_active
-            && old_schema.is_active
-            && self.collection_has_data_with_txn(txn, old_schema).await?
-        {
-            return Err(Error::InvalidPatch(
-                "cannot delete a collection that has documents, first delete the documents and then delete the version".to_string(),
-            ));
+        if !new_schema.is_active && old_schema.is_active {
+            self.ensure_collection_empty(txn, old_schema).await?;
         }
 
         let name_key = CollectionNameKey::new(actual_name);
@@ -88,6 +80,18 @@ where
                     .await?;
             } else if old_schema.is_active {
                 systemstore.delete(&name_key.bytes()).await?;
+            }
+            if !old_schema.is_active && new_schema.is_active {
+                crate::database::action::retire_active_refresh(
+                    &systemstore,
+                    &old_schema.collection_id,
+                )
+                .await?;
+            } else if !new_schema.is_active
+                || old_schema.query != new_schema.query
+                || crate::is_refreshable_view(old_schema) != crate::is_refreshable_view(&new_schema)
+            {
+                crate::database::action::retire_view_refresh(&systemstore, old_schema).await?;
             }
         }
         let has_transform = |schema: &CollectionVersion| {
@@ -137,7 +141,7 @@ where
                             ),
                         ),
                         None => {
-                            cache.remove(&registered_name);
+                            cache.remove_id(&new_schema.collection_id);
                         }
                     }
                     cache

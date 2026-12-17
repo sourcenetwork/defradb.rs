@@ -292,6 +292,13 @@ Inside a transaction, `UpdateDoc`, update-with-filter and `DeleteDoc` operate on
 
 A collection patch that adds, removes or modifies a secondary index, or changes a vector index's metric, fails with `collection indexes cannot be mutated`.
 
+# `defra.index.fulltext.patch-immutable`: Collection patches preserve full-text indexes
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["index::patch_fulltext::a_patch_cannot_rewrite_a_fulltext_index", "index::patch_fulltext::a_patch_cannot_add_a_fulltext_index", "index::patch_fulltext::a_lensed_rename_preserves_fulltext_analysis"]
+
+A collection patch that adds or removes a `FullTextIndexes` entry, points it at another field or changes its `Language`, `K1` or `B` fails with `collection full-text indexes cannot be mutated. CollectionID: <version ID>`. The original index remains searchable. A lensed field rename carries the index to the new name without changing its settings. Declare an index with `@fulltext` at creation or use `NewIndex` to add one later.
+
 # `defra.txn.docs.unique-filter-read`: A query through a unique index does not fail its transaction's commit
 
 - **Parents:** ["go.txn.docs"]
@@ -417,6 +424,13 @@ When the node's vector memory budget is full, a resident-code DiskANN index whos
 
 The wire ID is Go-compatible numeric `u64`. For compatibility, a bare numeric route whose high bits are zero is still accepted; it names the reserved legacy start `0`, which no new transaction uses. Every new ID is below 2^53, so a client that reads it as a JSON number, as JavaScript does, gets the same ID back.
 
+# `defra.index.vector.json`: Numeric arrays in a JSON vector index
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["index::vector_deferred::a_vector_index_on_json_backfills_numeric_arrays", "db::index::backfill::json_vectors_are_whole_on_backfill_write_and_reindex"]
+
+Creating a vector index on a `JSON` field containing numeric arrays of the declared dimension completes with a ready index. Each array contributes one vector, whether the document predates the index, is written afterward or is read again during a rebuild.
+
 # `go.index.vector.maintenance`: When a vector index applies a write to its graph
 
 - **Parents:** ["go.index.vector"]
@@ -455,6 +469,13 @@ On a deferred vector index a created, updated or deleted document is reflected b
 - No residue: nothing is reserved outside the pending set. A statement that rolls back, a discarded or aborted transaction and a crash leave the count exactly as the stored set they leave.
 
 The listed index's `Execution.Pending` reports how many pending writes a deferred index holds: the stored entries, or inside a transaction the entries that transaction sees. Outside a transaction, a listing reads every collection's build states and pending counts from one snapshot.
+
+# `defra.index.vector.drop_pending_entries`: Dropping a vector index reclaims its pending entries
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["vector_drop_pending::dropping_a_vector_index_reclaims_its_pending_entries"]
+
+Dropping a vector index removes it from the collection's index list. When the drop's storage cleanup finishes, none of that index's stored build entries, deferred writes, or DiskANN pending-log entries remain. The pending log's append position is left unchanged, and other indexes keep their definitions and stored entries.
 
 # `defra.index.owed_reindex.resume`: A migration's reindex that stops part way resumes
 

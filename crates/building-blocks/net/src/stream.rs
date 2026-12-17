@@ -7,9 +7,12 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures_io::{AsyncRead, AsyncWrite};
+#[cfg(feature = "client")]
 use hyper::rt::ReadBufCursor;
+#[cfg(feature = "client")]
 use hyper_util::client::legacy::connect::{Connected, Connection};
 
+#[cfg(feature = "client")]
 use crate::rt::Io;
 
 /// A connection's bytes: a nuclei socket, or TLS over a stream (over a
@@ -111,12 +114,14 @@ impl AsyncWrite for ClientStream {
 }
 
 /// A connection as the pool holds it.
+#[cfg(feature = "client")]
 pub(crate) struct Conn {
     io: Io<Stream>,
     h2: bool,
     proxied: bool,
 }
 
+#[cfg(feature = "client")]
 impl Conn {
     pub(crate) fn new(stream: Stream, h2: bool, proxied: bool) -> Self {
         Self {
@@ -131,6 +136,7 @@ impl Conn {
     }
 }
 
+#[cfg(feature = "client")]
 impl Connection for Conn {
     fn connected(&self) -> Connected {
         let connected = Connected::new().proxy(self.proxied);
@@ -142,6 +148,7 @@ impl Connection for Conn {
     }
 }
 
+#[cfg(feature = "client")]
 impl hyper::rt::Read for Conn {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -152,6 +159,7 @@ impl hyper::rt::Read for Conn {
     }
 }
 
+#[cfg(feature = "client")]
 impl hyper::rt::Write for Conn {
     fn poll_write(
         mut self: Pin<&mut Self>,

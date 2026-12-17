@@ -22,6 +22,7 @@ use crate::corekv::{
     engine_retry_options, transact, IterOptions, MaybeSendSync, RetryAttemptFn, RetryAttemptFuture,
     RetryAttemptValue, RetryOptions, RetryTxn, Store,
 };
+use crate::dyn_store::DynStore;
 use defra_core::thread_bounds::MaybeBoxFuture;
 
 mod publish;
@@ -70,18 +71,21 @@ trait LiveRoots: MaybeSendSync {
 /// Each underlying store has one publication owner for all its Prolly trees.
 /// Other handles may read nodes. The owner keeps the complete live root set
 /// and passes it to every [`Self::publish`]. Reclaim uses that same set.
-pub struct ProllyNodes<S> {
-    store: Arc<S>,
+pub struct ProllyNodes {
+    store: DynStore,
     retry: RetryOptions,
     pending: Arc<RapidHashMap<Hash, Vec<u8>>>,
     pending_bytes: usize,
 }
 
-impl<S> ProllyNodes<S> {
+impl ProllyNodes {
     /// Nodes in `store`, written with their root under `retry`.
-    pub fn new(store: Arc<S>, retry: RetryOptions) -> Self {
+    pub fn new<S>(store: Arc<S>, retry: RetryOptions) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
-            store,
+            store: DynStore::from_arc(store),
             retry,
             pending: Arc::new(RapidHashMap::new()),
             pending_bytes: 0,
@@ -92,12 +96,7 @@ impl<S> ProllyNodes<S> {
     pub fn pending_bytes(&self) -> usize {
         self.pending_bytes
     }
-}
 
-impl<S> ProllyNodes<S>
-where
-    S: Store + 'static,
-{
     /// Replaces the store's complete live root set and writes the nodes it
     /// needs in one commit. Only the store's publication owner may call this.
     /// Include roots of unchanged trees and roots that readers still need.
@@ -122,7 +121,7 @@ where
             writes: Arc::clone(&self.pending),
             roots: roots.to_vec(),
         });
-        transact::<_, ()>(&*self.store, self.retry, None, attempt)
+        transact::<_, ()>(&self.store, self.retry, None, attempt)
             .await
             .map_err(crate::corekv::RetryAttemptError::into_storage)?;
         self.pending = Arc::new(RapidHashMap::new());
@@ -132,7 +131,7 @@ where
 
     /// Deletes unmarked nodes from one page of the node keyspace.
     pub async fn reclaim(
-        store: &S,
+        store: &dyn Store,
         start: Option<Vec<u8>>,
         limit: usize,
     ) -> crate::Result<ReclaimPage> {
@@ -140,7 +139,7 @@ where
     }
 
     async fn reclaim_with_roots<R>(
-        store: &S,
+        store: &dyn Store,
         roots: Arc<R>,
         start: Option<Vec<u8>>,
         limit: usize,
@@ -203,14 +202,11 @@ fn node_hash(key: &[u8]) -> Option<Hash> {
     Hash::from_slice(cid.hash().digest()).ok()
 }
 
-async fn node_keys<S>(
-    store: &S,
+async fn node_keys(
+    store: &dyn Store,
     start: Option<&[u8]>,
     limit: usize,
-) -> crate::Result<(Vec<Vec<u8>>, Option<Vec<u8>>)>
-where
-    S: Store,
-{
+) -> crate::Result<(Vec<Vec<u8>>, Option<Vec<u8>>)> {
     let mut options = IterOptions::new()
         .with_prefix(vec![PREFIX])
         .with_keys_only(true);
@@ -321,10 +317,7 @@ where
     }
 }
 
-impl<S> prolly::Store for ProllyNodes<S>
-where
-    S: Store + 'static,
-{
+impl prolly::Store for ProllyNodes {
     async fn get(&self, hash: &Hash) -> prolly::Result<Option<Arc<Node>>> {
         if let Some(bytes) = self.pending.get(hash) {
             return Node::decode(bytes).map(|node| Some(Arc::new(node)));

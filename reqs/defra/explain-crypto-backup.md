@@ -389,10 +389,17 @@ A collection patch that adds, removes or modifies `/Users/EncryptedIndexes` fail
 
 Signing behaviour beyond what Go's integration suite checks.
 
+# `defra.signature.public_key_preview`: A rejected public key is shown in whole characters
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::public_key::invalid_hex_reports_a_whole_character_prefix", "keys_tests::public_key_preview_respects_the_byte_budget"]
+
+When a caller supplies non-hex public-key text to `GET /api/v0/block/verify-signature` or `defradb client block verify-signature`, Rust refuses verification with `invalid public key: crypto error: invalid hex string: …, input: …`. The `input:` preview shows the longest whole-character prefix within 64 bytes. Only longer inputs get `...(truncated, length: N)`, where `N` is the original byte length. For 63 ASCII letters followed by `€`, it shows the 63 letters and reports length 66. A short input such as `-abc` appears whole. Go instead reports `failed to parse ephemeral public key` without this preview.
+
 # `defra.signature.per_op_enable`: `enableSigning: true` signs on a node that does not sign
 
 - **Parents:** ["defra.signature"]
-- **Scenarios:** ["signature::per_op_signing::signature_with_per_op_signing_enabled_on_a_node_not_signing_signs_every_commit"]
+- **Scenarios:** ["signature::per_op_signing::signature_with_per_op_signing_enabled_on_a_node_not_signing_signs_every_commit", "document::signing_tests::the_node_default_leaves_the_blocks_unsigned_on_a_node_with_an_identity_that_does_not_sign"]
 
 A node that holds a node identity but was started without signing (`--no-signing`) writes unsigned blocks by default. An add or update sent with `enableSigning: true` (the HTTP `enableSigning` query parameter, the CLI `--enable-signing` flag, or the FFI `enableSigning` option) signs its blocks anyway: every field block and the `_C` block of a new document carry a signature from the request identity's key, or the node identity's when the request has none, as Go's `EnableSigning` option does. A node with no key at all writes unsigned blocks under either choice.
 

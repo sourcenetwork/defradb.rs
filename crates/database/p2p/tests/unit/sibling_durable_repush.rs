@@ -27,7 +27,7 @@ fn sorted(mut cids: Vec<Cid>) -> Vec<Cid> {
     cids
 }
 
-async fn durable_roots(store: &PendingDagStore<RegolithStore>) -> Vec<Cid> {
+async fn durable_roots(store: &PendingDagStore) -> Vec<Cid> {
     sorted(
         store
             .load_all()

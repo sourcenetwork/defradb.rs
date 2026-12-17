@@ -45,6 +45,7 @@ mod simple {
     mod peer {
         mod crdt {
             mod lww;
+            mod lww_convergence;
             mod pcounter;
             mod pncounter;
             mod pncounter_convergence;
@@ -88,6 +89,7 @@ mod simple {
             mod pncounter;
             mod text;
         }
+        mod collection_scope;
         mod cross_version;
         mod list_shape;
         mod with_add;

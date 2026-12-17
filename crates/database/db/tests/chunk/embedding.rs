@@ -86,12 +86,9 @@ fn chunk_count(text: &str) -> u64 {
     split(&text.replace("\\n", "\n"), &CONFIG).len() as u64
 }
 
-pub(super) type Runner = QueryRunner<
-    LensedAutoCommitFetcher<storage::RegolithStore>,
-    DbTransactionRegistry<storage::RegolithStore>,
->;
+pub(super) type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
 
-pub(super) async fn setup(sdl: &str) -> (Arc<db::DB<storage::RegolithStore>>, Runner) {
+pub(super) async fn setup(sdl: &str) -> (Arc<db::DB>, Runner) {
     let (db, _bus) = make_test_db_with_bus().await;
     db.add_collection(&defra_core::RequestContext::ambient(), sdl)
         .await
@@ -100,7 +97,7 @@ pub(super) async fn setup(sdl: &str) -> (Arc<db::DB<storage::RegolithStore>>, Ru
     (db, runner)
 }
 
-pub(super) fn runner(db: &Arc<db::DB<storage::RegolithStore>>) -> Runner {
+pub(super) fn runner(db: &Arc<db::DB>) -> Runner {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),

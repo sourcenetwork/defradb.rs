@@ -45,6 +45,13 @@ For a `type Users @branchable` (or `@branchable(if: true)`) collection, every cr
 
 Unfiltered `_commits` on a non-branchable collection returns one commit per field plus one composite (`fieldName: "_C"`) per create (3 for one doc, 6 for two) and one more field and composite commit per update. Each commit exposes `cid`, `collectionVersionId`, `delta`, `docID`, `fieldName`, `height`, `links`, `heads`, `signature` (null when unsigned) and `__typename: "Commit"`; the query can be aliased (`history: _commits`). After the document is deleted, its commits, including the delete composite at height 2 heading to the create composite, are still returned.
 
+# `defra.query.commits.status`: A composite commit says whether it deleted the document
+
+- **Parents:** ["go.query.commits"]
+- **Scenarios:** ["query::commits::with_status::status_marks_the_delete_composite_and_leaves_field_commits_null", "query::commits::with_status::version_shows_each_composite_status", "query::commits::with_status::branchable_collection_commits_have_no_status", "query::commits::with_status::commit_status_introspects_as_an_enum"]
+
+Every `Commit`, at the top of `_commits`, in `_version`, and nested in `links` and `heads`, has a `status` field of the enum `CommitStatus`, whose values are `ACTIVE` and `DELETED`. A document's composite commit (`fieldName: "_C"`) is `ACTIVE` when a create or an update wrote it and `DELETED` when a delete wrote it. A field commit and a branchable collection's collection-level commit are `null`, because those blocks carry no document status. So after a create, an update and a delete, `_commits(filter: {fieldName: {_eq: "_C"}})` returns three composites with `status` `ACTIVE`, `ACTIVE` and `DELETED` from height 1 to 3, and the `DELETED` one's `heads` are the height-2 composite, which is `ACTIVE`; a collection-level commit's `links` show the status of each composite it points to. Go has no `status` field.
+
 # `go.query.commits.links.structure`: Link and head structure
 
 - **Parents:** ["go.query.commits.links"]
@@ -198,6 +205,19 @@ Null sorts below every value: `_gt: null` matches only docs with a non-null valu
 - **Scenarios:** ["query.inline_array.with-floats-empty-list", "query.inline_array.with-floats-not-empty", "query.inline_array.with-floats-null", "query.inline_array.with-nillable-floats", "query.inline_array.with-nillable-string", "query.inline_array.with-strings-empty-list", "query.inline_array.with-strings-not-empty", "query.inline_array.with-strings-null"]
 
 `[Float!]`, `[Float]`, `[String!]` and `[String]` fields return null, `[]`, or the stored elements in order, preserving precision (`0.00000000001`, `-0.00000000001`), empty strings and null elements in nillable arrays.
+
+# `defra.query.float_json_boundary`: Exact JSON numbers at the signed integer boundary
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["query.float-json-boundary", "query.float-json-boundary-volcano"]
+
+When a client stores `9223372036854775808.0` in a `Float` field and selects that field, the result has the exact JSON integer value `9223372036854775808`, not `9223372036854775807`. For a stored `Float` value of `-0.0`, the result remains negative zero rather than becoming an unsigned or positive zero.
+
+For `SUM` over a grouped `Float` field, a group containing one `9223372036854775808.0` value and a group containing two `4611686018427387904.0` values both return the same finite floating-point number, `9223372036854775808.0`, rather than saturating at `9223372036854775807`.
+
+A group containing `9223372036854775808.0` and `-4611686018427387904.0` returns the signed integer `4611686018427387904`: the unsigned projection did not make the operand fractional. A group containing `1.25` twice still returns `2.5`. Both cases apply with compiled queries enabled or disabled.
+
+A grouped `SUM` of a single `Int` at `9223372036854775807` still returns that signed integer. A whole `Float` looking like an integer in JSON does not change its declared field kind.
 
 # `go.query.inline_array.non-nillable.scalar-required`: Non-nillable DateTime, Blob and JSON fields
 

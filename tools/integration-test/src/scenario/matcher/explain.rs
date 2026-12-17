@@ -38,6 +38,8 @@ const PLAN_NODES: &[&str] = &[
     "lensNode",
     "operationNode",
     "similarityNode",
+    "bm25Node",
+    "permissionFilterNode",
 ];
 
 const SCAN_METRICS: &[&str] = &[
