@@ -78,9 +78,16 @@ pub fn document_to_plan_doc_with_status(
     // Set other fields from the document.
     // Count ALL stored fields (matching Go's KV-pair counting), not just those in the mapping.
     let stored_field_count = doc.field_names().count();
+    let mut unrenderable_json = false;
     for field_name in doc.field_names() {
         if let Some(index) = mapping.first_index_of_name(field_name) {
             if let Some(value) = doc.get(field_name) {
+                if mapping.defer_json_errors
+                    && matches!(value, document::NormalValue::UnrenderableJson(_))
+                {
+                    unrenderable_json = true;
+                    continue;
+                }
                 let json = normal_value_to_json(value)?;
                 fields[index] = Some(json);
             }
@@ -89,6 +96,7 @@ pub fn document_to_plan_doc_with_status(
 
     let mut plan_doc = Doc::with_fields(fields);
     plan_doc.stored_field_count = stored_field_count;
+    plan_doc.unrenderable_json = unrenderable_json;
     if is_deleted {
         plan_doc.status = DocStatus::Deleted;
     }
@@ -134,7 +142,23 @@ pub fn documents_with_status_to_plan_docs(
     Ok(result)
 }
 
-/// Evaluate a mutation predicate using the complete collection field mapping.
+/// A predicate needs only its own inputs, even when the row contains a
+/// field that cannot be expanded. Keep their original schema positions.
+pub(crate) fn filter_mapping(
+    collection: &schema::CollectionVersion,
+    filter: &crate::mapper::Filter,
+) -> DocumentMapping {
+    let fields = filter.referenced_fields();
+    let mut mapping = DocumentMapping::new();
+    for (index, field) in collection.fields.iter().enumerate() {
+        if field.name == "_docID" || fields.contains(&field.name) {
+            mapping.add(index, &field.name);
+        }
+    }
+    mapping
+}
+
+/// Evaluate a mutation predicate against its input fields.
 pub(crate) fn matches_document_filter(
     doc: &Document,
     collection: &schema::CollectionVersion,
@@ -143,10 +167,7 @@ pub(crate) fn matches_document_filter(
     let Some(filter) = filter.local_part() else {
         return Ok(true);
     };
-    let mut mapping = DocumentMapping::new();
-    for (index, field) in collection.fields.iter().enumerate() {
-        mapping.add(index, &field.name);
-    }
+    let mapping = filter_mapping(collection, &filter);
     let doc = document_to_plan_doc(doc, &mapping)?;
     filter.matches(doc.fields(), &mapping)
 }

@@ -56,24 +56,27 @@ impl DefraQueryHandler {
                 graphql,
                 table_name,
                 mutation_name,
+                kind: MutationKind::Delete { arguments },
+            } if self
+                .ddl_metadata
+                .peek(|meta| !meta.cascade_children_of(&table_name).is_empty()) =>
+            {
+                self.handle_delete_with_cascade(
+                    &graphql,
+                    table_name,
+                    &mutation_name,
+                    arguments,
+                    txn_id.as_deref(),
+                    caller.as_ref(),
+                )
+                .await
+            }
+            SqlStatement::Mutation {
+                graphql,
+                table_name,
+                mutation_name,
                 kind,
             } => {
-                if kind == MutationKind::Delete {
-                    let has_cascade = self
-                        .ddl_metadata
-                        .peek(|meta| !meta.cascade_children_of(&table_name).is_empty());
-                    if has_cascade {
-                        return self
-                            .handle_delete_with_cascade(
-                                &graphql,
-                                &table_name,
-                                txn_id.as_deref(),
-                                caller.as_ref(),
-                            )
-                            .await;
-                    }
-                }
-
                 self.handle_mutation_single(
                     &graphql,
                     &table_name,
