@@ -619,9 +619,9 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
 
 - **A single PR runs no suite.** A single PR is one that carries no `ci:`
   label. It runs only `Validate title`, `Merge gate`'s own review checks,
-  `Format and scripts` (formatting and CI's own script tests) and `C API
-  compatibility`: nothing that compiles the workspace. The merge
-  queue runs the suite for it, once for the stack carrying it. Single-PR CI was
+  `Format and scripts` (formatting, unused dependencies and CI's own script
+  tests) and `C API compatibility`: nothing that compiles the workspace. The
+  merge queue runs the suite for it, once for the stack carrying it. Single-PR CI was
   most of the runner-hours CI spent. The one exception is a single PR touching
   the Vera provider, its `vera` test binary or the native consumer driver: that
   PR keeps `Native ACP consumer`, since its live cases run in no other workflow

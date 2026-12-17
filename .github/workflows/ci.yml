@@ -411,8 +411,9 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.code_shape == 'true' }}
     uses: ./.github/workflows/lint.yml
 
-  # Formatting and the tests of CI's own scripts: no build, so a hosted runner
-  # runs them, and a single pull request keeps them while it skips the suite.
+  # Formatting, unused dependencies and the tests of CI's own scripts: no build,
+  # so a hosted runner runs them, and a single pull request keeps them while it
+  # skips the suite.
   format:
     name: Format and scripts
     needs: ci-scope
@@ -537,15 +538,11 @@ jobs:
     name: Dependency checks
     needs: ci-scope
     if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.fast == 'true' }}
-    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
+    # cargo tree only: nothing compiles, so a hosted runner does.
+    runs-on: ubuntu-latest
     steps:
-      - uses: runs-on/action@v2
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: ./.github/actions/compiler-cache
-        with:
-          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
-          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE == 'true' }}
