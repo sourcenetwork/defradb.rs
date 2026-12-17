@@ -239,6 +239,7 @@ fn a_chain_with_a_gap_is_refused() {
 
 #[test]
 #[mantra_macros::req_test("defra.backup.car.incremental")]
+#[mantra_macros::req_test("defra.backup.car.incremental.parent")]
 fn an_incremental_needs_its_parent_imported_first() {
     let mut actions = a_library();
     actions.extend([
@@ -250,6 +251,14 @@ fn an_incremental_needs_its_parent_imported_first() {
         ImportBackup {
             file: "inc.car".into(),
             expected_error: Some("imported first".into()),
+            common: on("target"),
+            ..Default::default()
+        }
+        .into(),
+        // The refusal wrote nothing: the fresh target has no User type yet.
+        Request {
+            request: r#"query { __type(name: "User") { name } }"#.into(),
+            expected_data: json!({ "__type": null }),
             common: on("target"),
             ..Default::default()
         }
