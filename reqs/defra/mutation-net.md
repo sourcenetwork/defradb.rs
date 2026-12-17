@@ -288,6 +288,128 @@ With `{agent_did: {_in: ["did:a", "did:b"]}}`, documents for `did:a` and `did:b`
 
 Adding the replicator fails, and nothing is pushed, when the filter names a field the collection lacks (`... not found ...`), gives an `_in` value of the wrong type (`["did:a", 42]` on a String: `... does not match the field type`), or reaches a field that is not `@immutable`, even inside an `_or` (`... must be marked @immutable`).
 
+# `defra.crdt.lww_projection`: Last-write-wins register values
+
+- **Parents:** ["go.net.crdt"]
+
+# `defra.crdt.lww_projection.datetime`: Equal-priority DateTimes converge
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["net::simple::peer::crdt::lww_convergence::concurrent_datetime_updates_converge_after_reconnect"]
+
+After two disconnected writers set the same `DateTime` to `2024-01-15T10:30:00.5Z` and `2024-01-15T10:30:00.75Z`, both read `2024-01-15T10:30:00.75Z` after exchanging updates.
+
+# `defra.crdt.lww_projection.blob`: A replicated byte array competes as a Blob
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::blob_array_ties_match_local_bytes"]
+
+At equal priority, Blob `02` wins over Blob `01` whichever writer receives the other value as an array of bytes.
+
+# `defra.crdt.lww_projection.index`: Unique indexes compare stored Float32 values
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::unique_float_index_uses_the_stored_value"]
+
+After the native API stores integer `16777217` in a unique Float32 field, inserting `16777216.0` fails with `can not index a doc's field(s) that violates unique index. DocID: <new document's DocID>, x: Float32(16777216.0)`. Deleting the original document frees the rounded value. Retrying the same write returns the DocID named in the error.
+
+# `defra.crdt.lww_projection.identity`: Rejected creates leave the document ID available
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::rejected_register_does_not_reserve_identity"]
+
+Retrying a rejected create with an infinite `[Float32]` element reports `invalid LWW state` rather than a duplicate document, even after committing another create in the batch.
+
+# `defra.crdt.lww_projection.nan`: NaN payloads do not change the register
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::nan_payloads_do_not_create_a_commit"]
+
+Writing a second NaN to a native floating-point field creates no commit even if the payload bits change.
+
+# `defra.crdt.lww_projection.immutable_datetime`: Replaying an immutable timestamp preserves its stored value
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scope:** "The tagged scenario checks projection equality only. The merge tests `a_replicated_immutable_datetime_accepts_the_same_timestamp` and `immutable_datetime_rejects_changed_or_invalid_replay` inject field blocks directly to exercise the immutable guard. Clients cannot choose the raw replicated bytes."
+- **Scenarios:** ["mutation::update::field_kinds::register_values::immutable_datetime_compares_stored_text_with_the_wire_timestamp"]
+
+An immutable DateTime stored as `2024-01-01T00:00:00.5Z` accepts the same timestamp sent as `2024-01-01T00:00:00.500+00:00`. A different offset or instant changes the stored value. Repeating invalid timestamp text does not turn it into a valid DateTime vote.
+
+# `defra.crdt.lww_projection.float32`: Float32 writes compare and return the rounded value
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::float32_votes_follow_the_stored_precision"]
+
+A native update setting a Float32 to integer `16777217` returns the stored value `16777216.0`. Repeating that integer creates no commit. An immutable field holding that value accepts the repeat but rejects `16777218` with `immutable field 'fixed' cannot be changed`.
+
+# `defra.crdt.lww_projection.float64`: Float64 writes compare and return the stored value
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scope:** "The tagged native mutation scenario covers local updates. The merge test `a_replicated_immutable_float64_accepts_the_same_integer` installs the stored float and replays an integer field block against that immutable baseline. Clients cannot choose the raw block bytes or bypass the local no-op filter."
+- **Scenarios:** ["mutation::update::field_kinds::register_native::float64_votes_follow_the_stored_precision"]
+
+Setting a Float64 to integer `9007199254740993` returns `9007199254740992.0`, the value read back. Repeating the integer creates no commit. An immutable Float64 `fixed` holding `7.0` accepts integer `7` and rejects `8` with `immutable field 'fixed' cannot be changed`.
+
+# `defra.crdt.lww_projection.float_arrays`: Float array updates return the stored values
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::float_array_updates_return_the_stored_values"]
+
+Updating a Float32 or Float64 array with integers returns the stored values at the declared precision without changing the document ID. Repeating the same input creates no commit. Zero signs, null elements and empty arrays survive the update.
+
+# `defra.crdt.lww_projection.json_range`: JSON blocks reject integers below the signed minimum
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::json_block_rejects_integers_below_the_signed_minimum"]
+
+A replicated JSON array `[-9223372036854775809]` for `meta` fails with `cannot decode the data of field meta: invalid LWW state`. The array `[-9223372036854775808]` retains its exact value.
+
+# `defra.crdt.lww_projection.unsigned`: JSON preconditions compare exact unsigned integers
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::adjacent_unsigned_json_votes_conflict"]
+
+If a JSON field holds `9223372036854775808`, expecting `9223372036854775809` causes a transaction conflict on both a whole-document and a field-specific conditional update.
+
+# `defra.crdt.lww_projection.immutable_json`: Immutable JSON compares exact integers
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::immutable_json_distinguishes_adjacent_integers"]
+
+Replacing `{"x":9007199254740992}` with `{"x":9007199254740993}` on `meta: JSON @immutable` fails with `immutable field 'meta' cannot be changed` and leaves the original intact. Repeating the same value succeeds, including a JSON number written as `1.0` and read back as `1`.
+
+Scope: `json_document_seeds_keep_exact_integers` checks that JSON objects and mixed, nested arrays retain exact signed integers when repairing a stale register. The native fixture supplies the older register bytes that clients cannot submit.
+
+# `defra.crdt.lww_projection.json_repeat`: Equivalent JSON numbers preserve commits
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::repeating_integral_json_keeps_original_commits", "mutation::update::field_kinds::register_native::integral_json_satisfies_the_precondition"]
+
+Repeating an equivalent JSON number on a mutable field creates no commit and satisfies an unchanged-value precondition.
+
+# `defra.crdt.lww_projection.immutable_zero`: Immutable registers reject a change of zero sign
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::immutable_registers_reject_zero_sign_changes"]
+
+Changing the sign of zero in an immutable float or JSON value, including a JSON array of floats, fails with `immutable field '<field>' cannot be changed`. Only scalar fields accept `@immutable`, so a typed float array cannot carry the directive.
+
+# `defra.crdt.lww_projection.mutable_zero`: Mutable registers store the new zero sign
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::mutable_registers_store_zero_sign_changes", "mutation::update::field_kinds::register_native::opposite_zero_sign_is_stale"]
+
+Changing the sign of zero in a mutable float, float array or JSON value writes the new sign and invalidates an old-value precondition.
+
+# `defra.crdt.lww_projection.offset`: DateTime arrays keep replacement offsets
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::datetime_arrays_keep_replacement_offsets", "mutation::update::field_kinds::register_native::whole_document_save_retains_new_offsets"]
+
+Replacing a `[DateTime!]` or `[DateTime]` element with the same instant at a different offset stores the new offset, including on a whole-document save.
+
+Scope: `whole_document_put_preserves_only_untouched_legacy_registers` seeds a legacy document directly and checks that saving an unrelated field preserves untouched register bytes and priorities.
+
 # `defra.crdt.text_convergence`: Concurrent text edits converge with both kept
 
 - **Parents:** ["defra"]

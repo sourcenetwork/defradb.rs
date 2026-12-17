@@ -49,6 +49,66 @@ fn replayed(collection: &Arc<CollectionVersion>, blocks: &[(Cid, Block)]) -> Nor
     .unwrap()
 }
 
+#[test]
+fn historical_lww_replay_keeps_readable_legacy_values_and_skips_trailing_data() {
+    for (kind, data, invalid, expected) in [
+        (
+            FieldKind::json(),
+            vec![0xf5],
+            vec![0x81, 0xf9, 0x7e, 0],
+            NormalValue::Bool(true),
+        ),
+        (
+            FieldKind::ScalarArray(schema::ScalarArrayKind::NillableFloat64Array),
+            vec![0x81, 0xf9, 0x3c, 0],
+            vec![0x82, 0xf6, 0xf9, 0x7e, 0],
+            NormalValue::Float64Array(vec![1.0]),
+        ),
+        (
+            FieldKind::float64(),
+            vec![0x42, 1, 2],
+            vec![0xf6, 0x01],
+            NormalValue::Bytes(vec![1, 2]),
+        ),
+        (
+            FieldKind::blob(),
+            vec![0x81, 0x19, 1, 0x2c],
+            vec![0xf6, 0x01],
+            NormalValue::IntArray(vec![300]),
+        ),
+    ] {
+        let collection = Arc::new(CollectionVersion::new(
+            "Scores",
+            "v1",
+            "col-scores",
+            vec![FieldDescription::new(
+                "1",
+                "score",
+                kind,
+                CType::LwwRegister,
+            )],
+        ));
+        let blocks = [data, invalid]
+            .into_iter()
+            .enumerate()
+            .map(|(i, data)| {
+                let block = Block::new(
+                    CrdtDelta::Lww(defra_core::block_delta::LwwDeltaPayload {
+                        field_name: "score".into(),
+                        priority: i as u64 + 1,
+                        collection_version_id: "v1".into(),
+                        data,
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                );
+                (block.generate_cid().unwrap(), block)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(replayed(&collection, &blocks), expected);
+    }
+}
+
 /// Go adds counter increments with `+`, which wraps on overflow; a replay
 /// once saturated, so a historical read disagreed with the live value.
 #[test]

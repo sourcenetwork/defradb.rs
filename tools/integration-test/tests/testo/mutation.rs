@@ -123,6 +123,8 @@ mod update {
             mod with_self_ref;
             mod with_simple;
         }
+        mod register_native;
+        mod register_values;
         mod string;
     }
     mod txn;
