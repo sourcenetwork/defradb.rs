@@ -26,9 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use age::secrecy::SecretString;
+use age::secrecy::{ExposeSecret, SecretString};
 use age::stream::{StreamReader, StreamWriter};
-use regolith::sync::SegQueue;
+use regolith::sync::{OnceCell, SegQueue};
 
 use crate::backup::BackupError;
 
@@ -122,11 +122,7 @@ pub fn passphrase(path: Option<&Path>) -> crate::Result<Option<SecretString>> {
     // with a secret anyone knows, and reading it as no passphrase would let an
     // export fall back to plaintext (`defra.backup.car.encrypt.passphrase`).
     if contents.is_empty() {
-        return Err(BackupError::PassphraseFile {
-            path: path.to_path_buf(),
-            message: "the file holds no passphrase".to_owned(),
-        }
-        .into());
+        return Err(BackupError::EmptyPassphrase.into());
     }
     Ok(Some(SecretString::from(contents)))
 }
@@ -137,7 +133,7 @@ pub fn passphrase(path: Option<&Path>) -> crate::Result<Option<SecretString>> {
 /// The environment is read only when the caller named no key of its own
 /// (`defra.backup.car.encrypt.keys`): a flag or an FFI option is the
 /// caller's, and an export that names no key must not pick a passphrase up.
-pub fn environment_passphrase() -> Option<SecretString> {
+pub fn environment_passphrase() -> crate::Result<Option<SecretString>> {
     environment_passphrase_with(&ProcessEnvironment)
 }
 
@@ -148,8 +144,9 @@ pub fn environment_passphrase() -> Option<SecretString> {
 /// test, and nothing reads the process's environment under another test's
 /// feet.
 pub trait KeyEnvironment {
-    /// `DEFRA_BACKUP_PASSPHRASE`, when it is set.
-    fn passphrase(&self) -> Option<String>;
+    /// `DEFRA_BACKUP_PASSPHRASE`, when it is set. The value is refused when
+    /// it is not valid UTF-8, without echoing it.
+    fn passphrase(&self) -> crate::Result<Option<String>>;
     /// `DEFRA_BACKUP_IDENTITY`, when it is set.
     fn identity(&self) -> Option<PathBuf>;
 }
@@ -158,10 +155,14 @@ pub trait KeyEnvironment {
 pub struct ProcessEnvironment;
 
 impl KeyEnvironment for ProcessEnvironment {
-    fn passphrase(&self) -> Option<String> {
-        std::env::var_os("DEFRA_BACKUP_PASSPHRASE")?
+    fn passphrase(&self) -> crate::Result<Option<String>> {
+        let Some(value) = std::env::var_os("DEFRA_BACKUP_PASSPHRASE") else {
+            return Ok(None);
+        };
+        value
             .into_string()
-            .ok()
+            .map(Some)
+            .map_err(|_| BackupError::EnvironmentPassphrase.into())
     }
 
     fn identity(&self) -> Option<PathBuf> {
@@ -172,11 +173,13 @@ impl KeyEnvironment for ProcessEnvironment {
 /// [`environment_passphrase`] over `environment`: a test's own, so no test
 /// reads the process's environment under another's feet.
 #[doc(hidden)]
-pub fn environment_passphrase_with(environment: &dyn KeyEnvironment) -> Option<SecretString> {
-    environment
-        .passphrase()
+pub fn environment_passphrase_with(
+    environment: &dyn KeyEnvironment,
+) -> crate::Result<Option<SecretString>> {
+    Ok(environment
+        .passphrase()?
         .filter(|passphrase| !passphrase.is_empty())
-        .map(SecretString::from)
+        .map(SecretString::from))
 }
 
 /// The identity file `flag` names, or the one `DEFRA_BACKUP_IDENTITY` names
@@ -227,14 +230,23 @@ pub fn identities_for_with(
         // (`defra.backup.car.encrypt.keys`).
         (Some(identity), _) => Identities::load(Some(&identity), None),
         (None, Some(passphrase_file)) => Identities::load(None, passphrase(Some(passphrase_file))?),
-        (None, None) => match (
-            identity_path_with(None, environment),
-            environment_passphrase_with(environment),
-        ) {
-            (None, None) => Ok(None),
-            (identity, passphrase) => Identities::load(identity.as_deref(), passphrase)
-                .map(|identities| identities.map(Identities::named_by_the_environment)),
-        },
+        (None, None) => {
+            let identity = identity_path_with(None, environment);
+            let passphrase = match identity {
+                Some(_) => EnvPassphrase::Unset,
+                None => match environment.passphrase() {
+                    Ok(Some(passphrase)) if !passphrase.is_empty() => {
+                        EnvPassphrase::Set(SecretString::from(passphrase))
+                    }
+                    Ok(_) => EnvPassphrase::Unset,
+                    Err(_) => EnvPassphrase::Invalid,
+                },
+            };
+            if identity.is_none() && matches!(passphrase, EnvPassphrase::Unset) {
+                return Ok(None);
+            }
+            Ok(Some(Identities::from_environment(identity, passphrase)))
+        }
     }
 }
 
@@ -285,7 +297,7 @@ pub fn keys_with(
     let passphrase = match passphrase_file {
         Some(_) => passphrase(passphrase_file)?,
         None if named || !recipients.is_empty() => None,
-        None => environment_passphrase_with(environment),
+        None => environment_passphrase_with(environment)?,
     };
     let cipher = Cipher::parse(recipients, passphrase.clone())?;
     if !has_parents {
@@ -362,23 +374,80 @@ impl Cipher {
                     .map_err(|error| BackupError::Crypt(error.to_string()))
             }
             Cipher::Passphrase(passphrase) => {
+                if passphrase.expose_secret().is_empty() {
+                    return Err(BackupError::EmptyPassphrase);
+                }
                 Ok(age::Encryptor::with_user_passphrase(passphrase.clone()))
             }
         }
     }
 }
 
+/// The age identities a command reads an encrypted file with.
+type AgeIdentities = Vec<std::sync::Arc<dyn age::Identity + Send + Sync>>;
+
 /// What a command reads an encrypted file with: the identities an identity
 /// file holds, or a passphrase (`defra.backup.car.encrypt.keys`).
 #[derive(Clone)]
 pub struct Identities {
-    keys: Vec<std::sync::Arc<dyn age::Identity + Send + Sync>>,
+    keys: AgeIdentities,
     passphrase: Option<SecretString>,
     /// Whether the environment named these keys because the command named
     /// none (`defra.backup.car.encrypt.keys`): such a key is not the
     /// caller's, so a plaintext file is read as it is rather than refused for
     /// one it did not ask for.
     from_environment: bool,
+    /// A key the environment names, resolved only when an encrypted file
+    /// needs it: a plaintext file must not fail on a missing environment key.
+    environment: Option<std::sync::Arc<EnvironmentKeys>>,
+}
+
+/// An environment passphrase read when the environment gave one.
+#[derive(Clone)]
+enum EnvPassphrase {
+    Unset,
+    Set(SecretString),
+    Invalid,
+}
+
+/// The environment's identity and passphrase, resolved on first need and
+/// reused for every encrypted member of a chain.
+struct EnvironmentKeys {
+    identity: Option<PathBuf>,
+    passphrase: EnvPassphrase,
+    resolved: OnceCell<std::sync::Arc<Resolved>>,
+}
+
+struct Resolved {
+    keys: AgeIdentities,
+    passphrase: Option<SecretString>,
+}
+
+impl EnvironmentKeys {
+    fn resolve(&self) -> crate::Result<Option<std::sync::Arc<Resolved>>> {
+        if let Some(resolved) = self.resolved.get() {
+            return Ok(Some(std::sync::Arc::clone(resolved)));
+        }
+        let resolved = if let Some(path) = &self.identity {
+            let identities = Identities::open_identity_file(path)?;
+            Resolved {
+                keys: identities.keys,
+                passphrase: None,
+            }
+        } else {
+            match &self.passphrase {
+                EnvPassphrase::Unset => return Ok(None),
+                EnvPassphrase::Set(passphrase) => Resolved {
+                    keys: Vec::new(),
+                    passphrase: Some(passphrase.clone()),
+                },
+                EnvPassphrase::Invalid => return Err(BackupError::EnvironmentPassphrase.into()),
+            }
+        };
+        let resolved = std::sync::Arc::new(resolved);
+        let _ = self.resolved.set(std::sync::Arc::clone(&resolved));
+        Ok(Some(resolved))
+    }
 }
 
 impl std::fmt::Debug for Identities {
@@ -402,52 +471,88 @@ impl Identities {
         passphrase: Option<SecretString>,
     ) -> crate::Result<Option<Self>> {
         if let Some(path) = path {
-            // The path as the caller gave it, never through a UTF-8
-            // conversion: a caller's path is the operating system's, and a
-            // lossy one could name another file or none.
-            let file = std::fs::File::open(path).map_err(|error| BackupError::IdentityFile {
-                path: path.to_path_buf(),
-                message: error.to_string(),
-            })?;
-            let file =
-                age::IdentityFile::from_buffer(std::io::BufReader::new(file)).map_err(|error| {
-                    BackupError::IdentityFile {
-                        path: path.to_path_buf(),
-                        message: error.to_string(),
-                    }
-                })?;
-            let keys = file
-                .into_identities()
-                .map_err(|_| BackupError::IdentityFile {
-                    path: path.to_path_buf(),
-                    message: "the file holds an identity this version cannot read".to_owned(),
-                })?
-                .into_iter()
-                .map(std::sync::Arc::from)
-                .collect();
-            return Ok(Some(Self {
-                keys,
-                passphrase: None,
-                from_environment: false,
-            }));
+            return Self::open_identity_file(path).map(Some);
         }
         Ok(passphrase.map(|passphrase| Self {
             keys: Vec::new(),
             passphrase: Some(passphrase),
             from_environment: false,
+            environment: None,
         }))
     }
 
-    /// These keys as the environment's, which the command named none of.
-    fn named_by_the_environment(mut self) -> Self {
-        self.from_environment = true;
-        self
+    /// The identities environment variables name, resolved when an encrypted
+    /// file needs them; a plaintext file never opens them.
+    fn from_environment(identity: Option<PathBuf>, passphrase: EnvPassphrase) -> Self {
+        let environment =
+            (identity.is_some() || !matches!(passphrase, EnvPassphrase::Unset)).then(|| {
+                std::sync::Arc::new(EnvironmentKeys {
+                    identity,
+                    passphrase,
+                    resolved: OnceCell::new(),
+                })
+            });
+        if environment.is_none() {
+            return Self {
+                keys: Vec::new(),
+                passphrase: None,
+                from_environment: true,
+                environment: None,
+            };
+        }
+        Self {
+            keys: Vec::new(),
+            passphrase: None,
+            from_environment: true,
+            environment,
+        }
+    }
+
+    fn open_identity_file(path: &Path) -> crate::Result<Self> {
+        let file = std::fs::File::open(path).map_err(|error| BackupError::IdentityFile {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        })?;
+        let file =
+            age::IdentityFile::from_buffer(std::io::BufReader::new(file)).map_err(|error| {
+                BackupError::IdentityFile {
+                    path: path.to_path_buf(),
+                    message: error.to_string(),
+                }
+            })?;
+        let keys = file
+            .into_identities()
+            .map_err(|_| BackupError::IdentityFile {
+                path: path.to_path_buf(),
+                message: "the file holds an identity this version cannot read".to_owned(),
+            })?
+            .into_iter()
+            .map(std::sync::Arc::from)
+            .collect();
+        Ok(Self {
+            keys,
+            passphrase: None,
+            from_environment: false,
+            environment: None,
+        })
     }
 
     /// Whether the environment named these keys
     /// (`defra.backup.car.encrypt.keys`).
     fn named_by_environment(&self) -> bool {
         self.from_environment
+    }
+
+    /// Resolves the environment's keys, if this came from the environment,
+    /// once for every encrypted file this handle opens.
+    fn keys(&self) -> crate::Result<(AgeIdentities, Option<SecretString>)> {
+        let Some(environment) = &self.environment else {
+            return Ok((self.keys.clone(), self.passphrase.clone()));
+        };
+        match environment.resolve()? {
+            Some(resolved) => Ok((resolved.keys.clone(), resolved.passphrase.clone())),
+            None => Ok((Vec::new(), None)),
+        }
     }
 
     /// A reader over the age file starting at `reader`'s first byte.
@@ -459,40 +564,52 @@ impl Identities {
     where
         R: Read,
     {
+        let (keys, passphrase) = self.keys()?;
+        self.open_with(reader, keys, passphrase)
+    }
+
+    fn open_with<R>(
+        &self,
+        reader: R,
+        keys: AgeIdentities,
+        passphrase: Option<SecretString>,
+    ) -> crate::Result<Plain<R>>
+    where
+        R: Read,
+    {
+        let uses_passphrase = passphrase.is_some();
         let chunks = Arc::new(ChunkRead::default());
         let reader = ChunkCounter {
             inner: reader,
             chunks: Arc::clone(&chunks),
         };
-        let decryptor = age::Decryptor::new(reader).map_err(|error| self.map(error))?;
-        let stream = match self.passphrase.clone() {
+        let decryptor =
+            age::Decryptor::new(reader).map_err(|error| self.map(error, uses_passphrase))?;
+        let stream = match passphrase {
             Some(passphrase) => {
                 let identity = age::scrypt::Identity::new(passphrase);
                 decryptor.decrypt(std::iter::once(&identity as _))
             }
             None => {
-                let keys: Vec<&dyn age::Identity> = self
-                    .keys
+                let keys: Vec<&dyn age::Identity> = keys
                     .iter()
                     .map(|key| key.as_ref() as &dyn age::Identity)
                     .collect();
                 decryptor.decrypt(keys.into_iter())
             }
         }
-        .map_err(|error| self.map(error))?;
+        .map_err(|error| self.map(error, uses_passphrase))?;
         Ok(Plain { stream, chunks })
     }
 
     /// The refusal for an age failure, which never carries key material.
-    fn map(&self, error: age::DecryptError) -> BackupError {
+    fn map(&self, error: age::DecryptError, uses_passphrase: bool) -> BackupError {
         use age::DecryptError::*;
         match error {
             // A passphrase that does not open the file fails its stanza's
             // check, as a key that does not match fails the file's: both are
             // the caller's key being wrong, not the file being corrupt.
-            NoMatchingKeys | KeyDecryptionFailed | DecryptionFailed
-                if self.passphrase.is_some() =>
-            {
+            NoMatchingKeys | KeyDecryptionFailed | DecryptionFailed if uses_passphrase => {
                 BackupError::CryptNoPassphrase
             }
             NoMatchingKeys | KeyDecryptionFailed => BackupError::CryptNoIdentity,
@@ -572,10 +689,48 @@ where
     /// by opening the last chunk alone: how an encrypted file's length is
     /// told without a pass of its whole plaintext
     /// (`defra.backup.car.encrypt`).
+    ///
+    /// That probe cannot tell a file cut between chunks from an altered last
+    /// chunk: age opens the last chunk as the final one and both fail its tag.
+    /// When the probe fails on a chunk, reading the stream from the start names
+    /// the failure the sequential read would have given, and leaves the reader
+    /// rewound.
     fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
-        self.stream
-            .seek(position)
-            .map_err(|error| self.chunk(error))
+        match self.stream.seek(position) {
+            Ok(offset) => Ok(offset),
+            Err(error) => {
+                let error = if matches!(position, io::SeekFrom::End(_))
+                    && error.kind() == io::ErrorKind::InvalidData
+                {
+                    classify_probe_failure(&mut self.stream).unwrap_or(error)
+                } else {
+                    error
+                };
+                Err(self.chunk(error))
+            }
+        }
+    }
+}
+
+/// Reads `stream` from its start to classify a failed length probe: the error
+/// the sequential read hits, if any, or `None` when the stream reads to its
+/// end. The stream is rewound either way.
+fn classify_probe_failure<R>(stream: &mut StreamReader<ChunkCounter<R>>) -> Option<io::Error>
+where
+    R: Read + Seek,
+{
+    stream.seek(io::SeekFrom::Start(0)).ok()?;
+    let mut buf = vec![0u8; READ_BYTES];
+    let outcome = loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break None,
+            Ok(_) => {}
+            Err(error) => break Some(error),
+        }
+    };
+    match stream.seek(io::SeekFrom::Start(0)) {
+        Ok(_) => outcome,
+        Err(error) => Some(error),
     }
 }
 
@@ -663,9 +818,9 @@ where
 /// A file's plaintext, decrypted on the blocking pool and taken a piece at a
 /// time (`defra.backup.car.encrypt`).
 ///
-/// The file is opened and its header unwrapped by the first [`Self::next`],
-/// which is where a file no key opens is refused: before its first block is
-/// read.
+/// The file is opened and its header unwrapped before its first piece is
+/// read: by [`Self::open`] or by the first [`Self::next`], which is where a
+/// file no key opens is refused, before its first block is read.
 ///
 /// A read hands its reader to a blocking job, so a future dropped mid-job
 /// cannot get it back. Such a reader is never read again: the next call says
@@ -691,7 +846,7 @@ impl Decrypted {
     /// are the whole file: the header was unwrapped once and a passphrase was
     /// derived once.
     pub async fn length(&mut self) -> crate::Result<u64> {
-        self.open().await?;
+        self.ensure_open().await?;
         let plain = self.take()?;
         let (plain, measured) = self.measure(plain).await?;
         self.plain = Some(plain);
@@ -699,12 +854,24 @@ impl Decrypted {
         // the last chunk alone, and the latch `ChunkRead` keeps across age's
         // seek back decides whether that chunk was short
         // (`defra.backup.car.encrypt`).
-        measured.map_err(read_failure)
+        let measured = measured.map_err(read_failure)?;
+        // A successful rewind puts the reader back at the start, so a
+        // previously exhausted reader reads again. A failed measure keeps the
+        // prior end state.
+        self.ended = false;
+        Ok(measured)
+    }
+
+    /// Opens the file and unwraps its age header, so an identity that cannot
+    /// open the archive is refused before the caller starts an import. The
+    /// same reader is reused by later reads.
+    pub async fn open(&mut self) -> crate::Result<()> {
+        self.ensure_open().await
     }
 
     /// The next plaintext piece, `None` at the file's end.
     pub async fn next(&mut self) -> crate::Result<Option<Vec<u8>>> {
-        self.open().await?;
+        self.ensure_open().await?;
         if self.ended {
             return Ok(None);
         }
@@ -787,9 +954,10 @@ impl Decrypted {
         }
     }
 
-    /// Opens the file and unwraps its header, once: the first piece, or the
-    /// length, opens it, and the job after the first reuses the reader.
-    async fn open(&mut self) -> crate::Result<()> {
+    /// Opens the file and unwraps its header, once: the first piece, the
+    /// length, or an explicit [`Self::open`] opens it, and later calls reuse
+    /// the reader.
+    async fn ensure_open(&mut self) -> crate::Result<()> {
         if self.plain.is_some() {
             return Ok(());
         }

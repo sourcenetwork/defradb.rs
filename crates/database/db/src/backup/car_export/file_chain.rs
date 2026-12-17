@@ -77,17 +77,23 @@ impl FileCursor {
         if !self.undecided {
             return Ok(());
         }
-        self.undecided = false;
-        let identities = self.identities.take();
+        // Keep `undecided` and the credentials until the probe has answered:
+        // dropping this future while the read is pending must let the next
+        // call probe again, never feed raw age bytes to the CAR reader.
         let Some(head) = read_at(&self.path, 0).await? else {
+            self.undecided = false;
+            self.identities = None;
             return Ok(());
         };
-        match crate::backup::choose_chain(&head, identities)? {
+        let reading = crate::backup::choose_chain(&head, self.identities.clone())?;
+        match reading {
             crate::backup::Reading::Plaintext => {}
             crate::backup::Reading::Encrypted(identities) => {
                 self.plain = Some(crate::backup::decrypt(self.path.clone(), identities));
             }
         }
+        self.identities = None;
+        self.undecided = false;
         Ok(())
     }
 
@@ -156,17 +162,53 @@ async fn header_and_trailer(
     Ok((header, trailer))
 }
 
+/// Checks the file at `path` again for the replay that is about to read its
+/// entries: its seal must verify and its trailer CID must still be `expected`.
+/// Unsealed files remain accepted.
+pub(super) async fn validate_replay(
+    path: &Path,
+    expected: Option<Cid>,
+    identities: Option<&crate::backup::Identities>,
+) -> crate::Result<()> {
+    let mut file = FileCursor::open(path, identities).await?;
+    let mut trailer = None;
+    while let Some(event) = file.next().await? {
+        if let Event::Trailer { cid, record } = event {
+            crate::backup::seal::verify(&record)?;
+            trailer = Some(cid);
+        }
+    }
+    let Some(actual) = trailer else {
+        return Err(BackupError::Archive(car::Error::Truncated).into());
+    };
+    if let Some(expected) = expected {
+        if actual != expected {
+            return Err(BackupError::ParentTrailerMismatch {
+                expected: Box::new(expected),
+                actual: Box::new(actual),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// One source a chain file, in the order `paths` names them, each read with
 /// `identities` (`defra.backup.car.encrypt`).
 pub fn file_sources(
     paths: &[PathBuf],
+    headers: &[ChainHeader],
     identities: Option<crate::backup::Identities>,
 ) -> Vec<std::sync::Arc<dyn ChainSource>> {
     paths
         .iter()
-        .map(|path| {
-            std::sync::Arc::new(FileChainSource::new(path, identities.clone()))
-                as std::sync::Arc<dyn ChainSource>
+        .enumerate()
+        .map(|(index, path)| {
+            std::sync::Arc::new(FileChainSource::new(
+                path,
+                headers.get(index).map(|header| header.trailer),
+                identities.clone(),
+            )) as std::sync::Arc<dyn ChainSource>
         })
         .collect()
 }
@@ -191,16 +233,31 @@ pub async fn read_headers(
     Ok(headers)
 }
 
-/// The parent file at `path`, read for its entries.
+/// The parent file at `path`, read for its entries after its replay trailer
+/// has been checked.
 struct FileChainDocs {
-    file: FileCursor,
+    path: PathBuf,
+    expected: Option<Cid>,
+    identities: Option<crate::backup::Identities>,
+    file: Option<FileCursor>,
 }
 
 #[async_trait::async_trait]
 impl ChainDocs for FileChainDocs {
     async fn next(&mut self) -> crate::Result<Option<ChainEntry>> {
+        let file = match &mut self.file {
+            Some(file) => file,
+            None => {
+                validate_replay(&self.path, self.expected, self.identities.as_ref()).await?;
+                self.file =
+                    Some(FileCursor::open(self.path.clone(), self.identities.as_ref()).await?);
+                self.file
+                    .as_mut()
+                    .expect("the replay cursor was just opened")
+            }
+        };
         loop {
-            match self.file.next().await? {
+            match file.next().await? {
                 Some(Event::Record(Record::Doc(doc))) => return Ok(Some(ChainEntry::Doc(doc))),
                 Some(Event::Record(Record::Coll(coll))) => {
                     return Ok(Some(ChainEntry::Coll {
@@ -219,15 +276,22 @@ impl ChainDocs for FileChainDocs {
 /// from its first entry.
 pub struct FileChainSource {
     path: PathBuf,
+    /// The trailer CID `read_headers` validated for this file.
+    expected: Option<Cid>,
     /// The keys the file's plaintext is read with, when it is encrypted.
     identities: Option<crate::backup::Identities>,
 }
 
 impl FileChainSource {
     /// The source of the parent file at `path`, read with `identities`.
-    pub fn new(path: impl Into<PathBuf>, identities: Option<crate::backup::Identities>) -> Self {
+    pub fn new(
+        path: impl Into<PathBuf>,
+        expected: Option<Cid>,
+        identities: Option<crate::backup::Identities>,
+    ) -> Self {
         Self {
             path: path.into(),
+            expected,
             identities,
         }
     }
@@ -238,7 +302,10 @@ impl ChainSource for FileChainSource {
         // The file's first bytes are read by its first entry, on the blocking
         // path a piece is read on, never here.
         Box::new(FileChainDocs {
-            file: FileCursor::unopened(self.path.clone(), self.identities.clone()),
+            path: self.path.clone(),
+            expected: self.expected,
+            identities: self.identities.clone(),
+            file: None,
         })
     }
 }

@@ -120,11 +120,13 @@ fn a_passphrase_encrypts_and_opens_a_file() {
     .unwrap();
 }
 
-/// A passphrase encryption of `CHUNKS` age chunks' worth of bytes, and the
-/// offset its header ends at. Any plaintext will do: the cuts and the header
-/// are age's, before a byte of backup is parsed.
-async fn chunked(passphrase: &str) -> (Vec<u8>, usize) {
+/// A passphrase encryption of `CHUNKS` age chunks' worth of bytes, the offset
+/// its header ends at, and the offset its first ciphertext chunk begins at
+/// (after the 16-byte payload nonce). Any plaintext will do: the cuts and the
+/// header are age's, before a byte of backup is parsed.
+async fn chunked(passphrase: &str) -> (Vec<u8>, usize, usize) {
     const CHUNKS: usize = 4;
+    const NONCE: usize = 16;
     let plaintext: Vec<u8> = (0..CHUNKS * (64 << 10))
         .map(|byte| (byte % 251) as u8)
         .collect();
@@ -138,13 +140,14 @@ async fn chunked(passphrase: &str) -> (Vec<u8>, usize) {
         .windows(5)
         .position(|bytes| bytes == b"\n--- ")
         .expect("the age header has a MAC line");
-    let header = mac
-        + encrypted[mac..]
+    let mac_line = mac + 1;
+    let header = mac_line
+        + encrypted[mac_line..]
             .iter()
             .position(|byte| *byte == b'\n')
             .expect("the MAC line ends with a newline")
         + 1;
-    (encrypted, header)
+    (encrypted, header, header + NONCE)
 }
 
 /// `encrypted` cut to `keep` bytes, its length probed with the passphrase
@@ -182,7 +185,7 @@ fn cut_failure(encrypted: &[u8], keep: usize, passphrase: &str) -> String {
 #[mantra_macros::req_test("defra.backup.car.encrypt")]
 fn a_file_cut_anywhere_in_its_plaintext_is_truncated() {
     workers::block_on(async {
-        let (encrypted, header) = chunked("correct horse battery staple").await;
+        let (encrypted, header, _first) = chunked("correct horse battery staple").await;
         assert!(encrypted.len() > 3 * ((64 << 10) + 16), "several chunks");
         // Inside the header, just past it, in the middle of the plaintext's
         // chunks, and one byte from the end: every cut is the cut text, not
@@ -212,7 +215,7 @@ fn a_file_cut_anywhere_in_its_plaintext_is_truncated() {
 #[mantra_macros::req_test("defra.backup.car.encrypt")]
 fn a_file_whose_header_does_not_parse_is_corrupt() {
     workers::block_on(async {
-        let (mut encrypted, header) = chunked("correct horse battery staple").await;
+        let (mut encrypted, header, _first) = chunked("correct horse battery staple").await;
         // A byte of the header's MAC line flipped: the header parses and its
         // MAC does not check, which is the header's corruption, not the key's.
         let mac = encrypted
@@ -331,14 +334,28 @@ fn a_malformed_recipient_a_double_cipher_and_a_missing_passphrase_file_are_refus
         let error = db::backup::passphrase(Some(&path)).unwrap_err();
         assert_eq!(
             error.to_string(),
-            format!(
-                "failed to read the passphrase file {}: the file holds no passphrase",
-                path.display()
-            ),
+            "the backup passphrase is empty",
             "{name}"
         );
     }
     assert!(Cipher::parse(&[], None).unwrap().is_none());
+
+    // An empty passphrase is refused at the encryption boundary, whichever
+    // path built the cipher.
+    workers::block_on(async {
+        for cipher in [
+            Cipher::Passphrase(SecretString::from(String::new())),
+            Cipher::parse(&[], Some(SecretString::from(String::new())))
+                .unwrap()
+                .unwrap(),
+        ] {
+            let error = db::backup::encrypt_all(&cipher, b"plaintext".to_vec())
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "the backup passphrase is empty");
+        }
+    })
+    .unwrap();
 }
 
 /// `trailer`, sealed by `identity`.
@@ -595,11 +612,12 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) {
 #[test]
 #[mantra_macros::req_test("defra.backup.car.encrypt")]
 fn a_file_cut_anywhere_is_truncated_to_a_length_probe() {
-    let (encrypted, header) = workers::block_on(chunked("correct horse battery staple")).unwrap();
+    let (encrypted, _header, first) =
+        workers::block_on(chunked("correct horse battery staple")).unwrap();
     let chunk = (64 << 10) + 16;
     // A cut in the middle of the plaintext, at a chunk boundary, and one to
     // three bytes from the end: each is the cut text.
-    let mut cuts = vec![(header + chunk) + chunk / 2, header + 2 * chunk];
+    let mut cuts = vec![(first + chunk) + chunk / 2, first + 2 * chunk];
     cuts.extend((1..=3).map(|back| encrypted.len() - back));
     for keep in cuts {
         let probe = probe_failure(&encrypted, keep, "correct horse battery staple");
@@ -626,7 +644,7 @@ fn a_file_cut_anywhere_is_truncated_to_a_length_probe() {
 #[mantra_macros::req_test("defra.backup.car.encrypt")]
 fn a_tampered_last_chunk_says_the_same_thing_to_a_length_probe_and_a_read() {
     workers::block_on(async {
-        let (mut encrypted, header) = chunked("correct horse battery staple").await;
+        let (mut encrypted, header, _first) = chunked("correct horse battery staple").await;
         // The last byte of the file's last chunk flipped: the chunk is whole,
         // so it is altered ciphertext, not a cut.
         let last = encrypted.len() - 1;
@@ -655,15 +673,13 @@ fn a_tampered_last_chunk_says_the_same_thing_to_a_length_probe_and_a_read() {
     .unwrap();
 }
 
-/// A read of a decryption that was dropped mid-job never answers the file's
-/// end: the reader went with the job, so every later call says the decryption
-/// was cut short rather than reporting a plaintext nobody read
-/// (`defra.backup.car.encrypt`).
+/// A length probe after the reader reached its end rewinds it, so the pieces
+/// after the probe are the whole file; repeated reads at the end stay ended.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.encrypt")]
-fn a_decryption_whose_read_was_dropped_refuses_instead_of_ending() {
+fn a_length_probe_after_the_end_reads_from_the_start_again() {
     workers::block_on(async {
-        let (encrypted, _header) = chunked("correct horse battery staple").await;
+        let (encrypted, _, _) = chunked("correct horse battery staple").await;
         let (_kept, path) = passphrase_file("correct horse battery staple");
         let right = Identities::load(None, db::backup::passphrase(Some(&path)).unwrap())
             .unwrap()
@@ -671,15 +687,82 @@ fn a_decryption_whose_read_was_dropped_refuses_instead_of_ending() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("whole.car");
         write_file(&file, &encrypted);
-
         let mut decrypted = db::backup::decrypt(file, right);
-        // A read dropped before its job answered: the reader is with the job,
-        // and `next` cannot give it back.
-        {
-            let mut piece = Box::pin(decrypted.next());
-            let polled = futures_lite::future::poll_once(piece.as_mut()).await;
-            assert!(polled.is_none(), "the job is still running");
+        let mut first = Vec::new();
+        while let Some(piece) = decrypted.next().await.unwrap() {
+            first.extend_from_slice(&piece);
         }
+        assert!(decrypted.next().await.unwrap().is_none(), "ended");
+        assert!(decrypted.next().await.unwrap().is_none(), "still ended");
+        let length = decrypted.length().await.unwrap();
+        assert_eq!(length as usize, 4 * (64 << 10));
+        let mut again = Vec::new();
+        while let Some(piece) = decrypted.next().await.unwrap() {
+            again.extend_from_slice(&piece);
+        }
+        assert_eq!(again, first, "the probe rewound the reader");
+    })
+    .unwrap();
+}
+
+/// A read of a decryption dropped while its blocking chunk job is still
+/// reading never answers the file's end: the reader went with the job, so
+/// every later call says the decryption was cut short rather than reporting a
+/// plaintext nobody read (`defra.backup.car.encrypt`).
+#[cfg(unix)]
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt")]
+fn a_decryption_whose_read_was_dropped_refuses_instead_of_ending() {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    workers::block_on(async {
+        let (encrypted, _, first) = chunked("correct horse battery staple").await;
+        let directory = tempfile::tempdir().unwrap();
+        let fifo = directory.path().join("backup.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "mkfifo makes the FIFO");
+        struct Release {
+            go: Arc<AtomicBool>,
+        }
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.go.store(true, Ordering::Release);
+            }
+        }
+        let go = Arc::new(AtomicBool::new(false));
+        let release = Release {
+            go: Arc::clone(&go),
+        };
+        let go_writer = Arc::clone(&go);
+        let writer = {
+            let prefix = encrypted[..first].to_vec();
+            let fifo = fifo.clone();
+            std::thread::spawn(move || {
+                let mut out = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&fifo)
+                    .expect("the writer opens the FIFO");
+                out.write_all(&prefix).unwrap();
+                out.flush().unwrap();
+                while !go_writer.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                drop(out);
+            })
+        };
+        let (_kept, path) = passphrase_file("correct horse battery staple");
+        let right = Identities::load(None, db::backup::passphrase(Some(&path)).unwrap())
+            .unwrap()
+            .unwrap();
+        let mut decrypted = db::backup::decrypt(fifo, right);
+        decrypted.open().await.unwrap();
+        let mut piece = Box::pin(decrypted.next());
+        let polled = futures_lite::future::poll_once(piece.as_mut()).await;
+        assert!(polled.is_none(), "the chunk job waits on the FIFO");
+        drop(piece);
         let error = decrypted.next().await.unwrap_err().to_string();
         assert_eq!(
             error,
@@ -692,6 +775,8 @@ fn a_decryption_whose_read_was_dropped_refuses_instead_of_ending() {
             error,
             "the backup's decryption was cut short before its plaintext ended"
         );
+        drop(release);
+        writer.join().unwrap();
     })
     .unwrap();
 }
@@ -704,9 +789,9 @@ fn a_decryption_whose_read_was_dropped_refuses_instead_of_ending() {
 #[mantra_macros::req_test("defra.backup.car.encrypt")]
 fn a_cut_file_is_truncated_to_a_length_probe_and_a_read() {
     workers::block_on(async {
-        let (encrypted, header) = chunked("correct horse battery staple").await;
+        let (encrypted, _header, first) = chunked("correct horse battery staple").await;
         let chunk = (64 << 10) + 16;
-        assert!(encrypted.len() > header + 3 * chunk, "several chunks");
+        assert!(encrypted.len() > first + 3 * chunk, "several chunks");
         let (_kept, path) = passphrase_file("correct horse battery staple");
         let right = Identities::load(None, db::backup::passphrase(Some(&path)).unwrap())
             .unwrap()
@@ -714,7 +799,7 @@ fn a_cut_file_is_truncated_to_a_length_probe_and_a_read() {
         let directory = tempfile::tempdir().unwrap();
         // One byte off the end, and a whole chunk with its tag, the boundary
         // after which every chunk of the file is gone.
-        for keep in [encrypted.len() - 1, header + 2 * chunk] {
+        for keep in [encrypted.len() - 1, first + 2 * chunk] {
             let file = directory.path().join(format!("cut-{keep}.car"));
             write_file(&file, &encrypted[..keep]);
             let mut probe = db::backup::decrypt(file.clone(), right.clone());
@@ -843,8 +928,8 @@ struct Named {
 }
 
 impl db::backup::KeyEnvironment for Named {
-    fn passphrase(&self) -> Option<String> {
-        self.passphrase.clone()
+    fn passphrase(&self) -> db::Result<Option<String>> {
+        Ok(self.passphrase.clone())
     }
 
     fn identity(&self) -> Option<std::path::PathBuf> {
@@ -852,50 +937,122 @@ impl db::backup::KeyEnvironment for Named {
     }
 }
 
-/// A passphrase file is read once, and the environment's keys are the
-/// caller's own only when it names neither, and are never opened for a full
-/// export (`defra.backup.car.encrypt.keys`).
+/// An environment with an invalid `DEFRA_BACKUP_PASSPHRASE`: the value itself
+/// is not echoed (`defra.backup.car.encrypt.passphrase`).
+struct InvalidPassphrase;
+
+impl db::backup::KeyEnvironment for InvalidPassphrase {
+    fn passphrase(&self) -> db::Result<Option<String>> {
+        Err(db::backup::BackupError::EnvironmentPassphrase.into())
+    }
+
+    fn identity(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+/// An invalid environment passphrase refuses an export rather than writing
+/// plaintext, and stays distinct from unset; a plaintext import does not open
+/// it, while an encrypted one refuses it (`defra.backup.car.encrypt.keys`).
 #[test]
 #[mantra_macros::req_test("defra.backup.car.encrypt.keys")]
-fn a_passphrase_file_is_read_once_and_the_environment_only_when_no_key_is_named() {
-    // A one-shot reader: a FIFO removed as soon as its first reader opened it,
-    // so a second read fails instead of blocking.
-    let directory = tempfile::tempdir().unwrap();
-    let fifo = directory.path().join("passphrase.fifo");
-    std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("mkfifo runs");
-    let writer = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(r#"exec 3>"$1"; rm "$1"; printf 'one secret\n' >&3"#)
-        .arg("sh")
-        .arg(&fifo)
-        .spawn()
-        .expect("the writer starts");
-    // An environment holding no key: this test's own, so nothing reads the
-    // process's.
-    let none = Named::default();
-    // One read serves the cipher and the parents' key alike.
-    let (cipher, parents) = db::backup::keys_with(Some(&fifo), None, &[], true, &none).unwrap();
-    assert!(cipher.is_some(), "the cipher holds the one secret");
-    assert!(parents.is_some(), "the one read served the parents too");
-    writer.wait_with_output().unwrap();
-    assert!(!fifo.exists(), "the FIFO is one-shot");
+fn an_invalid_environment_passphrase_refuses_an_export_and_no_plaintext_import() {
+    let error = db::backup::keys_with(None, None, &[], false, &InvalidPassphrase).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the backup's passphrase environment variable is not valid UTF-8"
+    );
+    let identities = db::backup::identities_for_with(None, None, &InvalidPassphrase)
+        .unwrap()
+        .expect("the environment names a passphrase");
+    assert!(
+        matches!(
+            db::backup::choose(b"not an age file", Some(identities.clone())).unwrap(),
+            db::backup::Reading::Plaintext
+        ),
+        "a plaintext file opens no environment passphrase"
+    );
+    let error = db::backup::decrypt_all(&identities, db::backup::AGE_MAGIC).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the backup's passphrase environment variable is not valid UTF-8"
+    );
+}
 
-    // A full export names no parent, so an environment identity that does not
-    // exist opens nothing and refuses nothing.
+/// One environment identity opens every encrypted member of a chain after its
+/// first resolution, so removing the file after the first member leaves the
+/// later one readable (`defra.backup.car.encrypt.keys`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt.keys")]
+fn an_environment_identity_is_resolved_once_for_later_encrypted_members() {
+    workers::block_on(async {
+        let (directory, path) = identity_file(&[&key()]);
+        let environment = Named {
+            passphrase: None,
+            identity: Some(path.clone()),
+        };
+        let identities = db::backup::identities_for_with(None, None, &environment)
+            .unwrap()
+            .expect("the environment names an identity");
+        // Encrypt to the identity in the file, not the fresh key above.
+        let file_keys = std::fs::read_to_string(&path).unwrap();
+        let secret = file_keys
+            .lines()
+            .find(|line| line.starts_with("AGE-SECRET-KEY-"))
+            .unwrap();
+        let file_key: age::x25519::Identity = secret.parse().unwrap();
+        let cipher = Cipher::parse(&[file_key.to_public().to_string()], None)
+            .unwrap()
+            .unwrap();
+        let encrypted = db::backup::encrypt_all(&cipher, b"member".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(
+            db::backup::decrypt_all(&identities, &encrypted).unwrap(),
+            b"member"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            db::backup::decrypt_all(&identities, &encrypted).unwrap(),
+            b"member",
+            "the resolved environment identity is reused"
+        );
+        drop(directory);
+    })
+    .unwrap();
+}
+
+/// A passphrase file is read once for the cipher and the parents' key, and
+/// the environment's keys are the caller's own only when it names neither,
+/// and are never opened for a full export
+/// (`defra.backup.car.encrypt.keys`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt.keys")]
+fn the_environment_only_serves_an_export_that_names_no_key() {
     let missing = Named {
         identity: Some("/nonexistent/identity.txt".into()),
         ..Default::default()
     };
+    // A full export names no parent, so an environment identity that does not
+    // exist opens nothing and refuses nothing.
     let (cipher, parents) = db::backup::keys_with(None, None, &[], false, &missing).unwrap();
     assert!(cipher.is_none(), "no passphrase is named");
     assert!(parents.is_none(), "a full export opens no key");
 
-    // An export that names a parent does open the environment's, and its
-    // absence is then the command's own refusal.
-    let error = db::backup::keys_with(None, None, &[], true, &missing).unwrap_err();
+    // An export that names a parent takes the environment's lazy identity,
+    // and its absence is refused when an encrypted parent is opened, not before.
+    let (_cipher, parents) = db::backup::keys_with(None, None, &[], true, &missing).unwrap();
+    let parents = parents.expect("the environment names an identity");
+    let error = workers::block_on(async {
+        let cipher = Cipher::parse(&[], Some(SecretString::from("secret".to_owned())))
+            .unwrap()
+            .unwrap();
+        let encrypted = db::backup::encrypt_all(&cipher, b"parent".to_vec())
+            .await
+            .unwrap();
+        db::backup::decrypt_all(&parents, &encrypted).unwrap_err()
+    })
+    .unwrap();
     assert!(
         error
             .to_string()
@@ -914,6 +1071,36 @@ fn a_passphrase_file_is_read_once_and_the_environment_only_when_no_key_is_named(
         db::backup::keys_with(None, Some(identity), &[], true, &prompted).unwrap();
     assert!(cipher.is_none(), "the environment's passphrase is not used");
     assert!(named.is_some(), "the named identity is the one loaded");
+}
+
+/// A passphrase FIFO is read once, serving the cipher and the parents' key
+/// alike: a second read would block or read another secret
+/// (`defra.backup.car.encrypt.keys`).
+#[cfg(unix)]
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt.keys")]
+fn a_passphrase_fifo_is_read_once_for_the_cipher_and_parents() {
+    let directory = tempfile::tempdir().unwrap();
+    let fifo = directory.path().join("passphrase.fifo");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success(), "mkfifo exits successfully");
+    let writer = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(r#"exec 3>"$1" || exit 1; rm "$1" || exit 1; printf 'one secret\n' >&3"#)
+        .arg("sh")
+        .arg(&fifo)
+        .spawn()
+        .expect("the writer starts");
+    let none = Named::default();
+    let (cipher, parents) = db::backup::keys_with(Some(&fifo), None, &[], true, &none).unwrap();
+    assert!(cipher.is_some(), "the cipher holds the one secret");
+    assert!(parents.is_some(), "the one read served the parents too");
+    let output = writer.wait_with_output().unwrap();
+    assert!(output.status.success(), "the FIFO writer succeeds");
+    assert!(!fifo.exists(), "the FIFO is one-shot");
 }
 
 /// The environment's keys are not a key the caller named: a plaintext file is
@@ -1053,4 +1240,148 @@ fn the_environment_passphrase_encrypts_only_an_export_that_names_no_cipher() {
         "the environment's passphrase encrypts"
     );
     assert!(parents.is_none());
+}
+
+/// A remote signer that signals when signing begins, waits for the test to let
+/// it answer, and signals when its signing future is dropped.
+struct GatedSigner {
+    key: crypto::Ed25519PrivateKey,
+    entered: Arc<regolith::sync::Event>,
+    dropped: Arc<regolith::sync::Event>,
+    release: Arc<regolith::sync::Event>,
+}
+
+/// Sets `event` when the signing future is dropped, however it ends.
+struct Dropped(Arc<regolith::sync::Event>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.set();
+    }
+}
+
+impl defra_core::signing::RemoteSigner for GatedSigner {
+    fn sign_sync(
+        &self,
+        data: &[u8],
+        _: Option<&defra_core::signing::SigningAuthorization>,
+    ) -> defra_core::Result<Vec<u8>> {
+        self.key
+            .sign(data)
+            .map_err(|error| defra_core::Error::RemoteSigning(error.to_string()))
+    }
+
+    fn sign_batch(
+        &self,
+        payloads: Vec<Arc<[u8]>>,
+        _: Option<defra_core::signing::SigningAuthorization>,
+    ) -> defra_core::thread_bounds::MaybeBoxFuture<'static, Vec<defra_core::Result<Vec<u8>>>> {
+        let key = self.key.clone();
+        let entered = Arc::clone(&self.entered);
+        let dropped = Dropped(Arc::clone(&self.dropped));
+        let release = Arc::clone(&self.release);
+        Box::pin(async move {
+            let _dropped = dropped;
+            entered.set();
+            release.wait().await;
+            payloads
+                .iter()
+                .map(|payload| {
+                    key.sign(payload)
+                        .map_err(|error| defra_core::Error::RemoteSigning(error.to_string()))
+                })
+                .collect()
+        })
+    }
+}
+
+/// An export gate that lets every pass through and signals when the export's
+/// task ends.
+struct Ended(Arc<regolith::sync::Event>);
+
+impl db::backup::ExportGate for Ended {
+    fn enter<'gate>(
+        &'gate self,
+        _: db::backup::ExportStep,
+        _: db::index::build_gate::GateWait<'gate>,
+    ) -> db::index::build_gate::GateWait<'gate> {
+        Box::pin(async {})
+    }
+
+    fn ended(&self) {
+        self.0.set();
+    }
+}
+
+/// Dropping the stream while a remote signer has not answered abandons the
+/// signing future and ends the export, rather than retaining both until the
+/// signer responds (`defra.backup.car.seal`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.seal")]
+fn dropping_an_export_stream_abandons_a_pending_remote_seal() {
+    workers::block_on(async {
+        let key = crypto::generate_ed25519().unwrap();
+        let public = key.public_key();
+        let did = public.did().unwrap().to_string();
+        let entered = Arc::new(regolith::sync::Event::new());
+        let dropped = Arc::new(regolith::sync::Event::new());
+        let release = Arc::new(regolith::sync::Event::new());
+        let signer = Arc::new(GatedSigner {
+            key: key.clone(),
+            entered: Arc::clone(&entered),
+            dropped: Arc::clone(&dropped),
+            release: Arc::clone(&release),
+        });
+        let config = defra_core::signing::SigningConfig {
+            key_type: defra_core::signing::SigningKeyType::Ed25519,
+            private_key_bytes: Vec::new(),
+            public_key_bytes: public.raw_owned(),
+            public_key_hex: hex::encode(public.raw()),
+            remote_signer: Some(signer as Arc<dyn defra_core::signing::RemoteSigner>),
+            signing_authorization: None,
+        };
+        let _hold = defra_core::signing::IdentityHold::new(&did, config).unwrap();
+        // Unblock a signer still waiting if an assertion unwinds.
+        struct Release(Arc<regolith::sync::Event>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.set();
+            }
+        }
+        let _release = Release(Arc::clone(&release));
+        let ended = Arc::new(regolith::sync::Event::new());
+        let options = DbOptions::new()
+            .with_development(true)
+            .with_node_identity_did(did)
+            .with_backup_export_gate(Arc::new(Ended(Arc::clone(&ended))));
+        let (_, database, runner) =
+            super::backup_export::node_in("type User { name: String }", options).await;
+        add_user(&runner, "Ada").await;
+
+        let mut stream = db::backup::export_backup(&database, db::backup::ExportOptions::default())
+            .await
+            .unwrap();
+        // Drain the pages the export hands over while it is still writing,
+        // until the signer is reached.
+        loop {
+            let page = Box::pin(stream.next());
+            let entered_wait = Box::pin(entered.wait());
+            match futures::future::select(page, entered_wait).await {
+                futures::future::Either::Left((page, _)) => {
+                    if page.unwrap().is_none() {
+                        panic!("the export ended before reaching the signer");
+                    }
+                }
+                futures::future::Either::Right(((), _)) => break,
+            }
+        }
+        drop(stream);
+        workers::timeout(std::time::Duration::from_secs(10), async {
+            dropped.wait().await;
+            ended.wait().await;
+        })
+        .await
+        .expect("the signing future is dropped and the export ends");
+    })
+    .unwrap();
 }

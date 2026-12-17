@@ -154,8 +154,8 @@ PrepareKeys ==
 \* "keys"), so the bug exercises the write path itself: a key prepared inside
 \* that path is re-derived every time it re-runs.
 WriteSection ==
-  /\ phase \in {"writing", "frozen"}
-  /\ (SealBug = "keysLate" => phase \in {"keys", "writing", "frozen"})
+  /\ (phase \in {"writing", "frozen"}
+      \/ /\ SealBug = "keysLate" /\ phase = "keys")
   /\ Len(sections) < MAXSECTIONS
   /\ sections' = Append(sections, Len(sections) + 1)
   /\ UNCHANGED <<phase, keys, frozen, seal, trailer, readerSeen, digestOk,

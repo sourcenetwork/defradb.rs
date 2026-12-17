@@ -80,23 +80,31 @@ pub unsafe fn backup_import_with(
             let identities =
                 identities_for(&identity_file, &passphrase_path, environment)
                     .map_err(|error| error.to_string())?;
-            // Then the import, which decides again in its own snapshot, and
-            // then what the file is, before its first section is read
-            // (`defra.backup.car.encrypt`): an encrypted one is decrypted
-            // here, so no key reaches the node.
-            let upload = db::backup::import_backup_as(&context, &database)
-                .await
-                .map_err(|error| error.to_string())?;
+            // Then the file's head and, for an encrypted file, its age
+            // header, before the import starts and writes its turn
+            // (`defra.backup.car.encrypt`): a key that cannot open the
+            // archive writes nothing at all.
             let head = head_of(&filepath)?;
             let reading = db::backup::choose(&head, identities).map_err(|e| e.to_string())?;
             match reading {
                 db::backup::Reading::Plaintext => {
                     let file = fs::File::open(&filepath)
                         .map_err(|e| format!("failed to open file '{}': {}", filepath, e))?;
+                    let upload = db::backup::import_backup_as(&context, &database)
+                        .await
+                        .map_err(|error| error.to_string())?;
                     read_into(file, upload, &filepath).await
                 }
                 db::backup::Reading::Encrypted(identities) => {
-                    read_decrypted(filepath.clone(), identities, upload).await
+                    let mut plain = db::backup::decrypt(
+                        std::path::PathBuf::from(&filepath),
+                        identities,
+                    );
+                    plain.open().await.map_err(|error| error.to_string())?;
+                    let upload = db::backup::import_backup_as(&context, &database)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    read_decrypted(plain, upload).await
                 }
             }
         })
@@ -119,16 +127,22 @@ fn head_of(path: &str) -> Result<Vec<u8>, String> {
 /// Pushes the plaintext of the encrypted backup at `path` into `upload`, a
 /// piece at a time, and finishes it.
 async fn read_decrypted(
-    path: String,
-    identities: db::backup::Identities,
+    mut plain: db::backup::Decrypted,
     mut upload: db::backup::BackupUpload,
 ) -> Result<(), String> {
-    let mut plain = db::backup::decrypt(std::path::PathBuf::from(&path), identities);
-    while let Some(piece) = plain.next().await.map_err(|error| error.to_string())? {
-        upload
-            .push(piece)
-            .await
-            .map_err(|error| error.to_string())?;
+    loop {
+        let next = match plain.next().await {
+            Ok(next) => next,
+            Err(error) => {
+                upload.stop().await;
+                return Err(error.to_string());
+            }
+        };
+        let Some(piece) = next else { break };
+        if let Err(error) = upload.push(piece).await {
+            upload.stop().await;
+            return Err(error.to_string());
+        }
     }
     upload.finish().await.map_err(|error| error.to_string())
 }

@@ -744,3 +744,27 @@ fn an_index_restores_for_a_caller_that_may_only_import() {
     })
     .unwrap();
 }
+
+/// Stopping an upload before its trailer settles the documents whose records
+/// ended, without recording the archive (`defra.backup.car.import`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn stopping_an_upload_settles_completed_documents() {
+    workers::block_on(async {
+        let (source, runner) = users().await;
+        add_user(&runner, "Ada").await;
+        add_user(&runner, "Grace").await;
+        let file = by_event(&export(&source, false).await.unwrap());
+        let (database, runner) = users().await;
+        let mut upload = db::backup::import_backup(&database).await.unwrap();
+        for (_, bytes) in &file[..file.len() - 1] {
+            upload.push(bytes.clone()).await.unwrap();
+        }
+        upload.stop().await;
+        assert_eq!(
+            run(&runner, "query { User { name } }".into()).await,
+            serde_json::json!({ "User": [{ "name": "Ada" }] })
+        );
+    })
+    .unwrap();
+}

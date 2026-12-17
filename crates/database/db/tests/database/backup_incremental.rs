@@ -55,7 +55,7 @@ async fn parent(file: &[u8], name: &str) -> (tempfile::TempDir, db::backup::Chai
     std::fs::write(&path, file).unwrap();
     let inputs = vec![path.clone()];
     let headers = db::backup::read_headers(&inputs, None).await.unwrap();
-    let sources = db::backup::file_sources(&inputs, None);
+    let sources = db::backup::file_sources(&inputs, &headers, None);
     (directory, db::backup::ChainInput::new(headers, sources))
 }
 
@@ -1103,4 +1103,73 @@ async fn compact_refusal(file: Vec<u8>) -> String {
         Ok(_) => panic!("a compact wrote a file the chain cannot hold"),
         Err(error) => error.to_string(),
     }
+}
+
+/// Replaying a parent whose trailer CID changed after the headers were read
+/// refuses with the mismatch, and a replacement whose seal does not verify is
+/// refused too; an unsealed file is accepted
+/// (`defra.backup.car.incremental`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental")]
+fn a_replaced_parent_is_refused_before_its_entries_replay() {
+    workers::block_on(async {
+        let (source, runner) = super::backup_export::users().await;
+        super::backup_export::add_user(&runner, "Ada").await;
+        let first = export(&source, false).await.unwrap();
+        super::backup_export::add_user(&runner, "Grace").await;
+        let replacement = export(&source, false).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("parent.car");
+        std::fs::write(&path, &first).unwrap();
+        let headers = db::backup::read_headers(std::slice::from_ref(&path), None)
+            .await
+            .unwrap();
+        let expected = headers[0].trailer;
+        std::fs::write(&path, &replacement).unwrap();
+        let actual = db::backup::read_headers(std::slice::from_ref(&path), None)
+            .await
+            .unwrap()[0]
+            .trailer;
+        let source = db::backup::file_sources(std::slice::from_ref(&path), &headers, None);
+        let mut docs = source[0].docs();
+        let error = docs.next().await.unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!("backup trailer is {actual}, not the validated parent's trailer {expected}")
+        );
+
+        // The same check backs the spooled chain body.
+        struct Sink;
+        #[async_trait::async_trait]
+        impl db::backup::Emit for Sink {
+            async fn write(&mut self, _chunk: &[u8]) -> db::Result<()> {
+                Ok(())
+            }
+        }
+        let mut sink = Sink;
+        let error = db::backup::write_file(&path, Some(expected), None, &mut sink)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            format!("backup trailer is {actual}, not the validated parent's trailer {expected}")
+        );
+
+        // A replacement sealed with a bad signature is refused on replay.
+        let sealed = sealed_copy(&first, false);
+        std::fs::write(&path, &sealed).unwrap();
+        let sealed_headers = db::backup::read_headers(std::slice::from_ref(&path), None)
+            .await
+            .unwrap();
+        std::fs::write(&path, sealed_copy(&first, true)).unwrap();
+        let source = db::backup::file_sources(std::slice::from_ref(&path), &sealed_headers, None);
+        let mut docs = source[0].docs();
+        let error = docs.next().await.unwrap_err().to_string();
+        assert!(
+            error.starts_with("backup trailer seal does not verify: signed by "),
+            "{error}"
+        );
+    })
+    .unwrap();
 }

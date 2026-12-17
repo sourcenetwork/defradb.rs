@@ -53,7 +53,7 @@ async fn chain(
         return Ok(None);
     }
     let headers = db::backup::read_headers(paths, identities).await?;
-    let sources = db::backup::file_sources(paths, identities.cloned());
+    let sources = db::backup::file_sources(paths, &headers, identities.cloned());
     Ok(Some(db::backup::ChainInput::new(headers, sources)))
 }
 

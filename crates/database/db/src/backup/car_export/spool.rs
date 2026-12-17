@@ -23,7 +23,7 @@ use car::{Event, Record, RecordKind};
 use cid::Cid;
 
 use super::chain::{ChainDocs, ChainEntry, ChainSource};
-use super::file_chain::FileCursor;
+use super::file_chain::{validate_replay, FileCursor};
 use crate::backup::BackupError;
 
 /// A request frame's kind: the JSON request and the parent headers.
@@ -47,20 +47,23 @@ const MAX_FRAME: usize = MAX_RECORD + 1;
 /// so a chain of them keeps each file's range apart.
 pub async fn write_file(
     path: &Path,
+    expected: Option<Cid>,
     identities: Option<&crate::backup::Identities>,
     sink: &mut dyn super::emit::Emit,
 ) -> crate::Result<()> {
     frame(sink, FILE, &[]).await?;
-    write_entries(path, identities, sink).await
+    write_entries(path, expected, identities, sink).await
 }
 
 /// Writes the entries of the parent file at `path` as frames to `sink`: what a
 /// node spools after a file's boundary.
 async fn write_entries(
     path: &Path,
+    expected: Option<Cid>,
     identities: Option<&crate::backup::Identities>,
     sink: &mut dyn super::emit::Emit,
 ) -> crate::Result<()> {
+    validate_replay(path, expected, identities).await?;
     let mut file = FileCursor::open(path, identities).await?;
     while let Some(event) = file.next().await? {
         match event {

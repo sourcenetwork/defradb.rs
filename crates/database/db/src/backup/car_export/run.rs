@@ -33,6 +33,7 @@ use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::{Block, CrdtDelta, DocumentStatus};
 use defra_core::RequestContext;
+use futures::future::{select, Either};
 use rapidhash::{RapidHashMap, RapidHashSet};
 
 use super::blocks::Blocks;
@@ -252,7 +253,15 @@ async fn write(
     // any node with an identity, and the export fails rather than writing an
     // unsealed file the node meant to seal.
     let claims = writer.claims()?;
-    let seal = crate::backup::seal::seal_with(database, &claims).await?;
+    // A remote signer may wait for a service this process cannot reach: the
+    // caller dropping its stream abandons the signing future, so the export's
+    // transaction is discarded rather than retained until the signer answers.
+    let signing = std::pin::pin!(crate::backup::seal::seal_with(database, &claims));
+    let gone = std::pin::pin!(output.gone_wait());
+    let seal = match select(signing, gone).await {
+        Either::Left((seal, _)) => seal?,
+        Either::Right(_) => return Err(Stop::Gone),
+    };
     let finish = writer.finish_with(seal.as_ref())?;
     output.finish(finish.chunks).await?;
     Ok(())

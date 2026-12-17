@@ -362,8 +362,8 @@ async fn chain_body(
         .map_err(corrupt)?;
     // Each file's entries are sent apart, so a document's state is the last
     // entry for it along them (`defra.backup.car.incremental.contents`).
-    for parent in parents {
-        db::backup::write_file(parent, identifiers, &mut spool)
+    for (parent, header) in parents.iter().zip(&headers) {
+        db::backup::write_file(parent, Some(header.trailer), identifiers, &mut spool)
             .await
             .map_err(corrupt)?;
     }

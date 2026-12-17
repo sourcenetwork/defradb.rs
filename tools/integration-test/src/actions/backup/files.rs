@@ -143,10 +143,17 @@ pub(crate) fn identities(
     let identity = identity
         .map(|text| state.backups.key("identity.txt", text))
         .transpose()?;
-    let passphrase = passphrase
-        .map(|text| state.backups.key("passphrase.txt", text))
-        .transpose()?;
-    let passphrase = db::backup::passphrase(passphrase.as_deref()).map_err(backup_failure)?;
+    // An identity wins over a passphrase, as `identities_for_with` does, so
+    // the passphrase file is written and parsed only when no identity is given.
+    let passphrase = match identity {
+        Some(_) => None,
+        None => {
+            let passphrase = passphrase
+                .map(|text| state.backups.key("passphrase.txt", text))
+                .transpose()?;
+            db::backup::passphrase(passphrase.as_deref()).map_err(backup_failure)?
+        }
+    };
     db::backup::Identities::load(identity.as_deref(), passphrase).map_err(backup_failure)
 }
 

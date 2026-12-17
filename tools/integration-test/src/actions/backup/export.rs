@@ -84,7 +84,11 @@ impl Op for ExportBackup {
             force_unordered: self.force_unordered,
             ..Default::default()
         };
-        let identities = keyed(state, self.identity.as_deref(), self.passphrase.as_deref())?;
+        let identities = if self.parents.is_empty() {
+            None
+        } else {
+            keyed(state, self.identity.as_deref(), self.passphrase.as_deref())?
+        };
         if !self.parents.is_empty() {
             let parents: Vec<PathBuf> = self
                 .parents
@@ -94,7 +98,7 @@ impl Op for ExportBackup {
             let headers = state
                 .block_on(db::backup::read_headers(&parents, identities.as_ref()))
                 .map_err(|e| Failure::operation(e.to_string()))?;
-            let sources = db::backup::file_sources(&parents, identities.clone());
+            let sources = db::backup::file_sources(&parents, &headers, identities.clone());
             options.parent = Some(db::backup::ChainInput::new(headers, sources));
         }
         let cipher = self.cipher(state)?;
@@ -238,11 +242,15 @@ impl HttpRun for ExportBackup {
             let file = path.clone();
             let cipher = action.cipher(state)?;
             let include_keys = include_keys || cipher.is_some();
-            let parents_keys = keyed(
-                state,
-                action.identity.as_deref(),
-                action.passphrase.as_deref(),
-            )?;
+            let parents_keys = if parents.is_empty() {
+                None
+            } else {
+                keyed(
+                    state,
+                    action.identity.as_deref(),
+                    action.passphrase.as_deref(),
+                )?
+            };
             state
                 .http_as(action.common.node(), identity, |client| async move {
                     client

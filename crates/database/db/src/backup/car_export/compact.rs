@@ -31,9 +31,9 @@ use cid::Cid;
 use defra_core::block::{Block, CrdtDelta, DocumentStatus, Encryption};
 use rapidhash::{RapidHashMap, RapidHashSet};
 
-use super::chain::{self, ChainInput};
+use super::chain::{self, ChainHeader, ChainInput};
 use super::emit::Emit;
-use super::file_chain::{read_headers, FileCursor};
+use super::file_chain::{read_headers, validate_replay, FileCursor};
 use crate::backup::BackupError;
 
 /// Compacts the chain `paths` into one full backup, written to `out` as it is
@@ -49,17 +49,15 @@ pub async fn compact(
     out: &mut dyn Emit,
 ) -> crate::Result<Cid> {
     let headers = read_headers(paths, identities.as_ref()).await?;
-    let input = ChainInput::new(
-        headers,
-        super::file_chain::file_sources(paths, identities.clone()),
-    );
+    let sources = super::file_chain::file_sources(paths, &headers, identities.clone());
+    let input = ChainInput::new(headers, sources);
     let base = input
         .headers
         .first()
         .ok_or_else(|| BackupError::Corrupt("compacting an empty chain".to_owned()))?;
     chain::check(&input, &base.collections, &base.node)?;
     let mut spool = Spool::default();
-    let gathered = gather(paths, identities, include_keys, &mut spool).await?;
+    let gathered = gather(&input.headers, paths, identities, include_keys, &mut spool).await?;
     write(gathered, &input, &mut spool, out).await
 }
 
@@ -218,6 +216,7 @@ enum Holding {
 /// spooling its blocks as they arrive: a block's bytes go to the scratch file
 /// and only its CID is held, by the entry it belongs to.
 async fn gather(
+    headers: &[ChainHeader],
     paths: &[PathBuf],
     identities: Option<crate::backup::Identities>,
     include_keys: bool,
@@ -240,6 +239,8 @@ async fn gather(
     let last = paths.len().saturating_sub(1);
     for (position, path) in paths.iter().enumerate() {
         let newest = position == last;
+        let expected = headers.get(position).map(|header| header.trailer);
+        validate_replay(path, expected, identities.as_ref()).await?;
         let mut file = FileCursor::open(path, identities.as_ref()).await?;
         let mut holding = Holding::Prelude;
         let mut body = false;
@@ -613,4 +614,64 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal full backup file whose header and trailer differ by `created`.
+    fn archive(created: u64) -> Vec<u8> {
+        let mut writer = ArchiveWriter::new(WriterOptions::default()).unwrap();
+        let header = HeaderRecord::new(
+            BackupKind::Full,
+            created,
+            Vec::new(),
+            "peer".to_owned(),
+            Vec::new(),
+        );
+        let mut file = writer.header(&header).unwrap().concat();
+        file.extend(writer.finish().unwrap().chunks.concat());
+        file
+    }
+
+    /// A parent replaced after its headers were validated is refused before
+    /// compaction gathers its records (`defra.backup.car.incremental`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.incremental")]
+    fn a_replaced_parent_is_refused_by_a_compaction_gather() {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("parent.car");
+            std::fs::write(&path, archive(1)).unwrap();
+            let headers = read_headers(std::slice::from_ref(&path), None)
+                .await
+                .unwrap();
+            let expected = headers[0].trailer;
+            std::fs::write(&path, archive(2)).unwrap();
+            let actual = read_headers(std::slice::from_ref(&path), None)
+                .await
+                .unwrap()[0]
+                .trailer;
+            let error = match gather(
+                &headers,
+                std::slice::from_ref(&path),
+                None,
+                true,
+                &mut Spool::default(),
+            )
+            .await
+            {
+                Ok(_) => panic!("a parent replaced after its header was validated was replayed"),
+                Err(error) => error.to_string(),
+            };
+            assert_eq!(
+                error,
+                format!(
+                    "backup trailer is {actual}, not the validated parent's trailer {expected}"
+                )
+            );
+        })
+        .unwrap();
+    }
 }

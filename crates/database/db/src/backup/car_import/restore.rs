@@ -377,7 +377,7 @@ impl Restore {
     /// gone on: a file cut short keeps what its whole records held. A
     /// failure to settle them leaves them to the next run and does not hide
     /// `error`.
-    async fn stopped(&mut self, error: crate::Error) -> crate::Error {
+    pub(super) async fn stopped(&mut self, error: crate::Error) -> crate::Error {
         if self.header.is_some() && self.recorded.is_none() {
             let _ = self.merge_pending().await;
         }

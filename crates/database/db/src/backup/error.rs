@@ -175,6 +175,13 @@ pub enum BackupError {
     /// A file was expected to be sealed by `expected` but it has no seal.
     #[error("backup is not sealed, and --signer names {0}")]
     SealMissing(String),
+    /// A parent backup file changed between the pass that checked its header
+    /// and trailer and a later pass that reads its entries.
+    #[error("backup trailer is {actual}, not the validated parent's trailer {expected}")]
+    ParentTrailerMismatch {
+        expected: Box<Cid>,
+        actual: Box<Cid>,
+    },
     /// An export named both recipients and a passphrase
     /// (`defra.backup.car.encrypt.recipients`).
     #[error("an encrypted backup takes age recipients or a passphrase, not both")]
@@ -188,6 +195,13 @@ pub enum BackupError {
         path: std::path::PathBuf,
         message: String,
     },
+    /// A passphrase cipher with no passphrase (`defra.backup.car.encrypt.passphrase`).
+    #[error("the backup passphrase is empty")]
+    EmptyPassphrase,
+    /// `DEFRA_BACKUP_PASSPHRASE` holds bytes that are not UTF-8
+    /// (`defra.backup.car.encrypt.keys`). The value is never echoed.
+    #[error("the backup's passphrase environment variable is not valid UTF-8")]
+    EnvironmentPassphrase,
     /// An encrypted backup read with no identity and no passphrase
     /// (`defra.backup.car.encrypt`).
     ///
