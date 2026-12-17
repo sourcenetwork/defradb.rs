@@ -16,9 +16,8 @@ use defra_core::block::FieldDelta;
 
 use super::field::FieldMergeResult;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Merge the block `cid` of the causal `field` into its stored value, and
@@ -180,13 +179,8 @@ where
     }
 
     pub(super) async fn stored_block(&self, cid: &Cid) -> std::result::Result<Block, MergeError> {
-        let bytes = self
-            .blockstore
-            .get(cid)
-            .await
-            .map_err(|e| MergeError::Storage(e.to_string()))?
-            .ok_or_else(|| MergeError::Storage(format!("block {cid} not found in blockstore")))?;
-        Block::from_dag_cbor(&bytes).map_err(|e| MergeError::BlockDecode(e.to_string()))
+        // A collection walk that judged this block hands its bytes on.
+        self.cached_block(cid).await
     }
 
     /// The value after merging the block `cid`, carrying `data`, into
@@ -368,9 +362,8 @@ where
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Whether `critical` is critical under `tips`, checked apart from the

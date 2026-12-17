@@ -1,6 +1,5 @@
 //! Purging a parent's `@chunk` chunks with it.
 
-use storage::corekv::Store;
 use storage::index::IndexIterator;
 
 use crate::chunk::owner::ChunkOwner;
@@ -9,10 +8,7 @@ use crate::error::{Error, Result};
 use crate::txn::DbTxn;
 
 /// The `@chunk` collections of `parent`, read in `txn`.
-pub(crate) async fn collections<S>(txn: &DbTxn<S>, parent: &Collection) -> Result<Vec<Collection>>
-where
-    S: Store,
-{
+pub(crate) async fn collections(txn: &DbTxn, parent: &Collection) -> Result<Vec<Collection>> {
     let mut collections = Vec::new();
     for chunked in &parent.schema().chunked_fields {
         let name = chunked.collection(parent.name());
@@ -26,14 +22,11 @@ where
 }
 
 /// The DocIDs of every chunk of `parents`, old ones too, which their texts no longer use.
-pub(crate) async fn doc_ids<S>(
-    txn: &DbTxn<S>,
+pub(crate) async fn doc_ids(
+    txn: &DbTxn,
     chunks_col: &Collection,
     parents: &[String],
-) -> Result<Vec<document::DocID>>
-where
-    S: Store,
-{
+) -> Result<Vec<document::DocID>> {
     let index_manager = crate::IndexManager::from_indexes(
         chunks_col.resolved_root_id(),
         chunks_col.schema(),

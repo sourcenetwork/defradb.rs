@@ -7,7 +7,7 @@ use crate::error::PgCompatError;
 
 use super::aggregate;
 use super::expr::{
-    expr_to_field_name, expr_to_graphql_value, translate_limit_expr, translate_order,
+    expr_to_field_name, graphql_string, translate_limit_expr, translate_order,
     translate_projection, translate_synthetic_query, translate_where, typed_graphql_value,
 };
 use super::join;
@@ -39,6 +39,11 @@ pub(crate) fn translate_query(
     // Check for JOINs (must come before aggregate check — a query can have both)
     if join::has_joins(select) {
         return join::translate_join(select, query);
+    }
+
+    // Validate grouped HAVING even when no recognized aggregate is projected.
+    if select.having.is_some() && aggregate::has_group_by(select) {
+        return aggregate::translate_group_by(select, query);
     }
 
     // Check for aggregates in projection
@@ -242,46 +247,36 @@ fn translate_upsert(
         }
     };
 
-    let conflict_cols: Vec<String> = match &conflict.conflict_target {
-        Some(sqlparser::ast::ConflictTarget::Columns(cols)) => {
-            cols.iter().map(|c| c.value.clone()).collect()
+    let conflict_cols = match &conflict.conflict_target {
+        Some(sqlparser::ast::ConflictTarget::Columns(cols)) if !cols.is_empty() => cols,
+        _ => {
+            return Err(PgCompatError::UnsupportedSql(
+                "ON CONFLICT DO UPDATE requires a column conflict target".into(),
+            ));
         }
-        _ => vec![],
     };
 
-    let mut filter_parts = Vec::new();
-    for col in &conflict_cols {
-        if let Some(idx) = col_names.iter().position(|c| *c == col.as_str()) {
-            let val = expr_to_graphql_value(&row[idx])?;
-            filter_parts.push(format!("{}: {{_eq: {}}}", col, val));
-        }
+    let mut filter_parts = Vec::with_capacity(conflict_cols.len());
+    for col in conflict_cols {
+        let col = col.value.as_str();
+        let Some(idx) = col_names.iter().position(|c| *c == col) else {
+            return Err(PgCompatError::UnsupportedSql(format!(
+                "ON CONFLICT column `{col}` is not in the INSERT column list"
+            )));
+        };
+        let value = row.get(idx).ok_or_else(|| {
+            PgCompatError::UnsupportedSql(format!("ON CONFLICT column `{col}` has no INSERT value"))
+        })?;
+        let val = typed_graphql_value(value, field_types.and_then(|types| types.get(col)))?;
+        filter_parts.push(format!("{col}: {{_eq: {val}}}"));
     }
 
+    let filter = filter_parts.join(", ");
     let update_mutation_name = format!("update_{}", table_name);
-    let update_args = if filter_parts.is_empty() {
-        format!("input: {}", update_fields)
-    } else {
-        format!(
-            "filter: {{{}}}, input: {}",
-            filter_parts.join(", "),
-            update_fields
-        )
-    };
-
     let update_graphql = format!(
-        "mutation {{ {}({}) {{ {} }} }}",
-        update_mutation_name, update_args, return_fields
+        "mutation {{ {update_mutation_name}(filter: {{{filter}}}, input: {update_fields}) {{ {return_fields} }} }}"
     );
-
-    let check_graphql = if filter_parts.is_empty() {
-        format!("query {{ {} {{ _docID }} }}", table_name)
-    } else {
-        format!(
-            "query {{ {}(filter: {{{}}}) {{ _docID }} }}",
-            table_name,
-            filter_parts.join(", ")
-        )
-    };
+    let check_graphql = format!("query {{ {table_name}(filter: {{{filter}}}) {{ _docID }} }}");
 
     Ok(SqlStatement::Upsert {
         insert_graphql,
@@ -335,12 +330,7 @@ pub(super) fn translate_update(
     let mut args = Vec::new();
 
     if let Some(sel) = selection {
-        if let Some(doc_id) = try_extract_docid(sel) {
-            args.push(format!("docID: \"{}\"", doc_id));
-        } else {
-            let filter = translate_where(sel)?;
-            args.push(format!("filter: {{{}}}", filter));
-        }
+        args.push(mutation_selector(sel)?);
     }
 
     args.push(format!("input: {}", input_str));
@@ -377,68 +367,45 @@ pub(super) fn translate_delete(
     }
 
     let table_name = extract_table_name(&tables[0].relation)?;
-
-    let mut args = Vec::new();
-
-    if let Some(sel) = &delete.selection {
-        if let Some(doc_id) = try_extract_docid(sel) {
-            args.push(format!("docID: \"{}\"", doc_id));
-        } else {
-            let filter = translate_where(sel)?;
-            args.push(format!("filter: {{{}}}", filter));
-        }
-    }
-
-    let return_fields = translate_returning(&delete.returning);
-    let mutation_name = format!("delete_{}", table_name);
-
-    let args_str = if args.is_empty() {
-        String::new()
-    } else {
-        format!("({})", args.join(", "))
+    let arguments = match &delete.selection {
+        Some(selection) => format!("({})", mutation_selector(selection)?),
+        None => String::new(),
     };
-
-    let graphql = format!(
-        "mutation {{ {}{} {{ {} }} }}",
-        mutation_name, args_str, return_fields
-    );
+    let return_fields = translate_returning(&delete.returning);
+    let mutation_name = format!("delete_{table_name}");
+    let graphql = format!("mutation {{ {mutation_name}{arguments} {{ {return_fields} }} }}");
 
     Ok(SqlStatement::Mutation {
         graphql,
         table_name,
         mutation_name,
-        kind: MutationKind::Delete,
+        kind: MutationKind::Delete { arguments },
     })
 }
 
-/// Check if a WHERE clause is `_docID = 'value'` and extract the value.
-fn try_extract_docid(expr: &Expr) -> Option<String> {
+fn mutation_selector(expr: &Expr) -> Result<String, PgCompatError> {
+    if let Some(doc_id) = try_extract_docid(expr) {
+        return Ok(format!("docID: {}", graphql_string(doc_id)));
+    }
+    Ok(format!("filter: {{{}}}", translate_where(expr)?))
+}
+
+fn try_extract_docid(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::BinaryOp { left, op, right } if *op == BinaryOperator::Eq => {
-            let field = expr_to_field_name(left).ok()?;
-            if field == "_docID" {
-                if let Ok(val) = extract_string_value(right) {
-                    return Some(val);
-                }
+            if expr_to_field_name(left).ok()? != "_docID" {
+                return None;
             }
-            None
+            let Expr::Value(value) = right.as_ref() else {
+                return None;
+            };
+            match &value.value {
+                Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => Some(s),
+                _ => None,
+            }
         }
         Expr::Nested(inner) => try_extract_docid(inner),
         _ => None,
-    }
-}
-
-fn extract_string_value(expr: &Expr) -> Result<String, PgCompatError> {
-    match expr {
-        Expr::Value(vws) => match &vws.value {
-            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => Ok(s.clone()),
-            _ => Err(PgCompatError::UnsupportedSql(
-                "expected string value".into(),
-            )),
-        },
-        _ => Err(PgCompatError::UnsupportedSql(
-            "expected string value".into(),
-        )),
     }
 }
 

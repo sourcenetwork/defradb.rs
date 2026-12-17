@@ -5,7 +5,6 @@ use bytes::Bytes;
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::runner::FetchByIdsResult;
-use storage::corekv::Store;
 use tracing::{debug, trace};
 
 use crate::read::commits::{CommitsFetcher, CommitsQueryOptions as DbCommitsOptions};
@@ -13,10 +12,7 @@ use crate::read::versioned::VersionedFetcher;
 
 use super::LensedAutoCommitFetcher;
 
-impl<S> LensedAutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedAutoCommitFetcher {
     pub(super) async fn get_all_impl(
         &self,
         collection_name: &str,

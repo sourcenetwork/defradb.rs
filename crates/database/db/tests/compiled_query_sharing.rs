@@ -28,9 +28,9 @@ const SDL: &str = r#"
 const SHAPE: &str = "query { User(filter: {_and: [{age: {_gt: 2}}, {age: {_lt: 15}}]}, order: {name: ASC}) { name age } }";
 const OTHER: &str = "query { Item(order: {label: ASC}) { label weight } }";
 
-type Runner = QueryRunner<db::AutoCommitFetcher<RegolithStore>>;
+type Runner = QueryRunner<db::AutoCommitFetcher>;
 
-async fn seeded(docs: i64) -> (Arc<DB<RegolithStore>>, Vec<CollectionVersion>) {
+async fn seeded(docs: i64) -> (Arc<DB>, Vec<CollectionVersion>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store).await.unwrap());
     let versions = db
@@ -69,11 +69,7 @@ fn forced_runtime(versions: &[CollectionVersion]) -> Arc<SagaxRuntime> {
     runtime
 }
 
-fn runner(
-    db: &Arc<DB<RegolithStore>>,
-    versions: &[CollectionVersion],
-    runtime: &Arc<SagaxRuntime>,
-) -> Runner {
+fn runner(db: &Arc<DB>, versions: &[CollectionVersion], runtime: &Arc<SagaxRuntime>) -> Runner {
     QueryRunner::new(db::AutoCommitFetcher::new(db.clone()), versions.to_vec())
         .with_sagax(runtime.clone())
 }
@@ -106,10 +102,7 @@ fn collecting(runtime: &SagaxRuntime) -> Arc<ArrayQueue<Vec<u8>>> {
 }
 
 /// A node that ran `SHAPE` until it compiled it, and the message it told.
-fn teller(
-    db: &Arc<DB<RegolithStore>>,
-    versions: &[CollectionVersion],
-) -> (Arc<SagaxRuntime>, Vec<u8>) {
+fn teller(db: &Arc<DB>, versions: &[CollectionVersion]) -> (Arc<SagaxRuntime>, Vec<u8>) {
     let runtime = forced_runtime(versions);
     let told = collecting(&runtime);
     workers::block_on(async {

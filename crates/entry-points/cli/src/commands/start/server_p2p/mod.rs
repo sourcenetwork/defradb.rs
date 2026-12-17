@@ -63,7 +63,7 @@ impl Node {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn setup_p2p(
         store: Arc<storage::DynStore>,
-        database: Arc<db::DB<storage::DynStore>>,
+        database: Arc<db::DB>,
         event_bus: Arc<dyn events::Bus>,
         config: &Config,
         peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
@@ -89,7 +89,7 @@ impl Node {
         .await
     }
 
-    fn p2p_disabled(database: Arc<db::DB<storage::DynStore>>) -> P2PSetup {
+    fn p2p_disabled(database: Arc<db::DB>) -> P2PSetup {
         P2PSetup {
             p2p_tasks: None,
             mutator: Arc::new(db::AutoCommitMutator::new(database)),

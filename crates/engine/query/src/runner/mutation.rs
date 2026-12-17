@@ -13,7 +13,7 @@ use crate::mapper::{Mutation, MutationType, Requestable};
 use crate::mutator::DocMutator;
 use crate::plan::{AddNode, DeleteNode, UpdateNode, UpsertNode};
 use crate::planner::PlanNode;
-use crate::query_parse::parse_mutations_with_limits;
+use crate::query_parse::{parse_mutations_with_limits, ParsedOperation};
 use crate::txn::TransactionRegistry;
 
 use super::plan_drive;
@@ -127,9 +127,47 @@ where
             QueryError::execution("mutations require a mutator; call with_mutator() first")
         })?;
 
+        if mutation_str.contains("export") {
+            if let ParsedOperation::Export(plan) = crate::query_parse::parse_request_with_limits(
+                mutation_str,
+                variables,
+                None,
+                self.query_limits,
+            )? {
+                if !plan.is_mutation() {
+                    return Err(QueryError::parse("Expected mutation but got query"));
+                }
+                return self
+                    .execute_export_text(plan, mutation_str, caller_identity, variables)
+                    .await;
+            }
+        }
         let mutations = parse_mutations_with_limits(mutation_str, variables, self.query_limits)?;
         // What this request writes is created by its caller.
         let runner = self.for_caller(caller_identity.as_ref());
+        // This API is the executor's peer, not a path under it: it decides the
+        // walk's collections here and installs them on the runner its reads go
+        // through, so preparation, the batch's selection and expected-value
+        // reads and its return selection stay inside the decided set
+        // (`defra.acp.nac_collection_scope.isolation`).
+        let decision =
+            super::executor::check_nac_for_mutations(&runner, &caller_identity, &mutations).await;
+        if let Some(refusal) = decision.refusal {
+            let error = refusal.errors.into_iter().next();
+            return Err(match error {
+                Some(error) if error.is_invalid_request() => {
+                    QueryError::access_refused(error.message)
+                }
+                Some(error) => QueryError::execution(error.message),
+                None => QueryError::access_refused(
+                    "not authorized to perform operation. Permission: get-collection",
+                ),
+            });
+        }
+        let runner = match decision.backstop {
+            Some(decided) => runner.with_backstop(decided),
+            None => runner,
+        };
         let mut request = crate::executor::QueryRequest::new(mutation_str)
             .with_context(runner.context().into_owned());
         request.identity = caller_identity.clone();
@@ -294,6 +332,10 @@ where
                                 batch_mutator.pin_collection((*version).clone())?;
                             }
                             batch_mutator.set_document_acp(acp.clone());
+                            // This batch's reads, behind the walk's backstop:
+                            // the selection and expected-value reads and the
+                            // return selection stay inside the decided set.
+                            let batch_fetcher = runner.guard(batch_fetcher);
                             let attempt_acp = batch_fetcher.scoped_acp(acp.clone()).await?;
                             let mut batch_runner = runner
                                 .scoped_runner(attempt_acp)
@@ -302,6 +344,45 @@ where
                             batch_runner.acp_registration_projection =
                                 batch_mutator.acp_registration_projection();
                             batch_runner.retry_inputs = prepared.as_ref().map(|p| p.inputs.clone());
+                            // Revalidate every collection this mutation batch writes or reads
+                            // (including related collections returned in selection sets or filters)
+                            // inside the attempt transaction so concurrent revokes abort commit.
+                            if batch_fetcher.nac_enabled() {
+                                let attempt_checks = super::nac_scope::checks_for_mutations(
+                                    &mutations,
+                                    batch_runner.effective_provider().as_ref(),
+                                )
+                                .await?;
+                                // The attempt acts as the batch's effective
+                                // caller, which preparation decided as the
+                                // request's identity, then its context's.
+                                let attempt_actor = caller_identity.clone().or_else(|| {
+                                    batch_runner
+                                        .context()
+                                        .identity()
+                                        .and_then(|value| Did::new(value).ok())
+                                });
+                                if let Some(refusal) = batch_runner
+                                    .refused_by_node_access(
+                                        batch_fetcher.as_ref(),
+                                        &attempt_actor,
+                                        attempt_checks.checks(),
+                                        false,
+                                        false,
+                                    )
+                                    .await
+                                {
+                                    let message = refusal
+                                        .errors
+                                        .into_iter()
+                                        .next()
+                                        .map(|error| error.message)
+                                        .unwrap_or_else(|| {
+                                            "not authorized to perform operation".to_owned()
+                                        });
+                                    return Err(QueryError::permission_denied(message));
+                                }
+                            }
                             let mut created_ids = RapidHashMap::default();
                             let mut results = Map::new();
 
@@ -330,11 +411,12 @@ where
             }
         }
 
+        let base = match fetcher_override.as_ref() {
+            Some(fetcher) => Arc::clone(fetcher),
+            None => self.read_fetcher(),
+        };
         let direct_runner = self
-            .with_attempt_dac_bypass(
-                fetcher_override.as_deref().unwrap_or(self.fetcher.as_ref()),
-                prepared,
-            )
+            .with_attempt_dac_bypass(base.as_ref(), prepared)
             .await?;
         let mut results = Map::new();
 
@@ -493,7 +575,9 @@ where
         let mapping = self.build_mutation_mapping(mutation)?;
 
         // Resolve filter to doc_ids if filter is provided without doc_ids
-        let resolved_doc_ids = self.resolve_filter_to_doc_ids(mutation, fetcher).await?;
+        let resolved_doc_ids = self
+            .resolve_filter_to_doc_ids(mutation, caller_identity.clone(), fetcher)
+            .await?;
 
         // Get doc_ids for permission checking (UPDATE/DELETE need this)
         let doc_ids_for_check = resolved_doc_ids
@@ -709,7 +793,7 @@ where
 
     /// Execute a single mutation operation with ACP enforcement.
     #[allow(clippy::too_many_arguments)]
-    async fn execute_single_mutation(
+    pub(super) async fn execute_single_mutation(
         &self,
         mutation: &Mutation,
         mutator: Arc<dyn DocMutator>,
@@ -722,7 +806,7 @@ where
         strict_attempt: bool,
     ) -> Result<JsonValue> {
         let fetcher: Arc<dyn crate::fetcher::DocFetcher> =
-            fetcher_override.unwrap_or_else(|| self.fetcher.clone());
+            fetcher_override.unwrap_or_else(|| self.read_fetcher());
         let mut selected_mutation = mutation.clone();
         let mut authorization = None;
         if let Some(ids) = prepared.and_then(|prepared| prepared.doc_ids.as_ref()) {
@@ -1375,7 +1459,10 @@ where
                             mutation.collection_name, doc_id, relation_fields
                         );
 
-                        if let Ok(query_result) = self
+                        // The backstop's refusal is the whole request's, as
+                        // the walk's would be: it aborts the batch instead of
+                        // dropping the fields.
+                        let query_result = match self
                             .execute_query_internal(
                                 &query,
                                 fetcher.as_ref(),
@@ -1383,6 +1470,11 @@ where
                             )
                             .await
                         {
+                            Ok(query_result) => Some(query_result),
+                            Err(error @ QueryError::AccessRefused(_)) => return Err(error),
+                            Err(_) => None,
+                        };
+                        if let Some(query_result) = query_result {
                             if let Some(docs) = query_result
                                 .get(&mutation.collection_name)
                                 .and_then(|v| v.as_array())
@@ -1789,6 +1881,59 @@ mod tests {
         assert_eq!(mutator.prepared_writes.load(Ordering::SeqCst), 1);
     })
     .unwrap()
+    }
+
+    /// An `@export` mutation prepared again under an attempt's bypass keeps
+    /// the request's time and the inputs it already resolved, and takes the
+    /// attempt's bypass instead of deciding one now. This needs preparation
+    /// and its first attempt to disagree on a DAC grant, which a live request
+    /// cannot make deterministic; the unit test forces that disagreement.
+    #[test]
+    fn an_export_mutation_prepared_again_keeps_its_time_and_inputs() {
+        workers::block_on(async {
+            let collection = CollectionVersion::new(
+                "User",
+                "v1",
+                "coll-user",
+                vec![
+                    FieldDescription::new(
+                        "1",
+                        "_docID",
+                        FieldKind::doc_id(),
+                        schema::CType::LwwRegister,
+                    ),
+                    FieldDescription::new(
+                        "2",
+                        "name",
+                        FieldKind::string(),
+                        schema::CType::LwwRegister,
+                    ),
+                ],
+            );
+            let runner = QueryRunner::new(MockFetcher::new(), vec![collection])
+                .with_mutator(Arc::new(CapturingMutator::new()));
+            let request = QueryRequest::new(
+                r#"mutation { create_User(input: {name: "a"}) { name @export(as: "n") } }"#,
+            );
+
+            let first = runner.prepare_mutations(&request).await.unwrap().unwrap();
+            assert!(!first.dac_bypass.bypassed);
+            let input = crate::prepared::PreparedInputRequest::new(
+                crate::prepared::PreparedInputKind::AcpDecision,
+                b"resolved".as_slice(),
+            );
+            first.inputs.insert(input.clone(), b"ok".as_slice());
+
+            let again = runner
+                .prepare_mutations_again(&request, &first, true)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(again.request_time, first.request_time);
+            assert_eq!(again.inputs.get(&input).as_deref(), Some(b"ok".as_slice()));
+            assert!(again.dac_bypass.bypassed);
+        })
+        .unwrap()
     }
 
     #[test]

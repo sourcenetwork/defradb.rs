@@ -38,13 +38,20 @@ mod commits {
     mod with_link_delta;
     mod with_nested_links;
     mod with_null_input;
+    mod with_status;
 }
 mod aggregate_introspection;
 mod bm25 {
+    mod filtered_acp;
+    mod filtered_candidates;
+    mod filtered_cost;
     mod relation_paths;
     mod simple;
 }
 mod cyclic_fragments;
+mod exact_sum;
+mod export_directive;
+mod float_json_boundary;
 mod general_join;
 mod mutation_introspection;
 mod optional_variables;
@@ -114,6 +121,7 @@ mod many_to_many {
     mod with_nested_query;
 }
 mod non_finite_float;
+mod numeric_comparison;
 mod one_to_many {
     mod one_sided;
     mod simple;

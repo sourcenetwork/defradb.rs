@@ -2,6 +2,17 @@ use super::batch::{PendingFieldBlockFinalization, PendingMergeEvent, PendingPost
 use super::frame_source::FrameSource;
 use super::*;
 
+/// The links a collection block names, decoded once: the blocks that passed
+/// their priority check, and the first reason one could not be judged.
+#[derive(Default)]
+struct JudgedLinks {
+    blocks: Vec<(Cid, Block)>,
+    /// Every block the walk read, the composites included, so a merge that
+    /// reads any of them again reads what was judged.
+    bytes: rapidhash::RapidHashMap<Cid, bytes::Bytes>,
+    unjudged: Option<String>,
+}
+
 enum CollectionMergeFrame {
     Enter {
         cid: Cid,
@@ -17,9 +28,8 @@ enum CollectionMergeFrame {
     },
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     fn has_merged_collection(&self, cid: &Cid) -> bool {
@@ -52,6 +62,41 @@ where
     }
 
     pub(crate) async fn process_collection_delta_merge(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        payload: &defra_core::block::CollectionDeltaPayload,
+        metadata: &BlockMetadata<'_>,
+        depth: usize,
+    ) -> std::result::Result<MergeOutcome, MergeError> {
+        if self.retry_inputs().is_some() {
+            return self
+                .process_collection_delta_once(cid, block, payload, metadata, depth)
+                .await;
+        }
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
+        let context = defra_core::RequestContext::default();
+        loop {
+            let handler = self.with_retry_inputs(Arc::clone(&retry_inputs));
+            match handler
+                .process_collection_delta_once(cid, block, payload, metadata, depth)
+                .await
+            {
+                Err(MergeError::NeedsInput(request)) => {
+                    retry_inputs
+                        .answer_wave(&request, |wave| {
+                            crate::write::prepare::resolve_inputs(&self.db, &context, wave)
+                        })
+                        .await
+                        .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn process_collection_delta_once(
         &self,
         cid: &Cid,
         block: &Block,
@@ -92,6 +137,10 @@ where
                     let Some((block, payload)) = self.frame_block(&cid, source).await else {
                         continue;
                     };
+
+                    if payload.priority == u64::MAX {
+                        return Err(MergeError::UnadvanceablePriority);
+                    }
 
                     tracing::debug!(
                         %cid,
@@ -142,7 +191,12 @@ where
                         .await
                     {
                         Ok(outcome) => outcome,
-                        Err(error @ MergeError::HistoryRequired) => return Err(error),
+                        // A parent's rejection must stop the walk even when the
+                        // parent is not the root: the root would otherwise
+                        // install a head over history this node refused.
+                        Err(error @ (MergeError::HistoryRequired | MergeError::NeedsInput(_)))
+                        | Err(error @ MergeError::HistoryAborted(_))
+                        | Err(error @ MergeError::UnadvanceablePriority) => return Err(error),
                         Err(error) if !is_root => {
                             tracing::debug!(parent_cid = %cid, %error, "Parent collection merge failed");
                             continue;
@@ -161,6 +215,99 @@ where
         ))
     }
 
+    /// Check priorities in direct links and their linked fields that can be
+    /// read and decoded before merging any sibling. A missing or unreadable
+    /// block keeps the frame incomplete; a decode failure is not a missing
+    /// read. Only a historical frame may merge its complete documents before
+    /// a later delivery completes it (`proofs/tla/CollectionPartialAncestor.tla`).
+    async fn judge_linked_priorities(
+        &self,
+        block: &Block,
+    ) -> std::result::Result<JudgedLinks, MergeError> {
+        let mut judged = JudgedLinks::default();
+        let Some(links) = &block.links else {
+            return Ok(judged);
+        };
+        let seen_links = cid_set();
+        for dag_link in links {
+            if seen_links.contains_key(&dag_link.link) {
+                continue;
+            }
+            seen_links.insert(dag_link.link, ());
+            let decoded = if let Some(data) = judged.bytes.get(&dag_link.link) {
+                Block::from_dag_cbor(data)
+            } else {
+                let data = match self.blockstore.get(&dag_link.link).await {
+                    Ok(Some(data)) => data,
+                    Ok(None) => {
+                        judged.unjudged.get_or_insert_with(|| {
+                            format!("linked block {} not held", dag_link.link)
+                        });
+                        continue;
+                    }
+                    Err(error) => {
+                        judged.unjudged.get_or_insert_with(|| {
+                            format!("linked block {} could not be read: {error}", dag_link.link)
+                        });
+                        continue;
+                    }
+                };
+                // A validator that names this composite's own CID must read
+                // the same bytes that passed judgment.
+                let decoded = Block::from_dag_cbor(&data);
+                judged.bytes.insert(dag_link.link, data);
+                decoded
+            };
+            let Ok(linked) = decoded else {
+                continue;
+            };
+            // A composite's own priority, and the priority of every field it
+            // links, are both the block's own content: neither may merge. The
+            // field bytes are kept, so the merge reads what was judged.
+            if linked.delta.priority() == u64::MAX {
+                return Err(MergeError::UnadvanceablePriority);
+            }
+            let mut complete = true;
+            if let Some(fields) = &linked.links {
+                for field in fields {
+                    if judged.bytes.contains_key(&field.link) {
+                        continue;
+                    }
+                    let field_block = match self.blockstore.get(&field.link).await {
+                        Ok(Some(data)) => data,
+                        Ok(None) => {
+                            complete = false;
+                            judged.unjudged.get_or_insert_with(|| {
+                                format!("linked field block {} not held", field.link)
+                            });
+                            continue;
+                        }
+                        Err(error) => {
+                            complete = false;
+                            judged.unjudged.get_or_insert_with(|| {
+                                format!(
+                                    "linked field block {} could not be read: {error}",
+                                    field.link
+                                )
+                            });
+                            continue;
+                        }
+                    };
+                    if Block::from_dag_cbor(&field_block)
+                        .is_ok_and(|field| field.delta.priority() == u64::MAX)
+                    {
+                        return Err(MergeError::UnadvanceablePriority);
+                    }
+                    judged.bytes.insert(field.link, field_block);
+                }
+            }
+            if complete {
+                judged.blocks.push((dag_link.link, linked));
+            }
+        }
+        Ok(judged)
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn process_collection_delta_body(
         &self,
@@ -171,60 +318,22 @@ where
         depth: usize,
         is_root: bool,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        let JudgedLinks {
+            blocks,
+            bytes,
+            unjudged: mut unprocessed,
+        } = self.judge_linked_priorities(block).await?;
+        if is_root {
+            if let Some(reason) = unprocessed.take() {
+                return Ok(MergeOutcome::retryable_skip(reason));
+            }
+        }
         // Process linked document composites
         let mut any_merged = false;
         let mut retryable_skip: Option<MergeOutcome> = None;
-        // A link this node could not process, where processing it later could
-        // still succeed. The head must not be written and the block must not
-        // be discharged while one is outstanding.
-        let mut unprocessed: Option<String> = None;
-        if let Some(links) = &block.links {
-            for dag_link in links {
-                let link_cid = &dag_link.link;
-
-                tracing::debug!(
-                    collection_cid = %cid,
-                    link_cid = %link_cid,
-                    link_name = %dag_link.name,
-                    "Processing linked block from Collection delta"
-                );
-
-                let linked_data = match self.blockstore.get(link_cid).await {
-                    Ok(Some(data)) => data,
-                    Ok(None) => {
-                        tracing::warn!(
-                            link_cid = %link_cid,
-                            "Linked block not found in blockstore"
-                        );
-                        unprocessed
-                            .get_or_insert_with(|| format!("linked block {link_cid} not held"));
-                        continue;
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            link_cid = %link_cid,
-                            error = %e,
-                            "Failed to load linked block"
-                        );
-                        unprocessed.get_or_insert_with(|| {
-                            format!("linked block {link_cid} could not be loaded: {e}")
-                        });
-                        continue;
-                    }
-                };
-
-                let linked_block = match Block::from_dag_cbor(&linked_data) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        tracing::warn!(
-                            link_cid = %link_cid,
-                            error = %e,
-                            "Failed to decode linked block"
-                        );
-                        continue;
-                    }
-                };
-
+        if !blocks.is_empty() {
+            let judged_handler = self.with_judged_field_blocks(bytes);
+            for (link_cid, linked_block) in &blocks {
                 tracing::debug!(
                     link_cid = %link_cid,
                     delta_type = ?std::mem::discriminant(&linked_block.delta),
@@ -237,10 +346,10 @@ where
                             link_cid = %link_cid,
                             "Processing linked composite from Collection"
                         );
-                        match self
+                        match judged_handler
                             .process_composite_delta_merge(
                                 link_cid,
-                                &linked_block,
+                                linked_block,
                                 composite_payload,
                                 metadata,
                                 true, // from_collection: skip local collection block creation
@@ -276,6 +385,8 @@ where
                                     MergeError::HistoryRequired
                                         | MergeError::HistoryAborted(_)
                                         | MergeError::NeedsDecryptionKey(_)
+                                        | MergeError::NeedsInput(_)
+                                        | MergeError::UnadvanceablePriority
                                         | MergeError::DepthExceeded { .. }
                                 ) {
                                     return Err(e);
@@ -304,18 +415,11 @@ where
             return Ok(outcome);
         }
 
-        // A head names this collection's verifiable history. Writing one while
-        // a link is still unprocessed would claim history this node does not
-        // hold, and the terminal skip below would discharge the block so the
-        // document it named is never merged and never retried.
-        //
-        // Only the root is gated. Replication discharges the root, so the
-        // root's completeness is what the discharge must reflect; an ancestor
-        // is walked as context, and a partial DAG is an ordinary condition on
-        // the receive path, where a CAR is truncated at its block and byte
-        // caps. Aborting a root because a historical block is incomplete would
-        // stall deep catch-up entirely. The walk already tolerates an
-        // ancestor's hard errors for the same reason.
+        // A collection block with an outstanding link must not record its
+        // head. Only an incomplete root retries this delivery: an ancestor
+        // is walked as context, and a CAR can be truncated at its block and
+        // byte caps. Keep any fully judged documents that merged from that
+        // ancestor while letting the root continue.
         if let Some(reason) = unprocessed {
             if is_root {
                 return Ok(MergeOutcome::retryable_skip(reason));
@@ -443,6 +547,10 @@ where
                         continue;
                     };
 
+                    if payload.priority == u64::MAX {
+                        return Err(MergeError::UnadvanceablePriority);
+                    }
+
                     tracing::debug!(
                         %cid,
                         schema_version = %payload.collection_version_id,
@@ -504,7 +612,12 @@ where
                         .await
                     {
                         Ok(outcome) => outcome,
-                        Err(error @ MergeError::HistoryRequired) => return Err(error),
+                        // A terminal rejection of a parent block must stop the
+                        // batch even when the parent is not the root: the root
+                        // would otherwise install a head over it.
+                        Err(error @ (MergeError::HistoryRequired | MergeError::NeedsInput(_)))
+                        | Err(error @ MergeError::HistoryAborted(_))
+                        | Err(error @ MergeError::UnadvanceablePriority) => return Err(error),
                         Err(error) if !is_root => {
                             tracing::debug!(parent_cid = %cid, %error, "Parent collection merge failed in batch");
                             continue;
@@ -541,44 +654,33 @@ where
         depth: usize,
         is_root: bool,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        let JudgedLinks {
+            blocks,
+            bytes,
+            unjudged: mut unprocessed,
+        } = self.judge_linked_priorities(block).await?;
+        if is_root {
+            if let Some(reason) = unprocessed.take() {
+                return Ok(MergeOutcome::retryable_skip(reason));
+            }
+        }
         // Process linked document composites
         let mut any_merged = false;
         let mut retryable_skip: Option<MergeOutcome> = None;
-        // See the non-batch path: a link that could not be processed, but
-        // might be processable later, blocks both the head and the discharge.
-        let mut unprocessed: Option<String> = None;
-        if let Some(links) = &block.links {
-            for dag_link in links {
-                let link_cid = &dag_link.link;
-
-                let linked_data = match self.blockstore.get(link_cid).await {
-                    Ok(Some(data)) => data,
-                    Ok(None) => {
-                        unprocessed
-                            .get_or_insert_with(|| format!("linked block {link_cid} not held"));
-                        continue;
-                    }
-                    Err(e) => {
-                        unprocessed.get_or_insert_with(|| {
-                            format!("linked block {link_cid} could not be loaded: {e}")
-                        });
-                        continue;
-                    }
-                };
-
-                let linked_block = match Block::from_dag_cbor(&linked_data) {
-                    Ok(b) => b,
-                    Err(_) => continue,
-                };
-
+        if !blocks.is_empty() {
+            // Everything this body reads again goes through the judged bytes:
+            // a link merged here must not be read a second time, and event
+            // identity resolution is one of the reads.
+            let judged_handler = self.with_judged_field_blocks(bytes);
+            for (link_cid, linked_block) in &blocks {
                 if let CrdtDelta::Composite(composite_payload) = &linked_block.delta {
-                    match self
+                    match judged_handler
                         .process_composite_delta_in_txn(
                             datastore,
                             headstore,
                             systemstore,
                             link_cid,
-                            &linked_block,
+                            linked_block,
                             composite_payload,
                             metadata,
                             true,
@@ -592,11 +694,11 @@ where
                         .await
                     {
                         Ok(MergeOutcome::Merged) => {
-                            let doc_id_str = self
+                            let doc_id_str = judged_handler
                                 .resolve_composite_doc_id_in_txn(
                                     systemstore,
                                     link_cid,
-                                    &linked_block,
+                                    linked_block,
                                     0,
                                 )
                                 .await?;
@@ -617,11 +719,11 @@ where
                             });
                         }
                         Ok(outcome) if outcome.is_terminal_skip() => {
-                            let doc_id_str = self
+                            let doc_id_str = judged_handler
                                 .resolve_composite_doc_id_in_txn(
                                     systemstore,
                                     link_cid,
-                                    &linked_block,
+                                    linked_block,
                                     0,
                                 )
                                 .await?;
@@ -653,6 +755,8 @@ where
                                 MergeError::HistoryRequired
                                     | MergeError::HistoryAborted(_)
                                     | MergeError::NeedsDecryptionKey(_)
+                                    | MergeError::NeedsInput(_)
+                                    | MergeError::UnadvanceablePriority
                                     | MergeError::DepthExceeded { .. }
                             ) {
                                 return Err(e);
@@ -682,9 +786,8 @@ where
                 reason,
                 "Ancestor collection block has an unprocessed link; continuing the walk"
             );
-            // As in the single-block walk: an unprocessed ancestor writes no
-            // head and marks nothing merged, so the root's later retry can
-            // still walk it once the missing link has arrived.
+            // Leave the ancestor unmarked so a later delivery of that
+            // ancestor can process whatever was missing this time.
             if any_merged {
                 return Ok(MergeOutcome::Merged);
             }

@@ -55,9 +55,8 @@ impl FramePayload for defra_core::block::CompositeDeltaPayload {
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// The block and payload an entered frame merges, or `None` for a parent
@@ -75,7 +74,7 @@ where
             FrameSource::Root(block, payload) => return Some((block, payload)),
             FrameSource::Parent { child_cid } => child_cid,
         };
-        let data = match self.blockstore.get(cid).await {
+        let data = match self.cached_block_bytes(cid).await {
             Ok(Some(data)) => data,
             Ok(None) => {
                 tracing::debug!(

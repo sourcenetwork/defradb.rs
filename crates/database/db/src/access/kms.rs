@@ -16,10 +16,9 @@ use kms::{
 
 /// Runs `read` on `db`'s worker pool when it has one, so a KMS request the
 /// network serves reads storage on a worker, never on a network thread.
-async fn on_pool<S, T, F, Fut>(db: Arc<crate::DB<S>>, read: F) -> kms::Result<T>
+async fn on_pool<T, F, Fut>(db: Arc<crate::DB>, read: F) -> kms::Result<T>
 where
-    S: storage::corekv::Store + Send + Sync + 'static,
-    F: OnPoolCallback<S, T, Fut> + MaybeSend + 'static,
+    F: OnPoolCallback<T, Fut> + MaybeSend + 'static,
     Fut: Future<Output = kms::Result<T>> + 'static,
     T: MaybeSend + 'static,
 {
@@ -46,18 +45,12 @@ where
 /// that keeps the DB — and its storage lock — alive forever (#976). Each call
 /// upgrades the weak handle; if the DB is gone the node is shutting down, so we
 /// report no collection.
-pub struct DbDocCollectionLookup<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
-    db: Weak<crate::DB<S>>,
+pub struct DbDocCollectionLookup {
+    db: Weak<crate::DB>,
 }
 
-impl<S> DbDocCollectionLookup<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
-    pub fn new(db: Arc<crate::DB<S>>) -> Self {
+impl DbDocCollectionLookup {
+    pub fn new(db: Arc<crate::DB>) -> Self {
         Self {
             db: Arc::downgrade(&db),
         }
@@ -66,10 +59,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocCollectionLookup for DbDocCollectionLookup<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
+impl DocCollectionLookup for DbDocCollectionLookup {
     async fn collection_for_doc(&self, doc_id: &str) -> kms::Result<Option<DocCollectionInfo>> {
         let Some(db) = self.db.upgrade() else {
             // DB dropped → node shutting down → treat as "no collection".
@@ -96,18 +86,12 @@ where
 /// Resolves which documents own a block via the systemstore ownership
 /// index (Go's `ResolveBlockDocIDs` port). Weak back-reference for the
 /// same cycle reason as [`DbDocCollectionLookup`].
-pub struct DbBlockDocIDResolver<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
-    db: Weak<crate::DB<S>>,
+pub struct DbBlockDocIDResolver {
+    db: Weak<crate::DB>,
 }
 
-impl<S> DbBlockDocIDResolver<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
-    pub fn new(db: Arc<crate::DB<S>>) -> Self {
+impl DbBlockDocIDResolver {
+    pub fn new(db: Arc<crate::DB>) -> Self {
         Self {
             db: Arc::downgrade(&db),
         }
@@ -116,10 +100,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> BlockDocIDResolver for DbBlockDocIDResolver<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
+impl BlockDocIDResolver for DbBlockDocIDResolver {
     async fn owners_of_block(&self, cid: &EncryptionCid) -> kms::Result<Vec<BlockOwner>> {
         let Some(db) = self.db.upgrade() else {
             return Ok(Vec::new());
@@ -170,23 +151,21 @@ where
 /// was just written, forcing a redundant cross-peer fetch + `put` whose
 /// independent write transaction conflicts with the in-flight merge txn
 /// ("transaction conflict. Please retry") and aborts the merge.
-pub struct DbEncBlockStore<S, B>
+pub struct DbEncBlockStore<B>
 where
-    S: storage::corekv::Store + Send + Sync + 'static,
     B: blockstore::Blockstore,
 {
-    db: Weak<crate::DB<S>>,
+    db: Weak<crate::DB>,
     blockstore: Weak<B>,
 }
 
-impl<S, B> DbEncBlockStore<S, B>
+impl<B> DbEncBlockStore<B>
 where
-    S: storage::corekv::Store + Send + Sync + 'static,
     B: blockstore::Blockstore,
 {
     /// `blockstore` must be the node's shared durable blockstore; the caller
     /// retains the owning `Arc` for the node's lifetime (see struct docs).
-    pub fn new(db: Arc<crate::DB<S>>, blockstore: Arc<B>) -> Self {
+    pub fn new(db: Arc<crate::DB>, blockstore: Arc<B>) -> Self {
         Self {
             db: Arc::downgrade(&db),
             blockstore: Arc::downgrade(&blockstore),
@@ -196,9 +175,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B> EncBlockStore for DbEncBlockStore<S, B>
+impl<B> EncBlockStore for DbEncBlockStore<B>
 where
-    S: storage::corekv::Store + Send + Sync + 'static,
     B: blockstore::Blockstore + 'static,
 {
     async fn get_block(&self, cid: &EncryptionCid) -> kms::Result<Option<Bytes>> {
@@ -284,19 +262,17 @@ impl NodeAcpRead for DbNodeAcpRead {
     }
 }
 
-trait OnPoolCallback<S, T, Fut>: FnOnce(Arc<crate::DB<S>>) -> Fut
+trait OnPoolCallback<T, Fut>: FnOnce(Arc<crate::DB>) -> Fut
 where
-    S: storage::corekv::Store + Send + Sync + 'static,
     Fut: Future<Output = kms::Result<T>> + 'static,
     T: MaybeSend + 'static,
 {
 }
 
-impl<CallbackImplementation, S, T, Fut> OnPoolCallback<S, T, Fut> for CallbackImplementation
+impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
 where
-    S: storage::corekv::Store + Send + Sync + 'static,
     Fut: Future<Output = kms::Result<T>> + 'static,
     T: MaybeSend + 'static,
-    CallbackImplementation: FnOnce(Arc<crate::DB<S>>) -> Fut + ?Sized,
+    CallbackImplementation: FnOnce(Arc<crate::DB>) -> Fut + ?Sized,
 {
 }

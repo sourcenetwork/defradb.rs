@@ -7,9 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[package.metadata.cargo-machete]
-ignored = ["thiserror"]
-
 [lib]
 bench = false
 
@@ -43,9 +40,6 @@ serde_json = { workspace = true }
 # Logging
 tracing = { workspace = true }
 
-# Regex for parameter substitution
-regex = "1"
-
 # Error handling
 thiserror = { workspace = true }
 
@@ -58,8 +52,11 @@ rapidhash.workspace = true
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
 crypto = { path = "../../foundation/crypto" }
+db = { path = "../db", default-features = false }
+defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
+storage = { path = "../../engine/storage" }
 
 [lints]
 workspace = true

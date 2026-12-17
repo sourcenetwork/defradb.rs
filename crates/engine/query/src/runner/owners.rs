@@ -132,7 +132,12 @@ where
                 })?;
                 let node = ctx
                     .doc_fetcher()
-                    .check_bound_node_permissions(&actor, &[node_permission], true)
+                    .check_bound_collection_permissions(
+                        &definition.collection_id,
+                        &actor,
+                        &[node_permission],
+                        true,
+                    )
                     .await?
                     .map(acp::nac::NodeDecision::is_granted);
                 let fetcher = ctx.doc_fetcher();
@@ -373,7 +378,14 @@ where
                 _ => None,
             };
             let response = match runner
-                .run_turn_with_delegation(turn, request, inputs.clone(), Start::Text, delegation)
+                .run_turn_with_delegation(
+                    turn,
+                    request,
+                    inputs.clone(),
+                    Start::Text,
+                    delegation,
+                    None,
+                )
                 .await
             {
                 Turned::Done(response) => response,

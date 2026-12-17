@@ -56,8 +56,7 @@ const SDL: &str = r#"
     }
 "#;
 
-type Runner =
-    QueryRunner<LensedAutoCommitFetcher<RegolithStore>, DbTransactionRegistry<RegolithStore>>;
+type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
 
 #[derive(Clone, Copy)]
 enum Shape {
@@ -90,7 +89,7 @@ impl Shape {
 }
 
 struct Fixture {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     body_bytes: usize,
     chunk_count: usize,
     chunk_query: String,
@@ -310,7 +309,7 @@ fn main() {
             serde_json::json!({
                 "chunk_read_run": {
                     "revision": common::git(&["rev-parse", "HEAD"]),
-                    "dirty": !common::git(&["status", "--porcelain"]).is_empty(),
+                    "dirty": !common::git(&["--no-optional-locks", "status", "--porcelain"]).is_empty(),
                     "host": defra_perf::run_meta::host(),
                     "toolchain": defra_perf::run_meta::toolchain(),
                     "paragraphs": sizes,

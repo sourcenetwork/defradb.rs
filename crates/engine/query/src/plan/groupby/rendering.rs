@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::document::{DocumentMapping, RenderKey};
 use crate::mapper::{AggregateType, OrderDirection};
-use crate::plan::aggregate::{Extreme, Extremum};
+use crate::plan::aggregate::{AggregateOp, Extreme, Extremum, SumOp};
 use crate::planner::Doc;
 
 use super::node::GroupByNode;
@@ -514,33 +514,21 @@ impl GroupByNode {
         match agg_def.aggregate_type {
             AggregateType::Count => JsonValue::Number((visible_docs.len() as i64).into()),
             AggregateType::Sum => {
-                let mut sum = 0.0;
-                let mut has_float = false;
-                for doc in &visible_docs {
-                    if let Some(JsonValue::Number(n)) = doc.get(agg_def.field_index) {
-                        if let Some(i) = n.as_i64() {
-                            sum += i as f64;
-                        } else if let Some(f) = n.as_f64() {
-                            sum += f;
-                            has_float = true;
-                        }
-                    }
+                let mut sum = SumOp::init_accumulator_as(agg_def.float);
+                for doc in visible_docs {
+                    SumOp::accumulate(&mut sum, doc.get(agg_def.field_index));
                 }
-                if has_float {
-                    serde_json::Number::from_f64(sum)
-                        .map(JsonValue::Number)
-                        .unwrap_or(JsonValue::Null)
-                } else {
-                    JsonValue::Number((sum as i64).into())
-                }
+                SumOp::finalize(&sum)
             }
             AggregateType::Average => {
+                // As AVG always accumulated: the rendered values in `f64`.
+                // Only numbers are counted.
                 let mut sum = 0.0;
                 let mut count = 0usize;
                 for doc in &visible_docs {
-                    if let Some(JsonValue::Number(n)) = doc.get(agg_def.field_index) {
-                        if let Some(f) = n.as_f64() {
-                            sum += f;
+                    if let Some(JsonValue::Number(number)) = doc.get(agg_def.field_index) {
+                        if let Some(value) = number.as_f64() {
+                            sum += value;
                             count += 1;
                         }
                     }
@@ -673,5 +661,157 @@ impl RenderTemplate {
             };
         }
         JsonValue::Object(obj)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::node::GroupByNode;
+    use super::super::types::{DocumentGroup, GroupAlias, InnerAggregateDef};
+    use crate::doc::Doc;
+    use crate::document::DocumentMapping;
+    use crate::mapper::AggregateType;
+    use serde_json::{json, Value};
+
+    /// A source the renderer never pulls from.
+    struct EmptySource {
+        mapping: DocumentMapping,
+        doc: Doc,
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+    impl crate::planner::PlanNode for EmptySource {
+        async fn init(&mut self) -> crate::error::Result<()> {
+            Ok(())
+        }
+        async fn start(&mut self) -> crate::error::Result<()> {
+            Ok(())
+        }
+        async fn next(&mut self) -> crate::error::Result<bool> {
+            Ok(false)
+        }
+        fn value(&self) -> &Doc {
+            &self.doc
+        }
+        async fn close(&mut self) -> crate::error::Result<()> {
+            Ok(())
+        }
+        fn source(&self) -> Option<&dyn crate::planner::PlanNode> {
+            None
+        }
+        fn document_map(&self) -> &DocumentMapping {
+            &self.mapping
+        }
+        fn kind(&self) -> &'static str {
+            "empty"
+        }
+    }
+
+    /// `SUM(GROUP: {field: COUNT})` beside `GROUP { COUNT: age }`: the inline
+    /// sum reads the physical Float `COUNT` column, so its subtotal must add as
+    /// a float even though the child alias names the Int `age`.
+    ///
+    /// Two docs with age 0 (Float `COUNT` 2^53 and 1) and one with age 1 (1).
+    /// The subtotals render `9007199254740992` and `1`; an outer sum that took
+    /// them as integers would answer `9007199254740993` instead.
+    #[test]
+    fn nested_sum_uses_physical_float_precision_at_both_levels() {
+        const TWO_POW_53: i64 = 9_007_199_254_740_992;
+
+        // The scan order: `COUNT` (Float) then `age` (Int), which is the order
+        // the planner gives them.
+        let count_index = 0;
+        let age_index = 1;
+        let mut mapping = DocumentMapping::new();
+        mapping.add(count_index, "COUNT");
+        mapping.add(age_index, "age");
+        // The child `_group` renders both, `COUNT` renamed from `age`.
+        mapping.add_render_key(count_index, "COUNT");
+        mapping.add_render_key(age_index, "age");
+
+        let doc = |count: Value, age: i64| {
+            let mut doc = Doc::new(2);
+            doc.set(count_index, count);
+            doc.set(age_index, json!(age));
+            doc
+        };
+        let docs = vec![
+            doc(json!(TWO_POW_53), 0),
+            doc(json!(1), 0),
+            doc(json!(1), 1),
+        ];
+
+        // A source that yields nothing: this test drives the renderer directly.
+        let source: Box<dyn crate::planner::PlanNode> = Box::new(EmptySource {
+            mapping: DocumentMapping::new(),
+            doc: Doc::default(),
+        });
+        let mut node = GroupByNode::new(
+            source,
+            crate::mapper::GroupBy {
+                fields: vec!["age".to_string()],
+            },
+            mapping,
+        )
+        .with_group_aliases(vec![GroupAlias {
+            index: 0,
+            filter: None,
+            limit: None,
+            order: None,
+            doc_ids: None,
+        }])
+        .with_inner_group_by_fields(vec!["age".to_string()])
+        .with_inner_aggregates(vec![InnerAggregateDef {
+            aggregate_type: AggregateType::Sum,
+            output_key: "SUM".to_string(),
+            // The rendered value the inline sum reads.
+            field_index: count_index,
+            // The physical field decides: Float `COUNT`.
+            float: true,
+        }]);
+        node.groups.push((
+            "age".to_string(),
+            DocumentGroup {
+                representative: docs[0].clone(),
+                docs,
+            },
+        ));
+
+        let rendered = workers::block_on(node.build_group_array(0, 0)).unwrap();
+        let groups = rendered.as_array().expect("an array of groups");
+        assert_eq!(groups.len(), 2, "one group per age");
+        // The exact JSON value, not a rounded float comparison: an integer
+        // accumulation would carry `2^53 + 1` and the first subtotal would
+        // disagree with what the Float producer wrote.
+        let subtotal = |group: &Value| group.get("SUM").cloned().expect("a subtotal");
+        assert_eq!(subtotal(&groups[0]), json!(TWO_POW_53));
+        assert_eq!(subtotal(&groups[1]), json!(1));
+
+        // The outer node consumes exactly these rendered subtotals, with the
+        // precision the classifier hands it: as a Float sum it rounds, as an
+        // integer sum it would carry `2^53 + 1`.
+        use crate::plan::aggregate::{AggregateOp, SumOp};
+        let outer = |float: bool| {
+            let mut acc = <SumOp as AggregateOp>::init_accumulator_as(float);
+            for group in groups {
+                <SumOp as AggregateOp>::accumulate_from_group(
+                    &mut acc,
+                    std::slice::from_ref(group),
+                    "SUM",
+                );
+            }
+            <SumOp as AggregateOp>::finalize(&acc)
+        };
+        assert_eq!(
+            outer(true),
+            json!(TWO_POW_53),
+            "the outer sum takes the producer's float precision"
+        );
+        assert_eq!(
+            outer(false),
+            json!(TWO_POW_53 + 1),
+            "an integer outer sum would carry 2^53 + 1"
+        );
     }
 }

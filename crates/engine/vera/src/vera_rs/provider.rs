@@ -43,7 +43,9 @@ mod assignments;
 mod audience_tests;
 mod create_policy;
 mod exact_relationship;
+mod foreign;
 mod genesis;
+mod lineage;
 mod owed_request;
 mod reach;
 #[cfg(test)]
@@ -59,6 +61,7 @@ mod terms;
 mod transport_tests;
 mod verified;
 
+pub use foreign::{ForeignProvider, HomeStateListener};
 pub use genesis::GenesisSource;
 use terms::Follower;
 use verified::{verified, ProofReadError};
@@ -85,16 +88,50 @@ pub struct VeraRsProvider {
     edge: edge::Edge,
 }
 
-fn derive_ws_url(rpc_url: &str) -> String {
-    rpc_url
-        .replacen("http://", "ws://", 1)
-        .replacen("https://", "wss://", 1)
+/// What a policy record of `id` says, once its bytes are the record of that
+/// ID.
+fn policy_info(id: &str, bytes: Option<&[u8]>) -> crate::Result<Option<ProviderPolicyInfo>> {
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let record: PolicyRecord = serde_json::from_slice(bytes)
+        .map_err(|e| ProviderError::Query(format!("policy JSON: {e}")))?;
+    if record.policy.id.as_str() != id {
+        return Err(ProviderError::Query(
+            "policy record identity mismatch".into(),
+        ));
+    }
+    Ok(Some(ProviderPolicyInfo {
+        id: id.to_owned(),
+        name: record.policy.name,
+        raw_policy: Some(record.raw_policy),
+    }))
+}
+
+/// Why text is not a deployment's consensus public key.
+#[derive(Debug, thiserror::Error)]
+pub enum ConsensusKeyError {
+    /// The text is not hex.
+    #[error("{0}")]
+    Hex(#[from] hex::FromHexError),
+    /// The bytes are not a consensus public key.
+    #[error("{0}")]
+    Key(#[from] commonware_codec::Error),
+}
+
+/// The consensus public key `encoded` spells in hex, with or without `0x`;
+/// [`ProviderError::ConsensusKey`] says why it is not one.
+pub fn decode_consensus_key(encoded: &str) -> crate::Result<ConsensusPublicKey> {
+    Ok(consensus_key(encoded)?)
+}
+
+fn consensus_key(encoded: &str) -> Result<ConsensusPublicKey, ConsensusKeyError> {
+    let bytes = hex::decode(encoded.strip_prefix("0x").unwrap_or(encoded))?;
+    Ok(ConsensusPublicKey::decode(bytes)?)
 }
 
 fn trusted_key(encoded: &str) -> crate::Result<ConsensusPublicKey> {
-    let encoded = hex::decode(encoded.strip_prefix("0x").unwrap_or(encoded))
-        .map_err(|e| ProviderError::Config(format!("invalid trusted consensus key: {e}")))?;
-    ConsensusPublicKey::decode(encoded)
+    consensus_key(encoded)
         .map_err(|e| ProviderError::Config(format!("invalid trusted consensus key: {e}")))
 }
 
@@ -135,7 +172,7 @@ impl VeraRsProvider {
         trusted_key(trusted_consensus_key)?;
         let acp = NetworkHeaders {
             inner: Arc::new(
-                HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
+                HttpWsTransport::new(&rpc_url, &crate::ws_url::ws_url(&rpc_url))
                     .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
             ),
             timeout: tuning.request_timeout,
@@ -171,7 +208,7 @@ impl VeraRsProvider {
         trusted_key(trusted_consensus_key)?;
         let acp = NetworkHeaders {
             inner: Arc::new(
-                HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
+                HttpWsTransport::new(&rpc_url, &crate::ws_url::ws_url(&rpc_url))
                     .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
             ),
             timeout: tuning.request_timeout,
@@ -263,6 +300,11 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
+        AcpTuning::validate_trust_period(tuning.trust_period)?;
+        let freshness = FreshnessPolicy {
+            max_age: tuning.trust_period,
+            ..FreshnessPolicy::default()
+        };
         let trusted = trusted_key(trusted_consensus_key)?;
         let genesis_id = Arc::new(regolith::sync::OnceCell::new());
         let light_client = edge::compat(async {
@@ -284,14 +326,14 @@ impl VeraRsProvider {
                         trusted_consensus_key,
                         B256::from(id),
                         ROOT_BOUND_CACHE_STALENESS,
-                        FreshnessPolicy::default(),
+                        freshness,
                     )
                 }
                 None => AcpLightClient::with_transport(
                     acp,
                     trusted_consensus_key,
                     ROOT_BOUND_CACHE_STALENESS,
-                    FreshnessPolicy::default(),
+                    freshness,
                 ),
             }
             .map_err(|e| ProviderError::Config(format!("light client: {}", e)))?;
@@ -708,6 +750,10 @@ impl VeraProvider for VeraRsProvider {
         self.create_policy_with(policy_yaml, nonce).await
     }
 
+    async fn create_policy_pending(&self, policy_id: &str) -> crate::Result<bool> {
+        self.pending_policy_create(policy_id).await
+    }
+
     async fn register_object(
         &self,
         bearer_token: &str,
@@ -941,21 +987,42 @@ impl VeraProvider for VeraRsProvider {
                 .map_err(|e| ProviderError::Query(format!("policy proof: {e}")))
             })
             .await?;
-        let Some(bytes) = proof.value.as_deref() else {
-            return Ok(None);
-        };
-        let record: PolicyRecord = serde_json::from_slice(bytes)
-            .map_err(|e| ProviderError::Query(format!("policy JSON: {e}")))?;
-        if record.policy.id.as_str() != id {
-            return Err(ProviderError::Query(
-                "policy record identity mismatch".into(),
-            ));
-        }
-        Ok(Some(ProviderPolicyInfo {
-            id,
-            name: record.policy.name,
-            raw_policy: Some(record.raw_policy),
-        }))
+        policy_info(&id, proof.value.as_deref())
+    }
+
+    /// [`Self::query_policy`] fetched now rather than answered from a record
+    /// verified earlier. A policy another client made on this deployment
+    /// changes the state root, but the light client still holds the root
+    /// before it until it verifies a newer head, and its cache answers this
+    /// policy as absent at that older revision.
+    async fn query_policy_current(
+        &self,
+        policy_id: &str,
+    ) -> crate::Result<Option<ProviderPolicyInfo>> {
+        let id = hex::encode(Self::policy_id_to_bytes32(policy_id)?);
+        let key = acp_light_client::cache::keys::policy_key(&id);
+        let value = self
+            .admitted_read(ReadScope::Unscoped, || async {
+                let minimum = self
+                    .light_client
+                    .header_chain()
+                    .fresh_state()
+                    .map_err(|error| {
+                        ProviderError::Query(format!("current policy state: {error}"))
+                    })?
+                    .height;
+                verified(self.light_client.header_chain(), || async {
+                    self.light_client
+                        .proof_client()
+                        .fetch_and_verify_record(acp_light_client::ModuleId::Acp, &key, minimum)
+                        .await
+                        .map(|response| response.record.value.map(|value| value.to_vec()))
+                        .map_err(|error| ProviderError::Query(format!("policy proof: {error}")))
+                })
+                .await
+            })
+            .await?;
+        policy_info(&id, value.as_deref())
     }
 
     async fn query_object_owner(
@@ -1180,7 +1247,7 @@ impl VeraProvider for VeraRsProvider {
     }
 
     /// Every decision is a permission proof the light client verifies at a
-    /// revision no older than `FreshnessPolicy::default().max_age`.
+    /// revision younger than the configured trust period.
     fn proves_decisions(&self) -> bool {
         true
     }
@@ -1223,6 +1290,10 @@ impl VeraProvider for VeraRsProvider {
                 .as_ref()
                 .map_or_else(String::new, |state| format_root(state.module_state_root)),
             cache_entries: self.light_client.cache().len(),
+            owner_cache_entries: 0,
+            owner_cache_bytes: 0,
+            owner_cache_hits: 0,
+            owner_cache_misses: 0,
             last_invalidation_height,
             connected: sync.is_some(),
             owed_replays: self.follower.follow.owed_replays(),

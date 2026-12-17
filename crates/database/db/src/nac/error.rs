@@ -44,9 +44,24 @@ pub enum Error {
     #[error("actor must be a valid did")]
     InvalidActor,
 
+    /// No collection name was given for a collection relationship change.
+    #[error("collection name can't be empty")]
+    CollectionNameEmpty,
+
+    /// The named collection does not exist.
+    #[error("collection '{0}' not found")]
+    CollectionNotFound(String),
+
     /// Every try of a NAC write lost its commit to another write.
     #[error("transaction conflict: {0}")]
     Conflict(String),
+
+    /// A write that must run in the caller's transaction was asked of a
+    /// manager that cannot bind one (its store is separate from the
+    /// database's). Failing here keeps the write from committing outside the
+    /// transaction it authorizes.
+    #[error("the NAC manager is not bound to the transaction that {operation}")]
+    UnboundTransaction { operation: &'static str },
 
     /// The caller lacks the node permission the operation needs.
     #[error("not authorized to perform operation. Permission: {}", .0.as_str())]

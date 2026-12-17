@@ -6,7 +6,6 @@ use defra_core::RequestContext;
 use document::{Document, NormalValue};
 use events::Update;
 use rapidhash::{RapidHashMap, RapidHashSet};
-use storage::corekv::Store;
 use storage::keys::doc_id_index::DocRef;
 use storage::merge::head_set::Set;
 use storage::namespace::Namespace;
@@ -41,15 +40,12 @@ pub(crate) struct MergedParent<'a> {
 }
 
 /// Brings a merged parent's chunks in line with its text, with an event for each change.
-pub(crate) async fn reconcile<S>(
-    db: &DB<S>,
+pub(crate) async fn reconcile(
+    db: &DB,
     datastore: &NamespaceView,
     systemstore: &NamespaceView,
     parent: MergedParent<'_>,
-) -> Result<Vec<Update>, MergeError>
-where
-    S: Store,
-{
+) -> Result<Vec<Update>, MergeError> {
     let schema = parent.collection.schema();
     // A protected parent's chunks come signed from its writer, as encrypted ones do.
     if schema.policy.is_some() {
@@ -127,16 +123,13 @@ where
 }
 
 /// Deletes every chunk of a parent whose delete merged, even ones only this node made.
-pub(crate) async fn remove_all<S>(
-    db: &DB<S>,
+pub(crate) async fn remove_all(
+    db: &DB,
     datastore: &NamespaceView,
     systemstore: &NamespaceView,
     parent: &Collection,
     parent_id: &str,
-) -> Result<Vec<Update>, MergeError>
-where
-    S: Store,
-{
+) -> Result<Vec<Update>, MergeError> {
     let schema = parent.schema();
     let blockstore = datastore.sibling(Namespace::Blockstore);
     let headstore = datastore.sibling(Namespace::Headstore);
@@ -162,15 +155,12 @@ where
     Ok(events)
 }
 
-fn chunk_collection<S>(
-    db: &DB<S>,
+fn chunk_collection(
+    db: &DB,
     datastore: &NamespaceView,
     systemstore: &NamespaceView,
     name: &str,
-) -> Result<Option<ChunkCollection>, MergeError>
-where
-    S: Store,
-{
+) -> Result<Option<ChunkCollection>, MergeError> {
     let Some(chunks_col) = db.get_collection(name).map_err(MergeError::Database)? else {
         return Ok(None);
     };
@@ -202,17 +192,14 @@ struct Edits<'a> {
 impl Edits<'_> {
     /// With one head, the text keeps the chunks it uses and makes the missing
     /// ones under `winner`, the same rule as the writer's.
-    async fn keep_used<S>(
+    async fn keep_used(
         &self,
-        db: &DB<S>,
+        db: &DB,
         chunks: &[Chunk],
         stored: &RapidHashMap<String, Vec<crate::chunk::sync::Stored>>,
         winner: Option<Cid>,
         builds: bool,
-    ) -> Result<Vec<Update>, MergeError>
-    where
-        S: Store,
-    {
+    ) -> Result<Vec<Update>, MergeError> {
         let used: RapidHashSet<&str> = chunks.iter().map(|chunk| chunk.hash.as_str()).collect();
         let settled = self
             .target
@@ -241,16 +228,13 @@ impl Edits<'_> {
 
     /// With several heads, every chunk names the winning commit: the others go
     /// unless they wait for a commit not merged here, and the missing ones are made.
-    async fn move_to<S>(
+    async fn move_to(
         &self,
-        db: &DB<S>,
+        db: &DB,
         chunks: &[Chunk],
         stored: &RapidHashMap<String, Vec<crate::chunk::sync::Stored>>,
         winner: Cid,
-    ) -> Result<Vec<Update>, MergeError>
-    where
-        S: Store,
-    {
+    ) -> Result<Vec<Update>, MergeError> {
         let mut wanted = RapidHashMap::default();
         for chunk in distinct(chunks) {
             let doc = self.document(chunk, &winner)?;
@@ -290,10 +274,7 @@ impl Edits<'_> {
 
     // Unsigned and unencrypted, the chunk's blocks are the same on every node
     // that builds it, so a copy that arrives later is the same document.
-    async fn build<S>(&self, db: &DB<S>, mut doc: Document) -> Result<Option<Update>, MergeError>
-    where
-        S: Store,
-    {
+    async fn build(&self, db: &DB, mut doc: Document) -> Result<Option<Update>, MergeError> {
         let target = self.target;
         let collection = &target.collection;
         let doc_id = doc_id_of(collection, &doc)?;
@@ -366,11 +347,9 @@ impl Edits<'_> {
 }
 
 fn doc_id_of(collection: &Collection, doc: &Document) -> Result<String, MergeError> {
-    Ok(
-        crate::chunk::id::of_document(collection.collection_id(), doc)
-            .map_err(failed)?
-            .to_string(),
-    )
+    Ok(crate::chunk::id::of_document(collection.schema(), doc)
+        .map_err(failed)?
+        .to_string())
 }
 
 async fn remove_all_of(

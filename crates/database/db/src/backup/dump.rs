@@ -6,10 +6,7 @@ use storage::namespace::Namespace;
 use super::BackupError;
 use crate::database::{DevelopmentOperation, DB};
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Go's `PrintDump`: every key of the store, one line each naming its
     /// namespace, the key and its value's size. As in Go, it checks no node
     /// permission; an edge that hands the lines to a caller gates them. Only

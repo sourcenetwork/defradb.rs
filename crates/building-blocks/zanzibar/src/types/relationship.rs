@@ -99,6 +99,32 @@ impl Relationship {
     pub fn relation_prefix(resource: &str, object_id: &str, relation: &str) -> String {
         format!("/rel/{}/{}/{}/", resource, object_id, relation)
     }
+
+    /// The subject-first index entry for this tuple:
+    /// `/subject-index/{resource}/{relation}/{subject}/{object}`. A scan by
+    /// subject over a relation reads that subject's entries instead of every
+    /// tuple of the resource, so a revoke that decides a set of owned objects
+    /// conflicts only with writes that could change that set.
+    pub fn subject_index_key(&self) -> String {
+        format!(
+            "/subject-index/{}/{}/{}/{}",
+            self.resource,
+            self.relation,
+            self.subject.storage_hash(),
+            self.object_id
+        )
+    }
+
+    /// The prefix holding every `relation` tuple of `resource` aimed at
+    /// `subject`, in the subject-first index.
+    pub fn subject_index_prefix(resource: &str, relation: &str, subject: &Subject) -> String {
+        format!(
+            "/subject-index/{}/{}/{}/",
+            resource,
+            relation,
+            subject.storage_hash()
+        )
+    }
 }
 
 impl std::fmt::Display for Relationship {

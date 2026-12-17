@@ -53,6 +53,8 @@ pub struct NodeSpec {
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
+    /// The collection the node's host opts into genesis read access.
+    pub genesis_read_access: Option<crate::actions::GenesisReadAccessSpec>,
     /// The most blocks of one history a merge takes in one go; `None` keeps the default.
     pub max_merge_depth: Option<usize>,
     /// The model URL the node embeds with when an `@embedding` gives none.
@@ -63,6 +65,9 @@ pub struct NodeSpec {
     /// Go-written `config.yaml` or `defradb start` flags, so it is a Rust
     /// node under every client.
     pub go_config: bool,
+    /// The store sizing the CLI's loader resolved for a node it configured.
+    pub store_tuning: storage::StoreTuning,
+    pub store_profile: storage::StoreProfile,
     /// The node starts on a directory holding Go DefraDB's Badger store,
     /// which only a Rust node's refusal is checked against.
     pub go_datastore: bool,
@@ -74,6 +79,8 @@ pub struct NodeSpec {
     /// The addresses a node started from a Go config lists first, from its
     /// `net.pinc_public_addrs`.
     pub pinc_public_addrs: Vec<std::net::SocketAddr>,
+    /// Inbound peer IDs from `net.pinc_allowed_peers`.
+    pub pinc_allowed_peers: Vec<String>,
     /// A node configured through the CLI's loader keeps `defradb start`'s
     /// default pinc port, and binds `pinc_bind` on every start as the CLI
     /// does, not the address it had.
@@ -84,6 +91,9 @@ pub struct NodeSpec {
     /// The hubs the node names in place of the process's shared ones: a
     /// Rust node under every client.
     pub pinc_hubs: Vec<String>,
+    /// The certificate the node trusts besides the system's roots for a
+    /// `wss://` hub carrier, as a PEM path.
+    pub pinc_hub_ca: Option<std::path::PathBuf>,
     /// The node's pinc key seed for every start, so its peer id is known
     /// before it starts: a Rust node under every client.
     pub peer_key: Option<[u8; 32]>,
@@ -93,6 +103,8 @@ pub struct NodeSpec {
     /// The most target documents one general join may index, in place of the
     /// default.
     pub max_join_rows: Option<usize>,
+    /// The maximum number of active named spreads on a Rust query's fragment path.
+    pub max_fragment_nesting: Option<usize>,
     /// The node's own identity, Go's `NodeIdentity(seed)`; the node signs as it.
     pub node_identity: Option<u64>,
     /// The node takes `node_identity` from the process's signing registry,
@@ -270,22 +282,27 @@ impl Started {
 impl NodeSpec {
     /// Admission limits, replay pacing, a loaded Go config, a refused-reads
     /// hook, a write validator, a replication filter, a Badger datastore, a
-    /// relaying hub, a pinc bind and bootstrap peers are a Rust node's
-    /// options: under go-http such a node is a Rust node reached over HTTP,
-    /// as rust-http does.
+    /// relaying hub, a pinc bind, bootstrap peers and an inbound allowlist are
+    /// a Rust node's options: under go-http such a node is a Rust node reached
+    /// over HTTP, as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
             || self.replay_pacing.is_some()
             || self.go_config
             || self.max_join_rows.is_some()
+            || self.max_fragment_nesting.is_some()
             || self.go_datastore
             || self.refused_reads.is_some()
+            || self.embedding_url.is_some()
+            || self.genesis_read_access.is_some()
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
             || self.replication_filter.is_some()
             || self.merge_hold.is_some()
             || self.relay_hub
             || self.pinc_bind.is_some()
+            || self.cli_default_port
+            || !self.pinc_allowed_peers.is_empty()
             || !self.bootstrap_peers.is_empty()
             || !self.pinc_hubs.is_empty()
             || self.peer_key.is_some()
@@ -604,10 +621,7 @@ impl TestNode {
             .subscribe(&[EventName::ReplicatorCompleted])
             .into_receiver();
         let done = action()?;
-        drop(workers::block_on(workers::timeout(
-            deadline,
-            completed.recv(),
-        )));
+        drop(workers::block_on_timeout(completed.recv(), deadline));
         Ok(done)
     }
 
@@ -716,11 +730,21 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(links) = &spec.local_links {
         builder = builder.with_local_links(links.config.clone());
     }
+    if let Some(access) = &spec.genesis_read_access {
+        builder = builder
+            .with_document_projector(Arc::new(crate::genesis_read_access::OptIn::new(access)));
+    }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
     }
+    builder = builder
+        .with_store_tuning(spec.store_tuning)
+        .with_store_profile(spec.store_profile);
     if let Some(url) = &spec.embedding_url {
         builder = builder.with_embedding_url(url.clone());
+    }
+    if let Some(retries) = spec.max_txn_retries {
+        builder = builder.with_max_txn_retries(retries);
     }
     if let Some(every) = spec.deferred_index_sweep {
         builder = builder.with_deferred_index_sweep(every);
@@ -740,11 +764,15 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(bytes) = spec.compiled_query_cache_bytes {
         builder = builder.with_compiled_query_cache_bytes(bytes);
     }
-    if let Some(rows) = spec.max_join_rows {
-        builder = builder.with_query_limits(query::QueryLimits {
-            max_join_rows: rows,
-            ..query::QueryLimits::default()
-        });
+    if spec.max_join_rows.is_some() || spec.max_fragment_nesting.is_some() {
+        let mut limits = query::QueryLimits::default();
+        if let Some(rows) = spec.max_join_rows {
+            limits.max_join_rows = rows;
+        }
+        if let Some(depth) = spec.max_fragment_nesting {
+            limits.max_fragment_nesting = depth;
+        }
+        builder = builder.with_query_limits(limits);
     }
     if let Some(gate) = &spec.action_gate {
         builder = builder.with_action_start_gate(gate.clone());
@@ -858,12 +886,20 @@ fn pinc_transport(
     let mut config = defra_node::PincConfig {
         bind,
         public_addrs: spec.pinc_public_addrs.clone(),
+        allowlist: if spec.pinc_allowed_peers.is_empty() {
+            defra_pinc::PincAllowlistConfig::AcceptAll
+        } else {
+            defra_pinc::PincAllowlistConfig::Explicit(
+                spec.pinc_allowed_peers.iter().cloned().collect(),
+            )
+        },
         peer_key: defra_node::PeerKeySource::Store,
         max_connections: 16,
         hubs: match spec.local_links {
             Some(_) => Vec::new(),
             None => hubs,
         },
+        hub_ca: spec.pinc_hub_ca.clone(),
         bootstrap_peers: spec.bootstrap_peers.clone(),
         ..Default::default()
     };
@@ -908,7 +944,7 @@ fn spawn_hub(seed: u8, relay: bool) -> String {
     let mut config = defra_node::PincHubConfig::new(defra_node::Zeroizing::new([seed; 32]), bind);
     config.relay = relay;
     config.members = defra_node::defra_pinc::PincAllowlistConfig::AcceptAll;
-    let (ticket, task) = workers::block_on(
+    let (ticket, _, task) = workers::block_on(
         edge.clone()
             .spawn(async move { defra_node::spawn_pinc_hub(config, edge).await }),
     )
@@ -1032,6 +1068,8 @@ struct EventLog {
     heads: RapidHashMap<String, String>,
     /// Topic events not yet awaited: (topic, peer, JOINED or LEFT).
     topics: VecDeque<(String, String, String)>,
+    /// Peers that opened a connection, not yet awaited, oldest first.
+    connected: VecDeque<String>,
     /// Peers whose last connection closed, not yet awaited, oldest first.
     disconnected: VecDeque<String>,
     /// Gossip heads the node dropped past a deferral budget, not yet awaited.
@@ -1062,6 +1100,8 @@ pub enum EventWaitError {
     Closed,
     #[error("no event within {0:?}")]
     Timeout(Duration),
+    #[error("could not wait for the node's next event: {0}")]
+    Wait(#[source] workers::Error),
 }
 
 impl Events {
@@ -1081,12 +1121,15 @@ impl Events {
         self.log.store(log);
     }
 
-    /// Receive one event within `deadline` and record it.
-    async fn receive(&self, deadline: Duration) -> Result<(), EventWaitError> {
-        let message = match workers::timeout(deadline, self.receiver.recv()).await {
+    /// Receive one event within `deadline` and record it. The wait parks the
+    /// calling test thread: an off-worker timer would run on the process's
+    /// default pool, the first node's, and end the wait when that node stops.
+    fn receive(&self, deadline: Duration) -> Result<(), EventWaitError> {
+        let message = match workers::block_on_timeout(self.receiver.recv(), deadline) {
             Ok(Some(message)) => message,
             Ok(None) => return Err(EventWaitError::Closed),
-            Err(_) => return Err(EventWaitError::Timeout(deadline)),
+            Err(workers::Error::TimedOut) => return Err(EventWaitError::Timeout(deadline)),
+            Err(error) => return Err(EventWaitError::Wait(error)),
         };
         match message.data {
             MessageData::Update(update) if !update.is_relay => {
@@ -1119,7 +1162,10 @@ impl Events {
                         .push_back((event.topic, event.peer_id, event.event_type))
                 });
             }
-            MessageData::PeerConnection(event) if !event.connected => {
+            MessageData::PeerConnection(event) if event.connected => {
+                self.update(|log| log.connected.push_back(event.peer_id))
+            }
+            MessageData::PeerConnection(event) => {
                 self.update(|log| log.disconnected.push_back(event.peer_id))
             }
             MessageData::P2PGossipHeadDropped(event) => {
@@ -1152,17 +1198,12 @@ impl Events {
     /// The heads of the next local updates, one for each of `keys` (a
     /// document ID, or a branchable collection's ID), in any order, as Go's
     /// harness reads them.
-    pub async fn next_updates(
-        &self,
-        keys: &[&str],
-        deadline: Duration,
-    ) -> crate::Result<Vec<String>> {
+    pub fn next_updates(&self, keys: &[&str], deadline: Duration) -> crate::Result<Vec<String>> {
         self.next_updates_harness(keys, deadline)
-            .await
             .map_err(crate::Error::operation)
     }
 
-    pub(crate) async fn next_updates_harness(
+    pub(crate) fn next_updates_harness(
         &self,
         keys: &[&str],
         deadline: Duration,
@@ -1171,9 +1212,7 @@ impl Events {
         while heads.len() < keys.len() {
             let mut log = self.log.load_clone();
             let Some((key, head)) = log.updates.pop_front() else {
-                self.receive(deadline)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                self.receive(deadline).map_err(|error| error.to_string())?;
                 continue;
             };
             self.log.store(log);
@@ -1187,13 +1226,12 @@ impl Events {
 
     /// Wait until a searchable-encryption artifact arrived for each of
     /// `doc_ids`, as Go's `WaitForSESync` waits for `SEArtifactReceived`.
-    pub async fn se_synced(&self, doc_ids: &[String], deadline: Duration) -> crate::Result<()> {
+    pub fn se_synced(&self, doc_ids: &[String], deadline: Duration) -> crate::Result<()> {
         self.se_synced_harness(doc_ids, deadline)
-            .await
             .map_err(crate::Error::operation)
     }
 
-    pub(crate) async fn se_synced_harness(
+    pub(crate) fn se_synced_harness(
         &self,
         doc_ids: &[String],
         deadline: Duration,
@@ -1208,20 +1246,18 @@ impl Events {
                 return Ok(());
             }
             self.receive(deadline)
-                .await
                 .map_err(|reason| format!("no SE artifact for {missing:?}: {reason}"))?;
         }
     }
 
     /// Wait until `doc_id` has merged `head`, or already holds it as its
     /// newest head.
-    pub async fn merged(&self, doc_id: &str, head: &str, deadline: Duration) -> crate::Result<()> {
+    pub fn merged(&self, doc_id: &str, head: &str, deadline: Duration) -> crate::Result<()> {
         self.merged_harness(doc_id, head, deadline)
-            .await
             .map_err(crate::Error::operation)
     }
 
-    pub(crate) async fn merged_harness(
+    pub(crate) fn merged_harness(
         &self,
         doc_id: &str,
         head: &str,
@@ -1235,23 +1271,21 @@ impl Events {
                 return Ok(());
             }
             self.receive(deadline)
-                .await
                 .map_err(|reason| format!("{doc_id} did not merge {head}: {reason}"))?;
         }
     }
 
     /// The next `count` gossip heads the node dropped past a deferral budget.
-    pub async fn gossip_dropped(
+    pub fn gossip_dropped(
         &self,
         count: usize,
         deadline: Duration,
     ) -> crate::Result<Vec<events::P2PGossipHeadDroppedData>> {
         self.gossip_dropped_harness(count, deadline)
-            .await
             .map_err(crate::Error::operation)
     }
 
-    pub(crate) async fn gossip_dropped_harness(
+    pub(crate) fn gossip_dropped_harness(
         &self,
         count: usize,
         deadline: Duration,
@@ -1266,7 +1300,7 @@ impl Events {
                 continue;
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
-            self.receive(left).await.map_err(|reason| {
+            self.receive(left).map_err(|reason| {
                 format!(
                     "{} of {count} dropped gossip heads: {reason}",
                     dropped.len()
@@ -1276,9 +1310,65 @@ impl Events {
         Ok(dropped)
     }
 
+    /// Wait until every peer in `wanted` has opened a connection to the node,
+    /// consuming one connection event per peer; events from other peers stay
+    /// for a later wait.
+    pub fn connected(
+        &self,
+        mut wanted: RapidHashSet<String>,
+        deadline: Duration,
+    ) -> crate::Result<()> {
+        let end = std::time::Instant::now() + deadline;
+        loop {
+            let mut log = self.log.load_clone();
+            log.connected.retain(|peer| !wanted.remove(peer));
+            self.log.store(log);
+            if wanted.is_empty() {
+                return Ok(());
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if let Err(reason) = self.receive(left) {
+                return Err(crate::Error::MissingConnections {
+                    peers: wanted,
+                    reason,
+                });
+            }
+        }
+    }
+
+    /// Watch the node's events for `window` and fail if any peer in `peers`
+    /// opens a connection to it meanwhile: the window in which a redial
+    /// after an explicit disconnect would land. The window ending is the
+    /// pass; connection events from other peers stay for a later wait.
+    pub fn no_connection(
+        &self,
+        peers: RapidHashSet<String>,
+        window: Duration,
+    ) -> crate::Result<()> {
+        let end = std::time::Instant::now() + window;
+        loop {
+            let log = self.log.load_clone();
+            if let Some(peer) = log.connected.iter().find(|peer| peers.contains(*peer)) {
+                return Err(crate::Error::Reconnected {
+                    peer: peer.clone(),
+                    window,
+                });
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            match self.receive(left) {
+                Ok(()) => {}
+                Err(EventWaitError::Timeout(_)) => return Ok(()),
+                Err(reason) => return Err(crate::Error::ReconnectWatch { peers, reason }),
+            }
+        }
+    }
+
     /// Wait until every peer in `wanted` has lost its last connection to the
     /// node, consuming the disconnection events before it.
-    pub async fn disconnected(
+    pub fn disconnected(
         &self,
         mut wanted: RapidHashSet<String>,
         deadline: Duration,
@@ -1294,7 +1384,7 @@ impl Events {
                 return Ok(());
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
-            if let Err(reason) = self.receive(left).await {
+            if let Err(reason) = self.receive(left) {
                 return Err(crate::Error::MissingDisconnections {
                     peers: wanted,
                     reason,
@@ -1306,11 +1396,7 @@ impl Events {
     /// Wait until the node read a peer list from each of `peers` (peer IDs)
     /// and every discovery dial the list scheduled settled, consuming one
     /// such event per peer; events from other peers stay for a later wait.
-    pub async fn peers_learned(
-        &self,
-        mut peers: Vec<String>,
-        deadline: Duration,
-    ) -> crate::Result<()> {
+    pub fn peers_learned(&self, mut peers: Vec<String>, deadline: Duration) -> crate::Result<()> {
         let end = std::time::Instant::now() + deadline;
         loop {
             let mut log = self.log.load_clone();
@@ -1326,7 +1412,7 @@ impl Events {
                 return Ok(());
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
-            if let Err(reason) = self.receive(left).await {
+            if let Err(reason) = self.receive(left) {
                 return Err(crate::Error::MissingPeerLists { peers, reason });
             }
         }
@@ -1334,7 +1420,7 @@ impl Events {
 
     /// Wait until the initial replay to replicator `peer` finished,
     /// consuming that completion.
-    pub async fn replicator_completed(&self, peer: &str, deadline: Duration) -> crate::Result<()> {
+    pub fn replicator_completed(&self, peer: &str, deadline: Duration) -> crate::Result<()> {
         let end = std::time::Instant::now() + deadline;
         loop {
             let mut log = self.log.load_clone();
@@ -1345,7 +1431,6 @@ impl Events {
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
             self.receive(left)
-                .await
                 .map_err(|reason| crate::Error::IncompleteReplay {
                     peer: peer.to_owned(),
                     reason,
@@ -1355,18 +1440,17 @@ impl Events {
 
     /// Wait until every (topic, peer) in `wanted` has an event of `kind`,
     /// consuming the topic events before it.
-    pub async fn topics(
+    pub fn topics(
         &self,
         wanted: RapidHashSet<(String, String)>,
         kind: &str,
         deadline: Duration,
     ) -> crate::Result<()> {
         self.topics_harness(wanted, kind, deadline)
-            .await
             .map_err(crate::Error::operation)
     }
 
-    pub(crate) async fn topics_harness(
+    pub(crate) fn topics_harness(
         &self,
         mut wanted: RapidHashSet<(String, String)>,
         kind: &str,
@@ -1386,7 +1470,6 @@ impl Events {
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
             self.receive(left)
-                .await
                 .map_err(|reason| format!("missing {kind} events {wanted:?}: {reason}"))?;
         }
     }

@@ -95,6 +95,12 @@ pub enum MergeError {
         encryption_cid: Cid,
     },
 
+    /// The current merge attempt needs an external prepared input (e.g. a
+    /// replacement embedding vector for a late old-generation chunk). The retry
+    /// driver resolves it outside the engine attempt and starts a fresh attempt.
+    #[error("merge requires prepared input")]
+    NeedsInput(query::prepared::PreparedInputRequest),
+
     /// Block signature verification failed — block MUST be rejected.
     #[error("block signature verification failed for cid={cid}: {reason}")]
     SignatureVerificationFailed { cid: Cid, reason: String },
@@ -111,6 +117,11 @@ pub enum MergeError {
     /// Nothing of the block was applied; its delivery retries later.
     #[error("merge admission timed out: the node is at its merge capacity; try again")]
     AdmissionTimedOut,
+
+    /// A block claims the reserved priority `u64::MAX`: no head can extend it,
+    /// so accepting it would make the document permanently unwritable.
+    #[error("block priority u64::MAX has no successor")]
+    UnadvanceablePriority,
 
     /// DAG traversal depth limit exceeded.
     ///
@@ -179,6 +190,7 @@ impl MergeError {
             | Self::ChunkRejected(_)
             | Self::RetryRejected(_)
             | Self::SignatureVerificationFailed { .. }
+            | Self::UnadvanceablePriority
             | Self::DepthExceeded { .. } => MergeErrorDisposition::Terminal,
             Self::MissingMetadata(_)
             | Self::DroppedChunk(_)
@@ -189,6 +201,7 @@ impl MergeError {
             | Self::Kms(_)
             | Self::NeedsDecryptionKey(_)
             | Self::NeedsBatchDecryptionKey { .. }
+            | Self::NeedsInput(_)
             | Self::HistoryRequired
             | Self::HistoryAborted(_)
             | Self::AdmissionTimedOut => MergeErrorDisposition::Retryable,
@@ -221,6 +234,18 @@ impl From<crate::Error> for MergeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reserved_priority_is_terminal_and_fails_the_block() {
+        let error = MergeError::UnadvanceablePriority;
+
+        assert_eq!(
+            error.to_string(),
+            "block priority u64::MAX has no successor"
+        );
+        assert_eq!(error.disposition(), MergeErrorDisposition::Terminal);
+        assert!(error.fails_block());
+    }
 
     #[test]
     fn a_shutdown_merge_reports_a_retry_without_pool_details() {
