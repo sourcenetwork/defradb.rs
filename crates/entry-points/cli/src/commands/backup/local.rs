@@ -281,6 +281,45 @@ async fn restore(
 mod tests {
     use super::*;
 
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.local_file")]
+    fn a_local_import_installs_the_configured_document_acp() {
+        workers::block_on(async {
+            let edge = edge::testing::edge();
+            let mut config = Config::default();
+            config.development = true;
+            config.acp.document_type = AcpDocumentType::Local;
+            let pool = storage::start_pool(
+                config.workers.pool_config().unwrap(),
+                Some(edge.pool_monitor()),
+            )
+            .unwrap();
+            let database =
+                Arc::new(db::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("not-a-backup.car");
+            std::fs::write(&path, b"not a backup").unwrap();
+            let backup = open_backup(&path).await.unwrap();
+
+            restore_as(&database, &config, &pool, &None, &backup, &path)
+                .await
+                .expect_err("the file is not a backup");
+            assert!(
+                database.dac_policies().is_some(),
+                "the local import installed no DAC policies"
+            );
+            assert!(
+                database
+                    .document_acp()
+                    .is_some_and(|provider| provider.supports_transactions()),
+                "the local import installed no transactional document ACP"
+            );
+
+            pool.stop().await.unwrap();
+        })
+        .expect("the test runs");
+    }
+
     /// A config as `defradb backup import --local` loads it, with document
     /// ACP of `document_type`: only a build with a remote provider has one.
     #[cfg(any(feature = "vera", feature = "embedded-vera"))]
