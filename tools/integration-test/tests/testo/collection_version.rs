@@ -177,6 +177,7 @@ mod updates {
         }
         mod name;
     }
+    mod inactive_branch;
     mod transaction_branch_ids;
     mod with_version_branch;
 }

@@ -347,11 +347,11 @@ impl crate::database::DB {
             }
         }
 
-        // Go compatibility: respect explicit IsActive=false in the patch, otherwise default to true.
-        // When IsActive was explicitly set to false in the patch, preserve it.
-        // When the new version is inactive, keep the old version active.
+        // Respect an explicit IsActive. When it is omitted, a new version keeps
+        // its parent's activity so deriving from an inactive branch cannot
+        // leave two versions active at once.
         if !is_active_explicitly_set {
-            new_schema.is_active = true;
+            new_schema.is_active = old_schema.is_active;
         }
 
         let pending_binding = if policy_bound && new_schema.is_active {
