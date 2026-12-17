@@ -233,11 +233,6 @@ impl crate::database::DB {
         self.collections.peek(|cache| cache.has_chunk_collections())
     }
 
-    pub(crate) fn forbid_collection_id(&self, collection_id: &str) {
-        self.forbidden_collection_ids
-            .insert(collection_id.to_string(), ());
-    }
-
     pub(crate) fn unforbid_collection_id(&self, collection_id: &str) -> Result<()> {
         self.forbidden_collection_ids.remove(collection_id);
         Ok(())
