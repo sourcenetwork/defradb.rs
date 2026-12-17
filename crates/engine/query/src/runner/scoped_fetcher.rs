@@ -441,6 +441,17 @@ impl DocFetcher for ScopedFetcher {
             .await
     }
 
+    async fn get_candidates_by_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> Result<Option<Vec<Document>>> {
+        self.allowed(collection_name)?;
+        self.inner
+            .get_candidates_by_ids(collection_name, doc_ids)
+            .await
+    }
+
     async fn get_by_field_value(
         &self,
         collection_name: &str,

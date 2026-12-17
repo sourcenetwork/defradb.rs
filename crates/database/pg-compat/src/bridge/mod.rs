@@ -1,4 +1,5 @@
 pub(crate) mod aggregate;
+mod catalog;
 mod ddl;
 pub(crate) mod dml;
 mod expr;
@@ -17,11 +18,14 @@ use sqlparser::parser::Parser;
 use crate::error::PgCompatError;
 use crate::metadata::ParsedForeignKey;
 
-pub use params::{
-    count_params, extract_table_from_sql, is_select_or_returning, is_system_catalog_query,
-    is_transaction_control, substitute_params,
+#[cfg(test)]
+pub use catalog::catalog_query;
+pub use catalog::{
+    catalog_classification, catalog_shape, is_system_catalog_query, CatalogPlan, CatalogQuery,
+    CatalogStatement, Cell,
 };
-pub(crate) use params::{extract_table_from_statement, first_statement};
+pub use params::{count_params, is_abort_transaction, is_transaction_control, substitute_params};
+pub(crate) use params::{extract_table_from_set_expr, statement_table};
 
 /// Map of field name → scalar kind, used for schema-aware type coercion.
 pub type FieldTypeMap = RapidHashMap<String, ScalarKind>;
@@ -78,10 +82,9 @@ pub enum HavingOp {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JoinClause {
     pub table_name: String,
-    /// The name a projection refers to this join by: its alias when it has
-    /// one, otherwise the table's own name. Two joins of the same table under
-    /// different aliases are different projections.
+    /// Different occurrences of one collection can have their own projections and filters.
     pub alias: String,
+    pub filter: Option<String>,
     pub join_type: JoinType,
     pub left: join::JoinField,
     pub right: join::JoinField,
@@ -210,20 +213,35 @@ pub fn sql_to_graphql(sql: &str) -> crate::Result<SqlStatement> {
 ///
 /// When `field_types` is provided, numeric values targeting String fields
 /// are quoted as GraphQL strings instead of bare numbers.
+#[cfg(test)]
 pub fn sql_to_graphql_typed(
     sql: &str,
     field_types: Option<&FieldTypeMap>,
 ) -> crate::Result<SqlStatement> {
-    let dialect = PostgreSqlDialect {};
-    let statements =
-        Parser::parse_sql(&dialect, sql).map_err(|e| PgCompatError::SqlParse(e.to_string()))?;
+    translate_statement(&parse_statement(sql)?, field_types, &[])
+}
 
-    if statements.is_empty() {
-        return Err(PgCompatError::SqlParse("empty query".into()));
+pub(crate) fn parse_statement(sql: &str) -> crate::Result<Statement> {
+    if is_abort_transaction(sql) {
+        return Ok(Statement::Rollback {
+            chain: false,
+            savepoint: None,
+        });
     }
+    Parser::parse_sql(&PostgreSqlDialect {}, sql)
+        .map_err(|e| PgCompatError::SqlParse(e.to_string()))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| PgCompatError::SqlParse("empty query".into()))
+}
 
-    match &statements[0] {
-        Statement::Query(query) => dml::translate_query(query),
+pub(crate) fn translate_statement(
+    statement: &Statement,
+    field_types: Option<&FieldTypeMap>,
+    joined_types: &[FieldTypeMap],
+) -> crate::Result<SqlStatement> {
+    match statement {
+        Statement::Query(query) => dml::translate_query(query, field_types, joined_types),
         Statement::Insert(insert) => dml::translate_insert(insert, field_types),
         Statement::Update {
             table,
@@ -238,7 +256,7 @@ pub fn sql_to_graphql_typed(
             returning.as_deref(),
             field_types,
         ),
-        Statement::Delete(delete) => dml::translate_delete(delete),
+        Statement::Delete(delete) => dml::translate_delete(delete, field_types),
         Statement::StartTransaction { .. } => Ok(SqlStatement::Begin),
         Statement::Commit { .. } => Ok(SqlStatement::Commit),
         Statement::Rollback { .. } => Ok(SqlStatement::Rollback),

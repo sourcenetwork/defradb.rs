@@ -25,7 +25,7 @@ pub enum PincAllowlistConfig {
 /// A pinc endpoint's configuration.
 #[derive(Clone)]
 pub struct PincEndpointConfig {
-    /// The Ed25519 seed the node's peer id comes from.
+    /// The stored Ed25519 seed the node's hybrid pinc identity is derived from.
     pub seed: Zeroizing<[u8; 32]>,
     /// The UDP address to bind; port 0 picks one. A wildcard IP (`0.0.0.0`,
     /// `[::]`) listens on every interface and lists each interface's

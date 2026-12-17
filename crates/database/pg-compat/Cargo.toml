@@ -28,6 +28,7 @@ nuclei.workspace = true
 edge = { path = "../../foundation/edge" }
 async-trait = { workspace = true }
 bytes.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # CertificateDer in pgwire's ClientInfo
 rustls.workspace = true
 

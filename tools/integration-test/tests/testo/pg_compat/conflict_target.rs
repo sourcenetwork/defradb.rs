@@ -168,7 +168,7 @@ const BATCH: &[(&str, BatchExpected)] = &[
     ("COMMIT", Complete(b"ROLLBACK\0", &[])),
     ("SELECT item FROM Stock", Rows(&["existing"])),
     (
-        "INSERT INTO Stores (city, label) VALUES ('+22', 'original')",
+        "INSERT INTO Stores (city, label) VALUES ('22', 'original')",
         Complete(b"INSERT 0 1\0", &[]),
     ),
     (
@@ -181,7 +181,7 @@ const BATCH: &[(&str, BatchExpected)] = &[
         Complete(b"INSERT 0 1\0", &[]),
     ),
     (
-        "SELECT label FROM Stores WHERE city = '+22'",
+        "SELECT label FROM Stores WHERE city = '22'",
         Rows(&["matched"]),
     ),
     (

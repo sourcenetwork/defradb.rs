@@ -18,15 +18,18 @@ use super::{
 
 pub(crate) fn translate_query(
     query: &sqlparser::ast::Query,
+    field_types: Option<&FieldTypeMap>,
+    joined_types: &[FieldTypeMap],
 ) -> Result<SqlStatement, PgCompatError> {
     let select = match query.body.as_ref() {
-        SetExpr::Select(s) => s,
+        SetExpr::Select(s) => s.as_ref(),
         SetExpr::SetOperation { .. } => {
             return set_ops::translate_set_operation(query.body.as_ref(), query);
         }
-        SetExpr::Query(inner) => {
-            return translate_query(inner);
-        }
+        SetExpr::Query(inner) => match join::joined_select(&inner.body) {
+            Some(select) => select,
+            None => return translate_query(inner, field_types, joined_types),
+        },
         _ => {
             return Err(PgCompatError::UnsupportedSql(
                 "only simple SELECT statements are supported".into(),
@@ -40,20 +43,26 @@ pub(crate) fn translate_query(
 
     // Check for JOINs (must come before aggregate check — a query can have both)
     if join::has_joins(select) {
-        return join::translate_join(select, query);
+        return join::translate_join(
+            join::join_selection(select, query)?,
+            select.selection.as_ref(),
+            query,
+            field_types,
+            joined_types,
+        );
     }
 
     // Validate grouped HAVING even when no recognized aggregate is projected.
     if select.having.is_some() && aggregate::has_group_by(select) {
-        return aggregate::translate_group_by(select, query);
+        return aggregate::translate_group_by(select, query, field_types);
     }
 
     // Check for aggregates in projection
     if aggregate::is_aggregate_query(select) {
         if aggregate::has_group_by(select) {
-            return aggregate::translate_group_by(select, query);
+            return aggregate::translate_group_by(select, query, field_types);
         }
-        return aggregate::translate_aggregate(select, query);
+        return aggregate::translate_aggregate(select, query, field_types);
     }
 
     // Check for DISTINCT
@@ -71,7 +80,7 @@ pub(crate) fn translate_query(
     let mut args = Vec::new();
 
     if let Some(ref selection) = select.selection {
-        let filter = translate_where(selection)?;
+        let filter = translate_where(selection, field_types)?;
         args.push(format!("filter: {{{}}}", filter));
     }
 
@@ -360,7 +369,7 @@ pub(super) fn translate_update(
     let mut args = Vec::new();
 
     if let Some(sel) = selection {
-        args.push(mutation_selector(sel)?);
+        args.push(mutation_selector(sel, field_types)?);
     }
 
     args.push(format!("input: {}", input_str));
@@ -386,6 +395,7 @@ pub(super) fn translate_update(
 
 pub(super) fn translate_delete(
     delete: &sqlparser::ast::Delete,
+    field_types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
     let tables = match &delete.from {
         FromTable::WithFromKeyword(tables) | FromTable::WithoutKeyword(tables) => tables,
@@ -399,7 +409,7 @@ pub(super) fn translate_delete(
 
     let table_name = extract_table_name(&tables[0].relation)?;
     let arguments = match &delete.selection {
-        Some(selection) => format!("({})", mutation_selector(selection)?),
+        Some(selection) => format!("({})", mutation_selector(selection, field_types)?),
         None => String::new(),
     };
     let return_fields = translate_returning(&delete.returning);
@@ -415,11 +425,15 @@ pub(super) fn translate_delete(
     })
 }
 
-fn mutation_selector(expr: &Expr) -> Result<String, PgCompatError> {
+fn mutation_selector(
+    expr: &Expr,
+    field_types: Option<&FieldTypeMap>,
+) -> Result<String, PgCompatError> {
     if let Some(doc_id) = try_extract_docid(expr) {
         return Ok(format!("docID: {}", graphql_string(doc_id)));
     }
-    Ok(format!("filter: {{{}}}", translate_where(expr)?))
+    let filter = translate_where(expr, field_types)?;
+    Ok(format!("filter: {{{filter}}}"))
 }
 
 fn try_extract_docid(expr: &Expr) -> Option<&str> {

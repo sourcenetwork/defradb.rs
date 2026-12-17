@@ -1,7 +1,8 @@
 -- The SQL bridge reads signs through casts. A numeric plus changes no
--- comparison, list entry or range bound. A signed non-number must fail,
+-- comparison, list entry or range bound, and a text column casts the
+-- unsigned number, so `+42` stores `42`. A signed non-number must fail,
 -- even if two signs cancel or a write would otherwise accept the literal.
--- Rust: crates/database/pg-compat/src/bridge/expr.rs expr_to_graphql_value,
+-- Rust: crates/database/pg-compat/src/bridge/expr.rs
 -- typed_graphql_value, translate_binary_op and translate_where.
 namespace PgSignedLiteral -- Keep these SQL rules together.
 
@@ -16,20 +17,18 @@ inductive Literal where -- Keep the original spelling, not a rounded number.
 
 structure Signs where -- The information needed after reading every wrapper.
   negative : Bool -- Whether an odd number of minuses occurred.
-  explicitPlus : Bool -- Whether to keep a plus in a nonnegative text field.
   hasSign : Bool -- Even two minuses require a number.
 
 def signs : List Op → Signs -- Combine the effects of all the wrappers.
-  | [] => ⟨false, false, false⟩ -- No sign so far.
+  | [] => ⟨false, false⟩ -- No sign so far.
   | .cast :: ops => signs ops -- A cast hides no signs.
-  | .plus :: ops => { signs ops with explicitPlus := true, hasSign := true } -- Remember the plus.
+  | .plus :: ops => { signs ops with hasSign := true } -- The plus leaves the value unchanged.
   | .minus :: ops => { signs ops with negative := !(signs ops).negative, hasSign := true } -- Flip once.
 
 def render (text : Bool) (ops : List Op) : Literal → Option String -- Failure means no usable operand.
   | .other s => if (signs ops).hasSign then none else some s -- Never strip a sign from a non-number.
   | .number n => -- Format once without parsing the digits.
-    let value := if (signs ops).negative then "-" ++ n -- An odd number of minuses wins.
-                 else if text && (signs ops).explicitPlus then "+" ++ n else n -- Numeric plus preserves the token.
+    let value := if (signs ops).negative then "-" ++ n else n -- Only an odd number of minuses shows.
     some (if text then "\"" ++ value ++ "\"" else value) -- Only typed text writes use quotes.
 
 -- A leading plus leaves any numeric predicate operand unchanged, even under more signs.
@@ -52,10 +51,10 @@ theorem reject_non_number (text : Bool) (ops : List Op) (s : String) : -- Pick a
     render text (.plus :: ops) (.other s) = none ∧ render text (.minus :: ops) (.other s) = none := by -- Either sign fails.
   exact ⟨rfl, rfl⟩ -- Both signs set the flag checked on non-numbers.
 
--- An explicit plus is part of a text key, unlike the same sign in a numeric predicate.
-theorem text_plus (n : String) : -- Keep the plus inside the quotes.
-    render true [.plus] (.number n) = some ("\"" ++ ("+" ++ n) ++ "\"") := by -- Same digits, quoted.
-  rfl -- A single plus sets the text marker without negating.
+-- A text column casts the numeric value after the sign applies, so an explicit plus drops.
+theorem text_plus (n : String) : -- No leading plus in the stored text.
+    render true [.plus] (.number n) = some ("\"" ++ n ++ "\"") := by -- Same digits, quoted without a sign.
+  rfl -- A single plus changes neither the sign nor the digits.
 
 abbrev Operand := List Op × Literal -- One wrapped value from a predicate.
 def predicate : List Operand → Option (List String) -- One comparison, both bounds or the entire IN list.

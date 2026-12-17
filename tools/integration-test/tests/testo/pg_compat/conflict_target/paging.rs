@@ -46,14 +46,10 @@ impl Session for PagedReturning {
         .await?;
         assert_eq!(
             sql(&mut client, "SELECT city FROM Stores WHERE label = 'fresh'").await?,
-            ["+22"]
+            ["22"]
         );
         assert_eq!(
-            sql(
-                &mut client,
-                "SELECT quantity FROM Stores WHERE city = '+22'"
-            )
-            .await?,
+            sql(&mut client, "SELECT quantity FROM Stores WHERE city = '22'").await?,
             ["22"]
         );
         fetch_pages(
