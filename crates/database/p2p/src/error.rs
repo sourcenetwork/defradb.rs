@@ -182,6 +182,10 @@ pub enum Error {
     #[error("unsupported hash algorithm 0x{code:x} in block CID {cid}: only SHA2-256 is accepted")]
     UnsupportedBlockHashAlgorithm { code: u64, cid: String },
 
+    /// A decoded head claims the reserved priority and cannot be extended.
+    #[error("block priority u64::MAX has no successor")]
+    UnadvanceablePriority,
+
     /// Blockstore error.
     #[error("blockstore error: {0}")]
     BlockstoreError(String),
