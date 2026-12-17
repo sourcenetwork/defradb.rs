@@ -146,6 +146,8 @@ where
         // owner however the hint reached it: a receiver connected to the
         // owner recovers from it, and one that is not rejects the hint.
         broadcast.source_peer_id = Some(self.access.local_peer_id.clone());
+        broadcast.source_public_key =
+            Some(self.runtime.transport.local_public_key_proto().to_vec());
         let origin_bytes = broadcast.origin_signing_bytes()?;
         broadcast.origin_signature = Some(self.runtime.transport.sign(&origin_bytes)?);
         let broadcaster = self.runtime.broadcaster.clone();

@@ -1,22 +1,23 @@
 //! DefraDB's P2P transport: a node over a pinc endpoint.
 //!
 //! Built on pinc's async facade (`sourcenetwork/pinc`). It carries what
-//! DefraDB needs: identity from the shared Ed25519 seed, dial by address or by
-//! a peer id seen before, every request service with its reply on the
-//! request's own stream, CAR sync, urgency by service class, admission and
-//! revocation, path info, `network_change`, peer exchange (peers of a peer
+//! DefraDB needs: a hybrid identity derived from the shared Ed25519 seed, dial
+//! by address or by a peer id seen before, every request service with its reply
+//! on the request's own stream, CAR sync, urgency by service class, admission
+//! and revocation, path info, `network_change`, peer exchange (peers of a peer
 //! connect), local links to nearby devices, and topic pubsub (gossip head
 //! hints and the raw topics KMS uses) through the hubs the node names.
 //!
 //! One part is transport independent and builds for wasm32 as it does
-//! natively: address text, configuration, the command queue, the service
-//! classes and their urgency, the stream tags and registrations, the reply
-//! table, admission, the disconnect gate, the fetch statistics, the inbound
-//! budget and the wire format. A browser carrier drives those over its own
-//! carrier. What is native only is the endpoint and everything that owns pinc
-//! state: the hub and its WebSocket and TCP carriers, the carrier itself (a
-//! nuclei UDP socket or TLS stream), local links to nearby devices, the request
-//! and serve paths, peer exchange, the seed file and topics.
+//! natively: address text, the hybrid identity derivation, configuration, the
+//! command queue, the service classes and their urgency, the stream tags and
+//! registrations, the reply table, admission, the disconnect gate, the fetch
+//! statistics, the inbound budget and the wire format. A browser carrier drives
+//! those over its own carrier. What is native only is the endpoint and
+//! everything that owns pinc state: the hub and its WebSocket and TCP carriers,
+//! the carrier itself (a nuclei UDP socket or TLS stream), the admission probe,
+//! local links to nearby devices, the request and serve paths, peer exchange,
+//! the seed file and topics.
 //!
 //! # Shape
 //!
@@ -55,6 +56,7 @@ pub mod directory;
 pub mod disconnect_gate;
 pub mod error;
 pub mod fetch_stats;
+pub mod identity;
 pub mod inbound_budget;
 pub mod protocol_stream;
 pub mod reply_table;
@@ -65,6 +67,8 @@ pub mod wire;
 
 // The endpoint, the hub and the paths that own pinc state: native only, they
 // run on a nuclei UDP socket.
+#[cfg(not(target_arch = "wasm32"))]
+mod admission_probe;
 #[cfg(not(target_arch = "wasm32"))]
 mod carrier_stream;
 #[cfg(not(target_arch = "wasm32"))]
@@ -108,6 +112,7 @@ mod tests;
 pub use admission::{check_allowed_peer, AdmissionAuthority};
 pub use config::{PincAllowlistConfig, PincEndpointConfig};
 pub use error::{Error, Result};
+pub use identity::peer_id_from_seed;
 pub use inbound_budget::peer_share_bytes;
 pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};
 pub use services::{Priority, ALPN_MUX};
@@ -146,6 +151,18 @@ pub use serve::{RESET_BUSY, RESET_MESSAGE_TOO_LARGE, RESET_STALLED, RESET_UNKNOW
 pub use topics::PublishStats;
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::{PincPeerIdentityResolver, PincTransport};
+
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn verify_signed_sender_for_testing<M>(
+    peer_id: &p2p::transport::PeerId,
+    msg: &mut M,
+) -> Result<()>
+where
+    M: p2p::message::Message + serde::Serialize,
+{
+    serve::verify_signed_sender(peer_id, msg).map_err(Error::from)
+}
 
 /// The sync coordinator over the pinc transport.
 #[cfg(not(target_arch = "wasm32"))]

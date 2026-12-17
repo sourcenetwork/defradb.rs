@@ -33,6 +33,11 @@ serde = { workspace = true }
 # `Instant` the core can read on either target: std's where there is one, the
 # browser's clock where there is not. A re-export of std on native.
 web-time = { workspace = true }
+# The identity algorithm of the hybrid pinc identity and of a local link's
+# proven peer.
+pinc-crypto = { workspace = true }
+# The hybrid identity's ML-DSA seed.
+sha2 = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 zeroize = "1"
@@ -44,8 +49,6 @@ workers = { path = "../../foundation/workers" }
 telemetry = { path = "../../building-blocks/telemetry" }
 # The hub's WebSocket carriers: the TLS acceptor and the socket types.
 net = { path = "../../building-blocks/net", default-features = false }
-# The identity algorithm of a local link's proven peer.
-pinc-crypto = "0.1.0"
 nuclei = { workspace = true }
 # Tells a session pinc carries through a relay from a direct one.
 pinc-core = { workspace = true }
@@ -53,7 +56,6 @@ bytes = { workspace = true }
 cid = { workspace = true }
 multihash-codetable = { workspace = true }
 hex = { workspace = true }
-sha2 = { workspace = true }
 # `Sec-WebSocket-Accept` for the hub's WebSocket carrier upgrade.
 sha1 = { workspace = true }
 base64 = { workspace = true }
@@ -68,6 +70,8 @@ if-addrs = "0.15"
 [dev-dependencies]
 # `req_test` tags the requirements the core's tests check on either target.
 mantra-macros = "0.9"
+# Exercise the upstream signed-record encoder at its actual maximum size.
+pinc-connect = "0.1.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
