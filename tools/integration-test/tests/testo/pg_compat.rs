@@ -9,6 +9,7 @@ use serde::Serialize;
 use testo::prelude::*;
 
 mod cascade;
+mod catalog;
 mod conflict_target;
 mod join_width;
 mod prepared;
@@ -61,6 +62,7 @@ fn run_having(action: Having) {
 
 trait Session {
     type Output;
+    const SCHEMA: Option<&'static str> = None;
     async fn exchange(self, client: TcpStream) -> Result<Self::Output, WireError>;
 }
 
@@ -77,6 +79,7 @@ where
     config.net.p2p_disabled = true;
     config.keyring.disabled = true;
     let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let schema = S::SCHEMA.map(|sdl| (http_listener.local_addr().unwrap(), sdl));
     let pg_reservation = TcpListener::bind("127.0.0.1:0").unwrap();
     let pg_address = pg_reservation.local_addr().unwrap();
     config.api.pg_address = pg_address.to_string();
@@ -89,6 +92,20 @@ where
     let task = edge.spawn(node.run());
     let responses = timeout(LIMIT, async {
         let client = connect(&edge, pg_address).await?;
+        if let Some((address, sdl)) = schema {
+            let response = net::http::Client::new(edge.clone())
+                .post(format!("http://{address}/api/v0/collections"))
+                .header("Content-Type", "text/plain")
+                .body(sdl)
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                response.status().is_success(),
+                "{}",
+                response.text().await.unwrap()
+            );
+        }
         session.exchange(client).await
     })
     .await;
@@ -208,14 +225,8 @@ async fn check_having(edge: edge::Edge, action: Having) {
                 assert_eq!(rows.as_slice(), *expected, "{predicate}");
             }
             (Expected::Refused(expected), Err(WireError::Server(body))) => {
-                let field = |tag| {
-                    body.split(|&byte| byte == 0)
-                        .find_map(|part| part.strip_prefix(&[tag]))
-                };
-                assert_eq!(field(b'S'), Some(b"ERROR".as_slice()), "{predicate}");
-                assert_eq!(field(b'C'), Some(b"42601".as_slice()), "{predicate}");
                 let message = format!("unsupported SQL: {expected}");
-                assert_eq!(field(b'M'), Some(message.as_bytes()), "{predicate}");
+                assert_server_error(&body, "42601", &message, predicate);
             }
             (expected, response) => panic!("{predicate}: expected {expected:?}, got {response:?}"),
         }
@@ -234,6 +245,16 @@ enum WireError {
     Io(#[from] std::io::Error),
     #[error("Postgres error response: {0:?}")]
     Server(Vec<u8>),
+}
+
+fn assert_server_error(body: &[u8], code: &str, message: &str, query: &str) {
+    let field = |tag| {
+        body.split(|&byte| byte == 0)
+            .find_map(|part| part.strip_prefix(&[tag]))
+    };
+    assert_eq!(field(b'S'), Some(b"ERROR".as_slice()), "{query}");
+    assert_eq!(field(b'C'), Some(code.as_bytes()), "{query}");
+    assert_eq!(field(b'M'), Some(message.as_bytes()), "{query}");
 }
 
 async fn connect(edge: &edge::Edge, address: SocketAddr) -> Result<TcpStream, WireError> {
@@ -310,6 +331,13 @@ async fn read_message(client: &mut TcpStream, body: &mut Vec<u8>) -> Result<u8, 
     Ok(header[0])
 }
 
+fn text_field<'a>(fields: &mut &'a [u8]) -> &'a str {
+    let length = u32::from_be_bytes(fields[..4].try_into().unwrap()) as usize;
+    let (value, rest) = fields[4..].split_at(length);
+    *fields = rest;
+    std::str::from_utf8(value).unwrap()
+}
+
 async fn sql_with_tag(
     client: &mut TcpStream,
     query: &str,
@@ -328,11 +356,7 @@ async fn read_rows(client: &mut TcpStream) -> Result<(Vec<String>, Vec<u8>), Wir
             b'Z' => return error.map_or(Ok((rows, tag)), Err),
             b'C' => tag = std::mem::take(&mut body),
             b'E' => error = Some(WireError::Server(std::mem::take(&mut body))),
-            b'D' => {
-                // DataRow starts with a column count, then the text length and value of bucket.
-                let length = u32::from_be_bytes(body[2..6].try_into().unwrap()) as usize;
-                rows.push(std::str::from_utf8(&body[6..6 + length]).unwrap().into());
-            }
+            b'D' => rows.push(text_field(&mut &body[2..]).into()),
             _ => {}
         }
     }

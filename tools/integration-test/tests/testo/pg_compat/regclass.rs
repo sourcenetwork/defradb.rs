@@ -3,7 +3,7 @@ use nuclei::net::TcpStream;
 use serde::Serialize;
 use testo::prelude::*;
 
-use super::{run_session, sql, Session, WireError};
+use super::{assert_server_error, run_session, sql, Session, WireError};
 
 #[derive(Clone, Copy, Debug, Serialize)]
 struct Regclass;
@@ -59,24 +59,35 @@ impl Session for Regclass {
             "'Stores'::character(10)",
             "'Stores'::char varying(10)",
         ];
-        let predicates = [
-            "WHERE i.indisprimary AND ('Stores')::ReGcLaSs = i.indrelid",
+        let reversed = "WHERE i.indisprimary AND ('Stores')::ReGcLaSs = i.indrelid";
+        let unsupported = [
             "WHERE i.indrelid IS NOT DISTINCT FROM ('Stores')::regclass",
             "WHERE i.indrelid BETWEEN ('Stores')::regclass AND 5",
             "GROUP BY a.attname, i.indrelid HAVING ('Stores')::regclass = i.indrelid",
         ];
-        let mut known = Vec::with_capacity(operands.len() + predicates.len());
+        let mut known = Vec::with_capacity(operands.len() + 1);
         for operand in operands {
             known.push((operand, sql(&mut client, &keys(operand)).await?));
         }
-        for predicate in predicates {
-            let query = format!(
+        let probe = |predicate: &str| {
+            format!(
                 "SELECT a.attname FROM pg_catalog.pg_index i \
-                 JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid \
-                 AND a.attnum = ANY(i.indkey) {predicate}"
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid \
+             AND a.attnum = ANY(i.indkey) {predicate}"
+            )
+        };
+        for predicate in unsupported {
+            let Err(WireError::Server(body)) = sql(&mut client, &probe(predicate)).await else {
+                panic!("expected a catalog refusal for {predicate}");
+            };
+            assert_server_error(
+                &body,
+                "0A000",
+                "this catalog operation is not supported over the Postgres wire protocol",
+                predicate,
             );
-            known.push((predicate, sql(&mut client, &query).await?));
         }
+        known.push((reversed, sql(&mut client, &probe(reversed)).await?));
         Ok((unknown, known))
     }
 }
