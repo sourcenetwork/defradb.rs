@@ -2,7 +2,7 @@ name: Native consumer
 
 on:
   pull_request:
-    # labeled: a ci: label makes the pull request more than a single one, and its
+    # labeled: ci:full makes the pull request more than a single one, and its
     # qualification has to come back without waiting for the next push.
     types: [opened, synchronize, reopened, labeled]
   # Main is qualified nightly rather than on every push: the fat-LTO release build
@@ -29,11 +29,11 @@ permissions:
   contents: read
 
 # One group per event, so a manual run on main never cancels the nightly qualification
-# (or the reverse). A label that is not a ci: one qualifies nothing again, so it gets a
+# (or the reverse). A label other than ci:full qualifies nothing again, so it gets a
 # group of its own: in the run's group it would cancel the qualification in flight and
 # leave the head unqualified until the next push.
 concurrency:
-  group: native-consumer-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'labeled' && !startsWith(github.event.label.name, 'ci:') && '-label' || '' }}
+  group: native-consumer-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci:full' && '-label' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -56,10 +56,11 @@ jobs:
               core.setOutput('run', 'true');
               return;
             }
-            // Only a ci: label changes whether this runs: any other label leaves
-            // the pull request as it was, and nothing is qualified again for it.
+            // Only ci:full changes whether this runs: any other label, a ci:<job>
+            // one included, leaves the pull request as it was, and nothing is
+            // qualified again for it.
             const labelled = context.payload.action === 'labeled' && context.payload.label.name;
-            if (labelled && !labelled.startsWith('ci:')) {
+            if (labelled && labelled !== 'ci:full') {
               core.info(`#${context.payload.pull_request.number}: ${context.payload.action} ${labelled}, which qualifies nothing again`);
               core.setOutput('run', 'false');
               return;
@@ -78,7 +79,7 @@ jobs:
             // with everything else (ci.yml's `single`). The live Vera cases are the
             // exception: nothing else runs them, the queue included, so a
             // single pull request that changes what they test is qualified here anyway.
-            const single = !pr.labels.some((l) => l.name.startsWith('ci:'));
+            const single = !pr.labels.some((l) => l.name === 'ci:full');
             const own = [
               '.github/workflows/native-consumer.yml',
               '.github/scripts/native-consumer.py',

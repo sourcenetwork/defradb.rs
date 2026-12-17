@@ -617,7 +617,7 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
 
 ### On the pull request
 
-- **A single PR runs no suite.** A single PR is one that carries no `ci:`
+- **A single PR runs no suite.** A single PR is one that carries no `ci:full`
   label. It runs only `Validate title`, `Merge gate`'s own review checks,
   `Format and scripts` (formatting and CI's own script tests) and `C API
   compatibility`: nothing that compiles the workspace. The merge
@@ -626,9 +626,11 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   the Vera provider, its `vera` test binary or the native consumer driver: that
   PR keeps `Native ACP consumer`, since its live cases run in no other workflow
   and the queue takes only `create_gate` from that binary.
-- **Labels add jobs:** `ci:full` runs everything, `ci:<job>` runs the named queue
-  job along with the tree jobs and fast checks, and `ci:macos` the macOS unit
-  tests.
+- **Labels add jobs:** `ci:full` runs everything, the quick benchmark and the
+  native consumer included. `ci:<job>` runs only the named queue job, with the
+  builds it needs (integration binaries, the Go binary), and leaves the PR
+  single otherwise: no fast checks, unit tests, in-process testo, benchmark or
+  native consumer. `ci:macos` runs the macOS unit tests.
   `cache:kache` compiles the PR's Linux jobs through kache instead of sccache
   (the `COMPILER_CACHE` repository variable switches every run); it adds no
   jobs, so it leaves a single PR single.
