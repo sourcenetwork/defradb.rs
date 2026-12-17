@@ -1102,6 +1102,55 @@ fn an_inherited_field_key_is_reached_at_discovery() {
     .unwrap();
 }
 
+/// A `@branchable` collection's purged history preflight uses the collection's
+/// carry filter: an inherited encrypted field in a document that was updated
+/// plainly and then purged is not a key the file would write, so the
+/// incremental needs no `--include-keys`.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental.contents")]
+fn a_plaintext_update_and_purge_does_not_rewrite_an_inherited_key() {
+    workers::block_on(async {
+        let (_, database, runner) = node_in(
+            "type User @branchable { name: String secret: String }",
+            db::DbOptions::new().with_development(true),
+        )
+        .await;
+        let data = run(
+            &runner,
+            r#"mutation { add_User(input: {name: "Ada", secret: "first"}, encryptFields: [secret]) { _docID } }"#.into(),
+        )
+        .await;
+        let ada = data["add_User"][0]["_docID"].as_str().unwrap().to_owned();
+        let full = export_with(
+            &database,
+            ExportOptions {
+                include_keys: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let (_directory, parent) = parent(&full, "full.car").await;
+        run(
+            &runner,
+            format!(
+                r#"mutation {{ update_User(docID: "{ada}", input: {{name: "Ada Lovelace"}}) {{ _docID }} }}"#
+            ),
+        )
+        .await;
+        database
+            .purge_by_doc_ids("User", &[db::DocID::from_string(&ada).unwrap()], None)
+            .await
+            .unwrap();
+        let file = incremental(&database, parent).await;
+        let named = doc_entries(&file);
+        assert!(
+            named.iter().any(|(id, heads)| id == &ada && heads.is_empty()),
+            "the purged document is superseded in the incremental ({named:?})"
+        );
+    })
+    .unwrap();
+}
+
 /// A compact writes signature and encryption metadata leaves as they are: they
 /// are not CRDT blocks and decoding them as one would refuse the chain
 /// (`defra.backup.car.compact`).
