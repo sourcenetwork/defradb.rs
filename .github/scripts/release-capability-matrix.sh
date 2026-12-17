@@ -28,23 +28,26 @@ rows() {
     local lens="no"
     has_feature "$features" wasmtime-runtime && lens="yes"
 
-    printf '%s\t%s\t%s\t%s\n' "$artifact" "$platform" "$transports" "$lens"
+    local vera="no"
+    has_feature "$features" vera && vera="yes"
+
+    printf '%s\t%s\t%s\t%s\t%s\n' "$artifact" "$platform" "$transports" "$lens" "$vera"
   done
 }
 
 echo '## Capability matrix'
 echo
-echo '| Artifact | Platforms | Transports | Lens migrations |'
-echo '|---|---|---|---|'
+echo '| Artifact | Platforms | Transports | Lens migrations | Vera ACP |'
+echo '|---|---|---|---|---|'
 
 rows | awk -F'\t' '
-  !seen[$1]++ { order[++count] = $1; transports[$1] = $3; lens[$1] = $4 }
+  !seen[$1]++ { order[++count] = $1; transports[$1] = $3; lens[$1] = $4; vera[$1] = $5 }
   { platforms[$1] = platforms[$1] == "" ? $2 : platforms[$1] ", " $2 }
   END {
     for (i = 1; i <= count; i++) {
       artifact = order[i]
-      printf "| `%s_*` | %s | %s | %s |\n",
-        artifact, platforms[artifact], transports[artifact], lens[artifact]
+      printf "| `%s_*` | %s | %s | %s | %s |\n",
+        artifact, platforms[artifact], transports[artifact], lens[artifact], vera[artifact]
     }
   }
 '

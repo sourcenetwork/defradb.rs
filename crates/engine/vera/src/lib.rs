@@ -4,6 +4,7 @@ mod foreign;
 mod provider;
 mod tuning;
 pub mod vera_rs;
+mod ws_url;
 
 /// A result from a Vera provider operation.
 pub type Result<Value, Error = ProviderError> = std::result::Result<Value, Error>;

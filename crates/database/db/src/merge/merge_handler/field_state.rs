@@ -1,8 +1,8 @@
 //! A state-based field's merge: the incoming state joins the field's register,
 //! the datastore entry merges resolve against.
 use super::*;
-use crate::collection::value::FieldOrder;
-use crdt::stored::StoredField;
+use crate::collection::value::{is_json_field, FieldOrder};
+use crdt::stored::{StoredField, ValueKind};
 use crdt::FieldCrdt;
 use defra_core::block::FieldDelta;
 use storage::keys::CRDTValueKey;
@@ -143,13 +143,49 @@ where
             return Ok((true, false));
         }
         let failed = |error: crdt::FieldCrdtError| MergeError::MergeFailed(error.to_string());
-        let seed = crdt
-            .block_state(
-                field,
-                hs_priority,
-                &crdt.encode(field_value).map_err(failed)?,
-            )
-            .map_err(failed)?;
+        let seed =
+            if state.kind == ValueKind::Lww && (is_json_field(field) || field.kind.is_relation()) {
+                // Rebuild the local vote before a schema-blind conversion can
+                // round nested integers. A stored relation is already a field
+                // map: unlike block_state, state does not unwrap it again.
+                match crdt.state(field, hs_priority, field_value) {
+                    Err(crdt::FieldCrdtError::Decode { .. }) => {
+                        // A legacy non-finite array is readable but not valid JSON.
+                        crdt::field::LwwField::stored(field.name.clone(), hs_priority, field_value)
+                            .map_err(failed)?
+                    }
+                    result => result.map_err(failed)?,
+                }
+            } else if state.kind == ValueKind::Lww {
+                // Start from storage, not the untagged wire encoding: even a
+                // successful projection can mistake a byte string for integers.
+                let stored =
+                    crdt::field::LwwField::stored(field.name.clone(), hs_priority, field_value)
+                        .map_err(failed)?;
+                match crdt.block_state(field, hs_priority, &stored.value) {
+                    Ok(seed) => seed,
+                    Err(crdt::FieldCrdtError::Decode { .. }) => stored,
+                    Err(error) => return Err(failed(error)),
+                }
+            } else {
+                let bytes = crdt.encode(field_value).map_err(failed)?;
+                crdt.block_state(field, hs_priority, &bytes)
+                    .map_err(failed)?
+            };
+        // Older registers may contain a wire document. Only the document
+        // at this priority can distinguish it from a legitimate field map
+        // that happens to look like an envelope.
+        if state.kind == ValueKind::Lww
+            && field.kind.is_relation()
+            && state.priority == hs_priority
+            && state.value != seed.value
+            && crdt
+                .block_state(field, hs_priority, &state.value)
+                .is_ok_and(|part| part.value == seed.value)
+        {
+            *state = seed;
+            return Ok((true, true));
+        }
         let seeded = crdt
             .merge(state, seed)
             .ok_or_else(|| MergeError::MergeFailed("malformed register state".into()))?
@@ -172,9 +208,15 @@ where
         reads: &mut super::block_reads::BlockReads,
     ) -> std::result::Result<FieldMergeResult, MergeError> {
         let failed = |error: crdt::FieldCrdtError| MergeError::MergeFailed(error.to_string());
-        let incoming = crdt
-            .block_state(field, delta.priority, delta.data)
-            .map_err(failed)?;
+        let incoming = match crate::collection::value::replay_block_state(crdt, field, delta) {
+            Ok(state) => state,
+            Err(error @ crdt::FieldCrdtError::Decode { .. })
+                if crdt.ctype() == schema::CType::LwwRegister =>
+            {
+                return Err(MergeError::BlockDecode(error.to_string()));
+            }
+            Err(error) => return Err(failed(error)),
+        };
         let start = StoredField {
             name: incoming.name.clone(),
             kind: incoming.kind,
@@ -183,6 +225,32 @@ where
         };
         let register = Register::new(delta.collection_version_id, doc_id_str, &field.name);
         let mut state = register.read(datastore, start.clone()).await?;
+        // Older LWW registers hold the wire spelling. Normalize it before
+        // comparing with either the document seed or the peer's block.
+        let mut repaired = false;
+        if state.kind == ValueKind::Lww
+            && !field.kind.is_relation()
+            && !state.value.is_empty()
+            && state.priority >= incoming.priority
+        {
+            match crdt.block_state(field, state.priority, &state.value) {
+                Ok(canonical) => {
+                    repaired = state.value != canonical.value;
+                    state = canonical;
+                }
+                Err(error @ crdt::FieldCrdtError::Decode { .. }) => {
+                    let value = crdt
+                        .materialize(state.part())
+                        .ok_or_else(|| failed(error))?;
+                    let canonical =
+                        crdt::field::LwwField::stored(field.name.clone(), state.priority, &value)
+                            .map_err(failed)?;
+                    repaired = state.value != canonical.value;
+                    state = canonical;
+                }
+                Err(error) => return Err(failed(error)),
+            }
+        }
         let (doc_exists, seeded) = self
             .reseed_from_document(
                 headstore,
@@ -206,12 +274,15 @@ where
             .merge(&mut state, incoming)
             .ok_or_else(|| MergeError::MergeFailed("malformed register state".into()))?
             .was_applied();
-        if applied || seeded {
+        if applied || seeded || repaired {
             register.write(datastore, &state).await?;
         }
-        let value = crdt.materialize(state.part()).ok_or_else(|| {
-            MergeError::BlockDecode(format!("undecodable state of field {}", field.name))
-        })?;
+        let value = state
+            .part()
+            .materialize_for(crdt, crdt::stored::PartSchema::Field(field))
+            .ok_or_else(|| {
+                MergeError::BlockDecode(format!("undecodable state of field {}", field.name))
+            })?;
         Ok(FieldMergeResult {
             applied,
             value: Some(value),

@@ -2518,7 +2518,7 @@ impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
         _resource: &str,
     ) -> Option<db::GenesisReadAccess> {
         (collection == "ProjectedPeerDoc")
-            .then_some(db::GenesisReadAccess::AddressedBy("addressee"))
+            .then(|| db::GenesisReadAccess::AddressedBy("addressee".to_owned()))
     }
 
     async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {

@@ -125,6 +125,8 @@ pub struct NodeSpec {
     /// not the default.
     pub max_txn_retries: Option<u32>,
     pub deferred_index_sweep: Option<Duration>,
+    /// The orphan block sweep schedule, if on.
+    pub orphan_sweep: Option<db::block::orphan_gc::OrphanSweepConfig>,
     /// The bytes the node's vector indexes may keep in memory between
     /// searches, if not the default.
     pub vector_memory_budget: Option<u64>,
@@ -721,6 +723,7 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         || spec.refused_reads.is_some()
         || write_validator.is_some()
         || spec.merge_hold.is_some()
+        || spec.orphan_sweep.is_some()
     {
         builder = pinc_transport(builder, spec, listen);
     }
@@ -931,6 +934,9 @@ fn pinc_transport(
     };
     if let Some(depth) = spec.max_merge_depth {
         config.max_merge_depth = depth;
+    }
+    if let Some(sweep) = spec.orphan_sweep {
+        config.orphan_sweep = sweep;
     }
     if let Some(limits) = &spec.admission {
         config.sync.max_pending_dags = limits.max_pending_dags;

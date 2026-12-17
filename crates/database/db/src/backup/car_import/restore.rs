@@ -431,6 +431,13 @@ impl Restore {
             }
             Record::Doc(doc) => {
                 self.body().await?;
+                for head in &doc.heads {
+                    if self.awaited.contains_key(head)
+                        || (self.pending_heads.contains(head) && !self.holds(head).await?)
+                    {
+                        return Err(BackupError::RepeatedHead(*head).into());
+                    }
+                }
                 let created = self.created(&doc.genesis).await?;
                 self.span = Some(Span {
                     collection_id: doc.collection_id.to_string(),
@@ -444,6 +451,13 @@ impl Restore {
                 self.body().await?;
                 if !self.branchable.contains(&coll.collection_id) {
                     return Err(BackupError::ForeignCollectionRecord(coll.collection_id).into());
+                }
+                for head in &coll.heads {
+                    if self.awaited.contains_key(head)
+                        || (self.pending_heads.contains(head) && !self.holds(head).await?)
+                    {
+                        return Err(BackupError::RepeatedHead(*head).into());
+                    }
                 }
                 self.span = Some(Span {
                     collection_id: coll.collection_id.to_string(),
@@ -477,10 +491,11 @@ impl Restore {
     }
 
     /// Whether the document whose genesis is `genesis` is one this backup
-    /// creates: the node has not merged it, or an earlier run of this
-    /// import created it. Its genesis is marked created in the next store
-    /// write, before any of its blocks is stored, so a run cut short after
-    /// storing them still knows the document as this backup's.
+    /// creates: the node has not merged it and no other caller holds its
+    /// genesis mark, or an earlier run of this import created it for this
+    /// caller. Its genesis is marked created in the next store write, before
+    /// any of its blocks is stored, so a run cut short after storing them
+    /// still knows the document as this backup's.
     async fn created(&mut self, genesis: &Cid) -> crate::Result<bool> {
         let held = self
             .blockstore
@@ -491,10 +506,14 @@ impl Restore {
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
         if !held {
-            self.marks.push(record::genesis_mark(&header, genesis));
+            let mark = record::genesis_mark(&header, genesis);
+            if record::held_by_other(&self.database, &mark, &self.caller).await? {
+                return Ok(false);
+            }
+            self.marks.push(mark);
             return Ok(true);
         }
-        record::has_genesis_mark(&self.database, &header, genesis).await
+        record::has_genesis_mark(&self.database, &header, genesis, &self.caller).await
     }
 
     /// A block, checked against its signature and held for its stage.
@@ -631,7 +650,17 @@ impl Restore {
             .collect();
         state::name_policies(&self.caller, &self.database, &versions).await?;
         state::mark_branchable(&self.caller, &self.database, &versions).await?;
-        state::activate(&self.caller, &self.database, &self.context, &versions).await
+        let header = self
+            .header
+            .ok_or(BackupError::Archive(car::Error::NotABackup))?;
+        state::activate(
+            &self.caller,
+            &self.database,
+            header,
+            &self.context,
+            &versions,
+        )
+        .await
     }
 
     /// Ends the prelude and the lenses, if they have not ended: the lens
@@ -768,7 +797,8 @@ impl Restore {
 
     /// Writes what is held, in one transaction that checks the caller may
     /// still import: the encryption blocks, the marks of what this backup
-    /// created, and each block the node does not hold yet, pending
+    /// created (leaving a mark another caller holds unchanged), and each
+    /// block the node does not hold yet, pending
     /// (`defra.backup.car.import.local`). A block the node holds unmerged
     /// and untagged, a peer's fetch, is tagged pending, its age kept, since
     /// this import needs it; a merged one, or one already pending, is left
@@ -801,8 +831,14 @@ impl Restore {
                         encstore.set(&cid.to_bytes(), bytes).await?;
                     }
                     let systemstore = txn.systemstore()?;
+                    let mark_value = record::caller_value(&caller);
                     for mark in marks.iter() {
-                        systemstore.set(mark, &[]).await?;
+                        if let Some(held) = systemstore.get(mark).await? {
+                            if held.as_ref() != mark_value.as_slice() {
+                                continue;
+                            }
+                        }
+                        systemstore.set(mark, &mark_value).await?;
                     }
                     let blockstore = txn.blockstore()?;
                     let now = now_unix();

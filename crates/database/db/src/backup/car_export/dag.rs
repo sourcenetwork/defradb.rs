@@ -257,7 +257,7 @@ pub(super) async fn plan_collection(
                 return Err(BackupError::MissingBlock(*signature).into());
             }
         }
-        purged.before(&held.recorded).await?;
+        purged.before(&held.recorded, output, gate).await?;
         if frontier.expand(blocks, priority, &held).await?.is_err() {
             return check_unordered(blocks, heads, purged, output, gate).await;
         }
@@ -286,7 +286,9 @@ async fn check_unordered(
         if read.is_multiple_of(WALK_SLICE) {
             page(output, gate).await?;
         }
-        purged.before(&recorded(blocks, &cid).await?).await?;
+        purged
+            .before(&recorded(blocks, &cid).await?, output, gate)
+            .await?;
     }
     Ok(CollectionHistory::Unordered)
 }
@@ -454,15 +456,26 @@ impl<'export> PurgedHistory<'export> {
     /// The blocks a collection block records that are not written yet: its
     /// encryption block and the purged history its links reach, each after
     /// the blocks it names, with their bytes. A block the node does not hold
-    /// is refused.
-    pub async fn before(&mut self, recorded: &Recorded) -> crate::Result<Vec<(Cid, Bytes)>> {
+    /// is refused. Every [`WALK_SLICE`] blocks it reads it passes `gate` and
+    /// stops once the caller is gone.
+    pub async fn before(
+        &mut self,
+        recorded: &Recorded,
+        output: &Output,
+        gate: Option<&dyn ExportGate>,
+    ) -> Result<Vec<(Cid, Bytes)>, Stop> {
         self.keys |= recorded.encryption.is_some();
         let mut order = Vec::new();
         let mut stack: Vec<Open> = Vec::new();
+        let mut read = 0usize;
         for root in recorded.encryption.iter().chain(&recorded.links) {
             if !self.wanted(root, &stack).await? {
                 continue;
             }
+            if read.is_multiple_of(WALK_SLICE) {
+                page(output, gate).await?;
+            }
+            read += 1;
             let (bytes, children) = self.read(root).await?;
             stack.push((*root, bytes, children, 0));
             while let Some((_, _, children, next)) = stack.last_mut() {
@@ -470,6 +483,10 @@ impl<'export> PurgedHistory<'export> {
                     Some(child) => {
                         *next += 1;
                         if self.wanted(&child, &stack).await? {
+                            if read.is_multiple_of(WALK_SLICE) {
+                                page(output, gate).await?;
+                            }
+                            read += 1;
                             let (bytes, children) = self.read(&child).await?;
                             stack.push((child, bytes, children, 0));
                         }

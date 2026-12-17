@@ -522,7 +522,26 @@ impl Restore {
     ) -> std::result::Result<(), Failure> {
         let fail = |error: crate::Error| Failure { place, error };
         let doc_id = match &span.genesis {
-            Some(genesis) => self.doc_id(genesis).await.map_err(fail)?,
+            Some(genesis) => {
+                let doc_id = self.doc_id(genesis).await.map_err(fail)?;
+                // The genesis mark just flushed may have been left for another
+                // caller: this import cannot then claim the document or mark
+                // its DocID, and merges it as a document the node already
+                // holds.
+                if span.created {
+                    let header = self
+                        .header
+                        .ok_or(BackupError::Archive(car::Error::NotABackup))
+                        .map_err(|error| fail(error.into()))?;
+                    if !record::has_genesis_mark(&self.database, &header, genesis, &self.caller)
+                        .await
+                        .map_err(fail)?
+                    {
+                        span.created = false;
+                    }
+                }
+                doc_id
+            }
             None => String::new(),
         };
         // Stage the document's created mark only once a head that can
