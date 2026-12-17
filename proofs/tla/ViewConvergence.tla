@@ -104,6 +104,9 @@
 \*    ("Included"): no drain is owed for a head whose history already has a
 \*    version with the maintainer's own root, since that head's writer held
 \*    the maintainer's writes. This is exact only under "Heads".
+\*    Fix 8 below now stops this too, as the drain owed writes nothing; the
+\*    exception stays to spare a drain whose answer is already known, and
+\*    Red_AdmitAnyRoot removes both.
 \*
 \* 7. A refresh (RefreshRule). A refresh that always writes its own version
 \*    lets a maintainer holding fewer writes than the head it serves write its
@@ -112,6 +115,13 @@
 \*    on CID, so every node serves an output missing writes a maintainer holds
 \*    (Red_RefreshOverwrites). Fix ("Included"): a refresh whose root is
 \*    already in a current head's history writes nothing.
+\*
+\* 8. A late drain (DrainRule). A drain owed before a head that already
+\*    includes the maintainer's changes arrived writes the maintainer's older
+\*    members again on its last version. That version ties the head and can
+\*    win on CID, so every node serves output missing a change for a round
+\*    trip (Red_LateDrain). Fix ("Included"): the drain writes nothing when a
+\*    current head's history already has its root, as a refresh does.
 \*
 \* Under head-hash leaves the cases behind fixes 1 and 3 do not arise within
 \* these bounds, since they need a root to come back; their REDs run under
@@ -195,6 +205,10 @@ CONSTANTS Scope
 \* refresh); "Included" (the fix: a refresh whose root a current head's
 \* history already has writes nothing); "Always" (RED: it writes anyway).
 CONSTANTS RefreshRule
+\* What a drain of a view that is not All scope writes when no head has its
+\* root: "Included" (the fix: nothing, when a current head's history already
+\* has a version with that root); "Always" (RED: it writes its own version).
+CONSTANTS DrainRule
 \* "Merge" (#3647 now): a drain whose root matches a head still writes a merge
 \* over every competing head it can list (reusing the matching head's items);
 \* "Drop" (#3647 as first written): it writes nothing, and a stale head is
@@ -452,9 +466,14 @@ Run(n, covered) ==
         ELSE Record(n, V(r, P))
 
 \* The drain of maintainer n, once something is owed. For an All-scope view
-\* this is the refresh that follows a change of n's documents.
+\* this is the refresh that follows a change of n's documents. Under the fix
+\* a drain, like a refresh, writes nothing when a current head's history
+\* already has its root: a drain owed before such a head arrived would
+\* otherwise write n's older members again on n's last version (a late
+\* drain), which can tie that head and win on CID.
 Drain(n) == /\ owed[n]
-            /\ Run(n, Scope = "All" /\ RefreshRule # "Always")
+            /\ Run(n, IF Scope = "All" THEN RefreshRule # "Always"
+                      ELSE DrainRule = "Included")
 
 \* A user's refresh on maintainer n, at any time, with nothing owed.
 Refresh(n) == /\ RefreshRule # "None"
@@ -575,6 +594,15 @@ EquivalentNotSplit == \A n \in Nodes : Judged(heads[n]) = TrulySplit(heads[n])
 \* with the headers it has when a version arrives, so it can keep one longer.
 CoveredNeverKept == \A n \in Nodes \ ShortWalk :
   ~\E h, o \in heads[n] : CovBy(n, h, o, "Branch")
+
+\* A node never serves a late drain: a version whose members an earlier
+\* version in another head's history already has, written on that version or
+\* below it. Nodes missing headers (ShortWalk) can still write one, as their
+\* walk cannot find the earlier version.
+LateNeverServed == \A n \in Nodes \ ShortWalk : ~\E o \in heads[n] :
+  /\ o # Served(n) /\ Served(n).root # o.root
+  /\ \E a \in AncAt(n, o) : /\ a.root = Served(n).root
+                            /\ Served(n).par \subseteq ({a} \cup AncAt(n, a))
 
 \* The covered-head rule never removes the head a node serves: a version
 \* covers another only if it beats it, and the served head beats every head,
