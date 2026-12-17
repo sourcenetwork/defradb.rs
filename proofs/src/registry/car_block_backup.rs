@@ -116,4 +116,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        family: "CAR block backup",
+        name: "step_inv / run_stop_exists / final_order / checkpoint_good_of_walk / segment_walk_emits_band / Bands.emit_asc / Bands.emit_exact: one collection-history walk step keeps its invariants and a stopped walk pops every reachable block once, highest key first; a checkpoint's frontier reaches exactly the reachable blocks at or below its top; a segment walk from a checkpoint down to the next checkpoint's top emits that band oldest first, each block once; and emitting the bands from the lowest up covers every reachable block once, oldest first",
+        axis: Lean,
+        anchor: "crates/database/db/src/backup/car_export/dag.rs Frontier::hold, Frontier::top, Frontier::pop, Frontier::expand, segment_blocks, plan_collection, segment; crates/database/db/src/backup/car_export/run.rs write_collections",
+        model_ref: "BackupCollectionSegments (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];

@@ -18,23 +18,41 @@ use crate::stored::{Part, StoredField, ValueKind};
 /// digest of its priority, parents and edits ([`json_crdt::block_id`]).
 pub struct JsonField;
 
-/// A value as JSON, `None` when nil.
-fn json_of(value: Option<&NormalValue>) -> Option<Value> {
-    let value = value.filter(|value| !value.is_nil())?;
-    match value.as_json() {
-        Some(json) => Some(json.clone()),
-        None => document::encoding::normal_value_to_json(value).ok(),
-    }
+/// Measure native values before copying them. Only an absent or nil value
+/// means absence: a conversion error must never become a delete.
+fn json_of_checked(value: Option<&NormalValue>) -> crate::Result<Option<Value>> {
+    let Some(value) = value.filter(|value| !value.is_nil()) else {
+        return Ok(None);
+    };
+    check_depth(value)?;
+    Ok(Some(document::encoding::normal_value_to_json(value)?))
+}
+
+/// Refuse a native value whose encoded containers are deeper than
+/// [`json_crdt::MAX_JSON_PATH_DEPTH`], measured by reference so nothing is
+/// copied before the refusal can happen.
+fn check_depth(value: &NormalValue) -> crate::Result<()> {
+    document::encoding::check_value_depth(value).map_err(|error| match error {
+        document::Error::JsonDepthTooDeep { depth, limit } => {
+            FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { depth, limit })
+        }
+        error => FieldCrdtError::Stored(error),
+    })
 }
 
 fn normal(value: Option<Value>) -> NormalValue {
     value.map_or(NormalValue::Null, NormalValue::Json)
 }
 
-fn decode_error(field: &FieldDescription, error: impl std::fmt::Display) -> FieldCrdtError {
-    FieldCrdtError::Decode {
-        field: field.name.clone(),
-        message: error.to_string(),
+fn decode_error(field: &FieldDescription, error: defra_core::Error) -> FieldCrdtError {
+    match error {
+        // A peer's block may carry a path deeper than the CRDT admits; the
+        // merge admission needs the typed error to refuse the block.
+        defra_core::Error::JsonPathTooDeep { .. } => FieldCrdtError::Core(error),
+        error => FieldCrdtError::Decode {
+            field: field.name.clone(),
+            message: error.to_string(),
+        },
     }
 }
 
@@ -155,10 +173,14 @@ fn deep_set(path: &mut Vec<String>, current: Option<&Value>, value: &Value, ops:
 /// past of another, so an edit does not remove what the same block wrote
 /// below it, and a value the block wrote above it races the map the edit
 /// implies. Read in order, the edit replaces what is at and below `path`
-/// and makes each path above it a map: the earlier ops at or below `path`
-/// are dropped, and a value above it becomes a map.
-fn settle_earlier(ops: &mut Vec<JsonOp>, path: &[String]) {
+/// and makes each path above it a map, except that a delete never converts
+/// an ancestor scalar into a map.
+fn settle_earlier(ops: &mut Vec<JsonOp>, edit: &JsonOp) {
+    let path = &edit.path;
     ops.retain(|op| !op.path.starts_with(path));
+    if edit.edit == JsonEdit::Delete {
+        return;
+    }
     for op in ops.iter_mut() {
         if path.starts_with(&op.path) && matches!(op.edit, JsonEdit::Set(_)) {
             op.edit = JsonEdit::Map;
@@ -166,12 +188,34 @@ fn settle_earlier(ops: &mut Vec<JsonOp>, path: &[String]) {
     }
 }
 
-/// What `frontier` reads as once a local block carrying `ops` lands on it.
+/// Where a local block carrying `ops` would land differently from `read`.
 /// The block's priority is above every stored edit's.
-fn landed(frontier: &Frontier, ops: &[JsonOp]) -> Option<Value> {
+fn landing_mismatch(
+    frontier: &Frontier,
+    ops: &[JsonOp],
+    read: Option<&Value>,
+) -> crate::Result<Option<json_crdt::Path>> {
     let mut landed = frontier.clone();
     landed.compose(frontier.local_delta(ops, &[], u64::MAX));
-    landed.materialize()
+    let mut path = Vec::new();
+    match landed.materialize_with_path(&mut path) {
+        Ok(value) => Ok(mismatch(value.as_ref(), read)),
+        Err(defra_core::Error::JsonPathTooDeep { .. }) => {
+            // The preview exposed a hidden legacy branch. Every ancestor
+            // of the stopping path was a map, so repair at the first one
+            // that isn't also a map in the bounded value the writer read.
+            let mut at = read;
+            for (depth, key) in path.iter().enumerate() {
+                let Some(map) = at.and_then(Value::as_object) else {
+                    path.truncate(depth);
+                    break;
+                };
+                at = map.get(key);
+            }
+            Ok(Some(path))
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The shallowest path where `landed` and `read` differ other than in what
@@ -195,7 +239,14 @@ fn mismatch(landed: Option<&Value>, read: Option<&Value>) -> Option<Vec<String>>
 /// its leaves. Each op is read against the value the ones before it left.
 fn block_ops(current: Option<&Value>, op: &FieldOp) -> crate::Result<Vec<JsonOp>> {
     let edits = match op {
-        FieldOp::Set(value) => return Ok(json_crdt::diff(current, json_of(Some(value)).as_ref())),
+        FieldOp::Set(value) => {
+            // A whole-field set's diff is as deep as the value it replaces, so
+            // bound the value before cloning it and walking it in `diff`.
+            let value = json_of_checked(Some(value))?;
+            // The diff's ops are never deeper than the value it read, which
+            // `json_of_checked` has already bounded.
+            return Ok(json_crdt::diff(current, value.as_ref()));
+        }
         FieldOp::Paths(edits) => edits,
         op => {
             return Err(FieldCrdtError::UnsupportedOp {
@@ -207,15 +258,20 @@ fn block_ops(current: Option<&Value>, op: &FieldOp) -> crate::Result<Vec<JsonOp>
     let mut working = current.cloned();
     let mut ops: Vec<JsonOp> = Vec::with_capacity(edits.len());
     for edit in edits {
-        settle_earlier(&mut ops, &edit.path);
+        json_crdt::check_path_depths(std::slice::from_ref(edit)).map_err(FieldCrdtError::Core)?;
+        settle_earlier(&mut ops, edit);
         let start = ops.len();
         match &edit.edit {
             JsonEdit::Set(value) => {
+                // The path plus the value is the depth `check_path_depths`
+                // above already read, so `deep_set` cannot recurse past it.
                 let at = value_at(working.as_ref(), &edit.path);
                 deep_set(&mut edit.path.clone(), at, value, &mut ops);
             }
             _ => ops.push(edit.clone()),
         }
+        // `deep_set` and `settle_earlier` only emit ops no deeper than the edit
+        // checked above, so the expansion needs no second walk.
         apply_ops(&mut working, &ops[start..]);
     }
     Ok(ops)
@@ -236,6 +292,35 @@ impl JsonField {
         }
         Ok(frontier(field, state)?.conflicts())
     }
+
+    /// Replay history with a document's published blocks distinguished from
+    /// blocks only in the cache. Only the former can predate depth admission.
+    pub fn replay_recorded(
+        field: &FieldDescription,
+        history: &[TaggedBlock],
+        recorded: &json_crdt::RecordedBlock<'_>,
+    ) -> crate::Result<Option<StoredField>> {
+        let Some(priority) = history.iter().map(|block| block.priority).max() else {
+            return Ok(None);
+        };
+        let blocks = history
+            .iter()
+            .map(|block| ReplayBlock {
+                cid: block.cid.clone(),
+                parents: block.parents.clone(),
+                priority: block.priority,
+                data: block.data.clone(),
+            })
+            .collect();
+        let frontier = json_crdt::replay(blocks, recorded).map_err(|error| match error {
+            defra_core::Error::JsonPathTooDeep { .. } => FieldCrdtError::Core(error),
+            error => FieldCrdtError::History {
+                field: field.name.clone(),
+                message: error.to_string(),
+            },
+        })?;
+        stored(&field.name, priority, &frontier).map(Some)
+    }
 }
 
 impl FieldCrdt for JsonField {
@@ -250,6 +335,7 @@ impl FieldCrdt for JsonField {
     /// A written value replaces the field's, as the diff from the stored one
     /// once the write reads it ([`TaggedCrdt::write_data`]).
     fn op(&self, input: NormalValue, _creating: bool) -> crate::Result<FieldOp> {
+        check_depth(&input)?;
         Ok(FieldOp::Set(input))
     }
 
@@ -259,7 +345,7 @@ impl FieldCrdt for JsonField {
         match op {
             FieldOp::Set(value) => Ok(FieldOp::Paths(vec![JsonOp {
                 path: Vec::new(),
-                edit: JsonEdit::Set(json_of(Some(&value)).unwrap_or(Value::Null)),
+                edit: JsonEdit::Set(json_of_checked(Some(&value))?.unwrap_or(Value::Null)),
             }])),
             op @ FieldOp::Paths(_) => Ok(op),
             op => Err(FieldCrdtError::UnsupportedOp {
@@ -275,7 +361,12 @@ impl FieldCrdt for JsonField {
         current: Option<&NormalValue>,
         op: &FieldOp,
     ) -> crate::Result<NormalValue> {
-        let mut value = json_of(current);
+        if let (Some(NormalValue::UnrenderableJson(_)), FieldOp::Set(replacement)) = (current, op) {
+            return json_of_checked(Some(replacement)).map(normal);
+        }
+        // A stored value may be a native JSON one, which must be measured
+        // before the copy.
+        let mut value = json_of_checked(current)?;
         let ops = block_ops(value.as_ref(), op)?;
         apply_ops(&mut value, &ops);
         Ok(normal(value))
@@ -312,7 +403,8 @@ impl FieldCrdt for JsonField {
 
     /// The edits that write `data` over an absent field.
     fn encode(&self, data: &NormalValue) -> crate::Result<Vec<u8>> {
-        encode_ops(&json_crdt::diff(None, json_of(Some(data)).as_ref()))
+        let value = json_of_checked(Some(data))?;
+        encode_ops(&json_crdt::diff(None, value.as_ref()))
     }
 
     /// The value a block's edits make of an absent field.
@@ -340,7 +432,8 @@ impl FieldCrdt for JsonField {
         priority: u64,
         value: &NormalValue,
     ) -> crate::Result<StoredField> {
-        let ops = json_crdt::diff(None, json_of(Some(value)).as_ref());
+        let json = json_of_checked(Some(value))?;
+        let ops = json_crdt::diff(None, json.as_ref());
         let data = encode_ops(&ops)?;
         let frontier = Frontier::default().local_delta(
             &ops,
@@ -350,6 +443,15 @@ impl FieldCrdt for JsonField {
         stored(&field.name, priority, &frontier)
     }
 
+    /// Storage accepts older frontier metadata. The value's depth is checked
+    /// when resolving its visible edits, independently of state decoding.
+    fn state_is_valid(&self, state: Part<'_>) -> bool {
+        if state.kind != ValueKind::Json {
+            return false;
+        }
+        state.value.is_empty() || Frontier::decode(state.value).is_ok()
+    }
+
     fn materialize(&self, state: Part<'_>) -> Option<NormalValue> {
         if state.kind != ValueKind::Json {
             return None;
@@ -357,7 +459,14 @@ impl FieldCrdt for JsonField {
         if state.value.is_empty() {
             return Some(NormalValue::Null);
         }
-        Some(normal(Frontier::decode(state.value).ok()?.materialize()))
+        let frontier = Frontier::decode(state.value).ok()?;
+        match frontier.materialize() {
+            Ok(value) => Some(normal(value)),
+            Err(defra_core::Error::JsonPathTooDeep { .. }) => {
+                Some(NormalValue::UnrenderableJson(state.value.into()))
+            }
+            Err(_) => None,
+        }
     }
 
     /// Operands compose: the later drops what it removes and adds its
@@ -410,7 +519,25 @@ impl TaggedCrdt for JsonField {
         nonce: i64,
     ) -> crate::Result<Vec<u8>> {
         let frontier = frontier(field, state)?;
-        let current = frontier.materialize();
+        let current = match frontier.materialize() {
+            Ok(value) => value,
+            Err(defra_core::Error::JsonPathTooDeep { .. }) => {
+                // Only an explicit assignment supersedes the entire old subtree.
+                // A named `set` is a patch and must not drop untouched keys.
+                let FieldOp::Set(replacement) = op else {
+                    return Err(document::Error::StoredJsonTooDeep.into());
+                };
+                let ops = match json_of_checked(Some(replacement))? {
+                    Some(value) => json_crdt::diff(None, Some(&value)),
+                    None => vec![JsonOp {
+                        path: Vec::new(),
+                        edit: JsonEdit::Delete,
+                    }],
+                };
+                return encode_write(nonce, &ops);
+            }
+            Err(error) => return Err(error.into()),
+        };
         let mut ops = block_ops(current.as_ref(), op)?;
         let mut read = current;
         apply_ops(&mut read, &ops);
@@ -418,7 +545,7 @@ impl TaggedCrdt for JsonField {
         // it, which the write cannot see: a delete of that set takes the map
         // with it. Where the ops do not land as the write reads, the write
         // rewrites that subtree whole, which anchors the map.
-        while let Some(path) = mismatch(landed(&frontier, &ops).as_ref(), read.as_ref()) {
+        while let Some(path) = landing_mismatch(&frontier, &ops, read.as_ref())? {
             ops.retain(|op| !op.path.starts_with(&path));
             match value_at(read.as_ref(), &path) {
                 Some(value) => ops.extend(json_crdt::diff(None, Some(value)).into_iter().map(
@@ -433,6 +560,7 @@ impl TaggedCrdt for JsonField {
                 }),
             }
         }
+        // A write's paths are bounded where encode builds them.
         encode_write(nonce, &ops)
     }
 
@@ -457,23 +585,7 @@ impl TaggedCrdt for JsonField {
         field: &FieldDescription,
         history: &[TaggedBlock],
     ) -> crate::Result<Option<StoredField>> {
-        let Some(priority) = history.iter().map(|block| block.priority).max() else {
-            return Ok(None);
-        };
-        let blocks = history
-            .iter()
-            .map(|block| ReplayBlock {
-                cid: block.cid.clone(),
-                parents: block.parents.clone(),
-                priority: block.priority,
-                data: block.data.clone(),
-            })
-            .collect();
-        let frontier = json_crdt::replay(blocks).map_err(|error| FieldCrdtError::History {
-            field: field.name.clone(),
-            message: error.to_string(),
-        })?;
-        stored(&field.name, priority, &frontier).map(Some)
+        Self::replay_recorded(field, history, &|_| false)
     }
 
     fn settle(&self, state: &mut StoredField) -> Option<()> {
