@@ -451,7 +451,13 @@ where
             .map_err(MergeError::Database)?;
             let collections = std::sync::Arc::clone(&self.db.collections);
             let cache_result_for_commit = cache_result.clone();
-            txn.on_commit(OnCommit::Ordered(Box::new(move || {
+            let lensed = schema
+                .previous_version
+                .as_ref()
+                .is_some_and(|source| source.transform.is_some());
+            // Awaited by the commit: a write right after it reads a lens this
+            // version brings from this cache.
+            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                 collections.rcu(|old| {
                     // Never displace an active chunk collection version in the runtime
                     // cache with an inactive synced embedding-switch version: activation
@@ -474,6 +480,11 @@ where
                         offered == crate::collection::Cached::Taken,
                         std::sync::atomic::Ordering::Release,
                     );
+                    // A transform on a version the cache does not hold still
+                    // puts a lens in the history of the one it does.
+                    if lensed {
+                        cache.note_lens(collection.collection_id());
+                    }
                     cache
                 });
             })))

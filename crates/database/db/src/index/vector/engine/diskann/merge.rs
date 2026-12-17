@@ -225,7 +225,8 @@ where
             let Some(node) = self.store().get_node(id).await? else {
                 continue;
             };
-            if node.deleted {
+            // No vector to place: a document that no longer holds one.
+            if node.deleted || node.vector.is_empty() {
                 continue;
             }
             let mut code = vec![0u8; pq.code_len()];

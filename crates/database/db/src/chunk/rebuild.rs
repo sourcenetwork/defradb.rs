@@ -169,7 +169,8 @@ fn chunk_collection(
         chunks_col.schema(),
         chunks_col.crdts(),
     )
-    .map_err(failed)?;
+    .map_err(failed)?
+    .over_collection(&chunks_col);
     ChunkCollection::new(
         chunks_col,
         datastore.clone(),

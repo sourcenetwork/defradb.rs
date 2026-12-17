@@ -112,6 +112,7 @@ impl ReindexPage {
             systemstore,
             self.collection.name(),
             &self.collection,
+            true,
         )
         .await?;
         let indexes: Vec<_> = collection
@@ -125,7 +126,8 @@ impl ReindexPage {
             collection.schema(),
             &indexes,
             collection.crdts(),
-        )?;
+        )?
+        .over_collection(&collection);
         let mut deferred: Vec<u32> = indexes
             .iter()
             .filter(|index| manager.is_deferred(index, collection.schema()))

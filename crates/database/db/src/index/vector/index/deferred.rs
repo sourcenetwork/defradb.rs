@@ -109,6 +109,7 @@ impl VectorIndex {
 
     pub(super) fn store<'txn, T>(&self, txn: &'txn mut T) -> KvNodeStore<'txn, T> {
         KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH)
+            .reading_documents(self.vector_field.clone())
     }
 
     /// Records a pending write of `entry`'s node.

@@ -89,18 +89,23 @@ impl DB {
         let collection_name = dst_col.name.clone();
         let dest_version_id = dst_col.version_id.clone();
 
-        if !collection_name.is_empty() {
-            let cached_collection = crate::collection::Collection::load_index_actions(
-                dst_col.clone(),
-                &txn.systemstore()?,
+        let cached_collection = if collection_name.is_empty() {
+            None
+        } else {
+            Some(
+                crate::collection::Collection::load_index_actions(
+                    dst_col.clone(),
+                    &txn.systemstore()?,
+                )
+                .await?,
             )
-            .await?;
-            let collections = std::sync::Arc::clone(&self.collections);
-            let collection_name = collection_name.clone();
-            let dest_version_id = dest_version_id.clone();
-            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-                collections.rcu(|old| {
-                    let mut cache = old.clone();
+        };
+        let collections = std::sync::Arc::clone(&self.collections);
+        let collection_id = dst_col.collection_id.clone();
+        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+            collections.rcu(|old| {
+                let mut cache = old.clone();
+                if let Some(cached_collection) = &cached_collection {
                     let matches_dest = cache
                         .get(collection_name.as_str())
                         .is_some_and(|cached| cached.schema().version_id == dest_version_id);
@@ -113,10 +118,13 @@ impl DB {
                             ),
                         );
                     }
-                    cache
-                });
-            })))?;
-        }
+                }
+                // The destination may be an earlier version than the cached
+                // one: a transform anywhere in the history puts a lens in it.
+                cache.note_lens(&collection_id);
+                cache
+            });
+        })))?;
         txn.commit().await?;
         self.bump_migration_generation();
         self.settle_owed_reindexes_after_commit().await;
@@ -176,7 +184,11 @@ impl DB {
         )
         .await?;
         let lens = self.prepare_lens(config).await?;
-        self.stage_migration(txn, lens_store.as_ref(), lens).await
+        let outcome = self.stage_migration(txn, lens_store.as_ref(), lens).await?;
+        // Collections the transaction cached before the lens are read again
+        // from what it wrote.
+        crate::definition::patch::forget_cached_collections(txn);
+        Ok(outcome)
     }
 
     /// Check `set-migration` in `txn` against the collection of `source_version_id`

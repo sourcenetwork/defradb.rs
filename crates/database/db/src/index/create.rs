@@ -437,7 +437,8 @@ impl DB {
                 collection.schema().resolved_root_id(),
                 collection.schema(),
                 collection.crdts(),
-            )?;
+            )?
+            .over_collection(collection);
             let index = manager
                 .create_index_of_kind(
                     &datastore,
