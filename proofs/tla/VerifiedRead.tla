@@ -1,4 +1,7 @@
 ---- MODULE VerifiedRead ----
+\* RefreshLocal is correspondence-only here. This model does not charge
+\* elapsed time for the challenge. IdleHomeRefresh checks the missing
+\* refresh path separately in MC_IdleHomeRefresh_Red_NoLocalRefresh.cfg.
 \* The story, in plain words.
 \*
 \* A node asks Vera questions about access: who owns this document, may this

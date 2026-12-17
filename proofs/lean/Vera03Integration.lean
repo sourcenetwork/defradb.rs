@@ -40,4 +40,10 @@ theorem refresh_keeps_height (height : Nat) : (refresh height).1 = height := rfl
 def trusted (known : Bool) (term : Nat) : Option Nat := if known then some term else none
 -- A read failure never turns the older schedule into trusted current terms.
 theorem unknown_terms_refused (term : Nat) : trusted false term = none := rfl
+-- HostedNode.switch keeps the receipt and address independent of trust publication.
+def settleCommitted {α β : Type} (receipt : α) (bound : β) (known : Bool) (term : Nat) :=
+  (receipt, bound, trusted known term) -- Only trust depends on the terms read.
+-- A failed read preserves both observations and withholds the schedule.
+theorem committed_survives_unreadable {α β : Type} (receipt : α) (bound : β) (term : Nat) :
+    settleCommitted receipt bound false term = (receipt, bound, none) := rfl
 end Vera03Integration

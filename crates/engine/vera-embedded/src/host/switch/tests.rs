@@ -108,3 +108,41 @@ async fn a_cancelled_switch_publishes_the_running_nodes_terms() {
     );
     host.stop().await.unwrap();
 }
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_home_terms")]
+async fn a_committed_switch_survives_unreadable_terms() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = crate::host::tests::restart::stopped_hybrid_holder(directory.path(), &edge).await;
+    host.complete_switch().await.unwrap();
+    let rpc = host.rpc().await.unwrap();
+    let address = host.consensus_addr();
+    let accepted = {
+        let slot = host.held.read().await;
+        slot.node.as_ref().unwrap().accepted_term_change().unwrap()
+    };
+    let holders = directory.path().join("term-holders.json");
+    let original = std::fs::read(&holders).unwrap();
+    host.bound.store("127.0.0.1:0".parse().unwrap());
+
+    // Return the real accepted change but interrupt publication at the terms read.
+    let receipt = host
+        .switch(HostDevice::clone, accepted, &holders, |path, node| {
+            let change = node.accepted_term_change().unwrap();
+            std::fs::write(path, b"{").unwrap();
+            Box::pin(async move { Ok(change) })
+        })
+        .await
+        .unwrap();
+    assert_eq!(receipt, accepted);
+    assert_eq!(host.consensus_addr(), address);
+    assert!(host.link.rpc().is_none());
+    assert!(host.home_trust().is_err());
+
+    std::fs::write(holders, original).unwrap();
+    host.refresh_finality_through(&rpc, 0).await.unwrap();
+    assert!(host.home_trust().is_ok());
+    assert!(host.link.rpc().is_none());
+    host.stop().await.unwrap();
+}

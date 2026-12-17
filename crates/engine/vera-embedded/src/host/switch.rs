@@ -316,16 +316,21 @@ impl HostedNode {
         // this call lets go.
         let ended = self.unless_stopped(switch(state, node)).await;
         held.switched = matches!(ended, Bounded::Done(Ok(_)));
-        let running = held.settle()?;
-        match ended {
-            Bounded::Done(Ok(value)) => Ok(value),
-            Bounded::Done(Err(source)) => Err(HostError::Switch { source, running }),
-            Bounded::Elapsed => Err(HostError::SwitchElapsed {
+        match (ended, held.settle()) {
+            (Bounded::Done(Ok(value)), publication) => {
+                if let Err(error) = publication {
+                    tracing::warn!(%error, "switch committed but accepted home terms are unavailable");
+                }
+                Ok(value)
+            }
+            (_, Err(error)) => Err(error),
+            (Bounded::Done(Err(source)), Ok(running)) => Err(HostError::Switch { source, running }),
+            (Bounded::Elapsed, Ok(running)) => Err(HostError::SwitchElapsed {
                 deadline: self.start_deadline,
                 running,
             }),
-            Bounded::Stopped => Err(HostError::NotRunning),
-            Bounded::Runtime(error) => Err(HostError::Runtime(error)),
+            (Bounded::Stopped, Ok(_)) => Err(HostError::NotRunning),
+            (Bounded::Runtime(error), Ok(_)) => Err(HostError::Runtime(error)),
         }
     }
 }
@@ -387,11 +392,11 @@ impl<'held> Settling<'held> {
         }
         let running = settle(&mut self.slot, self.target.clone(), self.switched);
         if let Some(node) = self.slot.node.as_ref().filter(|_| running) {
+            self.bound.store(node.p2p_addr());
             if let Err(error) = self.finality.refresh_from(node) {
                 self.link.close();
                 return Err(error);
             }
-            self.bound.store(node.p2p_addr());
             self.link.open(node, self.slot.device.is_backup());
         }
         Ok(running)
