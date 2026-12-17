@@ -26,8 +26,8 @@ pub struct FieldMergeResult {
     /// The custom CRDT type of a block this node lacks: the block changed
     /// nothing, and its composite parks it.
     pub(crate) parked: Option<schema::CrdtName>,
-    /// A state that lost to a different state already stored: the field keeps
-    /// the value it had. A repeat of the stored state is not superseded.
+    /// A state that lost to a different register value. Materializing that
+    /// winner may still repair the document. A repeat is not superseded.
     pub(crate) superseded: bool,
     /// The value is already in the active collection's representation, even
     /// though the block named another version. Its composite must store it
