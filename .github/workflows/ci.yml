@@ -154,13 +154,15 @@ jobs:
         with:
           script: |
             const self = 'Stop at the first failure';
+            // continue-on-error jobs: a failure there costs compile time, never the entry.
+            const tolerated = ["Share the pull request's kache"];
             const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
             const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
             for (;;) {
               try {
                 const jobs = (await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
                   ...context.repo, run_id: context.runId, attempt_number: attempt, per_page: 100,
-                })).filter((j) => j.name !== self);
+                })).filter((j) => j.name !== self && !tolerated.includes(j.name));
                 // A job waiting on its needs is not listed until they finish, so every
                 // listed job being done says nothing; Merge gate runs last, whatever failed.
                 if (jobs.some((j) => j.name === 'Merge gate' && j.status === 'completed')) return;
