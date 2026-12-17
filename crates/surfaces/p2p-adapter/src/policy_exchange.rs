@@ -131,25 +131,11 @@ where
         &self,
         bundle: db::access::exchange::PolicyBundle,
     ) -> Result<(), ExchangeError> {
-        let (db, merge) = (Arc::clone(&self.db), Arc::clone(&self.merge));
-        let policy = bundle.policy_id.clone();
+        let merge = Arc::clone(&self.merge);
         let received = workers::run_on(
             self.db.pool(),
             workers::Target::LeastLoaded,
-            move || async move {
-                let received = db.receive_policy_bundle(bundle).await?;
-                if received.stored_anything() {
-                    let policies = if received.policy_arrived {
-                        vec![policy]
-                    } else {
-                        Vec::new()
-                    };
-                    merge
-                        .release_access(&received.operations_stored, &received.created, &policies)
-                        .await;
-                }
-                Ok::<_, db::Error>(received)
-            },
+            move || async move { merge.take_in_policy_bundle(bundle).await },
         )
         .await
         .map_err(|e| ExchangeError::Local(e.to_string()))?
@@ -273,11 +259,8 @@ where
             Ok(body) => body,
             Err(e) => return refusal(format!("the bundle could not be read: {e}")),
         };
-        if !self.db.exchanged_policies().contains(&header.policy_id) {
-            return refusal(format!(
-                "policy {} is not used by this node",
-                header.policy_id
-            ));
+        if let Err(error) = self.db.check_exchanged_policy(&header.policy_id) {
+            return refusal(error.to_string());
         }
         self.askers.insert(
             (stream.peer.as_str().to_owned(), header.policy_id.clone()),

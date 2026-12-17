@@ -93,6 +93,8 @@ pub enum Error {
     #[error(transparent)]
     Relationship(Box<crate::RelationshipError>),
     #[error(transparent)]
+    Exchange(#[from] crate::access::exchange::ExchangeError),
+    #[error(transparent)]
     NodeAcp(Box<crate::NodeAcpError>),
     #[error("storage error: {0}")]
     Storage(#[from] storage::Error),

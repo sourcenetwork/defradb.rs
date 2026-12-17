@@ -10,9 +10,12 @@
 //! fork rule wherever the chain is read.
 
 mod bundle;
+mod error;
 mod intake;
+mod take_in;
 
 pub use bundle::{BundledOperation, PolicyBundle, ReceivedBundle};
+pub use error::ExchangeError;
 
 use cid::Cid;
 use storage::corekv::Store;
@@ -46,6 +49,15 @@ where
         policies.sort();
         policies.dedup();
         policies
+    }
+
+    /// Refuses a peer's bundle of `policy_id` when none of the node's
+    /// collections uses the policy: the node takes nothing of it.
+    pub fn check_exchanged_policy(&self, policy_id: &str) -> Result<()> {
+        if self.exchanged_policies().iter().any(|id| id == policy_id) {
+            return Ok(());
+        }
+        Err(ExchangeError::PolicyNotUsed(policy_id.to_owned()).into())
     }
 
     /// The IDs of the node's collections under `policy_id`.

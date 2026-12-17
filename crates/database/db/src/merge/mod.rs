@@ -15,6 +15,7 @@ pub mod push_docs_replay;
 pub mod redriven_sink;
 pub mod replication;
 pub mod replication_ack;
+pub mod schema_history;
 pub mod se;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod se_key_handle;
