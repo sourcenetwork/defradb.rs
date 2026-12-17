@@ -271,7 +271,7 @@ where
         docs.into_iter()
             .map(|(doc, identity)| {
                 let blocks = compute_document_blocks_with_access(
-                    collection.crdts(),
+                    db.crdts(),
                     &doc,
                     collection.schema(),
                     identity,
