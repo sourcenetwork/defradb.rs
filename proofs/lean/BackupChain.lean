@@ -425,73 +425,110 @@ A file holds an entry only for the documents it changed, so the chain's state
 for a document is the last entry for it along the files, in order - not the
 newest file's entry, which names only what that one file changed. A restore
 that read the newest file alone would drop every document the last incremental
-did not touch. Here `0` is "no entry": no document's head is 0. -/
+did not touch.
 
-/-- A chain's files, oldest first: each names a document's head, `0` for "no
-entry". -/
-abbrev Files := List (Nat → Nat)
+An entry is one of three things, never one value standing for two: no entry at
+all (`.none`, the file did not touch the document), a purge (`.purge`, the file
+names the document with an empty head set, because the node no longer holds
+it), or a live head (`.head n`). A purge is an entry and supersedes the head
+the files before it left, while a later file that leaves the document out
+(`.none`) keeps that purge - it did not bring the document back. -/
 
-/-- The head `files` leave the document `d` at: the last file naming it, a
-document every file passes read from the one before. -/
-def stateOf : Files → Nat → Nat
-  | [], _ => 0
+/-- What one file says about a document: nothing, a purge, or a live head. -/
+inductive Entry where
+  | none
+  | purge
+  | head (n : Nat)
+  deriving DecidableEq, Repr
+
+/-- A chain's files, oldest first: each maps a document to its entry for it. -/
+abbrev Files := List (Nat → Entry)
+
+/-- The entry `files` leave the document `d` at: the last file that names it
+(non-`.none`), an earlier file's entry standing while every later file leaves
+`d` out. -/
+def stateOf : Files → Nat → Entry
+  | [], _ => .none
   -- The last file naming it wins, so the newest entry is read from the end: a
   -- file the rest leaves unnamed is the one the state takes.
-  | file :: rest, d => if stateOf rest d = 0 then file d else stateOf rest d
+  | file :: rest, d =>
+    match stateOf rest d with
+    | .none => file d
+    | e => e
 
-@[simp] theorem stateOf_nil (d : Nat) : stateOf [] d = 0 := rfl
+@[simp] theorem stateOf_nil (d : Nat) : stateOf [] d = .none := rfl
 
 /-- A later file's entry supersedes an earlier one's: once a file after the
 first names the document, the first's entry is not the state. -/
-theorem state_keeps_later (d : Nat) (file : Nat → Nat) (rest : Files)
-    (hlater : stateOf rest d ≠ 0) :
+theorem state_keeps_later (d : Nat) (file : Nat → Entry) (rest : Files)
+    (hlater : stateOf rest d ≠ .none) :
     stateOf (file :: rest) d = stateOf rest d := by
-  -- The state reads the rest first; an entry there is the later one.
-  simp [stateOf, hlater]
+  -- The state reads the rest first; a naming entry there is the later one.
+  cases h : stateOf rest d with
+  | none => exact absurd h hlater
+  | purge => simp [stateOf, h]
+  | head n => simp [stateOf, h]
 
 /-- A document no file after the first names is the first's entry: an
 incremental carries an unchanged document by leaving it out. -/
 theorem state_of_unnamed (head : Nat) (rest : Files)
-    (passes : ∀ file ∈ rest, file 0 = 0) :
-    stateOf ((fun d => if d = 0 then head else 0) :: rest) 0 = head := by
-  -- Every later file passes the document, so the rest leaves it at 0 and the
-  -- first entry stands.
-  have hrest : stateOf rest 0 = 0 := by
+    (passes : ∀ file ∈ rest, file 0 = .none) :
+    stateOf ((fun d => if d = 0 then .head head else .none) :: rest) 0 = .head head := by
+  -- Every later file passes the document, so the rest leaves it at `.none` and
+  -- the first entry stands.
+  have hrest : stateOf rest 0 = .none := by
     induction rest with
     | nil => simp [stateOf]
     | cons file tail ih =>
-        have hfile : file 0 = 0 := passes file (by simp)
-        have htail : ∀ f ∈ tail, f 0 = 0 := fun f hf => passes f (by simp [hf])
+        have hfile : file 0 = .none := passes file (by simp)
+        have htail : ∀ f ∈ tail, f 0 = .none := fun f hf => passes f (by simp [hf])
         simp [stateOf, hfile, ih htail]
   simp [stateOf, hrest]
 
-/-- The head the newest file alone names: what a restore that read only it
+/-- A purge supersedes the live head an earlier file left the document at. -/
+theorem purge_supersedes (d : Nat) (older newer : Nat → Entry)
+    (hnewer : newer d = .purge) :
+    stateOf [older, newer] d = .purge := by
+  -- The later file names a purge, a naming entry, so it is the state.
+  simp [stateOf, hnewer]
+
+/-- A later file that leaves the document out keeps the purge before it: a
+document purged and then not written again stays purged. -/
+theorem omission_preserves_purge (d head : Nat) (third : Nat → Entry)
+    (hthird : third d = .none) :
+    stateOf [(fun x => if x = d then .head head else .none),
+             (fun _ => .purge), third] d = .purge := by
+  -- The third file leaves the document out, so the purge before it is the
+  -- last naming entry.
+  simp [stateOf, hthird]
+
+/-- The entry the newest file alone names: what a restore that read only it
 would take. -/
-def lastFileOnly (files : Files) (d : Nat) : Nat :=
+def lastFileOnly (files : Files) (d : Nat) : Entry :=
   match files.getLast? with
-  | none => 0
+  | none => .none
   | some file => file d
 
 /-- Reading only the newest file loses an unchanged document: over a two-file
 chain whose second file names no document, the chain's state for it is the
 first file's entry while the newest file alone gives none. This is the RED the
 TLA model `MC_BackupEntries_Red_LastFileOnly.cfg` breaks. -/
-theorem last_file_only_loses (head : Nat) (h : head ≠ 0) (newest : Nat → Nat)
-    (hnone : newest 0 = 0) :
-    stateOf [(fun d => if d = 0 then head else 0), newest] 0 ≠
-      lastFileOnly [(fun d => if d = 0 then head else 0), newest] 0 := by
+theorem last_file_only_loses (head : Nat) (newest : Nat → Entry)
+    (hnone : newest 0 = .none) :
+    stateOf [(fun d => if d = 0 then .head head else .none), newest] 0 ≠
+      lastFileOnly [(fun d => if d = 0 then .head head else .none), newest] 0 := by
   -- The chain reads the first file's entry; the newest names none.
   have kept := state_of_unnamed head [newest] (by simp [hnone])
-  have only : lastFileOnly [(fun d => if d = 0 then head else 0), newest] 0 = 0 := by
+  have only : lastFileOnly [(fun d => if d = 0 then .head head else .none), newest] 0 = .none := by
     simp [lastFileOnly, hnone]
   rw [kept, only]
-  exact h
+  simp
 
-/-- The head the first file alone names: what a restore that read the base only
-would take. -/
-def firstFileOnly (files : Files) (d : Nat) : Nat :=
+/-- The entry the first file alone names: what a restore that read the base
+only would take. -/
+def firstFileOnly (files : Files) (d : Nat) : Entry :=
   match files.head? with
-  | none => 0
+  | none => .none
   | some file => file d
 
 /-- Reading only the base loses a change: over a two-file chain whose second
@@ -499,22 +536,21 @@ file renames the document, the chain's state is the second file's entry while
 the base alone gives the first's. This is the RED the TLA model
 `MC_BackupEntries_Red_FirstFileOnly.cfg` breaks, and it is why the model gives
 a document a distinct head per file. -/
-theorem first_file_only_loses (older newer : Nat) (h : older ≠ newer)
-    (hzero : newer ≠ 0) :
-    stateOf [(fun d => if d = 0 then older else 0),
-             (fun d => if d = 0 then newer else 0)] 0 ≠
-      firstFileOnly [(fun d => if d = 0 then older else 0),
-                     (fun d => if d = 0 then newer else 0)] 0 := by
-  -- The chain reads the later entry, the base alone the older. A later file
-  -- that names no entry (`newer = 0`) leaves the older one, and the two reads
-  -- agree; a named entry differs from the base's.
-  have kept : stateOf [(fun d => if d = 0 then older else 0),
-                       (fun d => if d = 0 then newer else 0)] 0 = newer := by
-    simp [stateOf, hzero]
-  have only : firstFileOnly [(fun d => if d = 0 then older else 0),
-                             (fun d => if d = 0 then newer else 0)] 0 = older := by
+theorem first_file_only_loses (older newer : Nat) (h : older ≠ newer) :
+    stateOf [(fun d => if d = 0 then .head older else .none),
+             (fun d => if d = 0 then .head newer else .none)] 0 ≠
+      firstFileOnly [(fun d => if d = 0 then .head older else .none),
+                     (fun d => if d = 0 then .head newer else .none)] 0 := by
+  -- The chain reads the later entry, the base alone the older.
+  have kept : stateOf [(fun d => if d = 0 then .head older else .none),
+                       (fun d => if d = 0 then .head newer else .none)] 0 = .head newer := by
+    simp [stateOf]
+  have only : firstFileOnly [(fun d => if d = 0 then .head older else .none),
+                             (fun d => if d = 0 then .head newer else .none)] 0 = .head older := by
     simp [firstFileOnly]
   rw [kept, only]
-  exact fun same => h same.symm
+  intro same
+  injection same with same'
+  exact h same'.symm
 
 end BackupChain

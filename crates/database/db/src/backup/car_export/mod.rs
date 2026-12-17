@@ -14,7 +14,7 @@ mod diff;
 mod docs;
 mod document;
 mod emit;
-mod file_chain;
+pub(crate) mod file_chain;
 mod pages;
 mod run;
 mod scope;
@@ -31,7 +31,7 @@ pub(crate) use chain::normalized;
 pub use chain::{ChainDocs, ChainEntry, ChainHeader, ChainInput, ChainSource};
 pub use compact::compact;
 pub use emit::Emit;
-pub use file_chain::{file_sources, read_headers};
+pub use file_chain::{read_chain, read_headers};
 pub use spool::{
     write_end, write_file, write_request, ChainRequest, ChainSpool, ParentHeader, SpoolSource,
 };

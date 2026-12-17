@@ -90,6 +90,14 @@ impl ExportRequest {
     }
 }
 
+/// Whether `value` is the chain media type, case-insensitively, ignoring its
+/// parameters: HTTP media-type names are case-insensitive and may carry
+/// parameters after a semicolon.
+fn is_chain_content_type(value: &str) -> bool {
+    let media = value.split(';').next().map(str::trim).unwrap_or("");
+    media.eq_ignore_ascii_case(CHAIN_CONTENT_TYPE)
+}
+
 /// Export a block backup.
 ///
 /// POST /api/v0/backup/export
@@ -111,7 +119,7 @@ pub async fn export(
     let is_chain = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with(CHAIN_CONTENT_TYPE));
+        .is_some_and(is_chain_content_type);
     // Who may export, and whether backups are on, before a byte of the body is
     // read (`defra.backup.car.access`, `defra.backup.car.incremental`).
     let client = state.require_backup()?;
@@ -146,17 +154,20 @@ pub async fn export(
     } else {
         // A full backup's request is a small JSON body (`defra.backup.car
         // .export`): it is read a piece at a time, never held whole.
+        let cap = limits.full_export.map_or(MAX_REQUEST_BODY as u64, |limit| {
+            limit.min(MAX_REQUEST_BODY as u64)
+        }) as usize;
         let mut upload = body.into_data_stream();
         let mut request_body = Vec::new();
         while let Some(frame) = limits.next(&mut upload).await? {
             let bytes = frame
                 .map_err(|error| HttpError::BadRequest(format!("backup upload failed: {error}")))?;
-            request_body.extend_from_slice(&bytes);
-            if request_body.len() > MAX_REQUEST_BODY {
+            if request_body.len().saturating_add(bytes.len()) > cap {
                 return Err(HttpError::PayloadTooLarge(format!(
-                    "an export request is larger than {MAX_REQUEST_BODY} bytes"
+                    "an export request is larger than {cap} bytes"
                 )));
             }
+            request_body.extend_from_slice(&bytes);
         }
         let request: ExportRequest = serde_json::from_slice(&request_body)
             .map_err(|error| HttpError::BadRequest(format!("invalid export request: {error}")))?;
@@ -184,7 +195,8 @@ pub async fn export(
         (Some(chain), Some(spool)) => {
             // The spool goes with the source: the export streams its response
             // after this handler answers.
-            options.parent = Some(chain.chain(spool.into_sources().await?)?);
+            let parents = chain.parents.len();
+            options.parent = Some(chain.chain(spool.into_sources(parents).await?)?);
         }
         _ if !request.parents.is_empty() => {
             return Err(HttpError::BadRequest(
@@ -215,6 +227,10 @@ pub async fn export(
 pub struct ImportLimits {
     pub size: Option<u64>,
     pub idle: Option<Duration>,
+    /// The server's configured request body limit when nonzero: a full
+    /// export's JSON request is bounded by the smaller of this and
+    /// `MAX_REQUEST_BODY`.
+    pub full_export: Option<u64>,
 }
 
 impl ImportLimits {
@@ -327,6 +343,7 @@ mod tests {
         let cap = ImportLimits {
             size: Some(10),
             idle: None,
+            full_export: None,
         };
         let mut headers = HeaderMap::new();
         assert!(matches!(
@@ -345,6 +362,7 @@ mod tests {
         let uncapped = ImportLimits {
             size: None,
             idle: None,
+            full_export: None,
         };
         assert!(uncapped.admit(&HeaderMap::new()).is_ok());
     }

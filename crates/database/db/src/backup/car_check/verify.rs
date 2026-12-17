@@ -28,8 +28,19 @@ pub struct Verifier {
     chain: bool,
     /// Where the file being read stands in the chain.
     position: usize,
-    /// The files' headers and trailers so far, in order.
-    files: Vec<(HeaderRecord, Cid)>,
+    /// The base file's collections and node, which every later file must
+    /// match, and the trailer CIDs of the files before the one being read.
+    base: Option<ChainBase>,
+    /// One trailer per finished file, in order.
+    trailers: Vec<Cid>,
+}
+
+/// What a chain's later files are checked against: the base's collections and
+/// node.
+#[derive(Debug)]
+struct ChainBase {
+    collections: Vec<String>,
+    node: String,
 }
 
 /// One file of a [`Verifier`], read as its bytes arrive.
@@ -37,7 +48,7 @@ pub struct VerifyFile<'verifier> {
     verifier: &'verifier mut Verifier,
     reader: ArchiveReader,
     trailer: Option<Cid>,
-    header: Option<HeaderRecord>,
+    chained: bool,
 }
 
 impl Verifier {
@@ -66,7 +77,7 @@ impl Verifier {
             verifier: self,
             reader: ArchiveReader::new(ReaderOptions::default()).map_err(BackupError::from)?,
             trailer: None,
-            header: None,
+            chained: false,
         })
     }
 
@@ -126,9 +137,9 @@ impl VerifyFile<'_> {
         let trailer = self
             .trailer
             .ok_or(BackupError::Archive(car::Error::Truncated))?;
-        if let Some(header) = self.header.take() {
+        if self.chained {
             // The file joins the chain, the next one checked against it.
-            self.verifier.files.push((header, trailer));
+            self.verifier.trailers.push(trailer);
             self.verifier.position += 1;
         }
         Ok(trailer)
@@ -151,7 +162,7 @@ impl VerifyFile<'_> {
                     // hold (`defra.backup.car.verify.chain`).
                     let header = std::sync::Arc::unwrap_or_clone(header);
                     self.verifier.check_chain(&header)?;
-                    self.header = Some(header);
+                    self.chained = true;
                 }
                 Event::Trailer { cid, .. } => self.trailer = Some(cid),
                 Event::Record(_) | Event::End => {}
@@ -170,33 +181,38 @@ impl Verifier {
             if header.kind != BackupKind::Full || !header.parents.is_empty() {
                 return Err(BackupError::Chain(ChainError::FirstIncremental));
             }
+            self.base = Some(ChainBase {
+                collections: header.collections.clone(),
+                node: header.node.clone(),
+            });
             return Ok(());
         }
         if header.kind != BackupKind::Incremental {
             return Err(BackupError::Chain(ChainError::LaterFull(position)));
         }
-        let expected: Vec<Cid> = self.files.iter().map(|(_, trailer)| *trailer).collect();
-        if header.parents != expected {
+        if header.parents != self.trailers {
             return Err(BackupError::Chain(ChainError::Order(ChainOrder {
                 position,
                 names: header.parents.clone(),
-                expected,
+                expected: self.trailers.clone(),
             })));
         }
+        let base = self
+            .base
+            .as_ref()
+            .ok_or(BackupError::Chain(ChainError::FirstIncremental))?;
         if crate::backup::car_export::normalized(header.collections.iter().map(String::as_str))
-            != crate::backup::car_export::normalized(
-                self.files[0].0.collections.iter().map(String::as_str),
-            )
+            != crate::backup::car_export::normalized(base.collections.iter().map(String::as_str))
         {
             return Err(BackupError::Chain(ChainError::Collections(
                 ChainCollections {
                     position,
                     covered: header.collections.clone(),
-                    base: self.files[0].0.collections.clone(),
+                    base: base.collections.clone(),
                 },
             )));
         }
-        if header.node != self.files[0].0.node {
+        if header.node != base.node {
             return Err(BackupError::Chain(ChainError::Node(position)));
         }
         Ok(())

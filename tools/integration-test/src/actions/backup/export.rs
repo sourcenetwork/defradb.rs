@@ -77,11 +77,10 @@ impl Op for ExportBackup {
                 .iter()
                 .map(|name| state.backups.path(name, false))
                 .collect::<crate::Result<Vec<_>>>()?;
-            let headers = state
-                .block_on(db::backup::read_headers(&parents))
+            let chain = state
+                .block_on(db::backup::read_chain(&parents))
                 .map_err(|e| Failure::operation(e.to_string()))?;
-            let sources = db::backup::file_sources(&parents);
-            options.parent = Some(db::backup::ChainInput::new(headers, sources));
+            options.parent = Some(chain);
         }
         let node = state.node_on(self.common.node())?;
         let scope = state.scope_as(None, identity);

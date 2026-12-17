@@ -14,9 +14,7 @@ async fn chain(paths: &[std::path::PathBuf]) -> Result<Option<db::backup::ChainI
     if paths.is_empty() {
         return Ok(None);
     }
-    let headers = db::backup::read_headers(paths).await?;
-    let sources = db::backup::file_sources(paths);
-    Ok(Some(db::backup::ChainInput::new(headers, sources)))
+    Ok(Some(db::backup::read_chain(paths).await?))
 }
 
 /// Exports a block backup of the comma-separated `collections` (every

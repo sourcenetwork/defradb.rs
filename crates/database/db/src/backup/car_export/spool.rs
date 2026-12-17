@@ -52,7 +52,7 @@ pub async fn write_file(path: &Path, sink: &mut dyn super::emit::Emit) -> crate:
 /// Writes the entries of the parent file at `path` as frames to `sink`: what a
 /// node spools after a file's boundary.
 async fn write_entries(path: &Path, sink: &mut dyn super::emit::Emit) -> crate::Result<()> {
-    let mut file = FileCursor::open(path)?;
+    let mut file = FileCursor::open(path).await?;
     while let Some(event) = file.next().await? {
         match event {
             Event::Record(Record::Doc(doc)) => {
@@ -150,7 +150,10 @@ impl ChainSpool {
     /// The parent files' entries, one source a file, for as long as the spool
     /// is kept: an export streams its response after the request that spooled
     /// it has answered, so the spool goes with the sources.
-    pub async fn into_sources(self) -> crate::Result<Vec<std::sync::Arc<dyn ChainSource>>> {
+    pub async fn into_sources(
+        self,
+        parents: usize,
+    ) -> crate::Result<Vec<std::sync::Arc<dyn ChainSource>>> {
         let ChainSpool {
             dir, file, path, ..
         } = self;
@@ -162,7 +165,7 @@ impl ChainSpool {
             range: (0, u64::MAX),
             _dir: Some(std::sync::Arc::new(dir)),
         }
-        .split()
+        .split(parents)
         .await
     }
 }
@@ -193,23 +196,50 @@ impl SpoolSource {
     /// the request frame before the first file left out, and the body must end
     /// with its end frame: one that stops before it is refused, never read as a
     /// chain with fewer entries.
-    async fn split(self) -> crate::Result<Vec<std::sync::Arc<dyn ChainSource>>> {
+    async fn split(self, parents: usize) -> crate::Result<Vec<std::sync::Arc<dyn ChainSource>>> {
         let path = self.path.clone();
         let file = open(&path).await?;
+        let length = nuclei::fs::metadata(&path)
+            .await
+            .map_err(|error| {
+                BackupError::Corrupt(format!("failed to read {}: {error}", path.display()))
+            })?
+            .len();
         let mut offset = 0u64;
         let mut ranges: Vec<(u64, u64)> = Vec::new();
+        let mut files = 0usize;
         let mut ended = false;
-        while let Some((kind, start, _end)) = skip_frame(&file, &mut offset, &path).await? {
+        while let Some((kind, start, end)) = skip_frame(&file, &mut offset, &path).await? {
+            if end > length {
+                return Err(
+                    BackupError::Corrupt("a parent entry's frame is cut short".to_owned()).into(),
+                );
+            }
             match kind {
                 FILE => {
-                    // The file before ends where this one's boundary begins;
-                    // this one holds the entries after it.
-                    if let Some((_, file_end)) = ranges.last_mut() {
-                        *file_end = start;
+                    files += 1;
+                    if files <= parents {
+                        // The file before ends where this one's boundary begins;
+                        // this one holds the entries after it.
+                        if let Some((_, file_end)) = ranges.last_mut() {
+                            *file_end = start;
+                        }
+                        ranges.push((offset, u64::MAX));
                     }
-                    ranges.push((offset, u64::MAX));
                 }
                 END => {
+                    if end != start + 5 {
+                        return Err(BackupError::Corrupt(
+                            "a chain body's end frame holds a payload".to_owned(),
+                        )
+                        .into());
+                    }
+                    if end != length {
+                        return Err(BackupError::Corrupt(
+                            "a chain body has bytes after its end".to_owned(),
+                        )
+                        .into());
+                    }
                     if let Some((_, file_end)) = ranges.last_mut() {
                         *file_end = start;
                     }
@@ -223,6 +253,12 @@ impl SpoolSource {
             return Err(BackupError::Corrupt(
                 "a chain body is cut short before its end".to_owned(),
             )
+            .into());
+        }
+        if files != parents {
+            return Err(BackupError::Corrupt(format!(
+                "an incremental backup names {parents} parents but its body holds {files} files"
+            ))
             .into());
         }
         let dir = self._dir;

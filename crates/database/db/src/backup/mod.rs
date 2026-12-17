@@ -26,7 +26,7 @@ pub use access::may;
 pub use car_check::{InspectedCollection, Inspection, Inspector, Verifier, VerifyFile};
 #[cfg(not(target_arch = "wasm32"))]
 pub use car_export::{
-    compact, export_backup, export_backup_as, file_sources, read_headers, write_end, write_file,
+    compact, export_backup, export_backup_as, read_chain, read_headers, write_end, write_file,
     write_request, BackupStream, ChainDocs, ChainEntry, ChainHeader, ChainInput, ChainRequest,
     ChainSource, ChainSpool, Emit, ExportOptions, ParentHeader, SpoolSource,
 };

@@ -55,9 +55,8 @@ async fn parent(file: &[u8], name: &str) -> (tempfile::TempDir, db::backup::Chai
     let path = directory.path().join(name);
     std::fs::write(&path, file).unwrap();
     let inputs = vec![path.clone()];
-    let headers = db::backup::read_headers(&inputs).await.unwrap();
-    let sources = db::backup::file_sources(&inputs);
-    (directory, db::backup::ChainInput::new(headers, sources))
+    let chain = db::backup::read_chain(&inputs).await.unwrap();
+    (directory, chain)
 }
 
 /// The export of `database` against `parent`.

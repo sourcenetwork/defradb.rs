@@ -279,7 +279,7 @@ async fn prepare(
         lens_blocks.extend(dag::links_first(&snapshot.blocks, &[lens.config], &mut written).await?);
     }
     let mut collections = Vec::new();
-    let mut purged = PurgedHistory::new(&snapshot.blocks, &snapshot.systemstore, scope, None);
+    let mut selected_keys = false;
     // The chain's collection entries, read once before the documents and held
     // one entry a collection.
     let parent_colls = match chain {
@@ -314,7 +314,13 @@ async fn prepare(
                     }
                     None => None,
                 };
-                dag::plan_collection(
+                let mut purged = PurgedHistory::new(
+                    &snapshot.blocks,
+                    &snapshot.systemstore,
+                    scope,
+                    carried.as_ref(),
+                );
+                let history = dag::plan_collection(
                     &snapshot.blocks,
                     &heads,
                     carried.as_ref(),
@@ -322,7 +328,9 @@ async fn prepare(
                     output,
                     gate,
                 )
-                .await?
+                .await?;
+                selected_keys |= purged.keys;
+                history
             }
         };
         collections.push(CollectionPlan {
@@ -333,7 +341,7 @@ async fn prepare(
             parent_heads,
         });
     }
-    if purged.keys && !options.include_keys {
+    if selected_keys && !options.include_keys {
         return Err(BackupError::PlaintextKeys.into());
     }
     Ok(Prepared {
@@ -390,6 +398,9 @@ async fn check_documents(
                     .await;
             }
             output.gone()?;
+            if let Some(view) = view.as_mut() {
+                while view.purged_before(&doc.doc_id).await?.is_some() {}
+            }
             let heads = heads(&snapshot.headstore, doc.short_id).await?;
             if heads.is_empty() {
                 continue;
@@ -464,6 +475,25 @@ async fn check_documents(
     Ok(())
 }
 
+/// Writes `record` as a headless purge entry for `doc_id`: the chain held the
+/// document and the node no longer does.
+async fn write_purged(
+    writer: &mut ArchiveWriter,
+    output: &Output,
+    doc_id: String,
+    record: DocRecord,
+) -> Result<(), Stop> {
+    let named = crate::block::builder::derive_doc_id(&record.genesis) != doc_id;
+    let record = Record::Doc(DocRecord::new(
+        record.genesis,
+        record.collection_id,
+        Vec::new(),
+        named.then_some(doc_id),
+    ));
+    output.push(writer.record(&record)?).await?;
+    Ok(())
+}
+
 /// Which documents a pass writes. The file's order
 /// (`defra.backup.car.format.order`) puts every chunk document before every
 /// other one, so the two are separate passes over the docID map; each skips
@@ -504,6 +534,11 @@ async fn write_documents(
     let mut docs = Docs::new(snapshot.systemstore.clone(), scope, wants);
     while let Some(doc) = docs.next().await? {
         output.gone()?;
+        if let Some(view) = view.as_mut() {
+            while let Some((purged_id, record)) = view.purged_before(&doc.doc_id).await? {
+                write_purged(writer, output, purged_id, record).await?;
+            }
+        }
         let heads = heads(&snapshot.headstore, doc.short_id).await?;
         if heads.is_empty() {
             continue;
@@ -623,37 +658,13 @@ async fn write_documents(
                 }
             }
         }
-        // A document the chain holds and this node no longer does was purged:
-        // its entry names no heads, superseding the chain's, so a restore of
-        // the chain leaves it out as the node has it
-        // (`defra.backup.car.incremental.contents`).
-        if let Some(view) = view.as_mut() {
-            let purged = view.take_purged();
-            for (doc_id, record) in purged {
-                let named = crate::block::builder::derive_doc_id(&record.genesis) != doc_id;
-                let record = Record::Doc(DocRecord::new(
-                    record.genesis,
-                    record.collection_id,
-                    Vec::new(),
-                    named.then_some(doc_id),
-                ));
-                output.push(writer.record(&record)?).await?;
-            }
-        }
         workers::yield_now().await;
     }
     // The documents the scan ended before: the chain holds them after the last
     // document the node still has, and this node was purged of every one.
     if let Some(view) = view.as_mut() {
-        for (doc_id, record) in view.drain_purged().await? {
-            let named = crate::block::builder::derive_doc_id(&record.genesis) != doc_id;
-            let record = Record::Doc(DocRecord::new(
-                record.genesis,
-                record.collection_id,
-                Vec::new(),
-                named.then_some(doc_id),
-            ));
-            output.push(writer.record(&record)?).await?;
+        while let Some((doc_id, record)) = view.next_tail_purged().await? {
+            write_purged(writer, output, doc_id, record).await?;
         }
     }
     Ok(())
@@ -681,6 +692,9 @@ async fn write_chunk_deletes(
     let mut docs = Docs::new(snapshot.systemstore.clone(), scope, chunks);
     while let Some(doc) = docs.next().await? {
         output.gone()?;
+        if let Some(view) = view.as_mut() {
+            while view.purged_before(&doc.doc_id).await?.is_some() {}
+        }
         let heads_now = heads(&snapshot.headstore, doc.short_id).await?;
         let parent = match view.as_mut() {
             Some(view) => view.doc(&doc.doc_id).await?,
