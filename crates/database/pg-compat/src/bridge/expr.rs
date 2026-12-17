@@ -312,26 +312,71 @@ pub(crate) fn expr_to_field_name(expr: &Expr) -> Result<String, PgCompatError> {
     }
 }
 
-pub(crate) fn expr_to_graphql_value(expr: &Expr) -> Result<String, PgCompatError> {
-    match expr {
-        Expr::Value(vws) => value_to_graphql(&vws.value),
-        Expr::UnaryOp {
-            op: sqlparser::ast::UnaryOperator::Plus,
-            expr,
-        } if matches!(peel_nested(expr), Expr::Value(v) if matches!(v.value, Value::Number(..) | Value::Null)) => {
-            expr_to_graphql_value(peel_nested(expr))
+fn negate_literal(expr: &Expr, hint: Option<&ScalarKind>) -> Result<String, PgCompatError> {
+    use sqlparser::ast::UnaryOperator::{Minus, Plus};
+
+    // Fold signs before quoting text or checking integer bounds. Parsing
+    // the magnitude first would reject i64::MIN or round a wide integer.
+    let mut negative = true;
+    let mut operand = expr;
+    loop {
+        match operand {
+            Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => operand = inner,
+            Expr::UnaryOp {
+                op: op @ (Minus | Plus),
+                expr: inner,
+            } => {
+                negative ^= *op == Minus;
+                operand = inner;
+            }
+            _ => break,
         }
-        Expr::UnaryOp {
-            op: sqlparser::ast::UnaryOperator::Minus,
-            expr,
-        } => {
-            let val = expr_to_graphql_value(expr)?;
-            Ok(format!("-{}", val))
+    }
+    let Expr::Value(v) = operand else {
+        return Err(PgCompatError::UnsupportedSql(format!(
+            "expected number: {operand}"
+        )));
+    };
+    match &v.value {
+        Value::Null => Ok("null".into()),
+        Value::Number(n, _) if negative => {
+            if matches!(
+                hint.map(|kind| kind.base_kind()),
+                Some(
+                    ScalarKind::NillableString
+                        | ScalarKind::DocID
+                        | ScalarKind::None
+                        | ScalarKind::NillableDateTime
+                )
+            ) {
+                Ok(format!("\"-{n}\""))
+            } else {
+                Ok(format!("-{n}"))
+            }
         }
-        Expr::Cast { expr, .. } => expr_to_graphql_value(expr),
+        Value::Number(..) => typed_value_to_graphql(&v.value, hint),
+        Value::SingleQuotedString(_) | Value::DoubleQuotedString(_)
+            if matches!(
+                hint.map(|kind| kind.base_kind()),
+                Some(
+                    ScalarKind::NillableInt
+                        | ScalarKind::NillableFloat32
+                        | ScalarKind::NillableFloat64
+                )
+            ) =>
+        {
+            let mut number = typed_value_to_graphql(&v.value, hint)?;
+            if negative {
+                if number.starts_with('-') {
+                    number.remove(0);
+                } else {
+                    number.insert(0, '-');
+                }
+            }
+            Ok(number)
+        }
         _ => Err(PgCompatError::UnsupportedSql(format!(
-            "unsupported value expression: {}",
-            expr
+            "expected number: {operand}"
         ))),
     }
 }
@@ -383,31 +428,11 @@ pub(crate) fn typed_graphql_value(
         Expr::UnaryOp {
             op: sqlparser::ast::UnaryOperator::Minus,
             expr,
-        } => {
-            // A text-typed operand takes the sign inside its quotes: `-7` is
-            // the string "-7", not a minus applied to "7".
-            if matches!(
-                type_hint.map(|kind| kind.base_kind()),
-                Some(
-                    ScalarKind::NillableString
-                        | ScalarKind::DocID
-                        | ScalarKind::None
-                        | ScalarKind::NillableDateTime
-                )
-            ) {
-                if let Expr::Value(sqlparser::ast::ValueWithSpan {
-                    value: Value::Number(n, _),
-                    ..
-                }) = expr.as_ref()
-                {
-                    return Ok(format!("\"-{}\"", n));
-                }
-            }
-            let val = typed_graphql_value(expr, type_hint)?;
-            Ok(format!("-{}", val))
-        }
+        } => negate_literal(expr, type_hint),
         Expr::Cast { expr, .. } => typed_graphql_value(expr, type_hint),
-        _ => expr_to_graphql_value(expr),
+        _ => Err(PgCompatError::UnsupportedSql(format!(
+            "unsupported value expression: {expr}"
+        ))),
     }
 }
 
