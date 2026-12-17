@@ -20,6 +20,7 @@ mod chunk_history;
 mod chunk_kept;
 mod chunk_late_peer;
 mod chunk_parent_reads;
+mod chunk_protected_vector;
 mod chunk_query_row;
 mod chunk_query_shapes;
 mod chunk_rebuild_events;

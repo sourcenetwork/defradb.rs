@@ -242,10 +242,8 @@ where
                     }
                 }
             }
-            if old_doc.is_none() || first_block {
-                self.check_chunk_signer(datastore, systemstore, context, collection, &doc)
-                    .await?;
-            }
+            self.check_chunk_signer(datastore, systemstore, context, collection, &doc)
+                .await?;
             // Encrypted and embedded chunks only come from their writer, so they are kept.
             if old_doc.is_none() && !encrypted && collection.schema().vector_embeddings.is_empty() {
                 if let Some(reason) = crate::chunk::peer_create::create_is_stale(
