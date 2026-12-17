@@ -701,7 +701,7 @@ Owned(v) ==
 
 \* v is an ancestor of an admitted head, by a walk over local headers: in
 \* every live generation of its definition (the fix), or in any one of them
-\* (as #3647 words it).
+\* (as #3647 once worded it).
 AncIn(v) == IF AncAllGens
               THEN \A g \in Targets(v) : \E h \in heads[g] : v \in LA(h)
               ELSE \E g \in Targets(v) : \E h \in heads[g] : v \in LA(h)
