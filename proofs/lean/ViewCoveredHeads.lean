@@ -29,8 +29,10 @@ here: head H is covered by head K only when
 2. H's member root and view definition equal those of a strict ancestor A of K;
 3. every parent of H is A itself or an ancestor of A: H forked off K's own
    line, so A was computed from everything H started from. A parent equal to
-   A counts (H may repeat A's members on A, as a late drain does), and that is
-   why guard 1 is needed: such an H can tie K in priority and win on CID.
+   A counts (H may repeat A's members on A, as a merge written on A by a node
+   missing A's history does), and that is why guard 1 is needed: such an H can
+   tie K in priority and win on CID. A late drain is the same shape, though under
+   the drain rule a drain whose members are in a head's history writes nothing.
 
 Every head is tested against the head set as it stands, so the result does not
 depend on the order heads are listed in.
@@ -45,9 +47,12 @@ We prove, for the guarded rule:
   match is never removed (`guarded_removed_reason`, `guarded_keeps_uncovered`);
 * running it again removes nothing more (`guarded_idempotent`);
 * the issue's own case is covered: G2′ beside G4 (`issue_example_covered`).
-* a late drain that follows the matching version itself is covered when the
-  head beside it wins, and kept, with the head served, when it wins itself
-  (`late_drain_covered`, `late_drain_winner_kept`).
+* a merge written on the matching version by a node missing its history is
+  covered when the head beside it wins, and kept, with the head served, when it
+  wins itself (`missing_merge_covered`, `missing_merge_winner_kept`), the case
+  `ViewConvergence` `Red_CoverNoBeats` plants;
+* a late drain, the same shape, likewise (`late_drain_covered`,
+  `late_drain_winner_kept`).
 
 The Rust this models. Planned: the covered-head check in
 `db::view::group::heads` (planned `drop_covered_heads`), which walks back
@@ -424,6 +429,87 @@ theorem late_drain_covered :
 theorem late_drain_winner_kept :
     dropCovered (coveredGuarded (lateDag true) [.v0, .va, .vb, .m, .f] [.m, .f])
       [.m, .f] = [.m, .f] := by
+  -- Computed on the concrete history.
+  decide
+
+/-! ## A merge written by a node missing the history
+
+The case the beats guard is for, as `ViewConvergence` `Red_CoverNoBeats` plants it.
+Node B writes `w2` and then `w3` on the shared first version `g`. Node A holds only `g`
+and never receives `w2`, so when `w3` arrives it cannot tell `w3` descends from `g` and
+keeps both as heads; its drain writes the merge `m` over both, with `w3`'s members.
+B meanwhile writes `w4` on `w3`. A node holding the whole history sees `w3` in `w4`'s
+past with `m`'s members, and every parent of `m` at or below `w3`. `m` and `w4` have the
+same height, so the CID decides: the flag says whether `m`'s CID is the greater one. -/
+
+/-- The five versions of the missing-history case. -/
+inductive Miss where
+  -- The shared first version.
+  | g
+  -- B's version that A never receives.
+  | w2
+  -- B's next version, on `w2`.
+  | w3
+  -- A's merge over `g` and `w3`, with `w3`'s members.
+  | m
+  -- B's version after `w3`.
+  | w4
+  deriving DecidableEq
+
+/-- `a` is a strict ancestor of `b`. -/
+def missBelow : Miss → Miss → Bool
+  -- The start is below everything after it.
+  | .g, .w2 => true
+  | .g, .w3 => true
+  | .g, .m => true
+  | .g, .w4 => true
+  -- `w2` is below everything B and A wrote after it.
+  | .w2, .w3 => true
+  | .w2, .m => true
+  | .w2, .w4 => true
+  -- `w3` is below the merge and B's next version.
+  | .w3, .m => true
+  | .w3, .w4 => true
+  -- Nothing else.
+  | _, _ => false
+
+/-- The missing-history case; `mWins` gives `m` the greater CID. -/
+def missDag (mWins : Bool) : Dag Miss where
+  -- Below or equal.
+  le := fun a b => decide (a = b) || missBelow a b
+  le_refl := by intro a; cases a <;> decide
+  le_trans := by intro a b c; cases a <;> cases b <;> cases c <;> decide
+  -- Heights 1, 2, 3, 4, 4: `m` and `w4` tie.
+  prio := fun a => match a with | .g => 1 | .w2 => 2 | .w3 => 3 | .m => 4 | .w4 => 4
+  rises := by intro a b; cases a <;> cases b <;> decide
+  -- Distinct one-byte CIDs; `m`'s is 9 or 4, either side of `w4`'s 5.
+  cid := fun a => match a with
+    | .g => [1] | .w2 => [2] | .w3 => [3] | .w4 => [5] | .m => if mWins then [9] else [4]
+  cid_inj := by intro a b; cases mWins <;> cases a <;> cases b <;> simp
+  -- Each version's listed parents: the merge lists `w3` and `g`.
+  parents := fun a => match a with
+    | .g => [] | .w2 => [.g] | .w3 => [.w2] | .m => [.w3, .g] | .w4 => [.w3]
+  parent_below := by intro v p; cases v <;> cases p <;> decide
+  -- The merge has `w3`'s members; every other version its own.
+  root := fun a => match a with | .g => 0 | .w2 => 2 | .w3 => 3 | .m => 3 | .w4 => 4
+  -- One view definition.
+  view := fun _ => 0
+
+/-- **The merge is covered when B's version wins** (GREEN): `m`'s parents are `w3`, the
+    matching version itself, and `g`, below it, so with heads `m` and `w4` only `w4` is
+    left. -/
+theorem missing_merge_covered :
+    dropCovered (coveredGuarded (missDag false) [.g, .w2, .w3, .m, .w4] [.m, .w4])
+      [.m, .w4] = [.w4] := by
+  -- Computed on the concrete history.
+  decide
+
+/-- **The beats guard keeps it when it wins** (GREEN): with `m`'s CID the greater, `m` is
+    the head served, and the guard keeps both heads rather than remove the served one,
+    which the rule without the guard would do (`Red_CoverNoBeats`). -/
+theorem missing_merge_winner_kept :
+    dropCovered (coveredGuarded (missDag true) [.g, .w2, .w3, .m, .w4] [.m, .w4])
+      [.m, .w4] = [.m, .w4] := by
   -- Computed on the concrete history.
   decide
 

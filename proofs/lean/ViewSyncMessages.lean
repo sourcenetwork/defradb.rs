@@ -6,18 +6,26 @@ import ViewBlockEncoding
 /-
 # ViewSyncMessages: the view sync messages, their byte forms, and the group fetch's pages
 
-The story, in plain words. Stage 2 moves a view between nodes with four messages:
+The story, in plain words. Stage 2 moves a view between nodes with six messages:
 - `ViewPush`: the view (its collection ID and definition CID), a group header's bytes, the
   view items' bytes in output-index order when their total is within the inline budget, and
   `deferred`, true when the items were left out because they pass it;
 - the pull answer: the view-level tree's root, the view CID of the definition the tree is
-  for, and the tree's entry count;
+  for, and the tree's entry count; or, from a node that serves no definition of the view,
+  `view` null alone, so the puller asks the next peer after one small round trip;
 - `ViewGroupRequest`: the view, the grouping ID, the pushed header's CID, and `from`, the
   output index to start at;
 - `ViewGroupReply`: the header CID the responder's position keys serve for the group now,
   the item CIDs and blocks from `from` on, in index order, and `next`, the index to ask from
-  next, or none at the end.
-Each is a DAG-CBOR map. Signatures are left out: stage 2 is unsigned (#4055).
+  next, or none at the end;
+- `ViewLeafSetRequest`: the view, the grouping ID, and the leaf hash whose set the asker lacks;
+- `ViewLeafSetReply`: the CIDs of the leaf's set, or none when the responder keeps no set for
+  that leaf.
+Each is a DAG-CBOR map, and each carries its sender's peer ID, its public key and a signature
+over the message's bytes written with the signature empty, as `PushLogRequest` and
+`DocSyncRequest` do (`Signer`): the receiver knows which peer sent it. That is not the
+version's attestation, which stage 2 leaves out: the versions a message carries are unsigned
+(#4055).
 
 Who acts: a sender that writes a message, a receiver that reads it, a responder that pages a
 group's items by bytes, a requester that asks page after page. What must never happen:
@@ -28,7 +36,8 @@ group's items by bytes, a requester that asks page after page. What must never h
   the end of a group.
 
 The proofs:
-- `keys_canonical`: every map's keys are written in DAG-CBOR's canonical order;
+- `keys_canonical`: every map's keys, the signer's included, are written in DAG-CBOR's
+  canonical order;
 - `decode_encode_*` and `encode_inj_*`: each message reads back and its writer is injective,
   given a CBOR codec that reads back what it wrote of a canonical value (`Canonical`: every
   map's keys in DAG-CBOR's order, none twice), which every message is (`*_canonical`). That is
@@ -46,12 +55,13 @@ The proofs:
   group exactly once, in index order.
 
 Rust this stands for:
-- `crates/database/p2p/src/message/pushlog.rs` `PushLogRequest` and
+- `crates/database/p2p/src/message/pushlog.rs` `PushLogRequest` (its `SenderID`, `Pubkey` and
+  `Signature`, which `Signer` follows) and
   `crates/database/p2p/src/message/docsync.rs` `DocSyncRequest`, `DocSyncReply`: the
   message shapes these follow;
 - `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a refused push gets;
 - planned: module `p2p::message::view` (planned) with `ViewPush`, `ViewPullAnswer`,
-  `ViewGroupRequest`, `ViewGroupReply`, the inline budget `VIEW_PUSH_INLINE_BUDGET`, and the
+  `ViewGroupRequest`, `ViewGroupReply`, `ViewLeafSetRequest`, `ViewLeafSetReply`, the inline budget `VIEW_PUSH_INLINE_BUDGET`, and the
   responder's page reader over `d/vi/` position keys (planned).
 -/
 namespace ViewSyncMessages
@@ -137,23 +147,41 @@ def kDeferred : Text := ⟨[100, 101, 102, 101, 114, 114, 101, 100], by decide�
 def kCollection : Text := ⟨[99, 111, 108, 108, 101, 99, 116, 105, 111, 110], by decide⟩
 -- "definition"
 def kDefinition : Text := ⟨[100, 101, 102, 105, 110, 105, 116, 105, 111, 110], by decide⟩
+-- "set"
+def kSet : Text := ⟨[115, 101, 116], by decide⟩
+-- "leaf"
+def kLeaf : Text := ⟨[108, 101, 97, 102], by decide⟩
+-- "pubkey"
+def kPubkey : Text := ⟨[112, 117, 98, 107, 101, 121], by decide⟩
+-- "sender"
+def kSender : Text := ⟨[115, 101, 110, 100, 101, 114], by decide⟩
+-- "signature"
+def kSignature : Text := ⟨[115, 105, 103, 110, 97, 116, 117, 114, 101], by decide⟩
 
 -- The keys of each map, in the order the writer writes them.
 def refKeys : List Text := [kCollection, kDefinition]
--- The push's keys.
-def pushKeys : List Text := [kView, kItems, kHeader, kDeferred]
--- The pull answer's keys.
-def answerKeys : List Text := [kRoot, kView, kCount]
+-- The push's keys: its own, with the signer's three among them.
+def pushKeys : List Text := [kView, kItems, kHeader, kPubkey, kSender, kDeferred, kSignature]
+-- The pull answer's keys, from a node that serves a definition.
+def answerKeys : List Text := [kRoot, kView, kCount, kPubkey, kSender, kSignature]
 -- The group request's keys.
-def requestKeys : List Text := [kFrom, kView, kGroup, kHeader]
+def requestKeys : List Text := [kFrom, kView, kGroup, kHeader, kPubkey, kSender, kSignature]
 -- The group reply's keys.
-def replyKeys : List Text := [kNext, kItems, kHeader]
+def replyKeys : List Text := [kNext, kItems, kHeader, kPubkey, kSender, kSignature]
+-- The pull answer's keys, from a node that serves none: `view` null and the signer.
+def noneKeys : List Text := [kView, kPubkey, kSender, kSignature]
+-- The leaf-set request's keys.
+def leafReqKeys : List Text := [kLeaf, kView, kGroup, kPubkey, kSender, kSignature]
+-- The leaf-set reply's keys.
+def leafReplyKeys : List Text := [kSet, kPubkey, kSender, kSignature]
 
 -- Every map's keys are in DAG-CBOR's canonical order: shorter first, then bytewise.
 theorem keys_canonical :
     ViewBlockEncoding.inOrder refKeys = true ∧ ViewBlockEncoding.inOrder pushKeys = true ∧
       ViewBlockEncoding.inOrder answerKeys = true ∧ ViewBlockEncoding.inOrder requestKeys = true ∧
-      ViewBlockEncoding.inOrder replyKeys = true := by
+      ViewBlockEncoding.inOrder replyKeys = true ∧ ViewBlockEncoding.inOrder noneKeys = true ∧
+      ViewBlockEncoding.inOrder leafReqKeys = true ∧
+      ViewBlockEncoding.inOrder leafReplyKeys = true := by
   -- Check each pair of neighbouring keys.
   decide
 
@@ -317,6 +345,16 @@ structure ViewRef where
   -- The view definition's CID.
   defn : CidV1
 
+-- Who sent a message, as every P2P message says: its peer ID, its public key, and its
+-- signature over the message's bytes written with the signature empty.
+structure Signer where
+  -- The sender's peer ID, as text.
+  sender : Text
+  -- The sender's public key.
+  pubkey : ByteStr
+  -- The signature.
+  sig : ByteStr
+
 -- A view push.
 structure ViewPush where
   -- The view.
@@ -327,15 +365,24 @@ structure ViewPush where
   items : List ByteStr
   -- Whether the items were left out because they pass the inline budget.
   deferred : Bool
+  -- Who sent it.
+  signer : Signer
 
--- The answer to a view pull.
-structure PullAnswer where
+-- What a node that serves a definition of the view answers a pull with.
+structure Served where
   -- The view-level tree's root node CID, or none for an empty tree.
   root : Option CidV1
   -- The view CID of the definition the tree is for.
   view : CidV1
   -- The tree's entry count, from `h/vn/`.
   count : U64
+
+-- The answer to a view pull.
+structure PullAnswer where
+  -- What the responder serves, or none when it serves no definition of the view.
+  serves : Option Served
+  -- Who sent it.
+  signer : Signer
 
 -- A request for a deferred group's items.
 structure GroupRequest where
@@ -347,6 +394,8 @@ structure GroupRequest where
   header : CidV1
   -- The output index to start at.
   fromIdx : U64
+  -- Who sent it.
+  signer : Signer
 
 -- One page of a group's items.
 structure GroupReply where
@@ -356,6 +405,26 @@ structure GroupReply where
   items : List (CidV1 × ByteStr)
   -- The index to ask from next, or none at the end.
   next : Option U64
+  -- Who sent it.
+  signer : Signer
+
+-- A request for the set of field-block CIDs a member leaf hashes.
+structure LeafSetRequest where
+  -- The view, with the generation's definition.
+  view : ViewRef
+  -- The grouping ID.
+  group : WireGid
+  -- The leaf hash: 32 bytes, as a grouping ID is.
+  leaf : WireGid
+  -- Who sent it.
+  signer : Signer
+
+-- The answer to a leaf-set request.
+structure LeafSetReply where
+  -- The set's CIDs, or none when the responder keeps no set for the leaf.
+  set : Option (List CidV1)
+  -- Who sent it.
+  signer : Signer
 
 -- The view reference as a map.
 def ViewRef.toWire (r : ViewRef) : Wire :=
@@ -379,11 +448,43 @@ theorem ViewRef.ofWire_toWire (r : ViewRef) : ViewRef.ofWire r.toWire = some r :
   -- Look each field up and read it.
   simp [ViewRef.toWire, ViewRef.ofWire, field, kCollection, kDefinition, asText, asCid]
 
+-- Read the signer's three fields from a message's entries.
+def Signer.ofEntries (es : List (Text × Wire)) : Option Signer :=
+  -- Sender, public key, signature.
+  match (field kSender es).bind asText, (field kPubkey es).bind asBytes,
+      (field kSignature es).bind asBytes with
+  -- All three present and of the right type.
+  | some s, some k, some g => some ⟨s, k, g⟩
+  -- One missing or of the wrong type.
+  | _, _, _ => none
+
+-- A list of values that must all be CIDs.
+def asCids : List Wire → Option (List CidV1)
+  -- No values.
+  | [] => some []
+  -- The first must be a CID, and so must the rest.
+  | x :: xs =>
+    match asCid x, asCids xs with
+    -- Both are.
+    | some c, some cs => some (c :: cs)
+    -- One is not.
+    | _, _ => none
+
+-- A list of CIDs reads back.
+theorem asCids_map (cs : List CidV1) : asCids (cs.map .cid) = some cs := by
+  -- One at a time.
+  induction cs with
+  -- None.
+  | nil => rfl
+  -- A first, then the rest.
+  | cons c cs ih => simp [asCids, asCid, ih]
+
 -- A push as a map, keys in canonical order.
 def ViewPush.toWire (p : ViewPush) : Wire :=
-  -- View, items, header, deferred.
+  -- View, items, header, public key, sender, deferred, signature.
   .map [(kView, p.view.toWire), (kItems, .array (p.items.map .bytes)), (kHeader, .bytes p.header),
-    (kDeferred, .bool p.deferred)]
+    (kPubkey, .bytes p.signer.pubkey), (kSender, .text p.signer.sender),
+    (kDeferred, .bool p.deferred), (kSignature, .bytes p.signer.sig)]
 
 -- Read a push.
 def ViewPush.ofWire : Wire → Option ViewPush
@@ -391,72 +492,94 @@ def ViewPush.ofWire : Wire → Option ViewPush
   | .map es =>
     match (field kView es).bind ViewRef.ofWire,
         (field kItems es).bind (fun w => match w with | .array xs => asBytesList xs | _ => none),
-        (field kHeader es).bind asBytes, (field kDeferred es).bind asBool with
+        (field kHeader es).bind asBytes, (field kDeferred es).bind asBool, Signer.ofEntries es with
     -- Every field present and of the right type.
-    | some v, some is, some h, some d => some ⟨v, h, is, d⟩
+    | some v, some is, some h, some d, some s => some ⟨v, h, is, d, s⟩
     -- A field missing or of the wrong type.
-    | _, _, _, _ => none
+    | _, _, _, _, _ => none
   -- Not a map.
   | _ => none
 
 -- A push reads back.
 theorem ViewPush.ofWire_toWire (p : ViewPush) : ViewPush.ofWire p.toWire = some p := by
   -- Look each field up and read it.
-  simp [ViewPush.toWire, ViewPush.ofWire, field, kView, kItems, kHeader, kDeferred, asBytes, asBool,
-    ViewRef.ofWire_toWire, asBytesList_map]
+  simp [ViewPush.toWire, ViewPush.ofWire, Signer.ofEntries, field, kView, kItems, kHeader,
+    kDeferred, kPubkey, kSender, kSignature, asBytes, asBool, asText, ViewRef.ofWire_toWire,
+    asBytesList_map]
 
 -- A pull answer as a map, keys in canonical order.
 def PullAnswer.toWire (a : PullAnswer) : Wire :=
-  -- Root, view, count.
-  .map [(kRoot, optCid a.root), (kView, .cid a.view), (kCount, .uint a.count)]
+  match a.serves with
+  -- Serving: root, view, count, then the signer.
+  | some s =>
+    .map [(kRoot, optCid s.root), (kView, .cid s.view), (kCount, .uint s.count),
+      (kPubkey, .bytes a.signer.pubkey), (kSender, .text a.signer.sender),
+      (kSignature, .bytes a.signer.sig)]
+  -- Serving none: `view` null, then the signer.
+  | none =>
+    .map [(kView, .null), (kPubkey, .bytes a.signer.pubkey), (kSender, .text a.signer.sender),
+      (kSignature, .bytes a.signer.sig)]
 
--- Read a pull answer.
+-- Read a pull answer: `view` null says the responder serves none.
 def PullAnswer.ofWire : Wire → Option PullAnswer
   -- A map: read each field by its key.
   | .map es =>
-    match (field kRoot es).bind asOptCid, (field kView es).bind asCid, (field kCount es).bind asUint with
-    -- Every field present and of the right type.
-    | some r, some v, some c => some ⟨r, v, c⟩
-    -- A field missing or of the wrong type.
-    | _, _, _ => none
+    match field kView es, Signer.ofEntries es with
+    -- Serves none.
+    | some .null, some g => some ⟨none, g⟩
+    -- Serves the definition named: read the root and the count too.
+    | some (.cid v), some g =>
+      match (field kRoot es).bind asOptCid, (field kCount es).bind asUint with
+      -- Both present.
+      | some r, some c => some ⟨some ⟨r, v, c⟩, g⟩
+      -- One missing or of the wrong type.
+      | _, _ => none
+    -- `view` missing or of the wrong type, or the signer missing.
+    | _, _ => none
   -- Not a map.
   | _ => none
 
--- A pull answer reads back.
+-- A pull answer reads back, whether it serves a definition or none.
 theorem PullAnswer.ofWire_toWire (a : PullAnswer) : PullAnswer.ofWire a.toWire = some a := by
-  -- Look each field up and read it.
-  simp [PullAnswer.toWire, PullAnswer.ofWire, field, kRoot, kView, kCount, asCid, asUint,
-    asOptCid_optCid]
+  -- Look at what it serves.
+  obtain ⟨sv, g⟩ := a
+  -- None, or a definition: look each field up and read it.
+  cases sv <;> simp [PullAnswer.toWire, PullAnswer.ofWire, Signer.ofEntries, field, kRoot, kView,
+    kCount, kPubkey, kSender, kSignature, asCid, asUint, asBytes, asText, asOptCid_optCid]
 
 -- A group request as a map, keys in canonical order.
 def GroupRequest.toWire (q : GroupRequest) : Wire :=
-  -- From, view, group, header.
+  -- From, view, group, header, then the signer.
   .map [(kFrom, .uint q.fromIdx), (kView, q.view.toWire), (kGroup, .bytes q.group.val),
-    (kHeader, .cid q.header)]
+    (kHeader, .cid q.header), (kPubkey, .bytes q.signer.pubkey), (kSender, .text q.signer.sender),
+    (kSignature, .bytes q.signer.sig)]
 
 -- Read a group request.
 def GroupRequest.ofWire : Wire → Option GroupRequest
   -- A map: read each field by its key.
   | .map es =>
     match (field kFrom es).bind asUint, (field kView es).bind ViewRef.ofWire,
-        (field kGroup es).bind asGid, (field kHeader es).bind asCid with
+        (field kGroup es).bind asGid, (field kHeader es).bind asCid, Signer.ofEntries es with
     -- Every field present and of the right type.
-    | some f, some v, some g, some h => some ⟨v, g, h, f⟩
+    | some f, some v, some g, some h, some s => some ⟨v, g, h, f, s⟩
     -- A field missing or of the wrong type.
-    | _, _, _, _ => none
+    | _, _, _, _, _ => none
   -- Not a map.
   | _ => none
 
 -- A group request reads back.
 theorem GroupRequest.ofWire_toWire (q : GroupRequest) : GroupRequest.ofWire q.toWire = some q := by
   -- Look each field up and read it.
-  simp [GroupRequest.toWire, GroupRequest.ofWire, field, kFrom, kView, kGroup, kHeader, asUint, asCid,
-    ViewRef.ofWire_toWire, asGid_bytes]
+  simp [GroupRequest.toWire, GroupRequest.ofWire, Signer.ofEntries, field, kFrom, kView, kGroup,
+    kHeader, kPubkey, kSender, kSignature, asUint, asCid, asBytes, asText, ViewRef.ofWire_toWire,
+    asGid_bytes]
 
 -- A group reply as a map, keys in canonical order.
 def GroupReply.toWire (r : GroupReply) : Wire :=
-  -- Next, items, header.
-  .map [(kNext, optUint r.next), (kItems, .array (r.items.map itemWire)), (kHeader, .cid r.header)]
+  -- Next, items, header, then the signer.
+  .map [(kNext, optUint r.next), (kItems, .array (r.items.map itemWire)), (kHeader, .cid r.header),
+    (kPubkey, .bytes r.signer.pubkey), (kSender, .text r.signer.sender),
+    (kSignature, .bytes r.signer.sig)]
 
 -- Read a group reply.
 def GroupReply.ofWire : Wire → Option GroupReply
@@ -464,19 +587,91 @@ def GroupReply.ofWire : Wire → Option GroupReply
   | .map es =>
     match (field kNext es).bind asOptUint,
         (field kItems es).bind (fun w => match w with | .array xs => asItems xs | _ => none),
-        (field kHeader es).bind asCid with
+        (field kHeader es).bind asCid, Signer.ofEntries es with
     -- Every field present and of the right type.
-    | some n, some is, some h => some ⟨h, is, n⟩
+    | some n, some is, some h, some s => some ⟨h, is, n, s⟩
     -- A field missing or of the wrong type.
-    | _, _, _ => none
+    | _, _, _, _ => none
   -- Not a map.
   | _ => none
 
 -- A group reply reads back.
 theorem GroupReply.ofWire_toWire (r : GroupReply) : GroupReply.ofWire r.toWire = some r := by
   -- Look each field up and read it.
-  simp [GroupReply.toWire, GroupReply.ofWire, field, kNext, kItems, kHeader, asCid,
-    asOptUint_optUint, asItems_map]
+  simp [GroupReply.toWire, GroupReply.ofWire, Signer.ofEntries, field, kNext, kItems, kHeader,
+    kPubkey, kSender, kSignature, asCid, asBytes, asText, asOptUint_optUint, asItems_map]
+
+-- A leaf-set request as a map, keys in canonical order.
+def LeafSetRequest.toWire (q : LeafSetRequest) : Wire :=
+  -- Leaf, view, group, then the signer.
+  .map [(kLeaf, .bytes q.leaf.val), (kView, q.view.toWire), (kGroup, .bytes q.group.val),
+    (kPubkey, .bytes q.signer.pubkey), (kSender, .text q.signer.sender),
+    (kSignature, .bytes q.signer.sig)]
+
+-- Read a leaf-set request.
+def LeafSetRequest.ofWire : Wire → Option LeafSetRequest
+  -- A map: read each field by its key.
+  | .map es =>
+    match (field kLeaf es).bind asGid, (field kView es).bind ViewRef.ofWire,
+        (field kGroup es).bind asGid, Signer.ofEntries es with
+    -- Every field present and of the right type.
+    | some l, some v, some g, some s => some ⟨v, g, l, s⟩
+    -- A field missing or of the wrong type.
+    | _, _, _, _ => none
+  -- Not a map.
+  | _ => none
+
+-- A leaf-set request reads back.
+theorem LeafSetRequest.ofWire_toWire (q : LeafSetRequest) :
+    LeafSetRequest.ofWire q.toWire = some q := by
+  -- Look each field up and read it.
+  simp [LeafSetRequest.toWire, LeafSetRequest.ofWire, Signer.ofEntries, field, kLeaf, kView, kGroup,
+    kPubkey, kSender, kSignature, asBytes, asText, ViewRef.ofWire_toWire, asGid_bytes]
+
+-- A set, or none, as a value.
+def optCids : Option (List CidV1) → Wire
+  -- None: null.
+  | none => .null
+  -- An array of CIDs.
+  | some cs => .array (cs.map .cid)
+
+-- A value that must be an array of CIDs, or null.
+def asOptCids : Wire → Option (Option (List CidV1))
+  -- Null.
+  | .null => some none
+  -- An array: every value a CID.
+  | .array xs => (asCids xs).map some
+  -- Anything else.
+  | _ => none
+
+-- A set, or none, reads back.
+theorem asOptCids_optCids (o : Option (List CidV1)) : asOptCids (optCids o) = some o := by
+  -- Null or an array.
+  cases o <;> simp [optCids, asOptCids, asCids_map]
+
+-- A leaf-set reply as a map, keys in canonical order.
+def LeafSetReply.toWire (r : LeafSetReply) : Wire :=
+  -- Set, then the signer.
+  .map [(kSet, optCids r.set), (kPubkey, .bytes r.signer.pubkey), (kSender, .text r.signer.sender),
+    (kSignature, .bytes r.signer.sig)]
+
+-- Read a leaf-set reply.
+def LeafSetReply.ofWire : Wire → Option LeafSetReply
+  -- A map: read each field by its key.
+  | .map es =>
+    match (field kSet es).bind asOptCids, Signer.ofEntries es with
+    -- Both present and of the right type.
+    | some c, some s => some ⟨c, s⟩
+    -- One missing or of the wrong type.
+    | _, _ => none
+  -- Not a map.
+  | _ => none
+
+-- A leaf-set reply reads back.
+theorem LeafSetReply.ofWire_toWire (r : LeafSetReply) : LeafSetReply.ofWire r.toWire = some r := by
+  -- Look each field up and read it.
+  simp [LeafSetReply.toWire, LeafSetReply.ofWire, Signer.ofEntries, field, kSet, kPubkey, kSender,
+    kSignature, asBytes, asText, asOptCids_optCids]
 
 /-! ## Every message is canonical -/
 
@@ -498,10 +693,19 @@ theorem canonicalAll_items (is : List (CidV1 × ByteStr)) : canonicalAll (is.map
   -- A first, a CID and bytes, then the rest.
   | cons i is ih => simp [canonicalAll, Canonical, itemWire, ih]
 
+-- An array of CIDs is canonical.
+theorem canonicalAll_cids (cs : List CidV1) : canonicalAll (cs.map .cid) = true := by
+  -- One at a time.
+  induction cs with
+  -- None.
+  | nil => simp [canonicalAll]
+  -- A first, then the rest.
+  | cons c cs ih => simp [canonicalAll, Canonical, ih]
+
 -- A view reference's map is canonical.
 theorem ViewRef.toWire_canonical (r : ViewRef) : Canonical r.toWire = true := by
   -- Its keys are in order.
-  have hk := keys_canonical.1
+  have hk : ViewBlockEncoding.inOrder refKeys = true := by decide
   -- And its values are a text and a CID.
   simp only [refKeys] at hk
   simp [ViewRef.toWire, Canonical, canonicalEntries, hk]
@@ -509,26 +713,32 @@ theorem ViewRef.toWire_canonical (r : ViewRef) : Canonical r.toWire = true := by
 -- A push's map is canonical.
 theorem ViewPush.toWire_canonical (p : ViewPush) : Canonical p.toWire = true := by
   -- Its keys are in order.
-  have hk := keys_canonical.2.1
+  have hk : ViewBlockEncoding.inOrder pushKeys = true := by decide
   -- And so is every value in it.
   simp only [pushKeys] at hk
   simp [ViewPush.toWire, Canonical, canonicalEntries, hk, ViewRef.toWire_canonical,
     canonicalAll_bytes]
 
--- A pull answer's map is canonical.
+-- A pull answer's map is canonical, whether it serves a definition or none.
 theorem PullAnswer.toWire_canonical (a : PullAnswer) : Canonical a.toWire = true := by
-  -- Its keys are in order.
-  have hk := keys_canonical.2.2.1
-  -- Its root is null or a CID.
-  have hr : Canonical (optCid a.root) = true := by cases a.root <;> simp [optCid, Canonical]
-  -- And so is every value in it.
-  simp only [answerKeys] at hk
-  simp [PullAnswer.toWire, Canonical, canonicalEntries, hk, hr]
+  -- Both key lists are in order.
+  have hk : ViewBlockEncoding.inOrder answerKeys = true := by decide
+  have hn : ViewBlockEncoding.inOrder noneKeys = true := by decide
+  simp only [answerKeys, noneKeys] at hk hn
+  -- Look at what it serves.
+  obtain ⟨sv, g⟩ := a
+  cases sv with
+  -- None: `view` null and the signer.
+  | none => simp [PullAnswer.toWire, Canonical, canonicalEntries, hn]
+  -- A definition: its root is null or a CID.
+  | some s =>
+    have hr : Canonical (optCid s.root) = true := by cases s.root <;> simp [optCid, Canonical]
+    simp [PullAnswer.toWire, Canonical, canonicalEntries, hk, hr]
 
 -- A group request's map is canonical.
 theorem GroupRequest.toWire_canonical (q : GroupRequest) : Canonical q.toWire = true := by
   -- Its keys are in order.
-  have hk := keys_canonical.2.2.2.1
+  have hk : ViewBlockEncoding.inOrder requestKeys = true := by decide
   -- And so is every value in it.
   simp only [requestKeys] at hk
   simp [GroupRequest.toWire, Canonical, canonicalEntries, hk, ViewRef.toWire_canonical]
@@ -536,12 +746,31 @@ theorem GroupRequest.toWire_canonical (q : GroupRequest) : Canonical q.toWire = 
 -- A group reply's map is canonical.
 theorem GroupReply.toWire_canonical (r : GroupReply) : Canonical r.toWire = true := by
   -- Its keys are in order.
-  have hk := keys_canonical.2.2.2.2
+  have hk : ViewBlockEncoding.inOrder replyKeys = true := by decide
   -- Its next index is null or a number.
   have hn : Canonical (optUint r.next) = true := by cases r.next <;> simp [optUint, Canonical]
   -- And so is every value in it.
   simp only [replyKeys] at hk
   simp [GroupReply.toWire, Canonical, canonicalEntries, hk, hn, canonicalAll_items]
+
+-- A leaf-set request's map is canonical.
+theorem LeafSetRequest.toWire_canonical (q : LeafSetRequest) : Canonical q.toWire = true := by
+  -- Its keys are in order.
+  have hk : ViewBlockEncoding.inOrder leafReqKeys = true := by decide
+  -- And so is every value in it.
+  simp only [leafReqKeys] at hk
+  simp [LeafSetRequest.toWire, Canonical, canonicalEntries, hk, ViewRef.toWire_canonical]
+
+-- A leaf-set reply's map is canonical.
+theorem LeafSetReply.toWire_canonical (r : LeafSetReply) : Canonical r.toWire = true := by
+  -- Its keys are in order.
+  have hk : ViewBlockEncoding.inOrder leafReplyKeys = true := by decide
+  -- Its set is null or an array of CIDs.
+  have hs : Canonical (optCids r.set) = true := by
+    cases r.set <;> simp [optCids, Canonical, canonicalAll_cids]
+  -- And so is every value in it.
+  simp only [leafReplyKeys] at hk
+  simp [LeafSetReply.toWire, Canonical, canonicalEntries, hk, hs]
 
 /-! ## Byte forms: each message reads back, and no two share bytes -/
 
@@ -566,6 +795,14 @@ def decodeRequest (b : Bytes) : Option GroupRequest := (deser b).bind GroupReque
 def encodeReply (r : GroupReply) : Bytes := ser r.toWire
 -- Read a group reply's bytes.
 def decodeReply (b : Bytes) : Option GroupReply := (deser b).bind GroupReply.ofWire
+-- A leaf-set request's bytes.
+def encodeLeafReq (q : LeafSetRequest) : Bytes := ser q.toWire
+-- Read a leaf-set request's bytes.
+def decodeLeafReq (b : Bytes) : Option LeafSetRequest := (deser b).bind LeafSetRequest.ofWire
+-- A leaf-set reply's bytes.
+def encodeLeafReply (r : LeafSetReply) : Bytes := ser r.toWire
+-- Read a leaf-set reply's bytes.
+def decodeLeafReply (b : Bytes) : Option LeafSetReply := (deser b).bind LeafSetReply.ofWire
 
 -- What the codec gives: reading back what was written, for a canonical value. Nothing is
 -- promised for a map written out of order: the real writer sorts its keys.
@@ -597,6 +834,22 @@ include hser in
 theorem decode_encode_reply (r : GroupReply) : decodeReply deser (encodeReply ser r) = some r := by
   -- The codec reads back the map, and the map reads back the reply.
   simp [decodeReply, encodeReply, hser _ (GroupReply.toWire_canonical r), GroupReply.ofWire_toWire]
+
+include hser in
+-- A leaf-set request's bytes read back to the request.
+theorem decode_encode_leaf_request (q : LeafSetRequest) :
+    decodeLeafReq deser (encodeLeafReq ser q) = some q := by
+  -- The codec reads back the map, and the map reads back the request.
+  simp [decodeLeafReq, encodeLeafReq, hser _ (LeafSetRequest.toWire_canonical q),
+    LeafSetRequest.ofWire_toWire]
+
+include hser in
+-- A leaf-set reply's bytes read back to the reply.
+theorem decode_encode_leaf_reply (r : LeafSetReply) :
+    decodeLeafReply deser (encodeLeafReply ser r) = some r := by
+  -- The codec reads back the map, and the map reads back the reply.
+  simp [decodeLeafReply, encodeLeafReply, hser _ (LeafSetReply.toWire_canonical r),
+    LeafSetReply.ofWire_toWire]
 
 -- A writer with a reader never writes two values as the same bytes.
 theorem inj_of_reads {α : Type} {enc : α → Bytes} {dec : Bytes → Option α}
@@ -633,6 +886,20 @@ theorem encode_inj_reply {a b : GroupReply} (e : encodeReply ser a = encodeReply
   -- The reply writer has a reader.
   inj_of_reads (decode_encode_reply ser deser hser) e
 
+include hser in
+-- Two leaf-set requests written as the same bytes are the same request.
+theorem encode_inj_leaf_request {a b : LeafSetRequest}
+    (e : encodeLeafReq ser a = encodeLeafReq ser b) : a = b :=
+  -- The request writer has a reader.
+  inj_of_reads (decode_encode_leaf_request ser deser hser) e
+
+include hser in
+-- Two leaf-set replies written as the same bytes are the same reply.
+theorem encode_inj_leaf_reply {a b : LeafSetReply}
+    (e : encodeLeafReply ser a = encodeLeafReply ser b) : a = b :=
+  -- The reply writer has a reader.
+  inj_of_reads (decode_encode_leaf_reply ser deser hser) e
+
 end Codec
 
 /-! ## The inline budget -/
@@ -649,41 +916,41 @@ def total : List ByteStr → Nat
 
 -- Build the push of a version: its items inline when their total is within the budget,
 -- otherwise none of them, marked deferred.
-def mkPush (budget : Nat) (view : ViewRef) (header : ByteStr) (items : List ByteStr) : ViewPush :=
+def mkPush (budget : Nat) (view : ViewRef) (header : ByteStr) (items : List ByteStr) (signer : Signer) : ViewPush :=
   -- Within the budget: every item, in order.
-  if total items ≤ budget then ⟨view, header, items, false⟩
+  if total items ≤ budget then ⟨view, header, items, false, signer⟩
   -- Past it: the header only.
-  else ⟨view, header, [], true⟩
+  else ⟨view, header, [], true, signer⟩
 
 -- A push never carries more item bytes than the budget.
-theorem mkPush_within (budget : Nat) (view : ViewRef) (header : ByteStr) (items : List ByteStr) :
-    total (mkPush budget view header items).items ≤ budget := by
+theorem mkPush_within (budget : Nat) (view : ViewRef) (header : ByteStr) (items : List ByteStr) (signer : Signer) :
+    total (mkPush budget view header items signer).items ≤ budget := by
   -- Look at which branch was taken.
   unfold mkPush
   -- Within: the items' total is within; past: no items.
   split <;> simp_all [total]
 
 -- A push is deferred exactly when its version's items pass the budget.
-theorem mkPush_deferred_iff (budget : Nat) (view : ViewRef) (header : ByteStr) (items : List ByteStr) :
-    (mkPush budget view header items).deferred = true ↔ budget < total items := by
+theorem mkPush_deferred_iff (budget : Nat) (view : ViewRef) (header : ByteStr) (items : List ByteStr) (signer : Signer) :
+    (mkPush budget view header items signer).deferred = true ↔ budget < total items := by
   -- Look at which branch was taken.
   unfold mkPush
   -- Each branch says what it says.
   split <;> simp <;> omega
 
 -- A push that is not deferred carries every item of its version, in order.
-theorem mkPush_inline_all (budget : Nat) (view : ViewRef) (header : ByteStr) (items : List ByteStr)
-    (h : (mkPush budget view header items).deferred = false) :
-    (mkPush budget view header items).items = items := by
+theorem mkPush_inline_all (budget : Nat) (view : ViewRef) (header : ByteStr) (items : List ByteStr) (signer : Signer)
+    (h : (mkPush budget view header items signer).deferred = false) :
+    (mkPush budget view header items signer).items = items := by
   -- Look at which branch was taken.
   unfold mkPush at h ⊢
   -- Inline: the items; deferred contradicts the assumption.
   split <;> simp_all
 
 -- A deferred push carries no items: never some of them.
-theorem mkPush_deferred_empty (budget : Nat) (view : ViewRef) (header : ByteStr) (items : List ByteStr)
-    (h : (mkPush budget view header items).deferred = true) :
-    (mkPush budget view header items).items = [] := by
+theorem mkPush_deferred_empty (budget : Nat) (view : ViewRef) (header : ByteStr) (items : List ByteStr) (signer : Signer)
+    (h : (mkPush budget view header items signer).deferred = true) :
+    (mkPush budget view header items signer).items = [] := by
   -- Look at which branch was taken.
   unfold mkPush at h ⊢
   -- Inline contradicts the assumption; deferred carries nothing.
