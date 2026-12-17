@@ -89,8 +89,10 @@ impl Store for RacingStore {
     }
 
     async fn allocate(&self, key: &[u8], count: u64) -> storage::Result<std::ops::Range<u64>> {
-        // An add allocates after it read the collections and before it commits.
-        self.script.run(&self.script.while_staging).await;
+        // Part IDs are assigned after the attempt reads the definitions.
+        if key == b"s/seq/document-part" {
+            self.script.run(&self.script.while_staging).await;
+        }
         self.inner.allocate(key, count).await
     }
 
