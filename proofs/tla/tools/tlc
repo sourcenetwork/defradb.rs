@@ -14,6 +14,9 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TLA_VERSION="${TLA_VERSION:-1.7.4}"
 TLA_SHA256="${TLA_SHA256:-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88}"
 JAR="$DIR/tla2tools.jar"
+# The in-flight download's path, so the EXIT trap cleans it up if a step fails
+# before the rename. After the rename it names a path that no longer exists.
+TMP_JAR=""
 
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -26,37 +29,55 @@ sha256_of() {
   fi
 }
 
+# A jar may only reach $JAR by an atomic rename of a file that passed this, so
+# every reader sees either no jar or a whole, pinned one.
+verified() { [ -f "$1" ] && [ "$(sha256_of "$1")" = "$TLA_SHA256" ]; }
+
 fetch_jar() {
   local url tmp got
   url="https://github.com/tlaplus/tlaplus/releases/download/v${TLA_VERSION}/tla2tools.jar"
-  tmp="$(mktemp)"
+  # Staged in the jar's own directory: renaming within one directory is a single
+  # rename(2) that replaces the destination whether or not another lane got
+  # there first. mktemp's default /tmp may be a different filesystem (on a CI
+  # runner the checkout is a mounted volume), where mv falls back to a copy that
+  # reports `File exists` against a lane renaming its own download at the same
+  # moment, and where a reader can see the half-copied jar.
+  tmp="$(mktemp "$JAR.XXXXXX")"
+  TMP_JAR="$tmp"
+  trap 'rm -f "$TMP_JAR"' EXIT
   echo "fetching tla2tools ${TLA_VERSION}" >&2
   if ! curl -fsSL -o "$tmp" "$url"; then
-    rm -f "$tmp"
     echo "error: failed to download $url" >&2
     exit 1
   fi
   got="$(sha256_of "$tmp")"
   if [ "$got" != "$TLA_SHA256" ]; then
     rm -f "$tmp"
+    # Another lane may have installed a good jar while this one downloaded; that
+    # one is served. A download that fails the checksum with no jar to fall back
+    # on is an error.
+    if verified "$JAR"; then
+      return 0
+    fi
     echo "error: checksum mismatch for tla2tools ${TLA_VERSION}" >&2
     echo "       expected $TLA_SHA256" >&2
     echo "       got      $got" >&2
     exit 1
   fi
-  mv "$tmp" "$JAR"
-  chmod 0644 "$JAR"
+  # The mode is set before the rename, so the jar is never visible unreadable
+  # and no chmod can race a lane that already renamed its own copy into place.
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$JAR"
+  TMP_JAR=""
 }
 
 # An existing jar is verified too: a truncated or swapped file must fail loudly
 # rather than produce a misleading model-checking verdict.
-if [ -f "$JAR" ]; then
-  if [ "$(sha256_of "$JAR")" != "$TLA_SHA256" ]; then
+if ! verified "$JAR"; then
+  if [ -f "$JAR" ]; then
     echo "warning: $JAR does not match the pinned checksum; re-fetching" >&2
     rm -f "$JAR"
-    fetch_jar
   fi
-else
   fetch_jar
 fi
 

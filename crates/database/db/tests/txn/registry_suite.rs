@@ -1129,6 +1129,28 @@ fn test_new_transaction_sees_recently_created_collection() {
 }
 
 #[test]
+fn a_create_after_the_empty_scan_conflicts_with_collection_deletion() {
+    workers::block_on(async {
+        let db = test_db_with_collections().await;
+        let registry = DbTransactionRegistry::new(db.clone());
+        let deleting = registry.begin(false).await.unwrap();
+        registry
+            .delete_collections_in_txn(deleting.as_str(), vec!["Users".into()], false)
+            .await
+            .unwrap();
+
+        seed_committed_user(&db, "Alice", Some(30)).await;
+        let error = registry.commit(&deleting).await.unwrap_err();
+        assert!(error.to_string().contains("conflict"), "{error}");
+        let reader = registry.begin(true).await.unwrap();
+        let docs = get_all(&registry, &reader, "Users").await.unwrap();
+        assert_eq!(docs[0].get("name").unwrap().as_str(), Some("Alice"));
+        registry.discard(&reader).await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
 fn test_collection_snapshot_isolation_during_deletion() {
     workers::block_on(async {
         // Test snapshot isolation: a transaction that started before a collection
@@ -1150,7 +1172,9 @@ fn test_collection_snapshot_isolation_during_deletion() {
             "Should see 1 document before deletion"
         );
 
-        // Now delete the collection from the DB
+        db.truncate_collection_as(&defra_core::RequestContext::ambient(), "Users", None)
+            .await
+            .unwrap();
         db.delete_collection("Users").await.unwrap();
 
         // The reader transaction should STILL be able to query the collection

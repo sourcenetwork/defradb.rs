@@ -658,9 +658,9 @@ A node with a replication filter also asks it in the P2P receive path. On arriva
 # `defra.p2p.gossip_admission`: A gossip head refused at admission is kept or reported
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["net::gossip_admission::a_gossip_burst_over_the_admission_limits_loses_no_document", "net::gossip_admission::a_gossip_head_past_the_deferral_budget_is_reported"]
+- **Scenarios:** ["net::gossip_admission::a_gossip_burst_over_the_admission_limits_loses_no_document", "net::gossip_admission::a_gossip_head_past_the_deferral_budget_is_reported", "quarantine::gossip_drops_an_unpaid_repush_without_covering_the_root"]
 
-Gossip has no reply and no retry, so a gossip head a node refuses for its per-peer rate limit or its pending-DAG capacity is kept as a durable pending record that takes no slot, and is fetched once a slot frees: a burst over both limits loses no document. These records are bounded by bytes, per source peer (`gossip_deferral_peer_bytes`) and in all (`gossip_deferral_total_bytes`). Past a budget the head is dropped, and the node reports a `p2p-gossip-head-dropped` event naming the peer and the root, so the application can resync it.
+Gossip has no reply and no retry, so a new gossip head a node refuses for its per-peer rate limit or its pending-DAG capacity is kept as a durable pending record that takes no slot, and is fetched once a slot frees: a burst over both limits loses no document. These records are bounded by bytes, per source peer (`gossip_deferral_peer_bytes`) and in all (`gossip_deferral_total_bytes`). If deferring a head would exceed either budget or require a new paid admission for a quarantined root, the node drops the head and reports a `p2p-gossip-head-dropped` event naming the peer and the root, so the application can resync it.
 
 # `defra.p2p.car_reply_budget`: A rooted CAR above one reply budget completes over later requests
 

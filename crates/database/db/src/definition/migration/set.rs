@@ -280,11 +280,12 @@ impl DB {
                 })?,
                 None => {
                     let mut placeholder = create_orphan_placeholder(&source_version_id, "", "");
-                    placeholder.root_id = crate::collection::ensure_persisted_collection_short_id(
-                        &systemstore,
-                        &placeholder.collection_id,
-                    )
-                    .await?;
+                    placeholder.root_id = self
+                        .ensure_persisted_collection_short_id(
+                            &systemstore,
+                            &placeholder.collection_id,
+                        )
+                        .await?;
                     let data = serde_json::to_vec(&placeholder).map_err(|e| {
                         Error::collection_schema_json(
                             format!(
@@ -324,11 +325,12 @@ impl DB {
                         &source_col.name,
                         &source_col.collection_id,
                     );
-                    placeholder.root_id = crate::collection::ensure_persisted_collection_short_id(
-                        &systemstore,
-                        &placeholder.collection_id,
-                    )
-                    .await?;
+                    placeholder.root_id = self
+                        .ensure_persisted_collection_short_id(
+                            &systemstore,
+                            &placeholder.collection_id,
+                        )
+                        .await?;
                     let data = serde_json::to_vec(&placeholder).map_err(|e| {
                         Error::collection_schema_json(
                             format!(
@@ -348,18 +350,14 @@ impl DB {
             crate::chunk::ensure_admin_changeable(&dst_col)?;
 
             if !source_col.collection_id.is_empty() {
-                source_col.root_id = crate::collection::ensure_persisted_collection_short_id(
-                    &systemstore,
-                    &source_col.collection_id,
-                )
-                .await?;
+                source_col.root_id = self
+                    .ensure_persisted_collection_short_id(&systemstore, &source_col.collection_id)
+                    .await?;
             }
             if !dst_col.collection_id.is_empty() {
-                dst_col.root_id = crate::collection::ensure_persisted_collection_short_id(
-                    &systemstore,
-                    &dst_col.collection_id,
-                )
-                .await?;
+                dst_col.root_id = self
+                    .ensure_persisted_collection_short_id(&systemstore, &dst_col.collection_id)
+                    .await?;
             }
 
             (source_col, dst_col)

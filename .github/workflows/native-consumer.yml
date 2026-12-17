@@ -62,12 +62,12 @@ jobs:
               core.setOutput('run', 'false');
               return;
             }
-            // A single pull request runs no suite: its batch, or the merge queue,
-            // qualifies it once with everything else (ci.yml's `single`). The live Vera
-            // cases are the exception: nothing else runs them, the queue included, so a
+            // A single pull request runs no suite: the merge queue qualifies it once
+            // with everything else (ci.yml's `single`). The live Vera cases are the
+            // exception: nothing else runs them, the queue included, so a
             // single pull request that changes what they test is qualified here anyway.
             const pr = context.payload.pull_request;
-            const single = !/^fredcarle\/chore\/batch-/.test(pr.head.ref) && !pr.labels.some((l) => l.name.startsWith('ci:'));
+            const single = !pr.labels.some((l) => l.name.startsWith('ci:'));
             const own = [
               '.github/workflows/native-consumer.yml',
               '.github/scripts/native-consumer.py',
@@ -113,6 +113,10 @@ jobs:
             core.setOutput('run', run ? 'true' : 'false');
 
   # A pull request run that would qualify waits for CI's approval (ci-approved.yml).
+  # A single pull request's CI run asks for none, so it waits on its own. The
+  # test repeats ci.yml's `approval` condition rather than reading the scope, so
+  # a failed scope leaves the two in step. A fork's run already had GitHub's fork
+  # approval.
   approval:
     name: Wait for CI approval
     needs: scope
@@ -120,6 +124,11 @@ jobs:
     permissions:
       actions: read
     uses: ./.github/workflows/ci-approved.yml
+    with:
+      gate: >-
+        ${{ github.event.pull_request.head.repo.full_name == github.repository &&
+        !startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') &&
+        !contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') }}
 
   native-consumer:
     name: Native ACP consumer
