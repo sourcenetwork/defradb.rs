@@ -68,11 +68,20 @@ where
         };
         // Gossip has no reply for a capacity nack and the origin never
         // re-announces, so the refusal is kept durably instead (#2489).
+        // An inconclusive admission lookup loses the head just as a refusal
+        // does: gossip has no reply and the origin never re-announces.
         match outcome {
-            Err(Error::PendingDagCapacity { .. }) => {
-                self.manager
+            Err(
+                error @ (Error::PendingDagCapacity { .. } | Error::PendingDagLookupInconclusive),
+            ) => {
+                let retained = self
+                    .manager
                     .defer_gossip_head(&message, recovery_source.as_str())
-                    .await
+                    .await?;
+                if !retained && matches!(error, Error::PendingDagLookupInconclusive) {
+                    return Err(error);
+                }
+                Ok(())
             }
             other => other,
         }
@@ -98,11 +107,11 @@ where
             {
                 Ok(())
             }
-            Ok(Some(recovery_source)) => {
-                self.manager
-                    .defer_gossip_head(&message, recovery_source.as_str())
-                    .await
-            }
+            Ok(Some(recovery_source)) => self
+                .manager
+                .defer_gossip_head(&message, recovery_source.as_str())
+                .await
+                .map(|_| ()),
             Err(error) => Err(error),
         };
         if let Err(error) = kept {

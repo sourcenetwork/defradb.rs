@@ -3,7 +3,8 @@ name: Validate Title
 on:
   pull_request:
     types: [edited, opened, reopened, synchronize]
-    branches: [main]
+    # Every base, so a stacked PR (based on the PR below it) is checked too.
+    branches: ['**']
   merge_group:
     branches: [main]
 
