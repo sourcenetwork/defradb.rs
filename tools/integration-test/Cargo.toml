@@ -40,6 +40,7 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["http"
 defra-pinc = { path = "../../crates/database/pinc", features = ["testing"] }
 # PushCommit's pinc peer sends PushLog requests over the production transport.
 p2p = { path = "../../crates/database/p2p" }
+pinc-crypto = { workspace = true }
 async-trait = { workspace = true }
 events = { path = "../../crates/foundation/events" }
 async-channel = "2"
@@ -61,6 +62,7 @@ db = { path = "../../crates/database/db", default-features = false, features = [
 # The backup.read action reads a backup file as any tool would.
 car = { path = "../../crates/building-blocks/car" }
 serde.workspace = true
+bytes.workspace = true
 tempfile = "3.17"
 # Reads whether a scenario's config.yaml names a store, which the loaded config cannot tell.
 serde_yaml = "0.9"

@@ -80,7 +80,16 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
-        let mut request = QueryRequest::new(graphql);
+        self.execute_request(QueryRequest::new(graphql), txn_id, caller)
+            .await
+    }
+
+    async fn execute_request(
+        &self,
+        mut request: QueryRequest,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<query::QueryResponse> {
         if let Some(caller) = caller {
             // The statement acts as the session's caller, and only before its
             // login token's exp: the runner refuses it at dispatch after that.
@@ -162,7 +171,11 @@ impl DefraQueryHandler {
     ) -> PgWireResult<Response> {
         debug!(graphql, "Translated to GraphQL mutation");
 
-        let response = self.execute_graphql(graphql, txn_id, caller).await?;
+        let mut request = QueryRequest::new(graphql);
+        if let MutationKind::Delete { selector, .. } = &kind {
+            request.variables = selector.variables();
+        }
+        let response = self.execute_request(request, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(pg_error("XX000", format_errors(&response.errors)));
@@ -178,10 +191,23 @@ impl DefraQueryHandler {
             _ => return Ok(execution_tag(&kind, 0)),
         };
 
-        let row_count = docs.len();
+        self.encode_mutation_result(table_name, graphql, kind, docs, docs.len())
+            .await
+    }
 
+    async fn encode_mutation_result(
+        &self,
+        table_name: &str,
+        graphql: &str,
+        kind: MutationKind,
+        docs: &[serde_json::Value],
+        row_count: usize,
+    ) -> PgWireResult<Response> {
         let fields_str = extract_fields_from_graphql(graphql);
-        let has_returning = fields_str != "_docID";
+        let has_returning = match &kind {
+            MutationKind::Delete { returning, .. } => *returning,
+            _ => fields_str != "_docID",
+        };
 
         if has_returning {
             let collection = self
