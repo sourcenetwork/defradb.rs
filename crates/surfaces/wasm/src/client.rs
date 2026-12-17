@@ -90,6 +90,10 @@ impl DefraClient {
     /// - `requireSyncHandles`: fail instead of falling back to the
     ///   in-memory mirror when OPFS synchronous access handles are refused,
     ///   so a Worker taking over a database can retry (optional)
+    /// - `nodeKey`, `nodeKeyType`: the node's own identity; a client with a
+    ///   node key and no `privateKey` acts as its node (optional)
+    /// - `store`: `memory` to keep the database in memory (optional)
+    /// - `autoFinalize`: stamp received data automatically (optional)
     ///
     /// # Example
     ///
