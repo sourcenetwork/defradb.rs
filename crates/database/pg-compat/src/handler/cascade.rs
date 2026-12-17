@@ -1,43 +1,88 @@
+use std::sync::Arc;
+
 use identity::auth::Caller;
 use pgwire::api::results::Response;
 use pgwire::error::PgWireResult;
+use query::QueryRequest;
 use rapidhash::RapidHashSet;
-use tracing::debug;
+use serde_json::{json, Value};
 
-use crate::bridge::MutationKind;
+use crate::bridge::{DeleteSelector, MutationKind};
+use crate::metadata::{DdlMetadata, ForeignKeyInfo};
 
 use super::{format_errors, pg_error, DefraQueryHandler};
+
+pub(super) struct RootDelete {
+    pub references: Vec<ForeignKeyInfo>,
+    pub table_name: String,
+    pub mutation_name: String,
+    pub selector: DeleteSelector,
+    pub returning: bool,
+}
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Predicate {
     table: String,
-    arguments: String,
+    selector: DeleteSelector,
 }
 
 impl Predicate {
-    fn child(table: &str, column: &str, key: &serde_json::Value) -> Self {
-        // JSON scalar literals already have GraphQL's quoting and escapes.
+    fn child(table: &str, column: &str, key: &Value) -> Self {
         Self {
             table: table.to_owned(),
-            arguments: format!("(filter: {{{column}: {{_eq: {key}}}}})"),
+            selector: DeleteSelector::Filter(json!({(column): {"_eq": key}})),
         }
+    }
+
+    fn request(&self, operation: &str, name: &str, fields: &str) -> QueryRequest {
+        let graphql = self
+            .selector
+            .operation(operation, &self.table, name, fields);
+        let mut request = QueryRequest::new(graphql);
+        request.variables = self.selector.variables();
+        request
     }
 }
 
-/// One statement owns the traversal. A self-reference or a second path to
-/// the same predicate must not schedule another visit. Different keys in
-/// the same table remain distinct.
+/// The queue and visit set share a single copy of each typed filter.
+/// Different keys in the same table remain distinct.
 #[derive(Default)]
 struct CascadePlan {
-    seen: RapidHashSet<Predicate>,
-    order: Vec<Predicate>,
+    seen: RapidHashSet<Arc<Predicate>>,
+    order: Vec<Arc<Predicate>>,
 }
 
 impl CascadePlan {
     fn schedule(&mut self, predicate: Predicate) {
+        let predicate = Arc::new(predicate);
         if self.seen.insert(predicate.clone()) {
             self.order.push(predicate);
         }
+    }
+
+    fn follow_rows<'a>(
+        &mut self,
+        children: impl IntoIterator<Item = &'a ForeignKeyInfo>,
+        rows: &[Value],
+    ) -> PgWireResult<()> {
+        for fk in children {
+            for key in rows.iter().filter_map(|row| row.get(&fk.to_column)) {
+                match key {
+                    Value::Null => continue,
+                    Value::Object(_) | Value::Array(_) => {
+                        return Err(pg_error(
+                            "0A000",
+                            format!(
+                                "ON DELETE CASCADE requires a scalar key in {}.{}",
+                                fk.to_table, fk.to_column
+                            ),
+                        ));
+                    }
+                    _ => self.schedule(Predicate::child(&fk.from_table, &fk.from_column, key)),
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -45,20 +90,12 @@ impl DefraQueryHandler {
     pub(super) async fn handle_delete_with_cascade(
         &self,
         graphql: &str,
-        table_name: String,
-        mutation_name: &str,
-        arguments: String,
+        root: RootDelete,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        let root = Predicate {
-            table: table_name,
-            arguments,
-        };
         if let Some(id) = txn_id {
-            return self
-                .delete_tree(graphql, root, mutation_name, id, caller)
-                .await;
+            return self.delete_tree(graphql, root, id, caller).await;
         }
 
         // Keep the discovery reads and the root predicate on the same
@@ -72,9 +109,7 @@ impl DefraQueryHandler {
             .await
             .map_err(|e| pg_error("XX000", e.to_string()))?;
         let id = guard.handle().expect("unfinalized cascade").as_str();
-        let result = self
-            .delete_tree(graphql, root, mutation_name, id, caller)
-            .await;
+        let result = self.delete_tree(graphql, root, id, caller).await;
         if result.is_ok() {
             guard
                 .commit()
@@ -89,52 +124,52 @@ impl DefraQueryHandler {
     async fn delete_tree(
         &self,
         graphql: &str,
-        root: Predicate,
-        mutation_name: &str,
+        root: RootDelete,
         txn_id: &str,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         let mut plan = CascadePlan::default();
-        plan.schedule(root);
+        let metadata = DdlMetadata {
+            foreign_keys: root.references,
+            ..Default::default()
+        };
+        let parent = Arc::new(Predicate {
+            table: root.table_name,
+            selector: root.selector,
+        });
+        plan.seen.insert(parent.clone());
+        self.cascade_children(&metadata, &parent, &mut plan, txn_id, caller)
+            .await?;
 
         // Discover descendants before removing any parent whose referenced
         // column we may still need to read. The vector doubles as a queue.
         let mut cursor = 0;
-        while cursor < plan.order.len() {
-            let children = self
-                .cascade_children(&plan.order[cursor], txn_id, caller)
+        while let Some(parent) = plan.order.get(cursor).cloned() {
+            self.cascade_children(&metadata, &parent, &mut plan, txn_id, caller)
                 .await?;
-            for child in children {
-                plan.schedule(child);
-            }
             cursor += 1;
         }
+        drop(plan.seen);
 
         // A cycle can reach the original row through another column. Delete
         // the requested rows first so the caller keeps their count and data.
-        let mut deletes = plan.order.into_iter();
-        let root = deletes.next().expect("the root is scheduled first");
+        let parent = Arc::unwrap_or_clone(parent);
         let response = self
             .handle_mutation_single(
                 graphql,
-                &root.table,
-                mutation_name,
+                &parent.table,
+                &root.mutation_name,
                 MutationKind::Delete {
-                    arguments: root.arguments,
+                    selector: parent.selector,
+                    returning: root.returning,
                 },
                 Some(txn_id),
                 caller,
             )
             .await?;
-        for child in deletes {
-            let child_gql = format!(
-                "mutation {{ delete_{}{} {{ _docID }} }}",
-                child.table, child.arguments
-            );
-            debug!(child_gql, "CASCADE delete child");
-            let result = self
-                .execute_graphql(&child_gql, Some(txn_id), caller)
-                .await?;
+        for child in plan.order {
+            let request = child.request("mutation", &format!("delete_{}", child.table), "_docID");
+            let result = self.execute_request(request, Some(txn_id), caller).await?;
             if result.has_errors() {
                 return Err(pg_error(
                     "XX000",
@@ -151,50 +186,30 @@ impl DefraQueryHandler {
 
     async fn cascade_children(
         &self,
+        metadata: &DdlMetadata,
         parent: &Predicate,
+        plan: &mut CascadePlan,
         txn_id: &str,
         caller: Option<&Caller>,
-    ) -> PgWireResult<Vec<Predicate>> {
-        let children = self.ddl_metadata.peek(|meta| {
-            meta.cascade_children_of(&parent.table)
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>()
-        });
-        let mut predicates = Vec::with_capacity(children.len());
+    ) -> PgWireResult<()> {
+        let children = metadata.cascade_children_of(&parent.table);
         if children.is_empty() {
-            return Ok(predicates);
+            return Ok(());
         }
-        // Overlapping paths can see the same first row. Follow every matched
-        // key, never the filter literal itself: it may match no parent.
         let mut fields: Vec<_> = children.iter().map(|fk| fk.to_column.as_str()).collect();
         fields.sort_unstable();
         fields.dedup();
-        let query = format!(
-            "query {{ {}{} {{ {} }} }}",
-            parent.table,
-            parent.arguments,
-            fields.join(" ")
-        );
-        let result = self.execute_graphql(&query, Some(txn_id), caller).await?;
+        let request = parent.request("query", &parent.table, &fields.join(" "));
+        let result = self.execute_request(request, Some(txn_id), caller).await?;
         if result.has_errors() {
             return Err(pg_error("XX000", format_errors(&result.errors)));
         }
-        if let Some(rows) = result
-            .data
-            .as_ref()
-            .and_then(|data| data.get(&parent.table))
-            .and_then(|rows| rows.as_array())
-        {
-            for fk in children {
-                for key in rows.iter().filter_map(|row| row.get(&fk.to_column)) {
-                    if !key.is_null() {
-                        predicates.push(Predicate::child(&fk.from_table, &fk.from_column, key));
-                    }
-                }
-            }
+        // A filter literal is not evidence of a matching parent. Only rows
+        // from this snapshot may supply the next set of keys.
+        if let Some(Value::Array(rows)) = result.data.as_ref().and_then(|d| d.get(&parent.table)) {
+            plan.follow_rows(children, rows)?;
         }
-        Ok(predicates)
+        Ok(())
     }
 }
 
@@ -203,25 +218,77 @@ mod tests {
     use super::*;
 
     #[test]
+    #[mantra_macros::req_test("defra.pg_compat.cascade.parents")]
+    fn every_distinct_non_null_parent_key_is_followed() {
+        let keys = [ForeignKeyInfo {
+            constraint_name: "branch".into(),
+            from_table: "Staff".into(),
+            from_column: "branch".into(),
+            to_table: "Stores".into(),
+            to_column: "code".into(),
+            on_delete_cascade: true,
+        }];
+        let mut plan = CascadePlan::default();
+        let rows = json!([
+            {"code": 12}, {"code": null}, {"code": 13}, {"code": 12}, {"code": "12"},
+            {"code": 3.75}, {"code": false}
+        ]);
+        plan.follow_rows(&keys, rows.as_array().unwrap()).unwrap();
+        let bindings: Vec<_> = plan
+            .order
+            .iter()
+            .map(|p| p.selector.variables().unwrap())
+            .collect();
+        assert_eq!(
+            bindings,
+            [
+                json!({"filter": {"branch": {"_eq": 12}}}),
+                json!({"filter": {"branch": {"_eq": 13}}}),
+                json!({"filter": {"branch": {"_eq": "12"}}}),
+                json!({"filter": {"branch": {"_eq": 3.75}}}),
+                json!({"filter": {"branch": {"_eq": false}}}),
+            ]
+        );
+        for value in [json!([12]), json!({"code": 12})] {
+            let Err(pgwire::error::PgWireError::UserError(error)) =
+                plan.follow_rows(&keys, &[json!({"code": value})])
+            else {
+                panic!("expected a non-scalar key to stop discovery");
+            };
+            assert_eq!(error.code, "0A000");
+            assert_eq!(
+                error.message,
+                "ON DELETE CASCADE requires a scalar key in Stores.code"
+            );
+        }
+    }
+
+    #[test]
     #[mantra_macros::req_test("defra.pg_compat.cascade.walk")]
     fn shared_predicates_run_once_but_distinct_keys_survive() {
         let edge =
             |table: &str, column: &str, value: &str| Predicate::child(table, column, &value.into());
-        let root = edge("Trunk", "name", "gone");
-        let left = edge("Branch", "a", "gone");
-        let right = edge("Branch", "b", "gone");
-        let shared = edge("Leaf", "parent", "shared");
-        let other = edge("Leaf", "parent", "other");
+        let root = || edge("Trunk", "name", "gone");
+        let left = || edge("Branch", "a", "gone");
+        let right = || edge("Branch", "b", "gone");
+        let shared = || edge("Leaf", "parent", "shared");
+        let other = || edge("Leaf", "parent", "other");
         let mut plan = CascadePlan::default();
-        plan.schedule(root.clone());
-        plan.schedule(left.clone());
-        plan.schedule(right.clone());
+        plan.schedule(root());
+        plan.schedule(left());
+        plan.schedule(right());
         // Left leads back to the root and on to the shared leaf.
-        plan.schedule(root.clone());
-        plan.schedule(shared.clone());
+        plan.schedule(root());
+        plan.schedule(shared());
         // Right reaches the same leaf and a distinct key in the same column.
-        plan.schedule(shared.clone());
-        plan.schedule(other.clone());
-        assert_eq!(plan.order, [root, left, right, shared, other]);
+        plan.schedule(shared());
+        plan.schedule(other());
+        assert!(plan.order.iter().map(Arc::as_ref).eq([
+            &root(),
+            &left(),
+            &right(),
+            &shared(),
+            &other()
+        ]));
     }
 }

@@ -56,15 +56,19 @@ env:
 # merge-queue run ejects the pull request before that retry, so merge-queue
 # runs take on-demand instances.
 jobs:
-  # A pull request run from this repository that starts runner-billed jobs (a
-  # ci: label, or a batch's branch) waits until a maintainer approves it in the
-  # ci-approval environment, as a fork's run waits for its approval. A single
-  # pull request runs only jobs on GitHub's hosted runners, so it starts at
-  # once. Main, the queue and forks never wait here.
+  # A pull request run that starts runner-billed jobs (a ci: label, or a
+  # batch's branch) waits until a maintainer approves it in the ci-approval
+  # environment, a fork's included: GitHub's own fork approval may already have
+  # been given for an earlier push, and a label added later starts RunsOn jobs
+  # running the fork's code. A single pull request runs only jobs on GitHub's
+  # hosted runners, so it starts at once, as does one below the top of its
+  # stack, which runs no suite whatever its labels (ci-scope's `lower`). Main
+  # and the queue never wait here.
   approval:
     name: Approve run
     if: >-
-      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event_name == 'pull_request' &&
+      (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size) &&
       (startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') ||
       contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:'))
     runs-on: ubuntu-latest
@@ -75,9 +79,12 @@ jobs:
   # The one approval covers every pull request workflow. CI (macOS), the quick
   # benchmark and the native consumer each ended waiting on it
   # (ci-approved.yml), so re-run the newest run of each that left that notice.
+  # A fork's run has a read-only token, so it re-runs nothing: a fork's other
+  # workflows each wait on the ci-approval environment themselves (ci-approved.yml).
   start-waiting:
     name: Start waiting workflows
     needs: approval
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -103,7 +110,8 @@ jobs:
                 for (;;) {
                   const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 });
                   // ci-approved.yml's `check` job; its `gate` job (`Approve run`) runs only
-                  // for a single pull request, whose CI run starts no other workflow.
+                  // for a single pull request, whose CI run starts no other workflow, and
+                  // for a fork, whose CI run skips this job.
                   const gate = jobs.find((j) => j.name === 'Wait for CI approval / Check');
                   // The gate's check ends within seconds of the run starting; a skipped gate is a run that has none.
                   if (gate?.status === 'completed' && gate.conclusion !== 'skipped') {
@@ -202,6 +210,9 @@ jobs:
       tree: ${{ steps.decide.outputs.tree }}
       heavy: ${{ steps.decide.outputs.heavy }}
       testo_clients: ${{ steps.decide.outputs.testo_clients }}
+      testo: ${{ steps.decide.outputs.testo }}
+      go: ${{ steps.decide.outputs.go }}
+      binaries: ${{ steps.decide.outputs.binaries }}
       testo_matrix: ${{ steps.decide.outputs.testo_matrix }}
       integration_matrix: ${{ steps.decide.outputs.integration_matrix }}
       io_variants: ${{ steps.decide.outputs.io_variants }}
@@ -217,15 +228,24 @@ jobs:
         with:
           script: |
             const pr = context.eventName === 'pull_request';
-            // A ci:<job> label on a pull request also runs that merge-queue job,
-            // and ci:full runs all of them. queue-failure-labels.yml adds the
-            // label of each job that ejected the pull request from the queue.
-            const labels = pr ? context.payload.pull_request.labels.map((l) => l.name) : [];
-            // A pull request runs only Merge gate's own review checks. The merge
-            // queue runs the suite for it, once per stack. A ci: label brings jobs
-            // back on the pull request. perf-pr.yml and native-consumer.yml repeat
-            // this predicate for their own suites.
-            const single = pr && !labels.some((l) => l.startsWith('ci:'));
+            // Only the top of a stack runs CI: a pull request below it is tested by
+            // the top's run, which holds its commits. Its labels count for nothing
+            // there, so a ci: label, or one queue-failure-labels.yml added, starts no
+            // suite on a lower pull request, whichever push or label event started it.
+            const stack = pr ? context.payload.pull_request.stack : null;
+            const lower = !!stack && stack.position < stack.size;
+            if (lower) core.info(`stack #${stack.number} pos ${stack.position}/${stack.size}: below the top, runs no suite`);
+            // A ci:<job> label on a pull request runs that merge-queue job alone, with
+            // only the builds it needs; ci:full runs the whole suite, heavy jobs
+            // included. queue-failure-labels.yml adds the label of each job that
+            // ejected the pull request from the queue.
+            const labels = pr && !lower ? context.payload.pull_request.labels.map((l) => l.name) : [];
+            // A pull request runs only Merge gate's own review checks, plus the jobs
+            // its ci:<job> labels name. The merge queue runs the suite for it, once per
+            // stack; ci:full brings it back on the pull request, at the top of its stack
+            // or in none. perf-pr.yml and native-consumer.yml repeat this predicate for
+            // their own suites.
+            const single = pr && (lower || !labels.includes('ci:full'));
             // The tree this run tests. A pull request run tests its head merged with
             // its base, which is not always the head's own tree.
             const tree = async (sha) => (await github.rest.git.getCommit({ ...context.repo, commit_sha: sha })).data.tree.sha;
@@ -311,56 +331,67 @@ jobs:
             core.setOutput('mirror', mirror ? String(mirror) : '');
             const heavy = !reused && (!pr || labels.includes('ci:full'));
             const want = (job) => heavy || labels.includes(`ci:${job}`);
-            // A labelled pull request runs its jobs wherever it sits in a stack. A
-            // single pull request, one in the middle of a stack included, runs no
-            // suite at all, so its position in the stack decides nothing.
+            // A pull request at the top of its stack, or in none, runs the suite for
+            // ci:full. A single pull request runs no suite, only the jobs its labels
+            // name; one below the top of a stack reads no labels at all.
             const full = !reused && !single;
             // Every gate below is a plain boolean, so a skipped job is a job the
             // scope did not ask for, whenever it was skipped. `fast` is the cheap
             // checks (lint, dependency checks, docs, OpenAPI); `full` is the tree
-            // jobs (unit tests, binaries, testo); `code_shape` the lint tools. A
+            // jobs (unit tests, binaries, testo), with `binaries`, `go` and `testo`
+            // set below for a labelled job too; `code_shape` the lint tools. A
             // single pull request asks for none of them: only Merge gate's own
-            // checks, Format and scripts, and C API compatibility, which all
-            // compile nothing.
+            // checks, Format and scripts, C API compatibility, which all compile
+            // nothing, and the jobs its ci:<job> labels name.
             const fast = !reused && !single;
             const codeShape = !codeShapeReused && !single;
             core.setOutput('single', single ? 'true' : 'false');
             core.setOutput('fast', fast ? 'true' : 'false');
             core.setOutput('code_shape', codeShape ? 'true' : 'false');
             core.setOutput('full', full ? 'true' : 'false');
-            // A pull request that runs CI runs the fast checks (lint, dependency
-            // checks, docs, OpenAPI) and the tree jobs (unit tests, in-process
-            // testo); `ci:full` adds the heavy ones. The queue runs everything
-            // unless its tree already passed on the pull request.
+            // A batch runs the fast checks (lint, dependency checks, docs, OpenAPI)
+            // and the tree jobs (unit tests, in-process testo); `ci:full` runs those
+            // and the heavy ones. The queue runs everything unless its tree already
+            // passed on the pull request.
             // The `cache:kache` label runs this pull request's builds through kache
             // instead of sccache; the COMPILER_CACHE variable switches every run.
             core.setOutput('compiler_cache', labels.includes('cache:kache') ? 'kache' : (process.env.COMPILER_CACHE || 'sccache'));
             core.setOutput('heavy', heavy ? 'true' : 'false');
-            core.setOutput('run', JSON.stringify({
+            const run = {
               feature_checks: want('feature-checks'),
               feature_tests: want('feature-tests'),
               wasm: want('wasm'),
               car_format: want('car-format'),
               lean: want('lean'),
-              conformance: want('conformance'),
+              // The io variants are Conformance lanes, so their label runs Conformance.
+              conformance: want('conformance') || want('io-variants'),
               integration: want('integration'),
               go_convert: want('go-convert'),
-            }));
+            };
+            core.setOutput('run', JSON.stringify(run));
 
             // A pull request runs testo through the in-process client, plain and
             // with every field indexed (the secondary-index multiplier), so a green
-            // pull request has run the scenarios; the queue runs every client. The
+            // pull request has run the scenarios; the queue runs every client. A
+            // single pull request labelled for a client runs that client alone. The
             // lanes a run does not ask for are named anyway: `include` must hold an
             // entry, and a job whose `if` is false never starts one.
             const indexedClient = 'in-process-secondary-index';
-            const testoClients = ['in-process', indexedClient, ...['rust-http', 'go-http', 'cli', 'legacy']
-              .filter((client) => want(`testo-${client}`))];
+            const extraClients = ['rust-http', 'go-http', 'cli', 'legacy'].filter((client) => want(`testo-${client}`));
+            const testo = full || extraClients.length > 0;
+            const testoClients = full || !testo ? ['in-process', indexedClient, ...extraClients] : extraClients;
             core.setOutput('testo_clients', testoClients.join(','));
             core.setOutput('testo_matrix', JSON.stringify({
               include: testoClients.map((client) => client === indexedClient
                 ? { client, defra_client: 'in-process', multipliers: 'secondary-index', shard: 1 }
                 : { client, defra_client: client, multipliers: '', shard: 1 }),
             }));
+            // The builds a labelled job needs when the suite itself does not run:
+            // testo and Integration take the Go binary; they and Conformance take
+            // the integration binaries.
+            core.setOutput('testo', testo ? 'true' : 'false');
+            core.setOutput('go', full || run.integration || run.go_convert || testo ? 'true' : 'false');
+            core.setOutput('binaries', full || run.conformance || run.integration || testo ? 'true' : 'false');
 
             const suites = [
               { suite: 'signed-docs', needs_go: false, multipliers: 'signed-docs' },
@@ -374,8 +405,11 @@ jobs:
             // go-compat is the suite that saves the integration cache.
             core.setOutput('integration_matrix', JSON.stringify({ include: suites }));
 
-            // The other nuclei io backends run in the merge queue and on main.
-            const ioVariants = [{ name: '', suffix: '', backend: '', recv: '' }];
+            // The other nuclei io backends run in the merge queue and on main. A
+            // pull request labelled ci:io-variants alone runs just those lanes. The
+            // default lane is named anyway when Conformance does not run: a matrix
+            // must hold an entry.
+            const ioVariants = want('conformance') || !want('io-variants') ? [{ name: '', suffix: '', backend: '', recv: '' }] : [];
             if (want('io-variants')) {
               ioVariants.push({ name: ' (epoll)', suffix: '-epoll', backend: 'epoll', recv: '' });
               ioVariants.push({ name: ' (no receive buffers)', suffix: '-no-recv-buffers', backend: '', recv: '0' });
@@ -427,7 +461,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts
       - run: python3 .github/scripts/test-ci-timings.py
       - run: python3 .github/scripts/test-kache-promote.py
       - run: cargo fmt --all -- --check
@@ -686,7 +720,7 @@ jobs:
   go-defradb:
     name: Go DefraDB binary
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.go == 'true' }}
     outputs:
       pin: ${{ steps.prepare.outputs.pin }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
@@ -758,8 +792,8 @@ jobs:
     needs: [ci-scope, go-defradb]
     # `ci:go-convert` re-runs a queue failure of this job on its pull request
     # (queue-failure-labels.yml adds it). It also runs whenever testo does,
-    # which needs its fixtures, so `full` gates it too.
-    if: ${{ !cancelled() && !failure() && (fromJson(needs.ci-scope.outputs.run || '{}').go_convert == true || needs.ci-scope.outputs.full == 'true') }}
+    # which needs its fixtures.
+    if: ${{ !cancelled() && !failure() && (fromJson(needs.ci-scope.outputs.run || '{}').go_convert == true || needs.ci-scope.outputs.testo == 'true') }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     timeout-minutes: 20
     steps:
@@ -809,7 +843,7 @@ jobs:
   build-binaries:
     name: Build integration binaries
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.binaries == 'true' }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     steps:
       - uses: runs-on/action@v2
@@ -996,6 +1030,8 @@ jobs:
     needs: ci-scope
     if: ${{ !cancelled() && !failure() && fromJson(needs.ci-scope.outputs.run).car_format }}
     runs-on: ubuntu-latest
+    env:
+      GO_CAR_VERSION: v0.0.0-20251008063306-8a3d8c3186dd
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -1006,10 +1042,36 @@ jobs:
         with:
           # The go-car command module declares `go 1.23.10`.
           go-version: '1.26'
+      - name: Restore go-car
+        id: go-car-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/bin/car
+          key: go-car-${{ runner.os }}-${{ env.GO_CAR_VERSION }}
       - name: Install zstd
         run: command -v zstd >/dev/null 2>&1 || sudo apt-get install -y zstd
       - name: Install go-car
-        run: go install github.com/ipld/go-car/cmd/car@v0.0.0-20251008063306-8a3d8c3186dd
+        if: steps.go-car-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # sum.golang.org is fetched on a miss; retry a transient fetch failure.
+          delays=(10 30)
+          for attempt in 0 1 2; do
+            if go install "github.com/ipld/go-car/cmd/car@${GO_CAR_VERSION}"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 2 ]; then
+              echo "::warning::go install go-car failed (attempt $((attempt + 1))/3); retrying in ${delays[$attempt]}s"
+              sleep "${delays[$attempt]}"
+            fi
+          done
+          exit 1
+      - name: Save go-car
+        if: env.SAVE_CACHE == 'true' && steps.go-car-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/go/bin/car
+          key: ${{ steps.go-car-cache.outputs.cache-primary-key }}
       - name: Write the sample backup
         env:
           CAR_SAMPLE_OUT: ${{ runner.temp }}/sample.car
@@ -1317,7 +1379,7 @@ jobs:
   testo-archive:
     name: Build testo archive
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.testo == 'true' }}
     timeout-minutes: 30
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     steps:
@@ -1350,7 +1412,7 @@ jobs:
   testo:
     name: ${{ matrix.client == 'legacy' && 'Legacy integration binaries' || format('Testo ({0})', matrix.client) }}
     needs: [ci-scope, build-binaries, go-defradb, go-convert, testo-archive]
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.testo == 'true' }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     timeout-minutes: 90
     strategy:
@@ -1491,7 +1553,7 @@ jobs:
     needs: [ci-scope, testo-archive, testo]
     # Runs whenever testo should have, so a failed archive build, which skips
     # every shard, still shows up here as a failed summary.
-    if: always() && needs.ci-scope.outputs.full == 'true'
+    if: always() && needs.ci-scope.outputs.testo == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1708,7 +1770,9 @@ jobs:
           FAST: ${{ needs.ci-scope.outputs.fast }}
           HEAVY: ${{ needs.ci-scope.outputs.heavy }}
           TREE: ${{ needs.ci-scope.outputs.tree }}
-          RUN_TESTO: ${{ needs.ci-scope.outputs.full }}
+          RUN_TESTO: ${{ needs.ci-scope.outputs.testo }}
+          RUN_GO: ${{ needs.ci-scope.outputs.go }}
+          RUN_BINARIES: ${{ needs.ci-scope.outputs.binaries }}
           RUN_CODE_SHAPE: ${{ needs.ci-scope.outputs.code_shape }}
           RUN_FORMAT: ${{ needs.ci-scope.outputs.single == 'true' || needs.ci-scope.outputs.fast == 'true' }}
           CHANGES_REQUESTED: ${{ steps.reviews.outputs.changes_requested }}
@@ -1721,6 +1785,7 @@ jobs:
           RUN_LEAN: ${{ fromJson(needs.ci-scope.outputs.run || '{}').lean }}
           RUN_CONFORMANCE: ${{ fromJson(needs.ci-scope.outputs.run || '{}').conformance }}
           RUN_INTEGRATION: ${{ fromJson(needs.ci-scope.outputs.run || '{}').integration }}
+          RUN_GO_CONVERT: ${{ fromJson(needs.ci-scope.outputs.run || '{}').go_convert }}
           CI_SCOPE: ${{ needs.ci-scope.result }}
           CODE_SHAPE: ${{ needs.code-shape.result }}
           FORMAT: ${{ needs.format.result }}
@@ -1770,9 +1835,9 @@ jobs:
           check "OpenAPI snapshot" "$OPENAPI_SNAPSHOT" "$FAST"
           check "Lint" "$LINT" "$FAST"
           check "Unit tests" "$UNIT_TESTS" "$FULL"
-          check "Go DefraDB binary" "$GO_DEFRADB" "$FULL"
-          check "Go converter" "$GO_CONVERT" "$FULL"
-          check "Build integration binaries" "$BUILD_BINARIES" "$FULL"
+          check "Go DefraDB binary" "$GO_DEFRADB" "$RUN_GO"
+          check "Go converter" "$GO_CONVERT" "$RUN_GO_CONVERT"
+          check "Build integration binaries" "$BUILD_BINARIES" "$RUN_BINARIES"
           check "Wizard" "$WIZARD" "$FULL"
           check "Build & Test" "$BUILD" "$FULL"
           check "Feature tests" "$FEATURE_TESTS" "$RUN_FEATURE_TESTS"
@@ -1796,7 +1861,7 @@ jobs:
           # A single pull request runs none of the suite, so the gate says so
           # rather than leaving the skipped checks unexplained.
           if [ "$failed" = 0 ] && [ "$SINGLE" = true ]; then
-            echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to run it here"
+            echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to the top of its stack, or here when it is in none, to run it"
           fi
           # The notice names the tree this run tested; a queue entry with that tree skips the heavy suite.
           if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ]; then

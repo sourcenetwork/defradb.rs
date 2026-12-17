@@ -69,10 +69,14 @@ pub fn nonempty_string() -> Value {
     json!({"$match": "nonemptyString"})
 }
 
-/// Matches a pinc address of one socket, `<peer id>@<ip>:<port>`, whose
-/// peer ID is 64 lowercase hex digits (an Ed25519 public key).
+/// Matches a pinc address of one socket, `<peer id>@<ip>:<port>`.
 pub fn pinc_address() -> Value {
     json!({"$match": "pincAddress"})
+}
+
+/// Matches a pinc address whose peer ID is the tagged hybrid node ID.
+pub fn hybrid_pinc_address() -> Value {
+    json!({"$match": "hybridPincAddress"})
 }
 
 pub fn length(count: u64) -> Value {
