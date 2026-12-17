@@ -208,4 +208,78 @@ theorem lww_three_converge (s a b c : Entry) :
       = lwwCM.merge (lwwCM.merge (lwwCM.merge s c) b) a :=
   CrdtField.three_converge lwwCM s a b c
 
+-- Each peer keeps its own write and receives only the other peer's block.
+-- A Blob arrives as an array or a byte string. Only the declared value's
+-- canonical byte rank may vote. See LwwField::state and LwwField::block_state
+-- in crates/building-blocks/crdt/src/field/lww.rs, before LwwField::merge.
+inductive Spelling where
+  | stored (rank : Nat) -- The value already has its canonical bytes.
+  | wire (rank raw : Nat) -- The same value may have a different wire rank.
+
+-- Reading under the declared kind forgets the ranking of the wire spelling.
+def project (priority : Nat) : Spelling → Entry
+  | .stored rank => ⟨priority, rank⟩ -- The local write keeps its rank.
+  | .wire rank _ => ⟨priority, rank⟩ -- A block votes as the value it carries.
+
+-- Reading a resolved winner again leaves it unchanged.
+theorem project_stored (winner : Entry) :
+    project winner.priority (.stored winner.value) = winner := by
+  rfl -- Both the priority and the canonical rank are retained.
+
+-- For any two wire rankings, exchanging blocks gives both writers the same entry.
+theorem projected_writers_converge (p a b rawA rawB : Nat) :
+    lwwMerge (project p (.stored a)) (project p (.wire b rawB)) =
+    lwwMerge (project p (.stored b)) (project p (.wire a rawA)) := by
+  exact lwwMerge_comm ⟨p, a⟩ ⟨p, b⟩ -- The two joins now differ only in order.
+
+-- Without projection, each raw rank can beat either local one.
+theorem raw_writers_disagree :
+    lwwMerge ⟨1, 1⟩ ⟨1, 4⟩ ≠ lwwMerge ⟨1, 2⟩ ⟨1, 3⟩ := by
+  decide -- The writers keep different peer blocks.
+
+-- Index creation and replacement key the stored vote. Removing the key
+-- computed on reload must leave no key from the original input spelling.
+theorem projected_key_removed (key : Nat → Nat) (p rank raw : Nat) :
+    let inserted := key (project p (.wire rank raw)).value -- Store under the declared kind.
+    let reloaded := key (project p (.stored rank)).value -- Read the same value back.
+    ([inserted].erase reloaded) = [] := by -- Remove the only key.
+  simp [project] -- The original wire rank cannot affect the index.
+
+-- Losing a peer vote and changing the visible document are independent.
+-- When a legacy spelling is repaired, the winner can remain the incumbent
+-- while its visible representation differs from the prior document.
+theorem losing_repair_visible (incumbent incoming : Entry) (prior : Nat)
+    (loses : le incoming incumbent) (changed : prior ≠ incumbent.value) :
+    prior ≠ (lwwMerge incumbent incoming).value := by
+  rw [lwwMerge_eq_of_ge loses] -- The register kept its incumbent.
+  exact changed -- The document still changed from its legacy spelling.
+
+-- Every unsigned integer rank survives projection, even when the raw
+-- floating-point encoder assigns two distinct inputs the same rank.
+theorem exact_integer_votes (p a b raw : Nat) (different : a ≠ b) :
+    project p (.wire a raw) ≠ project p (.wire b raw) := by
+  intro equal -- A collision of votes would also be a collision of their values.
+  exact different (congrArg Entry.value equal) -- Projection uses the integer itself.
+
+-- A typed result is already at storage precision, so feeding it back
+-- through the same rounding function does not create a second vote.
+theorem typed_result_repeats (round : Nat → Nat) (stable : ∀ n, round (round n) = round n)
+    (p n : Nat) :
+    project p (.wire (round (round n)) (round n)) = project p (.stored (round n)) := by
+  rw [stable n] -- Rounding the stored value again changes nothing.
+  rfl -- The raw input no longer participates in the vote.
+
+-- CBOR represents a negative integer as -1 minus an unsigned argument.
+-- An argument above the signed maximum cannot fit in a JSON integer.
+def negativeJson (argument : Nat) : Option Int :=
+  if argument < 2^63 then some (.negSucc argument) else none
+
+theorem negative_json_exact (argument : Nat) :
+    negativeJson argument = some (.negSucc argument) ↔ argument < 2^63 := by
+  simp [negativeJson] -- Accepted arguments retain their exact negative value.
+
+theorem negative_json_overflow (argument : Nat) (large : 2^63 ≤ argument) :
+    negativeJson argument = none := by
+  simp [negativeJson, Nat.not_lt.mpr large] -- Reject rather than round to the minimum.
+
 end DefraConvergence.PriorityReconcile

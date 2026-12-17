@@ -70,7 +70,7 @@ async fn start(directory: &Path, chain_id: u64, actor: u8, serves: bool) -> Node
             dialable: None,
             start_deadline: PATIENCE,
             stop_deadline: Duration::from_secs(30),
-            actor: EmbeddedVeraActor::Secp256k1Key(vec![actor; 32]),
+            actor: EmbeddedVeraActor::Secp256k1Key(vec![actor; 32].into()),
             rpc_listen: serves.then(|| SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
             worker_dir: directory.join("worker"),
             keyring,

@@ -9,14 +9,14 @@ const runScope = new Function("context", "github", "core", `return (async () => 
 ${decide.with.script}
 })();`);
 
-async function scope(eventName: string, labels: string[] = [], headRef = "fredcarle/feat/a-change") {
+async function scope(eventName: string, labels: string[] = []) {
   const outputs: Record<string, string> = {};
   await runScope(
     {
       eventName,
       sha: "commit",
       payload: {
-        pull_request: { labels: labels.map((name) => ({ name })), head: { ref: headRef } },
+        pull_request: { labels: labels.map((name) => ({ name })) },
         merge_group: { head_ref: "refs/heads/queue" },
       },
     },
@@ -26,8 +26,8 @@ async function scope(eventName: string, labels: string[] = [], headRef = "fredca
   return outputs;
 }
 
-test("a batch's pull request runs separate plain and secondary-index lanes", async () => {
-  const outputs = await scope("pull_request", ["ci:full"], "fredcarle/chore/batch-20261214-1");
+test("a ci:full pull request runs separate plain and secondary-index lanes", async () => {
+  const outputs = await scope("pull_request", ["ci:full"]);
   expect(JSON.parse(outputs.testo_matrix).include).toEqual([
     { client: "in-process", defra_client: "in-process", multipliers: "", shard: 1 },
     { client: "in-process-secondary-index", defra_client: "in-process", multipliers: "secondary-index", shard: 1 },
@@ -98,7 +98,7 @@ test("a failure in the indexed baseline still fails the plain report", async () 
     await Bun.write(join(dir, "in-process.txt"), "");
     await Bun.write(join(dir, "in-process-secondary-index.txt"), `testo ${scenario} #3046\n`);
 
-    const { include } = JSON.parse((await scope("pull_request", [], "fredcarle/chore/batch-20261214-1")).testo_matrix);
+    const { include } = JSON.parse((await scope("pull_request", ["ci:wasm"])).testo_matrix);
     for (const { client, multipliers } of include) {
       const out = join(dir, `${client}.json`);
       const result = Bun.spawnSync([

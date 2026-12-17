@@ -23,8 +23,8 @@ async fn records(node: &Node, short_id: u32) -> Vec<(Vec<u8>, Vec<u8>)> {
     records
 }
 
-/// Rewrites each record as its entry keys, each behind a four-byte length.
-async fn write_whole_keys(node: &Node, short_id: u32) {
+/// Each legacy record names both documents' entries, one owned and one foreign.
+async fn write_mixed_whole_keys(node: &Node, short_id: u32) {
     let records = records(node, short_id).await;
     assert_eq!(records.len(), 2, "both documents have a record");
     let txn = node.db.new_txn(false).await.unwrap();
@@ -38,20 +38,16 @@ async fn write_whole_keys(node: &Node, short_id: u32) {
             )
             .await
             .unwrap();
-        let mut entries = Vec::new();
+        let mut whole = Vec::new();
+        let mut entries = 0;
         while let Some(pair) = iter.next().await.unwrap() {
-            entries.push(pair.key);
+            whole.extend_from_slice(&u32::try_from(pair.key.len()).unwrap().to_be_bytes());
+            whole.extend_from_slice(&pair.key);
+            entries += 1;
         }
         iter.close().await.unwrap();
+        assert_eq!(entries, 2, "both documents have a stored entry");
         for (key, _) in &records {
-            let doc = u64::from_be_bytes(key[key.len() - 8..].try_into().unwrap());
-            let suffix = IndexDataStoreKey::doc_suffix(doc);
-            let mut whole = Vec::new();
-            for entry in entries.iter().filter(|entry| entry.ends_with(&suffix)) {
-                whole.extend_from_slice(&u32::try_from(entry.len()).unwrap().to_be_bytes());
-                whole.extend_from_slice(entry);
-            }
-            assert!(!whole.is_empty(), "the document has its entry");
             datastore.set(key, &whole).await.unwrap();
         }
     }
@@ -59,6 +55,34 @@ async fn write_whole_keys(node: &Node, short_id: u32) {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.mutation.json_depth")]
+fn deleting_a_legacy_record_preserves_live_foreign_keys() {
+    workers::block_on(async {
+        let node = Node::open().await;
+        node.create("a", 1).await;
+        let b = node.create("b", 2).await;
+        let short_id = node
+            .db
+            .require_collection(COLLECTION)
+            .unwrap()
+            .resolved_root_id();
+        write_mixed_whole_keys(&node, short_id).await;
+
+        // Both keys named in b's record still exist when its deletion drains.
+        node.run(&format!(
+            r#"mutation {{ delete_Tallies(docID: "{b}") {{ _docID }} }}"#
+        ))
+        .await;
+        node.drain().await;
+        assert_eq!(node.stored_at(2).await, 0);
+        assert_eq!(node.stored_at(1).await, 1);
+        assert_eq!(node.names("{count: {_eq: 1}}", "{count: ASC}").await, ["a"]);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.mutation.json_depth")]
 fn records_of_whole_keys_still_move_their_entries() {
     workers::block_on(async {
         let dir = tempfile::tempdir().unwrap();
@@ -71,7 +95,7 @@ fn records_of_whole_keys_still_move_their_entries() {
                 .require_collection(COLLECTION)
                 .unwrap()
                 .resolved_root_id();
-            write_whole_keys(&node, short_id).await;
+            write_mixed_whole_keys(&node, short_id).await;
             node.db.close().await.unwrap();
             (a, b, short_id)
         };
@@ -86,23 +110,32 @@ fn records_of_whole_keys_still_move_their_entries() {
         assert_eq!(
             node.names("{count: {_eq: 1}}", "{count: ASC}").await,
             Vec::<String>::new(),
-            "a read before the drain hides the entry a record of whole keys names"
+            "the old count no longer matches after the increment"
+        );
+        assert_eq!(
+            node.names("{count: {_eq: 2}}", "{count: ASC}").await,
+            ["b"],
+            "the same record must not hide the settled document's entry"
+        );
+        node.drain().await;
+        assert_eq!(node.stored_at(1).await, 0);
+        assert_eq!(node.stored_at(5).await, 1);
+        assert_eq!(
+            node.stored_at(2).await,
+            1,
+            "moving a must not remove b's entry from the stored index"
         );
         node.run(&format!(
             r#"mutation {{ delete_Tallies(docID: "{b}") {{ _docID }} }}"#
         ))
         .await;
         node.drain().await;
-
         assert_eq!(
-            (
-                node.stored_at(1).await,
-                node.stored_at(2).await,
-                node.stored_at(5).await
-            ),
-            (0, 0, 1),
-            "the entries the records of whole keys named moved and went"
+            node.stored_at(2).await,
+            0,
+            "deleting b removes its own entry"
         );
+        assert_eq!(node.stored_at(5).await, 1);
         assert_eq!(node.names("{count: {_eq: 5}}", "{count: ASC}").await, ["a"]);
         let rewritten = records(&node, short_id).await;
         assert_eq!(rewritten.len(), 1, "the deleted document lost its record");

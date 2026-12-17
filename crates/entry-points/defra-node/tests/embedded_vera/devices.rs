@@ -5,7 +5,6 @@
 //! list is cut off; one the host listed while the laptop ran is still
 //! listed after the laptop hands the deployment over and takes it back.
 
-use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,7 +14,7 @@ use defra_node::vera_embedded::{
 use defra_node::{EmbeddedVeraDevice, Error, Node};
 use vera::vera_rs::RpcTransport as _;
 
-use super::switching::{certify, device, eventually, free_address, until_settled, vera};
+use super::switching::{bound, certify, device, eventually, until_settled, vera, NOBODY};
 use super::{create_user, created, reads_doc, users, POLICY};
 
 /// How long a device the active one no longer lists is watched for a block.
@@ -43,7 +42,6 @@ pub(super) async fn laptop(directory: &Path, deployment: &[u8], key: &DeviceKey)
     device(
         directory,
         42,
-        "127.0.0.1:0".parse().expect("address"),
         EmbeddedVeraDevice::Active {
             record: Some(deployment.to_vec()),
             switching: Some(Switching::new(key.clone(), Vec::new())),
@@ -52,19 +50,17 @@ pub(super) async fn laptop(directory: &Path, deployment: &[u8], key: &DeviceKey)
     .await
 }
 
-/// The phone, a backup of the laptop at `laptop`, which it lists as the
-/// account's other device.
+/// The phone, a backup of the laptop at `laptop`, on a port the system picks
+/// and reports: [`bound`] says where it bound, for the laptop to list.
 pub(super) async fn phone(
     directory: &Path,
     deployment: &[u8],
     key: &DeviceKey,
-    listen: SocketAddr,
     laptop: Device,
 ) -> Node {
     device(
         directory,
         43,
-        listen,
         EmbeddedVeraDevice::Backup {
             record: deployment.to_vec(),
             active: laptop.address,
@@ -110,15 +106,14 @@ fn a_backup_added_at_runtime_catches_up_and_a_removed_one_is_cut_off() {
         ];
         let deployment = super::home::deal(&[(&keys[0], directories[0].path())]);
         let laptop = laptop(directories[0].path(), &deployment, &keys[0]).await;
-        let address = laptop
-            .embedded_vera_consensus_addr()
-            .expect("a consensus listener");
+        let address = bound(&laptop);
         assert_ne!(address.port(), 0, "the port the system chose");
 
-        let phone_listen = free_address();
+        // The phone's address is a placeholder until its node binds one: the
+        // laptop takes it by key, and is told where it bound once it runs.
         let phone_device = Device {
             key: keys[1].public_key(),
-            address: phone_listen,
+            address: NOBODY,
         };
         assert_eq!(
             refusal(
@@ -149,13 +144,19 @@ fn a_backup_added_at_runtime_catches_up_and_a_removed_one_is_cut_off() {
             directories[1].path(),
             &deployment,
             &keys[1],
-            phone_listen,
             Device {
                 key: keys[0].public_key(),
                 address,
             },
         )
         .await;
+        laptop
+            .set_embedded_vera_devices(vec![Device {
+                key: keys[1].public_key(),
+                address: bound(&phone),
+            }])
+            .await
+            .expect("the phone is reached where it bound");
         shared_document(&laptop, &phone).await;
 
         laptop
@@ -200,12 +201,11 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
             (&keys[1], directories[1].path()),
         ]);
         let laptop = laptop(directories[0].path(), &deployment, &keys[0]).await;
-        let address = laptop.embedded_vera_consensus_addr().expect("listener");
-        let phone_listen = free_address();
+        let address = bound(&laptop);
         laptop
             .set_embedded_vera_devices(vec![Device {
                 key: keys[1].public_key(),
-                address: phone_listen,
+                address: NOBODY,
             }])
             .await
             .expect("the phone is listed");
@@ -213,13 +213,19 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
             directories[1].path(),
             &deployment,
             &keys[1],
-            phone_listen,
             Device {
                 key: keys[0].public_key(),
                 address,
             },
         )
         .await;
+        laptop
+            .set_embedded_vera_devices(vec![Device {
+                key: keys[1].public_key(),
+                address: bound(&phone),
+            }])
+            .await
+            .expect("the phone is reached where it bound");
         let (policy, _) = shared_document(&laptop, &phone).await;
 
         // The laptop follows the phone at the address the list gave it, and
@@ -287,7 +293,6 @@ fn a_lone_active_device_refuses_devices_and_runs_on() {
         let alone = device(
             directory.path(),
             42,
-            "127.0.0.1:0".parse().expect("address"),
             EmbeddedVeraDevice::Active {
                 record: None,
                 switching: None,
@@ -296,7 +301,7 @@ fn a_lone_active_device_refuses_devices_and_runs_on() {
         .await;
         let other = Device {
             key: DeviceKey::generate().unwrap().public_key(),
-            address: free_address(),
+            address: NOBODY,
         };
         assert!(matches!(
             refusal(alone.set_embedded_vera_devices(vec![other]).await),

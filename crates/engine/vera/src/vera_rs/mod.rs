@@ -44,9 +44,9 @@ pub use command_digest::request_digest;
 pub use policy_id::predict_policy_id;
 #[cfg(not(target_arch = "wasm32"))]
 pub use provider::{
-    ForeignProvider, GenesisSource, HomeStateListener, Mldsa65FinalityConfig,
-    SealedBulletinCommand, SealedBulletinConfirmation, SealedBulletinError, SealedBulletinFence,
-    SealedBulletinPublication, VeraRsProvider,
+    decode_consensus_key, ConsensusKeyError, ForeignProvider, GenesisSource, HomeStateListener,
+    Mldsa65FinalityConfig, SealedBulletinCommand, SealedBulletinConfirmation, SealedBulletinError,
+    SealedBulletinFence, SealedBulletinPublication, VeraRsProvider,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::RpcTransport;

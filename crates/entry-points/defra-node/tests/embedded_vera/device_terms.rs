@@ -8,7 +8,6 @@
 //! keeps the address its active device announced when that device started
 //! elsewhere, and dials it after its own restart.
 
-use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -22,7 +21,7 @@ use vera_client::administration::approve_administration;
 
 use super::now;
 use super::switching::{
-    account, approved_by, certify, device, eventually, free_address, until_settled, vera, PATIENCE,
+    account, approved_by, bound, certify, device, eventually, until_settled, vera, NOBODY, PATIENCE,
 };
 
 /// The finalized height of `node`'s own Vera node.
@@ -105,17 +104,11 @@ async fn lists(node: &Node, key: &DeviceKey) -> bool {
         .any(|device| device == listed)
 }
 
-async fn active(
-    directory: &Path,
-    deployment: &[u8],
-    key: &DeviceKey,
-    listen: SocketAddr,
-    other: Device,
-) -> Node {
+/// The laptop, the deployment's active device, on a port the system picks.
+async fn active(directory: &Path, deployment: &[u8], key: &DeviceKey, other: Device) -> Node {
     device(
         directory,
         42,
-        listen,
         EmbeddedVeraDevice::Active {
             record: Some(deployment.to_vec()),
             switching: Some(Switching::new(key.clone(), vec![other])),
@@ -124,17 +117,12 @@ async fn active(
     .await
 }
 
-async fn backup(
-    directory: &Path,
-    deployment: &[u8],
-    key: &DeviceKey,
-    listen: SocketAddr,
-    other: Device,
-) -> Node {
+/// The phone, a backup of the device at `other`, on a port the system
+/// picks.
+async fn backup(directory: &Path, deployment: &[u8], key: &DeviceKey, other: Device) -> Node {
     device(
         directory,
         43,
-        listen,
         EmbeddedVeraDevice::Backup {
             record: deployment.to_vec(),
             active: other.address,
@@ -153,7 +141,6 @@ fn the_account_key_lists_a_device_and_two_devices_approve_a_handover() {
             DeviceKey::generate().unwrap(),
             DeviceKey::generate().unwrap(),
         ];
-        let listens = [free_address(), free_address()];
         // The laptop deals the deployment and lists itself; its host names
         // the phone, which catches up before any block lists it.
         let deployment = super::home::deal(&[(&keys[0], directories[0].path())]);
@@ -161,10 +148,9 @@ fn the_account_key_lists_a_device_and_two_devices_approve_a_handover() {
             directories[0].path(),
             &deployment,
             &keys[0],
-            listens[0],
             Device {
                 key: keys[1].public_key(),
-                address: listens[1],
+                address: NOBODY,
             },
         )
         .await;
@@ -172,13 +158,19 @@ fn the_account_key_lists_a_device_and_two_devices_approve_a_handover() {
             directories[1].path(),
             &deployment,
             &keys[1],
-            listens[1],
             Device {
                 key: keys[0].public_key(),
-                address: listens[0],
+                address: bound(&laptop),
             },
         )
         .await;
+        laptop
+            .set_embedded_vera_devices(vec![Device {
+                key: keys[1].public_key(),
+                address: bound(&phone),
+            }])
+            .await
+            .expect("the laptop reaches the phone where it bound");
         caught_up(&phone, &laptop).await;
         assert!(lists(&laptop, &keys[0]).await && !lists(&laptop, &keys[1]).await);
         let successor = keys[1].public_key();
@@ -264,7 +256,6 @@ fn the_last_device_takes_over_with_the_account_key_and_removes_the_lost_one() {
             DeviceKey::generate().unwrap(),
             DeviceKey::generate().unwrap(),
         ];
-        let listens = [free_address(), free_address()];
         let deployment = super::home::deal(&[
             (&keys[0], directories[0].path()),
             (&keys[1], directories[1].path()),
@@ -273,10 +264,9 @@ fn the_last_device_takes_over_with_the_account_key_and_removes_the_lost_one() {
             directories[0].path(),
             &deployment,
             &keys[0],
-            listens[0],
             Device {
                 key: keys[1].public_key(),
-                address: listens[1],
+                address: NOBODY,
             },
         )
         .await;
@@ -284,13 +274,19 @@ fn the_last_device_takes_over_with_the_account_key_and_removes_the_lost_one() {
             directories[1].path(),
             &deployment,
             &keys[1],
-            listens[1],
             Device {
                 key: keys[0].public_key(),
-                address: listens[0],
+                address: bound(&laptop),
             },
         )
         .await;
+        laptop
+            .set_embedded_vera_devices(vec![Device {
+                key: keys[1].public_key(),
+                address: bound(&phone),
+            }])
+            .await
+            .expect("the laptop reaches the phone where it bound");
         caught_up(&phone, &laptop).await;
 
         // The laptop is lost. The phone alone does not approve its own
@@ -342,7 +338,6 @@ fn a_backup_dials_the_address_its_active_device_moved_to_after_its_own_restart()
             DeviceKey::generate().unwrap(),
             DeviceKey::generate().unwrap(),
         ];
-        let (first, phone_first) = (free_address(), free_address());
         let deployment = super::home::deal(&[
             (&keys[0], directories[0].path()),
             (&keys[1], directories[1].path()),
@@ -359,37 +354,44 @@ fn a_backup_dials_the_address_its_active_device_moved_to_after_its_own_restart()
             directories[0].path(),
             &deployment,
             &keys[0],
-            first,
-            phone_at(phone_first),
+            phone_at(NOBODY),
         )
         .await;
+        let first = bound(&laptop);
         let phone = backup(
             directories[1].path(),
             &deployment,
             &keys[1],
-            phone_first,
             laptop_at(first),
         )
         .await;
+        laptop
+            .set_embedded_vera_devices(vec![phone_at(bound(&phone))])
+            .await
+            .expect("the laptop reaches the phone where it bound");
         caught_up(&phone, &laptop).await;
         eventually("the laptop announces itself to the phone", || async {
             vera(&phone).active_address().await.ok().flatten() == Some(first)
         })
         .await;
 
-        // The laptop starts again on another port. It finds the phone at the
-        // address its host has for it, and the phone records where it moved.
+        // The laptop starts again on a port the system picks: the port it had
+        // is free and another test may hold it by now. It finds the phone at
+        // the address its host has for it, and the phone records where it
+        // moved. `active_moved` resolves only for an address other than the
+        // one the phone dials, so the wait itself proves the laptop moved,
+        // and a port the system handed back would fail it at the deadline.
         laptop.shutdown().await.expect("laptop shutdown");
         drop(laptop);
-        let moved = free_address();
         let laptop = active(
             directories[0].path(),
             &deployment,
             &keys[0],
-            moved,
-            phone_at(phone_first),
+            phone_at(bound(&phone)),
         )
         .await;
+        let moved = bound(&laptop);
+        assert_ne!(moved, first, "the laptop moved to another port");
         let announced = edge
             .timeout(PATIENCE, vera(&phone).active_moved())
             .await
@@ -397,6 +399,7 @@ fn a_backup_dials_the_address_its_active_device_moved_to_after_its_own_restart()
             .expect("the phone runs")
             .expect("recorded");
         assert_eq!(announced, moved);
+        assert_ne!(announced, first, "the laptop announced the port it left");
         let record: serde_json::Value = serde_json::from_slice(
             &std::fs::read(directories[1].path().join("vera/host-active.json")).expect("record"),
         )
@@ -416,7 +419,6 @@ fn a_backup_dials_the_address_its_active_device_moved_to_after_its_own_restart()
             directories[1].path(),
             &deployment,
             &keys[1],
-            free_address(),
             laptop_at(first),
         )
         .await;

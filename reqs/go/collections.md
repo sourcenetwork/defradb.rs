@@ -309,13 +309,6 @@ Operations on whole collections: relating new collections to existing ones, dele
 
 Deleting one or several empty collections removes them from `GetCollections` and from GraphQL (`Cannot query field "Users" on type "Query".`, `Cannot query field "add_Users" on type "Mutation".`), atomically for a multi-name call. Unknown names fail with `collection not found` and roll back the whole call; an empty name fails with `collection name can't be empty`; repeated names are deduplicated.
 
-# `go.collection.delete.with_documents`: Collections with documents cannot be deleted
-
-- **Parents:** ["go.collection.delete"]
-- **Go-Tests:** ["collection/delete/delete_collection_test.go::TestDeleteCollection_WithDocuments_ReturnsError", "collection/delete/delete_collection_test.go::TestDeleteCollection_WithSoftDeletedDocuments_ReturnsError"]
-
-Deleting a collection that has documents, soft-deleted ones included, fails with `cannot delete a collection that has documents`.
-
 # `go.collection.delete.transactions`: Deleting collections in a transaction
 
 - **Parents:** ["go.collection.delete"]
@@ -337,13 +330,6 @@ Deleting one side of a relation fails with `cannot remove a collection while ano
 - **Go-Tests:** ["collection/delete/delete_collection_test.go::TestDeleteCollection_Default_RemovesAllVersions", "collection/delete/delete_collection_test.go::TestDeleteCollection_BackToBackPatchAndDelete_AllVersionsRemoved", "collection/delete/delete_collection_test.go::TestDeleteCollection_ActiveOnly_LeavesEarlierVersion", "collection/delete/delete_collection_test.go::TestDeleteCollection_Default_MultipleCollectionsWithMultipleVersions_RemovesAllVersions", "collection/delete/delete_collection_test.go::TestDeleteCollection_ActiveOnly_FollowedBySetActive_RestoresQueries", "collection/delete/delete_collection_test.go::TestDeleteCollection_UnrelatedCollectionWithMultipleVersions_PreservedAfterDelete"]
 
 By default a delete removes every version of the collection (also right after a patch and activation, and for several multi-version collections at once); with the active-only option it removes only the active version, leaving earlier ones that can be reactivated with `SetActiveCollectionVersion`. Unrelated collections and their versions are untouched.
-
-# `go.collection.delete.recreate`: Re-adding a deleted collection
-
-- **Parents:** ["go.collection.delete"]
-- **Go-Tests:** ["collection/delete/delete_collection_test.go::TestDeleteCollection_ThenAddSameName_IsFreshCollection", "collection/delete/delete_collection_test.go::TestDeleteCollection_MultiName_ThenAddSameNames_AreFreshCollections", "collection/delete/delete_collection_test.go::TestDeleteCollection_ActiveOnly_SingleVersion_ThenAddSameName_IsFreshCollection", "collection/delete/delete_collection_test.go::TestDeleteCollection_PatchedThenDefaultDeleted_ThenAddSameName_IsFreshCollection", "collection/delete/delete_collection_test.go::TestDeleteCollection_ThenAddSameShape_IsFreshCollection"]
-
-Adding a collection with the name (or names, or the same shape) of a deleted one creates a fresh collection: none of the old fields (`Cannot query field "name" on type "Users".`), versions or documents carry over.
 
 # `go.collection.delete.dependents`: Indexes and views of deleted collections
 

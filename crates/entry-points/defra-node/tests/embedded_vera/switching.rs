@@ -53,22 +53,45 @@ const STOPPED: &str = "the embedded Vera node has stopped";
 /// sent to has stopped.
 const ASKS_APART: Duration = Duration::from_secs(24 * 60 * 60);
 
-pub(super) fn free_address() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("free port")
+/// A loopback address whose port the system picks when the node binds it.
+/// A node handed it holds the port it chose from the moment it binds it, so
+/// no test can take it in between.
+pub(super) const PICKED: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
+
+/// An address no test binds, for a device whose node has not started or no
+/// longer runs.
+pub(super) const NOBODY: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 1);
+
+/// Where `node` bound its consensus listener: the address the account's
+/// other devices dial.
+pub(super) fn bound(node: &Node) -> SocketAddr {
+    node.embedded_vera_consensus_addr()
+        .expect("a consensus listener")
 }
 
 /// One device of the account, as the host configures it.
+#[derive(Clone)]
 pub(super) struct Paired {
     pub(super) key: DeviceKey,
+    /// Where its node bound its consensus listener: [`PICKED`] until the
+    /// node starts.
     pub(super) listen: SocketAddr,
+    /// The account's other device, where its node bound.
     other: Device,
 }
 
 impl Paired {
     pub(super) fn switching(&self) -> Option<Switching> {
         Some(Switching::new(self.key.clone(), vec![self.other.clone()]))
+    }
+
+    fn listed(&self) -> Device {
+        Device {
+            key: self.key.public_key(),
+            address: self.listen,
+        }
     }
 }
 
@@ -77,30 +100,74 @@ pub(super) fn pair() -> [Paired; 2] {
         DeviceKey::generate().unwrap(),
         DeviceKey::generate().unwrap(),
     ];
-    let listens = [free_address(), free_address()];
     std::array::from_fn(|this| Paired {
         key: keys[this].clone(),
-        listen: listens[this],
+        listen: PICKED,
         other: Device {
             key: keys[1 - this].public_key(),
-            address: listens[1 - this],
+            address: NOBODY,
         },
     })
 }
 
-pub(super) async fn device(
-    directory: &Path,
-    actor: u8,
-    listen: SocketAddr,
-    device: EmbeddedVeraDevice,
-) -> Node {
-    tuned(directory, actor, listen, device, vera::AcpTuning::default()).await
+/// The laptop, active, and the phone, its backup, of `deployment`. Each
+/// node binds a port the system picks and reports it, so neither is handed
+/// a port another test can take before the node binds it. The laptop admits
+/// the phone by its key before the phone starts, and both then hold the
+/// other's bound address: what a switch between them dials.
+pub(super) async fn paired_devices(
+    [laptop_dir, phone_dir]: [&Path; 2],
+    devices: &mut [Paired; 2],
+    deployment: &[u8],
+    tuning: vera::AcpTuning,
+) -> [Node; 2] {
+    let laptop = tuned(
+        laptop_dir,
+        42,
+        EmbeddedVeraDevice::Active {
+            record: Some(deployment.to_vec()),
+            switching: Some(Switching::new(
+                devices[0].key.clone(),
+                vec![Device {
+                    key: devices[1].key.public_key(),
+                    address: NOBODY,
+                }],
+            )),
+        },
+        tuning,
+    )
+    .await;
+    devices[0].listen = bound(&laptop);
+    let phone = device(
+        phone_dir,
+        43,
+        EmbeddedVeraDevice::Backup {
+            record: deployment.to_vec(),
+            active: devices[0].listen,
+            switching: Some(Switching::new(
+                devices[1].key.clone(),
+                vec![devices[0].listed()],
+            )),
+        },
+    )
+    .await;
+    devices[1].listen = bound(&phone);
+    devices[0].other = devices[1].listed();
+    devices[1].other = devices[0].listed();
+    laptop
+        .set_embedded_vera_devices(vec![devices[1].listed()])
+        .await
+        .expect("the laptop reaches the phone where it bound");
+    [laptop, phone]
+}
+
+pub(super) async fn device(directory: &Path, actor: u8, device: EmbeddedVeraDevice) -> Node {
+    tuned(directory, actor, device, vera::AcpTuning::default()).await
 }
 
 async fn tuned(
     directory: &Path,
     actor: u8,
-    listen: SocketAddr,
     device: EmbeddedVeraDevice,
     tuning: vera::AcpTuning,
 ) -> Node {
@@ -113,11 +180,11 @@ async fn tuned(
             data_dir: directory.join("vera"),
             deployment: identity(),
             device,
-            listen,
+            listen: PICKED,
             dialable: None,
             start_deadline: PATIENCE,
             stop_deadline: Duration::from_secs(30),
-            actor: EmbeddedVeraActor::Secp256k1Key(vec![actor; 32]),
+            actor: EmbeddedVeraActor::Secp256k1Key(vec![actor; 32].into()),
             rpc_listen: None,
             worker_dir: directory.join("worker"),
             keyring,
@@ -246,34 +313,19 @@ fn a_backup_settles_a_forwarded_registration_without_taking_over() {
     workers::block_on(async {
         let active_dir = tempfile::tempdir().unwrap();
         let backup_dir = tempfile::tempdir().unwrap();
-        let [active, backup] = pair();
+        let mut pairing = pair();
         let deployment = super::home::deal(&[
-            (&active.key, active_dir.path()),
-            (&backup.key, backup_dir.path()),
+            (&pairing[0].key, active_dir.path()),
+            (&pairing[1].key, backup_dir.path()),
         ]);
-        let active_node = Arc::new(
-            device(
-                active_dir.path(),
-                42,
-                active.listen,
-                EmbeddedVeraDevice::Active {
-                    record: Some(deployment.to_vec()),
-                    switching: active.switching(),
-                },
-            )
-            .await,
-        );
-        let backup_node = device(
-            backup_dir.path(),
-            43,
-            backup.listen,
-            EmbeddedVeraDevice::Backup {
-                record: deployment.to_vec(),
-                active: active.listen,
-                switching: backup.switching(),
-            },
+        let [active_node, backup_node] = paired_devices(
+            [active_dir.path(), backup_dir.path()],
+            &mut pairing,
+            &deployment,
+            vera::AcpTuning::default(),
         )
         .await;
+        let active_node = Arc::new(active_node);
         assert!(vera(&backup_node)
             .set_submission_forwarder(Arc::new(ActiveTermRelay(active_node.clone()))));
         let author = owner(&backup_node);
@@ -310,37 +362,19 @@ fn a_backup_settles_a_forwarded_registration_without_taking_over() {
 fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-        let [laptop_device, phone_device] = pair();
+        let mut pairing = pair();
         let deployment = super::home::deal(&[
-            (&laptop_device.key, directories[0].path()),
-            (&phone_device.key, directories[1].path()),
+            (&pairing[0].key, directories[0].path()),
+            (&pairing[1].key, directories[1].path()),
         ]);
-        let held = |deployment: &[u8], paired: &Paired| EmbeddedVeraDevice::Active {
-            record: Some(deployment.to_vec()),
-            switching: paired.switching(),
-        };
-        let backup = |of: &Paired, paired: &Paired| EmbeddedVeraDevice::Backup {
-            record: deployment.to_vec(),
-            active: of.listen,
-            switching: paired.switching(),
-        };
-
-        let laptop = tuned(
-            directories[0].path(),
-            42,
-            laptop_device.listen,
-            held(&deployment, &laptop_device),
+        let [laptop, phone] = paired_devices(
+            [directories[0].path(), directories[1].path()],
+            &mut pairing,
+            &deployment,
             vera::AcpTuning {
                 receipt_fallback: ASKS_APART,
                 ..vera::AcpTuning::default()
             },
-        )
-        .await;
-        let phone = device(
-            directories[1].path(),
-            43,
-            phone_device.listen,
-            backup(&laptop_device, &phone_device),
         )
         .await;
         for directory in &directories {
@@ -388,7 +422,7 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
         // still waiting for one when the follow stops its Vera node, and the
         // registration stays owed. The switch starts once the create has
         // committed, which is when the node owes the registration.
-        let successor = phone_device.key.public_key();
+        let successor = pairing[1].key.public_key();
         let change = until_settled(|| vera(&laptop).hand_over(&successor)).await;
         let certificate = approved_by(change, &[&laptop, &phone]).await;
         assert!(certificate.approvals.is_empty() && certificate.devices.len() == 2);

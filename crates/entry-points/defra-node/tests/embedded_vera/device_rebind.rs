@@ -8,7 +8,7 @@ use defra_node::vera_embedded::{Device, DeviceKey, Error, HostConfig, HostedNode
 use defra_node::EmbeddedVeraDevice;
 
 use super::devices::{laptop, phone};
-use super::switching::{certify, free_address, identity, until_settled, vera};
+use super::switching::{bound, certify, identity, until_settled, vera, NOBODY};
 
 #[test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
@@ -30,14 +30,14 @@ fn a_switch_binds_the_port_the_first_node_bound() {
         let laptop = laptop(directories[0].path(), &deployment, &keys[0]).await;
         let laptop_device = Device {
             key: keys[0].public_key(),
-            address: laptop.embedded_vera_consensus_addr().expect("listener"),
+            address: bound(&laptop),
         };
         // The laptop admits the phone by its key and never dials it, so the
         // address it lists before the phone bound one is a placeholder.
         laptop
             .set_embedded_vera_devices(vec![Device {
                 key: keys[1].public_key(),
-                address: free_address(),
+                address: NOBODY,
             }])
             .await
             .expect("the phone is admitted");
@@ -45,13 +45,10 @@ fn a_switch_binds_the_port_the_first_node_bound() {
             directories[1].path(),
             &deployment,
             &keys[1],
-            "127.0.0.1:0".parse().expect("address"),
             laptop_device.clone(),
         )
         .await;
-        let address = phone
-            .embedded_vera_consensus_addr()
-            .expect("a consensus listener");
+        let address = bound(&phone);
         assert_ne!(address.port(), 0, "the port the system chose");
         laptop.shutdown().await.expect("laptop shutdown");
         drop(laptop);

@@ -35,9 +35,12 @@ The rows of one collection have dense cursors, from the oldest row still kept up
 # `defra.events.delivery.merge-once`: A replicated update appears once
 
 - **Parents:** ["defra.events.delivery"]
-- **Scenarios:** ["subscription::delivery::merge_once::a_replicated_update_appears_once"]
+- **Scenarios:** ["subscription::delivery::merge_once::a_replicated_update_appears_once", "merge_handler_tests::a_losing_branch_journals_only_a_visible_legacy_repair"]
+- **Scope:** "The merge fixture injects a legacy array directly into the document and register. A Testo client cannot install these pre-upgrade bytes."
 
 An update a replicator delivers to another node adds exactly one row to that node's `_documentUpdates`, naming the document and the CID of the update block the sender committed: `head` is "1".
+
+A losing branch that repairs a visible legacy Blob adds one row naming the block that performed the repair. Repairing only the register adds no row.
 
 # `defra.events.delivery.beyond-head`: A cursor past the head is refused
 

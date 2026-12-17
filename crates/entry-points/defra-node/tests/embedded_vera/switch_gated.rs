@@ -4,9 +4,9 @@
 //! settles with them once the device takes the deployment over.
 
 use acp::{DocumentACP as _, DocumentPermission, Identity};
-use defra_node::{EmbeddedVeraDevice, Node, QueryRequest};
+use defra_node::{Node, QueryRequest};
 
-use super::switching::{certify, device, eventually, pair, until_settled, vera};
+use super::switching::{certify, eventually, pair, paired_devices, until_settled, vera};
 use super::STRANGER;
 
 /// A book's author is an `author` the creator must be allowed to publish
@@ -117,30 +117,16 @@ async fn owed(node: &Node, actor: &identity::Did) -> Vec<acp::OwedEntry> {
 fn a_gated_create_on_a_backup_settles_with_its_relationships_after_a_take_over() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-        let [laptop_device, phone_device] = pair();
+        let mut pairing = pair();
         let deployment = super::home::deal(&[
-            (&laptop_device.key, directories[0].path()),
-            (&phone_device.key, directories[1].path()),
+            (&pairing[0].key, directories[0].path()),
+            (&pairing[1].key, directories[1].path()),
         ]);
-        let laptop = device(
-            directories[0].path(),
-            42,
-            laptop_device.listen,
-            EmbeddedVeraDevice::Active {
-                record: Some(deployment.to_vec()),
-                switching: laptop_device.switching(),
-            },
-        )
-        .await;
-        let phone = device(
-            directories[1].path(),
-            43,
-            phone_device.listen,
-            EmbeddedVeraDevice::Backup {
-                record: deployment.to_vec(),
-                active: laptop_device.listen,
-                switching: phone_device.switching(),
-            },
+        let [laptop, phone] = paired_devices(
+            [directories[0].path(), directories[1].path()],
+            &mut pairing,
+            &deployment,
+            vera::AcpTuning::default(),
         )
         .await;
 

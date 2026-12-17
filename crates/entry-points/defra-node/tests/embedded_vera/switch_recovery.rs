@@ -14,7 +14,7 @@ use serde_json::Value;
 use vera::vera_rs::RpcTransport as _;
 
 use super::switching::{
-    certify, device, free_address, identity, pair, until_settled, vera, Paired, PATIENCE,
+    certify, identity, pair, paired_devices, until_settled, vera, Paired, NOBODY, PATIENCE, PICKED,
 };
 
 #[test]
@@ -30,14 +30,14 @@ fn offline_recovery_refuses_a_backup_without_switching() {
             deployment: identity(),
             device: EmbeddedVeraDevice::Backup {
                 record: Vec::new(),
-                active: free_address(),
+                active: NOBODY,
                 switching: None,
             },
-            listen: free_address(),
+            listen: PICKED,
             dialable: None,
             start_deadline: PATIENCE,
             stop_deadline: Duration::from_secs(30),
-            actor: defra_node::EmbeddedVeraActor::Secp256k1Key(vec![4; 32]),
+            actor: defra_node::EmbeddedVeraActor::Secp256k1Key(vec![4; 32].into()),
             rpc_listen: None,
             worker_dir: directory.path().join("worker"),
             keyring: std::sync::Arc::new(keyring),
@@ -65,30 +65,16 @@ struct Stranded {
 
 async fn stranded() -> Stranded {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-    let [laptop_device, phone_device] = pair();
+    let mut pairing = pair();
     let deployment = super::home::deal(&[
-        (&laptop_device.key, directories[0].path()),
-        (&phone_device.key, directories[1].path()),
+        (&pairing[0].key, directories[0].path()),
+        (&pairing[1].key, directories[1].path()),
     ]);
-    let laptop = device(
-        directories[0].path(),
-        42,
-        laptop_device.listen,
-        EmbeddedVeraDevice::Active {
-            record: Some(deployment.to_vec()),
-            switching: laptop_device.switching(),
-        },
-    )
-    .await;
-    let phone = device(
-        directories[1].path(),
-        43,
-        phone_device.listen,
-        EmbeddedVeraDevice::Backup {
-            record: deployment.to_vec(),
-            active: laptop_device.listen,
-            switching: phone_device.switching(),
-        },
+    let [laptop, phone] = paired_devices(
+        [directories[0].path(), directories[1].path()],
+        &mut pairing,
+        &deployment,
+        vera::AcpTuning::default(),
     )
     .await;
     laptop.shutdown().await.expect("laptop shutdown");
@@ -98,7 +84,7 @@ async fn stranded() -> Stranded {
     Stranded {
         directory,
         phone,
-        paired: phone_device,
+        paired: pairing[1].clone(),
         deployment,
         certificate: certify(change),
     }
@@ -213,7 +199,7 @@ fn a_stop_during_a_switch_starts_no_node() {
             Err(Error::Host(error)) if error.term_refusal().is_some() => HostedNode::start(
                 start(EmbeddedVeraDevice::Backup {
                     record: stranded.deployment.clone(),
-                    active: free_address(),
+                    active: NOBODY,
                     switching: stranded.paired.switching(),
                 }),
                 &edge,
@@ -337,34 +323,20 @@ fn a_dropped_switch_leaves_a_recoverable_slot() {
 fn a_failed_follow_report_leaves_the_started_backup_running() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-        let [laptop_device, phone_device] = pair();
+        let mut pairing = pair();
         let deployment = super::home::deal(&[
-            (&laptop_device.key, directories[0].path()),
-            (&phone_device.key, directories[1].path()),
+            (&pairing[0].key, directories[0].path()),
+            (&pairing[1].key, directories[1].path()),
         ]);
-        let laptop = device(
-            directories[0].path(),
-            42,
-            laptop_device.listen,
-            EmbeddedVeraDevice::Active {
-                record: Some(deployment.to_vec()),
-                switching: laptop_device.switching(),
-            },
-        )
-        .await;
-        let phone = device(
-            directories[1].path(),
-            43,
-            phone_device.listen,
-            EmbeddedVeraDevice::Backup {
-                record: deployment.to_vec(),
-                active: laptop_device.listen,
-                switching: phone_device.switching(),
-            },
+        let [laptop, phone] = paired_devices(
+            [directories[0].path(), directories[1].path()],
+            &mut pairing,
+            &deployment,
+            vera::AcpTuning::default(),
         )
         .await;
 
-        let successor = phone_device.key.public_key();
+        let successor = pairing[1].key.public_key();
         let change = until_settled(|| vera(&laptop).hand_over(&successor)).await;
         let certificate = certify(change);
         std::fs::write(

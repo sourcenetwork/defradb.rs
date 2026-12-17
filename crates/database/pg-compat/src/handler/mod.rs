@@ -290,7 +290,7 @@ fn execution_tag(kind: &MutationKind, row_count: usize) -> Response {
     let tag = match kind {
         MutationKind::Insert => Tag::new("INSERT").with_oid(0).with_rows(row_count),
         MutationKind::Update => Tag::new("UPDATE").with_rows(row_count),
-        MutationKind::Delete => Tag::new("DELETE").with_rows(row_count),
+        MutationKind::Delete { .. } => Tag::new("DELETE").with_rows(row_count),
     };
     Response::Execution(tag)
 }
@@ -441,26 +441,6 @@ fn regclass_text_type(tokens: &[Token]) -> Option<&[Token]> {
         }
         _ => Some(rest),
     }
-}
-
-/// Extract (field, value) from a GraphQL filter pattern like `filter: {field: {_eq: "value"}}`.
-fn extract_filter_from_graphql(gql: &str) -> (String, String) {
-    static RE_STR: regolith::sync::Lazy<regex::Regex> = regolith::sync::Lazy::new(|| {
-        regex::Regex::new(r#"filter:\s*\{(\w+):\s*\{_eq:\s*"([^"]*)"\}\}"#)
-            .expect("valid regex literal")
-    });
-    static RE_NUM: regolith::sync::Lazy<regex::Regex> = regolith::sync::Lazy::new(|| {
-        regex::Regex::new(r#"filter:\s*\{(\w+):\s*\{_eq:\s*(\d+)\}\}"#)
-            .expect("valid regex literal")
-    });
-
-    if let Some(caps) = RE_STR.captures(gql) {
-        return (caps[1].to_string(), caps[2].to_string());
-    }
-    if let Some(caps) = RE_NUM.captures(gql) {
-        return (caps[1].to_string(), caps[2].to_string());
-    }
-    (String::new(), String::new())
 }
 
 #[cfg(test)]
