@@ -46,6 +46,9 @@ We prove:
   never held, also when it is the only head (`unchecked_lists_unseen`);
 * a leaf over read values lists a head computed from writes the node never
   applied (`value_leaf_lists_unseen_writes`).
+* a group's history only gains changes, so a drain or refresh whose members an
+  earlier version in a head's history already has adds nothing to that head
+  (`history_included`, `drain_adds_nothing`).
 
 The Rust this models. Existing: the member tree diff in
 `crates/foundation/prolly/src/diff.rs` (`diff`). Planned: the parent
@@ -195,6 +198,67 @@ theorem none_listable (heads : List Gv) (last : Gv)
     List.filter_eq_nil_iff.mpr (fun h hh => by simp [fail h hh])
   unfold listParents
   rw [e]
+
+/-! ## A drain whose members a head's history already has adds nothing
+
+A drain, or a refresh, that finds no current head with its members looks back
+through the heads' histories. If an earlier version there has its members, it
+writes nothing (#3647, "Whichever version exists first"; `ViewConvergence`
+`DrainRule`). That is safe because a group's history only gains changes going
+forward: a version includes every change of each version it lists
+(`listed_sound` gives this for the writer's state), so it includes every
+change of every version in its history. Equal members mean the same changes
+under head-hash leaves, so the node's would-be version is included in the
+head too, and writing it would add nothing. -/
+
+section History
+
+variable {G : Type} (parents : G → List G) (incl : G → G → Prop)
+
+/-- `InHistory parents a h`: `a` is `h` or reached from `h` through listed parents. -/
+inductive InHistory : G → G → Prop
+  -- A version is in its own history.
+  | self (h : G) : InHistory h h
+  -- A version in a parent's history is in the child's history.
+  | parent {a p h : G} : p ∈ parents h → InHistory a p → InHistory a h
+
+/-- **A history only gains changes.** If every version includes each version
+    it lists, it includes every version in its history. -/
+theorem history_included
+    -- Every version includes its own changes.
+    (refl : ∀ x, incl x x)
+    -- Including is passed along.
+    (trans : ∀ x y z, incl x y → incl y z → incl x z)
+    -- A version includes every version it lists (from `listed_sound`).
+    (listed : ∀ k p, p ∈ parents k → incl p k) :
+    ∀ a h, InHistory parents a h → incl a h := by
+  -- Follow the history one listed parent at a time.
+  intro a h hh
+  induction hh with
+  -- The version itself: included in itself.
+  | self => exact refl _
+  -- One step further back: included in the parent, and the parent in the child.
+  | parent hp _ ih => exact trans _ _ _ ih (listed _ _ hp)
+
+/-- **A drain whose members are in a head's history adds nothing.** A node
+    whose would-be version `w` has the members of a version `a` in head `h`'s
+    history would only write changes `h` already includes. -/
+theorem drain_adds_nothing
+    -- Every version includes its own changes.
+    (refl : ∀ x, incl x x)
+    -- Including is passed along.
+    (trans : ∀ x y z, incl x y → incl y z → incl x z)
+    -- A version includes every version it lists.
+    (listed : ∀ k p, p ∈ parents k → incl p k)
+    -- Equal members mean the same changes (head-hash leaves).
+    {R : Type} (root : G → R) (sameRoot : ∀ x y, root x = root y → incl x y)
+    -- The would-be version, the matching version, and the head.
+    (w a h : G) (hr : root w = root a) (ha : InHistory parents a h) :
+    incl w h :=
+  -- `w` has `a`'s changes, and `h` includes `a`'s.
+  trans _ _ _ (sameRoot _ _ hr) (history_included parents incl refl trans listed a h ha)
+
+end History
 
 /-! ## Without the check -/
 
