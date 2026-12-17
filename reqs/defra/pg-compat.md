@@ -30,3 +30,10 @@ Rejections use SQLSTATE `42601` and these messages:
 Grouped `HAVING` predicates combine supported comparisons with `AND` and `OR`. `AND` binds more tightly than `OR`, and parentheses override that precedence. Comparisons support `=`, `!=`, `<>`, `<`, `<=`, `>`, and `>=`. An unsupported binary operator fails with SQLSTATE `42601` and `unsupported SQL: unsupported HAVING operator: <operator>`. Other predicate forms fail with SQLSTATE `42601` and `unsupported SQL: unsupported HAVING expression: <expression>`.
 
 These requirements cover only an explicit `GROUP BY` list over a single `FROM` table. `GROUP BY ALL` does not reach the grouped binder. The existing ungrouped aggregate and explicit join paths ignore `HAVING`. With a comma-separated `FROM` list, the grouped binder can apply `HAVING` to the first table alone, ignoring later items even when they contain a join. Clients cannot rely on these forms for grouped filtering.
+
+# `defra.pg_compat.tls`: The Postgres wire endpoint supports hybrid TLS
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::tls::pg_wire_tls_negotiates_hybrid_and_requires_tls"]
+
+When `api.pubkey_path` and `api.privkey_path` are configured, the Postgres wire endpoint accepts both an `SSLRequest` followed by TLS and a direct TLS ClientHello, using the same certificate files and rustls/AWS-LC provider as HTTPS, which prefers `X25519MLKEM768`. A TLS client negotiates `X25519MLKEM768` when it offers that group, and `ClientInfo::is_secure` reports true for the session. With `api.pg_require_tls` set, a client that sends a startup packet without TLS is refused with a fatal SQLSTATE `28000` error saying `TLS is required on this Postgres endpoint`; without the setting, plaintext remains accepted. Configuring `api.pg_require_tls` without both certificate paths is invalid.

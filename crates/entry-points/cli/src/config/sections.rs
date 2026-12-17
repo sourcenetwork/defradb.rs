@@ -120,6 +120,10 @@ pub struct ApiConfig {
     #[cfg(feature = "postgres")]
     #[serde(default)]
     pub pg_address: String,
+    /// Refuse plaintext clients on the Postgres wire endpoint. Requires TLS.
+    #[cfg(feature = "postgres")]
+    #[serde(default)]
+    pub pg_require_tls: bool,
 }
 
 fn default_request_timeout() -> u64 {
@@ -209,6 +213,8 @@ impl Default for ApiConfig {
             compiled_query_cache_bytes: default_compiled_query_cache_bytes(),
             #[cfg(feature = "postgres")]
             pg_address: String::new(),
+            #[cfg(feature = "postgres")]
+            pg_require_tls: false,
         }
     }
 }
@@ -224,6 +230,12 @@ impl ApiConfig {
         let has_priv = !self.privkey_path.is_empty();
         if has_pub != has_priv {
             return Err(Error::IncompleteTlsConfig);
+        }
+        #[cfg(feature = "postgres")]
+        if self.pg_require_tls && !self.tls_enabled() {
+            return Err(Error::InvalidConfig(
+                "api.pg_require_tls requires api.pubkey_path and api.privkey_path".to_string(),
+            ));
         }
 
         query::QueryLimits {

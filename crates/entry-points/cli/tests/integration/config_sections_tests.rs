@@ -151,6 +151,21 @@ fn test_api_config_validate_complete_tls() {
     assert!(config.validate().is_ok());
 }
 
+#[cfg(feature = "postgres")]
+#[test]
+fn test_api_config_require_postgres_tls_needs_certificates() {
+    let config = ApiConfig {
+        pg_require_tls: true,
+        ..Default::default()
+    };
+    let result = config.validate();
+    assert!(matches!(
+        result,
+        Err(Error::InvalidConfig(message))
+            if message.contains("api.pg_require_tls") && message.contains("api.pubkey_path")
+    ));
+}
+
 #[test]
 fn test_api_config_tls_enabled_false_by_default() {
     let config = ApiConfig::default();

@@ -15,6 +15,7 @@ bench = false
 query = { path = "../../engine/query" }
 schema = { path = "../../foundation/schema" }
 identity = { path = "../../building-blocks/identity" }
+net = { path = "../../building-blocks/net", default-features = false, features = ["hybrid-tls"] }
 
 # Postgres wire protocol
 pgwire = { version = "0.38", default-features = false, features = ["server-api-aws-lc-rs", "pg-ext-types"] }
@@ -56,6 +57,7 @@ db = { path = "../db", default-features = false }
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
+rcgen = "0.14"
 storage = { path = "../../engine/storage" }
 
 [lints]
