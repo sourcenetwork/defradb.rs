@@ -37,6 +37,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "CAR block backup",
+        name: "INV_RecordAfterBackfill / INV_AbortedUnrecorded / INV_CompletedSettled: an import awaits every unfinished active-version index backfill before recording completion, and an aborted upload settles completed pending spans without recording the archive",
+        axis: Tla,
+        anchor: "crates/database/db/src/backup/car_import/state.rs activate, built; crates/database/db/src/index/backfill.rs await_index_backfills, check_backfill_settled; crates/database/db/src/backup/car_import/restore.rs Restore::abort, Restore::settle_pending; crates/database/db/src/backup/car_import/upload.rs BackupUpload::abort; crates/database/db/src/backup/car_import/run.rs feed_upload",
+        model_ref: "MC_BackupRestoreFinish_{Green,Red_BackfillNotAwaited,Red_AbortSkipsSettle,Red_AbortRecords}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/database/backup_import.rs an_import_awaits_an_unfinished_index_backfill_before_recording_completion, an_aborted_import_settles_completed_spans_and_leaves_the_archive_unrecorded",
+    },
+    Property {
+        family: "CAR block backup",
         name: "INV_ChainComplete / INV_NoOldResent / INV_ExactIncrement: an incremental backup, deciding old blocks by the CIDs its parent chain's files list, carries every block the chain lacks, late peer blocks of any priority included, and none the chain holds",
         axis: Tla,
         anchor: "crates/database/db/src/block/heads/document.rs publish; crates/database/db/src/block/builder/write.rs write_document_blocks_with_inputs",
