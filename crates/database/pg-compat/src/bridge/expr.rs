@@ -156,13 +156,14 @@ pub(crate) fn expr_to_graphql_value(expr: &Expr) -> Result<String, PgCompatError
     }
 }
 
+pub(super) fn graphql_string(text: &str) -> String {
+    serde_json::to_string(text).expect("a string always serializes")
+}
+
 pub(crate) fn value_to_graphql(value: &Value) -> Result<String, PgCompatError> {
     match value {
         Value::Number(n, _) => Ok(n.clone()),
-        Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => {
-            let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
-            Ok(format!("\"{}\"", escaped))
-        }
+        Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => Ok(graphql_string(s)),
         Value::Boolean(b) => Ok(b.to_string()),
         Value::Null => Ok("null".to_string()),
         _ => Err(PgCompatError::UnsupportedSql(format!(
