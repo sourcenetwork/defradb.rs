@@ -63,10 +63,9 @@ jobs:
               core.setOutput('base', pr.base.sha);
               return;
             }
-            // A single pull request runs no suite: its batch, or the merge queue,
-            // measures it once with everything else (ci.yml's `single`).
-            const single = !/^fredcarle\/chore\/batch-/.test(pr.head.ref)
-              && !pr.labels.some((l) => l.name.startsWith('ci:'));
+            // A pull request without a ci: label runs no suite (ci.yml's
+            // `single`) and is not measured: perf.yml measures main once it lands.
+            const single = !pr.labels.some((l) => l.name.startsWith('ci:'));
             if (single) {
               core.info(`#${pr.number}: a single pull request, not measured here`);
               core.setOutput('run', 'false');
