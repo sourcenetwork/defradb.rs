@@ -12,12 +12,15 @@ use crate::merge::governance::{RedrivenMerge, REDRIVE_BUDGET};
 use kovan_queue::seg_queue::SegQueue;
 use std::sync::Arc;
 
-struct MergeRetryAttempt<S, B>
+#[cfg(test)]
+#[path = "../../../tests/merge/dispatch_retry.rs"]
+mod retry_tests;
+
+struct MergeRetryAttempt<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
-    handler: DbMergeHandler<S, B>,
+    handler: DbMergeHandler<B>,
     cid: Cid,
     block_data: Vec<u8>,
     doc_id: Option<String>,
@@ -31,9 +34,8 @@ where
     history_rejection: Option<Box<super::HistoryRejection>>,
 }
 
-impl<S, B> storage::corekv::RetryAttemptFn for MergeRetryAttempt<S, B>
+impl<B> storage::corekv::RetryAttemptFn for MergeRetryAttempt<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     fn run<'a>(
@@ -49,15 +51,17 @@ where
     }
 }
 
-impl<S, B> MergeRetryAttempt<S, B>
+impl<B> MergeRetryAttempt<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     async fn run_attempt(
         &mut self,
         retry: &mut dyn storage::corekv::RetryTxn,
     ) -> Result<MergeOutcome, MergeError> {
+        // The previous attempt's transaction is gone; its wake keys describe
+        // merges that never committed.
+        self.handler.clear_wakes();
         self.handler.reset_retry_dek_prefetch_request();
         let io = retry
             .begin_attempt_io()
@@ -148,7 +152,7 @@ where
                 .merged_collections
                 .extend(merged_collections.iter().map(|cid| (*cid, ())));
             for cid in &merged_composites {
-                handler.release_merged_composite(cid, None).await;
+                handler.release_committed_composite(cid).await;
             }
             for action in actions {
                 if let Err(error) = action.run().await {
@@ -188,9 +192,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B> MergeHandler for DbMergeHandler<S, B>
+impl<B> MergeHandler for DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     type Error = MergeError;
@@ -237,9 +240,8 @@ where
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     async fn merge_with_retries(
@@ -303,7 +305,8 @@ where
                     Arc::clone(&retry_deks),
                     Arc::clone(&prefetch_requested),
                 )
-                .with_retry_inputs(Arc::clone(&retry_inputs));
+                .with_retry_inputs(Arc::clone(&retry_inputs))
+                .with_fresh_wakes();
             handler.history_mode = history_mode;
             let attempt = MergeRetryAttempt {
                 handler,
@@ -425,10 +428,14 @@ where
     pub async fn redrive_deferred(&self) {
         let mut budget = REDRIVE_BUDGET;
         while budget > 0 {
-            let Some(entry) = self.deferred.take_ready() else {
+            let Some(ready) = self.deferred.take_ready() else {
                 return;
             };
+            if ready.is_cancelled() {
+                continue;
+            }
             budget -= 1;
+            let entry = &ready.block;
             let data = match self.blockstore.get(&entry.cid).await {
                 Ok(Some(data)) => data,
                 Ok(None) => continue,
@@ -450,6 +457,9 @@ where
             metadata.doc_id = metadata.doc_id.filter(|id| !id.is_empty());
             metadata.collection_id = metadata.collection_id.filter(|id| !id.is_empty());
             metadata.creator = metadata.creator.filter(|creator| !creator.is_empty());
+            if ready.is_cancelled() {
+                continue;
+            }
             let outcome = self.merge_with_retries(&entry.cid, &data, metadata).await;
             tracing::debug!(cid = %entry.cid, ?outcome, "Re-drove deferred composite");
             let forward = match &outcome {
@@ -465,7 +475,7 @@ where
             };
             if forward {
                 if let Some(sink) = self.redriven_merge_sink() {
-                    sink.forward(RedrivenMerge::new(&entry, data)).await;
+                    sink.forward(RedrivenMerge::new(entry, data)).await;
                 }
             }
         }

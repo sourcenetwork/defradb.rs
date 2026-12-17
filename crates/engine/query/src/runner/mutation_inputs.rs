@@ -31,7 +31,7 @@ where
             Some(limit),
             show_deleted,
             None,
-            self.fetcher.as_ref(),
+            self.read_fetcher().as_ref(),
         )
         .await
     }
@@ -144,11 +144,7 @@ where
         // Get the collection schema on-demand from provider
         let collection = self.get_collection(&mutation.collection_name).await?;
 
-        // Build mapping from collection schema
-        let mut mapping = DocumentMapping::new();
-        for (i, field) in collection.fields.iter().enumerate() {
-            mapping.add(i, &field.name);
-        }
+        let mapping = crate::document::filter_mapping(&collection, filter);
 
         // Read the candidates: through an index that answers the filter, or
         // else the whole collection. An update reads them for the parts its

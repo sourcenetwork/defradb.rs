@@ -2,14 +2,12 @@
 
 use cid::Cid;
 use defra_core::block::Block;
-use storage::corekv::Store;
 
 use super::error::MergeError;
 use super::DbMergeHandler;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Verify block signature and return the verified creator identity.

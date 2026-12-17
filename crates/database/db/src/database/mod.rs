@@ -10,6 +10,7 @@ use crate::txn::DbTxn;
 use crate::NacManagerApi;
 use cid::Cid;
 use datastore::BasicTxn;
+use defra_core::thread_bounds::MaybeSend;
 use events::Bus;
 use identity::{Identity, RawIdentity};
 use kovan_map::HopscotchMap;
@@ -18,7 +19,10 @@ use rapidhash::fast::RandomState;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use storage::corekv::{Key, Store};
+use storage::corekv::{
+    transact, Key, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryTxn, Store,
+};
+use storage::DynStore;
 
 mod development;
 pub use development::DevelopmentOperation;
@@ -267,12 +271,9 @@ impl DbOptions {
 /// The main DefraDB database struct.
 ///
 /// This matches Go's DB struct in internal/db/db.go.
-pub struct DB<S>
-where
-    S: Store,
-{
+pub struct DB {
     /// The underlying store.
-    store: Arc<S>,
+    store: Arc<DynStore>,
     /// Options for this database instance.
     options: DbOptions,
     /// Counter for generating unique transaction IDs.
@@ -309,6 +310,10 @@ where
     document_projector: regolith::sync::OnceCell<Arc<crate::document_projection::BoundProjection>>,
     /// The actor and document ACP the installed projector was bound to.
     projection_binding: regolith::sync::OnceCell<ProjectionBinding>,
+    /// Where the DID a replicated genesis may address comes from once the
+    /// host follows the node's identity; without one, the projector's DID
+    /// (`proofs/tla/GenesisReceiver.tla`).
+    genesis_receiver: regolith::sync::Atom<Option<Arc<dyn crate::GenesisReceiver>>>,
     /// Event bus for subscription notifications.
     event_bus: Option<Arc<dyn Bus>>,
     /// Lens transform store for schema migrations: `committed_lenses`, as a
@@ -350,7 +355,7 @@ where
     /// storage lock past node close (#976). Parking the owning `Arc` here means
     /// it shares the DB's lifetime — and its in-process block cache — and drops
     /// with the DB, releasing the lock. Set once at startup.
-    kms_blockstore: regolith::sync::OnceCell<Arc<blockstore::DefraBlockstore<S>>>,
+    kms_blockstore: regolith::sync::OnceCell<Arc<blockstore::DefraBlockstore>>,
     /// Optional NAC manager. When set and enabled, node-level operations are
     /// gated through [`DB::check_node_access`]. Set once at node startup via
     /// [`DB::set_nac_manager`]. When unset, all `check_node_access` calls are
@@ -376,14 +381,17 @@ where
     /// awaiting what the write created are released.
     local_commit_release:
         regolith::sync::OnceCell<Arc<dyn crate::merge::governance::LocalCommitRelease>>,
-    /// Pushes what background work commits to peers, embedding switches and
-    /// late chunk replacements among them. Weak: the broadcaster's coordinator
-    /// holds this database.
-    txn_broadcaster: regolith::sync::OnceCell<std::sync::Weak<dyn crate::TxnBroadcaster>>,
+    /// Weak reference to the replication stack's transaction broadcaster so
+    /// schema-triggered derived writes (e.g. chunk embedding switches and
+    /// merge-path late chunk replacements) broadcast their commits to peers.
+    txn_broadcaster:
+        regolith::sync::OnceCell<std::sync::Weak<dyn crate::event::emission::TxnBroadcaster>>,
     /// The identity this node signs with when no request names one.
     background_signer: regolith::sync::OnceCell<String>,
+    /// The engine's collection allocator has caught up with legacy metadata.
+    pub(crate) collection_roots_initialized: regolith::sync::OnceCell<()>,
     /// Process-local document short-ID range allocator.
-    doc_short_id_allocator: crate::docid::map::DocShortIdAllocator<S>,
+    doc_short_id_allocator: crate::docid::map::DocShortIdAllocator,
     /// Process-local claims for collection-wide actions.
     ///
     /// Persisted action statuses are observable lifecycle state, not locks: a
@@ -394,6 +402,57 @@ where
     replication_runtime: Arc<replication::ReplicationRuntime>,
 }
 
+/// An owned write for callers that borrow the database and only need its
+/// transaction namespaces. Each engine attempt gets fresh views and callbacks.
+pub(crate) trait BasicWrite: MaybeSend + 'static {
+    fn run(&mut self, txn: &BasicTxn) -> impl Future<Output = Result<()>> + MaybeSend;
+}
+
+#[derive(Clone)]
+struct TxnBindings {
+    projector: Option<Arc<crate::document_projection::BoundProjection>>,
+    node_access_writes: Option<Arc<dyn datastore::NodeAccessWrites>>,
+}
+
+impl TxnBindings {
+    fn install(self, txn: &mut BasicTxn) {
+        if let Some(projector) = self.projector {
+            txn.set_owner_context(projector);
+        }
+        if let Some(writes) = self.node_access_writes {
+            txn.set_node_access_writes(writes);
+        }
+    }
+}
+
+struct BasicWriteAttempt<W> {
+    work: W,
+    crdts: storage::Crdts,
+    bindings: TxnBindings,
+}
+
+impl<W> RetryAttemptFn for BasicWriteAttempt<W>
+where
+    W: BasicWrite,
+{
+    fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+        Box::pin(async move {
+            let io = retry.begin_attempt_io()?;
+            let mut txn = BasicTxn::from_retry_attempt_io(io, 0, self.crdts.clone());
+            self.bindings.clone().install(&mut txn);
+            self.work
+                .run(&txn)
+                .await
+                .map_err(crate::error::retry_io_error)?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(|error| crate::error::retry_io_error(error.into()))?;
+            retry.finish_attempt_io(io, callbacks)?;
+            Ok(Box::new(()) as RetryAttemptValue)
+        })
+    }
+}
+
 /// The node's vector caches, all charged to the budget `options` names.
 fn vector_codes(options: &DbOptions) -> Arc<crate::index::vector::engine::diskann::CodeCaches> {
     let budget = crate::index::vector::budget::MemoryBudget::new(options.vector_memory_budget());
@@ -402,15 +461,15 @@ fn vector_codes(options: &DbOptions) -> Arc<crate::index::vector::engine::diskan
     ))
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Create a new database with the given store.
     ///
     /// This creates a DB with an empty collection cache. Use `open()` to
     /// load existing collections from the store.
-    pub fn new(store: S) -> Result<Self> {
+    pub fn new<S>(store: S) -> Result<Self>
+    where
+        S: Store + 'static,
+    {
         Self::with_options(store, DbOptions::default())
     }
 
@@ -418,66 +477,25 @@ where
     ///
     /// This creates a DB with an empty collection cache. Use `open_with_options()`
     /// to load existing collections from the store.
-    pub fn with_options(store: S, options: DbOptions) -> Result<Self> {
-        let committed_lenses = Self::create_lens_store(options.pool.as_ref())?;
-        let lens_store: Arc<dyn TransformStore> = committed_lenses.clone();
-        let store = Arc::new(store);
-        Ok(Self {
-            doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
-            store,
-            vector_codes: vector_codes(&options),
-            options,
-            txn_id_counter: AtomicU64::new(0),
-            migration_generation: AtomicU64::new(0),
-            closed: AtomicBool::new(false),
-            closing: regolith::sync::Event::new(),
-            commit_fences: Arc::default(),
-            owed: Default::default(),
-            remote_owed: Default::default(),
-            reindex_settlements: Default::default(),
-            collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
-                crate::collection::CollectionMap::default(),
-            )),
-            schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
-            document_projector: regolith::sync::OnceCell::new(),
-            projection_binding: regolith::sync::OnceCell::new(),
-            event_bus: None,
-            lens_store,
-            committed_lenses,
-            pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
-            schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
-            forbidden_collection_ids: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
-            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
-            document_acp: regolith::sync::OnceCell::new(),
-            kms: regolith::sync::OnceCell::new(),
-            remote_inputs: Default::default(),
-            network: regolith::sync::OnceCell::new(),
-            kms_blockstore: regolith::sync::OnceCell::new(),
-            nac_manager: regolith::sync::OnceCell::new(),
-            node_access_writes: regolith::sync::OnceCell::new(),
-            dac_policies: regolith::sync::OnceCell::new(),
-            merge_governance: regolith::sync::OnceCell::new(),
-            replica_registration: regolith::sync::OnceCell::new(),
-            local_commit_release: regolith::sync::OnceCell::new(),
-            txn_broadcaster: regolith::sync::OnceCell::new(),
-            background_signer: regolith::sync::OnceCell::new(),
-            active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
-            replication_runtime: Arc::default(),
-        })
+    pub fn with_options<S>(store: S, options: DbOptions) -> Result<Self>
+    where
+        S: Store + 'static,
+    {
+        Self::from_dyn_with_options(Arc::new(DynStore::from_store(store)), options)
     }
 
     /// Open a database and load existing collections from the store.
-    pub async fn open(store: S) -> Result<Self>
+    pub async fn open<S>(store: S) -> Result<Self>
     where
-        S: 'static,
+        S: Store + 'static,
     {
         Self::open_with_options(store, DbOptions::default()).await
     }
 
     /// Open a database with options and load existing collections from the store.
-    pub async fn open_with_options(store: S, options: DbOptions) -> Result<Self>
+    pub async fn open_with_options<S>(store: S, options: DbOptions) -> Result<Self>
     where
-        S: 'static,
+        S: Store + 'static,
     {
         Self::with_options(store, options)?.opened().await
     }
@@ -494,7 +512,10 @@ where
     /// transaction IDs may collide if both instances create transactions concurrently.
     /// This is acceptable for read-heavy workloads but may cause issues with
     /// concurrent writes from multiple DB instances.
-    pub fn from_arc(store: Arc<S>) -> Result<Self> {
+    pub fn from_arc<S>(store: Arc<S>) -> Result<Self>
+    where
+        S: Store + 'static,
+    {
         Self::from_arc_with_options(store, DbOptions::default())
     }
 
@@ -502,10 +523,18 @@ where
     ///
     /// **Warning:** When multiple DB instances share a store via `from_arc()`,
     /// transaction IDs may collide if both instances create transactions concurrently.
-    pub fn from_arc_with_options(store: Arc<S>, options: DbOptions) -> Result<Self> {
+    pub fn from_arc_with_options<S>(store: Arc<S>, options: DbOptions) -> Result<Self>
+    where
+        S: Store + 'static,
+    {
+        Self::from_dyn_with_options(DynStore::into_dyn_arc(store), options)
+    }
+
+    fn from_dyn_with_options(store: Arc<DynStore>, options: DbOptions) -> Result<Self> {
         let committed_lenses = Self::create_lens_store(options.pool.as_ref())?;
         let lens_store: Arc<dyn TransformStore> = committed_lenses.clone();
         Ok(Self {
+            collection_roots_initialized: regolith::sync::OnceCell::new(),
             doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
             store,
             vector_codes: vector_codes(&options),
@@ -524,6 +553,7 @@ where
             schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
+            genesis_receiver: regolith::sync::Atom::new(None),
             event_bus: None,
             lens_store,
             committed_lenses,
@@ -554,9 +584,9 @@ where
     /// Use this when you already have an `Arc<S>` and want to share
     /// the store between the database and other components (e.g., blockstore),
     /// while also loading existing collections from the store.
-    pub async fn open_from_arc(store: Arc<S>) -> Result<Self>
+    pub async fn open_from_arc<S>(store: Arc<S>) -> Result<Self>
     where
-        S: 'static,
+        S: Store + 'static,
     {
         Self::open_from_arc_with_options(store, DbOptions::default()).await
     }
@@ -566,19 +596,16 @@ where
     /// Index backfills a restart interrupted are not resumed here: a node
     /// resumes them with [`Self::start_resumed_index_backfills`] once it has
     /// the database.
-    pub async fn open_from_arc_with_options(store: Arc<S>, options: DbOptions) -> Result<Self>
+    pub async fn open_from_arc_with_options<S>(store: Arc<S>, options: DbOptions) -> Result<Self>
     where
-        S: 'static,
+        S: Store + 'static,
     {
         Self::from_arc_with_options(store, options)?.opened().await
     }
 
     /// Runs [`Self::finish_open`] on the database's worker pool, where its
     /// reads and commits belong, and hands the database back.
-    async fn opened(self) -> Result<Self>
-    where
-        S: 'static,
-    {
+    async fn opened(self) -> Result<Self> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let pool = self.options.pool.clone();
@@ -604,19 +631,18 @@ where
     /// There are two ways in, taking a store and taking an `Arc` of one, and
     /// they have to do the same work: a step added to only one of them runs for
     /// half the callers.
-    async fn finish_open(&self) -> Result<()>
-    where
-        S: 'static,
-    {
+    async fn finish_open(&self) -> Result<()> {
         self.check_stored_crdts().await?;
         self.load_collections().await?;
         // Before any migration can rewrite an incompatible store, decide
         // whether this build can read its index keys at all.
         self.check_index_format().await?;
+        self.initialize_collection_roots().await?;
         self.initialize_migrations().await?;
         self.migrate_document_parts().await?;
-        // Counters move into their document part, so they need the part IDs the step above gives
-        // collections written before part IDs existed.
+        crate::definition::version_index_repair::repair_orphaned_collection_version_indexes(self)
+            .await?;
+        // Counters need the part IDs migrate_document_parts assigns to older collections.
         self.maybe_migrate_counter_accumulators().await?;
         // Before the backfills resume, so one a crash stopped under the other way of
         // keeping its index is rebuilt whole (`proofs/tla/DeferredIndexMode.tla`).
@@ -705,10 +731,7 @@ where
     /// Install the node's document authorization provider before serving
     /// mutations. A non-transactional provider is gated by the registrations
     /// creates owe it (see [`acp::ExternalDocumentAcp`]) unless it already is.
-    pub fn set_document_acp(&self, provider: Arc<dyn acp::DocumentACP>)
-    where
-        S: 'static,
-    {
+    pub fn set_document_acp(&self, provider: Arc<dyn acp::DocumentACP>) {
         let provider: Arc<dyn acp::DocumentACP> =
             if provider.supports_transactions() || provider.settles_owed_registrations() {
                 provider
@@ -901,8 +924,8 @@ where
     /// the canonical instance.
     pub fn set_kms_blockstore(
         &self,
-        blockstore: Arc<blockstore::DefraBlockstore<S>>,
-    ) -> Arc<blockstore::DefraBlockstore<S>> {
+        blockstore: Arc<blockstore::DefraBlockstore>,
+    ) -> Arc<blockstore::DefraBlockstore> {
         let _ = self.kms_blockstore.set(blockstore);
         self.kms_blockstore
             .get()
@@ -924,7 +947,7 @@ where
     ///
     /// If `readonly` is true, the transaction cannot perform writes.
     /// Returns `Error::DatabaseClosed` if the database has been closed.
-    pub async fn new_txn(&self, readonly: bool) -> Result<DbTxn<S>> {
+    pub async fn new_txn(&self, readonly: bool) -> Result<DbTxn> {
         self.new_txn_except(readonly, None).await
     }
 
@@ -934,7 +957,7 @@ where
         &self,
         readonly: bool,
         token: &crate::txn::fence::CommitToken,
-    ) -> Result<DbTxn<S>> {
+    ) -> Result<DbTxn> {
         self.new_txn_except(readonly, Some(token)).await
     }
 
@@ -942,7 +965,7 @@ where
         &self,
         readonly: bool,
         token: Option<&crate::txn::fence::CommitToken>,
-    ) -> Result<DbTxn<S>> {
+    ) -> Result<DbTxn> {
         self.ready_to_begin_except(token).await?;
         let id = self.next_txn_id();
         let basic_txn = BasicTxn::new(&*self.store, id, readonly)
@@ -976,7 +999,7 @@ where
     /// every handle it made of it before it returns.
     pub(crate) async fn read_lent<T, F, Fut>(&self, read: F) -> Result<T>
     where
-        F: ReadLentCallback<S, T, Fut>,
+        F: ReadLentCallback<T, Fut>,
         Fut: Future<Output = T>,
     {
         let txn = Arc::new(self.new_txn(true).await?);
@@ -990,15 +1013,40 @@ where
         Ok(output)
     }
 
+    fn txn_bindings(&self) -> TxnBindings {
+        TxnBindings {
+            projector: self.document_projector.get().cloned(),
+            node_access_writes: self.node_access_writes.get().cloned(),
+        }
+    }
+
+    pub(crate) async fn transact_basic<W>(&self, work: W) -> Result<()>
+    where
+        W: BasicWrite,
+    {
+        self.ready_to_begin().await?;
+        let attempt = BasicWriteAttempt {
+            work,
+            crdts: self.crdts().clone(),
+            bindings: self.txn_bindings(),
+        };
+        transact(
+            &**self.store(),
+            self.options().retry_options(),
+            None,
+            Box::new(attempt),
+        )
+        .await
+        .map_err(|error| match error.downcast_abort::<Error>() {
+            Ok(error) => error,
+            Err(error) => Error::Storage(error.into_storage()),
+        })
+    }
+
     /// Wraps a BasicTxn created by a storage-owned retry attempt while keeping
     /// database-scoped caches shared with ordinary transactions.
-    pub(crate) fn new_db_txn(&self, mut basic_txn: BasicTxn) -> DbTxn<S> {
-        if let Some(projector) = self.document_projector.get() {
-            basic_txn.set_owner_context(projector.clone());
-        }
-        if let Some(writes) = self.node_access_writes.get() {
-            basic_txn.set_node_access_writes(Arc::clone(writes));
-        }
+    pub(crate) fn new_db_txn(&self, mut basic_txn: BasicTxn) -> DbTxn {
+        self.txn_bindings().install(&mut basic_txn);
         DbTxn::of_database(basic_txn, self.vector_codes.clone())
             .with_shared_collections(Arc::clone(&self.collections))
             .with_owed_requests(self.owed.requests.clone())
@@ -1010,10 +1058,7 @@ where
         projector: Arc<dyn crate::DocumentMutationProjector>,
         document_acp: Arc<dyn acp::DocumentACP>,
         node_did: identity::Did,
-    ) -> Result<()>
-    where
-        S: 'static,
-    {
+    ) -> Result<()> {
         let (bound_did, bound_acp) = (node_did.clone(), Arc::clone(&document_acp));
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let bound: Arc<crate::document_projection::BoundProjection> =
@@ -1034,6 +1079,25 @@ where
         Ok(())
     }
 
+    /// Take the DID a replicated genesis must address from `receiver` from
+    /// now on, so it follows the host's own record of the node's identity:
+    /// one value, read by the merge and by the host alike.
+    pub fn follow_genesis_receiver(&self, receiver: Arc<dyn crate::GenesisReceiver>) {
+        self.genesis_receiver.store(Some(receiver));
+    }
+
+    /// The DID a replicated genesis must address to grant this node its
+    /// initial reader, read once per merge attempt: the followed receiver's,
+    /// or else the projector's.
+    pub(crate) fn genesis_receiver(&self) -> Option<identity::Did> {
+        match self.genesis_receiver.load_clone() {
+            Some(receiver) => receiver.receiver_did(),
+            None => self
+                .projection_binding()
+                .map(|binding| binding.node_did.clone()),
+        }
+    }
+
     /// Answer a wave of the projector's remote inputs at the network edge, as
     /// `context`'s acting identity, keeping prepared authorities in `memo`
     /// for the next attempt.
@@ -1042,10 +1106,7 @@ where
         context: &defra_core::RequestContext,
         memo: &query::prepared::PreparedInputMemo,
         wave: Vec<query::prepared::PreparedInputRequest>,
-    ) -> Result<Vec<Arc<[u8]>>>
-    where
-        S: 'static,
-    {
+    ) -> Result<Vec<Arc<[u8]>>> {
         crate::write::prepare::resolve_inputs_with_projection(self, context, memo, wave)
             .await
             .map_err(Error::QueryBoundary)
@@ -1060,13 +1121,13 @@ where
 
     /// Reconcile a trusted projection before exposing the node to requests.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub async fn reconcile_document_projector(&self) -> Result<()>
-    where
-        S: 'static,
-    {
+    pub async fn reconcile_document_projector(&self) -> Result<()> {
         let Some(projector) = self.document_projector.get() else {
             return Ok(());
         };
+        if !projector.projector.projects_documents() {
+            return Ok(());
+        }
         // Actorless: the projection and its prepared inputs act as the node
         // the projector was bound to.
         let context = defra_core::RequestContext::default();
@@ -1133,7 +1194,7 @@ where
     /// If the function returns Err, the transaction is discarded.
     pub async fn with_txn<F, T>(&self, readonly: bool, f: F) -> Result<T>
     where
-        F: WithTxnCallback<S, T>,
+        F: WithTxnCallback<T>,
     {
         let txn = self.new_txn(readonly).await?;
         let result = f(&txn);
@@ -1162,8 +1223,8 @@ where
     /// If the function returns Err, the transaction is discarded.
     pub async fn with_txn_async<F, Fut, T>(&self, readonly: bool, f: F) -> Result<T>
     where
-        F: WithTxnAsyncCallback<S, Fut, T>,
-        Fut: Future<Output = (DbTxn<S>, Result<T>)>,
+        F: WithTxnAsyncCallback<Fut, T>,
+        Fut: Future<Output = (DbTxn, Result<T>)>,
     {
         let txn = self.new_txn(readonly).await?;
         let (txn, result) = f(txn).await;
@@ -1237,7 +1298,7 @@ where
     }
 
     /// Get a reference to the underlying store.
-    pub fn store(&self) -> &Arc<S> {
+    pub fn store(&self) -> &Arc<DynStore> {
         &self.store
     }
 
@@ -1258,7 +1319,7 @@ where
 
     /// The peerstore over this database's store, running its conflicts under
     /// the database's retry policy.
-    pub fn peerstore(&self) -> storage::stores::Peerstore<S> {
+    pub fn peerstore(&self) -> storage::stores::Peerstore {
         storage::stores::Peerstore::new(self.store.clone())
             .with_max_txn_retries(self.options.max_txn_retries())
             .placed_on(self.pool())
@@ -1328,46 +1389,36 @@ pub(crate) struct ProjectionBinding {
     pub(crate) document_acp: Arc<dyn acp::DocumentACP>,
 }
 
-pub(crate) trait ReadLentCallback<S, T, Fut>: FnOnce(crate::txn::LentTxn<S>) -> Fut
+pub(crate) trait ReadLentCallback<T, Fut>: FnOnce(crate::txn::LentTxn) -> Fut
 where
-    S: Store,
     Fut: Future<Output = T>,
 {
 }
 
-impl<CallbackImplementation, S, T, Fut> ReadLentCallback<S, T, Fut> for CallbackImplementation
+impl<CallbackImplementation, T, Fut> ReadLentCallback<T, Fut> for CallbackImplementation
 where
-    S: Store,
     Fut: Future<Output = T>,
-    CallbackImplementation: FnOnce(crate::txn::LentTxn<S>) -> Fut + ?Sized,
+    CallbackImplementation: FnOnce(crate::txn::LentTxn) -> Fut + ?Sized,
 {
 }
 
-pub trait WithTxnCallback<S, T>: FnOnce(&DbTxn<S>) -> Result<T>
-where
-    S: Store,
+pub trait WithTxnCallback<T>: FnOnce(&DbTxn) -> Result<T> {}
+
+impl<CallbackImplementation, T> WithTxnCallback<T> for CallbackImplementation where
+    CallbackImplementation: FnOnce(&DbTxn) -> Result<T> + ?Sized
 {
 }
 
-impl<CallbackImplementation, S, T> WithTxnCallback<S, T> for CallbackImplementation
+pub trait WithTxnAsyncCallback<Fut, T>: FnOnce(DbTxn) -> Fut
 where
-    S: Store,
-    CallbackImplementation: FnOnce(&DbTxn<S>) -> Result<T> + ?Sized,
+    Fut: Future<Output = (DbTxn, Result<T>)>,
 {
 }
 
-pub trait WithTxnAsyncCallback<S, Fut, T>: FnOnce(DbTxn<S>) -> Fut
+impl<CallbackImplementation, Fut, T> WithTxnAsyncCallback<Fut, T> for CallbackImplementation
 where
-    S: Store,
-    Fut: Future<Output = (DbTxn<S>, Result<T>)>,
-{
-}
-
-impl<CallbackImplementation, S, Fut, T> WithTxnAsyncCallback<S, Fut, T> for CallbackImplementation
-where
-    S: Store,
-    Fut: Future<Output = (DbTxn<S>, Result<T>)>,
-    CallbackImplementation: FnOnce(DbTxn<S>) -> Fut + ?Sized,
+    Fut: Future<Output = (DbTxn, Result<T>)>,
+    CallbackImplementation: FnOnce(DbTxn) -> Fut + ?Sized,
 {
 }
 

@@ -4,10 +4,7 @@ use super::*;
 use lens::{LensConfig, LensModule, TransformId};
 use storage::corekv::OnCommit;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// [`Self::add_lens_in_txn_as`] in [`RequestContext::ambient`].
     pub async fn add_lens_in_txn(&self, txn_id: &str, config: LensConfig) -> Result<TransformId> {
         self.add_lens_in_txn_as(&RequestContext::ambient(), txn_id, config)

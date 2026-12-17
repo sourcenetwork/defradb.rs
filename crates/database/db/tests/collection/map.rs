@@ -59,6 +59,25 @@ fn a_put_collection_resolves_by_name_id_and_version() {
 }
 
 #[test]
+fn removing_either_spelling_clears_all_names_owned_by_the_collection() {
+    for name in ["Old", "New"] {
+        let mut map = CollectionMap::default();
+        map.put_named("Old", version("New", "col-agent", "v1"));
+        assert_eq!(map.offer(version("New", "col-agent", "v1")), Cached::Taken);
+        map.put(version("Other", "col-other", "v2"));
+        assert_resolves(&map, "Old", "col-agent", "v1");
+        assert_resolves(&map, "New", "col-agent", "v1");
+
+        assert_eq!(map.remove(name).unwrap().collection_id(), "col-agent");
+        assert_eq!(map.names().collect::<Vec<_>>(), vec!["Other"]);
+        assert!(!map.contains_name("New") && !map.contains_name("Old"));
+        assert!(map.by_version("v1").is_none());
+        assert!(map.by_id("col-agent").is_none());
+        assert_resolves(&map, "Other", "col-other", "v2");
+    }
+}
+
+#[test]
 fn a_new_version_replaces_the_old_one_in_every_index() {
     let mut map = CollectionMap::default();
     map.put(version("Agent", "col-agent", "v1"));

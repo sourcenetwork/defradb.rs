@@ -14,7 +14,7 @@ use identity::Did;
 pub(super) struct DocumentAcpSetup {
     pub(super) document_acp: Arc<dyn acp::DocumentACP>,
     /// The remote ACP gate whose owed changes the node's drainer submits.
-    pub(super) owed_gate: Option<Arc<acp::ExternalDocumentAcp<storage::DynStore>>>,
+    pub(super) owed_gate: Option<Arc<acp::ExternalDocumentAcp>>,
     /// The node's DAC policies, installed on the database.
     pub(super) dac_policies: Arc<db::DacPolicies>,
     /// The Vera node started for document ACP; shutdown stops it.
@@ -201,7 +201,7 @@ impl Node {
 fn gate_external_acp(
     provider: Arc<dyn acp::DocumentACP>,
     store: Arc<storage::DynStore>,
-) -> Arc<acp::ExternalDocumentAcp<storage::DynStore>> {
+) -> Arc<acp::ExternalDocumentAcp> {
     Arc::new(acp::ExternalDocumentAcp::new(provider, store))
 }
 

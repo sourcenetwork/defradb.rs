@@ -8,10 +8,6 @@ license.workspace = true
 repository.workspace = true
 description = "Vera delegations and the policy commands they are bound to, without the provider"
 
-[package.metadata.cargo-machete]
-# Only enables the browser entropy backend for Vera's transitive rand_core.
-ignored = ["getrandom"]
-
 [lib]
 bench = false
 
@@ -31,9 +27,9 @@ crypto = { path = "../../foundation/crypto" }
 defra-core = { path = "../../foundation/defra-core" }
 
 # vera.rs's token claims, its typed policy commands and their relationship types.
-vera-crypto = "0.2.0"
-vera-modules = "0.2.0"
-vera-identity = "0.2.0"
+vera-crypto = { version = "0.2.1", default-features = false }
+vera-modules = { version = "0.2.1", default-features = false, features = ["abi"] }
+vera-identity = "0.2.1"
 
 # The actor keys a delegation is signed with.
 k256.workspace = true
@@ -53,12 +49,6 @@ hex.workspace = true
 thiserror.workspace = true
 
 regolith = { workspace = true, optional = true }
-
-[target.'cfg(not(target_env = "msvc"))'.dependencies]
-sha2 = { workspace = true, features = ["asm"] }
-
-[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
 # Tests run with ordered JSON maps: bytes built from a map in any order but the sorted one then differ from the

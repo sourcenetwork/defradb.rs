@@ -124,7 +124,7 @@ async fn start_device(
             dialable: None,
             start_deadline: PATIENCE,
             stop_deadline: Duration::from_secs(30),
-            actor: EmbeddedVeraActor::Secp256k1Key(vec![actor; 32]),
+            actor: EmbeddedVeraActor::Secp256k1Key(vec![actor; 32].into()),
             rpc_listen: None,
             worker_dir: directory.join("worker"),
             keyring,

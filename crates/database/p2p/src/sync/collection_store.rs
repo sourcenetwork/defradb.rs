@@ -16,6 +16,7 @@ use std::sync::Arc;
 use storage::corekv::{IterOptions, Key, Reader, RetryOptions, Store};
 use storage::keys::systemstore::P2PCollectionKey;
 use storage::stores::Systemstore;
+use storage::DynStore;
 
 /// Marker byte for collection subscription (matches Go's marker = byte(0xff))
 const COLLECTION_MARKER: u8 = 0xff;
@@ -39,24 +40,22 @@ pub trait P2PCollectionStorage: MaybeSendSync {
 }
 
 /// The subscribed set in the systemstore.
-pub struct P2PCollectionStore<S>
-where
-    S: Store,
-{
-    store: Arc<S>,
-    systemstore: Systemstore<S>,
+pub struct P2PCollectionStore {
+    store: DynStore,
+    systemstore: Systemstore,
     retry: RetryOptions,
 }
 
-impl<S> P2PCollectionStore<S>
-where
-    S: Store,
-{
+impl P2PCollectionStore {
     /// Create a new P2P collection store.
-    pub fn new(store: Arc<S>) -> Self {
+    pub fn new<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
+        let systemstore = Systemstore::new(Arc::clone(&store));
         Self {
-            systemstore: Systemstore::new(Arc::clone(&store)),
-            store,
+            systemstore,
+            store: DynStore::from_arc(store),
             retry: storage::corekv::engine_retry_options(storage::corekv::DEFAULT_MAX_TXN_RETRIES),
         }
     }
@@ -71,7 +70,7 @@ where
     /// Runs `change` as one engine transaction and returns how many
     /// collections it subscribed.
     async fn change(&self, change: SubscriptionChange) -> Result<usize> {
-        datastore::transact(&*self.store, self.retry, move |txn| {
+        datastore::transact(&self.store, self.retry, move |txn| {
             Box::pin(change.clone().apply(txn))
         })
         .await
@@ -123,10 +122,7 @@ impl SubscriptionChange {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> P2PCollectionStorage for P2PCollectionStore<S>
-where
-    S: Store + 'static,
-{
+impl P2PCollectionStorage for P2PCollectionStore {
     async fn add_collections(&self, collection_ids: &[String]) -> Result<usize> {
         if collection_ids.is_empty() {
             return Ok(0);

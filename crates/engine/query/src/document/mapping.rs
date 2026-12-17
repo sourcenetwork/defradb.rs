@@ -50,6 +50,9 @@ pub struct DocumentMapping {
     /// Fields not in this collection will not be rendered to the consumer.
     pub render_keys: Vec<RenderKey>,
 
+    /// Only set for a scalar projection whose JSON columns are output only.
+    pub(crate) defer_json_errors: bool,
+
     /// The set of fields available using this mapping.
     ///
     /// If a field-name is not in this collection, it essentially doesn't exist.
@@ -225,6 +228,7 @@ impl DocumentMapping {
         let mut result = Self {
             type_info: self.type_info.clone(),
             render_keys: Vec::new(),
+            defer_json_errors: false,
             indexes_by_name: self.indexes_by_name.clone(),
             next_index: self.next_index,
             child_mappings: Vec::with_capacity(self.child_mappings.len()),

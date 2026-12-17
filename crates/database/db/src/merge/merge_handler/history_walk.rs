@@ -1,9 +1,8 @@
 use super::*;
 use crate::merge::replica::ReplicaStep;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     #[allow(clippy::too_many_arguments)]
@@ -150,8 +149,7 @@ where
                 root_block.clone()
             } else {
                 let bytes = self
-                    .blockstore
-                    .get(&cid)
+                    .cached_block_bytes(&cid)
                     .await
                     .map_err(storage_error)?
                     .ok_or_else(|| storage_error(format!("missing history block {cid}")))?;
@@ -162,6 +160,13 @@ where
                     "non-composite history ancestor".into(),
                 ));
             };
+            // A frame is judged as soon as it is read, before its parents are
+            // walked: a missing parent is what its ancestry still owes, while
+            // a reserved priority is the block's own defect and no later write
+            // can advance it.
+            if payload.priority == u64::MAX {
+                return Err(MergeError::UnadvanceablePriority);
+            }
             let heads = block.heads.as_deref().unwrap_or_default();
             if progress.doc.is_none() {
                 let owners =

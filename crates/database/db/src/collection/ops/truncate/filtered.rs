@@ -9,25 +9,20 @@ use super::*;
 
 const CHUNK_SIZE: usize = 1000;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Delete the documents of `collection` that `filter` matches, with their
     /// unshared history, keeping the collection; the number of documents. In
     /// a branchable collection their history stays, as a purge keeps it.
     pub(super) async fn truncate_matching(
         self: &Arc<Self>,
+        context: &RequestContext,
         collection: &Collection,
         filter: &query::Filter,
-    ) -> Result<usize>
-    where
-        S: 'static,
-    {
+    ) -> Result<usize> {
         let mut doc_count = 0;
         loop {
             let purged = self
-                .truncate_filtered_chunk(collection, filter, CHUNK_SIZE)
+                .truncate_filtered_chunk(context, collection, filter, CHUNK_SIZE)
                 .await?;
             if purged == 0 {
                 return Ok(doc_count);
@@ -41,21 +36,28 @@ where
     /// conflicts and the retry chooses the matches afresh.
     async fn truncate_filtered_chunk(
         self: &Arc<Self>,
+        context: &RequestContext,
         collection: &Collection,
         filter: &query::Filter,
         limit: usize,
-    ) -> Result<usize>
-    where
-        S: 'static,
-    {
+    ) -> Result<usize> {
         let db = Arc::clone(self);
+        let context = context.clone();
         let collection = collection.clone();
         let filter = filter.clone();
         self.transact_db_with_txn(move |txn| {
             let db = Arc::clone(&db);
+            let context = context.clone();
             let collection = collection.clone();
             let filter = filter.clone();
             Box::pin(async move {
+                db.check_collection_access_in_txn(
+                    &context,
+                    txn.acpstore()?,
+                    collection.collection_id(),
+                    acp::nac::NodePermission::CollectionTruncate,
+                )
+                .await?;
                 txn.validate_collection_for_write(&collection).await?;
                 let doc_ids =
                     matching_doc_ids_in_attempt(&db, txn, &collection, &filter, limit).await?;
@@ -81,16 +83,13 @@ where
 /// The documents `filter` matches in `txn`, with every scan this decision
 /// reads validated: a concurrent write that can move a document across the
 /// filter conflicts with the attempt.
-async fn matching_doc_ids_in_attempt<S>(
-    db: &Arc<crate::database::DB<S>>,
-    txn: &LentTxn<S>,
+async fn matching_doc_ids_in_attempt(
+    db: &Arc<crate::database::DB>,
+    txn: &LentTxn,
     collection: &Collection,
     filter: &query::Filter,
     limit: usize,
-) -> Result<Vec<String>>
-where
-    S: Store + 'static,
-{
+) -> Result<Vec<String>> {
     let fetcher =
         LensedDocFetcher::lent(db.clone(), txn, db.lens_store().clone(), Default::default());
     fetcher.set_scans_validated(true);

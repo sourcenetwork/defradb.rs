@@ -7,10 +7,11 @@ use acp::nac::NodePermission;
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
-use super::executor::{await_with_timeout, check_nac_permission};
+use super::executor::{await_with_timeout, check_nac_scoped};
+use super::nac_scope::ScopedCheck;
 use super::turn::request_actor;
 use super::{CollectionProvider, DocFetcher, QueryRunner};
-use crate::executor::{QueryRequest, QueryResponse};
+use crate::executor::{QueryRequest, QueryResponse, QueryResponseError};
 use crate::mapper::Select;
 use crate::sagax_bridge::remembered::{RememberedQuery, RequestView};
 use crate::txn::{TransactionRegistry, TxnTurn};
@@ -56,11 +57,15 @@ where
         ) {
             return None;
         }
+        let check = ScopedCheck::collection(
+            collection.collection_id.clone(),
+            NodePermission::CollectionGet,
+        );
         if let Some(refusal) = self
             .refused_by_node_access(
                 fetcher.as_ref(),
                 &request_actor(request),
-                Some(NodePermission::CollectionGet),
+                std::slice::from_ref(&check),
                 false,
                 false,
             )
@@ -68,12 +73,23 @@ where
         {
             return Some(refusal);
         }
-        let value = self.run_remembered(remembered, fetcher.as_ref()).await?;
+        let value = match self.run_remembered(remembered, fetcher.as_ref()).await {
+            Ok(Some(value)) => value,
+            Ok(None) => return None,
+            Err(error) => {
+                return Some(QueryResponse::error(QueryResponseError::from_query_error(
+                    error,
+                )));
+            }
+        };
         Some(response_of(remembered, value))
     }
 
     /// [`answer_remembered`](Self::answer_remembered) for a runner with no
-    /// transactions, which reads through its own fetcher.
+    /// transactions, which reads through its own fetcher: the remembered
+    /// answer is exempt from the walk's backstop, as `acp.md` records, so it
+    /// reads through `self.fetcher` and not through
+    /// [`read_fetcher`](Self::read_fetcher).
     pub(super) async fn answer_remembered_embedded(
         &self,
         request: &QueryRequest,
@@ -91,14 +107,22 @@ where
         ) {
             return None;
         }
-        if let Some(denial) =
-            check_nac_permission(self, &request.identity, NodePermission::CollectionGet).await
-        {
+        let check = ScopedCheck::collection(
+            collection.collection_id.clone(),
+            NodePermission::CollectionGet,
+        );
+        if let Some(denial) = check_nac_scoped(self, &request.identity, &check).await {
             return Some(denial);
         }
-        let value = self
-            .run_remembered(remembered, self.fetcher.as_ref())
-            .await?;
+        let value = match self.run_remembered(remembered, self.fetcher.as_ref()).await {
+            Ok(Some(value)) => value,
+            Ok(None) => return None,
+            Err(error) => {
+                return Some(QueryResponse::error(QueryResponseError::from_query_error(
+                    error,
+                )));
+            }
+        };
         Some(response_of(remembered, value))
     }
 
@@ -113,6 +137,7 @@ where
         checks_filters: bool,
     ) -> bool {
         self.read_validator.is_none()
+            && crate::sagax_bridge::is_sagax_eligible_collection(collection)
             && remembered.serves(&RequestView {
                 collection,
                 query_limits: self.query_limits,
@@ -121,26 +146,31 @@ where
             })
     }
 
-    /// The rows of `remembered` read through `fetcher`. Declined, failed or
-    /// out of time is `None`, and the usual path then gives the answer or
-    /// the error.
+    /// The rows of `remembered` read through `fetcher`. `Ok(None)` falls back
+    /// to the usual path when the fetcher declines raw execution; execution
+    /// and timeout errors propagate immediately rather than retrying from
+    /// scratch.
     async fn run_remembered(
         &self,
         remembered: &RememberedQuery,
         fetcher: &dyn DocFetcher,
-    ) -> Option<JsonValue> {
-        let value = await_with_timeout(
+    ) -> crate::error::Result<Option<JsonValue>> {
+        let value = match await_with_timeout(
             crate::sagax_bridge::exec::execute_lowered(&remembered.lowered, fetcher),
             self.deadline(),
             self.deadline_pool.as_ref(),
         )
         .await
-        .ok()??;
+        {
+            Ok(Some(value)) => value,
+            Ok(None) | Err(crate::error::QueryError::IndexOwed(_)) => return Ok(None),
+            Err(err) => return Err(err),
+        };
         if let Some(sagax) = &self.sagax {
             sagax.count_answered();
             sagax.count_repeated();
         }
-        Some(value)
+        Ok(Some(value))
     }
 
     /// Remembers the query `request` just ran the long way, when it is of a
@@ -175,9 +205,7 @@ where
         let Ok(Some(collection)) = provider.get_collection(&select.collection_name).await else {
             return;
         };
-        if collection.policy.is_some()
-            || collection.query.is_some()
-            || collection.chunk_of.is_some()
+        if !crate::sagax_bridge::is_sagax_eligible_collection(&collection)
             || super::plan::validate_root_select(select, &collection).is_err()
         {
             return;

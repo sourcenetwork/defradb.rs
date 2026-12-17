@@ -23,13 +23,7 @@ impl OrderedBroadcast {
     /// Registers release + broadcast submission in strict commit-receipt order
     /// (`OnCommit::Ordered`) and awaits durable marker handoff in
     /// `OnCommit::Async`, matching `event::emission::register_update_event_callback`.
-    pub(crate) fn register_on_commit<S>(
-        self,
-        txn: &crate::txn::DbTxn<S>,
-    ) -> crate::error::Result<()>
-    where
-        S: Store,
-    {
+    pub(crate) fn register_on_commit(self, txn: &crate::txn::DbTxn) -> crate::error::Result<()> {
         let delivered = self
             .broadcaster
             .is_some()
@@ -83,13 +77,10 @@ impl PendingPostCommitAction {
 
 /// Drains `pending_post_commit_actions`, registering any commit-ordered
 /// broadcasts on `txn` before commit and returning remaining async actions.
-pub(crate) fn drain_post_commit_actions<S>(
-    txn: &crate::txn::DbTxn<S>,
+pub(crate) fn drain_post_commit_actions(
+    txn: &crate::txn::DbTxn,
     pending_post_commit_actions: &SegQueue<PendingPostCommitAction>,
-) -> std::result::Result<Vec<Box<dyn CompositePostCommitAction>>, MergeError>
-where
-    S: Store,
-{
+) -> std::result::Result<Vec<Box<dyn CompositePostCommitAction>>, MergeError> {
     let mut actions = Vec::new();
     while let Some(item) = pending_post_commit_actions.pop() {
         match item {
@@ -111,20 +102,22 @@ pub(crate) struct PendingFieldBlockFinalization {
     pub cids: Vec<Cid>,
 }
 
-struct BatchMergeRetryAttempt<S, B>
+#[cfg(test)]
+#[path = "../../../tests/merge/batch_retry.rs"]
+mod retry_tests;
+
+struct BatchMergeRetryAttempt<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
-    handler: DbMergeHandler<S, B>,
+    handler: DbMergeHandler<B>,
     blocks: Vec<MergeBlock>,
     retry_deks: Vec<RetryDecryptionKeys>,
     prefetch_requested: Vec<Arc<std::sync::atomic::AtomicBool>>,
 }
 
-impl<S, B> storage::corekv::RetryAttemptFn for BatchMergeRetryAttempt<S, B>
+impl<B> storage::corekv::RetryAttemptFn for BatchMergeRetryAttempt<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     fn run<'a>(
@@ -140,9 +133,8 @@ where
     }
 }
 
-impl<S, B> BatchMergeRetryAttempt<S, B>
+impl<B> BatchMergeRetryAttempt<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     async fn run_attempt(
@@ -152,6 +144,10 @@ where
         for requested in &self.prefetch_requested {
             requested.store(false, std::sync::atomic::Ordering::Release);
         }
+        // The previous attempt's transaction is gone, and Regolith re-enters
+        // this attempt object after failing its callbacks: its wake keys
+        // describe merges that never committed.
+        self.handler.clear_wakes();
 
         let io = retry
             .begin_attempt_io()
@@ -258,7 +254,7 @@ where
                 .merged_collections
                 .extend(merged_collections.iter().map(|cid| (*cid, ())));
             for cid in &merged_composites {
-                handler.release_merged_composite(cid, None).await;
+                handler.release_committed_composite(cid).await;
             }
             for action in actions {
                 if let Err(error) = action.run().await {
@@ -305,9 +301,8 @@ fn batch_block_metadata(block: &MergeBlock) -> BlockMetadata<'_> {
     .with_explicit_replay_authorization(block.explicit_replay_authorization.clone())
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + 'static,
 {
     /// Process blocks individually, each with its own transaction.
@@ -443,7 +438,9 @@ where
 
         let result = loop {
             let attempt = BatchMergeRetryAttempt {
-                handler: self.with_retry_inputs(Arc::clone(&retry_inputs)),
+                handler: self
+                    .with_retry_inputs(Arc::clone(&retry_inputs))
+                    .with_fresh_wakes(),
                 blocks: blocks.to_vec(),
                 retry_deks: retry_deks.clone(),
                 prefetch_requested: prefetch_requested.clone(),

@@ -10,7 +10,6 @@ use std::time::Duration;
 use futures::future::LocalBoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use inputs::Jitter;
-use storage::corekv::Store;
 
 use super::backoff::delay;
 use super::health::{Arm, Health};
@@ -58,10 +57,7 @@ where
     }
 
     /// The first pass after open is a sweep: requests made before a crash are gone.
-    pub(crate) async fn settle<S>(&mut self, db: &DB<S>, kinds: &[Box<dyn Drive<S>>])
-    where
-        S: Store + 'static,
-    {
+    pub(crate) async fn settle(&mut self, db: &DB, kinds: &[Box<dyn Drive>]) {
         let targets = self.run(db, kinds, Scope::Sweep).await;
         self.settle_reindexes(db, kinds, true).await;
         if targets > 0 {
@@ -70,15 +66,7 @@ where
     }
 
     /// Runs one pass and starts the retry timers it left.
-    pub(crate) async fn run<S>(
-        &mut self,
-        db: &DB<S>,
-        kinds: &[Box<dyn Drive<S>>],
-        scope: Scope,
-    ) -> usize
-    where
-        S: Store + 'static,
-    {
+    pub(crate) async fn run(&mut self, db: &DB, kinds: &[Box<dyn Drive>], scope: Scope) -> usize {
         let Passed { worked, arms } = pass(db, &self.owed, kinds, &mut self.health, scope).await;
         for arm in arms {
             self.start(arm);
@@ -87,15 +75,7 @@ where
     }
 
     /// Runs the pass a wake calls for. Returns whether it was the sweep.
-    pub(crate) async fn serve<S>(
-        &mut self,
-        db: &DB<S>,
-        kinds: &[Box<dyn Drive<S>>],
-        wake: Wake,
-    ) -> bool
-    where
-        S: Store + 'static,
-    {
+    pub(crate) async fn serve(&mut self, db: &DB, kinds: &[Box<dyn Drive>], wake: Wake) -> bool {
         match wake {
             Wake::Sweep => {
                 self.run(db, kinds, Scope::Sweep).await;
@@ -118,10 +98,7 @@ where
 
     /// Settles the owed reindexes this wake is due, draining what each one
     /// leaves owed.
-    async fn settle_reindexes<S>(&mut self, db: &DB<S>, kinds: &[Box<dyn Drive<S>>], sweep: bool)
-    where
-        S: Store + 'static,
-    {
+    async fn settle_reindexes(&mut self, db: &DB, kinds: &[Box<dyn Drive>], sweep: bool) {
         for collection_id in db.take_reindex_turns(&mut self.reindexes, sweep).await {
             db.settle_requested_reindex(&mut self.reindexes, collection_id)
                 .await;
@@ -173,12 +150,9 @@ where
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Every kind of owed work this database does without the network.
-    pub(crate) fn owed_kinds(&self) -> Vec<Box<dyn Drive<S>>> {
+    pub(crate) fn owed_kinds(&self) -> Vec<Box<dyn Drive>> {
         vec![
             crate::index::deferred::kind(),
             crate::index::vector::pending::kind(),
@@ -186,7 +160,7 @@ where
     }
 
     /// Every kind of owed work whose pages wait on the network.
-    pub(crate) fn remote_owed_kinds(&self) -> Vec<Box<dyn Drive<S>>> {
+    pub(crate) fn remote_owed_kinds(&self) -> Vec<Box<dyn Drive>> {
         vec![crate::chunk::embed::kind()]
     }
 

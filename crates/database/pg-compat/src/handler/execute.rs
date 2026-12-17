@@ -56,24 +56,27 @@ impl DefraQueryHandler {
                 graphql,
                 table_name,
                 mutation_name,
+                kind: MutationKind::Delete { arguments },
+            } if self
+                .ddl_metadata
+                .peek(|meta| !meta.cascade_children_of(&table_name).is_empty()) =>
+            {
+                self.handle_delete_with_cascade(
+                    &graphql,
+                    table_name,
+                    &mutation_name,
+                    arguments,
+                    txn_id.as_deref(),
+                    caller.as_ref(),
+                )
+                .await
+            }
+            SqlStatement::Mutation {
+                graphql,
+                table_name,
+                mutation_name,
                 kind,
             } => {
-                if kind == MutationKind::Delete {
-                    let has_cascade = self
-                        .ddl_metadata
-                        .peek(|meta| !meta.cascade_children_of(&table_name).is_empty());
-                    if has_cascade {
-                        return self
-                            .handle_delete_with_cascade(
-                                &graphql,
-                                &table_name,
-                                txn_id.as_deref(),
-                                caller.as_ref(),
-                            )
-                            .await;
-                    }
-                }
-
                 self.handle_mutation_single(
                     &graphql,
                     &table_name,
@@ -194,33 +197,25 @@ impl DefraQueryHandler {
                     &aggregates,
                     &non_agg_columns,
                     filter.as_deref(),
-                    having_filter.as_deref(),
+                    having_filter.as_ref(),
                     txn_id.as_deref(),
                     caller.as_ref(),
                 )
                 .await
             }
             SqlStatement::Join {
-                primary_table,
-                joins,
+                selection,
                 filter,
                 order,
                 limit,
                 offset,
-                all_select_columns,
-                group_columns,
-                group_aggregates,
             } => {
                 self.handle_join(
-                    &primary_table,
-                    &joins,
+                    &selection,
                     filter.as_deref(),
                     order.as_deref(),
                     limit.as_deref(),
                     offset.as_deref(),
-                    &all_select_columns,
-                    &group_columns,
-                    &group_aggregates,
                     txn_id.as_deref(),
                     caller.as_ref(),
                 )

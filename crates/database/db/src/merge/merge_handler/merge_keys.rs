@@ -16,7 +16,6 @@ use defra_core::merge::BlockMetadata;
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 use zeroize::Zeroizing;
 
 use super::{DbMergeHandler, RetryDecryptionKeys};
@@ -27,9 +26,8 @@ pub(crate) type MergeKeyAnswer = Result<Zeroizing<[u8; 32]>, kms::Error>;
 /// The answers fetched for one merge, by encryption CID.
 pub(crate) type PreparedMergeKeys = Arc<HopscotchMap<Cid, MergeKeyAnswer, RandomState>>;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// The encryption CIDs merging `block` decrypts with, each once. A link
@@ -44,7 +42,7 @@ where
         }
         if let (CrdtDelta::Composite(_), Some(links)) = (&block.delta, &block.links) {
             for link in links {
-                let Ok(Some(data)) = self.blockstore.get(&link.link).await else {
+                let Ok(Some(data)) = self.cached_block_bytes(&link.link).await else {
                     continue;
                 };
                 if let Some(cid) = Block::from_dag_cbor(&data)

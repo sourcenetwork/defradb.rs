@@ -53,7 +53,7 @@ impl DocStream for FailingStream {
 }
 
 struct FailingFetcher {
-    inner: LensedAutoCommitFetcher<RegolithStore>,
+    inner: LensedAutoCommitFetcher,
     closed: Arc<AtomicBool>,
 }
 
@@ -133,7 +133,7 @@ impl DocFetcher for FailingFetcher {
     }
 }
 
-async fn seeded_db() -> Arc<DB<RegolithStore>> {
+async fn seeded_db() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await

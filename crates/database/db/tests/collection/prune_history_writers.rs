@@ -80,7 +80,7 @@ impl storage::corekv::Store for WritingStore {
 }
 
 /// A document with three composites, two of them below a depth of one.
-async fn add_with_history(mutator: &AutoCommitMutator<RegolithStore>, g: i64) {
+async fn add_with_history(mutator: &AutoCommitMutator, g: i64) {
     let mut doc = Document::new(parsed(SDL));
     doc.set("n", NormalValue::Int(0)).unwrap();
     doc.set("g", NormalValue::Int(g)).unwrap();

@@ -7,6 +7,7 @@ use super::ProllyNodes;
 #[cfg(test)]
 use super::ReclaimPage;
 use crate::corekv::Store;
+use crate::dyn_store::DynStore;
 
 /// Runs one page of [`ProllyNodes::reclaim`] against the stored roots every `period`
 /// on the calling worker, forever. Each page examines at most `limit` node
@@ -24,7 +25,7 @@ where
     S: Store + 'static,
 {
     run_schedule(
-        store,
+        DynStore::from_arc(store),
         period,
         limit,
         #[cfg(test)]
@@ -36,19 +37,16 @@ where
 #[cfg(test)]
 type PageFinished<'observer> = dyn FnMut(&ReclaimPage) + 'observer;
 
-pub(super) async fn run_schedule<S>(
-    store: Arc<S>,
+pub(super) async fn run_schedule(
+    store: DynStore,
     period: Duration,
     limit: usize,
     #[cfg(test)] page_finished: &mut PageFinished<'_>,
-) -> crate::Result<Infallible>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<Infallible> {
     let mut start = None;
     loop {
         workers::sleep(period)?.await;
-        match ProllyNodes::reclaim(&*store, start.clone(), limit).await {
+        match ProllyNodes::reclaim(&store, start.clone(), limit).await {
             Ok(page) => {
                 tracing::debug!(
                     scanned = page.scanned,

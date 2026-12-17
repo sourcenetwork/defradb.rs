@@ -35,7 +35,7 @@ pub(crate) const USERS_SDL: &str =
     r#"type Users @policy(id: "replica-policy", resource: "users") { name: String }"#;
 
 type Map<K, V> = HopscotchMap<K, V, rapidhash::fast::RandomState>;
-type Blocks = DefraBlockstore<RegolithStore>;
+type Blocks = DefraBlockstore;
 pub(crate) type Composite = (Cid, Bytes);
 
 fn map<K, V>() -> Map<K, V>
@@ -337,7 +337,7 @@ pub(crate) fn key() -> Key {
 /// The creator's node, on its own deployment: no ACP, every block signed by
 /// the key that writes it.
 pub(crate) struct Source {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     pub(crate) blocks: Arc<Blocks>,
     version: CollectionVersion,
 }
@@ -533,9 +533,9 @@ impl Source {
 /// identity of its own.
 pub(crate) struct Receiver {
     collection_id: String,
-    handler: AcpMergeHandler<RegolithStore, Blocks>,
+    handler: AcpMergeHandler<Blocks>,
     blocks: Arc<Blocks>,
-    pub(crate) db: Arc<DB<RegolithStore>>,
+    pub(crate) db: Arc<DB>,
     pub(crate) identity: Did,
 }
 

@@ -34,7 +34,7 @@ fn on(field: &str) -> (Vec<IndexedFieldDescription>, IndexKind) {
     )
 }
 
-async fn open() -> (Arc<DB<RegolithStore>>, Vec<DocID>) {
+async fn open() -> (Arc<DB>, Vec<DocID>) {
     let db = Arc::new(DB::from_arc(Arc::new(RegolithStore::in_memory().unwrap())).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
@@ -53,7 +53,7 @@ async fn open() -> (Arc<DB<RegolithStore>>, Vec<DocID>) {
 /// Start `WRITERS` tasks updating `n` and `g` of every document in turn
 /// until `stop` is set. A write that loses a conflict is simply skipped.
 fn start_writers(
-    db: &Arc<DB<RegolithStore>>,
+    db: &Arc<DB>,
     ids: &[DocID],
     stop: &Arc<AtomicBool>,
 ) -> Vec<workers::Completion<()>> {
@@ -91,7 +91,7 @@ fn start_writers(
         .collect()
 }
 
-async fn assert_built(db: &DB<RegolithStore>, name: &str) {
+async fn assert_built(db: &DB, name: &str) {
     let collection = db.require_collection("U").unwrap();
     let index = collection
         .get_index(name)
@@ -116,10 +116,10 @@ async fn assert_built(db: &DB<RegolithStore>, name: &str) {
     );
 }
 
-trait IndexSteps<Fut>: FnOnce(Arc<DB<RegolithStore>>) -> Fut + Send + 'static {}
+trait IndexSteps<Fut>: FnOnce(Arc<DB>) -> Fut + Send + 'static {}
 
 impl<Callback, Fut> IndexSteps<Fut> for Callback where
-    Callback: FnOnce(Arc<DB<RegolithStore>>) -> Fut + Send + 'static
+    Callback: FnOnce(Arc<DB>) -> Fut + Send + 'static
 {
 }
 
@@ -163,7 +163,7 @@ where
 #[test]
 #[mantra_macros::req_test("defra.index.ddl_under_writes")]
 fn an_index_recreated_while_updates_run_is_built() {
-    run(|db: Arc<DB<RegolithStore>>| async move {
+    run(|db: Arc<DB>| async move {
         for field in ["n", "g", "n"] {
             db.drop_index("U", "by_n").await.unwrap();
             let (fields, kind) = on(field);
@@ -178,7 +178,7 @@ fn an_index_recreated_while_updates_run_is_built() {
 #[test]
 #[mantra_macros::req_test("defra.index.ddl_under_writes")]
 fn a_second_index_created_while_updates_run_is_built() {
-    run(|db: Arc<DB<RegolithStore>>| async move {
+    run(|db: Arc<DB>| async move {
         let (fields, kind) = on("g");
         db.create_index("U", Some("by_g"), fields, kind)
             .await

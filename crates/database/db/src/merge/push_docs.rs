@@ -80,9 +80,9 @@ fn document_is_allowlisted(
 
 /// Push existing documents to a replicator peer through the configured transport.
 #[allow(clippy::too_many_arguments)]
-pub async fn push_existing_docs<S, T>(
+pub async fn push_existing_docs<T>(
     transport: &T,
-    db: &DB<S>,
+    db: &DB,
     document_acp: Option<&dyn DocumentACP>,
     peer_id: &PeerId,
     collections: &[String],
@@ -92,7 +92,6 @@ pub async fn push_existing_docs<S, T>(
     car_authority: &p2p::sync::HeadHintCarAuthority,
 ) -> crate::Result<()>
 where
-    S: Store + 'static,
     T: P2PTransport,
 {
     push_existing_docs_with_config(
@@ -129,9 +128,9 @@ where
 /// stopped or partial call returns an error naming its cause and the
 /// unacknowledged documents.
 #[allow(clippy::too_many_arguments)]
-pub async fn push_existing_docs_by_id<S, T>(
+pub async fn push_existing_docs_by_id<T>(
     transport: &T,
-    db: &DB<S>,
+    db: &DB,
     document_acp: Option<&dyn DocumentACP>,
     peer_id: &PeerId,
     docs: &[(String, String)],
@@ -142,7 +141,6 @@ pub async fn push_existing_docs_by_id<S, T>(
     stop: &SelectedPushStop,
 ) -> crate::Result<()>
 where
-    S: Store + 'static,
     T: P2PTransport,
 {
     let collections = unique_collection_names(docs);
@@ -165,9 +163,9 @@ where
 
 /// Push existing documents with explicit replay limits.
 #[allow(clippy::too_many_arguments)]
-pub async fn push_existing_docs_with_config<S, T>(
+pub async fn push_existing_docs_with_config<T>(
     transport: &T,
-    db: &DB<S>,
+    db: &DB,
     document_acp: Option<&dyn DocumentACP>,
     peer_id: &PeerId,
     collections: &[String],
@@ -178,7 +176,6 @@ pub async fn push_existing_docs_with_config<S, T>(
     car_authority: &p2p::sync::HeadHintCarAuthority,
 ) -> crate::Result<()>
 where
-    S: Store + 'static,
     T: P2PTransport,
 {
     Ok(push_existing_docs_with_config_and_allowlist(
@@ -202,9 +199,9 @@ where
 /// `(collection_name, doc_id)` pairs. `None` scans every document in
 /// `collections`. Only an allowlisted (selected) call raises or reads `stop`.
 #[allow(clippy::too_many_arguments)]
-async fn push_existing_docs_with_config_and_allowlist<S, T>(
+async fn push_existing_docs_with_config_and_allowlist<T>(
     transport: &T,
-    db: &DB<S>,
+    db: &DB,
     document_acp: Option<&dyn DocumentACP>,
     peer_id: &PeerId,
     collections: &[String],
@@ -217,7 +214,6 @@ async fn push_existing_docs_with_config_and_allowlist<S, T>(
     stop: &SelectedPushStop,
 ) -> Result<(), String>
 where
-    S: Store + 'static,
     T: P2PTransport,
 {
     // Dropped unfinished, this call's started tasks see the stop at their next
@@ -246,9 +242,9 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn push_existing_docs_owned<S, T>(
+async fn push_existing_docs_owned<T>(
     transport: &T,
-    db: &DB<S>,
+    db: &DB,
     document_acp: Option<&dyn DocumentACP>,
     peer_id: &PeerId,
     collections: &[String],
@@ -261,7 +257,6 @@ async fn push_existing_docs_owned<S, T>(
     stop: &SelectedPushStop,
 ) -> Result<(), String>
 where
-    S: Store + 'static,
     T: P2PTransport,
 {
     let selected = allowlist.is_some();
@@ -1058,9 +1053,9 @@ where
 
 /// Retry pushing a single document's composite heads to a replicator peer.
 #[allow(clippy::too_many_arguments)]
-pub async fn retry_doc<S, T>(
+pub async fn retry_doc<T>(
     transport: &T,
-    db: &DB<S>,
+    db: &DB,
     document_acp: Option<&dyn DocumentACP>,
     peer_id: &PeerId,
     doc_id: &str,
@@ -1071,7 +1066,6 @@ pub async fn retry_doc<S, T>(
     car_authority: &p2p::sync::HeadHintCarAuthority,
 ) -> crate::Result<()>
 where
-    S: Store + 'static,
     T: P2PTransport,
 {
     let network = db.network()?;
@@ -1235,15 +1229,14 @@ where
 
 /// Sends the parent's heads unless the peer already acknowledged them.
 /// Returns whether the parent is on the peer.
-async fn send_parent_first<S, T>(
-    heads: &RetryHeads<'_, S, T>,
+async fn send_parent_first<T>(
+    heads: &RetryHeads<'_, T>,
     document_acp: Option<&dyn DocumentACP>,
     local_peer_id: &str,
     parent_collection: &crate::collection::Collection,
     parent: &follow::ParentRef,
 ) -> crate::Result<bool>
 where
-    S: Store + 'static,
     T: P2PTransport,
 {
     let (db, peer_id) = (heads.db, heads.peer_id);
@@ -1295,21 +1288,19 @@ struct SentHeads {
     sent: usize,
 }
 
-struct RetryHeads<'a, S, T>
+struct RetryHeads<'a, T>
 where
-    S: Store + 'static,
     T: P2PTransport,
 {
     transport: &'a T,
-    db: &'a DB<S>,
+    db: &'a DB,
     network: &'a p2p::network::Network,
     peer_id: &'a PeerId,
     car_authority: &'a p2p::sync::HeadHintCarAuthority,
 }
 
-impl<S, T> RetryHeads<'_, S, T>
+impl<T> RetryHeads<'_, T>
 where
-    S: Store + 'static,
     T: P2PTransport,
 {
     async fn send(
@@ -1405,16 +1396,15 @@ where
 
 /// Rederive and announce every current collection head for a dirty collection
 /// scope. No CID is retained in durable sender state.
-pub async fn retry_collection_commit<S, T>(
+pub async fn retry_collection_commit<T>(
     transport: &T,
-    db: &DB<S>,
+    db: &DB,
     peer_id: &PeerId,
     collection_id: &str,
     marker_generation: u64,
     car_authority: &p2p::sync::HeadHintCarAuthority,
 ) -> crate::Result<()>
 where
-    S: Store + 'static,
     T: P2PTransport,
 {
     let network = db.network()?;

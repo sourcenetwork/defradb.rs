@@ -4,7 +4,6 @@ use bytes::Bytes;
 use cid::Cid;
 use defra_core::block::Block;
 use defra_core::thread_bounds::MaybeSendSync;
-use storage::corekv::Store;
 
 use crate::database::spawn::spawn_task;
 use crate::merge::merge_handler::DbMergeHandler;
@@ -31,17 +30,15 @@ pub trait LocalCommitRelease: MaybeSendSync {
 
 /// [`LocalCommitRelease`] backed by the node's merge handler, which owns the
 /// deferred index. Held weakly: the handler holds the database that holds this.
-pub(crate) struct HandlerRelease<S, B>
+pub(crate) struct HandlerRelease<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
-    handler: Weak<DbMergeHandler<S, B>>,
+    handler: Weak<DbMergeHandler<B>>,
 }
 
-impl<S, B> LocalCommitRelease for HandlerRelease<S, B>
+impl<B> LocalCommitRelease for HandlerRelease<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + MaybeSendSync + 'static,
 {
     fn committed(&self, cid: Cid, block_data: Bytes) {
@@ -74,9 +71,8 @@ where
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store + 'static,
     B: blockstore::Blockstore + MaybeSendSync + 'static,
 {
     /// Release deferred composites awaiting what this node's own writes

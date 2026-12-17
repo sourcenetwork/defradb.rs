@@ -311,6 +311,79 @@ fn only_a_provider_that_cannot_join_a_transaction_keeps_an_outbox() {
 }
 
 #[test]
+fn deleting_a_collection_and_its_chunks_shares_one_projection_outbox() {
+    struct Projector(String);
+
+    #[async_trait::async_trait]
+    impl db::DocumentMutationProjector for Projector {
+        async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> db::Result<()> {
+            Ok(())
+        }
+
+        async fn project(
+            &self,
+            context: &db::DocumentMutationContext<'_>,
+            collection: &str,
+            _: &str,
+        ) -> db::Result<()> {
+            let view = context
+                .view
+                .sibling(storage::namespace::Namespace::Acpstore);
+            let staged = StagedCount::from_shared(context.view.projection_staged().unwrap());
+            let outbox = context
+                .document_acp
+                .transaction_outbox(&view, staged)
+                .unwrap();
+            let subject = match collection {
+                "Article" => bob(),
+                "Article__body_chunk" => {
+                    assert_eq!(outbox.staged(), 1, "the parent already staged a grant");
+                    carol()
+                }
+                _ => return Ok(()),
+            };
+            outbox
+                .stage(StageRelationship {
+                    txn: None,
+                    actor: context.node_did,
+                    subject: Subject::Entity(subject),
+                    policy_id: POLICY,
+                    resource: RESOURCE,
+                    object: &self.0,
+                    relation: "reader",
+                    managing_relations: &[MANAGER.to_string()],
+                    op: OwedOp::Add,
+                })
+                .await
+                .unwrap();
+            Ok(())
+        }
+    }
+
+    workers::block_on(async {
+        let staging = Staging::new().await;
+        let doc = staging.create(alice(), "shared", None).await;
+        let db = &staging.node.db;
+        db.add_collection(
+            &RequestContext::ambient(),
+            "type Article { title: String body: String @chunk(maxChars: 64) }",
+        )
+        .await
+        .unwrap();
+        db.set_document_projector(Arc::new(Projector(doc)), staging.gate.clone(), alice())
+            .unwrap();
+
+        db.delete_collection("Article").await.unwrap();
+
+        let queue = staging.queue().await;
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].tuple.subject, OwedSubject::Actor { did: bob() });
+        assert_eq!(queue[1].tuple.subject, OwedSubject::Actor { did: carol() });
+    })
+    .unwrap()
+}
+
+#[test]
 fn an_owner_stages_a_change_that_commits_or_rolls_back_with_its_transaction() {
     workers::block_on(async {
         let staging = Staging::new().await;

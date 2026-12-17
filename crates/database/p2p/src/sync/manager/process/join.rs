@@ -99,7 +99,7 @@ mod tests {
     };
     use crate::sync::{PeerStateTracker, SyncConfig};
 
-    type Manager = SyncManager<DefraBlockstore<RegolithStore>>;
+    type Manager = SyncManager<DefraBlockstore>;
 
     fn manager(store: &Arc<RegolithStore>) -> Arc<Manager> {
         let blockstore = Arc::new(DefraBlockstore::new(Arc::clone(store), true));
