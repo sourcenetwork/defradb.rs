@@ -553,3 +553,68 @@ pub async fn read_request(path: &Path) -> crate::Result<ChainRequest> {
         BackupError::Corrupt(format!("a chain body's request does not parse: {error}")).into()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame_bytes(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let len = (payload.len() + 1) as u32;
+        let mut bytes = len.to_be_bytes().to_vec();
+        bytes.push(kind);
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    async fn split(
+        body: &[u8],
+        parents: usize,
+    ) -> crate::Result<Vec<std::sync::Arc<dyn ChainSource>>> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chain");
+        std::fs::write(&path, body).unwrap();
+        let source = SpoolSource {
+            path,
+            range: (0, u64::MAX),
+            _dir: None,
+        };
+        source.split(parents).await
+    }
+
+    #[test]
+    fn a_body_naming_more_files_than_parents_is_refused_before_storing_them() {
+        workers::block_on(async {
+            let mut body = frame_bytes(REQUEST, b"{}");
+            for _ in 0..3 {
+                body.extend(frame_bytes(FILE, &[]));
+                body.extend(frame_bytes(DOC, b"x"));
+            }
+            body.extend(frame_bytes(END, &[]));
+            let error = split(&body, 1).await.err().expect("the count differs");
+            assert!(
+                error
+                    .to_string()
+                    .contains("names 1 parents but its body holds 3 files"),
+                "unexpected error: {error}"
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn an_end_frame_with_a_payload_or_trailing_bytes_is_refused() {
+        workers::block_on(async {
+            let mut payload_end = frame_bytes(REQUEST, b"{}");
+            payload_end.extend(frame_bytes(FILE, &[]));
+            payload_end.extend(frame_bytes(END, b"x"));
+            assert!(split(&payload_end, 1).await.is_err());
+
+            let mut trailing = frame_bytes(REQUEST, b"{}");
+            trailing.extend(frame_bytes(FILE, &[]));
+            trailing.extend(frame_bytes(END, &[]));
+            trailing.push(0);
+            assert!(split(&trailing, 1).await.is_err());
+        })
+        .unwrap();
+    }
+}

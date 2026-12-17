@@ -594,6 +594,41 @@ mod tests {
         .unwrap();
     }
 
+    /// A parent-only entry lower than the current document is yielded one at a
+    /// time before the document, never buffered whole the way a later purge
+    /// after the unchanged-head shortcut would be skipped.
+    #[test]
+    fn purged_before_yields_an_earlier_entry_one_at_a_time() {
+        workers::block_on(async {
+            let collection = cid(9);
+            let first = crate::block::builder::derive_doc_id(&cid(1));
+            let second = crate::block::builder::derive_doc_id(&cid(2));
+            let (low, high) = if first < second { (1, 2) } else { (2, 1) };
+            let sources = vec![source(held([
+                doc(low, collection, 10),
+                doc(high, collection, 20),
+            ]))];
+            let chain = Chain {
+                trailers: Vec::new(),
+                sources,
+                colls: RapidHashMap::default(),
+            };
+            let mut view = ChainView::new(&chain, [collection].into_iter().collect());
+            let high_id = crate::block::builder::derive_doc_id(&cid(high));
+            let purged = view
+                .purged_before(&high_id)
+                .await
+                .unwrap()
+                .expect("the earlier entry is yielded");
+            assert_eq!(purged.0, crate::block::builder::derive_doc_id(&cid(low)));
+            assert!(
+                view.doc(&high_id).await.unwrap().is_some(),
+                "the later document is still available"
+            );
+        })
+        .unwrap();
+    }
+
     /// A document's state is the last file's entry for it, `none` when no file
     /// names it (`defra.backup.car.incremental.contents`).
     #[test]
