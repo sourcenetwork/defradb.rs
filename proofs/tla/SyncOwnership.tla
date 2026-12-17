@@ -114,6 +114,15 @@ MarkerHandoff == "Atomic"
 HandoffDrained == "Drained"
 HandoffUndrained == "Undrained"
 
+\* How a gossip head hint from an authenticated but not-yet-routable origin
+\* is handled (see OriginConnect below). "Direct" is the rule before parking:
+\* OriginUnroutable records the durable want anyway and the invariant fails.
+\* A configuration that parks instead overrides this with ParkUntilRoutable
+\* or DropOnConnect (`HintPolicy <- ParkUntilRoutable`).
+HintPolicy == "Direct"
+ParkUntilRoutable == "ParkUntilRoutable"
+DropOnConnect == "DropOnConnect"
+
 Scopes == Docs \cup Cols
 Roots == Scopes \X (1..MaxV)
 
@@ -140,6 +149,7 @@ ASSUME PendingMode \in {"ScopeCurrent", "EveryRoot"}
 ASSUME MergeMode \in {"SerializedBatch", "ParallelWriters", "DuplicateTerminal",
                        "DischargeBeforeForward", "OwedInMemory"}
 ASSUME MarkerHandoff \in {"Atomic", "Drained", "Undrained"}
+ASSUME HintPolicy \in {"Direct", "ParkUntilRoutable", "DropOnConnect"}
 
 VARIABLES
   localV,        \* [Scopes -> 0..MaxV], current sender head
@@ -431,6 +441,7 @@ Supersedes(s, v) == {r \in ScopeHead(s) : r[2] = v - 1}
 \* its own, whatever its version, and retires only the head it links.
 ProcessRegister(s, v) ==
   /\ <<s, v>> \in inflight
+  /\ HintPolicy = "Direct"
   /\ mergedV[s] < v
   /\ LET covered == <<s, v>> \in pending
          superseded == Supersedes(s, v)
@@ -478,6 +489,36 @@ ProcessRegister(s, v) ==
      IN /\ dirty' = cleared[1]
         /\ payloadLedger' = cleared[2]
   /\ UNCHANGED <<localV, serveAuth, serveScopes, fetchExhausted, mergedV, crashed, fwdVars>>
+  /\ UNCHANGED senderVars
+
+\* A relayed hint whose authenticated origin is not yet transport-routable.
+\* The hint stays advisory in inflight while the origin is disconnected: no
+\* durable obligation is created. When the origin connects, a parked hint is
+\* replayed through the normal path (pending + originBound), so recovery
+\* proceeds. DropOnConnect is the buggy alternative: the hint is forgotten on
+\* connect and the sender's ownership is cleared without a durable record, so
+\* the head is never fetched (INV_ObligationConservation).
+OriginConnect(s, v) ==
+  /\ <<s, v>> \in inflight
+  /\ mergedV[s] < v
+  /\ ProviderMode = "OriginUnroutable"
+  /\ HintPolicy \in {"ParkUntilRoutable", "DropOnConnect"}
+  /\ (HintPolicy = "DropOnConnect" \/
+      <<s, v>> \in pending \/ Cardinality(pending) < Cap)
+  /\ inflight' = inflight \ {<<s, v>>}
+  /\ serveAuth' = serveAuth \ {<<s, v>>}
+  /\ pending' = IF HintPolicy = "ParkUntilRoutable"
+                THEN pending \cup {<<s, v>>}
+                ELSE pending
+  /\ originBound' = IF HintPolicy = "ParkUntilRoutable"
+                    THEN originBound \cup {<<s, v>>}
+                    ELSE originBound
+  /\ LET cleared == ClearOwned(s, v)
+     IN /\ dirty' = cleared[1]
+        /\ payloadLedger' = cleared[2]
+  /\ UNCHANGED <<localV, qualifiedOffers, qualifiedProvider, serveScopes,
+                 flights, drained, ready, mergeFlights, terminalFlights,
+                 fetchExhausted, lostCompletions, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
 
 \* Overflow is an actionable nack: receiver state is unchanged and sender
@@ -544,6 +585,8 @@ AddQualifiedAlternate(s, v) ==
 
 HasQualifiedProvider(r) ==
   \/ /\ ProviderMode \in {"OriginBound", "OriginRebound"}
+     /\ r \in originBound
+  \/ /\ ProviderMode = "OriginUnroutable" /\ HintPolicy = "ParkUntilRoutable"
      /\ r \in originBound
   \/ /\ ProviderMode = "OriginThenAlternate"
      /\ r \in qualifiedProvider
@@ -908,7 +951,7 @@ Next ==
   \/ SenderStop \/ SenderCrash
   \/ \E s \in Scopes, v \in 1..MaxV :
        ReHintPayload(s, v) \/ DropHint(s, v) \/ ProcessMerged(s, v)
-       \/ ProcessRegister(s, v) \/ ProcessNack(s, v) \/ SameRootReannounce(s, v)
+       \/ ProcessRegister(s, v) \/ OriginConnect(s, v) \/ ProcessNack(s, v) \/ SameRootReannounce(s, v)
        \/ OfferQualifiedAlternate(s, v) \/ AddQualifiedAlternate(s, v)
        \/ ClaimFetch(s, v) \/ FailFetchBeforeWaiter(s, v)
        \/ ContendedIngest(s, v)
@@ -939,6 +982,7 @@ FairSpec ==
        /\ SF_vars(\E v \in 1..MaxV : ClaimTerminal(s, v))
        /\ SF_vars(\E v \in 1..MaxV : CompleteTerminal(s, v))
        /\ SF_vars(\E v \in 1..MaxV : ProcessMerged(s, v) \/ ProcessRegister(s, v))
+       /\ SF_vars(\E v \in 1..MaxV : OriginConnect(s, v))
   \* The hub's own forward and the downstream hop are fair at the scheduler
   \* level only: some enabled one eventually runs, never a promise per root.
   /\ WF_vars(\E s \in Scopes, v \in 1..MaxV : ForwardAfterDischarge(s, v))
@@ -1023,7 +1067,10 @@ INV_PendingServiceable ==
 \* endpoint is transport-routable.  The authenticated immediate hop is not
 \* sufficient: a gossip relay may hold only the announced root block.
 INV_PendingHasRoutableProvider ==
-  ProviderMode = "OriginBound" \/ pending = {}
+  ProviderMode = "OriginBound"
+  \/ (ProviderMode = "OriginUnroutable" /\ HintPolicy = "ParkUntilRoutable"
+      /\ pending \subseteq originBound)
+  \/ pending = {}
 
 \* An initially unreachable publisher may remain the immutable ownership
 \* origin while a later direct same-root announcer becomes the recovery

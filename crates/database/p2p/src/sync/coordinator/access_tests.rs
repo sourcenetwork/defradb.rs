@@ -420,6 +420,7 @@ where
                 rapidhash::fast::RandomState::default(),
             )),
             gossip_unfollowed_dropped: std::sync::atomic::AtomicU64::new(0),
+            parked_hints: super::parked_hints::ParkedHeadHints::default(),
         },
         subscriptions: SyncSubscriptionState {
             collections: super::subscriptions::CollectionSubscriptions::new(

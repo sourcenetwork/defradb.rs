@@ -609,6 +609,10 @@ place gives it up when its attempt ends.
   independently authenticated publisher through a reconnectable transport
   route. Continuous connection is not required; temporary unavailability
   preserves the durable obligation without recording terminal exhaustion.
+  A hint whose origin is not routable yet is parked advisory and replayed on
+  `OriginConnect` (`HintPolicy = "ParkUntilRoutable"`), so a durable want is
+  registered only once its origin connects; `DropOnConnect` forgets the hint
+  on connect and violates `INV_ObligationConservation`.
 - `INV_PendingHasAuthenticatedProvider`: a receiver never transfers durable
   ownership to a provider selected from an unsigned payload claim or an
   unverified relay.
@@ -705,6 +709,8 @@ fetch owner is deliberately not expressible.
 | `MC_SyncOwnership_Red_RelayOnlyProvider.cfg` | RED | an unverified payload relay is recorded instead of a transport-authenticated recovery hop |
 | `MC_SyncOwnership_Red_ProviderRebind.cfg` | RED | a same-root replay replaces the immutable recovery origin |
 | `MC_SyncOwnership_Red_UnroutableOrigin.cfg` | RED | the recorded publisher has no direct-or-relayed CAR route, so durable receiver ownership cannot complete |
+| `MC_SyncOwnership_Green_ParkedOrigin.cfg` | GREEN | a hint from an unroutable origin stays parked, replays when the origin connects, and the head reaches currency |
+| `MC_SyncOwnership_Red_DroppedParkedHint.cfg` | RED | a parked hint forgotten on connect leaves the head with no owner (`INV_ObligationConservation`) |
 | `MC_SyncOwnership_Red_UnsignedRelayOrigin.cfg` | RED | an pinc relay accepts an unsigned payload origin as if transport-authenticated |
 | `MC_SyncOwnership_Red_RootOnlyHop.cfg` | RED | an authenticated gossip relay owns the root but cannot serve its linked descendants |
 | `MC_SyncOwnership_Red_UnauthorizedOrigin.cfg` | RED | the authenticated origin owns the DAG but cannot authorize the receiver, so it serves metadata only |

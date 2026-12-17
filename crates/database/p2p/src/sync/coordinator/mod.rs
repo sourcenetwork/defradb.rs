@@ -56,6 +56,7 @@ mod fetch_logs;
 mod fetch_slots;
 pub(crate) mod haves;
 mod merge_state;
+pub(crate) mod parked_hints;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod network_tests;
 mod peer_details;
@@ -165,6 +166,13 @@ pub struct SyncStatus {
     /// Document-topic gossip messages dropped because the document is no
     /// longer followed.
     pub gossip_unfollowed_dropped_total: u64,
+    /// Relayed head hints parked because their authenticated origin was not
+    /// yet transport-routable.
+    pub gossip_hints_parked_total: u64,
+    /// Parked head hints replayed after their origin became routable.
+    pub gossip_hints_replayed_total: u64,
+    /// Parked head hints evicted by a cap or aged out before replay.
+    pub gossip_hints_evicted_total: u64,
     /// DocSync replies rejected because they did not match the pending request.
     pub doc_sync_continuations_dropped_total: u64,
     /// Live requests displaced when the pending DocSync table filled.
@@ -1155,6 +1163,10 @@ pub(super) struct SyncAccessState {
     /// Document-topic gossip messages dropped because the document is no
     /// longer followed.
     pub(super) gossip_unfollowed_dropped: AtomicU64,
+
+    /// Relayed head hints waiting for their authenticated origin to become
+    /// transport-routable.
+    pub(super) parked_hints: parked_hints::ParkedHeadHints,
 }
 
 /// A set of document IDs.
@@ -1286,6 +1298,9 @@ where
                 .access
                 .gossip_unfollowed_dropped
                 .load(Ordering::Relaxed),
+            gossip_hints_parked_total: self.access.parked_hints.parked_total(),
+            gossip_hints_replayed_total: self.access.parked_hints.replayed_total(),
+            gossip_hints_evicted_total: self.access.parked_hints.evicted_total(),
             doc_sync_continuations_dropped_total: diagnostics.doc_sync_continuations_dropped,
             doc_sync_requests_evicted_total: diagnostics.doc_sync_requests_evicted,
             pending_dags: self.manager.pending_dag_count(),

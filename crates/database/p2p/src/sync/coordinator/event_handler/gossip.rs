@@ -10,6 +10,18 @@ use crate::error::{Error, Result};
 use crate::message::PushLogBroadcast;
 use crate::transport::{P2PTransport, PeerId};
 
+/// What `authorize_gossip_hint` concluded about a received head hint.
+enum GossipHintAuthorization {
+    /// The topic or policy does not accept this hint; drop it.
+    Ignore,
+    /// The authenticated origin has a live transport route and can serve the
+    /// announced head.
+    Recovery(PeerId),
+    /// The authenticated origin is not connected yet: park the hint until it
+    /// connects and can be replayed through the same checks.
+    UnroutableOrigin(String),
+}
+
 impl<B, T> SyncCoordinator<B, T>
 where
     B: Blockstore + 'static,
@@ -38,10 +50,19 @@ where
             );
             return Ok(());
         }
-        let Some(recovery_source) =
-            self.authorize_gossip_hint(&propagation_source, &message, &topic)?
-        else {
-            return Ok(());
+        let recovery_source = match self.authorize_gossip_hint(&propagation_source, &message, &topic)?
+        {
+            GossipHintAuthorization::Ignore => return Ok(()),
+            GossipHintAuthorization::UnroutableOrigin(origin) => {
+                self.access.parked_hints.park(
+                    origin,
+                    propagation_source,
+                    message,
+                    topic,
+                );
+                return Ok(());
+            }
+            GossipHintAuthorization::Recovery(recovery_source) => recovery_source,
         };
 
         // Gossip authenticates the propagation hop and the signed origin, but
@@ -100,14 +121,23 @@ where
     ) {
         let kept = match self.authorize_gossip_hint(&propagation_source, &message, &topic) {
             // A head the receive gate refuses is not stored, kept or counted.
-            Ok(None) => Ok(()),
-            Ok(Some(_))
+            Ok(GossipHintAuthorization::Ignore) => Ok(()),
+            Ok(GossipHintAuthorization::UnroutableOrigin(origin)) => {
+                self.access.parked_hints.park(
+                    origin,
+                    propagation_source.clone(),
+                    message.clone(),
+                    topic.clone(),
+                );
+                Ok(())
+            }
+            Ok(GossipHintAuthorization::Recovery(_))
                 if self.arrival_refusal(&message).await.is_some()
                     || !self.gate_arrival(&message).await =>
             {
                 Ok(())
             }
-            Ok(Some(recovery_source)) => self
+            Ok(GossipHintAuthorization::Recovery(recovery_source)) => self
                 .manager
                 .defer_gossip_head(&message, recovery_source.as_str())
                 .await
@@ -133,11 +163,20 @@ where
         message: PushLogBroadcast,
         topic: String,
     ) {
-        let Ok(Some(recovery_source)) =
-            self.authorize_gossip_hint(&propagation_source, &message, &topic)
-        else {
-            return;
-        };
+        let recovery_source =
+            match self.authorize_gossip_hint(&propagation_source, &message, &topic) {
+                Ok(GossipHintAuthorization::Recovery(recovery_source)) => recovery_source,
+                Ok(GossipHintAuthorization::UnroutableOrigin(origin)) => {
+                    self.access.parked_hints.park(
+                        origin,
+                        propagation_source,
+                        message,
+                        topic,
+                    );
+                    return;
+                }
+                _ => return,
+            };
         // A head the receive gate refuses was never owed, so it is no drop.
         if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
             return;
@@ -159,7 +198,7 @@ where
         propagation_source: &PeerId,
         message: &PushLogBroadcast,
         topic: &str,
-    ) -> Result<Option<PeerId>> {
+    ) -> Result<GossipHintAuthorization> {
         tracing::debug!(
             peer_id = %propagation_source,
             source_peer_id = ?message.source_peer_id,
@@ -190,7 +229,7 @@ where
                 doc_id = %message.doc_id,
                 "Ignoring collection gossip from an outbound replicator target"
             );
-            return Ok(None);
+            return Ok(GossipHintAuthorization::Ignore);
         }
 
         if !topic_matches_document
@@ -261,17 +300,17 @@ where
         // reports as connected can serve a rooted fetch.
         let origin_is_routable = self.access.peer_state.is_connected(authenticated_origin);
         if !origin_is_routable {
-            tracing::warn!(
+            tracing::debug!(
                 peer_id = %propagation_source,
                 authenticated_origin,
                 authenticated_hop = %authenticated_hop,
                 topic = %topic,
                 collection_id = %message.collection_id,
                 doc_id = %message.doc_id,
-                "Dropping relayed head hint whose content origin is not routable"
+                "Parking relayed head hint whose content origin is not routable"
             );
-            return Err(crate::error::Error::Unauthorized(
-                "authenticated head-hint origin is not transport-routable".to_string(),
+            return Ok(GossipHintAuthorization::UnroutableOrigin(
+                authenticated_origin.to_owned(),
             ));
         }
         let recovery_source = PeerId::new(authenticated_origin.to_owned());
@@ -305,6 +344,35 @@ where
             }
         }
 
-        Ok(Some(recovery_source))
+        Ok(GossipHintAuthorization::Recovery(recovery_source))
+    }
+
+    /// Replay the hints parked for `origin` now that it is transport-routable.
+    pub(super) async fn replay_parked_head_hints(&self, origin: &PeerId) {
+        let hints = self.access.parked_hints.take_origin(origin.as_str());
+        if hints.is_empty() {
+            return;
+        }
+        tracing::debug!(
+            peer_id = %origin,
+            hints = hints.len(),
+            "Replaying parked head hints for connected origin"
+        );
+        let mut replayed = 0u64;
+        for hint in hints {
+            if let Err(error) = self
+                .handle_gossip_message(hint.propagation_source, hint.message, hint.topic)
+                .await
+            {
+                tracing::debug!(
+                    peer_id = %origin,
+                    error = %error,
+                    "Parked head hint was not replayed"
+                );
+            } else {
+                replayed += 1;
+            }
+        }
+        self.access.parked_hints.record_replayed(replayed);
     }
 }

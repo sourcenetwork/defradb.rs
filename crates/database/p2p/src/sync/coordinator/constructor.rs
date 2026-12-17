@@ -219,6 +219,11 @@ where
         let broadcast_room = Arc::new(super::broadcast_room::BroadcastRoom::new(
             config.broadcast_pending_bytes,
         ));
+        let parked_hints = super::parked_hints::ParkedHeadHints::new(
+            config.gossip_hint_max_per_origin,
+            config.gossip_hint_max_total,
+            config.gossip_hint_ttl,
+        );
         let (manager, events) =
             SyncManager::new(Arc::clone(&blockstore), peer_state.clone(), config);
         manager
@@ -297,6 +302,7 @@ where
                         rapidhash::fast::RandomState::default(),
                     )),
                     gossip_unfollowed_dropped: std::sync::atomic::AtomicU64::new(0),
+                    parked_hints,
                 },
                 subscriptions: SyncSubscriptionState {
                     collections,
