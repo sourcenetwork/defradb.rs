@@ -5,7 +5,9 @@ use storage::corekv::{
 use storage::keys::datastore::ViewCacheKey;
 
 pub(super) struct ReplaceViewCache {
+    pub generation: u64,
     pub collection_id: u32,
+    pub version_id: String,
     pub rows: Vec<Vec<u8>>,
     pub crdts: storage::Crdts,
 }
@@ -19,6 +21,21 @@ impl RetryAttemptFn for ReplaceViewCache {
             let retry_io_error = |error| crate::error::retry_io_error(crate::Error::from(error));
             let io = retry.begin_attempt_io()?;
             let txn = BasicTxn::from_retry_attempt_io(io, 0, self.crdts.clone());
+            // A refresh prepares its rows before this write. Each attempt
+            // must still own the same cache, even after a same-CID re-add.
+            if !super::ops::owns_refresh(
+                &txn.systemstore(),
+                self.collection_id,
+                &self.version_id,
+                self.generation,
+            )
+            .await
+            .map_err(crate::error::retry_io_error)?
+            {
+                return Err(crate::error::retry_io_error(
+                    crate::Error::CollectionVersionNotFound(self.version_id.clone()),
+                ));
+            }
             {
                 let datastore = txn.datastore();
                 let prefix = ViewCacheKey::collection_prefix(self.collection_id);

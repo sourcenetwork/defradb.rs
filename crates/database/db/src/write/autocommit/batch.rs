@@ -673,7 +673,7 @@ impl DocMutator for BatchMutator {
                 .retain_changed_fields(
                     &datastore,
                     doc_short_id,
-                    &doc,
+                    &mut doc,
                     &mut modified_fields,
                     self.update_run,
                 )
@@ -748,7 +748,7 @@ impl DocMutator for BatchMutator {
             &self.db,
             &stores,
             &target,
-            &doc,
+            &mut doc,
             &modified_fields,
             heads,
             context,

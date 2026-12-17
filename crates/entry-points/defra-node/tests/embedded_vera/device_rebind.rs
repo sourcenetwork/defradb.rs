@@ -8,7 +8,7 @@ use defra_node::vera_embedded::{Device, DeviceKey, Error, HostConfig, HostedNode
 use defra_node::EmbeddedVeraDevice;
 
 use super::devices::{laptop, phone};
-use super::switching::{certify, free_address, identity, until_settled, vera};
+use super::switching::{bound, certify, identity, until_settled, vera, NOBODY, PICKED};
 
 #[test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
@@ -23,18 +23,18 @@ fn a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound() {
             DeviceKey::generate().unwrap(),
             DeviceKey::generate().unwrap(),
         ];
-        let deployment = identity().deal(free_address()).expect("deployment");
+        let deployment = identity().deal(PICKED).expect("deployment");
         let laptop = laptop(directories[0].path(), &deployment, &keys[0]).await;
         let laptop_device = Device {
             key: keys[0].public_key(),
-            address: laptop.embedded_vera_consensus_addr().expect("listener"),
+            address: bound(&laptop),
         };
         // The laptop admits the phone by its key and never dials it, so the
         // address it lists before the phone bound one is a placeholder.
         laptop
             .set_embedded_vera_devices(vec![Device {
                 key: keys[1].public_key(),
-                address: free_address(),
+                address: NOBODY,
             }])
             .await
             .expect("the phone is admitted");
@@ -42,13 +42,10 @@ fn a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound() {
             directories[1].path(),
             &deployment,
             &keys[1],
-            "127.0.0.1:0".parse().expect("address"),
             laptop_device.clone(),
         )
         .await;
-        let address = phone
-            .embedded_vera_consensus_addr()
-            .expect("a consensus listener");
+        let address = bound(&phone);
         assert_ne!(address.port(), 0, "the port the system chose");
         laptop.shutdown().await.expect("laptop shutdown");
         drop(laptop);
@@ -58,7 +55,7 @@ fn a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound() {
         // again: the slot stays empty.
         let hosted = vera(&phone);
         let certificate = certify(until_settled(|| hosted.takeover_change()).await);
-        let other = identity().deal(free_address()).expect("other deployment");
+        let other = identity().deal(PICKED).expect("other deployment");
         let failed = hosted
             .take_over(other.keys().clone(), certificate.clone())
             .await
