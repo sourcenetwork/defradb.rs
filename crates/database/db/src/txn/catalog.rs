@@ -247,6 +247,73 @@ mod tests {
         )
     }
 
+    #[test]
+    #[mantra_macros::req_test("go.collection.delete.with_documents")]
+    fn an_inactive_write_attempt_conflicts_with_deletion_of_its_definition() {
+        workers::block_on(async {
+            use storage::corekv::Key;
+            use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
+
+            let db =
+                Arc::new(crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
+            db.add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type Users { name: String }",
+            )
+            .await
+            .unwrap();
+            let mut schema = db.require_collection("Users").unwrap().schema().clone();
+            schema.is_active = false;
+            let setup = db.new_txn(false).await.unwrap();
+            setup
+                .systemstore()
+                .unwrap()
+                .set(
+                    &CollectionKey::new(&schema.version_id).bytes(),
+                    &serde_json::to_vec(&schema).unwrap(),
+                )
+                .await
+                .unwrap();
+            setup
+                .systemstore()
+                .unwrap()
+                .delete(&CollectionNameKey::new("Users").bytes())
+                .await
+                .unwrap();
+            setup.commit().await.unwrap();
+            let pinned = db.collection_with_index_actions(schema).await.unwrap();
+            let writer = db.new_txn(false).await.unwrap();
+            let loaded = writer
+                .load_collection_for_write_attempt("Users", &pinned)
+                .await
+                .unwrap();
+            writer
+                .datastore()
+                .unwrap()
+                .set(&loaded.doc_key(1), b"row")
+                .await
+                .unwrap();
+            db.delete_collection_version(pinned.version_id(), &[])
+                .await
+                .unwrap();
+            assert!(writer.commit().await.unwrap_err().is_txn_conflict());
+            let retry = db.new_txn(false).await.unwrap();
+            assert!(matches!(
+                retry
+                    .load_collection_for_write_attempt("Users", &pinned)
+                    .await,
+                Err(crate::Error::CollectionNotFound(_))
+            ));
+            assert!(!retry
+                .datastore()
+                .unwrap()
+                .has(&loaded.doc_key(1))
+                .await
+                .unwrap());
+        })
+        .unwrap()
+    }
+
     /// Every change moves the stamp, a restore to an earlier snapshot too,
     /// and no two catalogs share a serial.
     #[test]

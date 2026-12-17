@@ -263,3 +263,5 @@ testo index::update_filter_candidates::a_document_that_starts_matching_is_left_o
 testo index::update_filter_candidates::an_indexed_filter_delete_commits_beside_a_write_of_a_rejected_candidate
 testo index::update_filter_candidates::an_indexed_filter_upsert_commits_beside_a_write_of_a_rejected_candidate
 testo index::update_filter_candidates::an_indexed_filter_upsert_that_adds_commits_beside_a_write_of_another_field
+# Go v1.2.0 has no JSON CRDT type (`@crdt(type: json)` is refused as an invalid CRDTType), so it cannot create the schema; Rust merges JSON per path.
+testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch

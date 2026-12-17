@@ -13,6 +13,7 @@ mod deferred_vector_limit;
 mod drop;
 mod duplicate;
 mod fence;
+mod legacy_json;
 mod manager;
 mod manager_value_extraction;
 mod merged_crdt;

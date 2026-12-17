@@ -29,7 +29,10 @@ async function start(list: Run[], warnings: string[] = []): Promise<number[]> {
           }),
           getWorkflowRun: async ({ run_id }: { run_id: number }) => ({ data: run(run_id) }),
           listJobsForWorkflowRun: async ({ run_id }: { run_id: number }) => ({
-            data: run(run_id).names.map((name) => ({ name, id: run_id, status: "completed", conclusion: "success" })),
+            data: run(run_id).names.flatMap((name) => [
+              ...(name === gateJob ? [{ name: skippedGate, id: -1, status: "completed", conclusion: "skipped" }] : []),
+              { name, id: run_id, status: "completed", conclusion: "success" },
+            ]),
           }),
           reRunWorkflow: async ({ run_id }: { run_id: number }) => { rerun.push(run_id); },
         },
@@ -52,7 +55,9 @@ async function start(list: Run[], warnings: string[] = []): Promise<number[]> {
 
 const workflow = "native-consumer.yml";
 const scopeJob = "Native consumer scope";
-const gateJob = "Wait for CI approval";
+// The skipped `Approve run` job comes first, as ci-approved.yml declares it first.
+const gateJob = "Wait for CI approval / Check";
+const skippedGate = "Wait for CI approval / Approve run";
 const providerJob = "Native ACP consumer";
 
 test("a label-triggered run that waits for nothing does not hide the run waiting for approval", async () => {

@@ -309,7 +309,7 @@ fn main() {
             serde_json::json!({
                 "chunk_read_run": {
                     "revision": common::git(&["rev-parse", "HEAD"]),
-                    "dirty": !common::git(&["status", "--porcelain"]).is_empty(),
+                    "dirty": !common::git(&["--no-optional-locks", "status", "--porcelain"]).is_empty(),
                     "host": defra_perf::run_meta::host(),
                     "toolchain": defra_perf::run_meta::toolchain(),
                     "paragraphs": sizes,
