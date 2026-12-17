@@ -153,13 +153,12 @@ where
 /// message the node's own allowlist gives that entry at start: a runtime
 /// admission and `net.pinc_allowed_peers` then refuse the same ids alike.
 fn admission_peer(peer_id: &str) -> crate::Result<TransportPeerId> {
-    let peer_id = peer_id.trim();
     #[cfg(feature = "pinc")]
     {
         defra_pinc::check_allowed_peer(peer_id)
             .map_err(|error| refused(P2PError::InvalidInput(error.to_string())))?;
     }
-    TransportPeerId::new(peer_id).map_err(refused)
+    TransportPeerId::new(peer_id.trim()).map_err(refused)
 }
 
 /// Authorize the peer `peer_id` to open an inbound connection while the node
@@ -399,6 +398,19 @@ mod tests {
         let peer = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
         assert_eq!(admission_peer(peer).unwrap().as_str(), peer);
         assert_eq!(admission_peer(&format!(" {peer} ")).unwrap().as_str(), peer);
+
+        let padded_malformed = " not-a-peer ";
+        let padded_startup = defra_pinc::check_allowed_peer(padded_malformed)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            admission_peer(padded_malformed).unwrap_err().to_string(),
+            padded_startup
+        );
+        assert!(
+            padded_startup.starts_with("invalid pinc allowlist entry  not-a-peer :"),
+            "{padded_startup}"
+        );
     }
 
     #[test]
