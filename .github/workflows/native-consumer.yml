@@ -62,12 +62,12 @@ jobs:
               core.setOutput('run', 'false');
               return;
             }
-            // A single pull request runs no suite: its batch, or the merge queue,
-            // qualifies it once with everything else (ci.yml's `single`). The live Vera
-            // cases are the exception: nothing else runs them, the queue included, so a
+            // A single pull request runs no suite: the merge queue qualifies it once
+            // with everything else (ci.yml's `single`). The live Vera cases are the
+            // exception: nothing else runs them, the queue included, so a
             // single pull request that changes what they test is qualified here anyway.
             const pr = context.payload.pull_request;
-            const single = !/^fredcarle\/chore\/batch-/.test(pr.head.ref) && !pr.labels.some((l) => l.name.startsWith('ci:'));
+            const single = !pr.labels.some((l) => l.name.startsWith('ci:'));
             const own = [
               '.github/workflows/native-consumer.yml',
               '.github/scripts/native-consumer.py',

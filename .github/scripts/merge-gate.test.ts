@@ -4,31 +4,66 @@ const { jobs } = Bun.YAML.parse(await Bun.file(".github/workflows/ci.yml").text(
 const decide = jobs["ci-scope"].steps.find((step) => step.id === "decide");
 const gate = jobs["merge-gate"];
 const check = gate.steps.find((step) => step.name === "Check every queue job");
-const runScope = new Function("context", "github", "core", `return (async () => {
+// setTimeout and Date are parameters so a test's waits take no time: each wait
+// moves a fake clock forward instead.
+const runScope = new Function("context", "github", "core", "setTimeout", `return (async () => {
 ${decide.with.script}
+})();`);
+const runMirror = new Function("context", "github", "core", "setTimeout", "Date", `return (async () => {
+${gate.steps.find((step) => step.id === "mirror").with.script}
 })();`);
 
 const heavyStamp = { title: "Heavy suite passed", message: "tree tested" };
 const codeShapeStamp = { title: "Code shape passed", message: "tree tested" };
 
 type Scope = Record<string, string>;
+// One pull request of a stack, bottom first: queued in the merge queue at
+// position `at` (by default right behind the entry below it), and built when
+// the queue has made its merge-group commit: from the start, from the given
+// read of the stack on, or never.
+type StackEntry = { number: number; queued: boolean; built: boolean | number; at?: number };
 
 async function scope(
   eventName: "pull_request" | "merge_group",
   notes: { title: string; message: string }[] = [],
-  { conclusion = "success", labels = [], headRef = "fredcarle/feat/a-change" } = {},
-): Promise<Scope> {
+  { conclusion = "success", labels = [] as string[], stack = null as StackEntry[] | null } = {},
+): Promise<Scope & { reads: number }> {
   const outputs: Scope = {};
+  let reads = 0;
   await runScope(
     {
       eventName,
       sha: "commit",
+      repo: { owner: "o", repo: "r" },
       payload: {
-        pull_request: { labels: labels.map((name) => ({ name })), head: { ref: headRef } },
+        pull_request: { labels: labels.map((name) => ({ name })) },
         merge_group: { head_ref: "refs/heads/gh-readonly-queue/main/pr-1-abc" },
       },
     },
     {
+      graphql: async () => {
+        const read = reads++;
+        return {
+          repository: {
+            pullRequest: {
+              stack: stack && {
+                entries: {
+                  nodes: stack.map((e, i) => ({
+                    position: i + 1,
+                    pullRequest: {
+                      number: e.number,
+                      isInMergeQueue: e.queued,
+                      mergeQueueEntry: e.queued
+                        ? { position: e.at ?? i + 1, headCommit: e.built === true || (typeof e.built === "number" && read >= e.built) ? { oid: `merge-group-${e.number}` } : null }
+                        : null,
+                    },
+                  })),
+                },
+              },
+            },
+          },
+        };
+      },
       rest: {
         git: { getCommit: async () => ({ data: { tree: { sha: "tested" } } }) },
         pulls: { get: async () => ({ data: { head: { sha: "head" } } }) },
@@ -41,8 +76,9 @@ async function scope(
       paginate: (list: () => unknown) => list(),
     },
     { info: () => {}, setOutput: (name: string, value: string) => { outputs[name] = value; } },
+    (resolve: () => void) => resolve(),
   );
-  return outputs;
+  return { ...outputs, reads };
 }
 
 // The results Merge gate reads, as a run of the scope's decisions leaves them:
@@ -91,6 +127,8 @@ function gateEnv(outputs: Scope): Record<string, string> {
     RUN_CODE_SHAPE: outputs.code_shape,
     RUN_FORMAT: String(single || fast),
     CHANGES_REQUESTED: "",
+    MIRROR: outputs.mirror ?? "",
+    MIRRORED: outputs.mirror ? "success" : "skipped",
   };
 }
 
@@ -120,9 +158,8 @@ test("a check that ran on a single pull request still fails the merge", async ()
   expect(gateRun(outputs, { CI_SCOPE: "cancelled" }).exitCode).toBe(1);
 });
 
-test("a batch branch and any ci: label run the suite, as before", async () => {
+test("any ci: label runs the suite on the pull request", async () => {
   for (const options of [
-    { headRef: "fredcarle/chore/batch-20261214-1", labels: ["ci:full"] },
     { labels: ["ci:full"] },
     { labels: ["ci:testo-go-http"] },
     { labels: ["ci:macos"] },
@@ -213,4 +250,192 @@ test("a successful ci:full pull request gate stamps the tree it checked", async 
   expect(run.stdout.toString()).toContain("::notice title=Code shape passed::tree tested");
   const single = await scope("pull_request");
   expect(gateRun(single).stdout.toString()).not.toContain("passed::tree");
+});
+
+test("a stack entry below the highest built entry runs nothing and mirrors it", async () => {
+  const stack = [1, 2, 3].map((number) => ({ number, queued: true, built: true }));
+  const outputs = await scope("merge_group", [], { stack });
+  expect(outputs.mirror).toBe("3");
+  for (const name of ["full", "fast", "code_shape", "heavy"]) expect(outputs[name]).toBe("false");
+  const run = gateRun(outputs);
+  expect(run.exitCode).toBe(0);
+  expect(run.stdout.toString()).not.toContain("passed::tree");
+  // The suite's jobs are skipped, but the checks that still run must pass, and
+  // the entry passes only on the mirrored result.
+  expect(gateRun(outputs, { C_API: "failure" }).exitCode).toBe(1);
+  for (const mirrored of ["skipped", "failure", "cancelled"]) {
+    expect(gateRun(outputs, { MIRRORED: mirrored }).exitCode).toBe(1);
+  }
+
+  // The highest entry still contiguous with this one in the queue is mirrored:
+  // a pull request queued between two stack entries cuts the stack there.
+  const cut = await scope("merge_group", [], {
+    stack: [{ number: 1, queued: true, built: true }, { number: 2, queued: true, built: true }, { number: 3, queued: true, built: true, at: 4 }],
+  });
+  expect(cut.mirror).toBe("2");
+
+  // A stack entry whose upper entries are not queued, are queued apart from it,
+  // or that is the top, runs the suite on its own merge-group commit.
+  for (const stack of [
+    [{ number: 1, queued: true, built: true }, { number: 2, queued: false, built: false }],
+    [{ number: 1, queued: true, built: true }, { number: 2, queued: true, built: true, at: 3 }],
+    [{ number: 2, queued: true, built: true }, { number: 1, queued: true, built: true }],
+  ]) {
+    const own = await scope("merge_group", [], { stack });
+    expect(own.mirror).toBe("");
+    expect(own.full).toBe("true");
+    expect(own.heavy).toBe("true");
+  }
+
+  // An entry above that has no commit yet gets a minute (six more reads) to be
+  // built; one built in time is mirrored, and one never built is passed over.
+  const late = await scope("merge_group", [], {
+    stack: [{ number: 1, queued: true, built: true }, { number: 2, queued: true, built: true }, { number: 3, queued: true, built: 2 }],
+  });
+  expect(late.mirror).toBe("3");
+  expect(late.reads).toBe(3);
+  const never = await scope("merge_group", [], {
+    stack: [{ number: 1, queued: true, built: true }, { number: 2, queued: true, built: true }, { number: 3, queued: true, built: false }],
+  });
+  expect(never.mirror).toBe("2");
+  expect(never.reads).toBe(7);
+});
+
+// One read of #3, the stack's top: its state, its queue entry's commit with the
+// check suites on it, and where the stack sits in the queue. `holds` is whether
+// that commit holds this entry's; `split` puts another pull request between #2
+// and #3.
+type Suite = { app?: string; path?: string; event?: string; status?: string; gates?: { id: number; conclusion: string }[] };
+type Round = { merged?: boolean; ownMerged?: boolean; queued?: boolean; oid?: string; holds?: boolean; split?: boolean; suites?: Suite[] } | Error;
+
+// Runs the mirror step for entry #1 against #3, reading `rounds` one per poll
+// (the last repeats).
+async function mirror(...rounds: Round[]) {
+  const failed: string[] = [];
+  const notices: string[] = [];
+  let read = 0;
+  let clock = 0;
+  process.env.TOP = "3";
+  try {
+    await runMirror(
+      {
+        repo: { owner: "o", repo: "r" },
+        sha: "entry-1",
+        payload: { merge_group: { head_ref: "refs/heads/gh-readonly-queue/main/pr-1-abc" } },
+      },
+      {
+        graphql: async () => {
+          const r = rounds[Math.min(read++, rounds.length - 1)];
+          // A read takes a second.
+          clock += 1000;
+          if (r instanceof Error) throw r;
+          const queued = r.queued ?? !r.merged;
+          return {
+            repository: {
+              own: {
+                merged: r.ownMerged ?? false,
+                stack: {
+                  entries: {
+                    nodes: [1, 2, 3].map((number) => ({
+                      position: number,
+                      pullRequest: { number, isInMergeQueue: true, mergeQueueEntry: { position: number === 3 && r.split ? 4 : number } },
+                    })),
+                  },
+                },
+              },
+              top: {
+                merged: r.merged ?? false,
+                isInMergeQueue: queued,
+                mergeQueueEntry: queued ? {
+                  headCommit: {
+                    oid: r.oid ?? "merge-group-3",
+                    checkSuites: {
+                      nodes: (r.suites ?? []).map((s) => ({
+                        status: s.status ?? "COMPLETED",
+                        app: { slug: s.app ?? "github-actions" },
+                        workflowRun: { event: s.event ?? "merge_group", url: "run", file: { path: s.path ?? ".github/workflows/ci.yml" } },
+                        checkRuns: { nodes: (s.gates ?? []).map((g) => ({ databaseId: g.id, conclusion: g.conclusion, detailsUrl: `job-${g.id}` })) },
+                      })),
+                    },
+                  },
+                } : null,
+              },
+            },
+          };
+        },
+        rest: {
+          repos: {
+            compareCommitsWithBasehead: async ({ basehead }: { basehead: string }) => {
+              const oid = basehead.split("...")[1];
+              const r = rounds.find((r) => !(r instanceof Error) && (r.oid ?? "merge-group-3") === oid) as Exclude<Round, Error>;
+              return { data: { status: r.holds === false ? "diverged" : "ahead" } };
+            },
+          },
+        },
+      },
+      { notice: (m: string) => notices.push(m), setFailed: (m: string) => failed.push(m) },
+      // A mirror that keeps waiting past its own deadline fails the test instead
+      // of spinning.
+      (resolve: () => void, ms: number) => {
+        if (read > 100) throw new Error("the mirror kept waiting");
+        clock += ms;
+        resolve();
+      },
+      { now: () => clock },
+    );
+  } finally {
+    delete process.env.TOP;
+  }
+  return { failed, notices, read, clock };
+}
+
+const passed = (id = 1): Suite => ({ gates: [{ id, conclusion: "SUCCESS" }] });
+
+test("a mirroring entry passes only when the stack top's own Merge gate passed", async () => {
+  expect((await mirror({ suites: [passed()] })).failed).toEqual([]);
+  expect((await mirror({ merged: true, ownMerged: true })).failed).toEqual([]);
+
+  const failure = await mirror({ suites: [{ gates: [{ id: 1, conclusion: "FAILURE" }] }] });
+  expect(failure.failed.join()).toContain("#3's Merge gate was failure");
+  // A Merge gate from another app or another workflow proves nothing.
+  const spoofed = await mirror({
+    suites: [
+      { app: "other", ...passed(5) },
+      { path: ".github/workflows/other.yml", ...passed(6) },
+      { event: "pull_request", ...passed(7) },
+      { gates: [{ id: 1, conclusion: "CANCELLED" }] },
+    ],
+  });
+  expect(spoofed.failed.join()).toContain("#3's Merge gate was cancelled");
+  // The top was ejected or dequeued: this entry must not merge without it.
+  const left = await mirror({ queued: false });
+  expect(left.failed.join()).toContain("left the merge queue without merging");
+  // The top merged somewhere this entry did not go with it.
+  const elsewhere = await mirror({ merged: true, ownMerged: false });
+  expect(elsewhere.failed.join()).toContain("merged without this entry");
+  // A pull request got between this entry and the top since it was queued.
+  const split = await mirror({ split: true, suites: [passed()] });
+  expect(split.failed.join()).toContain("no longer sits together");
+});
+
+test("a mirroring entry waits for a result that speaks for its own commit", async () => {
+  // A top commit built before the queue rebuilt this entry holds an older one:
+  // its green gate is waited out, and the rebuilt top's result decides.
+  const stale = await mirror({ oid: "old", holds: false, suites: [passed()] }, { oid: "new", suites: [{ gates: [{ id: 1, conclusion: "FAILURE" }] }] });
+  expect(stale.read).toBe(2);
+  expect(stale.failed.join()).toContain("#3's Merge gate was failure on new");
+  // A rerun reopens the top's suite: its earlier green gate counts only once the
+  // rerun finished, and the newest gate decides.
+  const rerun = await mirror({ suites: [{ status: "IN_PROGRESS", ...passed(1) }] }, { suites: [{ gates: [{ id: 1, conclusion: "SUCCESS" }, { id: 2, conclusion: "FAILURE" }] }] });
+  expect(rerun.read).toBe(2);
+  expect(rerun.failed.join()).toContain("#3's Merge gate was failure");
+  // A failed read is retried; three in a row fail the entry.
+  const blip = await mirror(new Error("502"), new Error("502"), { suites: [passed()] });
+  expect(blip.failed).toEqual([]);
+  const down = await mirror(new Error("502"), new Error("502"), new Error("502"), { suites: [passed()] });
+  expect(down.failed.join()).toContain("failed 3 times in a row: 502");
+  // A top that never finishes fails the entry before the queue's own timeout.
+  const stuck = await mirror({ suites: [{ status: "IN_PROGRESS" }] });
+  expect(stuck.failed.join()).toContain("did not finish within 44 minutes");
+  expect(stuck.clock).toBe(44 * 60 * 1000);
 });
