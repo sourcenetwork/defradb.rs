@@ -274,7 +274,7 @@ fn delete_with_where() {
             mutation_name,
             kind,
         } => {
-            assert_eq!(kind, MutationKind::Delete);
+            assert!(matches!(kind, MutationKind::Delete { .. }));
             assert_eq!(table_name, "User");
             assert_eq!(mutation_name, "delete_User");
             assert_eq!(
@@ -291,7 +291,7 @@ fn delete_with_docid() {
     let stmt = sql_to_graphql("DELETE FROM User WHERE _docID = 'bae-abc123'").unwrap();
     match stmt {
         SqlStatement::Mutation { graphql, kind, .. } => {
-            assert_eq!(kind, MutationKind::Delete);
+            assert!(matches!(kind, MutationKind::Delete { .. }));
             assert!(graphql.contains("docID: \"bae-abc123\""));
         }
         _ => panic!("expected Mutation"),
@@ -303,7 +303,7 @@ fn delete_without_where() {
     let stmt = sql_to_graphql("DELETE FROM User").unwrap();
     match stmt {
         SqlStatement::Mutation { graphql, kind, .. } => {
-            assert_eq!(kind, MutationKind::Delete);
+            assert!(matches!(kind, MutationKind::Delete { .. }));
             assert_eq!(graphql, "mutation { delete_User { _docID } }");
         }
         _ => panic!("expected Mutation"),

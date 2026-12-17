@@ -6850,7 +6850,6 @@ dependencies = [
  "pgwire",
  "query",
  "rapidhash",
- "regex",
  "regolith",
  "rustls",
  "schema",

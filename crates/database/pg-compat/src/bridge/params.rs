@@ -54,11 +54,6 @@ fn append_value(output: &mut String, value: Option<&str>) {
     output.push('\'');
 }
 
-/// Escape a string for safe interpolation into a GraphQL string literal.
-pub fn escape_graphql_string(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
 /// The highest positional parameter the SQL text names, which is the number
 /// of slots a statement written against it needs; 0 when it names none.
 ///

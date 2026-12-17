@@ -137,7 +137,7 @@ impl Session for Execute {
             (b'S', b""),
         ];
         send_requests(&mut client, requests).await?;
-        read_rows(&mut client).await
+        Ok(read_rows(&mut client).await?.0)
     }
 }
 
