@@ -1201,6 +1201,152 @@ fn a_compact_writes_metadata_leaves_without_decoding_them_as_blocks() {
     .unwrap();
 }
 
+/// Compaction keeps the required DocID order while scheduling a block's
+/// dependencies first: a later entry's block links a block of an earlier
+/// entry that sorts after it, so the dependency is pulled forward and the
+/// compacted file verifies instead of naming a block it has not written yet.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.compact")]
+#[mantra_macros::req_test("defra.backup.car.format.order")]
+fn a_compact_pulls_a_dependency_forward_across_sorted_entries() {
+    workers::block_on(async {
+        let version = crate::common::schema::parsed(LEDGER).version_id;
+        let collection = collection_id(LEDGER);
+        let (dependency, dependency_bytes) = commit(&version, 1, Vec::new(), false);
+        let (dependent, dependent_bytes) = commit(&version, 2, vec![dependency], false);
+        let genesis_a = commit(&version, 40, Vec::new(), false).0;
+        let genesis_b = commit(&version, 41, Vec::new(), false).0;
+        let blocks = vec![(dependency, dependency_bytes), (dependent, dependent_bytes)];
+        // Both entries are named chunk documents, so they sort by name: "a"
+        // first, then "z". The first entry's block links the second's block,
+        // which the chain wrote in its earlier file.
+        let (first, trailer) = handwritten_named(
+            car::BackupKind::Full,
+            Vec::new(),
+            &[(
+                genesis_a,
+                collection,
+                vec![dependency],
+                vec![dependency],
+                Some("z".into()),
+            )],
+            &blocks,
+            None,
+        );
+        let (second, _) = handwritten_named(
+            car::BackupKind::Incremental,
+            vec![trailer],
+            &[(
+                genesis_b,
+                collection,
+                vec![dependent],
+                vec![dependent],
+                Some("a".into()),
+            )],
+            &blocks,
+            None,
+        );
+        let compacted = compact(&[first, second]).await;
+        let (cids, _) = written(&compacted);
+        let at = |cid: &Cid| {
+            cids.iter()
+                .position(|held| held == cid)
+                .unwrap_or_else(|| panic!("{cid} is written"))
+        };
+        assert!(
+            at(&dependency) < at(&dependent),
+            "the dependency is written before the block that links it ({cids:?})"
+        );
+        let mut verifier = db::backup::Verifier::new(false);
+        let mut file = verifier.file().unwrap();
+        file.feed(&compacted).unwrap();
+        file.finish().unwrap();
+    })
+    .unwrap();
+}
+
+/// Compaction writes the newest file's relationship records, in order, and
+/// none from an earlier file, even though it spools them rather than holding
+/// them.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.compact")]
+#[mantra_macros::req_test("defra.backup.car.format.order")]
+fn a_compact_writes_the_newest_files_relationships_in_order() {
+    workers::block_on(async {
+        let version = crate::common::schema::parsed(LEDGER).version_id;
+        let collection = collection_id(LEDGER);
+        let (genesis, genesis_bytes) = commit(&version, 1, Vec::new(), false);
+        let record = |relation: &str| {
+            Record::State(car::StateRecord::Relationship(
+                car::record::RelationshipState::new(
+                    "policy".into(),
+                    "users".into(),
+                    "object".into(),
+                    relation.into(),
+                    "subject".into(),
+                ),
+            ))
+        };
+        let write = |kind: car::BackupKind, parents: Vec<Cid>, relations: &[&str]| {
+            let mut writer = car::ArchiveWriter::new(car::WriterOptions::default()).unwrap();
+            let header = car::HeaderRecord::new(kind, 0, Vec::new(), "peer".into(), parents);
+            let mut file = writer.header(&header).unwrap().concat();
+            file.extend(
+                writer
+                    .record(&Record::Doc(car::DocRecord::new(
+                        genesis,
+                        collection,
+                        vec![genesis],
+                        None,
+                    )))
+                    .unwrap()
+                    .concat(),
+            );
+            file.extend(writer.block(&genesis, &genesis_bytes).unwrap().concat());
+            // Relationship records come after the body in the newest file.
+            for relation in relations {
+                file.extend(writer.record(&record(relation)).unwrap().concat());
+            }
+            let finish = writer.finish().unwrap();
+            file.extend(finish.chunks.concat());
+            (file, finish.trailer)
+        };
+        let (first, trailer) = write(car::BackupKind::Full, Vec::new(), &["old"]);
+        // Even an earlier file that closes with relationships of its own is
+        // superseded by the newest file's complete set.
+        let (second, _) = write(
+            car::BackupKind::Incremental,
+            vec![trailer],
+            &["first", "second"],
+        );
+        let compacted = compact(&[first, second]).await;
+        let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
+        let mut found = Vec::new();
+        let mut rest = compacted.as_slice();
+        loop {
+            let (now, later) = rest.split_at(reader.input_room().min(rest.len()));
+            if now.is_empty() {
+                reader.end();
+            } else {
+                reader.feed(now).unwrap();
+            }
+            while let Some(event) = reader.next_event().unwrap() {
+                if let Event::Record(Record::State(car::StateRecord::Relationship(relationship))) =
+                    event
+                {
+                    found.push(relationship.relation);
+                }
+            }
+            if now.is_empty() {
+                break;
+            }
+            rest = later;
+        }
+        assert_eq!(found, vec!["first", "second"]);
+    })
+    .unwrap();
+}
+
 /// A compact refuses a chain block naming one the chain does not hold
 /// (`defra.backup.car.compact`, `defra.backup.car.format.order`): the
 /// compacted file would name an absent CID, which an import refuses. The fill
