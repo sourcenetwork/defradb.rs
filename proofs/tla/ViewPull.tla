@@ -27,12 +27,14 @@
 \*   superseded by a newer admitted version. A pull can fail at any point and
 \*   start again; what it already stored stays staged;
 \* * a staged version's marker records the work bringing it in, its owners:
-\*   a direct push (kept with the peer that sent it), a sync_documents call,
-\*   or a view-only peer's switch or refresh. Each owner lets go when its
-\*   work ends: the call when it returns, the switch when it completes or is
-\*   abandoned, and the push once the pusher itself answers that it no longer
-\*   serves the version and no connected peer serves it either. No clock is
-\*   read anywhere;
+\*   a direct push (kept with the peer that sent it), a broadcast, a
+\*   sync_documents call, or a view-only peer's switch or refresh. Each owner
+\*   lets go when its work ends: the call when it returns, the switch when it
+\*   completes or is abandoned, the push once the pusher itself answers that
+\*   it no longer serves the version and no connected peer serves it either,
+\*   and the broadcast once no connected peer serves it, whether or not its
+\*   sender is connected: a broadcast was never acknowledged, so nothing is
+\*   owed to its sender. No clock is read anywhere;
 \* * the node restarts: no call survives it, so calls let go, while pushes
 \*   and the switch go on from what is on disk;
 \* * a responder goes offline and comes back; a responder holds a version
@@ -130,6 +132,9 @@ CONSTANTS RMax1, RMax2
 \* Feature switches, to keep each run small: sync_documents pulls, whole
 \* pushes, deferred pushes, local maintenance, and pulls failing at will.
 CONSTANTS SyncPulls, Pushes, Deferred, Maintains, AllowFail
+\* Broadcasts: a responder can broadcast the header of its current version
+\* (over the inline budget), which the puller stages and fetches.
+CONSTANTS Broadcasts
 \* Offline: responder 1 can go offline and come back. MaxBoot: how many times
 \* the puller can restart.
 CONSTANTS Offline, MaxBoot
@@ -173,6 +178,10 @@ CONSTANTS DropRule
 \* TRUE: a push lets go only when the pusher itself answered; FALSE: an
 \* offline pusher counts as no longer serving the version.
 CONSTANTS AskPusher
+\* FALSE (the fix): a broadcast lets go once no connected peer serves its
+\* version; TRUE: it waits, as a push does, for its sender to answer, so a
+\* sender that stays offline keeps the version staged for good.
+CONSTANTS BcastWaits
 \* TRUE: the end of a call lets go of the call's own claim only; FALSE: of
 \* every claim on the versions it fetched.
 CONSTANTS EndOwnOnly
@@ -232,7 +241,8 @@ VARIABLES
   mki,
   \* own: who is bringing a staged version in, kept in its marker, as pairs
   \* <<version, owner>>: 1 or 2 a direct push by that responder, 3 a
-  \* sync_documents call, 4 the switch or refresh.
+  \* sync_documents call, 4 the switch or refresh, 5 or 6 a broadcast by
+  \* responder 1 or 2 (owner minus 4).
   own,
   \* stagedC: the staged count (the defradb.view.staged gauge's source).
   stagedC,
@@ -437,12 +447,25 @@ DeferredPush(r) ==
   /\ hdr' = hdr \cup {v}
   /\ UNCHANGED <<itm, mki, admd, heads, gens, pl, rc, resp, ghosts>>
 
+\* Responder r broadcasts the header of its current version (over the inline
+\* budget): the puller stages it, unadmitted, owned by the broadcast. Nothing
+\* is acknowledged, so the sender owes nothing and is owed nothing.
+Broadcast(r) ==
+  LET v == rcur[r][rdef[r]] IN
+  /\ Broadcasts /\ r \in up /\ v # 0 /\ Targets(v) # {} /\ IsNew(v) /\ <<v, r + 4>> \notin own
+  \* An invalid header is dropped; a version that cannot become a head is not
+  \* staged. One already staged gains this broadcast as an owner.
+  /\ v \notin BadVer /\ Takes(v, Targets(v))
+  /\ Stage(v, r + 4)
+  /\ hdr' = hdr \cup {v}
+  /\ UNCHANGED <<itm, mki, admd, heads, gens, pl, rc, resp, ghosts>>
+
 \* The group fetch brings one item of a staged version from a responder that
 \* still serves it, recorded under the marker.
 GroupItem(v, i) ==
   /\ Deferred /\ v \in mk /\ <<v, i>> \in Items(v) /\ <<v, i>> \notin itm
-  \* Only a push's fetch goes on by itself; a pull fetches its own.
-  /\ \E o \in own : o[1] = v /\ o[2] \in Resp
+  \* Only a push's or a broadcast's fetch goes on by itself; a pull fetches its own.
+  /\ \E o \in own : o[1] = v /\ o[2] \in Resp \cup {5, 6}
   /\ \E r \in up : RHasItems(r, v) /\ Passes(r, v)
                    /\ storedBad' = (storedBad \/ ~GoodCopy(r, v))
   /\ itm' = itm \cup {<<v, i>>}
@@ -647,6 +670,16 @@ LetGo(v, r) ==
   /\ UNCHANGED <<hdr, itm, mk, mki, stagedC, admd, heads, gens, pl, rc, resp,
                  droppedAnc, lost, badSwitch, partialServed, wroteDead, storedBad>>
 
+\* The broadcast by r of v lets go: no connected peer serves v, whether or not
+\* r is connected (with the bug, r must be connected and answer, as for a push).
+LetGoBcast(v, r) ==
+  /\ <<v, r + 4>> \in own
+  /\ BcastWaits => r \in up
+  /\ \A q \in up : ~Serves(q, v)
+  /\ own' = own \ {<<v, r + 4>>}
+  /\ UNCHANGED <<hdr, itm, mk, mki, stagedC, admd, heads, gens, pl, rc, resp,
+                 droppedAnc, lost, badSwitch, partialServed, wroteDead, gaveUp, storedBad>>
+
 \* The puller restarts: its pull and any open reclaim page are gone, and so
 \* are the calls that were running, whose claims startup clears.
 Restart ==
@@ -656,7 +689,7 @@ Restart ==
   /\ own' = IF BootClears THEN {o \in own : o[2] # 3} ELSE own
   /\ UNCHANGED <<hdr, itm, mk, mki, stagedC, admd, heads, gens, rdef, rbld, rcur, up, ghosts>>
 
-\* Something still owns v: a push or a call, or the switch while a build of
+\* Something still owns v: a push, a broadcast or a call, or the switch while a build of
 \* v's definition runs. With the bug only who serves v matters.
 Owned(v) ==
   CASE DropRule = "Owned" -> \/ \E o \in own : o[1] = v /\ o[2] # 4
@@ -747,9 +780,9 @@ PullStep ==
 
 \* Every step anyone can take.
 Next ==
-  \/ \E r \in Resp : RAdvance(r) \/ Push(r) \/ DeferredPush(r)
+  \/ \E r \in Resp : RAdvance(r) \/ Push(r) \/ DeferredPush(r) \/ Broadcast(r)
   \/ RStartBuild \/ RBuildStep \/ RSwitch \/ Connect \/ Restart
-  \/ \E v \in Ver, r \in Resp : LetGo(v, r)
+  \/ \E v \in Ver, r \in Resp : LetGo(v, r) \/ LetGoBcast(v, r)
   \/ \E v \in Ver, i \in 0..1 : GroupItem(v, i) \/ FetchItem(v, i)
   \/ \E v \in Ver : AdmitStaged(v) \/ LocalWrite(v) \/ FetchHeader(v) \/ AdmitPulled(v) \/ RPlan(v)
   \/ \E d \in Defs : Activate(d)
@@ -772,7 +805,7 @@ LiveSpec == Spec /\ Fairness
 EndSpec == /\ LiveSpec
            /\ \A v \in Ver : SF_vars(RPlan(v))
            /\ WF_vars(RCommit)
-           /\ \A v \in Ver, r \in Resp : WF_vars(LetGo(v, r))
+           /\ \A v \in Ver, r \in Resp : WF_vars(LetGo(v, r)) /\ WF_vars(LetGoBcast(v, r))
            /\ SF_vars(\E r \in Resp : PullStart("full", r))
            /\ SF_vars(PullStart("full", 2))
 
@@ -782,7 +815,7 @@ EndSpec == /\ LiveSpec
 TypeOK ==
   /\ hdr \subseteq Ver /\ mk \subseteq Ver /\ admd \subseteq Ver
   /\ stagedC \in Int
-  /\ own \subseteq Ver \X (1..4) /\ up \subseteq Resp /\ boots \in 0..MaxBoot
+  /\ own \subseteq Ver \X (1..6) /\ up \subseteq Resp /\ boots \in 0..MaxBoot
   /\ serving \in Gens /\ building \in 0..MaxGen
 
 \* No partial version is a head: every head of a live generation has its
