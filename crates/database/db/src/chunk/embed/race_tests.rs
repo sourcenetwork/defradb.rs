@@ -19,7 +19,7 @@ const SDL: &str = r#"type Article {
 }"#;
 const CHUNKS: &str = "Article__body_chunk";
 
-async fn article(db: &Arc<DB<RegolithStore>>) -> document::DocID {
+async fn article(db: &Arc<DB>) -> document::DocID {
     let mut doc = Document::new(db.require_collection("Article").unwrap().schema_arc());
     doc.set("body", NormalValue::String("One paragraph.".into()))
         .unwrap();
@@ -31,7 +31,7 @@ async fn article(db: &Arc<DB<RegolithStore>>) -> document::DocID {
 }
 
 /// The page of the one chunk, with the vector a model would have given it.
-async fn answered(db: &DB<RegolithStore>) -> Plan {
+async fn answered(db: &DB) -> Plan {
     let page = Page {
         size: PageSize::default(),
         skip: Default::default(),
@@ -48,7 +48,7 @@ async fn answered(db: &DB<RegolithStore>) -> Plan {
     plan
 }
 
-async fn db() -> Arc<DB<RegolithStore>> {
+async fn db() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
@@ -110,7 +110,7 @@ fn a_delete_that_commits_first_aborts_the_write_back() {
 }
 
 /// The heads of the chunk `short_id`'s vector field, deleted or not.
-async fn vector_heads(db: &DB<RegolithStore>, short_id: u64) -> usize {
+async fn vector_heads(db: &DB, short_id: u64) -> usize {
     let read = db.new_txn(true).await.unwrap();
     let heads = crate::block::builder::DocHeadsSnapshot::load(&read.headstore().unwrap(), short_id)
         .await
@@ -119,7 +119,7 @@ async fn vector_heads(db: &DB<RegolithStore>, short_id: u64) -> usize {
     heads.field_heads("body_v").len()
 }
 
-async fn applied(db: &DB<RegolithStore>, plan: &Plan) -> crate::owed::Worked<super::Error> {
+async fn applied(db: &DB, plan: &Plan) -> crate::owed::Worked<super::Error> {
     let mut txn = datastore::BasicTxn::new(db.store().as_ref(), 0, false)
         .await
         .unwrap();
@@ -225,7 +225,7 @@ fn a_chunk_written_after_the_plan_stays_owed() {
 }
 
 /// How many chunks the page after one `apply` writes, whether it commits or loses.
-async fn writes_after(db: &DB<RegolithStore>, commits: bool) -> usize {
+async fn writes_after(db: &DB, commits: bool) -> usize {
     let kind = ChunkEmbedding::default();
     let mut plan = answered(db).await;
     plan.writes = 64;
@@ -234,9 +234,7 @@ async fn writes_after(db: &DB<RegolithStore>, commits: bool) -> usize {
     let mut txn = datastore::BasicTxn::new(db.store().as_ref(), 0, false)
         .await
         .unwrap();
-    Kind::<RegolithStore>::apply(&kind, &mut txn, &work)
-        .await
-        .unwrap();
+    Kind::apply(&kind, &mut txn, &work).await.unwrap();
     match commits {
         true => txn.commit().await.unwrap(),
         false => drop(txn),

@@ -1,0 +1,57 @@
+name: Compiler cache
+description: >-
+  Puts sccache or kache in front of rustc on a RunsOn job. Both share compiled
+  crates through the CI bucket's ci/ prefix, which the runner role may read and
+  write. sccache is the default; kache is the trial (#4182).
+
+inputs:
+  cache:
+    description: sccache or kache
+    required: true
+  key:
+    description: >-
+      kache's manifest key: one per build variant, so jobs that build
+      different crate sets do not overwrite each other's prefetch list.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # sccache refuses to start when it cannot reach the bucket, so RUSTC_WRAPPER
+    # is set only once the server is up, and the job compiles locally otherwise
+    # (#1429).
+    - if: inputs.cache != 'kache'
+      uses: mozilla-actions/sccache-action@v0.0.11
+    - if: inputs.cache != 'kache'
+      shell: bash
+      run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
+
+    # kache writes the shared prefix only from the merge queue and the nightly
+    # run. A pull request writes a prefix of its own and reads it after the
+    # shared one, so its next push reuses what it built without publishing
+    # anything another pull request restores.
+    - if: inputs.cache == 'kache'
+      shell: bash
+      env:
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        {
+          echo "KACHE_GITHUB_WRITES=merge_group,schedule"
+          if [[ -n "$PR" ]]; then echo "KACHE_PULL_REQUEST_PREFIX=ci/kache-pr/$PR"; fi
+        } >> "$GITHUB_ENV"
+    # The runner's instance role signs S3 requests, so no keys are passed.
+    - if: inputs.cache == 'kache'
+      uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029 # v1
+      with:
+        version: v2.5.1
+        s3-bucket: defradb.rs.sscache-575155546886-us-east-2-an
+        s3-region: us-east-2
+        s3-prefix: ci/kache
+        # Test binaries, proc macros and the defradb binaries are what sccache
+        # cannot cache: every job links them again.
+        cache-executables: 'true'
+        # The default, 5 % of the volume, is 5 GiB on an 80 GB runner: smaller
+        # than one job's outputs, so the store would evict during the build.
+        max-size: 40GiB
+        manifest-key: ${{ inputs.key }}
+        pr-comment: 'false'

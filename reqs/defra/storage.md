@@ -625,6 +625,15 @@ What a document is, how it is named (`defra.document.id`, in `document-id.md`), 
 
 A `[String]` field given a string list (`["bafyA", "bafyB", "bafyC"]`) and a `[DateTime]` field given a time list (`2026-07-07T12:00:00Z`, `2026-07-08T12:00:00Z`) are stored with every element present, in order.
 
+# `defra.document.datetime_array_roundtrip`: An unrelated update preserves stored DateTime arrays
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["mutation::add::field_kinds::typed_nillable_arrays::an_unrelated_update_preserves_stored_datetime_arrays", "db::read::index_string_timestamp::an_element_of_rfc3339_text_uses_the_datetime_array_index", "db::read::index_string_timestamp::a_rebuilt_datetime_array_index_matches_the_live_one"]
+
+Updating an unrelated field on a document with stored `[DateTime]` and `[DateTime!]` fields succeeds without resending either array. Both arrays read back in their original order, with null elements in their original positions and every non-null element keeping the same numeric timestamp, including fractional seconds.
+
+After building an index from stored `[DateTime!]` values, an element equality lookup matches the exact timestamp, not a neighboring timestamp with a different fraction. A later rebuild preserves the results of that lookup on the live index.
+
 # `defra.collection.deterministic_id`: Collection IDs are deterministic
 
 - **Parents:** ["defra.collection"]
@@ -757,6 +766,13 @@ Existing non-English indexes do not prevent ordinary browser reads, writes, repl
 - **Scenarios:** ["query::bm25::simple::only_articles_with_the_term_score_above_zero", "query::bm25::simple::a_term_in_any_listed_field_scores", "query::bm25::simple::an_unknown_term_scores_zero", "query::bm25::simple::a_score_is_named_by_its_alias_or_bm25"]
 
 A document scores above zero when a term of `query` appears in any of `fields`, and exactly `0` otherwise, so an unknown term scores every document `0`. The score is returned under its alias (`score: BM25(…)`), or as `BM25` without one, and `filter: {_alias: {score: {_gt: 0}}}` keeps only the matching documents.
+
+# `defra.bm25.owed_reindex`: Scores wait for a complete index
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["index::owed_reindex::bm25_waits_for_the_rebuild_of_a_fulltext_only_collection"]
+
+When a collection still needs a rebuild at the snapshot being searched, `BM25` on a field with a full-text index fails with `fulltext index for field '<field>' is not ready on collection '<collection>'`. This applies to both `@fulltext` and dynamically added indexes on the selected version, even when the collection has no other indexes. A field without a full-text index still contributes zero. Once the rebuild finishes, new queries score matches again.
 
 # `defra.bm25.order`: Ordering by score
 

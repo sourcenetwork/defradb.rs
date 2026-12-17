@@ -31,7 +31,6 @@ use query::mutator::{
 use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
 use std::sync::Arc;
-use storage::corekv::Store;
 use zeroize::Zeroizing;
 
 use self::batch::BroadcastBatchMutator;
@@ -138,26 +137,24 @@ pub trait SeArtifactRepusher: defra_core::thread_bounds::MaybeSendSync {
 /// registered synchronously after commit; a terminal registration failure is
 /// returned in the mutation's broadcast status. Gossip delivery then runs in a
 /// coordinator-owned background task.
-pub struct BroadcastMutator<S, B, T>
+pub struct BroadcastMutator<B, T>
 where
-    S: Store,
     B: Blockstore,
     T: P2PTransport,
 {
-    inner: AutoCommitMutator<S>,
+    inner: AutoCommitMutator,
     sync: Arc<SyncCoordinator<B, T>>,
-    db: Arc<DB<S>>,
+    db: Arc<DB>,
     se_options: Atom<BroadcastSeOptions>,
 }
 
-impl<S, B, T> BroadcastMutator<S, B, T>
+impl<B, T> BroadcastMutator<B, T>
 where
-    S: Store + 'static,
     B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// Create a new broadcast-enabled mutator.
-    pub fn new(db: Arc<DB<S>>, sync: Arc<SyncCoordinator<B, T>>) -> Self {
+    pub fn new(db: Arc<DB>, sync: Arc<SyncCoordinator<B, T>>) -> Self {
         Self {
             inner: AutoCommitMutator::new(db.clone()),
             sync,
@@ -166,10 +163,7 @@ where
         }
     }
 
-    pub fn set_document_acp(&self, acp: Arc<dyn acp::DocumentACP>)
-    where
-        S: 'static,
-    {
+    pub fn set_document_acp(&self, acp: Arc<dyn acp::DocumentACP>) {
         self.inner.set_document_acp(acp);
     }
 
@@ -253,9 +247,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B, T> SeArtifactRepusher for BroadcastMutator<S, B, T>
+impl<B, T> SeArtifactRepusher for BroadcastMutator<B, T>
 where
-    S: Store + 'static,
     B: Blockstore + 'static,
     T: P2PTransport,
 {
@@ -329,9 +322,8 @@ where
     }
 }
 
-impl<S, B, T> BroadcastMutator<S, B, T>
+impl<B, T> BroadcastMutator<B, T>
 where
-    S: Store + 'static,
     B: Blockstore + 'static,
     T: P2PTransport,
 {
@@ -589,9 +581,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B, T> DocMutator for BroadcastMutator<S, B, T>
+impl<B, T> DocMutator for BroadcastMutator<B, T>
 where
-    S: Store + 'static,
     B: Blockstore + 'static,
     T: P2PTransport,
 {

@@ -31,15 +31,20 @@ pub(crate) enum DocIdMode {
     Eager,
 }
 
+/// Projected fields and aggregate results have separate JSON number spellings.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ColumnRender {
+    Projection { is_float32: bool },
+    Aggregate(AggregateType),
+}
+
 /// Strategy for rendering an output column of a row query.
 #[derive(Clone, Debug)]
 pub(crate) enum OutputFieldKind {
     /// Read emitted column `col_idx` directly from `DataChunk`.
-    /// When `null_zero_as_float` is `Some(is_float)`, `Null` renders as `0.0` or `0` (for DefraDB `groupBy` `AVG`/`SUM`).
     Col {
         col_idx: usize,
-        is_float32: bool,
-        null_zero_as_float: Option<bool>,
+        render: ColumnRender,
     },
     /// Resolved late `_docID` (by looking up `short_id_col` after execution).
     LateDocId,
@@ -86,6 +91,7 @@ pub(crate) struct IndexPlan {
 /// Lowered & prepared `sagax` execution artifact ready to run against `DocFetcher`.
 pub(crate) struct LoweredQuery {
     pub(crate) collection_name: String,
+    pub(crate) version_id: String,
     pub(crate) plan_bytes: Vec<u8>,
     pub(crate) prepared: Arc<KeptPlan>,
     pub(crate) params: Vec<ScalarValue>,
@@ -574,14 +580,14 @@ pub(crate) fn lower_select(
     supports_index_queries: bool,
 ) -> Result<Option<LoweredQuery>> {
     // Bail out immediately on features reserved for Volcano.
-    if collection.query.is_some()
-        || collection.chunk_of.is_some()
-        || collection.policy.is_some()
+    if !super::is_sagax_eligible_collection(collection)
         || select.is_encrypted
         || select.is_cursor
         || select.cursor_params.is_some()
         || select.cid.is_some()
         || select.doc_ids.is_some()
+        || (!select.show_deleted
+            && crate::plan::ScanNode::point_id_for(None, select.filter.as_ref()).is_some())
         || select.depth.is_some()
         || select.arrival_collection.is_some()
         || select.json_field.is_some()
@@ -640,7 +646,14 @@ pub(crate) fn lower_select(
     }
 
     if let Some(ref group_by) = select.group_by {
-        return lower_group_by(select, group_by, collection, runtime, binding);
+        return lower_group_by(
+            select,
+            group_by,
+            collection,
+            runtime,
+            binding,
+            supports_index_queries,
+        );
     }
 
     lower_flat_select(select, collection, runtime, binding, supports_index_queries)
@@ -670,6 +683,14 @@ fn lower_top_level_aggregate(
         .filter
         .as_ref()
         .is_some_and(Filter::has_relation_filters)
+    {
+        return Ok(None);
+    }
+    if !select.show_deleted
+        && target
+            .filter
+            .as_ref()
+            .is_some_and(|f| crate::plan::ScanNode::point_id_for(None, Some(f)).is_some())
     {
         return Ok(None);
     }
@@ -728,18 +749,22 @@ fn lower_top_level_aggregate(
 
     let mut index_plan = None;
     if supports_index_queries && !select.show_deleted && !collection.indexes.is_empty() {
-        let params = target.filter.as_ref().and_then(|tf| {
-            let best_index = select_best_index(tf, &collection.indexes)?;
-            filter_to_index_scan(tf, best_index, None, &collection.fields, None, 0)
-        });
-        if let Some(params) = params {
-            if looks_up_each_listed_value(&params) {
+        if let Some(ref tf) = target.filter {
+            let params = select_best_index(tf, &collection.indexes).and_then(|best_index| {
+                filter_to_index_scan(tf, best_index, None, &collection.fields, None, 0)
+            });
+            if let Some(params) = params {
+                if looks_up_each_listed_value(&params) {
+                    return Ok(None);
+                }
+                index_plan = Some(IndexPlan {
+                    params,
+                    limit_hint: None,
+                });
+            } else if or_filter_to_index_scan(tf, &collection.indexes, &collection.fields).is_some()
+            {
                 return Ok(None);
             }
-            index_plan = Some(IndexPlan {
-                params,
-                limit_hint: None,
-            });
         }
     }
 
@@ -794,6 +819,7 @@ fn lower_group_by(
     collection: &CollectionVersion,
     runtime: &SagaxRuntime,
     binding: &CollectionBinding,
+    supports_index_queries: bool,
 ) -> Result<Option<LoweredQuery>> {
     if group_by.fields.is_empty() || select.show_deleted {
         return Ok(None);
@@ -872,8 +898,7 @@ fn lower_group_by(
                             });
                         OutputFieldKind::Col {
                             col_idx: gb_idx,
-                            is_float32,
-                            null_zero_as_float: None,
+                            render: ColumnRender::Projection { is_float32 },
                         }
                     };
                     output_fields.push(OutputField {
@@ -934,12 +959,7 @@ fn lower_group_by(
                     key: agg.output_name().to_owned(),
                     kind: OutputFieldKind::Col {
                         col_idx: out_col_idx,
-                        is_float32: false,
-                        null_zero_as_float: match agg.aggregate_type {
-                            AggregateType::Sum => Some(false),
-                            AggregateType::Average => Some(true),
-                            _ => None,
-                        },
+                        render: ColumnRender::Aggregate(agg.aggregate_type),
                     },
                 });
             }
@@ -960,6 +980,11 @@ fn lower_group_by(
             ScanColumns::remap_expr(e, meta_base);
         }
     }
+
+    let Some((index_plan, _)) = select_index_plan(select, collection, supports_index_queries)
+    else {
+        return Ok(None);
+    };
 
     let mut root = PlanNode::Scan {
         collection: binding.id,
@@ -1016,7 +1041,7 @@ fn lower_group_by(
             fields: output_fields,
             aggregated,
         },
-        None,
+        index_plan,
         None,
         PlanSpec {
             param_types: params.types,
@@ -1210,8 +1235,7 @@ fn lower_flat_select(
                     key,
                     kind: OutputFieldKind::Col {
                         col_idx,
-                        is_float32,
-                        null_zero_as_float: None,
+                        render: ColumnRender::Projection { is_float32 },
                     },
                 });
             }
@@ -1242,8 +1266,7 @@ fn lower_flat_select(
                         key,
                         kind: OutputFieldKind::Col {
                             col_idx,
-                            is_float32: false,
-                            null_zero_as_float: None,
+                            render: ColumnRender::Projection { is_float32: false },
                         },
                     });
                 } else {
@@ -1430,7 +1453,9 @@ fn select_index_plan(
         if or_filter_to_index_scan(filter, &collection.indexes, &collection.fields).is_some() {
             return None;
         }
-    } else if let Some(ref order_by) = select.order_by {
+    }
+
+    if let Some(ref order_by) = select.order_by {
         for index in &collection.indexes {
             let (can_order, needs_reverse) = can_be_ordered_by_index(order_by, index);
             if can_order {
@@ -1486,7 +1511,7 @@ fn flatten_and_vec(expr: Expr) -> Vec<Expr> {
 #[allow(clippy::too_many_arguments)]
 fn build_lowered(
     select: &Select,
-    _collection: &CollectionVersion,
+    collection: &CollectionVersion,
     runtime: &SagaxRuntime,
     doc_id_mode: DocIdMode,
     output: OutputKind,
@@ -1503,6 +1528,7 @@ fn build_lowered(
     };
     Ok(Some(LoweredQuery {
         collection_name: select.collection_name.clone(),
+        version_id: collection.version_id.clone(),
         plan_bytes,
         prepared: Arc::new(prepared),
         params,

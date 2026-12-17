@@ -13,7 +13,6 @@ use std::task::Poll;
 use std::time::Duration;
 
 use events::EventName;
-use storage::corekv::Store;
 
 /// How often every downsample collection is refreshed whatever the events
 /// say.
@@ -41,10 +40,7 @@ where
     .await
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// Starts the downsample job on the database's pool. It runs until it is
     /// aborted or its worker stops.
     pub fn start_downsample_task(self: Arc<Self>) -> crate::Background {

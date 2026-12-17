@@ -3,24 +3,20 @@
 use std::sync::Arc;
 
 use futures::future::LocalBoxFuture;
-use storage::corekv::Store;
 
 use super::turn::{turn, TurnReport};
 use super::{Kind, Page, Target};
 use crate::database::DB;
 
 /// A kind with its errors turned into text for logs and status.
-pub(crate) trait Drive<S>: 'static
-where
-    S: Store + 'static,
-{
+pub(crate) trait Drive: 'static {
     fn name(&self) -> &'static str;
 
-    fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>, String>;
+    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, String>;
 
     fn turn<'a>(
         &'a self,
-        db: &'a DB<S>,
+        db: &'a DB,
         label: &'a str,
         target: Target,
         pages: usize,
@@ -31,22 +27,21 @@ where
 /// The [`Drive`] of a [`Kind`].
 pub(crate) struct Driven<K>(pub(crate) Arc<K>);
 
-impl<K, S> Drive<S> for Driven<K>
+impl<K> Drive for Driven<K>
 where
-    K: Kind<S>,
-    S: Store + 'static,
+    K: Kind,
 {
     fn name(&self) -> &'static str {
         self.0.name()
     }
 
-    fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>, String> {
+    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, String> {
         self.0.targets(db).map_err(|error| error.to_string())
     }
 
     fn turn<'a>(
         &'a self,
-        db: &'a DB<S>,
+        db: &'a DB,
         label: &'a str,
         target: Target,
         pages: usize,

@@ -3,8 +3,6 @@
 //! Handles BM25 score precomputation, scoped relation scoring,
 //! and sorting/top-k selection for nested relation FTS fields.
 
-#[cfg(not(target_arch = "wasm32"))]
-use bm25::Language;
 use bm25::{Document as Bm25Document, SearchEngineBuilder};
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{CollectionVersion, FieldDescription};
@@ -85,6 +83,12 @@ where
                                 }
                                 #[cfg(target_arch = "wasm32")]
                                 Err(error @ QueryError::FullTextAnalyzerUnavailable(_)) => {
+                                    return Err(error);
+                                }
+                                // The backstop's refusal is the request's, as
+                                // the walk's would be: it fails the whole
+                                // batch, not just this query's scores.
+                                Err(error @ QueryError::AccessRefused(_)) => {
                                     return Err(error);
                                 }
                                 Err(_) => {}
@@ -272,9 +276,26 @@ where
             return Some(current_collection.clone());
         }
 
-        collections_map
-            .get(target_collection_id)
-            .cloned()
+        let by_collection_set = match &relation_field.kind {
+            schema::FieldKind::SelfRef { relative_id, .. } => current_collection
+                .collection_set
+                .as_ref()
+                .and_then(|p_set| {
+                    collections_map.values().find_map(|collection| {
+                        collection
+                            .collection_set
+                            .as_ref()
+                            .is_some_and(|set| {
+                                set.collection_set_id == p_set.collection_set_id
+                                    && set.relative_id.to_string() == *relative_id
+                            })
+                            .then(|| collection.clone())
+                    })
+                }),
+            _ => None,
+        };
+        by_collection_set
+            .or_else(|| collections_map.get(target_collection_id).cloned())
             .or_else(|| {
                 collections_map.values().find_map(|collection| {
                     (collection.collection_id == target_collection_id
@@ -720,13 +741,12 @@ where
 
             profile.docs_indexed += documents.len();
             #[cfg(not(target_arch = "wasm32"))]
-            let search_engine =
-                SearchEngineBuilder::<String>::with_documents(Language::English, documents).build();
+            let tokenizer = storage::index::FullTextTokenizer::default();
             #[cfg(target_arch = "wasm32")]
+            let tokenizer = storage::index::english_fulltext::EnglishTokenizer::default();
             let search_engine =
                 SearchEngineBuilder::<String, u32, _>::with_tokenizer_and_documents(
-                    storage::index::english_fulltext::EnglishTokenizer::default(),
-                    documents,
+                    tokenizer, documents,
                 )
                 .build();
             for result in search_engine.search(&fts.query, limit) {

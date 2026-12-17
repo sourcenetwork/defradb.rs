@@ -79,6 +79,8 @@ pub struct NodeSpec {
     /// The addresses a node started from a Go config lists first, from its
     /// `net.pinc_public_addrs`.
     pub pinc_public_addrs: Vec<std::net::SocketAddr>,
+    /// Inbound peer IDs from `net.pinc_allowed_peers`.
+    pub pinc_allowed_peers: Vec<String>,
     /// A node configured through the CLI's loader keeps `defradb start`'s
     /// default pinc port, and binds `pinc_bind` on every start as the CLI
     /// does, not the address it had.
@@ -101,6 +103,8 @@ pub struct NodeSpec {
     /// The most target documents one general join may index, in place of the
     /// default.
     pub max_join_rows: Option<usize>,
+    /// The maximum number of active named spreads on a Rust query's fragment path.
+    pub max_fragment_nesting: Option<usize>,
     /// The node's own identity, Go's `NodeIdentity(seed)`; the node signs as it.
     pub node_identity: Option<u64>,
     /// The node takes `node_identity` from the process's signing registry,
@@ -278,14 +282,15 @@ impl Started {
 impl NodeSpec {
     /// Admission limits, replay pacing, a loaded Go config, a refused-reads
     /// hook, a write validator, a replication filter, a Badger datastore, a
-    /// relaying hub, a pinc bind and bootstrap peers are a Rust node's
-    /// options: under go-http such a node is a Rust node reached over HTTP,
-    /// as rust-http does.
+    /// relaying hub, a pinc bind, bootstrap peers and an inbound allowlist are
+    /// a Rust node's options: under go-http such a node is a Rust node reached
+    /// over HTTP, as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
             || self.replay_pacing.is_some()
             || self.go_config
             || self.max_join_rows.is_some()
+            || self.max_fragment_nesting.is_some()
             || self.go_datastore
             || self.refused_reads.is_some()
             || self.embedding_url.is_some()
@@ -296,6 +301,8 @@ impl NodeSpec {
             || self.merge_hold.is_some()
             || self.relay_hub
             || self.pinc_bind.is_some()
+            || self.cli_default_port
+            || !self.pinc_allowed_peers.is_empty()
             || !self.bootstrap_peers.is_empty()
             || !self.pinc_hubs.is_empty()
             || self.peer_key.is_some()
@@ -757,11 +764,15 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(bytes) = spec.compiled_query_cache_bytes {
         builder = builder.with_compiled_query_cache_bytes(bytes);
     }
-    if let Some(rows) = spec.max_join_rows {
-        builder = builder.with_query_limits(query::QueryLimits {
-            max_join_rows: rows,
-            ..query::QueryLimits::default()
-        });
+    if spec.max_join_rows.is_some() || spec.max_fragment_nesting.is_some() {
+        let mut limits = query::QueryLimits::default();
+        if let Some(rows) = spec.max_join_rows {
+            limits.max_join_rows = rows;
+        }
+        if let Some(depth) = spec.max_fragment_nesting {
+            limits.max_fragment_nesting = depth;
+        }
+        builder = builder.with_query_limits(limits);
     }
     if let Some(gate) = &spec.action_gate {
         builder = builder.with_action_start_gate(gate.clone());
@@ -875,6 +886,13 @@ fn pinc_transport(
     let mut config = defra_node::PincConfig {
         bind,
         public_addrs: spec.pinc_public_addrs.clone(),
+        allowlist: if spec.pinc_allowed_peers.is_empty() {
+            defra_pinc::PincAllowlistConfig::AcceptAll
+        } else {
+            defra_pinc::PincAllowlistConfig::Explicit(
+                spec.pinc_allowed_peers.iter().cloned().collect(),
+            )
+        },
         peer_key: defra_node::PeerKeySource::Store,
         max_connections: 16,
         hubs: match spec.local_links {

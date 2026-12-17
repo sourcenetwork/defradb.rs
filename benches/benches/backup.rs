@@ -31,7 +31,7 @@ const CORPUS: [usize; 3] = [100, 1_000, 5_000];
 const COLLECTION_SDL: &str = "type User { name: String city: String age: Int }";
 
 struct Fixture {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     runner: Arc<dyn QueryExecutor>,
 }
 

@@ -16,9 +16,8 @@ use defra_core::block::FieldDelta;
 
 use super::field::FieldMergeResult;
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Merge the block `cid` of the causal `field` into its stored value, and
@@ -368,9 +367,8 @@ where
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
+impl<B> DbMergeHandler<B>
 where
-    S: Store,
     B: blockstore::Blockstore,
 {
     /// Whether `critical` is critical under `tips`, checked apart from the

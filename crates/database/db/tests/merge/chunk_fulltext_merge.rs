@@ -16,7 +16,7 @@ const ENGINES: &str = "Paragraph 0 is about engines and nothing else.";
 
 struct Writer {
     node: Node,
-    mutator: db::AutoCommitMutator<storage::RegolithStore>,
+    mutator: db::AutoCommitMutator,
 }
 
 impl Writer {
