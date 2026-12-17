@@ -313,6 +313,62 @@ fn a_compacted_chain_holds_what_the_chain_holds() {
     run(actions);
 }
 
+/// A compact writes the signature and encryption metadata leaves a document
+/// span holds without decoding them as CRDT blocks, and the compacted file
+/// imports (`defra.backup.car.compact`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.compact")]
+fn a_compacted_chain_with_signing_and_keys_imports() {
+    run(vec![
+        NewNode {
+            enable_signing: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        collection("db0", "type User { name: String }"),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": "Ada" })),
+            is_doc_encrypted: Some(true),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        ExportBackup {
+            file: "full.car".into(),
+            include_keys: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        CompactBackup {
+            files: vec!["full.car".into()],
+            file: "compacted.car".into(),
+            expected_data: m::object(json!({
+                "kind": "full",
+                "collections": "all",
+            })),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        node("restored"),
+        ImportBackup {
+            file: "compacted.car".into(),
+            expected_data: json!({}),
+            common: on("restored"),
+            ..Default::default()
+        }
+        .into(),
+        query(
+            "restored",
+            "query { User { name } }",
+            json!({ "User": [{ "name": "Ada" }] }),
+        ),
+    ]);
+}
+
 /// A chain over a collection with a local document ACP policy: the full backup
 /// holds one document, the incremental no change at all, and the import of the
 /// pair restores the document with its owner and relationship. An incremental

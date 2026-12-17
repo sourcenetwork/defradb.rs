@@ -303,6 +303,11 @@ impl ChainView {
     /// past it: every document the chain holds and the node no longer does,
     /// whole.
     pub(super) async fn drain_purged(&mut self) -> crate::Result<Vec<(String, DocRecord)>> {
+        if let Some((doc_id, record)) = self.peeked_doc.take() {
+            if !record.heads.is_empty() {
+                self.purged.push((doc_id, record));
+            }
+        }
         while let Some((doc_id, record)) = self.read_doc().await? {
             if !record.heads.is_empty() {
                 self.purged.push((doc_id, record));
@@ -559,6 +564,32 @@ mod tests {
 
     fn source(file: Held) -> Arc<dyn ChainSource> {
         Arc::new(file)
+    }
+
+    /// A chain entry buffered by a lookup for an earlier DocID is drained as a
+    /// purged document: the export that ends before it never calls `doc` again.
+    #[test]
+    fn drain_purged_includes_a_buffered_entry() {
+        workers::block_on(async {
+            let collection = cid(9);
+            let sources = vec![source(held([ChainEntry::Doc(DocRecord::new(
+                cid(1),
+                collection,
+                vec![cid(2)],
+                Some("b".into()),
+            ))]))];
+            let chain = Chain {
+                trailers: Vec::new(),
+                sources,
+                colls: RapidHashMap::default(),
+            };
+            let mut view = ChainView::new(&chain, [collection].into_iter().collect());
+            assert!(view.doc("a").await.unwrap().is_none());
+            let purged = view.drain_purged().await.unwrap();
+            assert_eq!(purged.len(), 1, "the buffered entry is drained");
+            assert_eq!(purged[0].0, "b");
+        })
+        .unwrap();
     }
 
     /// A document's state is the last file's entry for it, `none` when no file

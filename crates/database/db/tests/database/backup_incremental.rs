@@ -10,6 +10,7 @@ use db::backup::ExportOptions;
 use db::merge::merge_handler::DbMergeHandler;
 use defra_core::block::{
     Block, CollectionDeltaPayload, CompositeDeltaPayload, CrdtDelta, DAGLink, DocumentStatus,
+    Encryption, Signature, SignatureHeader, SignatureType,
 };
 use defra_core::merge::{BlockMetadata, MergeHandler};
 use query::QueryExecutor;

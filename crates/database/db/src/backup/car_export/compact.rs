@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 use car::{ArchiveWriter, BackupKind, Event, HeaderRecord, Record, WriterOptions};
 use cid::Cid;
-use defra_core::block::{Block, CrdtDelta, DocumentStatus};
+use defra_core::block::{Block, CrdtDelta, DocumentStatus, Encryption, Signature};
 use rapidhash::{RapidHashMap, RapidHashSet};
 
 use super::chain::{self, ChainInput};
@@ -508,7 +508,18 @@ async fn reachable_deletes(
         let Some(bytes) = spool.block(&cid).await? else {
             return Err(BackupError::MissingBlock(cid).into());
         };
-        let block = Block::from_dag_cbor(&bytes).map_err(|_| BackupError::UndecodableBlock(cid))?;
+        let block = match Block::from_dag_cbor(&bytes) {
+            Ok(block) => block,
+            // Signature and encryption metadata leaves are not CRDT blocks and
+            // link to nothing, so they cannot lead to a delete.
+            Err(_)
+                if Signature::from_dag_cbor(&bytes).is_ok()
+                    || Encryption::from_dag_cbor(&bytes).is_ok() =>
+            {
+                continue;
+            }
+            Err(_) => return Err(BackupError::UndecodableBlock(cid).into()),
+        };
         pending.extend(block.all_links());
     }
     Ok(reached)
@@ -553,8 +564,20 @@ async fn write_signed(
         .block(cid)
         .await?
         .ok_or_else(|| BackupError::Corrupt(format!("compacting a chain: no block {cid}")))?;
-    let block = Block::from_dag_cbor(&bytes).map_err(|_| BackupError::UndecodableBlock(*cid))?;
-    if let Some(signature) = block.signature {
+    // A signature or encryption metadata leaf is not a CRDT block: it is
+    // written as it is, never decoded as one. Anything else that is not a
+    // block is still refused.
+    let block = match Block::from_dag_cbor(&bytes) {
+        Ok(block) => Some(block),
+        Err(_)
+            if Signature::from_dag_cbor(&bytes).is_ok()
+                || Encryption::from_dag_cbor(&bytes).is_ok() =>
+        {
+            None
+        }
+        Err(_) => return Err(BackupError::UndecodableBlock(*cid).into()),
+    };
+    if let Some(signature) = block.and_then(|block| block.signature) {
         if spool.holds(&signature) && written.insert(signature) {
             write_block(spool, &signature, writer, out).await?;
         }

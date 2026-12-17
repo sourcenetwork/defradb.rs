@@ -78,6 +78,53 @@ impl crate::database::DB {
         Ok(purged)
     }
 
+    /// [`Self::purge_by_doc_ids_as`] for a backup import's headless entry: the
+    /// purge is an import write, so the transaction checks that the caller may
+    /// still import as well as the collection truncate permission
+    /// (`defra.backup.car.import`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn purge_imported_docs_as(
+        self: &Arc<Self>,
+        context: &defra_core::RequestContext,
+        name: &str,
+        doc_ids: &[document::DocID],
+    ) -> Result<usize> {
+        let Some(collection) = self.get_collection(name)? else {
+            let txn = self.new_txn(true).await?;
+            let decided = crate::backup::allowed_in(context, self, &txn).await;
+            let _ = txn.discard();
+            decided?;
+            return Err(Error::CollectionNotFound(name.to_string()));
+        };
+        let db = Arc::clone(self);
+        let context = context.clone();
+        let doc_ids = doc_ids.to_vec();
+        self.transact_db(move |txn| {
+            let (db, context, collection, doc_ids) = (
+                Arc::clone(&db),
+                context.clone(),
+                collection.clone(),
+                doc_ids.clone(),
+            );
+            Box::pin(async move {
+                crate::backup::allowed_in(&context, &db, txn).await?;
+                let collection = txn
+                    .load_collection_for_write_attempt(collection.name(), &collection)
+                    .await?;
+                db.check_collection_access_in_txn(
+                    &context,
+                    txn.acpstore()?,
+                    collection.collection_id(),
+                    acp::nac::NodePermission::CollectionTruncate,
+                )
+                .await?;
+                db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release)
+                    .await
+            })
+        })
+        .await
+    }
+
     /// Remove the documents `doc_ids` name from `collection` in `txn`, with
     /// their `@chunk` chunks, and return how many there were. Each document
     /// is counted once, however many of its aliases `doc_ids` names; a DocID

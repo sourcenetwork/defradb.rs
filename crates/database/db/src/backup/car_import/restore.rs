@@ -561,9 +561,10 @@ impl Restore {
             BackupError::Corrupt(format!("backup document {doc_id} does not parse: {error}"))
         })?;
         // A DocID the node does not hold is skipped, as a purge skips one: the
-        // chain may name a document an earlier import never restored.
+        // chain may name a document an earlier import never restored. The purge
+        // transaction checks that the caller may still import.
         self.database
-            .purge_by_doc_ids_as(&self.caller, &collection, &[doc_id])
+            .purge_imported_docs_as(&self.caller, &collection, &[doc_id])
             .await?;
         Ok(())
     }
@@ -1372,6 +1373,10 @@ mod tests {
         .unwrap();
     }
 
+    /// A headless entry's purge is an import write: once `backup-import` is
+    /// gone, the restore's purge transaction refuses it even with
+    /// `truncate-collection`, so the document stays
+    /// (`defra.backup.car.import`).
     #[test]
     fn a_block_the_node_holds_already_is_applied() {
         applied(&cid(), "", Ok(MergeOutcome::Merged)).unwrap();
