@@ -381,9 +381,10 @@ impl crate::database::DB {
     /// the database starts to close.
     pub(crate) async fn wait_for_action(&self, collection_id: &str, action: Action, subject: &str) {
         let key = ActionKey {
-            collection_id: collection_id.to_string(),
+            collection_id: collection_id.to_string().into(),
             action,
             subject: subject.to_string(),
+            refresh: None,
         };
         loop {
             let finished = self.active_actions.finished.notified();
