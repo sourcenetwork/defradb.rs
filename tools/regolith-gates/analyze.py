@@ -36,7 +36,7 @@ EXPECTED_COMMANDS = (
     'allocs-1', 'allocs-2', 'allocs-3', 'allocs-4', 'allocs-5',
 )
 EXPECTED_FAMILIES = {
-    'write_baseline': {'write_baseline_creates', 'write_baseline_shared_updates', 'write_baseline_counters_indexes'},
+    'write_baseline': {'write_baseline_pooled_creates', 'write_baseline_pooled_shared_updates', 'write_baseline_pooled_counters_indexes'},
     'document_write': {'document_ops'},
     'startup': {'startup', 'disk_footprint'},
     **{f'allocs-{i}': {'allocs'} for i in range(1, ALLOC_REPETITIONS + 1)},
@@ -610,7 +610,7 @@ def validate_samples(rec: dict, errors: list[str]) -> dict[str, Any]:
         if actual_names != expected_names:
             errors.append(f'write_baseline Family names {sorted(actual_names)} != {sorted(expected_names)}')
         for item in records:
-            scenario = item['family'].removeprefix('write_baseline_')
+            scenario = item['family'].removeprefix('write_baseline_pooled_')
             groups = item['data'].get('groups', [])
             for group in groups:
                 metric_name = group.get('name')

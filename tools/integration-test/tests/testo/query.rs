@@ -41,6 +41,9 @@ mod commits {
 }
 mod aggregate_introspection;
 mod bm25 {
+    mod filtered_acp;
+    mod filtered_candidates;
+    mod filtered_cost;
     mod relation_paths;
     mod simple;
 }

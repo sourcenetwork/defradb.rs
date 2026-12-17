@@ -6,6 +6,33 @@ pub(super) const CRATES: &str = "p2p, db-merge, storage, embedded, defra-node";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "PendingFrontier.resident_bounded / absent_eligible / refill_selects_next / promoted_within_bound / promoted_not_duplicated — rebuilding a bounded window from a full walk does not discard a dependency, and live provider evidence can displace old fallbacks without growing their rotation",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/sync/manager/pending.rs PendingDagRegistry::insert, replace_missing; crates/database/p2p/src/sync/manager/process/pending_dag.rs awaits_block; crates/database/p2p/src/sync/coordinator/dag_context.rs with_discovered_provider",
+        model_ref: "PendingFrontier (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/pending_frontier.rs ordinary_document_heads_refill_their_own_pending_windows; crates/database/p2p/src/sync/manager/process/pushlog.rs capacity_admits_an_omitted_leaf_after_the_window_refills; crates/database/p2p/src/sync/replication/tests.rs discovered_provider_is_promoted_within_the_rotation_bound",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_Window / INV_DependencyAskable / INV_PublicationRaceAskable / INV_Uncertain / INV_WaitWithoutReservation / INV_FirstRequestWalksOnce / INV_OffWindowProvider / LIVE_RefillCompletes — bounded windows keep omitted, raced and unresolved dependencies askable, and one opening walk supplies live provider evidence after the handler releases the reservation before its local wait",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/manager/pending.rs PendingDagRegistry::insert, replace_missing_omitting, advance_waiters; crates/database/p2p/src/sync/manager/process/pending_dag.rs retry_pending_dag, awaits_block; crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner; crates/database/p2p/src/sync/coordinator/event_handler/gossip.rs handle_gossip_message; crates/database/p2p/src/sync/replication/handlers.rs handle_dag_needs_fetch; crates/database/p2p/src/sync/coordinator/dag_fetcher.rs poll_fetch_dag; crates/database/p2p/src/sync/coordinator/dag_context.rs providers_for, with_discovered_provider",
+        model_ref: "MC_PendingFrontier_{Green,Red_Unbounded,Red_NoRefill,Red_OnlyResident,Red_ForgetSkipped,Red_ForgetUnknown,Red_NoPublicationCheck,Red_HeldAtHeadWait,Red_TwoWalks,Red_ResidentProviders}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/pending_frontier.rs ordinary_document_heads_refill_their_own_pending_windows; crates/database/p2p/src/sync/manager/process/pushlog.rs capacity_admits_an_omitted_leaf_after_the_window_refills; crates/database/p2p/tests/unit/dag_readiness.rs failed_refill_still_admits_the_off_window_leaf, failed_push_walk_still_admits_nested_dependency, unreadable_root_does_not_mask_another_roots_dependency, advance_with_a_stored_child_admits_its_missing_leaf, a_child_arrival_during_frontier_publication_keeps_its_parent_askable; crates/database/p2p/src/sync/manager/process/pending_dag_tests.rs a_skipped_refill_records_the_omission, an_unreadable_root_is_not_a_missing_dependency; crates/database/p2p/src/sync/coordinator/event_handler/mod.rs gossip_head_is_deferred_when_frontier_lookup_is_inconclusive; crates/database/p2p/src/sync/replication/tests.rs sourceless_dispatch_requests_off_window_link_from_its_provider, sourceless_dispatch_refills_after_a_partial_batch, dispatch_releases_peer_permit_and_walks_once",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_ProbeScope / INV_NewWaiterAdmitted / INV_OmissionNotRefused — probes skip unrelated collections, include stale and incomplete shared windows and recheck changed candidates before refusing",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/manager/pending.rs needs_probe; crates/database/p2p/src/sync/manager/process/pending_dag.rs awaits_block; crates/database/p2p/src/sync/manager/process/pushlog.rs process_block_inner",
+        model_ref: "MC_PendingFrontierProbe_{Green,Red_NoWaiterRecheck,Red_AllRoots,Red_SkipShared,Red_Stale,Red_RefuseChurn,Red_TimeoutRefuses}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/p2p/tests/unit/dag_readiness.rs capacity_probe_skips_unrelated_documents, capacity_probe_includes_collection_dependencies, a_child_arrival_during_frontier_publication_keeps_its_parent_askable, a_suspended_window_read_defers_the_offer, a_negative_probe_rechecks_a_waiter_published_while_suspended, a_negative_probe_rechecks_an_omission_and_defers_continuous_changes",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
         name: "LocalFetchPermit.released_before_send / release_preserves_queue",
         axis: Lean,
         anchor: "crates/database/p2p/src/sync/coordinator/dag_fetcher.rs poll_fetch_dag",
@@ -654,6 +681,55 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_PendingDagQuarantine_{Green,Red_OvereagerQuarantine,Red_RetryForever}.cfg",
         tiers: &[Boundary],
         bound_by: "",
+    },
+    Property {
+        // A validated write consumes the sorted victim batch only until the
+        // incoming row fits. The resync owner attempts expiry before skipping
+        // live reconciliation; the model checks expiry commits, not tick
+        // scheduling. This inbound model excludes legacy rows and unreadable claims.
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "Bounded quarantine evidence evicts oldest first and holds one paid admission through re-push and removal",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/pending_store/store.rs register, take_new, quarantine, make_quarantine_room, oldest_quarantined_batch, expire_quarantined, retain_page, drop_evidence, release_if_last, discharge; crates/database/p2p/src/sync/manager/process/pending_dag.rs resync_persisted_pending_dags",
+        model_ref: "MC_PendingDagQuarantineRetention_{Green,Red_DropPreviousOnOversize,Red_DropRepush,Red_FreeOnReject,Red_KeepExpired,Red_NewestFirst,Red_NoBytes,Red_NoCount,Red_ReadmitRepush,Red_StalePlan}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/p2p/src/sync/pending_store/tests.rs quarantine_is_bounded_and_drops_the_oldest, a_replacement_evicts_another_record_not_itself, legacy_eviction_keeps_newest_by_stamp_then_key, quarantine_moves_the_root_and_counts_it_once, quarantine_removal_returns_capacity_once, quarantine_repush_reuses_its_charge, expired_quarantine_returns_capacity, expiry_preserves_admitted_repush, expiry_preserves_unreadable_live_capacity, slot_stamp_preserves_quarantine_byte_budget; crates/database/p2p/src/sync/manager/process/pending_dag_tests.rs resync_expires_quarantined_leftover_without_redriving, resync_keeps_admitted_repush_of_quarantined_root; crates/database/p2p/tests/unit/durable_share.rs a_peer_at_share_can_repush_another_peers_paid_root; tools/integration-test/tests/testo/quarantine.rs a_quarantined_root_still_uses_its_peers_share, installation_keeps_the_newest_evidence_within_both_bounds, expiry_preserves_recent_evidence_and_returns_the_expired_admission, a_repush_holds_its_admission_until_both_claims_are_removed, gossip_drops_an_unpaid_repush_without_covering_the_root, incoming_key_decides_eviction_at_the_byte_limit, stamping_a_slot_decides_eviction_at_the_byte_limit",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "ACT_KeepRefreshed: an over-budget retention plan cannot remove a different value at the same key, timestamp and footprint",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/pending_store/store.rs expire_quarantined, retain_page, quarantine, make_quarantine_room",
+        model_ref: "MC_PendingDagQuarantineRetention_{Green_SameSecond,Red_TimestampOnly}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/p2p/src/sync/pending_store/tests.rs retention_keeps_same_second_refresh; crates/database/p2p/src/sync/pending_store/tests/rewrites.rs retention_keeps_identical_rewrites",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "Making room drops an oldest prefix and leaves evidence within both bounds; release does not free another root's slot",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/sync/pending_store/store.rs make_quarantine_room, oldest_quarantined_batch; crates/database/p2p/src/sync/pending_store/slots.rs free_if_owned",
+        model_ref: "PendingDagQuarantineRetention.lean; makeRoom_fits, keeps_new_owner",
+        tiers: &[Contract],
+        bound_by: "crates/database/p2p/src/sync/pending_store/tests.rs a_replacement_evicts_another_record_not_itself, quarantine_is_bounded_and_drops_the_oldest, legacy_eviction_keeps_newest_by_stamp_then_key, quarantine_removal_returns_capacity_once; tools/integration-test/tests/testo/quarantine.rs incoming_key_decides_eviction_at_the_byte_limit, stamping_a_slot_decides_eviction_at_the_byte_limit",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_StartupEligibleAndBounded / INV_StartupKeepsNewestThatFit: individually oversized legacy evidence does not displace eligible records",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/pending_store/store.rs expire_quarantined; crates/database/p2p/src/sync/manager/process/mod.rs install_pending_dag_store; crates/database/p2p/src/sync/manager/process/pending_dag.rs resync_persisted_pending_dags",
+        model_ref: "MC_PendingDagQuarantineRetention_{Green_Startup,Red_StartupKeepOversized,Red_StartupNoOversizePrefilter}.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/quarantine.rs installation_discards_oversized_legacy_evidence_between_eligible_rows; crates/database/p2p/src/sync/pending_store/tests.rs retention_discards_oversized_middle_row_without_evicting_valid_evidence",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "Evidence may reuse its own slot or repair a missing marker without overwriting another root's slot",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/sync/pending_store/store.rs register; crates/database/p2p/src/sync/pending_store/slots.rs validate_evidence_owner",
+        model_ref: "PendingDagQuarantineRetention.lean; evidence_slot_admissible, evidence_slot_reuses_without_write, evidence_slot_repairs_missing, evidence_slot_keeps_other_owner",
+        tiers: &[Contract],
+        bound_by: "crates/database/p2p/src/sync/pending_store/tests.rs repush_restores_a_missing_evidence_slot_marker, repush_does_not_restore_the_marker_of_an_unused_slot, repush_refuses_evidence_naming_another_roots_slot; tools/integration-test/tests/testo/quarantine.rs another_provider_reuses_the_paid_slot_without_spending_its_own_share",
     },
     Property {
         // With no pending store installed a success ack is backed only in

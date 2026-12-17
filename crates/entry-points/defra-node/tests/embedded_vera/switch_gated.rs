@@ -4,9 +4,11 @@
 //! settles with them once the device takes the deployment over.
 
 use acp::{DocumentACP as _, DocumentPermission, Identity};
-use defra_node::{EmbeddedVeraDevice, Node, QueryRequest};
+use defra_node::{Node, QueryRequest};
 
-use super::switching::{certify, device, eventually, listing, pair, until_settled, vera};
+use super::switching::{
+    certify, eventually, listing, pair, paired_devices, until_settled, vera, PICKED,
+};
 use super::STRANGER;
 
 /// A book's author is an `author` the creator must be allowed to publish
@@ -117,29 +119,15 @@ async fn owed(node: &Node, actor: &identity::Did) -> Vec<acp::OwedEntry> {
 fn a_gated_create_on_a_backup_settles_with_its_relationships_after_a_take_over() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-        let [laptop_device, phone_device] = pair();
-        let deployment = listing(&[&laptop_device.key, &phone_device.key])
-            .deal(laptop_device.listen)
+        let mut pairing = pair();
+        let deployment = listing(&[&pairing[0].key, &pairing[1].key])
+            .deal(PICKED)
             .expect("deployment");
-        let laptop = device(
-            directories[0].path(),
-            42,
-            laptop_device.listen,
-            EmbeddedVeraDevice::Active {
-                deployment: Box::new(deployment.clone()),
-                switching: laptop_device.switching(),
-            },
-        )
-        .await;
-        let phone = device(
-            directories[1].path(),
-            43,
-            phone_device.listen,
-            EmbeddedVeraDevice::Backup {
-                record: deployment.record().to_vec(),
-                active: laptop_device.listen,
-                switching: phone_device.switching(),
-            },
+        let [laptop, phone] = paired_devices(
+            [directories[0].path(), directories[1].path()],
+            &mut pairing,
+            &deployment,
+            vera::AcpTuning::default(),
         )
         .await;
 

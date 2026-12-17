@@ -138,6 +138,51 @@ jobs:
               core.info(`re-ran ${workflow} run ${found.id}`);
             }
 
+  # One failed job ejects a merge-queue entry, but Merge gate waits for every job,
+  # so the rest of the run kept building for nothing. This watches the run on a
+  # hosted runner and cancels it at the first failed job; Merge gate then fails and
+  # ejects the entry, and queue-failure-labels.yml still labels the failed jobs.
+  queue-fail-fast:
+    name: Stop at the first failure
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const self = 'Stop at the first failure';
+            // continue-on-error jobs: a failure there costs compile time, never the entry.
+            const tolerated = ["Share the pull request's kache"];
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+            for (;;) {
+              try {
+                const jobs = (await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+                  ...context.repo, run_id: context.runId, attempt_number: attempt, per_page: 100,
+                })).filter((j) => j.name !== self && !tolerated.includes(j.name));
+                // A job waiting on its needs is not listed until they finish, so every
+                // listed job being done says nothing; Merge gate runs last, whatever failed.
+                if (jobs.some((j) => j.name === 'Merge gate' && j.status === 'completed')) return;
+                // A job past its timeout-minutes ends cancelled, not timed_out. Nothing
+                // else cancels one job of a queue run: removing the entry cancels this job too.
+                const failed = jobs.filter((j) => ['failure', 'timed_out', 'cancelled'].includes(j.conclusion));
+                if (failed.length) {
+                  core.notice(`${failed.map((j) => j.name).join(', ')} failed; cancelling the rest of the run`, { title: 'Queue entry failed' });
+                  await github.rest.actions.cancelWorkflowRun({ ...context.repo, run_id: context.runId });
+                  return;
+                }
+              } catch (error) {
+                // The run already ended: nothing left to stop.
+                if (error.status === 409) return;
+                // A failed call stops nothing: the next poll tries again.
+                core.warning(`watching this run failed (${error.status ?? error.message}); retrying`);
+              }
+              await sleep(30 * 1000);
+            }
+
   ci-scope:
     name: CI scope
     needs: approval
@@ -162,6 +207,8 @@ jobs:
       io_variants: ${{ steps.decide.outputs.io_variants }}
       run: ${{ steps.decide.outputs.run }}
       compiler_cache: ${{ steps.decide.outputs.compiler_cache }}
+      kache_pr: ${{ steps.decide.outputs.kache_pr }}
+      mirror: ${{ steps.decide.outputs.mirror }}
     steps:
       - id: decide
         uses: actions/github-script@v9
@@ -174,11 +221,11 @@ jobs:
             // and ci:full runs all of them. queue-failure-labels.yml adds the
             // label of each job that ejected the pull request from the queue.
             const labels = pr ? context.payload.pull_request.labels.map((l) => l.name) : [];
-            // A single pull request runs only Merge gate's own review checks. The
-            // batch carrying it, or the queue, runs the suite for it once. perf-pr.yml
-            // and native-consumer.yml repeat this predicate for their own suites.
-            const batch = pr && /^fredcarle\/chore\/batch-/.test(context.payload.pull_request.head.ref);
-            const single = pr && !batch && !labels.some((l) => l.startsWith('ci:'));
+            // A pull request runs only Merge gate's own review checks. The merge
+            // queue runs the suite for it, once per stack. A ci: label brings jobs
+            // back on the pull request. perf-pr.yml and native-consumer.yml repeat
+            // this predicate for their own suites.
+            const single = pr && !labels.some((l) => l.startsWith('ci:'));
             // The tree this run tests. A pull request run tests its head merged with
             // its base, which is not always the head's own tree.
             const tree = async (sha) => (await github.rest.git.getCommit({ ...context.repo, commit_sha: sha })).data.tree.sha;
@@ -189,22 +236,66 @@ jobs:
             // does not prove that CI checked code shape on that tree.
             let reused = false;
             let codeShapeReused = false;
+            // A stack enters the queue as one entry per pull request, each with a
+            // run of its own. The highest entry of the stack that the queue is
+            // building holds every lower one in its merge-group commit, so it runs
+            // the suite, and each lower entry runs nothing and mirrors its Merge
+            // gate. Only entries that sit right behind this one in the queue count:
+            // another pull request between them would be tested with this entry
+            // but could leave the queue without it. Entries past the queue's build
+            // limit have no commit yet; those above get a minute to start, since
+            // the queue builds a stack's entries one after another.
+            let mirror = null;
             if (context.eventName === 'merge_group') {
-              const number = (context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/) || [])[1];
+              const number = Number((context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/) || [])[1]);
               if (number) {
-                const head = (await github.rest.pulls.get({ ...context.repo, pull_number: Number(number) })).data.head.sha;
+                const queuedAbove = async () => {
+                  const { stack } = (await github.graphql(`query($owner: String!, $repo: String!, $number: Int!) {
+                    repository(owner: $owner, name: $repo) { pullRequest(number: $number) { stack { entries(first: 100) { nodes {
+                      position pullRequest { number isInMergeQueue mergeQueueEntry { position headCommit { oid } } }
+                    } } } } }
+                  }`, { ...context.repo, number })).repository.pullRequest;
+                  const nodes = stack ? stack.entries.nodes : [];
+                  const mine = nodes.find((n) => n.pullRequest.number === number);
+                  if (!mine) return [];
+                  const behind = [];
+                  let next = (mine.pullRequest.mergeQueueEntry?.position ?? NaN) + 1;
+                  for (const n of nodes.filter((n) => n.position > mine.position).sort((a, b) => a.position - b.position)) {
+                    if (!n.pullRequest.isInMergeQueue || n.pullRequest.mergeQueueEntry?.position !== next++) break;
+                    behind.push({ number: n.pullRequest.number, built: Boolean(n.pullRequest.mergeQueueEntry.headCommit) });
+                  }
+                  return behind.reverse();
+                };
+                let above = await queuedAbove();
+                for (let i = 0; i < 6 && above.some((e) => !e.built); i++) {
+                  await new Promise((r) => setTimeout(r, 10000));
+                  above = await queuedAbove();
+                }
+                mirror = above.find((e) => e.built)?.number ?? null;
+              }
+              if (mirror) {
+                // Its suite is the stack top's: it runs no job of its own.
+                reused = true;
+                codeShapeReused = true;
+                core.info(`queue entry #${number} mirrors #${mirror}, the highest entry of its stack being built`);
+              } else if (number) {
+                const head = (await github.rest.pulls.get({ ...context.repo, pull_number: number })).data.head.sha;
                 // A stamp counts only on a job of this repository's own pull_request run of
                 // the workflow, never on a check run another workflow or an app created.
-                const passed = async (workflow, sha, name) => {
-                  const runs = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: workflow, head_sha: sha, event: 'pull_request', per_page: 20 })).data.workflow_runs;
-                  const jobs = [];
+                const runs = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: 'ci.yml', head_sha: head, event: 'pull_request', per_page: 20 })).data.workflow_runs;
+                const jobs = async (filter) => {
+                  const all = [];
                   for (const run of runs) {
-                    jobs.push(...(await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 }))
-                      .filter((j) => j.name === name && j.conclusion === 'success'));
+                    all.push(...await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter, per_page: 100 }));
                   }
-                  return jobs;
+                  return all;
                 };
-                const gates = await passed('ci.yml', head, 'Merge gate');
+                // kache-promote shares what runs of the head uploaded once a maintainer
+                // approved one: the first CI scope job that ran, in any attempt (#4297).
+                const approved = (await jobs('all')).filter((j) => j.name === 'CI scope' && j.conclusion === 'success')
+                  .map((j) => j.started_at).sort()[0];
+                if (approved) core.setOutput('kache_pr', JSON.stringify({ number: Number(number), since: approved }));
+                const gates = (await jobs('latest')).filter((j) => j.name === 'Merge gate' && j.conclusion === 'success');
                 for (const gate of gates) {
                   const notes = await github.paginate(github.rest.checks.listAnnotations, { ...context.repo, check_run_id: gate.id });
                   if (!notes.some((a) => a.title === 'Heavy suite passed' && a.message === `tree ${tested}`)) continue;
@@ -217,6 +308,7 @@ jobs:
                 core.info(`queue entry #${number}: reuses its pull request run = ${reused}`);
               }
             }
+            core.setOutput('mirror', mirror ? String(mirror) : '');
             const heavy = !reused && (!pr || labels.includes('ci:full'));
             const want = (job) => heavy || labels.includes(`ci:${job}`);
             // A labelled pull request runs its jobs wherever it sits in a stack. A
@@ -289,6 +381,30 @@ jobs:
             }
             core.setOutput('io_variants', JSON.stringify(ioVariants));
 
+  # A pull request's run writes the crates it compiles to its own kache prefix,
+  # and the queue reads only the shared one, so a queue entry compiled again
+  # what its pull request's run had just built (#4297). This copies those
+  # entries into the shared prefix, server-side, while the build jobs start.
+  # Only what runs of the queued head uploaded after a maintainer approved one
+  # is copied. A failure here costs compile time, never the queue entry.
+  kache-promote:
+    name: Share the pull request's kache
+    needs: ci-scope
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.compiler_cache == 'kache' && needs.ci-scope.outputs.kache_pr != '' }}
+    continue-on-error: true
+    timeout-minutes: 10
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}/spot=false/cpu=2/family=c7*/env=v3
+    steps:
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      - run: python3 -m pip install --quiet --break-system-packages --require-hashes -r .github/scripts/kache-promote.requirements.txt
+      - env:
+          PR: ${{ fromJSON(needs.ci-scope.outputs.kache_pr).number }}
+          SINCE: ${{ fromJSON(needs.ci-scope.outputs.kache_pr).since }}
+        run: python3 .github/scripts/kache-promote.py "$SCCACHE_BUCKET" "$SCCACHE_REGION" "$PR" "$SINCE"
+
   code-shape:
     name: Code shape
     needs: ci-scope
@@ -310,8 +426,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/start-waiting.test.ts
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts
       - run: python3 .github/scripts/test-ci-timings.py
+      - run: python3 .github/scripts/test-kache-promote.py
       - run: cargo fmt --all -- --check
 
   lint-default:
@@ -862,7 +979,8 @@ jobs:
     needs: ci-scope
     if: ${{ !cancelled() && !failure() && fromJson(needs.ci-scope.outputs.run).lean }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
-    timeout-minutes: 20
+    # TLC takes ~14 min; a cold conformance build adds ~5.5 min (#4382).
+    timeout-minutes: 30
     env:
       DEFRA_REQUIRE_LAKE: '1'
     steps:
@@ -874,12 +992,40 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - uses: actions/setup-java@v6
+      # TLC's verdicts depend on nothing but proofs/tla (the specs, their configs and
+      # the pinned tools/tlc), so a pass is recorded under that directory's git tree
+      # and the next run with the same tree skips the 13-minute suite. A pass recorded
+      # on main serves every pull request and queue entry that leaves proofs/tla alone.
+      - name: Look up a TLA+ pass for these models
+        id: tla
+        run: |
+          tree=$(git rev-parse HEAD:proofs/tla)
+          echo "key=tla-pass-java21-$tree" >> "$GITHUB_OUTPUT"
+      - id: tla-pass
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tla-pass
+          key: ${{ steps.tla.outputs.key }}
+          lookup-only: true
+      - if: steps.tla-pass.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
       - name: Check TLA ownership and convergence models
-        run: proofs/tla/run-all.sh
+        if: steps.tla-pass.outputs.cache-hit != 'true'
+        run: |
+          proofs/tla/run-all.sh
+          mkdir -p "$RUNNER_TEMP/tla-pass"
+          echo "${{ steps.tla.outputs.key }}" > "$RUNNER_TEMP/tla-pass/passed"
+      # The marker is a few bytes, so every run records its pass, not only main's:
+      # any later run the cache lets read it skips the suite for the same tree.
+      - name: Record the TLA+ pass
+        if: steps.tla-pass.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tla-pass
+          key: ${{ steps.tla.outputs.key }}
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
@@ -1375,9 +1521,12 @@ jobs:
       - testo
       - testo-summary
     if: always()
-    timeout-minutes: 10
+    # A stack entry that mirrors the stack's top waits for that entry's suite.
+    timeout-minutes: ${{ needs.ci-scope.outputs.mirror != '' && 50 || 10 }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
+      checks: read
       contents: read
       pull-requests: read
     steps:
@@ -1407,6 +1556,87 @@ jobs:
               if (['admin', 'maintain', 'write'].includes(level)) blocking.push(login);
             }
             core.setOutput('changes_requested', blocking.join(','));
+      # A stack entry below the stack's highest building entry ran no suite: it
+      # passes only once that entry's Merge gate passed on a commit holding this
+      # entry's, and fails when that entry fails or leaves the queue without
+      # merging, so the queue ejects it too. The entry is read each minute, since
+      # its commit changes when the queue rebuilds it. A failed C API check fails
+      # this entry at once, without waiting for the top.
+      - id: mirror
+        if: needs.ci-scope.outputs.mirror != '' && needs.c-api.result == 'success'
+        timeout-minutes: 45
+        uses: actions/github-script@v9
+        env:
+          TOP: ${{ needs.ci-scope.outputs.mirror }}
+        with:
+          script: |
+            const top = Number(process.env.TOP);
+            const own = Number(context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/)[1]);
+            // The queue drops an entry after 45 minutes; this ends first and says what it saw.
+            const deadline = Date.now() + 44 * 60 * 1000;
+            const holds = new Map();
+            let seen = 'none';
+            let errors = 0;
+            while (Date.now() < deadline) {
+              try {
+                const { top: entry, own: self } = (await github.graphql(`query($owner: String!, $repo: String!, $top: Int!, $own: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    own: pullRequest(number: $own) { merged stack { entries(first: 100) { nodes {
+                      position pullRequest { number isInMergeQueue mergeQueueEntry { position } }
+                    } } } }
+                    top: pullRequest(number: $top) { merged isInMergeQueue mergeQueueEntry { headCommit { oid checkSuites(first: 50) { nodes {
+                      status app { slug } workflowRun { event url file { path } }
+                      checkRuns(last: 10, filterBy: { checkName: "Merge gate" }) { nodes { databaseId conclusion detailsUrl } }
+                    } } } } }
+                  }
+                }`, { ...context.repo, top, own })).repository;
+                // A stack merges as one: the top merged without this entry only when it
+                // was taken out of the queue and merged elsewhere.
+                if (entry.merged) {
+                  if (self.merged) return core.notice(`#${top}, the top of this stack, merged with this entry`, { title: 'Stack entry' });
+                  return core.setFailed(`#${top}, the top of this stack, merged without this entry`);
+                }
+                if (!entry.isInMergeQueue) return core.setFailed(`#${top}, the top of this stack, left the merge queue without merging; enqueue the stack again`);
+                // The stack must still sit together in the queue from this entry to the
+                // top: a pull request that got between them since would be tested with
+                // this entry but could leave the queue without it.
+                const nodes = (self.stack?.entries.nodes ?? []).sort((a, b) => a.position - b.position);
+                const from = nodes.findIndex((n) => n.pullRequest.number === own);
+                const to = nodes.findIndex((n) => n.pullRequest.number === top);
+                const span = from >= 0 && to > from ? nodes.slice(from, to + 1) : [];
+                if (span.length === 0 || span.some((n, i) => !n.pullRequest.isInMergeQueue
+                  || n.pullRequest.mergeQueueEntry?.position !== span[0].pullRequest.mergeQueueEntry?.position + i)) {
+                  return core.setFailed(`the stack no longer sits together in the merge queue from #${own} to #${top}; enqueue it again`);
+                }
+                const commit = entry.mergeQueueEntry?.headCommit;
+                if (commit) {
+                  // The top's result speaks for this entry only once the queue built the top
+                  // on this entry's commit; after a rebuild it may not have yet.
+                  if (!holds.has(commit.oid)) {
+                    const { status } = (await github.rest.repos.compareCommitsWithBasehead({ ...context.repo, basehead: `${context.sha}...${commit.oid}`, per_page: 1 })).data;
+                    holds.set(commit.oid, status === 'ahead' || status === 'identical');
+                  }
+                  if (holds.get(commit.oid)) {
+                    seen = commit.oid;
+                    // Only this workflow's queue run counts, once all of it finished: a rerun of
+                    // any of its jobs reopens it.
+                    const suites = commit.checkSuites.nodes.filter((s) => s.app?.slug === 'github-actions'
+                      && s.workflowRun?.event === 'merge_group' && s.workflowRun.file?.path === '.github/workflows/ci.yml');
+                    if (suites.length > 0 && suites.every((s) => s.status === 'COMPLETED')) {
+                      const gate = suites.flatMap((s) => s.checkRuns.nodes).sort((a, b) => b.databaseId - a.databaseId)[0];
+                      if (gate?.conclusion === 'SUCCESS') return core.notice(`#${top}'s Merge gate passed on ${commit.oid}: ${gate.detailsUrl}`, { title: 'Stack entry' });
+                      return core.setFailed(`#${top}'s Merge gate was ${gate?.conclusion?.toLowerCase() ?? 'missing'} on ${commit.oid}: ${gate?.detailsUrl ?? suites[0].workflowRun.url}`);
+                    }
+                  }
+                }
+                errors = 0;
+              } catch (e) {
+                // A few failed reads in a row are tolerated over a wait this long.
+                if (++errors >= 3) return core.setFailed(`reading #${top}'s queue entry failed 3 times in a row: ${e.message}`);
+              }
+              await new Promise((r) => setTimeout(r, Math.max(0, Math.min(60000, deadline - Date.now()))));
+            }
+            core.setFailed(`#${top}'s Merge gate did not finish within 44 minutes; last commit of #${top} holding this entry: ${seen}`);
       - name: Check every queue job
         env:
           SINGLE: ${{ needs.ci-scope.outputs.single }}
@@ -1418,6 +1648,8 @@ jobs:
           RUN_CODE_SHAPE: ${{ needs.ci-scope.outputs.code_shape }}
           RUN_FORMAT: ${{ needs.ci-scope.outputs.single == 'true' || needs.ci-scope.outputs.fast == 'true' }}
           CHANGES_REQUESTED: ${{ steps.reviews.outputs.changes_requested }}
+          MIRROR: ${{ needs.ci-scope.outputs.mirror }}
+          MIRRORED: ${{ steps.mirror.outcome }}
           RUN_FEATURE_CHECKS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_checks }}
           RUN_FEATURE_TESTS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_tests }}
           RUN_WASM: ${{ fromJson(needs.ci-scope.outputs.run || '{}').wasm }}
@@ -1486,6 +1718,11 @@ jobs:
           check "Build testo archive" "$TESTO_ARCHIVE" "$RUN_TESTO"
           check "Testo" "$TESTO" "$RUN_TESTO"
           check "Testo summary" "$TESTO_SUMMARY" "$RUN_TESTO"
+          # A stack entry that ran no suite passes only on the stack top's result.
+          if [ -n "$MIRROR" ] && [ "$MIRRORED" != success ]; then
+            echo "::error::#$MIRROR's Merge gate, which this stack entry mirrors, was not seen passing ($MIRRORED)"
+            failed=1
+          fi
           if [ -n "$CHANGES_REQUESTED" ]; then
             echo "::error::Changes requested by $CHANGES_REQUESTED; merging waits for their approval or a dismissal"
             failed=1
@@ -1493,7 +1730,7 @@ jobs:
           # A single pull request runs none of the suite, so the gate says so
           # rather than leaving the skipped checks unexplained.
           if [ "$failed" = 0 ] && [ "$SINGLE" = true ]; then
-            echo "::notice title=Single pull request::the suite runs on the batch carrying this pull request, or in the merge queue; add ci:full to run it here"
+            echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to run it here"
           fi
           # The notice names the tree this run tested; a queue entry with that tree skips the heavy suite.
           if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ]; then

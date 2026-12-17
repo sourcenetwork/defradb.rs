@@ -18,8 +18,8 @@ use crate::error::PgCompatError;
 use crate::metadata::ParsedForeignKey;
 
 pub use params::{
-    count_params, escape_graphql_string, extract_table_from_sql, is_abort_transaction,
-    is_select_or_returning, is_system_catalog_query, is_transaction_control, substitute_params,
+    count_params, extract_table_from_sql, is_abort_transaction, is_select_or_returning,
+    is_system_catalog_query, is_transaction_control, substitute_params,
 };
 pub(crate) use params::{extract_table_from_statement, first_statement};
 
@@ -31,7 +31,10 @@ pub type FieldTypeMap = RapidHashMap<String, ScalarKind>;
 pub enum MutationKind {
     Insert,
     Update,
-    Delete,
+    /// The same selector, including its parentheses, is valid on a discovery query.
+    Delete {
+        arguments: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
