@@ -246,4 +246,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/txn/view_materialization.rs a_downsample_added_in_the_transaction_checks_its_later_source_writes",
     },
+    Property {
+        family: "View materialization in a transaction",
+        name: "INV_DisplacedQueryError / INV_PublishNeedsOwnership / INV_NoRetiredSuccess",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache, DB::refresh_views_with_txn, DB::refresh_views_with_actions; crates/database/db/src/txn/registry/views.rs DB::materialize_view",
+        model_ref: "MC_RefreshViewSelection_{Green,Red_Unfiltered,Red_FenceFirst}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/collection/refresh/list_actions.rs patching_an_inactive_sibling_retires_the_active_refresh",
+    },
+    Property {
+        family: "View materialization in a transaction",
+        name: "RefreshViewSelection.displaced_reports_query_error / fence_first_masks_query_error / unfiltered_cannot_reproduce_missing_field / filtered_reports_missing_field / retired_success_is_fenced / current_success_publishes",
+        axis: Lean,
+        anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache, DB::refresh_views_with_txn, DB::refresh_views_with_actions",
+        model_ref: "RefreshViewSelection.displaced_reports_query_error / RefreshViewSelection.fence_first_masks_query_error / RefreshViewSelection.unfiltered_cannot_reproduce_missing_field / RefreshViewSelection.filtered_reports_missing_field / RefreshViewSelection.retired_success_is_fenced / RefreshViewSelection.current_success_publishes",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/collection/refresh/list_actions.rs patching_an_inactive_sibling_retires_the_active_refresh",
+    },
 ];

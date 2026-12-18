@@ -162,12 +162,14 @@ impl crate::database::DB {
         context: Option<&defra_core::RequestContext>,
         options: CollectionSelector,
     ) -> Result<()> {
-        let actions = self.register_refresh_actions(context, &options).await?;
+        let (targets, actions) = self.register_refresh_actions(context, &options).await?;
         let checkpoint = self
             .checkpoint_view_action_attempt(&actions, true, ViewCleanupCheckpoint::None)
             .await;
         let actions = Arc::new(actions);
         let attempt_actions = actions.clone();
+        let targets = Arc::new(targets);
+        let attempt_targets = targets.clone();
         let db = self.clone();
         let context = context.cloned();
         let result = async move {
@@ -175,8 +177,8 @@ impl crate::database::DB {
             self.transact_db_with_txn(move |txn| {
                 let db = db.clone();
                 let context = context.clone();
-                let options = options.clone();
                 let actions = attempt_actions.clone();
+                let targets = attempt_targets.clone();
                 Box::pin(async move {
                     if let Some(context) = &context {
                         db.check_node_access_in_txn(
@@ -230,12 +232,12 @@ impl crate::database::DB {
         self: &Arc<Self>,
         context: Option<&defra_core::RequestContext>,
         options: &CollectionSelector,
-    ) -> Result<Vec<ActionExecutionLease>> {
+    ) -> Result<(Vec<CollectionVersion>, Vec<ActionExecutionLease>)> {
         let batch = self.allocate_view_action_batch().await?;
         let db = self.clone();
         let context = context.cloned();
         let options = options.clone();
-        let actions = self
+        let (targets, actions) = self
             .transact_db_with_txn(move |txn| {
                 let db = db.clone();
                 let context = context.clone();
@@ -250,22 +252,25 @@ impl crate::database::DB {
                         .await?;
                     }
                     let collections = db.refresh_collections(txn, &options).await?;
-                    let targets = refresh_targets(&collections, &options)?;
+                    let targets: Vec<CollectionVersion> = refresh_targets(&collections, &options)?
+                        .into_iter()
+                        .cloned()
+                        .collect();
                     let systemstore = txn.systemstore()?;
                     let mut actions = Vec::new();
-                    for view in targets {
+                    for view in &targets {
                         actions.push(db.stage_view_refresh(&systemstore, view).await?);
                     }
                     if !actions.is_empty() {
                         db.stage_view_action_batch(&systemstore, batch, &mut actions)
                             .await?;
                     }
-                    Ok::<_, Error>(actions)
+                    Ok::<_, Error>((targets, actions))
                 })
             })
             .await?;
         self.publish_refresh_actions(&actions).await;
-        Ok(actions)
+        Ok((targets, actions))
     }
 
     pub(crate) async fn register_refresh_actions_for(
@@ -321,31 +326,28 @@ impl crate::database::DB {
     pub(crate) async fn refresh_views_with_txn(
         &self,
         txn: &LentTxn,
-        options: &CollectionSelector,
+        targets: &[CollectionVersion],
         claimed: &[ActionExecutionLease],
         lenses: Arc<dyn lens::TransformStore>,
     ) -> Result<()> {
-        let collections = self.refresh_collections(txn, options).await?;
-        for view in refresh_targets(&collections, options)?
-            .into_iter()
-            .filter(|view| {
-                claimed
-                    .iter()
-                    .any(|action| action.collection_id() == view.collection_id.as_str())
-            })
-        {
+        let collections = self.get_all_collection_versions_with_txn(txn).await?;
+        for view in targets {
             let action = claimed
                 .iter()
                 .find(|action| action.collection_id() == view.collection_id.as_str())
                 .expect("claimed view has its action");
+            // Build against the definition selected at registration, then
+            // fence publication: a query error from a displaced refresh is
+            // reported as itself, while a successful build by a retired one
+            // names the selected version.
+            self.build_view_cache(txn, view, &collections, lenses.clone())
+                .await?;
             if !action
                 .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
                 .await?
             {
                 return Err(Error::CollectionVersionNotFound(view.version_id.clone()));
             }
-            self.build_view_cache(txn, view, &collections, lenses.clone())
-                .await?;
         }
         Ok(())
     }
@@ -378,14 +380,21 @@ impl crate::database::DB {
                 )
                 .await?
             };
-            let result = if action
-                .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
-                .await?
+            let result = match self
+                .build_view_cache(txn, view, &collections, lenses.clone())
+                .await
             {
-                self.build_view_cache(txn, view, &collections, lenses.clone())
-                    .await
-            } else {
-                Err(Error::CollectionVersionNotFound(view.version_id.clone()))
+                Ok(()) => {
+                    if action
+                        .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
+                        .await?
+                    {
+                        Ok(())
+                    } else {
+                        Err(Error::CollectionVersionNotFound(view.version_id.clone()))
+                    }
+                }
+                Err(error) => Err(error),
             };
             match result {
                 Ok(()) => self.complete_action(action).await?,
@@ -535,8 +544,11 @@ impl crate::database::DB {
             None => return Ok(()),
         };
 
-        // Get all collections and create a modified version of this view
-        // with is_materialized=false so the query will execute live
+        // A patch derived from an inactive sibling can leave the displaced
+        // definition marked active. Only versions bound to a registered name
+        // are active for queries; the registered sibling decides the schema.
+        let systemstore = txn.systemstore()?;
+        let registered = crate::collection::ops::registered_collection_names(&systemstore).await?;
         let modified_collections: Vec<CollectionVersion> = collections
             .iter()
             .filter(|col| col.is_active)

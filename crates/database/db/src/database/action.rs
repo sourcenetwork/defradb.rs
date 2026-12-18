@@ -359,6 +359,7 @@ pub(crate) async fn retire_active_refresh(
     systemstore
         .set(&generation_key(id), &next.to_be_bytes())
         .await?;
+    systemstore.delete(&view_recovery::owner_key(id)).await?;
     delete_action_record(systemstore, id, Action::REFRESH_DATASTORE, "").await
 }
 
@@ -367,6 +368,7 @@ pub(crate) async fn retire_root_refresh(
     id: &str,
 ) -> Result<()> {
     systemstore.delete(&generation_key(id)).await?;
+    systemstore.delete(&view_recovery::owner_key(id)).await?;
     delete_action_record(systemstore, id, Action::REFRESH_DATASTORE, "").await
 }
 

@@ -133,7 +133,7 @@ fn batch_key(id: u64) -> Vec<u8> {
     [BATCH_PREFIX, &id.to_be_bytes()].concat()
 }
 
-fn owner_key(collection: &str) -> Vec<u8> {
+pub(super) fn owner_key(collection: &str) -> Vec<u8> {
     [b"/view-outcome/owner/", collection.as_bytes()].concat()
 }
 
@@ -150,6 +150,14 @@ where
 
 fn decode(bytes: &[u8]) -> Result<Batch> {
     serde_json::from_slice(bytes).map_err(|error| Error::Serialization(error.to_string()))
+}
+
+pub(super) async fn batch_owns_action(
+    system: &NamespaceView,
+    collection: &str,
+    batch: u64,
+) -> Result<bool> {
+    Ok(system.get(&owner_key(collection)).await?.as_deref() == Some(&batch.to_be_bytes()[..]))
 }
 
 pub(super) async fn check_view_action_available(
@@ -394,10 +402,13 @@ impl DB {
                         return Ok(None);
                     };
                     let batch = decode(&bytes)?;
+                    let mut retired = false;
                     for collection in &batch.ids {
                         let key = owner_key(collection);
                         if system.get(&key).await?.as_deref() == Some(&id.to_be_bytes()[..]) {
                             system.delete(&key).await?;
+                        } else {
+                            retired = true;
                         }
                     }
                     let parked = if park_cleanup {

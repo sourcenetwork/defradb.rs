@@ -6,7 +6,9 @@ use defra_core::{ActionExecution, ActionStatus};
 use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey, ActionStatusKey};
 
-use super::{decode_status, stage_action_failure, ActionExecutionLease};
+use super::{
+    decode_status, stage_action_failure, view_recovery::batch_owns_action, ActionExecutionLease,
+};
 use crate::database::DB;
 use crate::Result;
 
@@ -41,6 +43,9 @@ impl DB {
         }
         match self.any_action_record_exists(actions).await {
             Ok(false) if no_attempt => {
+                if self.view_batch_is_retired(actions).await? {
+                    return Ok(ViewActionOutcome::Completed);
+                }
                 return Err(crate::Error::Other(
                     "an unattempted view batch is missing its action records".into(),
                 ));
@@ -80,6 +85,17 @@ impl DB {
                             // A retired refresh never settles the record of the
                             // replacement that owns this key now.
                             continue;
+                        }
+                        if let Some(batch) = batch {
+                            if !batch_owns_action(&systemstore, &claim.key.collection_id, *batch)
+                                .await?
+                            {
+                                // Retirement removed or replaced the batch's
+                                // owner key. Recovery may acknowledge this
+                                // batch, but must not settle the action record
+                                // a replacement now owns.
+                                continue;
+                            }
                         }
                         if claim.overlaps_live_owner() {
                             return Ok(ReconcileStep::Busy);
@@ -163,6 +179,9 @@ impl DB {
             ReconcileStep::Failed(true) => Ok(ViewActionOutcome::Failed),
             ReconcileStep::Failed(false) => {
                 if no_attempt {
+                    if self.view_batch_is_retired(actions).await? {
+                        return Ok(ViewActionOutcome::Completed);
+                    }
                     return Err(crate::Error::Other(
                         "an unattempted view batch is missing its action records".into(),
                     ));
@@ -188,7 +207,13 @@ impl DB {
                 overlapping = true;
                 break;
             }
-            if action.claim.owner_is_current(&systemstore).await? {
+            let owns_batch = match action.view_batch {
+                Some(batch) => {
+                    batch_owns_action(&systemstore, action.collection_id(), batch).await?
+                }
+                None => true,
+            };
+            if owns_batch && action.claim.owner_is_current(&systemstore).await? {
                 current.push(action);
             }
         }
