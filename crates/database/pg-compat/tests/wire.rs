@@ -474,23 +474,30 @@ impl QueryExecutor for GatedExecutor {
                         request.variables,
                         Some(serde_json::json!({"filter": {"city": {"_eq": "O'York"}}}))
                     );
-                    serde_json::json!({"Users": [{"name": "A\"da\\B"}]})
+                    serde_json::json!({"Users": [{"name": "A\"da\\B"}, {"name": "Bob"}, {"name": "Bob"}]})
                 }
-                2 => {
+                phase @ (2 | 4) => {
+                    assert_eq!(
+                        request.variables,
+                        Some(
+                            serde_json::json!({"filter": {"author": {"_in": ["A\"da\\B", "Bob"]}}})
+                        )
+                    );
+                    if phase == 2 {
+                        assert!(request.query.contains("Posts(filter: $filter) { title }"));
+                        serde_json::json!({"Posts": []})
+                    } else {
+                        assert!(request.query.contains("delete_Posts(filter: $filter)"));
+                        serde_json::json!({"delete_Posts": []})
+                    }
+                }
+                3 => {
                     assert!(request.query.contains("delete_Users(filter: $filter)"));
                     assert_eq!(
                         request.variables,
                         Some(serde_json::json!({"filter": {"city": {"_eq": "O'York"}}}))
                     );
                     serde_json::json!({"delete_Users": [{"_docID": "parent"}]})
-                }
-                3 => {
-                    assert!(request.query.contains("delete_Posts(filter: $filter)"));
-                    assert_eq!(
-                        request.variables,
-                        Some(serde_json::json!({"filter": {"author": {"_eq": "A\"da\\B"}}}))
-                    );
-                    serde_json::json!({"delete_Posts": [{"_docID": "child"}]})
                 }
                 _ => panic!("unexpected cascade request: {}", request.query),
             };
@@ -509,7 +516,7 @@ impl QueryExecutor for GatedExecutor {
     async fn commit_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
         assert_eq!(handle.as_str(), "txn");
         let step = self.cascade_step.as_ref().expect("unexpected commit");
-        assert_eq!(step.fetch_add(1, Ordering::SeqCst), 4);
+        assert_eq!(step.fetch_add(1, Ordering::SeqCst), 5);
         Err(query::TransactionError::conflict("concurrent parent write").into())
     }
 
@@ -742,6 +749,9 @@ fn cascade_commit_conflict_is_reported_without_retry() {
         let alter =
             "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
         assert_eq!(statement(&mut client, alter).await.0, b"CZ");
+        let nested =
+            "ALTER TABLE Comments ADD FOREIGN KEY (post) REFERENCES Posts(title) ON DELETE CASCADE";
+        assert_eq!(statement(&mut client, nested).await.0, b"CZ");
         let (tags, error) =
             statement(&mut client, "DELETE FROM Users WHERE city = 'O''York'").await;
         assert_eq!(tags, b"EZ");
@@ -755,7 +765,7 @@ fn cascade_commit_conflict_is_reported_without_retry() {
                 .as_ref()
                 .unwrap()
                 .load(Ordering::SeqCst),
-            5
+            6
         );
         assert!(executor.abandoned.load(Ordering::SeqCst));
         drop(client);
