@@ -44,9 +44,14 @@ pub(crate) struct CompiledModule {
     pre: InstancePre<CallData>,
     params: Option<Vec<u8>>,
     inverse: bool,
+    pub(in crate::engine) pooled: Option<Arc<super::pool::PoolModule>>,
 }
 
 impl CompiledModule {
+    pub(crate) fn set_pool(&mut self, pool: Arc<super::pool::PoolModule>) {
+        self.pooled = Some(pool);
+    }
+
     /// `params` is the JSON handed to the module's `set_param` before its
     /// first document; `inverse` runs the module backwards.
     pub(crate) fn new(pre: InstancePre<CallData>, params: Option<Vec<u8>>, inverse: bool) -> Self {
@@ -54,6 +59,7 @@ impl CompiledModule {
             pre,
             params,
             inverse,
+            pooled: None,
         }
     }
 }
@@ -84,7 +90,11 @@ struct Budget {
 /// limit, and fuel and ticks for its first document. The engine turns fuel
 /// and epoch interruption on exactly when the sandbox sets them, so the two
 /// always agree.
-fn store(engine: &LensEngine, input: ByteReceiver) -> Result<Store<CallData>> {
+fn store(
+    engine: &LensEngine,
+    runtime: &wasmtime::Engine,
+    input: ByteReceiver,
+) -> Result<Store<CallData>> {
     let sandbox = engine.sandbox();
     let limits = sandbox.and_then(|sb| sb.max_memory_bytes).map_or_else(
         || StoreLimitsBuilder::new().build(),
@@ -102,7 +112,7 @@ fn store(engine: &LensEngine, input: ByteReceiver) -> Result<Store<CallData>> {
         ticks_left: 0,
         limits,
     };
-    let mut store = Store::new(engine.engine(), data);
+    let mut store = Store::new(runtime, data);
     store.limiter(|data| &mut data.limits);
     if budget.ticks.is_some() {
         store.epoch_deadline_callback(on_tick);
