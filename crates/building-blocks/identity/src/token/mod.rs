@@ -26,7 +26,7 @@ use serde::Serialize;
 use crate::did::Did;
 use crate::error::Error;
 use crate::key_type::IdentityKeyType;
-use crate::{FullIdentity, Result};
+use crate::{FullIdentity, Result, SigningIdentity};
 
 /// Default clock skew tolerance in seconds.
 /// This allows for minor time differences between token issuer and verifier.
@@ -43,7 +43,7 @@ pub use identity::TokenIdentity;
 /// Generates a new JWT bearer token for the given identity.
 ///
 /// # Parameters
-/// * `identity` - The full identity (with private key) to generate the token for
+/// * `identity` - The signing identity to generate the token for
 /// * `duration` - How long the token should be valid
 /// * `audience` - Optional audience claim for the token
 /// * `authorized_account` - Optional authorized account to include in the token
@@ -60,7 +60,7 @@ pub fn new_token<I>(
     authorized_account: Option<String>,
 ) -> Result<Vec<u8>>
 where
-    I: FullIdentity,
+    I: SigningIdentity + ?Sized,
 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -108,7 +108,7 @@ pub fn new_token_with_custom_claims<I, T>(
     custom_claims: T,
 ) -> Result<Vec<u8>>
 where
-    I: FullIdentity,
+    I: SigningIdentity + ?Sized,
     T: Serialize,
 {
     #[derive(Serialize)]

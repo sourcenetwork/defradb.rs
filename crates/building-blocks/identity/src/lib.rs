@@ -20,6 +20,10 @@ mod context;
 mod did;
 mod error;
 mod key_type;
+#[cfg(feature = "keyring-signing")]
+mod keyring_identity;
+#[cfg(feature = "keyring-signing")]
+pub use keyring_identity::KeyringIdentity;
 mod raw;
 mod token;
 
@@ -77,5 +81,19 @@ pub trait FullIdentity: Identity {
     /// The default implementation delegates to `self.priv_key().sign(data)`.
     fn sign(&self, data: &[u8]) -> Result<Vec<u8>> {
         Ok(self.priv_key().sign(data)?)
+    }
+}
+
+/// An identity that can sign without exposing a private key.
+pub trait SigningIdentity: Identity {
+    fn sign_message(&self, data: &[u8]) -> Result<Vec<u8>>;
+}
+
+impl<I> SigningIdentity for I
+where
+    I: FullIdentity + ?Sized,
+{
+    fn sign_message(&self, data: &[u8]) -> Result<Vec<u8>> {
+        self.sign(data)
     }
 }

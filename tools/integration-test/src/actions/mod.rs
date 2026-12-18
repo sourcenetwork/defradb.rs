@@ -241,6 +241,8 @@ client_actions! {
         GraphqlGet,
         Benchmark,
         BlsBearer,
+        PivBearer,
+        PivSlot,
         ClientSigningSession,
         Close,
         CrashCommit,
