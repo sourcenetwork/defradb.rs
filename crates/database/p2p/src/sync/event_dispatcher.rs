@@ -183,11 +183,12 @@ pub struct DispatchSnapshot {
 impl DispatchDiagnostics {
     /// Diagnostics for a dispatcher whose CAR-serve lane runs
     /// `recovery_capacity` serves at once (at least one) and whose completion
-    /// lane runs `completion_capacity` completions at once (at least one).
+    /// lane runs `completion_capacity` completions at once (at least one, at
+    /// most [`Semaphore::MAX_PERMITS`]).
     pub fn new(recovery_capacity: usize, completion_capacity: usize) -> Self {
         Self {
             recovery_capacity: recovery_capacity.max(1),
-            completion_capacity: completion_capacity.max(1),
+            completion_capacity: completion_capacity.clamp(1, Semaphore::MAX_PERMITS),
             active_requests: AtomicUsize::new(0),
             active_requests_high_water: AtomicUsize::new(0),
             active_recovery: AtomicUsize::new(0),
@@ -1315,6 +1316,42 @@ mod tests {
             let done = diagnostics.snapshot();
             assert_eq!(done.active_completions, 0);
             assert_eq!(done.active_completions_high_water, expected);
+        }
+    }
+
+    #[nuclei::test(threads = 0)]
+    async fn completion_capacity_above_the_semaphore_limit_is_clamped() {
+        let limit = regolith::sync::Semaphore::MAX_PERMITS;
+        for configured in [limit, limit + 1, usize::MAX] {
+            let diagnostics = Arc::new(DispatchDiagnostics::new(
+                crate::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES,
+                configured,
+            ));
+            assert_eq!(diagnostics.completion_capacity(), limit);
+            assert_eq!(diagnostics.snapshot().completion_capacity, limit);
+
+            let (tx, rx) = crate::sync::dispatch_queue(4);
+            let handled = Arc::new(regolith::sync::Semaphore::new(0));
+            let dispatcher = {
+                let handled = Arc::clone(&handled);
+                crate::rt::spawn(run_event_dispatcher(
+                    rx,
+                    edge::testing::edge(),
+                    diagnostics,
+                    move |_event: TestEvent, _admission| {
+                        let handled = Arc::clone(&handled);
+                        async move { handled.add_permits(1) }
+                    },
+                ))
+            };
+
+            tx.send(TestEvent::Completion).await.unwrap();
+            crate::rt::time::timeout(Duration::from_secs(2), handled.acquire(1))
+                .await
+                .expect("the dispatcher should run a completion")
+                .forget();
+            drop(tx);
+            dispatcher.join().await.unwrap();
         }
     }
 
