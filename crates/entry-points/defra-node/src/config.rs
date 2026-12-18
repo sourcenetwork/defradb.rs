@@ -59,6 +59,7 @@ pub struct HttpConfig {
     pub(crate) router_transform: Option<defra_http::RouterTransform>,
     pub(crate) listener: Option<std::net::TcpListener>,
     pub(crate) collection_management: bool,
+    pub(crate) max_backup_size: u64,
 }
 
 #[cfg(feature = "http")]
@@ -83,6 +84,7 @@ impl HttpConfig {
             router_transform: None,
             listener: None,
             collection_management: false,
+            max_backup_size: defra_http::ServerConfig::default().max_backup_size,
         }
     }
 
@@ -113,6 +115,15 @@ impl HttpConfig {
     /// bound passes keeps running.
     pub fn with_commit_timeout(mut self, timeout: Duration) -> Self {
         self.commit_timeout = timeout;
+        self
+    }
+
+    /// Set the largest backup file a backup import over HTTP accepts, in
+    /// bytes.
+    ///
+    /// `0` sets no cap. With a cap, an import must send a Content-Length.
+    pub fn with_max_backup_size(mut self, bytes: u64) -> Self {
+        self.max_backup_size = bytes;
         self
     }
 
@@ -465,12 +476,18 @@ pub struct NodeConfig {
     pub index_build_gate: Option<IndexBuildGateHandle>,
     /// The gate collection actions pass after committing their start record.
     pub action_start_gate: Option<ActionStartGateHandle>,
+    /// The gate a backup export passes before it checks each document, and
+    /// tells when its task ends; `None` holds none.
+    pub backup_export_gate: Option<BackupExportGateHandle>,
     /// Documents an index backfill may index in one transaction; `None`
     /// uses the built-in page size.
     pub backfill_batch_docs: Option<usize>,
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner.
     pub commit_gate: Option<CommitGateHandle>,
+    /// The directory store backups go into (`defra.backup.store`); `None`
+    /// refuses them. Unused by a node whose store is in memory.
+    pub backup_dir: Option<std::path::PathBuf>,
 }
 
 impl NodeConfig {
@@ -515,6 +532,24 @@ impl std::fmt::Debug for IndexBuildGateHandle {
 }
 
 impl PartialEq for IndexBuildGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// An embedder's [`db::backup::ExportGate`], compared by identity.
+#[derive(Clone)]
+pub struct BackupExportGateHandle(pub Arc<dyn db::backup::ExportGate>);
+
+impl std::fmt::Debug for BackupExportGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BackupExportGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for BackupExportGateHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

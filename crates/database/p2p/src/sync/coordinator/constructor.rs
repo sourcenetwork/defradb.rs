@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::rt::mpsc;
-use blockstore::Blockstore;
+use blockstore::{Blockstore, DynBlockstore};
 
 use super::authorizer::RuntimeAuthorizer;
 use super::{
@@ -28,20 +28,22 @@ use crate::sync::peer_state::PeerStateTracker;
 use crate::sync::rate_limiter::PeerRateLimiter;
 use crate::transport::P2PTransport;
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// Create a new sync coordinator with default Open access mode.
     ///
     /// Returns the coordinator and a receiver for sync events.
-    pub async fn new(
+    pub async fn new<B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
         config: SyncConfig,
-    ) -> Result<(Self, SyncEventReceiver)> {
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        B: Blockstore + 'static,
+    {
         Self::with_access_control(
             transport,
             blockstore,
@@ -58,14 +60,17 @@ where
     /// Create a new sync coordinator with a collection store for persistence.
     ///
     /// Returns the coordinator and a receiver for sync events.
-    pub async fn with_collection_store(
+    pub async fn with_collection_store<B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
         config: SyncConfig,
         access_mode: AccessMode,
         collection_store: Arc<dyn P2PCollectionStorage>,
-    ) -> Result<(Self, SyncEventReceiver)> {
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        B: Blockstore + 'static,
+    {
         Self::with_access_control(
             transport,
             blockstore,
@@ -83,7 +88,7 @@ where
     ///
     /// Returns the coordinator and a receiver for sync events.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_access_control(
+    pub async fn with_access_control<B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
@@ -92,7 +97,10 @@ where
         replicators: Arc<ReplicatorRegistry>,
         collection_store: Arc<dyn P2PCollectionStorage>,
         filter_matcher: Arc<dyn ReplicationFilterMatcher>,
-    ) -> Result<(Self, SyncEventReceiver)> {
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        B: Blockstore + 'static,
+    {
         Self::with_access_control_and_serve_gate(
             transport,
             blockstore,
@@ -111,7 +119,7 @@ where
 
     /// Create a new sync coordinator with access control and explicit serve gate.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_access_control_and_serve_gate(
+    pub async fn with_access_control_and_serve_gate<B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
@@ -122,7 +130,10 @@ where
         filter_matcher: Arc<dyn ReplicationFilterMatcher>,
         classifier: Arc<dyn BlockClassifier>,
         serve_acp: Arc<LateBoundServeAcp>,
-    ) -> Result<(Self, SyncEventReceiver)> {
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        B: Blockstore + 'static,
+    {
         Self::with_head_provider_and_serve_gate(
             transport,
             blockstore,
@@ -143,7 +154,7 @@ where
     ///
     /// Returns the coordinator and a receiver for sync events.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_head_provider(
+    pub async fn with_head_provider<B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
@@ -153,7 +164,10 @@ where
         collection_store: Arc<dyn P2PCollectionStorage>,
         head_provider: Arc<dyn DocumentHeadProvider>,
         filter_matcher: Arc<dyn ReplicationFilterMatcher>,
-    ) -> Result<(Self, SyncEventReceiver)> {
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        B: Blockstore + 'static,
+    {
         Self::with_head_provider_and_serve_gate(
             transport,
             blockstore,
@@ -173,9 +187,42 @@ where
 
     /// Create a new sync coordinator with a document head provider and explicit serve gate.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_head_provider_and_serve_gate(
+    pub async fn with_head_provider_and_serve_gate<B>(
         transport: T,
         blockstore: Arc<B>,
+        network: Network,
+        config: SyncConfig,
+        access_mode: AccessMode,
+        replicators: Arc<ReplicatorRegistry>,
+        collection_store: Arc<dyn P2PCollectionStorage>,
+        head_provider: Arc<dyn DocumentHeadProvider>,
+        filter_matcher: Arc<dyn ReplicationFilterMatcher>,
+        classifier: Arc<dyn BlockClassifier>,
+        serve_acp: Arc<LateBoundServeAcp>,
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        B: Blockstore + 'static,
+    {
+        Self::with_head_provider_and_serve_gate_erased(
+            transport,
+            DynBlockstore::into_dyn_arc(blockstore),
+            network,
+            config,
+            access_mode,
+            replicators,
+            collection_store,
+            head_provider,
+            filter_matcher,
+            classifier,
+            serve_acp,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn with_head_provider_and_serve_gate_erased(
+        transport: T,
+        blockstore: Arc<DynBlockstore>,
         network: Network,
         config: SyncConfig,
         access_mode: AccessMode,

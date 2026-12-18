@@ -382,6 +382,15 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// The collection provider for an implicit attempt that uses this fetcher.
+    /// A database-backed batch plans and authorizes against the same snapshot
+    /// as the documents it reads and writes.
+    fn transaction_collection_provider(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn CollectionProvider>>> {
+        Ok(None)
+    }
+
     /// Read the schema visible to this fetcher's transaction.
     async fn transaction_collection(
         &self,
@@ -520,6 +529,22 @@ pub trait DocFetcher: MaybeSendSync {
         _doc_ids: &[String],
         _fields: &rapidhash::RapidHashSet<String>,
     ) -> Result<Option<FetchByIdsResult>> {
+        Ok(None)
+    }
+
+    /// Get complete documents by ID as candidates the caller has not decided
+    /// on, in the order asked for, skipping absent and deleted ones: none of
+    /// their fields is validated, as in a collection scan that validates
+    /// nothing. The caller decides on the candidates it keeps by reading them
+    /// again with [`Self::get_by_ids_projected`] or [`Self::get_by_ids`].
+    ///
+    /// `None` from a fetcher that has no such read; the caller then reads
+    /// every candidate as a decision.
+    async fn get_candidates_by_ids(
+        &self,
+        _collection_name: &str,
+        _doc_ids: &[String],
+    ) -> Result<Option<Vec<Document>>> {
         Ok(None)
     }
 

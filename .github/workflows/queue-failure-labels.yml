@@ -45,6 +45,7 @@ jobs:
               [/^Testo \(go-http\)$/, 'ci:testo-go-http'],
               [/^Testo \(cli\)$/, 'ci:testo-cli'],
               [/^Legacy integration binaries$/, 'ci:testo-legacy'],
+              [/^Go converter$/, 'ci:go-convert'],
             ];
             const labelsFor = (list) => [...new Set(list.flatMap((j) => rules.filter(([re]) => re.test(j.name)).map(([, l]) => l)))];
 

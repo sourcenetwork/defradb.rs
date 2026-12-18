@@ -52,19 +52,35 @@ pub struct DefraBackupExportOptions {
     pub identity: usize,
     /// Comma-separated collections to export (null or empty for every one).
     pub collections: *const c_char,
-    /// The format (null or empty for "json", the only one).
+    /// The format: null, empty or "car", the only one.
     pub format: *const c_char,
-    /// Indent the JSON (1=true, 0=false).
+    /// Unused since exports became block backups, which have no layout to
+    /// choose; kept so the fields after it keep their offsets.
     pub pretty: c_int,
     /// Reserved, so the struct has no padding: leave it zero. Short of a C API
     /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved0: u32,
+    /// Write encrypted documents' keys into the backup in plaintext
+    /// (1=true, 0=false); without it an export that reaches an encrypted
+    /// document is refused.
+    pub include_keys: c_int,
+    /// Reserved, so the struct has no padding: leave it zero.
+    pub _reserved1: u32,
 }
 
 /// Options of `defra_backup_import`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DefraBackupImportOptions {
+    /// The caller's identity (0 for none).
+    pub identity: usize,
+}
+
+/// Options of `defra_store_backup_create`, `defra_store_backup_list` and
+/// `defra_store_backup_purge`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DefraStoreBackupOptions {
     /// The caller's identity (0 for none).
     pub identity: usize,
 }
@@ -83,6 +99,7 @@ zero_default!(
     DefraLensOptions,
     DefraBackupExportOptions,
     DefraBackupImportOptions,
+    DefraStoreBackupOptions,
     DefraPrintDumpOptions,
 );
 
@@ -177,7 +194,8 @@ pub unsafe extern "C" fn defra_lens_set_sized(
     lens::defra_lens_set(target, opts.identity, src, dst, config)
 }
 
-/// Exports the documents the caller can read to the JSON file `filepath`.
+/// Exports a block backup of the collections the options name to the file
+/// `filepath`.
 ///
 /// # Safety
 ///
@@ -195,12 +213,12 @@ pub unsafe extern "C" fn defra_backup_export_sized(
         filepath,
         opts.collections,
         opts.format,
-        opts.pretty,
+        opts.include_keys,
         opts.identity,
     )
 }
 
-/// Imports the documents in the JSON backup file `filepath`.
+/// Imports the block backup in the file `filepath`.
 ///
 /// # Safety
 ///
@@ -214,6 +232,55 @@ pub unsafe extern "C" fn defra_backup_import_sized(
 ) -> DefraResult {
     let opts = options!(opts, opts_size);
     backup::defra_backup_import(target, filepath, opts.identity)
+}
+
+/// Backs the node's whole store up into its backup directory
+/// (`defra.backup.store.create`), and answers the backup as JSON.
+///
+/// # Safety
+///
+/// `opts` must be null or point to `opts_size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn defra_store_backup_create_sized(
+    target: usize,
+    opts: *const DefraStoreBackupOptions,
+    opts_size: u32,
+) -> DefraResult {
+    let opts = options!(opts, opts_size);
+    backup::defra_store_backup_create(target, opts.identity)
+}
+
+/// Answers every backup in the node's backup directory as a JSON array,
+/// oldest first (`defra.backup.store.list`).
+///
+/// # Safety
+///
+/// As [`defra_store_backup_create_sized`].
+#[no_mangle]
+pub unsafe extern "C" fn defra_store_backup_list_sized(
+    target: usize,
+    opts: *const DefraStoreBackupOptions,
+    opts_size: u32,
+) -> DefraResult {
+    let opts = options!(opts, opts_size);
+    backup::defra_store_backup_list(target, opts.identity)
+}
+
+/// Deletes every backup in the node's backup directory but the `keep`
+/// newest (`defra.backup.store.purge`).
+///
+/// # Safety
+///
+/// As [`defra_store_backup_create_sized`].
+#[no_mangle]
+pub unsafe extern "C" fn defra_store_backup_purge_sized(
+    target: usize,
+    keep: u64,
+    opts: *const DefraStoreBackupOptions,
+    opts_size: u32,
+) -> DefraResult {
+    let opts = options!(opts, opts_size);
+    backup::defra_store_backup_purge(target, keep, opts.identity)
 }
 
 /// Logs every key of the node's store, with its value's size. Unwise on a

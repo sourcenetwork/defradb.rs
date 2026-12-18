@@ -1,6 +1,5 @@
 //! PushLog request handling (both standard and two-stream).
 
-use blockstore::Blockstore;
 use cid::Cid;
 
 use super::super::SyncCoordinator;
@@ -72,9 +71,8 @@ fn verify_embedded_replay_capability(
     }
 }
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     pub(super) async fn handle_pushlog_request(

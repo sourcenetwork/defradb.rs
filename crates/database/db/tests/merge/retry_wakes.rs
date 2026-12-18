@@ -1,9 +1,10 @@
 use super::*;
 use blockstore::{Blockstore as _, DefraBlockstore};
-use defra_core::{merge::MergeBlock, CompositeDeltaPayload, DAGLink, LwwDeltaPayload};
+use defra_core::merge::{MergeBlock, MergeHandler as _};
+use defra_core::{CompositeDeltaPayload, DAGLink, LwwDeltaPayload};
 use storage::{corekv, RegolithStore};
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 struct CompetingDelivery {
     attempt: corekv::RetryAttempt,

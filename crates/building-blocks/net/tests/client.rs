@@ -206,6 +206,49 @@ fn a_body_streams_in_pieces() {
         .unwrap();
 }
 
+/// A streamed body arrives whole, whether its length is declared or it is
+/// sent chunked; it cannot be copied to send again, and a redirect that
+/// would resend it is handed back rather than followed.
+#[test]
+fn a_streamed_request_body_is_sent_once() {
+    edge::testing::edge()
+        .block_on(async {
+            let address = support::start(None).await;
+            let pieces = || {
+                futures::stream::iter([
+                    Ok::<_, io::Error>(Bytes::from_static(b"first ")),
+                    Ok(Bytes::from_static(b"second")),
+                ])
+            };
+
+            let chunked = plain().post(url(address, "/echo")).body_stream(pieces());
+            assert!(chunked.try_clone().is_none());
+            let echoed = chunked.send().await.unwrap().text().await.unwrap();
+            assert_eq!(echoed, "first second");
+
+            let declared = plain()
+                .post(url(address, "/echo"))
+                .header("content-length", "12")
+                .body_stream(pieces())
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert_eq!(declared, "first second");
+
+            let redirected = plain()
+                .post(url(address, "/redirect/307?to=/echo"))
+                .body_stream(pieces())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(redirected.status(), StatusCode::TEMPORARY_REDIRECT);
+        })
+        .unwrap();
+}
+
 #[test]
 fn https_negotiates_http2_and_trusts_an_added_root() {
     edge::testing::edge()

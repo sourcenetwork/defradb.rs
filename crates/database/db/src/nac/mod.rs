@@ -248,6 +248,11 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
     ) -> crate::Result<Option<NodeDecision>> {
         Ok(None)
     }
+    /// Whether [`Self::decide_bound_in_txn`] reads the transaction it is
+    /// given: false for a provider that cannot bind one.
+    fn binds_transactions(&self) -> bool {
+        false
+    }
     /// Change a source relationship only through the caller's bound store.
     async fn change_source_permission_in_txn(
         &self,

@@ -23,8 +23,8 @@ use crate::error::{Error, Result};
 use identity::Identity;
 use storage::backends::DurabilityMode;
 
-pub(crate) use node::regolith_options;
 pub use node::Node;
+pub(crate) use node::{embedding_api_key, regolith_options};
 pub use pool_args::{StartCommand, WorkerArgs};
 
 const DEV_MODE_BANNER: &str = r#"
@@ -224,7 +224,8 @@ pub struct StartArgs {
     #[arg(long)]
     pub max_schema_size: Option<u64>,
 
-    /// Max backup import body size in bytes (0 = unlimited, default: 100 MiB)
+    /// Max bytes a backup import may upload over HTTP, counted as it streams;
+    /// a larger upload is refused before it is read (0 = unlimited, default)
     #[arg(long)]
     pub max_backup_size: Option<u64>,
 

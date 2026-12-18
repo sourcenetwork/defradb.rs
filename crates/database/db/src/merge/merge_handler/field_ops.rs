@@ -112,10 +112,7 @@ fn counter_apply(
         .map_err(|error| MergeError::MergeFailed(error.to_string()))
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Apply a block's operation to `field` once. A `standalone` block finds
     /// no operand target when the document has no value on its schema
     /// version; it is then deferred untouched, applied key unclaimed, so its

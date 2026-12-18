@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::transport_doc_pusher::TransportDocPusher;
 use {
-    crate::{P2PError, P2PErrorExt as _, P2PResult},
+    crate::{P2PError, P2PResult},
     async_trait::async_trait,
     bytes::Bytes,
     cid::Cid,

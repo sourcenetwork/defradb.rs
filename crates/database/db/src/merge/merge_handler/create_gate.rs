@@ -8,10 +8,7 @@ use schema::CollectionVersion;
 
 use super::DbMergeHandler;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// The relationships `fields`, the values a composite of a document in
     /// `schema` merged, bind: none when the collection binds no field, when
     /// the composite merged no bound value (only a genesis carries the

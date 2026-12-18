@@ -1,16 +1,13 @@
 //! Replicator management for the sync coordinator.
 
-use blockstore::Blockstore;
-
 use super::result_types::{CreateReplicatorResult, LoadReplicatorsResult};
 use super::SyncCoordinator;
 use crate::error::Result;
 use crate::replicator::{ReplicationFilters, ReplicatorInfo};
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// Set (add/update) a replicator for the specified collections.
