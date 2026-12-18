@@ -863,6 +863,9 @@ jobs:
           mkdir -p artifacts/ci
           cargo build -p cli --profile super-dev
           cp target/super-dev/defradb artifacts/ci/defradb
+          # The local import remote-ACP scenario launches a CLI built with Vera.
+          cargo build -p cli --profile super-dev --features vera
+          cp target/super-dev/defradb artifacts/ci/defradb-vera
       - uses: actions/upload-artifact@v7
         with:
           name: defra-ci-binaries
@@ -1423,6 +1426,7 @@ jobs:
       matrix: ${{ fromJson(needs.ci-scope.outputs.testo_matrix) }}
     env:
       DEFRA_RUST_BINARY: ${{ github.workspace }}/target/ci/defradb
+      DEFRA_VERA_BINARY: ${{ github.workspace }}/target/ci/defradb-vera
       DEFRA_MULTIPLIERS: ${{ matrix.multipliers || '' }}
       DEFRA_E2E_KEEP: '1'
       # A failing scenario shows its in-process nodes' P2P trace.
@@ -1483,7 +1487,7 @@ jobs:
           DEFRA_CLIENT_NAME: ${{ matrix.defra_client }}
           PIN: ${{ needs.go-defradb.outputs.pin }}
         run: |
-          chmod +x target/ci/defradb
+          chmod +x target/ci/defradb target/ci/defradb-vera
           DIR="$HOME/.cache/defra-harness/$PIN"
           mkdir -p "$DIR"
           install -m 755 target/go/defradb "$DIR/defradb"
