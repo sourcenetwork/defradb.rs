@@ -9,10 +9,7 @@ use pgwire::messages::PgWireBackendMessage;
 use rapidhash::HashMapExt;
 use tracing::{debug, warn};
 
-use crate::bridge::{
-    extract_table_from_sql, is_system_catalog_query, sql_to_graphql_typed, MutationKind,
-    SqlStatement,
-};
+use crate::bridge::{self, FieldTypeMap, MutationKind, SqlStatement};
 use crate::encode;
 use crate::metadata::{IndexInfo, PrimaryKeyInfo};
 
@@ -29,17 +26,30 @@ impl DefraQueryHandler {
             self.abandon_open_txn(client);
             return Err(expired);
         }
-        if is_system_catalog_query(sql) {
-            debug!(sql, "Handling system catalog query");
-            return self.handle_system_catalog(sql).await;
+        // Classify once, with the values this statement actually has, and
+        // dispatch on that answer: a prepared statement's shape is not an
+        // executable plan, and catalog SQL this surface cannot execute has no
+        // tables behind it, so translating it would report the wrong thing.
+        match crate::bridge::catalog_classification(sql) {
+            crate::bridge::CatalogStatement::Planned(plan) => {
+                debug!(sql, "Handling system catalog query");
+                return self.handle_catalog_plan(*plan).await;
+            }
+            crate::bridge::CatalogStatement::Unsupported => {
+                return Err(pg_error(
+                    "0A000",
+                    "this catalog operation is not supported over the Postgres wire protocol"
+                        .into(),
+                ))
+            }
+            crate::bridge::CatalogStatement::Ordinary => {}
         }
 
-        let field_types = self.build_field_type_map(sql).await;
-        let statement = match sql_to_graphql_typed(sql, field_types.as_ref()) {
+        let statement = match self.translate_sql(sql).await {
             Ok(stmt) => stmt,
             Err(e) => {
                 warn!(error = %e, sql, "SQL translation failed");
-                return Err(pg_error("42601", e.to_string()));
+                return Err(e);
             }
         };
 
@@ -291,15 +301,41 @@ impl DefraQueryHandler {
         }
     }
 
-    pub(crate) async fn build_field_type_map(
-        &self,
-        sql: &str,
-    ) -> Option<crate::bridge::FieldTypeMap> {
+    async fn translate_sql(&self, sql: &str) -> PgWireResult<SqlStatement> {
+        use sqlparser::ast::{SetExpr, Statement};
+
+        let syntax = |e: crate::error::PgCompatError| pg_error("42601", e.to_string());
+        let statement = bridge::parse_statement(sql).map_err(syntax)?;
+        if let Statement::Query(query) = &statement {
+            let mut body = query.body.as_ref();
+            while let SetExpr::Query(inner) = body {
+                body = inner.body.as_ref();
+            }
+            match body {
+                SetExpr::Select(select) => {
+                    let Some(predicate) = &select.selection else {
+                        return bridge::translate_statement(&statement, None, &[]).map_err(syntax);
+                    };
+                    if bridge::join::has_joins(select) {
+                        return self.translate_filtered_join(select, query, predicate).await;
+                    }
+                }
+                // Set operation arms load their own schemas when translated.
+                _ => return bridge::translate_statement(&statement, None, &[]).map_err(syntax),
+            }
+        }
+        let primary = match bridge::statement_table(&statement) {
+            Some(name) => self.field_types_for(&name).await,
+            None => None,
+        };
+        bridge::translate_statement(&statement, primary.as_ref(), &[]).map_err(syntax)
+    }
+
+    pub(super) async fn field_types_for(&self, table: &str) -> Option<FieldTypeMap> {
         use schema::FieldKind;
 
-        let table_name = extract_table_from_sql(sql)?;
-        let collection = self.collections.get_collection(&table_name).await.ok()??;
-        let mut types = crate::bridge::FieldTypeMap::new();
+        let collection = self.collections.get_collection(table).await.ok()??;
+        let mut types = FieldTypeMap::with_capacity(collection.fields.len());
         for field in &collection.fields {
             if let FieldKind::Scalar(scalar) = &field.kind {
                 types.insert(field.name.clone(), *scalar);
