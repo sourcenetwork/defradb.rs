@@ -3,7 +3,7 @@
 //! This module contains operations for refreshing and managing
 //! materialized view caches.
 
-use crate::database::action::{ActionExecutionLease, ViewCleanupCheckpoint};
+use crate::database::action::{ActionExecutionLease, ViewActionOutcome, ViewCleanupCheckpoint};
 use crate::error::{Error, Result};
 use crate::txn::LentTxn;
 #[cfg(not(target_arch = "wasm32"))]
@@ -214,6 +214,7 @@ impl crate::database::DB {
                 .reconcile_view_actions(&actions, &error.to_string())
                 .await
             {
+                Ok(ViewActionOutcome::Busy) => {}
                 Ok(_) => self.finish_view_action_batch(&actions, false).await,
                 Err(action_error) => {
                     tracing::error!(error = %action_error, "view refresh action outcome could not be reconciled")

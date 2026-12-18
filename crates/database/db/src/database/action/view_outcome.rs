@@ -14,6 +14,7 @@ use crate::Result;
 pub(crate) enum ViewActionOutcome {
     Completed,
     Failed,
+    Busy,
 }
 
 impl DB {
@@ -32,6 +33,12 @@ impl DB {
         reason: &str,
         no_attempt: bool,
     ) -> Result<ViewActionOutcome> {
+        if actions
+            .iter()
+            .any(|action| action.claim.overlaps_live_owner())
+        {
+            return Ok(ViewActionOutcome::Busy);
+        }
         match self.any_action_record_exists(actions).await {
             Ok(false) if no_attempt => {
                 return Err(crate::Error::Other(
@@ -39,7 +46,9 @@ impl DB {
                 ));
             }
             Ok(false) => {
-                self.restore_completed_view_actions(actions).await?;
+                if !self.restore_completed_view_actions(actions).await? {
+                    return Ok(ViewActionOutcome::Busy);
+                }
                 return Ok(ViewActionOutcome::Completed);
             }
             Ok(true) => {}
@@ -54,26 +63,29 @@ impl DB {
             .collect::<Vec<_>>();
         let reason = reason.to_owned();
         let bus = self.event_bus().cloned();
-        let failed = self
+        let outcome = self
             .transact_db(move |txn| {
                 let claims = claims.clone();
                 let reason = reason.clone();
                 let bus = bus.clone();
                 Box::pin(async move {
                     let systemstore = txn.systemstore()?;
-                    let mut events = Vec::new();
+                    let mut pending = Vec::new();
                     let mut current_claims = 0;
-                    for (claim, batch) in claims {
-                        let key = &claim.key;
-                        if !claim.owner_is_current(&systemstore).await?
-                            || claim.overlaps_live_owner()
-                        {
+                    for (claim, batch) in &claims {
+                        if claim.overlaps_live_owner() {
+                            return Ok(ReconcileStep::Busy);
+                        }
+                        if !claim.owner_is_current(&systemstore).await? {
                             // A retired refresh never settles the record of the
-                            // replacement that owns this key now, and recovery
-                            // never settles over a live request's lease.
+                            // replacement that owns this key now.
                             continue;
                         }
+                        if claim.overlaps_live_owner() {
+                            return Ok(ReconcileStep::Busy);
+                        }
                         current_claims += 1;
+                        let key = &claim.key;
                         let status = ActionStatusKey::with_subject(
                             key.collection_id.to_string(),
                             key.action,
@@ -82,6 +94,16 @@ impl DB {
                         let Some(raw_status) = systemstore.get(&status.bytes()).await? else {
                             continue;
                         };
+                        pending.push((claim.clone(), *batch, raw_status));
+                    }
+                    // A live owner that appeared while reading keeps every
+                    // claim's record untouched; the batch stays owed.
+                    if claims.iter().any(|(claim, _)| claim.overlaps_live_owner()) {
+                        return Ok(ReconcileStep::Busy);
+                    }
+                    let mut events = Vec::new();
+                    for (claim, batch, raw_status) in pending {
+                        let key = &claim.key;
                         let event_reason = if decode_status(&raw_status) == Some(ActionStatus::ERRORED) {
                             let reason_key = ActionReasonKey::new(key.collection_id.to_string(), key.action, &key.subject);
                             match systemstore.get(&reason_key.bytes()).await? {
@@ -132,46 +154,127 @@ impl DB {
                             }
                         })))?;
                     }
-                    Ok(failed)
+                    Ok(ReconcileStep::Failed(failed))
                 })
             })
             .await?;
-        Ok(if failed {
-            ViewActionOutcome::Failed
-        } else if no_attempt {
-            return Err(crate::Error::Other(
-                "an unattempted view batch is missing its action records".into(),
-            ));
-        } else {
-            self.restore_completed_view_actions(actions).await?;
-            ViewActionOutcome::Completed
-        })
+        match outcome {
+            ReconcileStep::Busy => Ok(ViewActionOutcome::Busy),
+            ReconcileStep::Failed(true) => Ok(ViewActionOutcome::Failed),
+            ReconcileStep::Failed(false) => {
+                if no_attempt {
+                    return Err(crate::Error::Other(
+                        "an unattempted view batch is missing its action records".into(),
+                    ));
+                }
+                if !self.restore_completed_view_actions(actions).await? {
+                    return Ok(ViewActionOutcome::Busy);
+                }
+                Ok(ViewActionOutcome::Completed)
+            }
+        }
     }
 
-    async fn restore_completed_view_actions(&self, actions: &[ActionExecutionLease]) -> Result<()> {
+    async fn restore_completed_view_actions(
+        &self,
+        actions: &[ActionExecutionLease],
+    ) -> Result<bool> {
         let txn = self.new_txn(true).await?;
         let systemstore = txn.systemstore()?;
         let mut current = Vec::new();
+        let mut overlapping = false;
         for action in actions {
-            if action.claim.owner_is_current(&systemstore).await?
-                && !action.claim.overlaps_live_owner()
-            {
+            if action.claim.overlaps_live_owner() {
+                overlapping = true;
+                break;
+            }
+            if action.claim.owner_is_current(&systemstore).await? {
                 current.push(action);
             }
         }
         drop(systemstore);
         txn.discard()?;
+        if overlapping {
+            return Ok(false);
+        }
         if current
             .iter()
             .all(|action| action.claim.delivered(action.view_batch))
         {
-            return Ok(());
+            return Ok(true);
         }
         // An uncertain commit may have lost its cache-publication callback too.
         self.load_collections().await?;
         for action in current {
             self.publish_completed_action(action);
         }
-        Ok(())
+        Ok(true)
+    }
+}
+
+enum ReconcileStep {
+    Busy,
+    Failed(bool),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Action;
+    use storage::RegolithStore;
+
+    /// A live owner's lease keeps reconciliation from settling or acknowledging
+    /// its batch, even when the batch's own unowned claims are otherwise
+    /// current. The durable batch and owner keys stay owed.
+    #[test]
+    fn a_live_owner_keeps_reconcile_busy_and_leaves_the_batch() {
+        workers::block_on(async {
+            let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+            let txn = db.new_txn(false).await.unwrap();
+            db.ensure_persisted_collection_short_id(&txn.systemstore().unwrap(), "view-1")
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+
+            let owned = db
+                .register_action("view-1", Action::REFRESH_DATASTORE)
+                .await
+                .unwrap();
+            let mut recovery = db
+                .resume_action("view-1", Action::REFRESH_DATASTORE, "")
+                .unwrap();
+            let batch = 11u64;
+            let txn = db.new_txn(false).await.unwrap();
+            {
+                let system = txn.systemstore().unwrap();
+                db.stage_view_action_batch(&system, batch, std::slice::from_mut(&mut recovery))
+                    .await
+                    .unwrap();
+            }
+            txn.commit().await.unwrap();
+
+            assert_eq!(
+                db.reconcile_view_action_batch(&[recovery], "interrupted", false)
+                    .await
+                    .unwrap(),
+                ViewActionOutcome::Busy
+            );
+            let actions = db.list_actions().await.unwrap();
+            assert_eq!(actions.len(), 1, "{actions:?}");
+            assert_eq!(actions[0].status, ActionStatus::IN_PROGRESS);
+            let txn = db.new_txn(true).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            let batch_key = [b"/view-outcome/batch/".as_slice(), &batch.to_be_bytes()].concat();
+            assert!(system.get(&batch_key).await.unwrap().is_some());
+            assert!(system
+                .get(b"/view-outcome/owner/view-1")
+                .await
+                .unwrap()
+                .is_some());
+            drop(system);
+            txn.discard().unwrap();
+            drop(owned);
+        })
+        .unwrap();
     }
 }

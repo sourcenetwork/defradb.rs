@@ -474,6 +474,9 @@ impl DB {
                 matches!(current.phase, Phase::NoAttempt),
             )
             .await?;
+        if outcome == ViewActionOutcome::Busy {
+            return Ok(false);
+        }
         let park_cleanup = outcome == ViewActionOutcome::Failed;
         self.acknowledge_view_action_batch(&actions, park_cleanup)
             .await?;

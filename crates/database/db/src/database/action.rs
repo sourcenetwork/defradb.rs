@@ -480,9 +480,12 @@ impl crate::database::DB {
     ) -> Result<ActionExecutionLease> {
         let lease = if action == Action::REFRESH_DATASTORE {
             let txn = self.new_txn(true).await?;
+            let systemstore = txn.systemstore()?;
             let lease = self
-                .claim_refresh(&txn.systemstore()?, collection_id, subject)
+                .claim_refresh(&systemstore, collection_id, subject)
                 .await?;
+            view_recovery::check_view_action_available(&systemstore, collection_id).await?;
+            drop(systemstore);
             txn.discard()?;
             lease
         } else {
