@@ -9,7 +9,6 @@ mod pubsub_raw;
 mod pushlog;
 mod topic_missed;
 
-use blockstore::Blockstore;
 use std::time::Duration;
 
 use super::SyncCoordinator;
@@ -19,9 +18,8 @@ use crate::signing::sign_with_transport;
 use crate::sync::rate_limiter::RateLimitDecision;
 use crate::transport::{P2PTransport, PeerId, TransportEvent};
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     async fn handle_peer_connected(&self, peer_id: PeerId) {
@@ -686,6 +684,7 @@ where
 mod tests {
     use super::*;
     use async_trait::async_trait;
+    use blockstore::Blockstore;
     use blockstore::DefraBlockstore;
     use bytes::Bytes;
     use cid::Cid;

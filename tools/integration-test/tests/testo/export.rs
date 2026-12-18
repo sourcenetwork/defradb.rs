@@ -1,5 +1,5 @@
-use integration_test::actions::AddDoc;
-use integration_test::export::{from_wire, to_wire, v, WireStep};
+use integration_test::actions::{Actions, AddDoc, CutStoreRestoreShort};
+use integration_test::export::{describe, from_wire, to_wire, v, WireStep};
 use integration_test::m;
 use integration_test::scenario::{captures, Common};
 use serde_json::json;
@@ -27,5 +27,24 @@ fn action_exports_in_the_corpus_shape_and_maps_retry_twins() {
     assert_eq!(
         from_wire::<AddDoc>(&wire, &[v("document.create")]).unwrap(),
         built
+    );
+}
+
+/// A store restore cut short exports as a step of its own, which reads back
+/// as the same action, so an exported scenario still marks the store
+/// directory before the node it expects to refuse it starts.
+#[test]
+fn a_store_restore_cut_short_exports_and_reads_back() {
+    let wires = Actions::from(CutStoreRestoreShort::default()).wires();
+    assert_eq!(
+        wires
+            .iter()
+            .map(|wire| wire.op.as_str())
+            .collect::<Vec<_>>(),
+        ["storage.backupRestoreCutShort"]
+    );
+    assert_eq!(
+        describe("storage.backupRestoreCutShort").map(|described| described.type_name),
+        Some("CutStoreRestoreShort")
     );
 }

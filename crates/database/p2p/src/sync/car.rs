@@ -65,15 +65,12 @@ impl CarCollectOutcome {
         self.truncated_by_blocks || self.truncated_by_bytes
     }
 
-    async fn read_block<B>(
+    async fn read_block(
         &mut self,
-        blockstore: &B,
+        blockstore: &dyn Blockstore,
         cid: &Cid,
         remaining: usize,
-    ) -> Result<Option<Bytes>>
-    where
-        B: Blockstore,
-    {
+    ) -> Result<Option<Bytes>> {
         let size = blockstore.get_size(cid).await.map_err(|e| {
             Error::BlockstoreError(format!("failed to get block size {}: {}", cid, e))
         })?;
@@ -212,13 +209,10 @@ pub fn decode_car(data: &[u8]) -> Result<CarContents> {
 }
 
 #[cfg(test)]
-pub async fn collect_dag_blocks_from_roots<B>(
-    blockstore: &B,
+pub async fn collect_dag_blocks_from_roots(
+    blockstore: &dyn Blockstore,
     roots: &[Cid],
-) -> Result<CarCollectOutcome>
-where
-    B: Blockstore,
-{
+) -> Result<CarCollectOutcome> {
     collect_dag_blocks_within(blockstore, roots, None).await
 }
 
@@ -234,14 +228,11 @@ where
 ///
 /// `max_depth` cuts the walk that many links below the roots; breadth-first
 /// order means a block is first reached at its shortest distance from a root.
-pub async fn collect_dag_blocks_within<B>(
-    blockstore: &B,
+pub async fn collect_dag_blocks_within(
+    blockstore: &dyn Blockstore,
     roots: &[Cid],
     max_depth: Option<u32>,
-) -> Result<CarCollectOutcome>
-where
-    B: Blockstore,
-{
+) -> Result<CarCollectOutcome> {
     let mut outcome = CarCollectOutcome::default();
     let mut visited = RapidHashSet::new();
     let mut total_bytes: usize = 0;
@@ -284,10 +275,10 @@ where
 
 /// Collect exact requested blocks under the same limits as the recursive walk,
 /// without walking descendant links.
-pub async fn collect_exact_blocks<B>(blockstore: &B, cids: &[Cid]) -> Result<CarCollectOutcome>
-where
-    B: Blockstore,
-{
+pub async fn collect_exact_blocks(
+    blockstore: &dyn Blockstore,
+    cids: &[Cid],
+) -> Result<CarCollectOutcome> {
     let mut outcome = CarCollectOutcome::default();
     let mut visited = RapidHashSet::new();
     let mut total_bytes: usize = 0;

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::rt::mpsc;
 use crate::rt::time::Instant;
-use blockstore::Blockstore;
+use blockstore::{Blockstore, DynBlockstore};
 use cid::Cid;
 use futures::FutureExt;
 use tracing::{debug, error, info, warn};
@@ -177,7 +177,7 @@ where
     if context.doc_id.is_empty() {
         return poll_fetch_dag_claimed(
             transport,
-            blockstore,
+            DynBlockstore::into_dyn_arc(blockstore),
             event_tx,
             root_cid,
             context,
@@ -213,7 +213,7 @@ where
     }
     let end = poll_fetch_dag_claimed(
         transport,
-        blockstore,
+        DynBlockstore::into_dyn_arc(blockstore),
         event_tx,
         root_cid,
         context,
@@ -227,9 +227,9 @@ where
     end
 }
 
-async fn poll_fetch_dag_claimed<B, T>(
+async fn poll_fetch_dag_claimed<T>(
     transport: T,
-    blockstore: Arc<B>,
+    blockstore: Arc<DynBlockstore>,
     event_tx: mpsc::Sender<SyncEvent>,
     root_cid: Cid,
     mut context: DagFetchContext,
@@ -237,16 +237,16 @@ async fn poll_fetch_dag_claimed<B, T>(
     diagnostics: Arc<SyncDiagnostics>,
 ) -> (FetchTaskEnd, AttemptSample)
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
-    let local = local_missing_links(blockstore.as_ref(), &root_cid, &diagnostics).await;
+    let bs = blockstore.inner().as_ref();
+    let local = local_missing_links(bs, &root_cid, &diagnostics).await;
     if let Some((root_data, missing)) = local.as_ref() {
         if missing.as_ref().is_some_and(Vec::is_empty) {
             emit_dag_ready(&event_tx, root_cid, &context, root_data).await;
             return (FetchTaskEnd::Settled, AttemptSample::Complete);
         }
-        let held = held_below_root(blockstore.as_ref(), root_cid, root_data, context.haves()).await;
+        let held = held_below_root(bs, root_cid, root_data, context.haves()).await;
         context = context.with_held(held);
     }
     // The walk just taken names the whole DAG, so it is the evidence for
@@ -324,7 +324,7 @@ where
         let outcome = loop {
             let local = match opening.take() {
                 Some(local) => local,
-                None => local_missing_links(blockstore.as_ref(), &root_cid, &diagnostics).await,
+                None => local_missing_links(bs, &root_cid, &diagnostics).await,
             };
             let prewalked_missing = match local {
                 Some((root_data, Some(missing))) if missing.is_empty() => {
@@ -368,7 +368,7 @@ where
                 .with_quantum(context.is_clock_owned());
             let outcome = fetch_dag_attempt(
                 &transport,
-                &blockstore,
+                bs,
                 root_cid,
                 &context,
                 &mut state,
@@ -596,16 +596,15 @@ where
 }
 
 /// One full CAR-first + selective-walk attempt over the current provider set.
-async fn fetch_dag_attempt<B, T>(
+async fn fetch_dag_attempt<T>(
     transport: &T,
-    blockstore: &Arc<B>,
+    blockstore: &dyn Blockstore,
     root_cid: Cid,
     context: &DagFetchContext,
     state: &mut ProviderFetchState<'_>,
     car_missing_watch: Option<Vec<Cid>>,
 ) -> FetchAttemptOutcome
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     state.providers.begin_attempt();
@@ -672,7 +671,7 @@ where
             // A failed walk leaves the frontier unknown: the selective walk
             // below reads it again and ends the attempt incomplete.
             let walk = walk_missing_links(
-                blockstore.as_ref(),
+                blockstore,
                 &root_data,
                 state.diagnostics,
                 state.walk_deadline(),
@@ -761,7 +760,7 @@ where
                 };
 
                 let walk = walk_missing_links(
-                    blockstore.as_ref(),
+                    blockstore,
                     &root_data,
                     state.diagnostics,
                     state.walk_deadline(),
@@ -843,7 +842,7 @@ where
         _ => return FetchAttemptOutcome::Incomplete(1, attempt_failures),
     };
     let walk = walk_missing_links(
-        blockstore.as_ref(),
+        blockstore,
         &root_data,
         state.diagnostics,
         state.walk_deadline(),
@@ -871,14 +870,11 @@ where
 }
 
 /// The stored root and its missing links, if the local walk completed.
-async fn local_missing_links<B>(
-    blockstore: &B,
+async fn local_missing_links(
+    blockstore: &dyn Blockstore,
     root_cid: &Cid,
     diagnostics: &SyncDiagnostics,
-) -> Option<(bytes::Bytes, Option<Vec<Cid>>)>
-where
-    B: Blockstore,
-{
+) -> Option<(bytes::Bytes, Option<Vec<Cid>>)> {
     let root_data = blockstore.get(root_cid).await.ok().flatten()?;
     let missing = match find_all_missing_links(blockstore, &root_data, diagnostics).await {
         Ok(missing) => Some(missing),
@@ -900,15 +896,12 @@ where
 ///
 /// Stops at [`MAX_PRESENT_CIDS`]: a longer held, unmerged chain is sent again
 /// below the cap.
-async fn held_below_root<B>(
-    blockstore: &B,
+async fn held_below_root(
+    blockstore: &dyn Blockstore,
     root_cid: Cid,
     root_data: &[u8],
     haves: &[Cid],
-) -> HeldCids
-where
-    B: Blockstore,
-{
+) -> HeldCids {
     let mut held = HeldCids::default();
     let mut seen: rapidhash::RapidHashSet<Cid> = haves.iter().copied().collect();
     seen.insert(root_cid);
@@ -1002,10 +995,7 @@ async fn emit_dag_ready(
     }
 }
 
-async fn count_missing<B>(blockstore: &Arc<B>, cids: &[Cid]) -> usize
-where
-    B: Blockstore,
-{
+async fn count_missing(blockstore: &dyn Blockstore, cids: &[Cid]) -> usize {
     let mut remaining = 0usize;
     for cid in cids {
         if !matches!(blockstore.has(cid).await, Ok(true)) {
@@ -1020,17 +1010,16 @@ where
 /// [`rooted_request`] names; the frontier measures progress. The query is
 /// cancellable and bounded, so an unavailable provider cannot retain a
 /// transport task or monopolize the receiver fetch owner.
-async fn poll_fetch_rooted_provider<B, T>(
+async fn poll_fetch_rooted_provider<T>(
     root_cid: &Cid,
     watch_cids: &[Cid],
     transport: &T,
-    blockstore: &Arc<B>,
+    blockstore: &dyn Blockstore,
     source_peer: &PeerId,
     context: &DagFetchContext,
     depth: ClosureDepth,
 ) -> ProviderWindowOutcome
 where
-    B: Blockstore,
     T: P2PTransport,
 {
     let mut initially_missing = 0usize;
@@ -1045,8 +1034,7 @@ where
     if !context.is_current() {
         return ProviderWindowOutcome::Superseded;
     }
-    let (wants, depth) =
-        rooted_request(blockstore.as_ref(), root_cid, watch_cids, context, depth).await;
+    let (wants, depth) = rooted_request(blockstore, root_cid, watch_cids, context, depth).await;
     if !context.is_current() {
         return ProviderWindowOutcome::Superseded;
     }
@@ -1238,16 +1226,15 @@ fn record_health(
     }
 }
 
-async fn poll_fetch_blocks_rotating<B, T>(
+async fn poll_fetch_blocks_rotating<T>(
     root_cid: &Cid,
     cids: &[Cid],
     transport: &T,
-    blockstore: &Arc<B>,
+    blockstore: &dyn Blockstore,
     state: &mut ProviderFetchState<'_>,
     context: &DagFetchContext,
 ) -> FetchBatchOutcome
 where
-    B: Blockstore,
     T: P2PTransport,
 {
     let mut missing = Vec::new();
@@ -1387,17 +1374,16 @@ where
 /// transport work cannot pile up behind rotation, keep consuming connections
 /// after the fetch's limiter permit is released, or deliver blocks after the
 /// fetch has terminally failed.
-async fn poll_fetch_blocks<B, T>(
+async fn poll_fetch_blocks<T>(
     root_cid: &Cid,
     cids: &[Cid],
     transport: &T,
-    blockstore: &Arc<B>,
+    blockstore: &dyn Blockstore,
     source_peer: &PeerId,
     context: &DagFetchContext,
     depth: ClosureDepth,
 ) -> ProviderWindowOutcome
 where
-    B: Blockstore,
     T: P2PTransport,
 {
     let mut missing = Vec::new();
@@ -1415,8 +1401,7 @@ where
         return ProviderWindowOutcome::Superseded;
     }
 
-    let (wants, depth) =
-        rooted_request(blockstore.as_ref(), root_cid, &missing, context, depth).await;
+    let (wants, depth) = rooted_request(blockstore, root_cid, &missing, context, depth).await;
     if !context.is_current() {
         return ProviderWindowOutcome::Superseded;
     }

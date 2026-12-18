@@ -171,6 +171,21 @@ pub fn storage_background_error_count() -> u64 {
     STORAGE_BACKGROUND_ERRORS.load(Ordering::Relaxed)
 }
 
+static IMPORT_DEFERRALS_FORGOTTEN: AtomicU64 = AtomicU64::new(0);
+
+/// Record a block a peer's merge deferred while a backup import ran that the
+/// node forgot, its list being full: the block stays the import's until a
+/// peer sends it again.
+pub fn record_import_deferral_forgotten() {
+    IMPORT_DEFERRALS_FORGOTTEN.fetch_add(1, Ordering::Relaxed);
+    emit_import_deferral_forgotten();
+}
+
+/// Peer-deferred blocks forgotten while backup imports ran, in this process.
+pub fn import_deferral_forgotten_count() -> u64 {
+    IMPORT_DEFERRALS_FORGOTTEN.load(Ordering::Relaxed)
+}
+
 /// A vector memory budget's current values, for telemetry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VectorMemoryBudgetSnapshot {
@@ -396,11 +411,21 @@ fn emit_retry_exhaustion(_layer: RetryLayer) {}
 fn emit_escaped_conflict(_surface: &'static str) {}
 #[cfg(not(feature = "otlp"))]
 fn emit_storage_background_error(_backend: &'static str, _reason: &'static str) {}
+#[cfg(not(feature = "otlp"))]
+fn emit_import_deferral_forgotten() {}
+
+#[cfg(feature = "otlp")]
+fn emit_import_deferral_forgotten() {
+    with_instruments(|metrics: &Instruments| {
+        metrics.import_deferrals_forgotten.add(1, &[]);
+    });
+}
 
 #[cfg(feature = "otlp")]
 struct Instruments {
     storage_conflicts: Counter<u64>,
     storage_background_errors: Counter<u64>,
+    import_deferrals_forgotten: Counter<u64>,
     storage_events: Counter<u64>,
     storage_event_bytes: Counter<u64>,
     retry_attempts: Counter<u64>,
@@ -461,6 +486,12 @@ pub(crate) fn install(provider: &opentelemetry_sdk::metrics::SdkMeterProvider) -
         storage_background_errors: meter
             .u64_counter("defradb.storage.background.errors")
             .with_description("Failed background storage jobs")
+            .build(),
+        import_deferrals_forgotten: meter
+            .u64_counter("defradb.backup.import.deferrals_forgotten")
+            .with_description(
+                "Peer-deferred blocks a running backup import's list was too full to keep",
+            )
             .build(),
         storage_events: meter
             .u64_counter("defradb.storage.events")

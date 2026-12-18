@@ -135,6 +135,11 @@ pub enum Error {
     #[error("storage error: {0}")]
     Storage(#[from] storage::Error),
 
+    /// `--tx` named for a store backup, which belongs to the node, not to a
+    /// transaction; the same refusal the node's HTTP API gives.
+    #[error("store backups do not run in a transaction")]
+    StoreBackupInTransaction,
+
     #[error("P2P error: {0}")]
     P2P(#[from] p2p::Error),
 
@@ -271,8 +276,35 @@ pub enum Error {
     #[error("operation not permitted whilst development mode is disabled")]
     OperationRequiresDeveloperMode,
 
+    /// `defra.backup.car.import.local_file`: a backup imported into the store
+    /// on this machine, with no node running, refuses what only a node can
+    /// decide or allow.
+    #[error("a local import needs a store on disk, and this node keeps its store in memory")]
+    LocalImportNeedsDisk,
+
+    #[error(
+        "a local import needs the node's document ACP to be local or none: this node's document ACP is {0}"
+    )]
+    LocalImportRemoteAcp(crate::config::AcpDocumentType),
+
+    #[error("the store at {0} is in use: stop the node on it before importing a backup into it")]
+    LocalImportStoreInUse(PathBuf),
+
+    #[error(
+        "a local import into a store whose node access control is enabled needs an identity to write as: name one with --identity, or let `defradb start` give the store a node identity"
+    )]
+    LocalImportNeedsIdentity,
+
+    #[error("{0}")]
+    LocalImport(#[source] db::Error),
+
     #[error("failed to initialize HTTP client: {0}")]
     HttpClientInit(String),
+
+    /// A backup import whose upload went `seconds` without the server taking
+    /// the next piece of the file, or answering once it had them all.
+    #[error("the backup import stalled: the server took nothing for {seconds} s")]
+    ImportStalled { seconds: u64 },
 
     #[error("invalid URL '{0}': {1}")]
     InvalidUrl(String, String),

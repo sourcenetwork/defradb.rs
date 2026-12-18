@@ -22,16 +22,13 @@ use super::closure_depth::ClosureDepth;
 use super::dag_context::DagFetchContext;
 use crate::sync::car::extract_links;
 
-pub(crate) async fn rooted_request<B>(
-    blockstore: &B,
+pub(crate) async fn rooted_request(
+    blockstore: &dyn Blockstore,
     root_cid: &Cid,
     missing: &[Cid],
     context: &DagFetchContext,
     depth: ClosureDepth,
-) -> (Vec<Cid>, ClosureDepth)
-where
-    B: Blockstore,
-{
+) -> (Vec<Cid>, ClosureDepth) {
     let frontier = (missing.to_vec(), depth);
     if context.doc_id.is_empty() {
         return frontier;

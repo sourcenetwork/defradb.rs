@@ -73,7 +73,7 @@ async fn abandon_after_first_marker<F>(
     }
 }
 
-type Mutator = BroadcastMutator<DefraBlockstore, ConnectedPeerTransport>;
+type Mutator = BroadcastMutator<ConnectedPeerTransport>;
 
 struct Node {
     db: Arc<DB>,

@@ -9,16 +9,18 @@ block's content address. Whoever builds those blocks therefore knows the ID
 before anything is written.
 
 Who acts: the creator (a node that signs, or a client that signs its own
-graph), the node that commits, a peer that receives the blocks, the
-store-upgrade re-key of legacy documents, and a backup import.
+graph), the node that commits, a peer that receives the blocks, a backup
+import, and the store-upgrade re-key of legacy documents.
 
 What must never happen: a path commits the document under an ID other than
 the one its creator computed. Each path derives the committed ID from the
-genesis it holds, and this file proves, for the node, client-signed and peer
-paths, which check makes that genesis the creator's; a RED theorem beside
-each shows the ID moving once the check is gone. It shows the two
-exceptions: backup import re-creates the document under a new genesis, so a
-new ID whenever another key signs it, and the store-upgrade re-key moves a legacy document whose stored ID
+genesis it holds, and this file proves, for the node, client-signed, peer and
+backup-import paths, which check makes that genesis the creator's; a RED
+theorem beside each shows the ID moving once the check is gone. A backup
+import is the peer rule with the CID the backup names: the RED beside it is
+the JSON import it replaced, which created each document again and so gave it
+a new ID whenever another key signed it. The one exception is the
+store-upgrade re-key, which moves a legacy document whose stored ID
 is not its genesis's ID to that ID, keeping the old one as an alias. A lens
 migration rewrites field values and never a genesis, so it is no path here.
 It also proves that both kinds of signature reach
@@ -61,8 +63,10 @@ Rust owners:
   stays as an alias).
 * crates/database/db/src/write/autocommit/helpers.rs `register_created_doc`
   (a stored ID is refused, the `get_doc_ref` branch).
-* crates/database/db/src/backup/import.rs (import creates again; the file's ID
-  becomes an alias).
+* crates/building-blocks/car/src/section.rs `verify_block` (a backup import
+  keeps a block only when it hashes to the CID the backup names), and
+  crates/database/db/src/backup/car_import/restore.rs `Restore::block`, which
+  merges it through the merge handler as a peer's block.
 
 Verify: `cd proofs/lean && lake build Cid`. No `sorry`, `admit` or `axiom`.
 -/
@@ -156,23 +160,24 @@ def precommitId (w : World) (k : Key) (n : Nonce) (version : Nat)
   -- `derive_doc_id(genesis_cid)`.
   w.docIdOf (w.addrC (genesis w k n version fields))
 
-/-! ## Backup import re-creates the document -/
+/-! ## RED: an import that creates each document again -/
 
--- Backup import creates the document again on the importing node, with that
--- node's key and nonce, so it builds a new genesis.
-def importedId (w : World) (k' : Key) (n' : Nonce) (version : Nat)
+-- The JSON import that the block backup replaced created each document again
+-- on the importing node, with that node's key and nonce, so it built a new
+-- genesis.
+def recreatedId (w : World) (k' : Key) (n' : Nonce) (version : Nat)
     (fields : List FieldBlock) : DocId :=
   -- A fresh create: its own precomputed ID.
   precommitId w k' n' version fields
 
--- Promise: import keeps the ID only when the importing node's signature is the
--- creator's; with injective addresses, a different composite signature gives a
--- different ID. So import does not preserve identity in general.
-theorem import_is_not_identity_preserving (w : World)
+-- RED: an import that creates the document again keeps the ID only when the
+-- importing node's signature is the creator's; with injective addresses, a
+-- different composite signature gives a different ID.
+theorem recreating_import_moves_id (w : World)
     (hC : Injective w.addrC) (hId : Injective w.docIdOf) (hS : Injective w.addrS)
     (k k' : Key) (n n' : Nonce) (version : Nat) (fields : List FieldBlock)
     (hk : k ≠ k') :
-    importedId w k' n' version fields ≠ precommitId w k n version fields := by
+    recreatedId w k' n' version fields ≠ precommitId w k n version fields := by
   -- Suppose the two IDs were equal.
   intro heq
   -- Equal IDs mean equal genesis addresses.
@@ -474,6 +479,24 @@ theorem peer_without_hash_check_moves_id (w : World)
   -- Two different blocks, two different IDs.
   different_genesis_different_id w hC hId _ _ hr
 
+-- A backup import (`Restore::block`): the reader hands each block over with
+-- the CID the backup names for it, `verify_block` keeps it only when its bytes
+-- hash to that CID, and the merge handler then merges it as it merges a peer's
+-- block, deriving the ID from that CID. So the import is the peer rule, with
+-- `named` for the CID asked for.
+def restoredId (w : World) (named : Address) (read : Composite) : Option DocId :=
+  peerCommitted w named read
+
+-- Promise: whatever a backup import merges for the creator's head is stored
+-- under the creator's ID: the document keeps the ID it had on the exporting
+-- node.
+theorem restore_keeps_the_creators_id (w : World) (k : Key) (n : Nonce) (version : Nat)
+    (fields : List FieldBlock) (read : Composite) (id : DocId)
+    (h : restoredId w (w.addrC (genesis w k n version fields)) read = some id) :
+    id = precommitId w k n version fields :=
+  -- The peer rule, with the backup's CID for the one asked for.
+  peer_commits_creators_id w k n version fields read id h
+
 -- The store-upgrade re-key (definition/migration/shortid.rs
 -- `resolve_legacy_identities`, run by `initialize_migrations` on open): a
 -- legacy document stored under `old` is mapped to the ID of its genesis, and
@@ -493,8 +516,8 @@ theorem rekey_keeps_a_genesis_id (w : World) (k : Key) (n : Nonce) (version : Na
   simp [rekey, precommitId]
 
 -- Promise: a legacy document whose stored ID is not its genesis's ID gets a
--- new primary ID, and its old one becomes an alias. This is the second path,
--- beside backup import, that changes a stored document's ID.
+-- new primary ID, and its old one becomes an alias. This is the one path that
+-- changes a stored document's ID.
 theorem rekey_moves_a_legacy_id (w : World) (old : DocId) (g : Composite)
     (h : old ≠ w.docIdOf (w.addrC g)) :
     (rekey w old g).1 ≠ old ∧ (rekey w old g).2 = some old :=

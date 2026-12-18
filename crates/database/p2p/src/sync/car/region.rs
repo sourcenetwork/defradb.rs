@@ -135,10 +135,11 @@ impl Walk {
         true
     }
 
-    async fn read_wanted<B>(&mut self, blockstore: &B, cid: &Cid) -> Result<Option<Bytes>>
-    where
-        B: Blockstore,
-    {
+    async fn read_wanted(
+        &mut self,
+        blockstore: &dyn Blockstore,
+        cid: &Cid,
+    ) -> Result<Option<Bytes>> {
         let remaining = CAR_MAX_REPLY_BYTES - self.total_bytes;
         let data = self.outcome.read_block(blockstore, cid, remaining).await?;
         if let Some(data) = &data {
@@ -147,10 +148,7 @@ impl Walk {
         Ok(data)
     }
 
-    async fn mark_held<B>(&mut self, blockstore: &B, cid: Cid) -> Result<()>
-    where
-        B: Blockstore,
-    {
+    async fn mark_held(&mut self, blockstore: &dyn Blockstore, cid: Cid) -> Result<()> {
         if let Some(entry) = self.entries.get_mut(&cid) {
             if entry.colour == Colour::Wanted && !entry.popped {
                 if self.wants.contains(&cid) {
@@ -189,10 +187,7 @@ impl Walk {
         Ok(())
     }
 
-    async fn mark_wanted<B>(&mut self, blockstore: &B, cid: Cid) -> Result<()>
-    where
-        B: Blockstore,
-    {
+    async fn mark_wanted(&mut self, blockstore: &dyn Blockstore, cid: Cid) -> Result<()> {
         if self.entries.contains_key(&cid) || self.served.contains(&cid) || !self.room() {
             return Ok(());
         }
@@ -215,10 +210,11 @@ impl Walk {
     }
 
     /// Serve a wanted block's attachments and theirs, never their `heads`.
-    async fn serve_attachments<B>(&mut self, blockstore: &B, roots: Vec<Cid>) -> Result<()>
-    where
-        B: Blockstore,
-    {
+    async fn serve_attachments(
+        &mut self,
+        blockstore: &dyn Blockstore,
+        roots: Vec<Cid>,
+    ) -> Result<()> {
         let mut stack = roots;
         while let Some(cid) = stack.pop() {
             if self.entries.contains_key(&cid) || self.served.contains(&cid) || !self.room() {
@@ -243,16 +239,13 @@ impl Walk {
 /// present block, or with a wanted block that is not a composite, the walk
 /// falls back to [`collect_dag_blocks_within`] with `max_depth`, less the
 /// present blocks.
-pub async fn collect_missing_region<B>(
-    blockstore: &B,
+pub async fn collect_missing_region(
+    blockstore: &dyn Blockstore,
     wants: &[Cid],
     haves: &[Cid],
     present: &[Cid],
     max_depth: Option<u32>,
-) -> Result<CarCollectOutcome>
-where
-    B: Blockstore,
-{
+) -> Result<CarCollectOutcome> {
     let mut walk = Walk {
         present: present.iter().take(MAX_PRESENT_CIDS).copied().collect(),
         ..Walk::default()
@@ -325,15 +318,12 @@ where
 
 /// The depth-cut closure below `wants`, less the blocks the receiver names
 /// present.
-async fn fallback<B>(
-    blockstore: &B,
+async fn fallback(
+    blockstore: &dyn Blockstore,
     wants: &[Cid],
     present: &RapidHashSet<Cid>,
     max_depth: Option<u32>,
-) -> Result<CarCollectOutcome>
-where
-    B: Blockstore,
-{
+) -> Result<CarCollectOutcome> {
     let mut outcome = collect_dag_blocks_within(blockstore, wants, max_depth).await?;
     outcome.blocks.retain(|(cid, _)| !present.contains(cid));
     Ok(outcome)
