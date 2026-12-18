@@ -15,6 +15,11 @@ use super::{Chunk, ChunkConfig, Cutter, TextCutter, UnknownCutter, TEXT_CUTTER};
 /// A cutter built from a field's settings.
 type Factory = dyn Fn(ChunkConfig) -> Arc<dyn Cutter> + Send + Sync;
 
+/// Builds the cutter a field's settings ask for.
+pub trait BuildCutter<C>: Fn(ChunkConfig) -> C + Send + Sync + 'static {}
+
+impl<B, C> BuildCutter<C> for B where B: Fn(ChunkConfig) -> C + Send + Sync + 'static {}
+
 /// Why a set of registrations cannot be the cutters of a node.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RegistryError {
@@ -45,11 +50,9 @@ impl Registration {
     /// Registers the cutters `build` makes under `name`, the name a field
     /// definition writes for them. A cutter that reports another name is
     /// refused by [`Cutters::new`].
-    pub fn new<C>(
-        name: &'static str,
-        build: impl Fn(ChunkConfig) -> C + Send + Sync + 'static,
-    ) -> Self
+    pub fn new<B, C>(name: &'static str, build: B) -> Self
     where
+        B: BuildCutter<C>,
         C: Cutter + 'static,
     {
         Self {

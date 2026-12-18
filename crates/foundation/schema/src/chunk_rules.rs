@@ -154,10 +154,15 @@ fn same_ignoring_rules(left: &[&ChunkedField], right: &[&ChunkedField]) -> bool 
     left.iter().map(unruled).eq(right.iter().map(unruled))
 }
 
+/// Reads one `@chunk` setting off a field.
+trait FieldRule<Value>: Fn(&ChunkedField) -> Value {}
+
+impl<Rule, Value> FieldRule<Value> for Rule where Rule: Fn(&ChunkedField) -> Value {}
+
 /// Whether both sides agree on `rule` for every field, in name order.
 fn same_by<Rule, Value>(left: &[&ChunkedField], right: &[&ChunkedField], rule: Rule) -> bool
 where
-    Rule: Fn(&ChunkedField) -> Value,
+    Rule: FieldRule<Value>,
     Value: PartialEq,
 {
     left.iter()

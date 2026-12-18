@@ -633,12 +633,9 @@ impl NodeBuilder {
     /// name it, naming the cutters it does provide; a later build with the
     /// cutter writes and merges them. Registering two cutters under one name,
     /// or one that reports another name, fails [`build`](Self::build).
-    pub fn with_cutter<C>(
-        mut self,
-        name: &'static str,
-        build: impl Fn(chunk_split::split::ChunkConfig) -> C + Send + Sync + 'static,
-    ) -> Self
+    pub fn with_cutter<B, C>(mut self, name: &'static str, build: B) -> Self
     where
+        B: chunk_split::split::BuildCutter<C>,
         C: chunk_split::split::Cutter + 'static,
     {
         self.cutters

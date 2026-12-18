@@ -28,7 +28,7 @@ pub use atoms::{cut_sentences, cut_words};
 pub use cutter::{Cutter, TextCutter, UnknownCutter, TEXT_CUTTER};
 pub use overlap::REPEAT_SHARE;
 pub use paragraphs::{paragraphs, Para};
-pub use registry::{Cut, Cutters, Registration, RegistryError};
+pub use registry::{BuildCutter, Cut, Cutters, Registration, RegistryError};
 pub use segments::{fence_before, segments, units, Unit, SEGMENT_CHUNKS};
 pub use version::{SplitterVersion, UnknownSplitterVersion};
 
