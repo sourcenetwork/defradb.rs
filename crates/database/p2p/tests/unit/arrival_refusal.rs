@@ -38,10 +38,7 @@ impl ReceiveGate for SignedOnly {
     }
 }
 
-fn coordinator(
-    refuses: bool,
-    peer_state: Arc<PeerStateTracker>,
-) -> SyncCoordinator<TestBlockstore, NoopTransport> {
+fn coordinator(refuses: bool, peer_state: Arc<PeerStateTracker>) -> SyncCoordinator<NoopTransport> {
     let (coordinator, _events) = create_test_coordinator(
         AccessMode::Open,
         Arc::new(ReplicatorRegistry::new()),
@@ -77,14 +74,11 @@ fn two_stream(cid: Cid, block: Vec<u8>) -> TransportEvent<usize> {
     }
 }
 
-async fn refused_count(coordinator: &SyncCoordinator<TestBlockstore, NoopTransport>) -> u64 {
+async fn refused_count(coordinator: &SyncCoordinator<NoopTransport>) -> u64 {
     coordinator.sync_status().await.unsigned_documents_refused
 }
 
-async fn kept_nothing(
-    coordinator: &SyncCoordinator<TestBlockstore, NoopTransport>,
-    head: &Cid,
-) -> bool {
+async fn kept_nothing(coordinator: &SyncCoordinator<NoopTransport>, head: &Cid) -> bool {
     !coordinator.manager().blockstore().has(head).await.unwrap()
         && coordinator.manager().pending_dag_snapshot(head).is_none()
 }

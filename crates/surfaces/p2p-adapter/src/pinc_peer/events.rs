@@ -18,9 +18,9 @@ type Events =
 /// management traffic is served here; everything else goes to the
 /// coordinator.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn spawn_event_handler<B>(
+pub(super) fn spawn_event_handler(
     events: Events,
-    coordinator: Arc<PincSyncCoordinator<B>>,
+    coordinator: Arc<PincSyncCoordinator>,
     store: Arc<storage::DynStore>,
     retry_peers: storage::stores::Peerstore,
     event_bus: Arc<dyn events::Bus>,
@@ -29,10 +29,7 @@ pub(super) fn spawn_event_handler<B>(
     manage_hooks: ManageHooksCell,
     se_correlator: p2p::SeQueryCorrelator,
     edge: &edge::Edge,
-) -> edge::Service
-where
-    B: blockstore::Blockstore + 'static,
-{
+) -> edge::Service {
     edge.spawn_service(async move {
         let dispatcher = Arc::clone(&coordinator);
         dispatcher

@@ -17,7 +17,6 @@ mod pooled_repusher;
 pub use pooled_repusher::pooled_se_repusher;
 
 use async_trait::async_trait;
-use blockstore::Blockstore;
 use defra_core::RequestContext;
 use document::{DocID, Document};
 use kovan::Atom;
@@ -137,24 +136,22 @@ pub trait SeArtifactRepusher: defra_core::thread_bounds::MaybeSendSync {
 /// registered synchronously after commit; a terminal registration failure is
 /// returned in the mutation's broadcast status. Gossip delivery then runs in a
 /// coordinator-owned background task.
-pub struct BroadcastMutator<B, T>
+pub struct BroadcastMutator<T>
 where
-    B: Blockstore,
     T: P2PTransport,
 {
     inner: AutoCommitMutator,
-    sync: Arc<SyncCoordinator<B, T>>,
+    sync: Arc<SyncCoordinator<T>>,
     db: Arc<DB>,
     se_options: Atom<BroadcastSeOptions>,
 }
 
-impl<B, T> BroadcastMutator<B, T>
+impl<T> BroadcastMutator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// Create a new broadcast-enabled mutator.
-    pub fn new(db: Arc<DB>, sync: Arc<SyncCoordinator<B, T>>) -> Self {
+    pub fn new(db: Arc<DB>, sync: Arc<SyncCoordinator<T>>) -> Self {
         Self {
             inner: AutoCommitMutator::new(db.clone()),
             sync,
@@ -247,9 +244,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B, T> SeArtifactRepusher for BroadcastMutator<B, T>
+impl<T> SeArtifactRepusher for BroadcastMutator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     async fn regenerate_and_push_se_artifacts(&self, collection_id: &str, doc_id: &str) {
@@ -322,9 +318,8 @@ where
     }
 }
 
-impl<B, T> BroadcastMutator<B, T>
+impl<T> BroadcastMutator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// Registers one write's heads: its own, its branchable collection's, then
@@ -581,9 +576,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B, T> DocMutator for BroadcastMutator<B, T>
+impl<T> DocMutator for BroadcastMutator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     fn crdts(&self) -> crdt::Crdts {

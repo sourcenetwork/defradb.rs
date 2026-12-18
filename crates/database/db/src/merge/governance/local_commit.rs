@@ -30,17 +30,11 @@ pub trait LocalCommitRelease: MaybeSendSync {
 
 /// [`LocalCommitRelease`] backed by the node's merge handler, which owns the
 /// deferred index. Held weakly: the handler holds the database that holds this.
-pub(crate) struct HandlerRelease<B>
-where
-    B: blockstore::Blockstore,
-{
-    handler: Weak<DbMergeHandler<B>>,
+pub(crate) struct HandlerRelease {
+    handler: Weak<DbMergeHandler>,
 }
 
-impl<B> LocalCommitRelease for HandlerRelease<B>
-where
-    B: blockstore::Blockstore + MaybeSendSync + 'static,
-{
+impl LocalCommitRelease for HandlerRelease {
     fn committed(&self, cid: Cid, block_data: Bytes) {
         let Some(handler) = self.handler.upgrade() else {
             return;
@@ -71,10 +65,7 @@ where
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore + MaybeSendSync + 'static,
-{
+impl DbMergeHandler {
     /// Release deferred composites awaiting what this node's own writes
     /// create, not only what merges into it.
     pub fn install_local_commit_release(self: &Arc<Self>) {
