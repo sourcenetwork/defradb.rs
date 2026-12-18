@@ -312,7 +312,7 @@ async fn rate_limited_head_hint_is_nacked_once_for_durable_redrive() {
     );
 
     let outcome = send_head_hint_via_transport(
-        &transport,
+        &crate::transport::DynTransport::from_transport(transport.clone()),
         &peer_id,
         (cid1, request),
         Duration::from_secs(1),
@@ -351,7 +351,7 @@ async fn head_hint_stops_immediately_on_capacity_nack_and_parks_the_peer() {
     );
 
     let outcome = send_head_hint_via_transport(
-        &transport,
+        &crate::transport::DynTransport::from_transport(transport.clone()),
         &peer_id,
         (cid1, request),
         Duration::from_secs(1),
@@ -386,7 +386,7 @@ async fn head_hint_timeout_is_terminal_for_the_live_attempt() {
     );
 
     let any_failed = send_head_hint_via_transport(
-        &transport,
+        &crate::transport::DynTransport::from_transport(transport.clone()),
         &peer_id,
         (cid1, request),
         Duration::from_millis(1),

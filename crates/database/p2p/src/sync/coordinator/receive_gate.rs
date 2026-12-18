@@ -12,7 +12,6 @@ use super::SyncCoordinator;
 use crate::error::Error;
 use crate::message::PushLogBroadcast;
 use crate::sync::receive_gate::{ArrivalRefusal, CarBlocks, GateBlocks, SharedReceiveGate};
-use crate::transport::P2PTransport;
 
 /// Blocks this node already stores.
 struct StoredBlocks<'a>(&'a dyn Blockstore);
@@ -25,10 +24,7 @@ impl GateBlocks for StoredBlocks<'_> {
     }
 }
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Check every pushed document with `gate` before its blocks are fetched
     /// or stored. The merge keeps its own check as the backstop.
     pub fn set_receive_gate(&self, gate: SharedReceiveGate) {

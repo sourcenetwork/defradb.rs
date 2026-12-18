@@ -34,7 +34,6 @@ use super::{SyncCoordinator, SyncShutdownHandle};
 use crate::error::{Error, Result};
 use crate::sync::broadcaster::Broadcaster;
 use crate::sync::collection_store::P2PCollectionStorage;
-use crate::transport::P2PTransport;
 
 const MAX_CONCURRENT_COLLECTION_SUBSCRIPTIONS: usize = 16;
 const COLLECTION_SUBSCRIPTION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -44,18 +43,12 @@ type CollectionSet = HopscotchMap<String, (), RandomState>;
 
 /// Collection topic subscriptions: the durable desired set and the live
 /// topics.
-pub(super) struct CollectionSubscriptions<T>
-where
-    T: P2PTransport,
-{
-    shared: Arc<Shared<T>>,
+pub(super) struct CollectionSubscriptions {
+    shared: Arc<Shared>,
 }
 
 /// What the subscription calls and the reconcilers share.
-struct Shared<T>
-where
-    T: P2PTransport,
-{
+struct Shared {
     /// The desired set.
     store: Arc<dyn P2PCollectionStorage>,
     /// Topics whose transport installation succeeded and that were not
@@ -63,7 +56,7 @@ where
     live: CollectionSet,
     /// Collections whose reconciler runs.
     reconciling: CollectionSet,
-    broadcaster: Broadcaster<T>,
+    broadcaster: Broadcaster,
     shutdown: SyncShutdownHandle,
 }
 
@@ -92,24 +85,21 @@ impl TopicChange {
     }
 }
 
-impl<T> CollectionSubscriptions<T>
-where
-    T: P2PTransport,
-{
+impl CollectionSubscriptions {
     pub(super) fn new(
         store: Arc<dyn P2PCollectionStorage>,
-        broadcaster: Broadcaster<T>,
+        broadcaster: Broadcaster,
         shutdown: SyncShutdownHandle,
     ) -> Self {
-        Self {
-            shared: Arc::new(Shared {
-                store,
-                live: HopscotchMap::with_hasher(RandomState::default()),
-                reconciling: HopscotchMap::with_hasher(RandomState::default()),
-                broadcaster,
-                shutdown,
-            }),
-        }
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let shared = Arc::new(Shared {
+            store,
+            live: HopscotchMap::with_hasher(RandomState::default()),
+            reconciling: HopscotchMap::with_hasher(RandomState::default()),
+            broadcaster,
+            shutdown,
+        });
+        Self { shared }
     }
 
     /// Whether this node has joined the collection's topic.
@@ -211,10 +201,7 @@ where
     }
 }
 
-impl<T> Shared<T>
-where
-    T: P2PTransport,
-{
+impl Shared {
     /// Applies `change` to every topic, a bounded number at a time, then
     /// checks each against the desired state. Returns how many the transport
     /// changed and the first failure.
@@ -322,10 +309,7 @@ fn distinct(collection_ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Subscribe to a collection for sync.
     pub async fn subscribe_collection(&self, collection_id: &str) -> Result<bool> {
         let subscribed = self

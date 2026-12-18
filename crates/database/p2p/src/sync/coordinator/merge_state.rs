@@ -6,12 +6,8 @@ use cid::Cid;
 
 use super::SyncCoordinator;
 use crate::error::Result;
-use crate::transport::P2PTransport;
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Mark a block as merged.
     pub async fn mark_as_merged(&self, cid: &Cid) -> Result<()> {
         self.manager.mark_as_merged(cid).await
