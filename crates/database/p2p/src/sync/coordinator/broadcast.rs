@@ -5,7 +5,6 @@
 //! sends. Admission happens before any task is spawned or payload captured,
 //! so outbound resident state stays bounded under sustained writes (#1099).
 
-use blockstore::Blockstore;
 use bytes::Bytes;
 use cid::Cid;
 use serde_json::Value as JsonValue;
@@ -32,11 +31,7 @@ struct PendingPush {
     decided_in: String,
 }
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     async fn list_replicators_for_push(&self) -> Result<Vec<crate::replicator::ReplicatorInfo>> {
         if self.runtime.shutdown.is_shutting_down() {
             return Err(crate::error::Error::DurableHeadMarker(
@@ -141,7 +136,7 @@ where
     ) -> Result<BroadcastResult> {
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
         let mut broadcast =
-            Broadcaster::<T>::create_broadcast(cid, block, doc_id, collection_id, creator);
+            Broadcaster::create_broadcast(cid, block, doc_id, collection_id, creator);
         // Carry and sign the publisher so a receiver authenticates the DAG
         // owner however the hint reached it: a receiver connected to the
         // owner recovers from it, and one that is not rejects the hint.

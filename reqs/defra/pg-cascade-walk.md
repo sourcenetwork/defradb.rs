@@ -15,4 +15,4 @@ If an autocommit cascade encounters a write conflict at commit, it returns `XX00
 
 A discovery error returns `XX000` with the query error before deleting any rows. A child deletion error stops the walk and returns `XX000` with `CASCADE delete on <table> failed after the root DELETE succeeded: <error>`. Success here means the root was staged, not committed.
 
-In an explicit transaction, a child deletion error leaves earlier deletions staged. Issue `ROLLBACK` to undo them. `COMMIT` can still persist those deletions after the error.
+In an explicit transaction, an error during discovery or the root `DELETE` aborts the block (`ReadyForQuery` status `E`), as does a failed upsert batch. Only a child deletion error leaves earlier deletions staged and the transaction usable. In that case, unlike PostgreSQL, the listener reports `T` (in transaction). The caller can inspect the staged deletions, issue `ROLLBACK` to undo them, or persist them with `COMMIT`.

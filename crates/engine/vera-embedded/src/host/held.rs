@@ -19,9 +19,8 @@ use vera_node::EmbeddedNode;
 
 use super::HostDevice;
 
-/// A watch on one node: a future that borrows it. The node's own watches
-/// are not `Send`, so neither is this.
-pub(super) type Watch<'node, T> = Pin<Box<dyn Future<Output = T> + 'node>>;
+/// A watch on one node: a future that borrows it.
+pub(super) type Watch<'node, T> = Pin<Box<dyn Future<Output = T> + Send + 'node>>;
 
 pub(super) trait WatchNode<T>:
     for<'node> Fn(&'node EmbeddedNode, &'node HostDevice) -> Watch<'node, T>

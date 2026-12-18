@@ -5,7 +5,7 @@
 -- comments are outside this model.
 -- Rust: crates/database/pg-compat/src/bridge/params.rs is_abort_transaction,
 -- is_transaction_control; crates/database/pg-compat/src/bridge/mod.rs
--- sql_to_graphql_typed.
+-- parse_statement.
 namespace PgAbort
 
 -- The token forms that matter to the ABORT decision.

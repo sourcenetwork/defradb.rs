@@ -1,4 +1,4 @@
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use crate::{P2PError, P2PResult};
 
 /// Set status on whatever incarnation currently owns the peer, reading,
 /// deciding and writing in one peerstore transaction.

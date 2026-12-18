@@ -148,6 +148,9 @@ mod tests {
 
     use super::*;
 
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     #[test]
     fn the_record_limits_are_sized_for_the_hybrid_identity() {
         use pinc_connect::record::{self, RecordFields, MAX_ADDRS, MAX_RECORD_LEN};

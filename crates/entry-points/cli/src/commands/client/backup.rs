@@ -6,7 +6,7 @@ use clap::{Args, Subcommand};
 
 use super::http_client::HttpClient;
 use super::{validate_identifier, ClientContext};
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// Manage database backups
 #[derive(Args, Debug)]
@@ -21,27 +21,44 @@ pub struct BackupArgs {
 pub enum BackupCommand {
     /// Export database to a file
     Export(BackupExportArgs),
-    /// Import database from a file
+    /// Import a block backup from a file
     Import(BackupImportArgs),
 }
 
 /// Arguments for backup export command
+///
+/// Writes a block backup: every document of the chosen collections with its
+/// whole history, their definitions, policies and relationships, as a
+/// zstd-compressed CAR. The file is written to `<FILE>.temp` and renamed
+/// once whole, so a failed export leaves no file. Check one with
+/// `defradb backup verify`.
 #[derive(Args, Debug)]
 pub struct BackupExportArgs {
     /// Output file path for the backup
     #[arg(value_name = "FILE")]
     pub file: PathBuf,
 
-    /// Collection(s) to export (can be specified multiple times)
+    /// Collection(s) to export (can be specified multiple times); a
+    /// collection's chunk collections come with it. Every collection when
+    /// none is named.
     #[arg(long, short = 'c')]
     pub collections: Vec<String>,
 
-    /// Pretty print the JSON output
+    /// Write encrypted documents' keys into the backup, in plaintext. An
+    /// export that reaches an encrypted document is refused without it.
     #[arg(long)]
-    pub pretty: bool,
+    pub include_keys: bool,
 }
 
 /// Arguments for backup import command
+///
+/// Restores a block backup written by `defradb backup export`: its
+/// collections, policies, documents with their whole history, and
+/// relationships. The file streams to the node as it is read, with no time
+/// limit on the whole import; it fails if the node takes nothing for two
+/// minutes. A damaged file fails at its first bad block, leaving what came
+/// before it imported; importing the file again finishes it. A node with a
+/// `max_backup_size` refuses a larger file before it restores anything.
 #[derive(Args, Debug)]
 pub struct BackupImportArgs {
     /// Input file path for the backup to restore
@@ -71,20 +88,9 @@ impl BackupExportArgs {
             .with_auth_token(ctx.auth_token.clone())
             .with_verbose(ctx.verbose);
 
-        let collections = if self.collections.is_empty() {
-            None
-        } else {
-            Some(self.collections.as_slice())
-        };
-
-        let data = client.backup_export(collections, self.pretty).await?;
-
-        nuclei::fs::write(&self.file, &data)
-            .await
-            .map_err(|e| Error::CreateFile {
-                path: self.file.clone(),
-                source: e,
-            })?;
+        client
+            .backup_export(&self.file, &self.collections, self.include_keys)
+            .await?;
 
         println!("Backup exported to: {}", self.file.display());
         Ok(())
@@ -94,18 +100,11 @@ impl BackupExportArgs {
 impl BackupImportArgs {
     /// Execute the backup import command
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
-        let data = nuclei::fs::read_to_string(&self.file)
-            .await
-            .map_err(|e| Error::OpenFile {
-                path: self.file.clone(),
-                source: e,
-            })?;
-
         let client = HttpClient::new(&ctx.url, &ctx.edge)?
             .with_auth_token(ctx.auth_token.clone())
             .with_verbose(ctx.verbose);
 
-        client.backup_import(&data).await?;
+        client.backup_import(&self.file).await?;
 
         println!("Backup imported from: {}", self.file.display());
         Ok(())
