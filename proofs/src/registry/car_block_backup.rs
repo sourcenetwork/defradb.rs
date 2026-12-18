@@ -46,6 +46,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "CAR block backup",
+        name: "INV_NoGrantOnRecreated / INV_LiveDocumentKeepsGrant: a purge clears a document's backup creation marks, so an unchanged incremental restores no relationship on a document recreated under the same DocID, while a live document the chain created keeps its grant",
+        axis: Tla,
+        anchor: "crates/database/db/src/collection/ops/purge.rs purge_rows, invalidate_created_marks, genesis_cid; crates/database/db/src/backup/car_import/state.rs store_relationships, created; crates/database/db/src/backup/car_import/restore.rs Restore::created, Restore::purge; crates/database/db/src/backup/car_import/record.rs genesis_mark, doc_mark",
+        model_ref: "MC_BackupCreatedMarks_{Green,Red_KeepStaleMarks}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/car_incremental.rs an_unchanged_incremental_does_not_restore_a_grant_on_a_recreated_document, a_chain_over_a_private_document_imports_with_its_relationships",
+    },
+    Property {
+        family: "CAR block backup",
         name: "INV_RestoredIsState / INV_NoInventedHead: a file holds an entry only for the documents it changed, an incremental names a purged document with an empty-head purge entry distinct from no entry, and a chain's state for a document is the last entry for it along its files checked against an independent source state, so an unchanged document is the chain's and an incremental's size follows the change, not the store, while a writer omitting the purge entry leaves the old head restored",
         axis: Tla,
         anchor: "crates/database/db/src/backup/car_export/chain.rs Merge, ChainView, check; crates/database/db/src/backup/car_export/run.rs write_documents, write_collections; crates/database/db/src/backup/car_export/compact.rs gather; crates/database/db/src/backup/car_import/restore.rs Restore::record, Restore::purge, Restore::created",
