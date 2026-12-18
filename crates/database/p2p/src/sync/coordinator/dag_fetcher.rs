@@ -28,8 +28,9 @@ use super::fetch_logs::{log_exhausted, log_no_progress_batch, log_retry};
 use super::provider_health::ProviderHealth;
 use super::rooted_request::rooted_request;
 use super::DagFetchLimiter;
+use crate::message::HeldCids;
 use crate::sync::arbitration::AttemptSample;
-use crate::sync::car::MAX_HAVE_CIDS;
+use crate::sync::car::{extract_links, MAX_HAVE_CIDS, MAX_PRESENT_CIDS};
 use crate::sync::manager::links::{
     find_all_missing_links, frontier_or_unknown, walk_missing_links, WalkEnd,
 };
@@ -152,12 +153,16 @@ pub(crate) enum FetchTaskEnd {
 /// busy, and waits for a global permit after reserving the peer. Every issued transport query is
 /// reaped via `cancel_sync` at the end of its poll window, so releasing a permit
 /// never leaves stalled fetch work running in the transport.
+///
+/// A document's fetches run one at a time (see [`super::doc_claim`]): a root
+/// waits, without its peer permit, for the running fetch of its document, then
+/// names the roots that fetch completed as haves.
 pub async fn poll_fetch_dag<B, T>(
     transport: T,
     blockstore: Arc<B>,
     event_tx: mpsc::Sender<SyncEvent>,
     root_cid: Cid,
-    context: DagFetchContext,
+    mut context: DagFetchContext,
     limiter: DagFetchLimiter,
     diagnostics: Arc<SyncDiagnostics>,
 ) -> (FetchTaskEnd, AttemptSample)
@@ -165,7 +170,48 @@ where
     B: Blockstore + 'static,
     T: P2PTransport,
 {
-    poll_fetch_dag_erased(
+    // Local work and the document claim must not hold the source peer's
+    // reservation or a global fetch permit: a slow disk walk or a queued root
+    // would otherwise delay every other root from that peer.
+    drop(context.take_peer_permit());
+    if context.doc_id.is_empty() {
+        return poll_fetch_dag_claimed(
+            transport,
+            DynBlockstore::into_dyn_arc(blockstore),
+            event_tx,
+            root_cid,
+            context,
+            limiter,
+            diagnostics,
+        )
+        .await;
+    }
+    let Some(mut claim) = limiter
+        .claim_doc(&context.collection_id, &context.doc_id, &diagnostics)
+        .await
+    else {
+        return (FetchTaskEnd::Settled, AttemptSample::Skipped);
+    };
+    if !context.is_current() {
+        debug!(
+            root_cid = %root_cid,
+            doc_id = %context.doc_id,
+            collection_id = %context.collection_id,
+            "Stopping fetch for superseded sender/scope head"
+        );
+        return (FetchTaskEnd::Settled, AttemptSample::Skipped);
+    }
+    if !claim.handed().is_empty() {
+        let mut haves = claim.handed().to_vec();
+        for have in context.haves() {
+            if !haves.contains(have) {
+                haves.push(*have);
+            }
+        }
+        haves.truncate(MAX_HAVE_CIDS);
+        context = context.with_haves(haves);
+    }
+    let end = poll_fetch_dag_claimed(
         transport,
         DynBlockstore::into_dyn_arc(blockstore),
         event_tx,
@@ -174,10 +220,14 @@ where
         limiter,
         diagnostics,
     )
-    .await
+    .await;
+    if matches!(end.1, AttemptSample::Complete) {
+        claim.completed(root_cid);
+    }
+    end
 }
 
-async fn poll_fetch_dag_erased<T>(
+async fn poll_fetch_dag_claimed<T>(
     transport: T,
     blockstore: Arc<DynBlockstore>,
     event_tx: mpsc::Sender<SyncEvent>,
@@ -189,10 +239,6 @@ async fn poll_fetch_dag_erased<T>(
 where
     T: P2PTransport,
 {
-    // Local work decides what the first network attempt asks for. It must not
-    // hold the source peer's reservation or a global fetch permit: a slow disk
-    // walk would otherwise delay every other root from that peer.
-    drop(context.take_peer_permit());
     let bs = blockstore.inner().as_ref();
     let local = local_missing_links(bs, &root_cid, &diagnostics).await;
     if let Some((root_data, missing)) = local.as_ref() {
@@ -200,8 +246,8 @@ where
             emit_dag_ready(&event_tx, root_cid, &context, root_data).await;
             return (FetchTaskEnd::Settled, AttemptSample::Complete);
         }
-        let haves = root_haves(bs, root_data, context.haves()).await;
-        context = context.with_haves(haves);
+        let held = held_below_root(bs, root_cid, root_data, context.haves()).await;
+        context = context.with_held(held);
     }
     // The walk just taken names the whole DAG, so it is the evidence for
     // providers outside the resident window — one walk serves discovery and
@@ -590,6 +636,9 @@ where
     } else {
         ProviderWindowOutcome::SendFailed
     };
+    if rooted_outcome == ProviderWindowOutcome::Superseded {
+        return FetchAttemptOutcome::Incomplete(0, FetchFailures::default());
+    }
     let mut selective_frontier = if rooted_asked {
         None
     } else {
@@ -650,6 +699,9 @@ where
             }
         }
     }
+    if !context.is_current() {
+        return FetchAttemptOutcome::Incomplete(0, FetchFailures::default());
+    }
 
     // Fallback fetch: fetch the root block first so we can enumerate missing links.
     let root_was_missing = !matches!(blockstore.has(&root_cid).await, Ok(true));
@@ -690,6 +742,9 @@ where
     let mut unservable = false;
     let mut attempt_failures = FetchFailures::default();
     for iteration in 0..MAX_DAG_WALK_ITERATIONS {
+        if !context.is_current() {
+            break;
+        }
         if iteration > 0 && state.quantum_spent() {
             return FetchAttemptOutcome::Preempted;
         }
@@ -736,6 +791,9 @@ where
 
         let mut made_progress = false;
         for batch in missing.chunks(SELECTIVE_FETCH_BATCH_SIZE) {
+            if !context.is_current() {
+                break;
+            }
             if made_progress && state.quantum_spent() {
                 return FetchAttemptOutcome::Preempted;
             }
@@ -775,7 +833,10 @@ where
         state.depth.widen();
     }
 
-    // Verify DAG is complete
+    // Verify DAG is complete. A fetch that was superseded while its issued
+    // response was draining still completes if that response held everything
+    // it was missing; its root is then recorded as a have for the next fetch
+    // of the document instead of being requested again.
     let root_data = match blockstore.get(&root_cid).await {
         Ok(Some(data)) => data,
         _ => return FetchAttemptOutcome::Incomplete(1, attempt_failures),
@@ -799,6 +860,8 @@ where
     if remaining.is_empty() {
         info!(root_cid = %root_cid, doc_id = %context.doc_id, "DAG fetch complete");
         FetchAttemptOutcome::Complete(root_data)
+    } else if !context.is_current() {
+        FetchAttemptOutcome::Incomplete(0, FetchFailures::default())
     } else if unservable {
         FetchAttemptOutcome::Unservable
     } else {
@@ -824,29 +887,76 @@ async fn local_missing_links(
     Some((root_data, missing))
 }
 
-/// The haves for a root this node already holds: the root's merged heads
-/// first, then `haves`, up to [`MAX_HAVE_CIDS`]. The root's heads are where
-/// its missing history meets what is held here, so naming them keeps a
-/// provider from re-sending history below a fork deeper than `haves` reach.
-async fn root_haves(blockstore: &dyn Blockstore, root_data: &[u8], haves: &[Cid]) -> Vec<Cid> {
-    let mut named = Vec::with_capacity(MAX_HAVE_CIDS);
-    if let Ok(block) = defra_core::Block::from_dag_cbor(root_data) {
-        for head in block.heads.unwrap_or_default() {
-            if named.len() >= MAX_HAVE_CIDS {
-                break;
+/// What this node names as held for a root it holds without its whole
+/// history. Walking the spine down from the root, a merged composite or one
+/// of `haves` is a have, where the missing history meets what is held here;
+/// every other held composite, the root first, is present, with the held
+/// blocks of its own update. A provider then walks through the present
+/// blocks without sending them, and leaves out the haves' closures.
+///
+/// Stops at [`MAX_PRESENT_CIDS`]: a longer held, unmerged chain is sent again
+/// below the cap.
+async fn held_below_root(
+    blockstore: &dyn Blockstore,
+    root_cid: Cid,
+    root_data: &[u8],
+    haves: &[Cid],
+) -> HeldCids {
+    let mut held = HeldCids::default();
+    let mut seen: rapidhash::RapidHashSet<Cid> = haves.iter().copied().collect();
+    seen.insert(root_cid);
+    let mut spine = vec![(root_cid, root_data.to_vec())];
+    while let Some((cid, data)) = spine.pop() {
+        let Ok(block) = defra_core::Block::from_dag_cbor(&data) else {
+            continue;
+        };
+        if !matches!(block.delta, defra_core::CrdtDelta::Composite(_)) {
+            continue;
+        }
+        held.present.push(cid);
+        let heads = block.heads.unwrap_or_default();
+        let mut update: Vec<Cid> = extract_links(&data)
+            .into_iter()
+            .filter(|link| !heads.contains(link))
+            .collect();
+        while let Some(link) = update.pop() {
+            if held.present.len() >= MAX_PRESENT_CIDS || !seen.insert(link) {
+                continue;
+            }
+            if let Ok(Some(data)) = blockstore.get(&link).await {
+                held.present.push(link);
+                let link_heads = defra_core::Block::from_dag_cbor(&data)
+                    .ok()
+                    .and_then(|block| block.heads)
+                    .unwrap_or_default();
+                update.extend(
+                    extract_links(&data)
+                        .into_iter()
+                        .filter(|cid| !link_heads.contains(cid)),
+                );
+            }
+        }
+        for head in heads {
+            if !seen.insert(head) {
+                continue;
             }
             if matches!(blockstore.is_merged(&head).await, Ok(true)) {
-                named.push(head);
+                held.haves.push(head);
+            } else if held.present.len() < MAX_PRESENT_CIDS {
+                if let Ok(Some(data)) = blockstore.get(&head).await {
+                    spine.push((head, data.to_vec()));
+                }
             }
         }
     }
     for have in haves {
-        if !named.contains(have) {
-            named.push(*have);
+        if !held.haves.contains(have) {
+            held.haves.push(*have);
         }
     }
-    named.truncate(MAX_HAVE_CIDS);
-    named
+    held.haves.truncate(MAX_HAVE_CIDS);
+    held.present.truncate(MAX_PRESENT_CIDS);
+    held
 }
 
 /// A shed attempt with no delivery proves saturation, not an unfetchable DAG:
@@ -921,14 +1031,20 @@ where
     if initially_missing == 0 {
         return ProviderWindowOutcome::Complete;
     }
+    if !context.is_current() {
+        return ProviderWindowOutcome::Superseded;
+    }
     let (wants, depth) = rooted_request(blockstore, root_cid, watch_cids, context, depth).await;
+    if !context.is_current() {
+        return ProviderWindowOutcome::Superseded;
+    }
     let query_id = match transport
         .sync_blocks_within(
             *root_cid,
             vec![source_peer.clone()],
             wants,
             depth.get(),
-            context.haves().to_vec(),
+            context.held(),
         )
         .await
     {
@@ -947,7 +1063,11 @@ where
     let mut ended_early = None;
     let mut deferred = false;
     let mut size_limit = None;
-    while start.elapsed() < timeout && context.is_current() {
+    // A response whose request was already sent is drained even after the
+    // pending root is superseded: its blocks are what the next root of the
+    // document would otherwise ask for again. The window outcome is reported
+    // as superseded below, so no fallback request is issued.
+    while start.elapsed() < timeout {
         let mut remaining = 0usize;
         for cid in watch_cids {
             if !matches!(blockstore.has(cid).await, Ok(true)) {
@@ -1014,6 +1134,9 @@ where
     context.cancel_block_sync_tracking(query_id);
     if let Err(error) = transport.cancel_sync(query_id).await {
         debug!(root_cid = %root_cid, query_id = query_id.0, error = %error, "Failed to cancel rooted CAR query");
+    }
+    if !context.is_current() && outcome != ProviderWindowOutcome::Complete {
+        return ProviderWindowOutcome::Superseded;
     }
     window_outcome(outcome, ended_early, deferred, size_limit)
 }
@@ -1169,10 +1292,19 @@ where
                 state.providers.record_progress();
                 return FetchBatchOutcome::Partial;
             }
+            ProviderWindowOutcome::Superseded => {
+                failures.record(&provider, WindowFailure::Superseded);
+                debug!(
+                    root_cid = %root_cid,
+                    provider = %provider,
+                    requested_count = cids.len(),
+                    "DAG fetch superseded; stopping batch provider rotation"
+                );
+                return FetchBatchOutcome::NoProgress(failures);
+            }
             window @ (ProviderWindowOutcome::Stalled
             | ProviderWindowOutcome::Failed(_)
-            | ProviderWindowOutcome::FailedFast(_)
-            | ProviderWindowOutcome::Superseded) => {
+            | ProviderWindowOutcome::FailedFast(_)) => {
                 if matches!(window, ProviderWindowOutcome::FailedFast(_)) && state.free_refusals > 0
                 {
                     state.free_refusals -= 1;
@@ -1184,7 +1316,6 @@ where
                 let failure = match window {
                     ProviderWindowOutcome::Failed(cause)
                     | ProviderWindowOutcome::FailedFast(cause) => WindowFailure::from(cause),
-                    ProviderWindowOutcome::Superseded => WindowFailure::Superseded,
                     _ => WindowFailure::TimedOut,
                 };
                 failures.record(&provider, failure);
@@ -1266,15 +1397,21 @@ where
     if missing.is_empty() {
         return ProviderWindowOutcome::Complete;
     }
+    if !context.is_current() {
+        return ProviderWindowOutcome::Superseded;
+    }
 
     let (wants, depth) = rooted_request(blockstore, root_cid, &missing, context, depth).await;
+    if !context.is_current() {
+        return ProviderWindowOutcome::Superseded;
+    }
     let query_id = match transport
         .sync_blocks_within(
             *root_cid,
             vec![source_peer.clone()],
             wants,
             depth.get(),
-            context.haves().to_vec(),
+            context.held(),
         )
         .await
     {
@@ -1301,12 +1438,11 @@ where
     let mut ended_early = None;
     // Once Success has been seen the landing deadline, not the watchdog,
     // bounds the loop: a completion that arrives in the watchdog's last
-    // moments must still get the whole grace for its blocks to land.
+    // moments must still get the whole grace for its blocks to land. A
+    // superseded root likewise drains its issued query so the blocks the
+    // provider already sent are stored once, not requested again by the next
+    // root of the document.
     while landing_deadline.is_some() || start.elapsed() < timeout {
-        if !context.is_current() {
-            ended_early = Some(ProviderWindowOutcome::Superseded);
-            break;
-        }
         let mut remaining = 0usize;
         for cid in &missing {
             if !matches!(blockstore.has(cid).await, Ok(true)) {
@@ -1375,6 +1511,9 @@ where
             error = %e,
             "Failed to cancel block-sync query after poll window"
         );
+    }
+    if !context.is_current() && outcome != ProviderWindowOutcome::Complete {
+        return ProviderWindowOutcome::Superseded;
     }
     window_outcome(outcome, ended_early, deferred, size_limit)
 }

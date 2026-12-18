@@ -12,7 +12,7 @@ use cid::Cid;
 use crate::error::Result;
 use crate::message::{
     BranchableSyncReply, BranchableSyncRequest, CarFetchRequest, DocSyncReply, DocSyncRequest,
-    ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
+    HeldCids, ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
     PushLogReply, PushLogRequest, PushSEArtifactsRequest, QuerySEArtifactsReply,
     QuerySEArtifactsRequest,
 };
@@ -656,15 +656,16 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
 
     /// [`sync_blocks`](Self::sync_blocks) with descendant closures cut
     /// `max_depth` links below each missing CID, leaving out the closures of
-    /// `haves` (merged blocks held here) where the provider holds one of them.
-    /// Exact-CID transports keep the default.
+    /// `held.haves` (blocks held here with their closures) where the provider
+    /// holds one of them, and never sending `held.present` (blocks held here
+    /// without their closures). Exact-CID transports keep the default.
     async fn sync_blocks_within(
         &self,
         root: Cid,
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
         _max_depth: u32,
-        _haves: Vec<Cid>,
+        _held: HeldCids,
     ) -> Result<QueryId> {
         self.sync_blocks(root, providers, missing).await
     }
