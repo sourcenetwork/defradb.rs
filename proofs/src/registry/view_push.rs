@@ -8,12 +8,13 @@ pub(super) const PROPERTIES: &[Property] = &[
     Property {
         // A deferred push is staged and its items fetched by position; a
         // moved-on group is taken instead, never borrowed from, and the
-        // version its pusher no longer serves, or sends invalid, is dropped.
+        // version its pusher no longer serves, sends invalid, or answers
+        // that it does not serve once the view is not eligible there, is dropped.
         family: "View push",
-        name: "INV_OwnItems / INV_ItemsAccounted / INV_OnlyValid / PROP_StagedResolves: a version is admitted only with all its own items, every fetched item is recorded under its version's d/vt/ marker, no invalid item is stored, and a staged version is eventually admitted or dropped",
+        name: "INV_OwnItems / INV_ItemsAccounted / INV_OnlyValid / PROP_StagedResolves: a version is admitted only with all its own items, every fetched item is recorded under its version's d/vt/ marker, no invalid item is stored, and a staged version is eventually admitted or dropped, a pusher on which the view is no longer eligible answering that it does not serve the group",
         axis: Tla,
         anchor: "crates/database/p2p/src/message/pushlog.rs PushLogRequest; crates/database/p2p/src/sync/coordinator/push_worker.rs run_push_job",
-        model_ref: "MC_ViewPush_{Green,Green_Invalid,Red_Borrow,Red_Retry,Red_AdmitEarly,Red_NoRecord,Red_InvalidStored,Red_InvalidRetried,Red_MovedOnKept}.cfg",
+        model_ref: "MC_ViewPush_{Green,Green_Invalid,Red_Borrow,Red_Retry,Red_AdmitEarly,Red_NoRecord,Red_InvalidStored,Red_InvalidRetried,Red_MovedOnKept,Red_IneligibleSilent}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

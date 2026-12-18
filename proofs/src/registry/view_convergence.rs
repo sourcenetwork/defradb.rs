@@ -20,10 +20,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // running the view, and a refresh writes nothing a current head's
         // history already has.
         family: "View convergence",
-        name: "Convergence / MergedOutput under All scope and user refreshes: admission owes nothing for an All-scope view, and a refresh or drain whose root a current head's history has writes nothing, so a late drain is never served (LateNeverServed)",
+        name: "Convergence / MergedOutput under All scope and user refreshes: admission owes nothing for an All-scope view, and a refresh or drain whose root a current head's history has writes nothing, so a late drain written by a node holding the whole history is never served (LateNeverServed); an All-scope view's admission never owes a drain (AllScopeAdmissionOwesNothing)",
         axis: Tla,
         anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache",
-        model_ref: "MC_ViewConvergence_{Green_AllSynced,Green_AllOneWay,Green_AllSplit,Green_SingleRefresh,Red_RefreshOverwrites,Red_LateDrain,Red_SettledReachable_All}.cfg",
+        model_ref: "MC_ViewConvergence_{Green_AllSynced,Green_AllOneWay,Green_AllSplit,Green_SingleRefresh,Green_ShortWalkSynced,Red_RefreshOverwrites,Red_LateDrain,Red_AllScopeAdmits,Red_SettledReachable_All}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -41,10 +41,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // Equivalent heads are not split, covered heads are not served, and
         // an output other than the merged one shows as a split.
         family: "View convergence",
-        name: "EquivalentNotSplit / CoveredNeverKept / SplitVisible / ServedStays: the covered-head rule never removes the served head",
+        name: "EquivalentNotSplit / CoveredNeverKept / SplitVisible / ServedStays: the covered-head rule never removes the head served before it runs",
         axis: Tla,
         anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache",
-        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Green_Counter,Red_EquivalentCountedSplit,Red_CoveredKept,Red_CoverNoBeats,Red_CounterEqualRootsHideSplit,Red_ValueLeaf,Red_SettledReachable_Counter}.cfg",
+        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Green_Counter,Green_ShortWalkSynced,Red_EquivalentCountedSplit,Red_CoveredKept,Red_CoverNoBeats,Red_CounterEqualRootsHideSplit,Red_ValueLeaf,Red_SettledReachable_Counter}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -53,10 +53,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // other: admission owes no drain for a head that already includes
         // the node's own root, and no owed drain is cut short by the bound.
         family: "View convergence",
-        name: "PROP_Settles / PrioBoundUnreached: nodes settle once writes stop; a head whose history has the node's own root owes no drain",
+        name: "PROP_Settles / PrioBoundUnreached / AdmissionOwesOnlyUnknown: nodes settle once writes stop; a head whose history has the node's own root owes no drain",
         axis: Tla,
         anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache",
-        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Green_NoHistoryPeer,Green_NoHistoryMaintainer,Green_AllSynced,Green_AllOneWay,Green_AllSplit,Red_AdmitAnyRoot}.cfg",
+        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Green_NoHistoryPeer,Green_NoHistoryMaintainer,Green_AllSynced,Green_AllOneWay,Green_AllSplit,Red_AdmitAnyRoot,Red_AdmitKnownRoot}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
