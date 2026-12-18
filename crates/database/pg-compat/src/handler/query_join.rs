@@ -1,7 +1,10 @@
 mod bind;
+mod predicate;
 
+use std::fmt::Write;
 use std::sync::Arc;
 
+use chrono::{DateTime, FixedOffset};
 use futures::stream;
 use identity::auth::Caller;
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response};
@@ -23,11 +26,30 @@ impl DefraQueryHandler {
     pub(super) async fn describe_join(
         &self,
         select: &sqlparser::ast::Select,
+        query: &sqlparser::ast::Query,
     ) -> PgWireResult<Vec<FieldInfo>> {
-        let selection =
-            join_selection(select).map_err(|error| pg_error("42601", error.to_string()))?;
+        use crate::bridge::{join::translate_join, SqlStatement};
+
+        let syntax = |error: crate::error::PgCompatError| pg_error("42601", error.to_string());
+        let selection = join_selection(select, query).map_err(syntax)?;
+        if let Some(expr) = &select.selection {
+            // A filter needs typed inputs. Save the owned field result but
+            // report any translation error before a join-key error.
+            let sources = self.join_sources(&selection).await?;
+            let types = predicate::hints(&sources, expr)?;
+            let fields = JoinPlan::bind(&sources, &selection).map(|plan| plan.fields);
+            translate_join(selection, Some(expr), query, types.first(), &types[1..])
+                .map_err(syntax)?;
+            return fields;
+        }
+        // Without a filter Execute translates the window before table lookup.
+        let SqlStatement::Join { selection, .. } =
+            translate_join(selection, None, query, None, &[]).map_err(syntax)?
+        else {
+            unreachable!("translate_join always builds a join")
+        };
         let sources = self.join_sources(&selection).await?;
-        Ok(JoinPlan::bind(&sources, &selection)?.fields)
+        JoinPlan::bind(&sources, &selection).map(|plan| plan.fields)
     }
 
     async fn join_sources<'query>(
@@ -35,16 +57,7 @@ impl DefraQueryHandler {
         selection: &'query JoinSelection,
     ) -> PgWireResult<Vec<JoinSource<'query>>> {
         let mut sources = Vec::with_capacity(selection.joins.len() + 1);
-        for (table, alias) in std::iter::once((
-            selection.primary_table.as_str(),
-            selection.primary_alias.as_str(),
-        ))
-        .chain(
-            selection
-                .joins
-                .iter()
-                .map(|join| (join.table_name.as_str(), join.alias.as_str())),
-        ) {
+        for (table, alias) in selection.sources() {
             let collection = self
                 .collections
                 .get_collection(table)
@@ -69,7 +82,8 @@ impl DefraQueryHandler {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut response = self.execute_graphql(graphql, txn_id, caller).await?;
         if response.has_errors() {
-            return Err(pg_error("XX000", super::format_errors(&response.errors)));
+            let message = super::format_errors(&response.errors);
+            return Err(pg_error("XX000", format!("JOIN input {table}: {message}")));
         }
         Ok(response
             .data
@@ -123,44 +137,42 @@ impl DefraQueryHandler {
         );
 
         for (index, join) in joins.iter().enumerate() {
-            // Match the right-hand filter's scalar type before the walker
-            // compares keys. Numeric spelling is safe inside a string literal.
-            let mut list = Vec::new();
-            for key in documents[join.left_source]
-                .iter()
-                .filter_map(|doc| doc.get(join.left_col))
-                .filter(|v| v.is_string() || v.is_number() || v.is_boolean())
-            {
-                list.push(if list.is_empty() { b'[' } else { b',' });
-                let quote = join.right_is_text && key.is_number();
-                if quote {
-                    list.push(b'"');
-                }
-                serde_json::to_writer(&mut list, key).expect("scalar join keys serialize");
-                if quote {
-                    list.push(b'"');
+            let table = &join.clause.table_name;
+            let filter = join.clause.filter.as_deref();
+            let mut graphql = format!("query {{ {table}(filter: {{");
+            if filter.is_some() {
+                graphql.push_str("_and: [{");
+            }
+            write!(graphql, "{}: {{_in: [", join.right_col).unwrap();
+            let mut separator = "";
+            if !documents[0].is_empty() {
+                for doc in &documents[join.left_source] {
+                    if let Some(key @ (Value::String(_) | Value::Number(_) | Value::Bool(_))) =
+                        doc.get(join.left_col)
+                    {
+                        // JSON scalar syntax preserves numeric types and escapes text.
+                        write!(graphql, "{separator}{key}").unwrap();
+                        separator = ", ";
+                    }
                 }
             }
-            if list.is_empty() {
+            // An empty key list cannot hide a bad predicate on this or a
+            // later input. Only skip reads with no predicate to validate.
+            if separator.is_empty() && filter.is_none() {
                 if join.clause.join_type == JoinType::Inner {
                     documents[0].clear();
-                    break;
                 }
                 documents.push(Vec::new());
                 continue;
             }
-
-            list.push(b']');
-            let list = String::from_utf8(list).expect("JSON scalars are UTF-8");
+            graphql.push_str("]}");
+            if let Some(filter) = filter {
+                write!(graphql, "}}, {{{filter}}}]").unwrap();
+            }
             let requested = build_field_list(index + 1, &columns, &joins);
-            let table = &join.clause.table_name;
-            let graphql = format!(
-                "query {{ {table}(filter: {{{}: {{_in: {list}}}}}) {{ {requested} }} }}",
-                join.right_col
-            );
+            write!(graphql, "}}) {{ {requested} }} }}").unwrap();
             documents.push(self.join_documents(table, &graphql, txn_id, caller).await?);
         }
-        documents.resize_with(sources.len(), Vec::new);
         let mut walker = JoinWalker::from_joins(&sources, &joins, &documents);
 
         let response = if group_slots.is_empty() {
@@ -182,11 +194,11 @@ struct JoinRows<'a> {
     join_type: JoinType,
     right_col: &'a str,
     left_col: &'a str,
-    /// The table the left key is read from: the primary's, or an earlier
-    /// clause's. A context's map is keyed by table name, so the most recent
-    /// decided clause of that name wins, as it did before.
+    /// The primary or earlier occurrence supplying the left key.
     left_table: &'a str,
     docs: &'a [serde_json::Value],
+    /// Only DateTime keys need parsing. Keep the original spelling for projection.
+    right_times: Option<Vec<Option<DateTime<FixedOffset>>>>,
 }
 
 /// One clause's decision on the current path: the row it matched, or `None`
@@ -231,6 +243,11 @@ impl<'a> JoinWalker<'a> {
                 left_col: join.left_col,
                 left_table: sources[join.left_source].alias,
                 docs,
+                right_times: join.datetime_key.then(|| {
+                    docs.iter()
+                        .map(|doc| doc.get(join.right_col).and_then(timestamp))
+                        .collect()
+                }),
             })
             .collect();
         Self::new(sources[0].alias, &documents[0], clauses)
@@ -292,8 +309,11 @@ impl<'a> JoinWalker<'a> {
     fn descend(&mut self, level: usize) -> bool {
         let clause = &self.clauses[level];
         let start = self.frames[level].next;
-        let found = {
-            let left = self.left_value(level);
+        let left = self.left_value(level);
+        let found = if let Some(times) = &clause.right_times {
+            left.and_then(timestamp)
+                .and_then(|key| (start..times.len()).find(|&row| times[row] == Some(key)))
+        } else {
             (start..clause.docs.len())
                 .find(|&row| values_match(left, clause.docs[row].get(clause.right_col)))
         };
@@ -349,9 +369,7 @@ impl<'a> JoinWalker<'a> {
             .and_then(|doc| doc.get(clause.left_col))
     }
 
-    /// The row the current path holds for `table`, if any. Later clauses
-    /// overwrite earlier ones of the same name, as the old per-context map
-    /// did.
+    /// The row the current path holds for `table`, if any.
     fn current_doc(&self, table: &str) -> Option<&serde_json::Value> {
         for level in (0..self.depth.min(self.clauses.len())).rev() {
             let clause = &self.clauses[level];
@@ -489,18 +507,22 @@ fn encode_grouped_join_rows(
     )))
 }
 
-// After the typed GraphQL _in filter, retain the bridge's exact spelling
-// comparison for a numeric key and its text representation. This isn't SQL
-// numeric promotion: 1 and 1.0 differ, and large integers never round via f64.
-fn values_match(a: Option<&serde_json::Value>, b: Option<&serde_json::Value>) -> bool {
+fn timestamp(value: &Value) -> Option<DateTime<FixedOffset>> {
+    DateTime::parse_from_rfc3339(value.as_str()?).ok()
+}
+
+fn values_match(a: Option<&Value>, b: Option<&Value>) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) if !a.is_null() && !b.is_null() => {
-            a == b || (a.is_number() || b.is_number()) && value_as_str(a) == value_as_str(b)
+        (Some(Value::Number(a)), Some(Value::Number(b))) => {
+            query::plan::aggregate::compare_numbers(a, b).is_eq()
         }
+        (Some(Value::String(a)), Some(Value::String(b))) => a == b,
+        (Some(Value::Bool(a)), Some(Value::Bool(b))) => a == b,
         _ => false,
     }
 }
 
+#[cfg(test)]
 fn value_as_str(v: &serde_json::Value) -> String {
     match v {
         serde_json::Value::String(s) => s.clone(),
@@ -548,6 +570,10 @@ mod tests {
     use super::bind::projection;
     use super::*;
     use crate::bridge::join::JoinOutput;
+    use crate::wire::Connection;
+    use futures::TryStreamExt;
+    use nuclei::net::{TcpListener, TcpStream};
+    use pgwire::messages::data::DataRow;
     use serde_json::json;
 
     fn selection(sql: &str) -> JoinSelection {
@@ -620,6 +646,7 @@ mod tests {
             right_col: "pid",
             left_col: "id",
             left_table: "a",
+            right_times: None,
             docs,
         }]
     }
@@ -679,6 +706,7 @@ mod tests {
             right_col: "v",
             left_col: "v",
             left_table: "a",
+            right_times: None,
             docs: &pool,
         };
         let mut walker = JoinWalker::new("a", &pool, vec![clause]);
@@ -694,6 +722,7 @@ mod tests {
             right_col: "v",
             left_col: "v",
             left_table: "a",
+            right_times: None,
             docs: &pool,
         };
         let mut none = JoinWalker::new("a", &pool, vec![clause]);
@@ -702,88 +731,242 @@ mod tests {
         assert_eq!(none.visited, 0, "LIMIT 0 visits nothing");
     }
 
+    async fn rows(
+        handler: &DefraQueryHandler,
+        client: &mut Connection<()>,
+        sql: &str,
+    ) -> Vec<DataRow> {
+        let Response::Query(mut response) = handler.execute_sql(client, sql).await.unwrap() else {
+            panic!("expected rows from {sql}");
+        };
+        response.data_rows().try_collect().await.unwrap()
+    }
+
+    async fn fixture(
+        schema: &str,
+        inputs: &[(&str, &str)],
+    ) -> (DefraQueryHandler, Connection<()>, TcpStream) {
+        use defra_core::RequestContext;
+        use query::{QueryExecutor, QueryRequest, QueryRunner, StaticCollectionProvider};
+
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let database = Arc::new(db::DB::open_from_arc(store).await.unwrap());
+        let versions = database
+            .add_collection(&RequestContext::ambient(), schema)
+            .await
+            .unwrap();
+        let runner = Arc::new(
+            QueryRunner::new(
+                db::AutoCommitFetcher::new(database.clone()),
+                versions.clone(),
+            )
+            .with_mutator(Arc::new(db::write::autocommit::AutoCommitMutator::new(
+                database,
+            ))),
+        );
+        for (table, input) in inputs {
+            let result = runner
+                .execute(QueryRequest::new(format!(
+                    "mutation {{ create_{table}(input: [{input}]) {{ label }} }}"
+                )))
+                .await;
+            assert!(!result.has_errors(), "{:?}", result.errors);
+        }
+        let handler = DefraQueryHandler::new(
+            runner,
+            Arc::new(StaticCollectionProvider::new(versions)),
+            None,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let remote = TcpStream::connect(listener.get_ref().local_addr().unwrap())
+            .await
+            .unwrap();
+        let (socket, peer) = listener.accept().await.unwrap();
+        (handler, Connection::new(socket, peer), remote)
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.joins")]
+    fn describe_and_execute_reject_the_same_unsupported_joins() {
+        let edge = edge::testing::edge();
+        edge.block_on(async {
+            let (handler, mut client, _remote) = fixture(
+                "type Labels { bucket: String ordinal: Int } type Flags { bucket: String note: String }",
+                &[],
+            )
+            .await;
+            let from = "FROM Labels a LEFT JOIN Flags b ON a.bucket = b.bucket";
+            for (query, code) in [
+                (
+                    format!("SELECT a.bucket {from} WHERE b.note IS NULL"),
+                    "42601",
+                ),
+                (
+                    format!("SELECT a.bucket {from} WHERE NOT (b.note IS NOT NULL)"),
+                    "42601",
+                ),
+                (
+                    format!("SELECT a.bucket {from} WHERE a.bucket = $1 OR b.note = $1"),
+                    "42601",
+                ),
+                (format!("SELECT a.bucket {from} FETCH FIRST 1 ROW ONLY"), "42601"),
+                (format!("SELECT a.bucket {from} WHERE a.ordinal LIKE $1 LIMIT 0"), "42883"),
+                (format!("SELECT a.bucket {from} WHERE NOT (b.note IS NOT NULL AND b.bucket = $1)"), "42601"),
+                (format!("SELECT a.bucket {from} GROUP BY b.note"), "42803"),
+                (format!("SELECT a.bucket {from}, Labels c"), "42601"),
+                ("SELECT a.bucket FROM Labels c, Labels a JOIN Flags b ON a.bucket = b.bucket".into(), "42601"),
+                ("SELECT a.bucket FROM Labels a LEFT JOIN Flags b ON a.ordinal = b.bucket WHERE b.note IS NULL".into(), "42601"),
+                (format!("SELECT absent.b.note {from}"), "42P01"),
+                (format!("SELECT absent.b.* {from}"), "42P01"),
+                (format!("SELECT a.bucket {from} WHERE absent.b.note = 'n'"), "42P01"),
+                ("SELECT a.bucket FROM Labels a JOIN Flags b ON absent.a.bucket = b.bucket".into(), "42P01"),
+                (format!("SELECT a.bucket {from} WHERE b.note IN (SELECT title FROM Books)"), "42601"),
+                (format!("SELECT a.bucket {from} WHERE b.note = ARRAY(SELECT title FROM Books)"), "42601"),
+                (format!("SELECT a.bucket {from} WHERE b.nosuch = ARRAY(SELECT title FROM Books)"), "XX000"),
+                (format!("SELECT a.bucket {from} WHERE b.nosuch IN (SELECT title FROM Books)"), "XX000"),
+                (format!("SELECT a.bucket {from} WHERE b.note = b.bucket"), "42601"),
+                (format!("(SELECT a.bucket {from}) LIMIT -1"), "42601"),
+                (format!("(SELECT a.bucket {from}) OFFSET -1"), "42601"),
+                (format!("SELECT a.bucket {from} WHERE b.note = ARRAY(SELECT bucket FROM Books)"), "42601"),
+                (format!("(SELECT a.bucket {from}) ORDER BY bucket"), "42601"),
+                (format!("(SELECT a.bucket {from} ORDER BY a.bucket DESC) LIMIT 1"), "42601"),
+                (format!("(SELECT a.bucket {from} FETCH FIRST 1 ROW ONLY) LIMIT 1"), "42601"),
+                (format!("((SELECT a.bucket {from}) ORDER BY bucket) LIMIT 1"), "42601"),
+                (format!("((SELECT a.bucket {from} FETCH FIRST 1 ROW ONLY)) LIMIT 1"), "42601"),
+                (format!("(SELECT a.bucket {from} WHERE b.note = 'n') ORDER BY 1"), "42601"),
+                (format!("(SELECT a.bucket {from} WHERE b.nosuch = 'n') ORDER BY bucket"), "42601"),
+                ("(SELECT a.bucket FROM absent.Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.note = 'n') ORDER BY bucket".into(), "42601"),
+                (format!("(SELECT DISTINCT a.bucket {from}) ORDER BY 1"), "42601"),
+                (format!("SELECT DISTINCT a.bucket {from}"), "42601"),
+                (
+                    format!(
+                        "SELECT a.bucket {}",
+                        from.replace("Labels", "absent.Labels")
+                    ),
+                    "42P01",
+                ),
+                (
+                    format!(
+                        "SELECT a.bucket {}",
+                        from.replace("Flags", r#""PUBLIC".Flags"#)
+                    ),
+                    "42P01",
+                ),
+            ] {
+                let Err(PgWireError::UserError(description)) =
+                    handler.build_field_infos_for_describe(&query).await
+                else {
+                    panic!("Describe accepted {query}");
+                };
+                let bound = crate::bridge::substitute_params(&query, &[Some("x".into())]);
+                let Err(PgWireError::UserError(execution)) =
+                    handler.execute_sql(&mut client, &bound).await
+                else {
+                    panic!("Execute accepted {bound}");
+                };
+                assert_eq!(description.code, code, "{query}");
+                assert_eq!(execution.code, code, "{query}");
+                assert_eq!(description.message, execution.message, "{query}");
+                if code == "XX000" && query.contains("b.nosuch") {
+                    assert_eq!(description.message, r#"Cannot query field "nosuch" on type "Flags"."#);
+                }
+            }
+            let valid = format!("SELECT a.bucket {from} WHERE b.note IS NULL AND b.bucket = $1");
+            assert_eq!(
+                handler
+                    .build_field_infos_for_describe(&valid)
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.parameters")]
+    fn typed_predicates_reach_their_collection() {
+        let edge = edge::testing::edge();
+        edge.block_on(async {
+            let (handler, mut client, _remote) = fixture(
+                "type Labels { bucket: String active: String label: String }
+                 type Flags { bucket: String active: Boolean label: String }",
+                &[
+                    ("Labels", r#"{bucket: "x", active: "true", label: "left"}"#),
+                    (
+                        "Flags",
+                        r#"{bucket: "x", active: true, label: "right"},
+                                  {bucket: "x", active: false, label: "other"}"#,
+                    ),
+                ],
+            )
+            .await;
+            let bind = |sql: &str| crate::bridge::substitute_params(sql, &[Some("true".into())]);
+            let right = rows(
+                &handler,
+                &mut client,
+                "SELECT label FROM Flags WHERE label = 'right'",
+            )
+            .await;
+            assert_eq!(right.len(), 1);
+            let joined = bind(
+                "SELECT b.label FROM Labels a INNER JOIN Flags b ON a.bucket = b.bucket \
+                               WHERE a.active = $1 AND b.active = $1",
+            );
+            assert_eq!(rows(&handler, &mut client, &joined).await, right);
+            let union = bind(
+                "SELECT label FROM Labels WHERE active = $1 UNION ALL \
+                              SELECT label FROM Flags WHERE active = $1",
+            );
+            let mut expected = rows(&handler, &mut client, "SELECT label FROM Labels").await;
+            expected.extend(right);
+            assert_eq!(rows(&handler, &mut client, &union).await, expected);
+            let upsert = bind(
+                "INSERT INTO Flags (bucket, active, label) VALUES ('x', $1, 'unexpected') \
+                               ON CONFLICT (active) DO UPDATE SET label = '+15551234567'",
+            );
+            handler.execute_sql(&mut client, &upsert).await.unwrap();
+            let phone = crate::bridge::substitute_params(
+                "SELECT label FROM Flags WHERE active = true AND label = $1",
+                &[Some("+15551234567".into())],
+            );
+            assert_eq!(rows(&handler, &mut client, &phone).await.len(), 1);
+        })
+        .unwrap();
+    }
+
     #[test]
     #[mantra_macros::req_test("defra.pg_compat.join.group_page")]
     fn sql_limit_visits_only_the_needed_database_join_paths() {
-        use defra_core::RequestContext;
-        use futures::TryStreamExt;
-        use nuclei::net::{TcpListener, TcpStream};
-        use pgwire::messages::data::DataRow;
-        use query::{QueryExecutor, QueryRequest, QueryRunner, StaticCollectionProvider};
         use std::sync::atomic::Ordering;
-
         const SQL: &str = "SELECT JoinA.label AS a, JoinB.label AS b \
                           FROM JoinA p INNER JOIN JoinB s ON p.bucket = s.bucket";
 
-        async fn rows(
-            handler: &DefraQueryHandler,
-            client: &mut crate::wire::Connection<()>,
-            sql: &str,
-        ) -> Vec<DataRow> {
-            let Response::Query(mut response) = handler.execute_sql(client, sql).await.unwrap()
-            else {
-                panic!("expected rows from {sql}");
-            };
-            response.data_rows().try_collect().await.unwrap()
-        }
-
         let edge = edge::testing::edge();
         edge.block_on(async {
-            let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
-            let database = Arc::new(db::DB::open_from_arc(store).await.unwrap());
-            let versions = database
-                .add_collection(
-                    &RequestContext::ambient(),
-                    "type JoinA { bucket: String label: String empty: String }
-                     type JoinB { bucket: String label: String }
-                     type JoinNumber { ordinal: Int label: String }",
-                )
-                .await
-                .unwrap();
-            let runner = Arc::new(
-                QueryRunner::new(
-                    db::AutoCommitFetcher::new(database.clone()),
-                    versions.clone(),
-                )
-                .with_mutator(Arc::new(
-                    db::write::autocommit::AutoCommitMutator::new(database),
-                )),
-            );
             let input = (0..8)
                 .map(|id| format!(r#"{{ bucket: "same\"key", label: "{id}" }}"#))
                 .collect::<Vec<_>>()
                 .join(", ");
-            for table in ["JoinA", "JoinB"] {
-                let result = runner
-                    .execute(QueryRequest::new(format!(
-                        "mutation {{ create_{table}(input: [{input}]) {{ label }} }}"
-                    )))
-                    .await;
-                assert!(!result.has_errors(), "{:?}", result.errors);
-            }
-            let result = runner
-                .execute(QueryRequest::new(
-                    r#"mutation { create_JoinNumber(input: [{ ordinal: 3, label: "three" }]) { ordinal } }"#.to_owned(),
-                ))
-                .await;
-            assert!(!result.has_errors(), "{:?}", result.errors);
-            let handler = DefraQueryHandler::new(
-                runner,
-                Arc::new(StaticCollectionProvider::new(versions)),
-                None,
-            );
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let _socket = TcpStream::connect(listener.get_ref().local_addr().unwrap())
-                .await
-                .unwrap();
-            let (socket, peer) = listener.accept().await.unwrap();
-            let mut client = crate::wire::Connection::new(socket, peer);
+            let (handler, mut client, _remote) = fixture(
+                "type JoinA { bucket: String label: String empty: String tags: String }
+                 type JoinB { bucket: String label: String }
+                 type JoinNumber { ordinal: Int score: Float label: String tags: [String] }",
+                &[
+                    ("JoinA", &input),
+                    ("JoinB", &input),
+                    ("JoinNumber", r#"{ ordinal: 3, score: 3.0, label: "three" }"#),
+                ],
+            )
+            .await;
 
-            for (table, key, expected) in [("JoinB", "label", "3"), ("JoinNumber", "ordinal", "three")] {
-                let sql = format!("SELECT s.label FROM JoinNumber p LEFT JOIN {table} s ON p.ordinal = s.{key}");
+            for key in ["ordinal", "score"] {
+                let sql = format!("SELECT s.label FROM JoinNumber p LEFT JOIN JoinNumber s ON p.ordinal = s.{key}");
                 let data = rows(&handler, &mut client, &sql).await;
                 assert_eq!(data.len(), 1);
-                assert_eq!(&data[0].data[4..], expected.as_bytes());
+                assert_eq!(data[0].field_count, 1);
+                assert_eq!(data[0].data.as_ref(), b"\0\0\0\x05three");
             }
             let wildcard = "SELECT JoinA.label AS k, s.* FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket";
             let fields = handler.build_field_infos_for_describe(&format!("{wildcard} LIMIT $1")).await.unwrap();
@@ -804,6 +987,13 @@ mod tests {
             let reads = handler.join_reads.load(Ordering::Relaxed);
             let missing = "Cannot query field \"nonexistent\" on type \"JoinB\".";
             for (sql, code, message) in [
+                ("SELECT s.label FROM JoinNumber p LEFT JOIN JoinB s ON p.ordinal = s.label", "42883", "operator does not exist: bigint = text"),
+                ("SELECT s.label FROM JoinNumber p INNER JOIN JoinB s ON s.label = p.ordinal", "42883", "operator does not exist: text = bigint"),
+                ("SELECT p.label FROM JoinA p JOIN JoinNumber n ON p.tags = n.tags", "42883", "operator does not exist: text = jsonb"),
+                ("SELECT p.label FROM JoinA p JOIN JoinNumber n ON n.tags = p.tags", "42883", "operator does not exist: jsonb = text"),
+                ("SELECT p.label FROM JoinNumber p JOIN JoinNumber n ON p.tags = n.tags", "0A000", "JOIN ON does not support jsonb equality"),
+                ("SELECT p.label FROM JoinA p JOIN JoinB s ON bucket = s.bucket", "42702", "column reference \"bucket\" is ambiguous"),
+                ("SELECT p.label FROM JoinA p JOIN JoinNumber n ON p.label = n.label WHERE tags = 'x'", "42702", "column reference \"tags\" is ambiguous"),
                 ("SELECT s.nonexistent FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "XX000", missing),
                 ("SELECT p.label, s.nonexistent FROM JoinA p LEFT JOIN JoinB s ON p.empty = s.bucket", "XX000", missing),
                 ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.empty = s.nonexistent", "XX000", missing),
@@ -866,6 +1056,14 @@ mod tests {
 
             let grouped = "SELECT a.label, COUNT(*) AS n FROM JoinA AS a \
                            INNER JOIN JoinB AS b ON a.bucket = b.bucket GROUP BY a.label";
+            let keys = "SELECT a.label FROM JoinA AS a JOIN JoinB AS b \
+                        ON a.bucket = b.bucket GROUP BY a.label";
+            let distinct = rows(&handler, &mut client, keys).await;
+            assert_eq!(distinct.len(), 8);
+            assert_eq!(
+                rows(&handler, &mut client, &format!("{keys} LIMIT 1 OFFSET 2")).await,
+                &distinct[2..3],
+            );
             let groups = rows(&handler, &mut client, grouped).await;
             assert_eq!(groups.len(), 8);
             let page = rows(
@@ -891,7 +1089,7 @@ mod tests {
                 assert_eq!(row.data.as_ref(), &[0,0,0,1,b'0'+index as u8,0,0,0,1,b'8']);
             }
             let reads = handler.join_reads.load(Ordering::Relaxed);
-            for query in [SQL, grouped] {
+            for query in [SQL, keys, grouped] {
                 let empty = rows(&handler, &mut client, &format!("{query} LIMIT 0")).await;
                 assert!(empty.is_empty());
                 assert_eq!(handler.join_visits.load(Ordering::Relaxed), 0);
@@ -1031,7 +1229,7 @@ mod tests {
 
         let sql =
             "(SELECT n.ordinal FROM JoinA p LEFT JOIN JoinNumber n ON p.bucket = n.label) LIMIT $1";
-        let statement = crate::bridge::first_statement(sql).unwrap();
+        let statement = crate::bridge::parse_statement(sql).unwrap();
         let sqlparser::ast::Statement::Query(query) = statement else {
             panic!("expected a query")
         };
@@ -1046,7 +1244,7 @@ mod tests {
         use crate::bridge::join::joined_select;
 
         let sql = "SELECT name FROM User";
-        let statement = crate::bridge::first_statement(sql).unwrap();
+        let statement = crate::bridge::parse_statement(sql).unwrap();
         let sqlparser::ast::Statement::Query(query) = statement else {
             panic!("expected a query")
         };
@@ -1151,6 +1349,7 @@ mod tests {
                 right_col: "pid",
                 left_col: "id",
                 left_table: "a",
+                right_times: None,
                 docs: &first,
             },
             JoinRows {
@@ -1159,6 +1358,7 @@ mod tests {
                 right_col: "v",
                 left_col: "v",
                 left_table: "b",
+                right_times: None,
                 docs: &second,
             },
             JoinRows {
@@ -1167,6 +1367,7 @@ mod tests {
                 right_col: "k",
                 left_col: "k",
                 left_table: "b",
+                right_times: None,
                 docs: &third,
             },
         ];
@@ -1178,6 +1379,57 @@ mod tests {
             .map(|row| row[3].and_then(serde_json::Value::as_str))
             .collect();
         assert_eq!(from_c, [Some("latest"), Some("earlier")]);
+    }
+
+    #[test]
+    fn join_keys_match_only_non_null_scalars_of_the_same_kind() {
+        assert!(values_match(Some(&json!(1)), Some(&json!(1.0))));
+        assert!(!values_match(Some(&json!(1)), Some(&json!("1"))));
+        assert!(!values_match(Some(&json!(null)), Some(&json!(null))));
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.joins")]
+    fn datetime_keys_compare_instants_but_text_keys_compare_spelling() {
+        let collection = Arc::new(
+            query::parse_sdl("type Event { stamp: DateTime spelling: String label: String }")
+                .unwrap()
+                .remove(0),
+        );
+        let sources = [
+            JoinSource {
+                alias: "a",
+                collection: collection.clone(),
+            },
+            JoinSource {
+                alias: "b",
+                collection,
+            },
+        ];
+        let utc = "2026-01-01T00:00:00Z";
+        let offset = "2026-01-01T01:00:00+01:00";
+        let documents = [
+            vec![
+                json!({"stamp": utc, "spelling": utc}),
+                json!({"stamp": null}),
+            ],
+            vec![
+                json!({"stamp": offset, "spelling": offset, "label": "same instant"}),
+                json!({"stamp": "2026-01-01T01:00:00Z", "label": "later"}),
+                json!({"stamp": null, "label": "null"}),
+            ],
+        ];
+        for (key, expected) in [("stamp", Some("same instant")), ("spelling", None)] {
+            let query = selection(&format!(
+                "SELECT b.label FROM Event a LEFT JOIN Event b ON a.{key} = b.{key}"
+            ));
+            let plan = JoinPlan::bind(&sources, &query).unwrap();
+            let mut walker = JoinWalker::from_joins(&sources, &plan.joins, &documents);
+            let rows = walker.window(0, usize::MAX, &plan.columns);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0][0].and_then(Value::as_str), expected);
+            assert_eq!(rows[1][0], None);
+        }
     }
 
     /// A second clause reads its key from the first clause's matched row, and
@@ -1194,6 +1446,7 @@ mod tests {
                 right_col: "pid",
                 left_col: "id",
                 left_table: "a",
+                right_times: None,
                 docs: &docs,
             },
             JoinRows {
@@ -1202,6 +1455,7 @@ mod tests {
                 right_col: "v",
                 left_col: "v",
                 left_table: "b",
+                right_times: None,
                 docs: &inner,
             },
         ];
@@ -1233,6 +1487,7 @@ mod tests {
             right_col: "id",
             left_col: "x",
             left_table: "P",
+            right_times: None,
         }
     }
 

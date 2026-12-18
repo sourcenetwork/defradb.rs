@@ -10,6 +10,8 @@
 //! reset the moment its half goes, as at a handler's deadline. The node can
 //! also reset both pumps itself through `StreamCancel`, without waiting for
 //! the handler: a handler blocked in synchronous code cannot drop its halves.
+//! The receive pump stops the upload half before the send pump resets the
+//! reply half, so an opener that sees the reset has seen the stop.
 //!
 //! A handler that returns stops the stream's receive half with
 //! [`STOP_HANDLED`], and only that stop lets the opener's finish hold: a
@@ -256,9 +258,9 @@ impl ProtocolRecvStream {
     }
 }
 
-/// Resets a bridged stream from the node's side: both pumps end the stream
-/// with [`RESET_CANCELLED`] at once, whatever its handler is doing. Dropped
-/// unfired, it does nothing.
+/// Resets a bridged stream from the node's side: the receive pump stops its
+/// half with [`RESET_CANCELLED`] first, then the send pump resets its half,
+/// whatever its handler is doing. Dropped unfired, it does nothing.
 pub(super) struct StreamCancel {
     send: oneshot::Sender<()>,
     recv: oneshot::Sender<()>,
@@ -304,6 +306,9 @@ where
     let (stop, stop_rx) = oneshot::channel();
     let (cancel_send, cancel_send_rx) = oneshot::channel();
     let (cancel_recv, cancel_recv_rx) = oneshot::channel();
+    // The send pump resets only once the receive pump has stopped its half
+    // (or is gone): the opener hears the stop before the reset.
+    let (stopped, stopped_rx) = oneshot::channel();
     (
         send_half,
         ProtocolRecvStream {
@@ -312,8 +317,8 @@ where
             read: 0,
             stop: Some(stop),
         },
-        pump_send(send, pump_end, cancel_send_rx),
-        pump_recv(recv, chunks_tx, stop_rx, cancel_recv_rx),
+        pump_send(send, pump_end, cancel_send_rx, stopped_rx),
+        pump_recv(recv, chunks_tx, stop_rx, cancel_recv_rx, stopped),
         StreamCancel {
             send: cancel_send,
             recv: cancel_recv,
@@ -323,9 +328,14 @@ where
 
 /// Run the send half's writes and its finish until it is done. A half
 /// dropped unfinished, between two writes or in the middle of one, or a
-/// cancel, resets the stream: the write in flight is abandoned with it.
-async fn pump_send<H>(mut send: SendStream<H>, end: SendPumpEnd, cancel: oneshot::Receiver<()>)
-where
+/// cancel, resets the stream: the write in flight is abandoned with it. On a
+/// cancel it waits for the receive pump's stop to go out before resetting.
+async fn pump_send<H>(
+    mut send: SendStream<H>,
+    end: SendPumpEnd,
+    cancel: oneshot::Receiver<()>,
+    stopped: oneshot::Receiver<()>,
+) where
     H: Hosted,
 {
     let SendPumpEnd {
@@ -335,16 +345,28 @@ where
     } = end;
     let cancelled = fired(cancel);
     futures::pin_mut!(cancelled);
-    let mut dropped = futures::future::select(dropped, cancelled).fuse();
+    let mut ended = futures::future::select(cancelled, dropped)
+        .map(|either| match either {
+            futures::future::Either::Left(((), _)) => true,
+            futures::future::Either::Right(_) => false,
+        })
+        .fuse();
+    let mut was_cancelled = false;
     loop {
         let op = futures::select_biased! {
-            _ = dropped => None,
+            cancelled = ended => {
+                was_cancelled = cancelled;
+                None
+            }
             op = ops.recv().fuse() => op,
         };
         match op {
             Some(SendOp::Write(bytes)) => {
                 let written = futures::select_biased! {
-                    _ = dropped => None,
+                    cancelled = ended => {
+                        was_cancelled = cancelled;
+                        None
+                    }
                     written = send.write_all(&bytes).fuse() => Some(written.map_err(stream_error)),
                 };
                 let Some(written) = written else { break };
@@ -356,7 +378,10 @@ where
             }
             Some(SendOp::Finish) => {
                 let finished = futures::select_biased! {
-                    _ = dropped => None,
+                    cancelled = ended => {
+                        was_cancelled = cancelled;
+                        None
+                    }
                     finished = send.finish().fuse() => Some(finished),
                 };
                 let Some(finished) = finished else { break };
@@ -365,6 +390,11 @@ where
             }
             None => break,
         }
+    }
+    if was_cancelled {
+        // The receive pump stops the upload half first, so the peer sees its
+        // upload stopped before the reply half resets.
+        let _ = stopped.await;
     }
     send.reset(RESET_CANCELLED).await;
 }
@@ -387,6 +417,7 @@ async fn pump_recv<H>(
     chunks: mpsc::Sender<Result<Vec<u8>>>,
     stop: oneshot::Receiver<u64>,
     cancel: oneshot::Receiver<()>,
+    stopped: oneshot::Sender<()>,
 ) where
     H: Hosted,
 {
@@ -433,6 +464,7 @@ async fn pump_recv<H>(
         }
     };
     recv.stop(code).await;
+    let _ = stopped.send(());
 }
 
 /// Adds to `chunk` what `recv` already holds, up to [`RECV_GATHER`] bytes,
