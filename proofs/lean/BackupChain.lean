@@ -419,20 +419,22 @@ theorem parent_and_base_of_chain (base mid : CarSection.Cid) :
   -- The first element is the base, the last the parent.
   simp [Header.base, Header.parent]
 
-/-! ## 4. The entries a chain holds, and the state it restores
+/-! ## 4. The entries a chain holds, and the add-only state it restores
 
-A file holds an entry only for the documents it changed, so the chain's state
-for a document is the last entry for it along the files, in order - not the
-newest file's entry, which names only what that one file changed. A restore
-that read the newest file alone would drop every document the last incremental
-did not touch.
+A file holds an entry only for the documents it changed, so the chain's live
+state for a document is the last live head (`.head n`) along the files, in
+order - not the newest file's entry, which names only what that one file
+changed. A restore is add-only (#4493): it folds the files in order, setting
+the document's state to a live `.head n` and leaving the state as it is for
+`.none` (the file did not touch the document) and `.purge` (the file names
+the document with an empty head set, because the source node no longer holds
+it). A purge entry is skipped, not applied: the document survives on the
+target, with any local update, and a target that did not hold it stays
+without it. So the last live entry supersedes earlier live entries, while a
+later purge or omission leaves it standing.
 
-An entry is one of three things, never one value standing for two: no entry at
-all (`.none`, the file did not touch the document), a purge (`.purge`, the file
-names the document with an empty head set, because the node no longer holds
-it), or a live head (`.head n`). A purge is an entry and supersedes the head
-the files before it left, while a later file that leaves the document out
-(`.none`) keeps that purge - it did not bring the document back. -/
+An entry is one of three things, never one value standing for two: no entry
+at all (`.none`), a purge (`.purge`), or a live head (`.head n`). -/
 
 /-- What one file says about a document: nothing, a purge, or a live head. -/
 inductive Entry where
@@ -444,65 +446,158 @@ inductive Entry where
 /-- A chain's files, oldest first: each maps a document to its entry for it. -/
 abbrev Files := List (Nat → Entry)
 
-/-- The entry `files` leave the document `d` at: the last file that names it
-(non-`.none`), an earlier file's entry standing while every later file leaves
-`d` out. -/
-def stateOf : Files → Nat → Entry
-  | [], _ => .none
-  -- The last file naming it wins, so the newest entry is read from the end: a
-  -- file the rest leaves unnamed is the one the state takes.
+/-- The live head an entry names, `none` for an omitted or headless (purge)
+entry: both are skipped by an add-only restore, leaving the state as it was. -/
+def liveOf : Entry → Option Nat
+  | .head n => some n
+  | .purge => none
+  | .none => none
+
+/-- The last live head for the document `d` along `files`, in order: a live
+head wins over everything before it, while a purge or omitted entry is
+skipped and leaves an earlier live head standing. -/
+def lastLive : Files → Nat → Option Nat
+  | [], _ => none
   | file :: rest, d =>
-    match stateOf rest d with
-    | .none => file d
-    | e => e
+    match lastLive rest d with
+    | some n => some n
+    | none => liveOf (file d)
 
-@[simp] theorem stateOf_nil (d : Nat) : stateOf [] d = .none := rfl
+/-- The live state `files` leave the document `d` at, as an entry: its last
+live head, or `.none` when no file names a live head. It is never `.purge`. -/
+def liveStateOf (files : Files) (d : Nat) : Entry :=
+  match lastLive files d with
+  | some n => .head n
+  | none => .none
 
-/-- A later file's entry supersedes an earlier one's: once a file after the
-first names the document, the first's entry is not the state. -/
-theorem state_keeps_later (d : Nat) (file : Nat → Entry) (rest : Files)
-    (hlater : stateOf rest d ≠ .none) :
-    stateOf (file :: rest) d = stateOf rest d := by
-  -- The state reads the rest first; a naming entry there is the later one.
-  cases h : stateOf rest d with
-  | none => exact absurd h hlater
-  | purge => simp [stateOf, h]
-  | head n => simp [stateOf, h]
+@[simp] theorem liveStateOf_nil (d : Nat) : liveStateOf [] d = .none := rfl
 
-/-- A document no file after the first names is the first's entry: an
-incremental carries an unchanged document by leaving it out. -/
-theorem state_of_unnamed (head : Nat) (rest : Files)
-    (passes : ∀ file ∈ rest, file 0 = .none) :
-    stateOf ((fun d => if d = 0 then .head head else .none) :: rest) 0 = .head head := by
-  -- Every later file passes the document, so the rest leaves it at `.none` and
-  -- the first entry stands.
-  have hrest : stateOf rest 0 = .none := by
+theorem liveStateOf_not_purge (files : Files) (d : Nat) :
+    liveStateOf files d ≠ .purge := by
+  -- The live state is built from `lastLive`, which only yields a head or none.
+  unfold liveStateOf
+  cases lastLive files d <;> simp
+
+/-- A later file's live head supersedes an earlier one's: once a file after the
+first names the document with a live head, the first's entry is not the state. -/
+theorem live_state_keeps_later (d : Nat) (file : Nat → Entry) (rest : Files)
+    (hlater : liveStateOf rest d ≠ .none) :
+    liveStateOf (file :: rest) d = liveStateOf rest d := by
+  -- The rest's live head is the later one and wins in `lastLive`.
+  unfold liveStateOf at hlater ⊢
+  cases h : lastLive rest d with
+  | none => exact absurd (by simp [h]) hlater
+  | some n => simp [lastLive, h]
+
+/-- A document no file after the first names with a live head is the first's
+live head: an incremental carries an unchanged document by leaving it out. -/
+theorem live_state_of_unnamed (head : Nat) (rest : Files)
+    (passes : ∀ file ∈ rest, liveOf (file 0) = none) :
+    liveStateOf ((fun d => if d = 0 then .head head else .none) :: rest) 0 = .head head := by
+  -- Every later file has no live head for the document, so `lastLive` over the
+  -- rest is none and the first file's live head stands.
+  have hrest : lastLive rest 0 = none := by
     induction rest with
-    | nil => simp [stateOf]
+    | nil => rfl
     | cons file tail ih =>
-        have hfile : file 0 = .none := passes file (by simp)
-        have htail : ∀ f ∈ tail, f 0 = .none := fun f hf => passes f (by simp [hf])
-        simp [stateOf, hfile, ih htail]
-  simp [stateOf, hrest]
+        have hfile : liveOf (file 0) = none := passes file (by simp)
+        have htail : ∀ f ∈ tail, liveOf (f 0) = none := fun f hf => passes f (by simp [hf])
+        simp [lastLive, ih htail, hfile]
+  unfold liveStateOf
+  simp [lastLive, hrest, liveOf]
 
-/-- A purge supersedes the live head an earlier file left the document at. -/
-theorem purge_supersedes (d : Nat) (older newer : Nat → Entry)
+/-- A purge entry is skipped by an add-only restore: a later file naming the
+document with no heads leaves the live head before it standing, so the source's
+purge deletes nothing on the target (#4493). -/
+theorem purge_does_not_supersede (d head : Nat) (newer : Nat → Entry)
     (hnewer : newer d = .purge) :
-    stateOf [older, newer] d = .purge := by
-  -- The later file names a purge, a naming entry, so it is the state.
-  simp [stateOf, hnewer]
+    liveStateOf [(fun x => if x = d then .head head else .none), newer] d = .head head := by
+  -- The later file has no live head (`liveOf .purge = none`); `lastLive`
+  -- reads the rest (none) and then keeps the earlier file's live head.
+  unfold liveStateOf
+  simp [lastLive, liveOf, hnewer]
 
-/-- A later file that leaves the document out keeps the purge before it: a
-document purged and then not written again stays purged. -/
-theorem omission_preserves_purge (d head : Nat) (third : Nat → Entry)
+/-- A later file that leaves the document out keeps the live head before it. -/
+theorem omission_keeps_head (d head : Nat) (third : Nat → Entry)
     (hthird : third d = .none) :
-    stateOf [(fun x => if x = d then .head head else .none),
-             (fun _ => .purge), third] d = .purge := by
-  -- The third file leaves the document out, so the purge before it is the
-  -- last naming entry.
-  simp [stateOf, hthird]
+    liveStateOf [(fun x => if x = d then .head head else .none),
+                 (fun _ => .purge), third] d = .head head := by
+  -- Both later files have no live head; the first file's live head stands.
+  unfold liveStateOf
+  simp [lastLive, liveOf, hthird]
 
-/-- The entry the newest file alone names: what a restore that read only it
+/-- What applying one file's entry to the target's current state does, as the
+import does: a live head sets the state, a purge or omitted entry leaves it as
+it is. A local head `.head n` is the target's own update and survives a purge. -/
+def applyEntry (current : Entry) (e : Entry) : Entry :=
+  match e with
+  | .head n => .head n
+  | .purge => current
+  | .none => current
+
+/-- Fold the chain's files into a target state, add-only, oldest first. -/
+def restoreAt (current : Entry) : Files → Nat → Entry
+  | [], _ => current
+  | file :: rest, d => restoreAt (applyEntry current (file d)) rest d
+
+/-- The add-only restore from an empty target: the same fold starting at
+`.none`. -/
+def restore (files : Files) (d : Nat) : Entry := restoreAt .none files d
+
+/-- A purge entry applied to a target holding a local update leaves that update
+standing: restore never deletes. -/
+theorem restore_keeps_local_update (localHead : Nat) (d : Nat) (file : Nat → Entry)
+    (hfile : file d = .purge) :
+    applyEntry (.head localHead) (file d) = .head localHead := by
+  -- The purge case of applyEntry returns the current state unchanged.
+  simp [applyEntry, hfile]
+
+/-- A later purge or omitted entry leaves the fold's state as it was: a target
+that updated a document locally keeps that update when a later file names the
+document with no heads. -/
+theorem restore_keeps_local_update_after (localHead : Nat) (d : Nat)
+    (file : Nat → Entry) (rest : Files) (hfile : file d = .purge) :
+    restoreAt (.head localHead) (file :: rest) d = restoreAt (.head localHead) rest d := by
+  -- Applying the purge leaves the state unchanged, so the fold continues from it.
+  simp [restoreAt, applyEntry, hfile]
+
+/-- The add-only restore from an empty target equals the last live entry along
+the chain: applying live heads in order and skipping purges and omissions is
+exactly `lastLive`. -/
+theorem restore_eq_live_state_of (files : Files) (d : Nat) :
+    restore files d = liveStateOf files d := by
+  -- Induction over the files: the fold's target tracks `lastLive` over the
+  -- rest, since a live head in the rest replaces whatever came before and a
+  -- purge or omission keeps the current state.
+  have hfold : ∀ (init : Entry) (fs : Files),
+      restoreAt init fs d =
+        (match lastLive fs d with
+         | some n => .head n
+         | none => init) := by
+    intro init fs
+    induction fs generalizing init with
+    | nil => simp [restoreAt, lastLive]
+    | cons file rest ih =>
+        -- Read the fold's first step, then the induction on the rest.
+        have hstep : restoreAt init (file :: rest) d =
+            restoreAt (applyEntry init (file d)) rest d := by
+          simp [restoreAt]
+        rw [hstep, ih (applyEntry init (file d))]
+        -- Cases on the rest's last live head and this file's entry.
+        cases hrest : lastLive rest d with
+        | some n => simp [lastLive, hrest]
+        | none =>
+            cases hent : file d with
+            | head n => simp [lastLive, hrest, hent, liveOf, applyEntry]
+            | purge => simp [lastLive, hrest, hent, liveOf, applyEntry]
+            | none => simp [lastLive, hrest, hent, liveOf, applyEntry]
+  -- With `.none` as the initial state, `lastLive`'s none branch is `.none`.
+  have h := hfold .none files
+  cases hl : lastLive files d with
+  | none => simpa [restore, liveStateOf, hl] using h
+  | some n => simpa [restore, liveStateOf, hl] using h
+
+/-- The entry the newest file alone names: what a restore that applied only it
 would take. -/
 def lastFileOnly (files : Files) (d : Nat) : Entry :=
   match files.getLast? with
@@ -510,21 +605,21 @@ def lastFileOnly (files : Files) (d : Nat) : Entry :=
   | some file => file d
 
 /-- Reading only the newest file loses an unchanged document: over a two-file
-chain whose second file names no document, the chain's state for it is the
-first file's entry while the newest file alone gives none. This is the RED the
-TLA model `MC_BackupEntries_Red_LastFileOnly.cfg` breaks. -/
+chain whose second file names no document, the chain's live state for it is
+the first file's head while the newest file alone gives none. This is a RED
+that `MC_BackupEntries_Red_LastFileOnly.cfg` models. -/
 theorem last_file_only_loses (head : Nat) (newest : Nat → Entry)
     (hnone : newest 0 = .none) :
-    stateOf [(fun d => if d = 0 then .head head else .none), newest] 0 ≠
+    liveStateOf [(fun d => if d = 0 then .head head else .none), newest] 0 ≠
       lastFileOnly [(fun d => if d = 0 then .head head else .none), newest] 0 := by
-  -- The chain reads the first file's entry; the newest names none.
-  have kept := state_of_unnamed head [newest] (by simp [hnone])
+  -- The chain reads the first file's head; the newest names none.
+  have kept := live_state_of_unnamed head [newest] (by simp [liveOf, hnone])
   have only : lastFileOnly [(fun d => if d = 0 then .head head else .none), newest] 0 = .none := by
     simp [lastFileOnly, hnone]
   rw [kept, only]
   simp
 
-/-- The entry the first file alone names: what a restore that read the base
+/-- The entry the first file alone names: what a restore that applied the base
 only would take. -/
 def firstFileOnly (files : Files) (d : Nat) : Entry :=
   match files.head? with
@@ -532,19 +627,20 @@ def firstFileOnly (files : Files) (d : Nat) : Entry :=
   | some file => file d
 
 /-- Reading only the base loses a change: over a two-file chain whose second
-file renames the document, the chain's state is the second file's entry while
-the base alone gives the first's. This is the RED the TLA model
-`MC_BackupEntries_Red_FirstFileOnly.cfg` breaks, and it is why the model gives
+file renames the document, the chain's live state is the second file's head
+while the base alone gives the first's. This is the RED
+`MC_BackupEntries_Red_FirstFileOnly.cfg` models, and it is why the model gives
 a document a distinct head per file. -/
 theorem first_file_only_loses (older newer : Nat) (h : older ≠ newer) :
-    stateOf [(fun d => if d = 0 then .head older else .none),
-             (fun d => if d = 0 then .head newer else .none)] 0 ≠
+    liveStateOf [(fun d => if d = 0 then .head older else .none),
+                 (fun d => if d = 0 then .head newer else .none)] 0 ≠
       firstFileOnly [(fun d => if d = 0 then .head older else .none),
                      (fun d => if d = 0 then .head newer else .none)] 0 := by
-  -- The chain reads the later entry, the base alone the older.
-  have kept : stateOf [(fun d => if d = 0 then .head older else .none),
+  -- The chain reads the later live head, the base alone the older.
+  have kept : liveStateOf [(fun d => if d = 0 then .head older else .none),
                        (fun d => if d = 0 then .head newer else .none)] 0 = .head newer := by
-    simp [stateOf]
+    unfold liveStateOf
+    simp [lastLive, liveOf]
   have only : firstFileOnly [(fun d => if d = 0 then .head older else .none),
                              (fun d => if d = 0 then .head newer else .none)] 0 = .head older := by
     simp [firstFileOnly]

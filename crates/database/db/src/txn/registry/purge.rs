@@ -41,7 +41,6 @@ impl DbTransactionRegistry {
                     &collection,
                     &doc_ids,
                     crate::collection::ops::purge::AcpObjects::Release,
-                    false,
                 )
                 .await
             })

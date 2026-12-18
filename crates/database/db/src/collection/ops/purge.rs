@@ -70,54 +70,13 @@ impl crate::database::DB {
                         acp::nac::NodePermission::CollectionTruncate,
                     )
                     .await?;
-                    db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release, false)
+                    db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release)
                         .await
                 })
             })
             .await?;
         tracing::info!(collection = %name, purged, "Purged documents");
         Ok(purged)
-    }
-
-    /// [`Self::purge_by_doc_ids_as`] for a backup import's headless entry: the
-    /// purge is an import write, so the transaction checks that the caller may
-    /// still import (`defra.backup.car.import`). It needs no collection
-    /// truncate permission: a headless purge applies the backup's own purge,
-    /// as a peer merge would.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) async fn purge_imported_docs_as(
-        self: &Arc<Self>,
-        context: &defra_core::RequestContext,
-        name: &str,
-        doc_ids: &[document::DocID],
-    ) -> Result<usize> {
-        let Some(collection) = self.get_collection(name)? else {
-            let txn = self.new_txn(true).await?;
-            let decided = crate::backup::allowed_in(context, self, &txn).await;
-            let _ = txn.discard();
-            decided?;
-            return Err(Error::CollectionNotFound(name.to_string()));
-        };
-        let db = Arc::clone(self);
-        let context = context.clone();
-        let doc_ids = doc_ids.to_vec();
-        self.transact_db(move |txn| {
-            let (db, context, collection, doc_ids) = (
-                Arc::clone(&db),
-                context.clone(),
-                collection.clone(),
-                doc_ids.clone(),
-            );
-            Box::pin(async move {
-                crate::backup::allowed_in(&context, &db, txn).await?;
-                let collection = txn
-                    .load_collection_for_write_attempt(collection.name(), &collection)
-                    .await?;
-                db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release, true)
-                    .await
-            })
-        })
-        .await
     }
 
     /// Remove the documents `doc_ids` name from `collection` in `txn`, with
@@ -131,11 +90,8 @@ impl crate::database::DB {
         collection: &Collection,
         doc_ids: &[document::DocID],
         acp: AcpObjects,
-        imported: bool,
     ) -> Result<usize> {
-        if !imported {
-            crate::chunk::ensure_admin_changeable(collection.schema())?;
-        }
+        crate::chunk::ensure_admin_changeable(collection.schema())?;
         let chunk_collections = crate::chunk::purge::collections(txn, collection).await?;
         if !chunk_collections.is_empty() {
             // Chunks name their parent's canonical DocID, and the purge drops its mapping.

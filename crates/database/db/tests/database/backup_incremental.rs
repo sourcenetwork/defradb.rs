@@ -801,13 +801,13 @@ async fn genesis_composite(database: &Arc<db::DB>, doc_id: &str) -> Cid {
     genesis
 }
 
-/// A document purged after the parent is superseded by an entry naming no
-/// heads, so a chain restore leaves it out as the node has it: the chain
-/// equals a full backup taken now (`defra.backup.car.incremental.contents`,
+/// A document purged after the parent is named by an entry with no heads.
+/// Restore is add-only: the headless entry deletes nothing, so the chain
+/// restores the document the base holds (`defra.backup.car.incremental.contents`,
 /// `defra.backup.car.incremental`).
 #[test]
 #[mantra_macros::req_test("defra.backup.car.incremental.contents")]
-fn a_purged_document_is_superseded_by_an_entry_naming_no_heads() {
+fn a_headless_entry_leaves_the_restored_document_in_place() {
     workers::block_on(async {
         let (_, database, runner) = node_in(
             "type User { name: String }",
@@ -833,7 +833,8 @@ fn a_purged_document_is_superseded_by_an_entry_naming_no_heads() {
             .unwrap_or_else(|| panic!("the purged document is named ({named:?})"));
         assert!(purged.1.is_empty(), "its entry names no heads ({named:?})");
 
-        // The chain restored into an empty node holds only Grace.
+        // Add-only restore: the headless entry deletes nothing, so the chain
+        // keeps both Ada (from the base) and Grace.
         let (_, target, target_runner) = node_in(
             "type User { name: String }",
             db::DbOptions::new().with_development(true),
@@ -851,7 +852,10 @@ fn a_purged_document_is_superseded_by_an_entry_naming_no_heads() {
             .iter()
             .map(|row| row["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, vec!["Grace"], "the chain holds only Grace ({data})");
+        assert_eq!(names.len(), 2, "the chain holds Ada and Grace ({data})");
+        for name in ["Ada", "Grace"] {
+            assert!(names.contains(&name), "the chain holds {name} ({data})");
+        }
     })
     .unwrap();
 }

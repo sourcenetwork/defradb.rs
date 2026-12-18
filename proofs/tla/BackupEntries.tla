@@ -7,46 +7,49 @@
 \* heads differ from the chain's (a new document included), and no entry at
 \* all for a document the chain already holds as the node has it. A document
 \* the node has purged since the chain's last entry is named with an empty
-\* head set (PURGE), which supersedes the chain's entry and tells a restore
-\* to leave it out.
+\* head set (PURGE), a headless entry.
 \*
-\* What must never happen: a restore that yields a document the node does not
-\* hold, or misses one it does, or gives one another head - INV_RestoredIsState.
+\* Restore is add-only (#4493): importing a file adds what its live entries
+\* name and never deletes. A live head entry sets the target's head for that
+\* document; a PURGE or an omitted entry (NONE) changes nothing. A target
+\* that holds a document, with a local update, keeps it when a later file
+\* names the document with no heads; a target that does not hold the document
+\* stays without it.
+\*
+\* What must never happen: a restore gives a document another head than its
+\* last live entry along the files (INV_RestoredIsLiveEntries); a headless
+\* entry deletes a local update a later file does not replace
+\* (INV_LocalUpdateKept); or a head is invented (INV_NoInventedHead).
+\*
 \* An incremental's size follows the change only because unchanged documents
 \* carry no entry, so a restore that read the newest file alone would drop
 \* every document the last incremental did not touch: Red_LastFileOnly is that
 \* bug. A restore that read the base alone would give back every changed
-\* document as it was when the chain began: Red_FirstFileOnly is that one, and
-\* it is why a document's heads must be distinct from one file to the next for
-\* the model to tell the two reads apart at all. A writer that leaves out a
-\* purged document's entry looks like it wrote nothing changed, so a restore
-\* keeps the chain's head: Red_OmittedPurge is that bug.
+\* document as it was when the chain began: Red_FirstFileOnly is that one.
+\* A restore that lets a PURGE entry delete the target's document, as the
+\* pre-add-only restore did, loses a local update no later live entry
+\* replaces: Red_DeletesOnPurge is that bug.
 \*
 \* The source state is independent of the files: it is what the node holds at
-\* the point a file is written, and it is the expectation a restore is checked
-\* against. A file's entry for a document is then one of:
+\* the point a file is written. A file's entry for a document is one of:
 \*   - a head value HeadAt(d, i): the document changed at file i and now has
 \*     that head (one value per file, so a later change is distinguishable);
 \*   - PURGE: the document was held before and the node no longer holds it
 \*     (an entry naming an empty head set, as the Rust export writes);
 \*   - NONE: no entry for this document, so the chain's earlier state stands.
-\* A file's entries are chosen from the next source state: an unchanged
-\* document is NONE, a changed one names its new head, and a purge names PURGE,
-\* except for the RED writer that omits the purge entry.
 \*
-\* The restore merge: one cursor a file, each in DocID order; the smallest
-\* DocID the cursors hold is taken, every cursor holding it yields its entry,
-\* and the last file's entry is the document's state. A document whose last
-\* naming entry is PURGE is absent. A document no file names is not in the
-\* chain. The model's restore is that merge, spelled over the files' functions
-\* rather than cursors, since the files are complete here.
+\* A restore imports the files in order into a target that may hold local
+\* updates between imports. Each live entry sets the target's head for that
+\* document; PURGE and NONE leave the target as it is. A local update sets
+\* the target's head to LocalHead(d), a value no file names; it survives unless a
+\* later live entry replaces it, and survives every PURGE and NONE after it.
 \*
 \* What is abstracted: the DocID order and the cursors, the exact blocks of a
 \* head, and the walk that decides what a changed document carries (that is
-\* BackupIncremental). The files are complete here, so the merge is spelled
-\* over their functions; a file writes its chunk documents before the others,
-\* so the export reads a file's parts apart and each part is DocID-ordered.
-\* Left out: collections, the prelude, and the trailer.
+\* BackupIncremental). The files are complete here, so the restore folds over
+\* their functions; a file writes its chunk documents before the others,
+\* which does not change the add-only rule per document. Left out:
+\* collections, the prelude, and the trailer.
 \*
 \* Code it models:
 \*   crates/database/db/src/backup/car_export/chain.rs Merge, ChainView, check;
@@ -54,20 +57,18 @@
 \*     write_collections (empty-head entries for purged documents);
 \*   crates/database/db/src/backup/car_export/compact.rs gather;
 \*   crates/database/db/src/backup/car_import/restore.rs Restore::record,
-\*     Restore::purge, Restore::created (the import of each file in order).
+\*     Restore::created (the import of each file in order; a headless entry is
+\*     skipped).
 
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
-  \* "none": the contract's merge | "lastFileOnly": the newest file alone is
-  \* read, as if it held every document | "firstFileOnly": the base alone is
-  \* read, every later file's change lost.
-  \* Which planted restore bug this run checks.
+  \* "none": the contract's add-only restore | "lastFileOnly": the newest file
+  \* alone is applied, as if it held every document | "firstFileOnly": the
+  \* base alone is applied, every later file's change lost | "deleteOnPurge":
+  \* a headless entry deletes the target's document, as the pre-add-only
+  \* restore did. Which planted restore bug this run checks.
   RestoreBug,
-  \* "none": an incremental names a purged document with PURGE | "omitPurge":
-  \* the writer leaves the purge entry out, as if nothing changed.
-  \* Which planted writer bug this run checks.
-  WriteBug,
   \* The documents, by DocID order.
   Docs
 
@@ -79,11 +80,14 @@ MAXFILES == 3
 \* or the purge sentinel, so neither is taken for a head or NONE.
 HeadAt(d, i) == 10 + d + 10 * i
 
+\* A head the target holds from a local update, which no file names.
+LocalHead(d) == 100 + d
+
 \* No entry for a document: the chain's state stands.
 NONE == 0
 
-\* An entry naming an empty head set: the document is purged, the node does
-\* not hold it after this file.
+\* An entry naming an empty head set: the document is purged on the node the
+\* file was taken from. An add-only restore skips it.
 PURGE == 1
 
 \* The state of a document the node does not hold.
@@ -92,8 +96,10 @@ ABSENT == 2
 \* Every entry value a file may hold: no entry, a purge, or a head at a place.
 ALLENTRIES == {NONE, PURGE} \cup {HeadAt(d, i) : d \in Docs, i \in 1..MAXFILES}
 
-\* Every state a document may have on the node: absent, or a head at a place.
-ALLSTATES == {ABSENT} \cup {HeadAt(d, i) : d \in Docs, i \in 1..MAXFILES}
+\* Every state a document may have on the target: absent, a local head, or a
+\* head at a place.
+ALLSTATES == {ABSENT} \cup {LocalHead(d) : d \in Docs}
+  \cup {HeadAt(d, i) : d \in Docs, i \in 1..MAXFILES}
 
 \* The highest place in `places`, a nonempty subset of `1..n`. Spelled here
 \* because `Max` is `FiniteSets`'s over naturals and the places are sets of
@@ -102,12 +108,12 @@ Highest(places) ==
   CHOOSE n \in places : \A other \in places : n >= other
 
 VARIABLES
-  files,    \* the list, in the order it is read: each a function Docs -> entry
-  source,   \* the node's independent state, Docs -> (head | ABSENT)
-  parsed,   \* the entries the merge has read, files in order
-  restored, \* the document state the restore yielded: Docs -> (head | ABSENT)
-  phase,    \* "writing" the list grows, "restoring" it is read, "done"
-  ready     \* whether the writing has stopped and the restore may begin
+  files,     \* the list, in the order it is read: each a function Docs -> entry
+  source,    \* the node's independent state, Docs -> (head | ABSENT)
+  target,    \* the importing node's state, Docs -> (head | ABSENT | LocalHead)
+  localAt,   \* per document, the place after which a local update wrote it (0: none)
+  imported,  \* how many files of the chain the target has imported
+  phase      \* "writing" the list grows, "restoring" it is read, "done"
 
 \* A file in place `i` names each document as the node has it there, purges
 \* one it no longer holds, or leaves it out (NONE).
@@ -125,53 +131,71 @@ NextState(d, i, prev, choice) ==
     [] choice = 2 /\ prev # ABSENT -> ABSENT
     [] OTHER -> prev
 
-\* The entry a correct writer puts for `choice` at file `i`, and the entry
-\* the omitPurge bug writes when the document is purged: nothing, as if the
-\* document were unchanged.
+\* The entry the correct writer puts for `choice` at file `i`.
 EntryFor(i, d, prev, choice) ==
   CASE choice = 1 -> HeadAt(d, i)
-    [] choice = 2 /\ prev # ABSENT ->
-         IF WriteBug = "omitPurge" THEN NONE ELSE PURGE
+    [] choice = 2 /\ prev # ABSENT -> PURGE
     [] OTHER -> NONE
 
-\* The restore's last naming entry for `d`: the last file whose entry is not
-\* NONE. An empty head list (PURGE) is a naming entry too.
-LastEntry(d) ==
-  LET naming == {i \in 1..Len(files) : files[i][d] # NONE}
-  IN IF naming = {} THEN NONE ELSE files[Highest(naming)][d]
+\* Whether a file's entry for a document is a live head.
+IsLive(entry) == entry # NONE /\ entry # PURGE
 
-\* What an entry says the document's state is: a head is that head, while a
-\* purge or no entry means the document is absent.
-EntryState(entry) ==
-  CASE entry = PURGE -> ABSENT
-    [] entry = NONE -> ABSENT
-    [] OTHER -> entry
+\* The places in `1..Len(files)` where the file's entry for `d` is live.
+LivePlaces(d) == {i \in 1..Len(files) : IsLive(files[i][d])}
 
-\* What the merge yields for the document `d`, as this run's restore reads it.
-Restored(d) ==
-  CASE RestoreBug = "none" -> EntryState(LastEntry(d))
-    [] RestoreBug = "lastFileOnly" -> EntryState(files[Len(files)][d])
-    [] RestoreBug = "firstFileOnly" -> EntryState(files[1][d])
+\* The last live entry for `d` along the whole chain, NONE if none. A purge
+\* or an omitted entry is not live and replaces nothing.
+LastLive(d) ==
+  LET live == LivePlaces(d)
+  IN IF live = {} THEN NONE ELSE files[Highest(live)][d]
+
+\* Whether the restore applies file `i`'s entry at all, as opposed to only
+\* the newest or the base alone in the planted bugs.
+AppliesFile(i) ==
+  CASE RestoreBug = "lastFileOnly" -> i = Len(files)
+    [] RestoreBug = "firstFileOnly" -> i = 1
+    [] OTHER -> TRUE
+
+\* What applying file `i` does to the target's state for `d`: a live entry
+\* sets that head, a purge or an omission leaves the target as it is. The
+\* deleteOnPurge bug lets a headless entry delete the target's document.
+Applied(current, d, i) ==
+  CASE IsLive(files[i][d]) -> files[i][d]
+    [] files[i][d] = PURGE /\ RestoreBug = "deleteOnPurge" -> ABSENT
+    [] OTHER -> current
+
+\* The state a target without a local update ends in: the last live entry for
+\* `d` along the files, or ABSENT when no file names a live head.
+ExpectedState(d) ==
+  LET live == LivePlaces(d)
+  IN IF live = {} THEN ABSENT ELSE files[Highest(live)][d]
+
+\* Whether a file place is strictly after the place a local update wrote `d`
+\* at, for a document with a local update.
+AfterLocal(d, i) == localAt[d] > 0 /\ i > localAt[d]
+
+\* Whether any live entry for `d` comes after its local update.
+LaterLive(d) == \E i \in 1..Len(files) : AfterLocal(d, i) /\ IsLive(files[i][d])
 
 \* Every variable holds a value of the shape it should.
 TypeOK ==
   /\ Len(files) <= MAXFILES
   /\ \A i \in 1..Len(files) : FileOK(i, files[i])
   /\ source \in [Docs -> ALLSTATES]
-  /\ parsed \in BOOLEAN
-  /\ restored \in [Docs -> ALLSTATES]
+  /\ target \in [Docs -> ALLSTATES]
+  /\ localAt \in [Docs -> 0..MAXFILES]
+  /\ imported \in 0..MAXFILES
   /\ phase \in {"writing", "restoring", "done"}
-  /\ ready \in BOOLEAN
 
-vars == <<files, source, parsed, restored, phase, ready>>
+vars == <<files, source, target, localAt, imported, phase>>
 
 Init ==
   /\ files = <<>>
   /\ source = [d \in Docs |-> ABSENT]
-  /\ parsed = FALSE
-  /\ restored = [d \in Docs |-> ABSENT]
+  /\ target = [d \in Docs |-> ABSENT]
+  /\ localAt = [d \in Docs |-> 0]
+  /\ imported = 0
   /\ phase = "writing"
-  /\ ready = FALSE
 
 \* A file is written in the next place, with the source state after its
 \* changes. The first must name every document as a new head (the full base);
@@ -190,46 +214,78 @@ Write(choice) ==
          /\ (i = 1 => Full(file))
          /\ files' = Append(files, file)
          /\ source' = next
-  /\ UNCHANGED <<parsed, restored, phase, ready>>
+  /\ UNCHANGED <<target, localAt, imported, phase>>
 
-\* The writing stops; the independent source state is what the restore is
-\* checked against, however the files were written.
+\* The writing stops and restoring starts, with the chain's files held.
 Ready ==
   /\ phase = "writing"
   /\ Len(files) >= 1
-  /\ ready' = TRUE
   /\ phase' = "restoring"
-  /\ UNCHANGED <<files, source, parsed, restored>>
+  /\ UNCHANGED <<files, source, target, localAt, imported>>
 
-\* The restore reads the chain: every document is the last entry for it.
-Restore ==
+\* The target imports the next file of the chain in order, add-only: each
+\* live entry sets that head, while a purge or an omitted entry leaves the
+\* target as it is.
+ImportNext ==
   /\ phase = "restoring"
-  /\ restored' = [d \in Docs |-> Restored(d)]
-  /\ parsed' = TRUE
+  /\ imported < Len(files)
+  /\ LET i == imported + 1
+     IN  /\ target' = [d \in Docs |->
+                        IF AppliesFile(i) THEN Applied(target[d], d, i) ELSE target[d]]
+         /\ imported' = i
+         /\ UNCHANGED <<files, source, localAt, phase>>
+
+\* The target updates a document locally between imports: its head becomes
+\* LocalHead(d), which no file names.
+LocalUpdate(d) ==
+  /\ phase = "restoring"
+  /\ imported >= 1
+  /\ localAt[d] = 0
+  /\ target' = [target EXCEPT ![d] = LocalHead(d)]
+  /\ localAt' = [localAt EXCEPT ![d] = imported]
+  /\ UNCHANGED <<files, source, imported, phase>>
+
+\* The restoring stops once every file was imported.
+Finish ==
+  /\ phase = "restoring"
+  /\ imported = Len(files)
   /\ phase' = "done"
-  /\ UNCHANGED <<files, source, ready>>
+  /\ UNCHANGED <<files, source, target, localAt, imported>>
 
 Done == phase = "done" /\ UNCHANGED vars
 
 Next ==
   \/ \E choice \in [Docs -> {0, 1, 2}] : Write(choice)
   \/ Ready
-  \/ Restore
+  \/ ImportNext
+  \/ \E d \in Docs : LocalUpdate(d)
+  \/ Finish
   \/ Done
 
 Spec == Init /\ [][Next]_vars
 
-\* The restore gives back exactly the node's documents: every one it holds,
-\* with its head, and none it does not. An unchanged document is the chain's,
-\* read from an earlier file; a purged document is absent because the chain's
-\* last entry for it is PURGE.
-INV_RestoredIsState ==
-  parsed => \A d \in Docs : restored[d] = source[d]
+\* On a target the chain created from empty, without a local update, every
+\* document ends at its last live entry along the files, or absent when no
+\* file names it with a live head. A purge entry is not live and supersedes
+\* nothing; a lastFileOnly or firstFileOnly restore reads the wrong entry.
+INV_RestoredIsLiveEntries ==
+  phase = "done" =>
+    \A d \in Docs :
+      localAt[d] = 0 => target[d] = ExpectedState(d)
+
+\* A local update no later live entry replaces survives the rest of the
+\* chain, headless entries included: a purge entry deletes nothing on the
+\* target. The deleteOnPurge restore loses it.
+INV_LocalUpdateKept ==
+  phase = "done" =>
+    \A d \in Docs :
+      localAt[d] > 0 /\ ~LaterLive(d) => target[d] = LocalHead(d)
 
 \* A file that names a document names it with a head for this file, a purge
 \* entry, or no entry: no head is invented.
 INV_NoInventedHead ==
   \A i \in 1..Len(files) :
-    /\ \A d \in Docs : files[i][d] \in {HeadAt(d, i), PURGE, NONE}
+    \A d \in Docs : files[i][d] \in {HeadAt(d, i), PURGE, NONE}
+
 
 ====
