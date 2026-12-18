@@ -175,7 +175,7 @@ where
                     other => {
                         return Err(PgCompatError::UnsupportedSql(format!(
                             "unsupported value: {other}"
-                        )))
+                        )));
                     }
                 },
                 _ => "",
@@ -320,45 +320,8 @@ pub(crate) fn expr_to_field_name(expr: &Expr) -> Result<String, PgCompatError> {
     }
 }
 
-pub(crate) fn expr_to_graphql_value(expr: &Expr) -> Result<String, PgCompatError> {
-    match expr {
-        Expr::Value(vws) => value_to_graphql(&vws.value),
-        Expr::UnaryOp {
-            op: sqlparser::ast::UnaryOperator::Plus,
-            expr,
-        } if matches!(peel_nested(expr), Expr::Value(v) if matches!(v.value, Value::Number(..) | Value::Null)) => {
-            expr_to_graphql_value(peel_nested(expr))
-        }
-        Expr::UnaryOp {
-            op: sqlparser::ast::UnaryOperator::Minus,
-            expr,
-        } => {
-            let val = expr_to_graphql_value(expr)?;
-            Ok(format!("-{}", val))
-        }
-        Expr::Cast { expr, .. } => expr_to_graphql_value(expr),
-        _ => Err(PgCompatError::UnsupportedSql(format!(
-            "unsupported value expression: {}",
-            expr
-        ))),
-    }
-}
-
 pub(super) fn graphql_string(text: &str) -> String {
     serde_json::to_string(text).expect("a string always serializes")
-}
-
-pub(crate) fn value_to_graphql(value: &Value) -> Result<String, PgCompatError> {
-    match value {
-        Value::Number(n, _) => Ok(n.clone()),
-        Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => Ok(graphql_string(s)),
-        Value::Boolean(b) => Ok(b.to_string()),
-        Value::Null => Ok("null".to_string()),
-        _ => Err(PgCompatError::UnsupportedSql(format!(
-            "unsupported value: {}",
-            value
-        ))),
-    }
 }
 
 /// Convert a SQL expression to a GraphQL value with optional schema type hint.
@@ -371,62 +334,39 @@ pub(crate) fn typed_graphql_value(
     expr: &Expr,
     type_hint: Option<&ScalarKind>,
 ) -> Result<String, PgCompatError> {
-    match expr {
-        Expr::Value(vws) => typed_value_to_graphql(&vws.value, type_hint),
-        Expr::UnaryOp {
-            op: sqlparser::ast::UnaryOperator::Plus,
-            expr,
-        } if matches!(peel_nested(expr), Expr::Value(v) if matches!(v.value, Value::Number(..) | Value::Null))
-            || matches!(
-                type_hint.map(|k| k.base_kind()),
-                Some(
-                    ScalarKind::NillableInt
-                        | ScalarKind::NillableFloat32
-                        | ScalarKind::NillableFloat64
-                )
-            ) =>
-        {
-            typed_graphql_value(peel_nested(expr), type_hint)
-        }
-        Expr::UnaryOp {
-            op: sqlparser::ast::UnaryOperator::Minus,
-            expr,
-        } => {
-            // A text-typed operand takes the sign inside its quotes: `-7` is
-            // the string "-7", not a minus applied to "7".
-            if matches!(
-                type_hint.map(|kind| kind.base_kind()),
-                Some(
-                    ScalarKind::NillableString
-                        | ScalarKind::DocID
-                        | ScalarKind::None
-                        | ScalarKind::NillableDateTime
-                )
-            ) {
-                if let Expr::Value(sqlparser::ast::ValueWithSpan {
-                    value: Value::Number(n, _),
-                    ..
-                }) = expr.as_ref()
-                {
-                    return Ok(format!("\"-{}\"", n));
-                }
+    let mut literal = expr;
+    let mut minus_count = 0usize;
+    let mut signed = false;
+    let value = loop {
+        match literal {
+            Expr::Cast { expr, .. } | Expr::Nested(expr) => literal = expr,
+            Expr::UnaryOp {
+                op: sqlparser::ast::UnaryOperator::Plus,
+                expr,
+            } => {
+                signed = true;
+                literal = expr;
             }
-            let val = typed_graphql_value(expr, type_hint)?;
-            Ok(format!("-{}", val))
+            Expr::UnaryOp {
+                op: sqlparser::ast::UnaryOperator::Minus,
+                expr,
+            } => {
+                minus_count += 1;
+                signed = true;
+                literal = expr;
+            }
+            Expr::Value(value) => break &value.value,
+            _ => {
+                return Err(PgCompatError::UnsupportedSql(format!(
+                    "unsupported value expression: {literal}"
+                )));
+            }
         }
-        Expr::Cast { expr, .. } => typed_graphql_value(expr, type_hint),
-        _ => expr_to_graphql_value(expr),
-    }
-}
-
-fn typed_value_to_graphql(
-    value: &Value,
-    type_hint: Option<&ScalarKind>,
-) -> Result<String, PgCompatError> {
+    };
     let kind = type_hint.map(|kind| kind.base_kind());
     match value {
-        Value::Number(n, _)
-            if matches!(
+        Value::Number(number, _) => {
+            let is_string_field = matches!(
                 kind,
                 Some(
                     ScalarKind::NillableString
@@ -434,32 +374,75 @@ fn typed_value_to_graphql(
                         | ScalarKind::None
                         | ScalarKind::NillableDateTime
                 )
-            ) =>
-        {
-            Ok(format!("\"{}\"", n))
+            );
+            // PostgreSQL applies the sign to the numeric before a text column
+            // casts it: `+42` stores `42`, while quoted `'+42'` keeps its sign.
+            let sign = if !minus_count.is_multiple_of(2) {
+                "-"
+            } else {
+                ""
+            };
+            if is_string_field {
+                Ok(format!("\"{sign}{number}\""))
+            } else if sign.is_empty() {
+                Ok(number.clone())
+            } else {
+                Ok(format!("{sign}{number}"))
+            }
         }
-        Value::SingleQuotedString(text) | Value::DoubleQuotedString(text) => match kind {
-            // A leading `+` is part of a phone number but not a GraphQL
-            // numeric literal. Parse before emitting any unquoted text.
-            Some(ScalarKind::NillableInt) => text
-                .parse::<i64>()
-                .map(|number| number.to_string())
-                .map_err(|_| PgCompatError::UnsupportedSql(format!("invalid integer: {text}"))),
-            Some(ScalarKind::NillableFloat32 | ScalarKind::NillableFloat64) => text
-                .parse::<f64>()
-                .ok()
-                .and_then(serde_json::Number::from_f64)
-                .map(|number| number.to_string())
-                .ok_or_else(|| PgCompatError::UnsupportedSql(format!("invalid float: {text}"))),
-            Some(ScalarKind::NillableBool) if text.eq_ignore_ascii_case("true") => {
-                Ok("true".to_string())
+        Value::SingleQuotedString(text) | Value::DoubleQuotedString(text) => {
+            match kind {
+                // A leading `+` is part of a phone number but not a GraphQL
+                // numeric literal. Parse before emitting any unquoted text.
+                Some(ScalarKind::NillableInt) => {
+                    let number = text.parse::<i64>().map_err(|_| {
+                        PgCompatError::UnsupportedSql(format!("invalid integer: {text}"))
+                    })?;
+                    let number = if minus_count.is_multiple_of(2) {
+                        number
+                    } else {
+                        number.checked_neg().ok_or_else(|| {
+                            PgCompatError::UnsupportedSql(format!("invalid integer: -{text}"))
+                        })?
+                    };
+                    Ok(number.to_string())
+                }
+                Some(ScalarKind::NillableFloat32 | ScalarKind::NillableFloat64) => {
+                    let mut number = text.parse::<f64>().map_err(|_| {
+                        PgCompatError::UnsupportedSql(format!("invalid float: {text}"))
+                    })?;
+                    if !minus_count.is_multiple_of(2) {
+                        number = -number;
+                    }
+                    serde_json::Number::from_f64(number)
+                        .map(|number| number.to_string())
+                        .ok_or_else(|| {
+                            PgCompatError::UnsupportedSql(format!("invalid float: {text}"))
+                        })
+                }
+                Some(ScalarKind::NillableBool) if signed => Err(PgCompatError::UnsupportedSql(
+                    "unary sign requires a numeric literal".into(),
+                )),
+                Some(ScalarKind::NillableBool) if text.eq_ignore_ascii_case("true") => {
+                    Ok("true".to_string())
+                }
+                Some(ScalarKind::NillableBool) if text.eq_ignore_ascii_case("false") => {
+                    Ok("false".to_string())
+                }
+                _ if signed => Err(PgCompatError::UnsupportedSql(
+                    "unary sign requires a numeric literal".into(),
+                )),
+                _ => Ok(graphql_string(text)),
             }
-            Some(ScalarKind::NillableBool) if text.eq_ignore_ascii_case("false") => {
-                Ok("false".to_string())
-            }
-            _ => value_to_graphql(value),
-        },
-        _ => value_to_graphql(value),
+        }
+        _ if signed => Err(PgCompatError::UnsupportedSql(
+            "unary sign requires a numeric literal".into(),
+        )),
+        Value::Boolean(b) => Ok(b.to_string()),
+        Value::Null => Ok("null".to_string()),
+        _ => Err(PgCompatError::UnsupportedSql(format!(
+            "unsupported value: {value}"
+        ))),
     }
 }
 
@@ -548,7 +531,7 @@ pub(crate) fn translate_synthetic_query(
             _ => {
                 return Err(PgCompatError::UnsupportedSql(
                     "unsupported synthetic SELECT item".into(),
-                ))
+                ));
             }
         }
     }

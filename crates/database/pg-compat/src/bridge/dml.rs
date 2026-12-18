@@ -14,7 +14,7 @@ use super::join;
 use super::set_ops;
 use super::{
     extract_table_name, object_name_to_string, DeleteSelector, FieldTypeMap, MutationKind,
-    SqlStatement,
+    SqlStatement, UpsertRow,
 };
 
 pub(crate) fn translate_query(
@@ -152,16 +152,9 @@ pub(super) fn translate_insert(
         ));
     }
 
-    if let Some(OnInsert::OnConflict(conflict)) = &insert.on {
-        return translate_upsert(insert, &table_name, conflict, field_types);
-    }
-
     let col_names: Vec<&str> = insert.columns.iter().map(|c| c.value.as_str()).collect();
-
     let rows = extract_insert_values(insert)?;
-
-    let mut input_objects = Vec::with_capacity(rows.len());
-    for row in &rows {
+    for row in rows {
         if row.len() != col_names.len() {
             return Err(PgCompatError::UnsupportedSql(format!(
                 "VALUES row has {} values but {} columns specified",
@@ -169,18 +162,25 @@ pub(super) fn translate_insert(
                 col_names.len()
             )));
         }
-        let fields: Result<Vec<String>, PgCompatError> = col_names
-            .iter()
-            .zip(row.iter())
-            .map(|(col, val)| {
-                let type_hint = field_types.and_then(|ft| ft.get(*col));
-                let v = typed_graphql_value(val, type_hint)?;
-                Ok(format!("{}: {}", col, v))
-            })
-            .collect();
-        input_objects.push(format!("{{{}}}", fields?.join(", ")));
     }
 
+    if let Some(OnInsert::OnConflict(conflict)) = &insert.on {
+        // A targetless DO NOTHING follows the ordinary insert path. A
+        // collection-wide existence check would suppress unrelated rows.
+        if conflict.conflict_target.is_some()
+            || !matches!(conflict.action, OnConflictAction::DoNothing)
+        {
+            return translate_upsert(insert, &table_name, conflict, field_types, &col_names, rows);
+        }
+    }
+
+    let input_objects = rows
+        .iter()
+        .map(|row| {
+            let values = input_values(&col_names, row, field_types)?;
+            Ok(input_object(&col_names, &values))
+        })
+        .collect::<Result<Vec<_>, PgCompatError>>()?;
     let input_str = if input_objects.len() == 1 {
         input_objects.into_iter().next().unwrap()
     } else {
@@ -200,7 +200,35 @@ pub(super) fn translate_insert(
         table_name,
         mutation_name,
         kind: MutationKind::Insert,
+        returning: insert.returning.as_ref().map(|_| return_fields),
     })
+}
+
+/// Render each value once so the insert and conflict filter use identical literals.
+fn input_values(
+    col_names: &[&str],
+    row: &[Expr],
+    field_types: Option<&FieldTypeMap>,
+) -> Result<Vec<String>, PgCompatError> {
+    col_names
+        .iter()
+        .zip(row)
+        .map(|(col, val)| typed_graphql_value(val, field_types.and_then(|ft| ft.get(*col))))
+        .collect()
+}
+
+fn input_object(col_names: &[&str], values: &[String]) -> String {
+    let mut input = String::from("{");
+    for (index, (col, value)) in col_names.iter().zip(values).enumerate() {
+        if index != 0 {
+            input.push_str(", ");
+        }
+        input.push_str(col);
+        input.push_str(": ");
+        input.push_str(value);
+    }
+    input.push('}');
+    input
 }
 
 fn translate_upsert(
@@ -208,38 +236,22 @@ fn translate_upsert(
     table_name: &str,
     conflict: &sqlparser::ast::OnConflict,
     field_types: Option<&FieldTypeMap>,
+    col_names: &[&str],
+    values_rows: &[Vec<Expr>],
 ) -> Result<SqlStatement, PgCompatError> {
-    let col_names: Vec<&str> = insert.columns.iter().map(|c| c.value.as_str()).collect();
-    let rows = extract_insert_values(insert)?;
-
-    if rows.is_empty() {
+    if values_rows.is_empty() {
         return Err(PgCompatError::UnsupportedSql(
             "INSERT ON CONFLICT requires at least one VALUES row".into(),
         ));
     }
 
-    let row = &rows[0];
-    let fields: Result<Vec<String>, PgCompatError> = col_names
-        .iter()
-        .zip(row.iter())
-        .map(|(col, val)| {
-            let type_hint = field_types.and_then(|ft| ft.get(*col));
-            let v = typed_graphql_value(val, type_hint)?;
-            Ok(format!("{}: {}", col, v))
-        })
-        .collect();
-    let input_str = format!("{{{}}}", fields?.join(", "));
-
-    let return_fields = translate_returning(&insert.returning);
-    let mutation_name = format!("add_{}", table_name);
-
-    let insert_graphql = format!(
-        "mutation {{ {}(input: {}) {{ {} }} }}",
-        mutation_name, input_str, return_fields
-    );
-
     let update_fields = match &conflict.action {
         OnConflictAction::DoUpdate(do_update) => {
+            if do_update.selection.is_some() {
+                return Err(PgCompatError::UnsupportedSql(
+                    "ON CONFLICT DO UPDATE WHERE is not supported".into(),
+                ));
+            }
             let mut fields = Vec::new();
             for assign in &do_update.assignments {
                 let col = assignment_target_name(&assign.target)?;
@@ -247,67 +259,83 @@ fn translate_upsert(
                 let val = typed_graphql_value(&assign.value, type_hint)?;
                 fields.push(format!("{}: {}", col, val));
             }
-            format!("{{{}}}", fields.join(", "))
+            Some(format!("{{{}}}", fields.join(", ")))
         }
-        OnConflictAction::DoNothing => {
-            return Ok(SqlStatement::Mutation {
-                graphql: insert_graphql,
-                table_name: table_name.to_string(),
-                mutation_name,
-                kind: MutationKind::Insert,
-            });
-        }
+        OnConflictAction::DoNothing => None,
     };
 
     let conflict_cols = match &conflict.conflict_target {
         Some(sqlparser::ast::ConflictTarget::Columns(cols)) if !cols.is_empty() => cols,
         _ => {
-            return Err(PgCompatError::UnsupportedSql(
-                "ON CONFLICT DO UPDATE requires a column conflict target".into(),
-            ));
+            let action = match &conflict.action {
+                OnConflictAction::DoNothing => "DO NOTHING",
+                OnConflictAction::DoUpdate(_) => "DO UPDATE",
+            };
+            return Err(PgCompatError::UnsupportedSql(format!(
+                "ON CONFLICT {action} requires a column conflict target"
+            )));
         }
     };
 
-    let mut filter_parts = Vec::with_capacity(conflict_cols.len());
+    let mut target = Vec::with_capacity(conflict_cols.len());
     for col in conflict_cols {
-        let col = col.value.as_str();
-        let Some(idx) = col_names.iter().position(|c| *c == col) else {
+        let name = col.value.as_str();
+        let Some(index) = col_names.iter().position(|c| *c == name) else {
             return Err(PgCompatError::UnsupportedSql(format!(
-                "ON CONFLICT column `{col}` is not in the INSERT column list"
+                "ON CONFLICT column `{name}` is not in the INSERT column list"
             )));
         };
-        let value = row.get(idx).ok_or_else(|| {
-            PgCompatError::UnsupportedSql(format!("ON CONFLICT column `{col}` has no INSERT value"))
-        })?;
-        let val = typed_graphql_value(value, field_types.and_then(|types| types.get(col)))?;
-        filter_parts.push(format!("{col}: {{_eq: {val}}}"));
+        target.push((name, index));
     }
 
-    let filter = filter_parts.join(", ");
+    let return_fields = translate_returning(&insert.returning);
+    let insert_mutation_name = format!("add_{}", table_name);
     let update_mutation_name = format!("update_{}", table_name);
-    let update_graphql = format!(
-        "mutation {{ {update_mutation_name}(filter: {{{filter}}}, input: {update_fields}) {{ {return_fields} }} }}"
-    );
-    let check_graphql = format!("query {{ {table_name}(filter: {{{filter}}}) {{ _docID }} }}");
+    let mut rows = Vec::with_capacity(values_rows.len());
+    for row in values_rows {
+        let values = input_values(col_names, row, field_types)?;
+        let input = input_object(col_names, &values);
+        let insert_graphql =
+            format!("mutation {{ {insert_mutation_name}(input: {input}) {{ {return_fields} }} }}");
+        // Only SQL NULL renders as bare null. Text 'null' is quoted.
+        if target.iter().any(|&(_, index)| values[index] == "null") {
+            rows.push(UpsertRow {
+                insert_graphql,
+                check_graphql: None,
+                update_graphql: None,
+            });
+            continue;
+        }
+        let mut parts = Vec::with_capacity(target.len());
+        for &(name, index) in &target {
+            let value = &values[index];
+            parts.push(format!("{name}: {{_eq: {value}}}"));
+        }
+        let filter = parts.join(", ");
+        rows.push(UpsertRow {
+            insert_graphql,
+            check_graphql: Some(format!("query {{ {table_name}(filter: {{{filter}}}) {{ _docID }} }}")),
+            update_graphql: update_fields.as_ref().map(|fields| format!(
+                "mutation {{ {update_mutation_name}(filter: {{{filter}}}, input: {fields}) {{ {return_fields} }} }}"
+            )),
+        });
+    }
 
     Ok(SqlStatement::Upsert {
-        insert_graphql,
-        update_graphql,
-        check_graphql,
         table_name: table_name.to_string(),
-        insert_mutation_name: mutation_name,
-        update_mutation_name,
+        rows,
+        returning: insert.returning.as_ref().map(|_| return_fields),
     })
 }
 
-fn extract_insert_values(insert: &sqlparser::ast::Insert) -> Result<Vec<Vec<Expr>>, PgCompatError> {
+fn extract_insert_values(insert: &sqlparser::ast::Insert) -> Result<&[Vec<Expr>], PgCompatError> {
     let source = insert
         .source
         .as_ref()
         .ok_or_else(|| PgCompatError::UnsupportedSql("INSERT requires VALUES clause".into()))?;
 
     match source.body.as_ref() {
-        SetExpr::Values(values) => Ok(values.rows.clone()),
+        SetExpr::Values(values) => Ok(&values.rows),
         _ => Err(PgCompatError::UnsupportedSql(
             "only INSERT ... VALUES is supported".into(),
         )),
@@ -362,6 +390,7 @@ pub(super) fn translate_update(
         table_name,
         mutation_name,
         kind: MutationKind::Update,
+        returning: returning.map(|_| return_fields),
     })
 }
 
@@ -399,6 +428,7 @@ pub(super) fn translate_delete(
             selector,
             returning: delete.returning.is_some(),
         },
+        returning: delete.returning.as_ref().map(|_| return_fields),
     })
 }
 

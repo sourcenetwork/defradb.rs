@@ -124,16 +124,56 @@ impl Session for JoinKeys {
         const KEYS: &str =
             "unsupported SQL: JOIN ON requires equality between keys of the new and a prior input";
         for (query, code, message) in [
-            ("SELECT b.label FROM absent.Parents a JOIN Children b ON a.id = b.pid", "42P01", r#"relation "absent.Parents" does not exist"#),
-            ("SELECT b.label FROM Parents a JOIN absent.Children b ON a.id = b.pid", "42P01", r#"relation "absent.Children" does not exist"#),
-            ("SELECT DISTINCT b.label FROM Parents a JOIN Children b ON a.id = b.pid", "42601", "unsupported SQL: DISTINCT on a JOIN is not supported"),
-            ("SELECT b.label FROM Parents a JOIN Children b ON a.id = b.pid, Parents c", "42601", "unsupported SQL: exactly one FROM table is required"),
-            ("SELECT b.label FROM Parents a JOIN Children b ON a.id = b.code", "42883", "operator does not exist: bigint = text"),
-            ("SELECT a.label FROM Parents a JOIN Children a ON a.id = a.pid", "42601", "unsupported SQL: JOIN inputs require distinct names"),
-            ("SELECT a.label FROM Parents a JOIN Children b ON b.pid = b.pid", "42601", KEYS),
-            ("SELECT a.label FROM Parents a JOIN Children b ON code = b.code", "42702", r#"column reference "code" is ambiguous"#),
-            ("SELECT a.label FROM Parents a JOIN Children b ON a.id <> b.pid", "42601", "unsupported SQL: only simple ON conditions supported"),
-            ("SELECT a.label FROM Parents a LEFT JOIN Children b ON a.id = b.pid WHERE b.note IS NULL", "42601", "unsupported SQL: LEFT JOIN null tests require post-join filtering"),
+            (
+                "SELECT b.label FROM absent.Parents a JOIN Children b ON a.id = b.pid",
+                "42P01",
+                r#"relation "absent.Parents" does not exist"#,
+            ),
+            (
+                "SELECT b.label FROM Parents a JOIN absent.Children b ON a.id = b.pid",
+                "42P01",
+                r#"relation "absent.Children" does not exist"#,
+            ),
+            (
+                "SELECT DISTINCT b.label FROM Parents a JOIN Children b ON a.id = b.pid",
+                "42601",
+                "unsupported SQL: DISTINCT on a JOIN is not supported",
+            ),
+            (
+                "SELECT b.label FROM Parents a JOIN Children b ON a.id = b.pid, Parents c",
+                "42601",
+                "unsupported SQL: exactly one FROM table is required",
+            ),
+            (
+                "SELECT b.label FROM Parents a JOIN Children b ON a.id = b.code",
+                "42883",
+                "operator does not exist: bigint = text",
+            ),
+            (
+                "SELECT a.label FROM Parents a JOIN Children a ON a.id = a.pid",
+                "42601",
+                "unsupported SQL: JOIN inputs require distinct names",
+            ),
+            (
+                "SELECT a.label FROM Parents a JOIN Children b ON b.pid = b.pid",
+                "42601",
+                KEYS,
+            ),
+            (
+                "SELECT a.label FROM Parents a JOIN Children b ON code = b.code",
+                "42702",
+                r#"column reference "code" is ambiguous"#,
+            ),
+            (
+                "SELECT a.label FROM Parents a JOIN Children b ON a.id <> b.pid",
+                "42601",
+                "unsupported SQL: only simple ON conditions supported",
+            ),
+            (
+                "SELECT a.label FROM Parents a LEFT JOIN Children b ON a.id = b.pid WHERE b.note IS NULL",
+                "42601",
+                "unsupported SQL: LEFT JOIN null tests require post-join filtering",
+            ),
         ] {
             let Err(WireError::Server(body)) = sql(&mut client, query).await else {
                 panic!("expected refusal: {query}");
@@ -273,32 +313,136 @@ impl Session for JoinBinding {
         const ABSENT: &str = r#"relation "absent.b" does not exist"#;
         const AMBIGUOUS: &str = r#"column reference "tags" is ambiguous"#;
         for (query, code, message) in [
-            ("SELECT a.bucket, COUNT(*) FROM Labels c, Labels a JOIN Flags b ON a.bucket = b.bucket GROUP BY a.bucket HAVING COUNT(*) = 1", "42601", "unsupported SQL: exactly one FROM table is required"),
-            ("SELECT b.label FROM Labels a JOIN Flags b ON absent.a.bucket = b.bucket", "42P01", r#"relation "absent.a" does not exist"#),
-            ("SELECT absent.b.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket", "42P01", ABSENT),
-            ("SELECT absent.b.* FROM Labels a JOIN Flags b ON a.bucket = b.bucket", "42P01", ABSENT),
-            ("SELECT b.label FROM Labels a JOIN Flags b ON a.bucket = absent.b.bucket", "42P01", ABSENT),
-            ("SELECT b.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE absent.b.note = 'n'", "42P01", ABSENT),
-            ("SELECT a.label FROM Labels a JOIN Flags Labels ON a.bucket = Labels.bucket WHERE Labels.ordinal = 1", "XX000", r#"Cannot query field "ordinal" on type "Flags"."#),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON a.tags = b.tags", "42883", "operator does not exist: text = jsonb"),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON b.tags = a.tags", "42883", "operator does not exist: jsonb = text"),
-            ("SELECT a.label FROM Flags a JOIN Flags b ON a.tags = b.tags", "0A000", "JOIN ON does not support jsonb equality"),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE tags = 'x' LIMIT 0", "42702", AMBIGUOUS),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON a.tags = b.tags WHERE tags = 'x'", "42702", AMBIGUOUS),
-            ("SELECT a.label FROM Labels a LEFT JOIN Flags b ON a.ordinal = b.bucket WHERE b.note IS NULL", "42601", "unsupported SQL: LEFT JOIN null tests require post-join filtering"),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE a.label = 'left' OR b.note = 'n'", "42601", "unsupported SQL: JOIN predicate must identify one input"),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.note = (SELECT title FROM Books)", "42601", SUBQUERY),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE EXISTS (SELECT title FROM Books)", "42601", SUBQUERY),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.note IN (SELECT title FROM Books)", "42601", SUBQUERY),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.note = ARRAY(SELECT title FROM Books)", "42601", SUBQUERY),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.note = ARRAY(SELECT bucket FROM Books)", "42601", SUBQUERY),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.nosuch = ARRAY(SELECT title FROM Books)", "XX000", OUTER),
-            ("SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.nosuch IN (SELECT title FROM Books)", "XX000", OUTER),
-            ("SELECT a.bucket FROM Labels a LEFT JOIN Flags b ON a.ordinal = b.bucket WHERE b.note = b.bucket", "42601", VALUE),
-            ("SELECT a.bucket FROM Labels a LEFT JOIN Flags b ON a.bucket = b.bucket WHERE b.note = b.bucket", "42601", VALUE),
-            ("(SELECT a.bucket FROM Labels a JOIN Flags b ON a.bucket = b.bucket) LIMIT -1", "42601", WINDOW),
-            ("(SELECT a.bucket FROM absent.Labels a JOIN Flags b ON a.bucket = b.bucket) LIMIT -1", "42601", WINDOW),
-            ("(SELECT a.bucket FROM Labels a JOIN Flags b ON a.bucket = b.bucket) OFFSET -1", "42601", WINDOW),
+            (
+                "SELECT a.bucket, COUNT(*) FROM Labels c, Labels a JOIN Flags b ON a.bucket = b.bucket GROUP BY a.bucket HAVING COUNT(*) = 1",
+                "42601",
+                "unsupported SQL: exactly one FROM table is required",
+            ),
+            (
+                "SELECT b.label FROM Labels a JOIN Flags b ON absent.a.bucket = b.bucket",
+                "42P01",
+                r#"relation "absent.a" does not exist"#,
+            ),
+            (
+                "SELECT absent.b.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket",
+                "42P01",
+                ABSENT,
+            ),
+            (
+                "SELECT absent.b.* FROM Labels a JOIN Flags b ON a.bucket = b.bucket",
+                "42P01",
+                ABSENT,
+            ),
+            (
+                "SELECT b.label FROM Labels a JOIN Flags b ON a.bucket = absent.b.bucket",
+                "42P01",
+                ABSENT,
+            ),
+            (
+                "SELECT b.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE absent.b.note = 'n'",
+                "42P01",
+                ABSENT,
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags Labels ON a.bucket = Labels.bucket WHERE Labels.ordinal = 1",
+                "XX000",
+                r#"Cannot query field "ordinal" on type "Flags"."#,
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON a.tags = b.tags",
+                "42883",
+                "operator does not exist: text = jsonb",
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON b.tags = a.tags",
+                "42883",
+                "operator does not exist: jsonb = text",
+            ),
+            (
+                "SELECT a.label FROM Flags a JOIN Flags b ON a.tags = b.tags",
+                "0A000",
+                "JOIN ON does not support jsonb equality",
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE tags = 'x' LIMIT 0",
+                "42702",
+                AMBIGUOUS,
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON a.tags = b.tags WHERE tags = 'x'",
+                "42702",
+                AMBIGUOUS,
+            ),
+            (
+                "SELECT a.label FROM Labels a LEFT JOIN Flags b ON a.ordinal = b.bucket WHERE b.note IS NULL",
+                "42601",
+                "unsupported SQL: LEFT JOIN null tests require post-join filtering",
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE a.label = 'left' OR b.note = 'n'",
+                "42601",
+                "unsupported SQL: JOIN predicate must identify one input",
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.note = (SELECT title FROM Books)",
+                "42601",
+                SUBQUERY,
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE EXISTS (SELECT title FROM Books)",
+                "42601",
+                SUBQUERY,
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.note IN (SELECT title FROM Books)",
+                "42601",
+                SUBQUERY,
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.note = ARRAY(SELECT title FROM Books)",
+                "42601",
+                SUBQUERY,
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.note = ARRAY(SELECT bucket FROM Books)",
+                "42601",
+                SUBQUERY,
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.nosuch = ARRAY(SELECT title FROM Books)",
+                "XX000",
+                OUTER,
+            ),
+            (
+                "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.nosuch IN (SELECT title FROM Books)",
+                "XX000",
+                OUTER,
+            ),
+            (
+                "SELECT a.bucket FROM Labels a LEFT JOIN Flags b ON a.ordinal = b.bucket WHERE b.note = b.bucket",
+                "42601",
+                VALUE,
+            ),
+            (
+                "SELECT a.bucket FROM Labels a LEFT JOIN Flags b ON a.bucket = b.bucket WHERE b.note = b.bucket",
+                "42601",
+                VALUE,
+            ),
+            (
+                "(SELECT a.bucket FROM Labels a JOIN Flags b ON a.bucket = b.bucket) LIMIT -1",
+                "42601",
+                WINDOW,
+            ),
+            (
+                "(SELECT a.bucket FROM absent.Labels a JOIN Flags b ON a.bucket = b.bucket) LIMIT -1",
+                "42601",
+                WINDOW,
+            ),
+            (
+                "(SELECT a.bucket FROM Labels a JOIN Flags b ON a.bucket = b.bucket) OFFSET -1",
+                "42601",
+                WINDOW,
+            ),
         ] {
             refused(&mut client, query, code, message).await?;
         }
@@ -314,7 +458,9 @@ impl Session for JoinBinding {
             refused(&mut client, &query, "42P01", ABSENT).await?;
         }
         for suffix in ["", " LIMIT 0"] {
-            let query = format!("SELECT b.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.active LIKE 't%'{suffix}");
+            let query = format!(
+                "SELECT b.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.active LIKE 't%'{suffix}"
+            );
             refused(
                 &mut client,
                 &query,

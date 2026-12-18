@@ -135,6 +135,7 @@ impl Session for SignedText {
     }
 }
 
+#[mantra_macros::req_test("defra.pg_compat.signed_literals")]
 #[test]
 #[mantra_macros::req_test("defra.pg_compat.parameters")]
 fn prepared_plus_follows_the_column() {
