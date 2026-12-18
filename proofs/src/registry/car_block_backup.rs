@@ -37,6 +37,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "CAR block backup",
+        name: "INV_RecordAfterBackfill / INV_AbortedUnrecorded / INV_CompletedSettled: an import awaits every unfinished active-version index backfill before recording completion, and an aborted upload settles completed pending spans without recording the archive",
+        axis: Tla,
+        anchor: "crates/database/db/src/backup/car_import/state.rs activate, built; crates/database/db/src/index/backfill.rs await_index_backfills, check_backfill_settled; crates/database/db/src/backup/car_import/restore.rs Restore::abort, Restore::settle_pending; crates/database/db/src/backup/car_import/upload.rs BackupUpload::abort; crates/database/db/src/backup/car_import/run.rs feed_upload",
+        model_ref: "MC_BackupRestoreFinish_{Green,Red_BackfillNotAwaited,Red_AbortSkipsSettle,Red_AbortRecords}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/database/backup_import.rs an_import_awaits_an_unfinished_index_backfill_before_recording_completion, an_aborted_import_settles_completed_spans_and_leaves_the_archive_unrecorded",
+    },
+    Property {
+        family: "CAR block backup",
         name: "INV_OwnCreatedOnly / INV_ActivatedVersionMatches / INV_CollectionMarkCaller: a created mark carries the importing caller's identity and is written once, a relationship is restored only on an object marked for the same caller, an active collection version activates only when the node stores that version under the collection the backup names, and the collection mark carries the activating caller",
         axis: Tla,
         anchor: "crates/database/db/src/backup/car_import/record.rs caller_value, genesis_mark, doc_mark, collection_mark, has_genesis_mark, held_by_other; crates/database/db/src/backup/car_import/restore.rs Restore::created, Restore::flush; crates/database/db/src/backup/car_import/restore/batch.rs Restore::heads; crates/database/db/src/backup/car_import/state.rs store_relationships, activate_unserved; crates/database/db/src/backup/error.rs BackupError::CollectionVersionMismatch",

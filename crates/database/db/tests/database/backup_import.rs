@@ -8,12 +8,14 @@ use blockstore::{Blockstore, DefraBlockstore};
 use car::record::StateRecord;
 use car::{ArchiveReader, ArchiveWriter, CollRecord, Event, ReaderOptions, Record, WriterOptions};
 use cid::Cid;
+use db::index::build_gate::{GateWait, IndexBuildGate};
 use db::merge::governance::{
     MergeCandidate, MergeGovernance, MergeValidator, MergeVerdict, MergeView, RedrivenMerge,
     RedrivenMergeSink,
 };
 use db::merge::merge_handler::DbMergeHandler;
 use defra_core::block::{generate_cid_from_bytes, Block, CrdtDelta};
+use schema::{IndexKind, IndexedFieldDescription, OrderedIndexDescription};
 
 use super::backup_export::{add_user, export, node_in, run, users};
 
@@ -643,6 +645,155 @@ fn a_chunked_backup_imports_with_its_chunk_collection() {
             data["Article"][0]["title"].as_str(),
             Some("t"),
             "the article came back ({data})"
+        );
+    })
+    .unwrap();
+}
+
+/// Holds an index backfill at its first batch until the test opens it.
+#[derive(Default)]
+struct HeldGate {
+    entered: regolith::sync::Event,
+    open: regolith::sync::Event,
+}
+
+impl IndexBuildGate for HeldGate {
+    fn enter<'gate>(&'gate self, _collection_id: &'gate str, _index_id: u32) -> GateWait<'gate> {
+        Box::pin(async move {
+            self.entered.set();
+            self.open.wait().await;
+        })
+    }
+}
+
+/// An import into a node whose active version carries an index whose backfill
+/// is still in progress does not record completion while that backfill runs:
+/// it awaits the build and records only once it is built.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.resume")]
+fn an_import_awaits_an_unfinished_index_backfill_before_recording_completion() {
+    workers::block_on(async {
+        let (source, source_runner) = users().await;
+        add_user(&source_runner, "Ada").await;
+        let file = export(&source, false).await.unwrap();
+
+        let gate = Arc::new(HeldGate::default());
+        let (_, target, target_runner) = node_in(
+            "type User { name: String }",
+            db::DbOptions::new()
+                .with_development(true)
+                .with_index_build_gate(gate.clone()),
+        )
+        .await;
+
+        let creator = Arc::clone(&target);
+        let fields = vec![IndexedFieldDescription {
+            name: "name".to_string(),
+            descending: false,
+        }];
+        let kind = IndexKind::Ordered(OrderedIndexDescription { unique: false });
+        let index_task = workers::spawn(
+            Some(crate::common::worker_io::pool()),
+            "test",
+            move || async move {
+                creator
+                    .create_index("User", Some("by_name"), fields, kind)
+                    .await
+            },
+        )
+        .unwrap();
+        gate.entered.wait().await;
+
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        let importer = workers::spawn(
+            Some(crate::common::worker_io::pool()),
+            "test",
+            move || async move {
+                upload.push(file).await?;
+                upload.finish().await
+            },
+        )
+        .unwrap();
+        workers::delay(std::time::Duration::from_millis(300))
+            .unwrap()
+            .await
+            .unwrap();
+        assert!(
+            !importer.is_finished(),
+            "the import recorded completion while an index backfill was still in progress"
+        );
+
+        gate.open.set();
+        index_task.await.unwrap().unwrap();
+        importer.await.unwrap().unwrap();
+
+        let collection_id = target
+            .require_collection("User")
+            .unwrap()
+            .collection_id()
+            .to_owned();
+        assert!(
+            target
+                .list_index_actions(&collection_id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the backfill did not finish before the import completed"
+        );
+        let data = run(&target_runner, "query { User { name } }".into()).await;
+        assert_eq!(data, serde_json::json!({ "User": [{ "name": "Ada" }] }));
+    })
+    .unwrap();
+}
+
+/// An upload aborted after one document's record ended and the next document's
+/// record began settles the completed document, restores nothing of the
+/// incomplete one, and leaves the archive unrecorded so a later import of the
+/// whole file finishes it.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.resume")]
+fn an_aborted_import_settles_completed_spans_and_leaves_the_archive_unrecorded() {
+    workers::block_on(async {
+        let (source, source_runner) = users().await;
+        add_user(&source_runner, "Ada").await;
+        add_user(&source_runner, "Grace").await;
+        let file = export(&source, false).await.unwrap();
+        let events = by_event(&file);
+        let documents: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (event, _))| {
+                matches!(event, Event::Record(Record::Doc(_))).then_some(index)
+            })
+            .collect();
+        assert!(documents.len() >= 2, "the backup holds two documents");
+        // Through the second document's record: the first record ended (its
+        // span is pending), the second has only begun.
+        let prefix: Vec<u8> = events[..=documents[1]]
+            .iter()
+            .flat_map(|(_, bytes)| bytes.clone())
+            .collect();
+
+        let (target, target_runner) = users().await;
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(prefix).await.unwrap();
+        upload.abort().await;
+
+        let settled = run(&target_runner, "query { User { name } }".into()).await;
+        assert_eq!(
+            settled["User"].as_array().unwrap().len(),
+            1,
+            "an aborted import did not settle the document whose record ended: {settled}"
+        );
+
+        let mut finish = db::backup::import_backup(&target).await.unwrap();
+        finish.push(file).await.unwrap();
+        finish.finish().await.unwrap();
+        let finished = run(&target_runner, "query { User { name } }".into()).await;
+        assert_eq!(
+            finished["User"].as_array().unwrap().len(),
+            2,
+            "the aborted import recorded its archive, so the whole file did not finish it: {finished}"
         );
     })
     .unwrap();

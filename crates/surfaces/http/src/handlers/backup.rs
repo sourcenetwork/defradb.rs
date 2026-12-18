@@ -210,12 +210,33 @@ pub async fn import(
     let mut upload = client.import_backup(&identity.context()).await?;
     let mut frames = body.into_data_stream();
     let mut read = 0u64;
-    while let Some(frame) = limits.next(&mut frames).await? {
-        let bytes = frame
-            .map_err(|error| HttpError::BadRequest(format!("backup upload failed: {error}")))?;
+    loop {
+        let frame = match limits.next(&mut frames).await {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
+            Err(error) => {
+                upload.abort().await;
+                return Err(error);
+            }
+        };
+        let bytes = match frame {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                upload.abort().await;
+                return Err(HttpError::BadRequest(format!(
+                    "backup upload failed: {error}"
+                )));
+            }
+        };
         read += bytes.len() as u64;
-        limits.check(read)?;
-        upload.push(bytes).await?;
+        if let Err(error) = limits.check(read) {
+            upload.abort().await;
+            return Err(error);
+        }
+        if let Err(error) = upload.push(bytes).await {
+            upload.abort().await;
+            return Err(error.into());
+        }
     }
     upload.finish().await?;
     Ok(StatusCode::OK)
