@@ -214,6 +214,9 @@ pub struct PermissionFilterNode {
     /// Documents the permission filter removed. Their reads are not reported.
     hidden_docs: u64,
     hidden_fields: u64,
+
+    /// Cooperative yield budget across synchronous/cached permission checks.
+    budget: workers::Budget,
 }
 
 impl PermissionFilterNode {
@@ -260,6 +263,7 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            budget: workers::Budget::new(64),
         }
     }
 
@@ -309,6 +313,7 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            budget: workers::Budget::new(64),
         }
     }
 
@@ -337,6 +342,7 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            budget: workers::Budget::new(64),
         }
     }
 
@@ -507,6 +513,7 @@ impl PlanNode for PermissionFilterNode {
                         return Ok(true);
                     }
                     self.record_hidden(&doc);
+                    self.budget.spend(1).await;
                 }
             }
 
@@ -518,6 +525,7 @@ impl PlanNode for PermissionFilterNode {
                 }
                 Some(Ok((doc, false))) => {
                     self.record_hidden(&doc);
+                    self.budget.spend(1).await;
                     continue;
                 }
                 Some(Err(error)) => return Err(error),

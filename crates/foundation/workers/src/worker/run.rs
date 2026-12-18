@@ -138,6 +138,11 @@ impl Worker {
     /// One round: a batch from the inboxes, a batch of ready tasks with the
     /// hook polled between them, then due timers. Returns how much it did;
     /// zero means the worker may idle.
+    ///
+    /// The task batch ends at `run_batch` polls or at the first poll that
+    /// starts `turn_slice` after the batch's first, whichever comes first: a
+    /// task that yields often never trips the stuck-poll monitor, so this is
+    /// what bounds how long a job queued behind it waits for the inbox.
     pub(crate) fn turn(&mut self) -> usize {
         let local = &self.local;
         let mut done = 0;
@@ -150,6 +155,8 @@ impl Worker {
             done += 1;
         }
         let mut polled = 0;
+        let mut batch_start = None;
+        let slice = micros(local.tuning.turn_slice);
         while polled < local.tuning.run_batch {
             let Some(key) = local.shared.signal.pop() else {
                 break;
@@ -165,6 +172,11 @@ impl Worker {
             polled += 1;
             done += self.hook.poll_begun(local);
             drop(held);
+            let started = local.poll_start.get();
+            let first = *batch_start.get_or_insert(started);
+            if started.saturating_sub(first) >= slice {
+                break;
+            }
         }
         if polled == 0 {
             done += self.hook.poll(local);

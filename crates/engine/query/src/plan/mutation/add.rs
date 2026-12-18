@@ -289,6 +289,7 @@ impl PlanNode for AddNode {
         // On first call, create all documents in a single batch transaction
         if !self.did_create {
             // Convert all inputs to Documents
+            let mut budget = workers::Budget::new(32);
             let docs = if let Some(docs) = &self.prepared_documents {
                 docs.clone()
             } else {
@@ -300,6 +301,7 @@ impl PlanNode for AddNode {
                     docs.push(
                         input.to_document_with_schema_and_time(collection, self.request_time)?,
                     );
+                    budget.spend(1).await;
                 }
                 docs
             };
@@ -313,6 +315,7 @@ impl PlanNode for AddNode {
             for result in &results {
                 let plan_doc = self.create_result_to_doc(result)?;
                 self.created_docs.push(plan_doc);
+                budget.spend(1).await;
             }
             self.did_create = true;
         }

@@ -805,7 +805,10 @@ impl DbTxn {
         let prefix = CollectionVersionKey::version_prefix();
         let opts = IterOptions::new()
             .with_prefix(prefix.clone())
-            .with_keys_only(true);
+            .with_keys_only(true)
+            // This scan spends its own budget below, so only its slice
+            // ends the walk, not the iterator's smaller one.
+            .with_cooperative_yield(false);
         let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
         let mut claimants: Vec<String> = Vec::new();
         let mut damaged = false;

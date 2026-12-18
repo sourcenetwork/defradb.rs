@@ -109,10 +109,12 @@ impl AutoCommitMutator {
             creates: std::sync::atomic::AtomicU64::new(0),
         };
         let mut docs = docs;
+        let mut seed_budget = workers::Budget::new(16);
         for doc in &mut docs {
             mutator
                 .seed_create_identity(context, collection_name, doc)
                 .await?;
+            seed_budget.spend(1).await;
         }
         loop {
             match mutator
@@ -182,6 +184,7 @@ impl AutoCommitMutator {
         // embeddings join one wave.
         let mut first_miss = None;
         let mut prepared = Vec::with_capacity(docs.len());
+        let mut budget = workers::Budget::new(16);
         for mut doc in docs {
             match pipeline::embed(
                 &self.db,
@@ -198,6 +201,7 @@ impl AutoCommitMutator {
                 Err(error) => return Err(error),
             }
             prepared.push(doc);
+            budget.spend(1).await;
         }
         if let Some(request) = first_miss {
             return Err(query::error::QueryError::NeedsInput(request));
@@ -224,6 +228,7 @@ impl AutoCommitMutator {
                 }
             };
             identified.push((doc, identity));
+            budget.spend(1).await;
         }
 
         let docs = if identified.len() == 1 {
@@ -347,6 +352,7 @@ impl AutoCommitMutator {
                 headstore: &headstore,
             };
             let mut created = Vec::with_capacity(attempt.docs.len());
+            let mut persist_budget = workers::Budget::new(16);
             for (doc, computed) in &attempt.docs {
                 created.push(
                     pipeline::persist(
@@ -362,6 +368,7 @@ impl AutoCommitMutator {
                     )
                     .await?,
                 );
+                persist_budget.spend(1).await;
             }
             Ok(created)
         }

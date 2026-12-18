@@ -373,8 +373,10 @@ impl PlanNode for UpdateNode {
                     None => self.fetcher.get_all(&self.collection_name).await?,
                 };
                 let mut matching_ids = Vec::new();
+                let mut filter_budget = workers::Budget::new(64);
 
                 for doc in all_docs {
+                    filter_budget.spend(1).await;
                     // If filter exists, check if document matches
                     if let Some(ref filter) = self.filter {
                         let plan_doc = document_to_plan_doc(&doc, &self.document_mapping)?;
@@ -392,7 +394,9 @@ impl PlanNode for UpdateNode {
 
             // Update each document
             let mut misses = crate::prepared::FirstMiss::default();
+            let mut update_budget = workers::Budget::new(8);
             for doc_id_str in doc_ids_to_update {
+                update_budget.spend(1).await;
                 if DocID::from_string(&doc_id_str).is_err() {
                     // Invalid DocID format - treat as not found (Go compatibility)
                     tracing::warn!(

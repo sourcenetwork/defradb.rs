@@ -85,6 +85,9 @@ pub(crate) struct Local {
     /// When that hook poll started, kept only when the worker times its own
     /// polls.
     pub(super) hook_start: Cell<u64>,
+    /// When the last task poll started, on the pool's clock: the turn ends
+    /// its run batch by it without reading the clock again.
+    pub(super) poll_start: Cell<u64>,
 }
 
 impl Local {
@@ -102,6 +105,7 @@ impl Local {
             hooks: Cell::new(0),
             open_hook: Cell::new(NO_HOOK),
             hook_start: Cell::new(0),
+            poll_start: Cell::new(0),
         }
     }
 
@@ -235,6 +239,7 @@ impl Local {
             return Polled::Stale;
         };
         let start = self.now();
+        self.poll_start.set(start);
         let flag = if reported { REPORTED } else { 0 };
         self.shared
             .heartbeat
