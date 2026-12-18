@@ -65,9 +65,12 @@ impl DB {
                     let mut current_claims = 0;
                     for (claim, batch) in claims {
                         let key = &claim.key;
-                        if !claim.owner_is_current(&systemstore).await? {
+                        if !claim.owner_is_current(&systemstore).await?
+                            || claim.overlaps_live_owner()
+                        {
                             // A retired refresh never settles the record of the
-                            // replacement that owns this key now.
+                            // replacement that owns this key now, and recovery
+                            // never settles over a live request's lease.
                             continue;
                         }
                         current_claims += 1;
@@ -150,7 +153,9 @@ impl DB {
         let systemstore = txn.systemstore()?;
         let mut current = Vec::new();
         for action in actions {
-            if action.claim.owner_is_current(&systemstore).await? {
+            if action.claim.owner_is_current(&systemstore).await?
+                && !action.claim.overlaps_live_owner()
+            {
                 current.push(action);
             }
         }

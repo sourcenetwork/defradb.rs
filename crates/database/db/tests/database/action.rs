@@ -132,3 +132,25 @@ fn finalization_failure_releases_process_local_claim() {
     })
     .unwrap()
 }
+
+#[test]
+fn registering_a_refresh_of_an_unknown_collection_keeps_refusing_a_missing_root() {
+    workers::block_on(async {
+        let db = db::DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let Err(error) = db
+            .register_action("unknown-collection", Action::REFRESH_DATASTORE)
+            .await
+        else {
+            panic!("a public refresh registration must refuse a collection with no persisted root");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("missing persisted collection root_id"),
+            "{error}"
+        );
+        assert!(db.list_actions().await.unwrap().is_empty());
+        assert!(db.has_no_active_actions());
+    })
+    .unwrap();
+}

@@ -192,6 +192,19 @@ impl ActiveAction {
         }
     }
 
+    /// Whether this unowned lease (recovery or a staged view) already has a
+    /// live owned claim for the same action. Recovery never settles over a
+    /// live request's lease, current or retired.
+    fn overlaps_live_owner(&self) -> bool {
+        self.key.refresh.is_none()
+            && self.registry.active.keys().any(|other| {
+                other.refresh.is_some()
+                    && other.collection_id == self.key.collection_id
+                    && other.action == self.key.action
+                    && other.subject == self.key.subject
+            })
+    }
+
     fn delivered(&self, batch: Option<u64>) -> bool {
         batch.is_some_and(|id| self.registry.view_delivered.get(&self.key.delivery()) == Some(id))
     }
@@ -536,9 +549,10 @@ impl crate::database::DB {
         view: &schema::CollectionVersion,
     ) -> Result<ActionExecutionLease> {
         let txn = self.new_txn(true).await?;
-        let generation = self
-            .selected_view_generation(&txn.systemstore()?, view)
-            .await?;
+        let systemstore = txn.systemstore()?;
+        let generation = self.selected_view_generation(&systemstore, view).await?;
+        view_recovery::check_view_action_available(&systemstore, &view.collection_id).await?;
+        drop(systemstore);
         txn.discard()?;
         let lease = ActionExecutionLease::acquire(
             Arc::clone(&self.active_actions),
@@ -660,15 +674,12 @@ impl crate::database::DB {
         if !subject.is_empty() {
             return Err(Error::Other("a datastore refresh has no subject".into()));
         }
-        let Some(root) =
-            crate::collection::load_persisted_collection_short_id(systemstore, collection_id)
-                .await?
-        else {
-            // A local action may be recorded for an ID no definition owns yet,
-            // such as the recovery batches or a staged view. It carries no
-            // root or generation to fence against.
-            return self.resume_action(collection_id, Action::REFRESH_DATASTORE, subject);
-        };
+        // A public registration needs a persisted root to fence against. The
+        // unowned leases staged views and recovery batches carry are claimed by
+        // `stage_view_action` and `resume_action`, never through this path.
+        let root =
+            crate::collection::require_persisted_collection_short_id(systemstore, collection_id)
+                .await?;
         // The cache supplies only a spelling. Resolve it against this transaction,
         // never by choosing the first active flag in the version history.
         let hint = self
@@ -707,31 +718,19 @@ impl crate::database::DB {
     }
 
     /// Whether some live process claim already owns `collection_id`'s action,
-    /// whatever refresh owner it carries. A stale owner no longer describes the
-    /// current definition and does not keep recovery away from a new batch.
-    pub(crate) async fn action_claim_is_busy(
+    /// whatever refresh owner it carries. Recovery may take a batch only when
+    /// no request lease, current or retired, is still live.
+    pub(crate) fn action_claim_is_busy(
         &self,
-        systemstore: &datastore::NamespaceView,
         collection_id: &str,
         action: Action,
         subject: &str,
-    ) -> Result<bool> {
-        for other in self.active_actions.active.keys() {
-            if other.collection_id.as_ref() != collection_id
-                || other.action != action
-                || other.subject != subject
-            {
-                continue;
-            }
-            match &other.refresh {
-                None => return Ok(true),
-                Some(owner) if owner.is_current(systemstore, collection_id).await? => {
-                    return Ok(true)
-                }
-                Some(_) => {}
-            }
-        }
-        Ok(false)
+    ) -> bool {
+        self.active_actions.active.keys().any(|other| {
+            other.collection_id.as_ref() == collection_id
+                && other.action == action
+                && other.subject == subject
+        })
     }
 
     /// Claim a committed action for this process, leaving its durable record as is.
