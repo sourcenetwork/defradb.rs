@@ -6,7 +6,7 @@ use defra_core::{
 };
 use rapidhash::{HashSetExt, RapidHashSet};
 
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use crate::{P2PError, P2PResult};
 
 /// Apply fetched definition ancestors before their patches. Fetching a block
 /// alone does not register the collection version it describes.

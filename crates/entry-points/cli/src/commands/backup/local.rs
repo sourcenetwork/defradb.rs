@@ -341,11 +341,21 @@ async fn restore(
         .await
         .map_err(Error::LocalImport)?;
     let mut offset = 0u64;
-    while let Some(piece) = read_chunk(backup, &mut offset, file).await? {
-        upload
-            .push(Bytes::from(piece))
-            .await
-            .map_err(Error::LocalImport)?;
+    loop {
+        let piece = match read_chunk(backup, &mut offset, file).await {
+            Ok(piece) => piece,
+            Err(error) => {
+                upload.abort().await;
+                return Err(error);
+            }
+        };
+        let Some(piece) = piece else {
+            break;
+        };
+        if let Err(error) = upload.push(Bytes::from(piece)).await {
+            upload.abort().await;
+            return Err(Error::LocalImport(error));
+        }
     }
     upload.finish().await.map_err(Error::LocalImport)
 }

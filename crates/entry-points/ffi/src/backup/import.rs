@@ -60,17 +60,21 @@ async fn read_into(
 ) -> Result<(), String> {
     loop {
         let mut chunk = vec![0; CHUNK];
-        let read = file
-            .read(&mut chunk)
-            .map_err(|e| format!("failed to read file '{}': {}", path, e))?;
+        let read = match file.read(&mut chunk) {
+            Ok(read) => read,
+            Err(error) => {
+                upload.abort().await;
+                return Err(format!("failed to read file '{}': {}", path, error));
+            }
+        };
         if read == 0 {
             break;
         }
         chunk.truncate(read);
-        upload
-            .push(chunk)
-            .await
-            .map_err(|error| error.to_string())?;
+        if let Err(error) = upload.push(chunk).await {
+            upload.abort().await;
+            return Err(error.to_string());
+        }
     }
     upload.finish().await.map_err(|error| error.to_string())
 }

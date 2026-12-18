@@ -620,15 +620,17 @@ fn run_in_root(root: &Path, file: &Path, run: &ImportRun<'_>) -> Output {
         .env("DEFRA_KEYRING_SECRET", KEYRING_SECRET)
         .arg("--rootdir")
         .arg(root)
+        .arg("--keyring-backend")
+        .arg("file")
+        .arg("--keyring-path")
+        .arg(root.join("keys"))
+        .arg(format!("--no-keyring={}", run.no_keyring))
         .args(["backup", "import", "--local"]);
     if run.development {
         command.arg("--development");
     }
     if let Some(key) = run.caller {
         command.arg("--identity").arg(key);
-    }
-    if run.no_keyring {
-        command.arg("--no-keyring=true");
     }
     command
         .arg(file)
@@ -985,6 +987,11 @@ impl Action for LocalImportRemoteAcp {
             .env("DEFRA_KEYRING_SECRET", KEYRING_SECRET)
             .arg("--rootdir")
             .arg(root.path())
+            .arg("--keyring-backend")
+            .arg("file")
+            .arg("--keyring-path")
+            .arg(root.path().join("keys"))
+            .arg("--no-keyring=false")
             .args(["backup", "import", "--local", "--development"])
             .arg(&backup)
             .output()

@@ -31,6 +31,8 @@ pub(super) enum Upload {
     Bytes(Bytes),
     /// The file ended.
     End,
+    /// The sender stopped reading and is waiting for the task to stop.
+    Abort,
 }
 
 /// What the import task tells its caller.
@@ -135,7 +137,7 @@ impl BackupUpload {
                     }
                     Some(Upload::Bytes(bytes)) => file.extend_from_slice(&bytes),
                     Some(Upload::End) => break keep(file),
-                    None => break Err(BackupError::ImportStopped.into()),
+                    Some(Upload::Abort) | None => break Err(BackupError::ImportStopped.into()),
                 }
             };
             input.end(outcome);
@@ -158,6 +160,18 @@ impl BackupUpload {
     /// the rest of the file is not read.
     pub async fn push(&mut self, bytes: impl Into<Bytes>) -> crate::Result<()> {
         self.send(Upload::Bytes(bytes.into())).await
+    }
+
+    /// Stops the import where it is and waits until its task has settled what
+    /// it can and ended. The archive is not recorded as imported.
+    pub async fn abort(self) {
+        if self.ended.is_set() {
+            return;
+        }
+        let send = std::pin::pin!(self.chunks.send_async(Upload::Abort));
+        let ended = std::pin::pin!(self.ended.wait());
+        let _ = select(send, ended).await;
+        self.ended.wait().await;
     }
 
     /// Ends the file and waits for the import to finish restoring it.

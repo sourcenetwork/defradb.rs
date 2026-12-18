@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
 	"github.com/ipfs/go-cid"
 	"github.com/sourcenetwork/defradb/client"
@@ -149,6 +150,14 @@ func groupVersions(versions []client.CollectionVersion) ([]collection, error) {
 			return nil, fmt.Errorf("collection %s has a version ID that is not a CID: %w",
 				version.Name, err)
 		}
+		if version.IsEmbeddedOnly {
+			// A GraphQL interface collection is embedded-only: it is not
+			// directly queryable and others embed it. No definition block carries
+			// that bit, so a restore would serve it as a queryable collection.
+			return nil, fmt.Errorf(
+				"collection %s is embedded-only (a GraphQL interface), whose embedded-only "+
+					"bit this converter does not carry: convert a store without one", version.Name)
+		}
 		if version.Query.HasValue() && version.IsMaterialized {
 			// A materialized view caches its rows; the import sets every view
 			// non-materialized, since the definition block a view is does not
@@ -172,9 +181,9 @@ func groupVersions(versions []client.CollectionVersion) ([]collection, error) {
 			// the backup format has no record for it, so a restored collection
 			// would generate no vector from the configured text.
 			return nil, fmt.Errorf(
-				"collection %s generates embedding vectors automatically, whose "+
-					"configuration this converter does not carry: convert a store without "+
-					"one", version.Name)
+				"collection %s generates embedding vectors automatically for fields %s, "+
+					"whose configuration this converter does not carry: convert a store "+
+					"without one", version.Name, strings.Join(embeddingFields(version), ", "))
 		}
 		if policy := version.Policy.Value(); policy.ID != "" {
 			// Phase 1 carries the policy reference, never its body, so a
@@ -191,6 +200,42 @@ func groupVersions(versions []client.CollectionVersion) ([]collection, error) {
 					"backup format does not carry yet (see issue #4214): convert a store "+
 					"without one",
 				version.Name, set.CollectionSetID, id)
+		}
+		if fields := secondaryRelationFields(version); len(fields) > 0 {
+			// Go saves no definition block for a relation's secondary side: it is
+			// only in the version the node holds, so a restore from the blocks
+			// alone would lose that side of the relation.
+			return nil, fmt.Errorf(
+				"collection %s has secondary relation fields %s, which Go stores only on "+
+					"the node and no definition block carries: convert a store without one",
+				version.Name, strings.Join(fields, ", "))
+		}
+		if fields := primaryRelationFields(version); len(fields) > 0 {
+			// A relation field's block carries its target collection and kind, but
+			// neither the relation name nor which side is primary, so a restore
+			// from blocks alone would lose them (see issue #4321).
+			return nil, fmt.Errorf(
+				"collection %s has primary relation fields %s, whose relation name and "+
+					"primary side no definition block carries (see issue #4321): convert a "+
+					"store without one",
+				version.Name, strings.Join(fields, ", "))
+		}
+		if fields := fieldsWithDefaults(version); len(fields) > 0 {
+			// Go stores field defaults only in the collection version, not in a
+			// field's definition block, so a restore from blocks alone would lose
+			// them and create omitting the field would store no default.
+			return nil, fmt.Errorf(
+				"collection %s has field defaults on fields %s, which Go stores only in "+
+					"the collection version and no definition block carries: convert a "+
+					"store without one", version.Name, strings.Join(fields, ", "))
+		}
+		if fields := fieldsWithSize(version); len(fields) > 0 {
+			// Like a default, a field's size constraint is only in the collection
+			// version, so a restore from blocks alone would not enforce it.
+			return nil, fmt.Errorf(
+				"collection %s has size constraints on fields %s, which Go stores only "+
+					"in the collection version and no definition block carries: convert a "+
+					"store without one", version.Name, strings.Join(fields, ", "))
 		}
 		byID[id] = append(byID[id], version)
 	}
@@ -291,6 +336,77 @@ func oldestFirst(versions []client.CollectionVersion) ([]client.CollectionVersio
 		ordered[position] = versions[index]
 	}
 	return ordered, nil
+}
+
+// embeddingFields returns the fields a version's automatic embedding
+// configurations name, sorted and without repeats.
+func embeddingFields(version client.CollectionVersion) []string {
+	seen := make(map[string]bool)
+	var fields []string
+	for _, embedding := range version.VectorEmbeddings {
+		for _, name := range append([]string{embedding.FieldName}, embedding.Fields...) {
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			fields = append(fields, name)
+		}
+	}
+	sort.Strings(fields)
+	return fields
+}
+
+// secondaryRelationFields returns the names of the version's relation fields
+// Go does not save in any definition block, sorted.
+func secondaryRelationFields(version client.CollectionVersion) []string {
+	var fields []string
+	for _, field := range version.Fields {
+		if field.RelationName.HasValue() && !field.IsPrimary {
+			fields = append(fields, field.Name)
+		}
+	}
+	sort.Strings(fields)
+	return fields
+}
+
+// primaryRelationFields returns the names of the version's relation fields on
+// the primary side, sorted. Their blocks carry the related collection but not
+// the relation name or the primary flag.
+func primaryRelationFields(version client.CollectionVersion) []string {
+	var fields []string
+	for _, field := range version.Fields {
+		if field.RelationName.HasValue() && field.IsPrimary {
+			fields = append(fields, field.Name)
+		}
+	}
+	sort.Strings(fields)
+	return fields
+}
+
+// fieldsWithDefaults returns the names of the version's fields that have a
+// default value, sorted.
+func fieldsWithDefaults(version client.CollectionVersion) []string {
+	var fields []string
+	for _, field := range version.Fields {
+		if field.DefaultValue != nil {
+			fields = append(fields, field.Name)
+		}
+	}
+	sort.Strings(fields)
+	return fields
+}
+
+// fieldsWithSize returns the names of the version's fields with a size
+// constraint, sorted.
+func fieldsWithSize(version client.CollectionVersion) []string {
+	var fields []string
+	for _, field := range version.Fields {
+		if field.Size != 0 {
+			fields = append(fields, field.Name)
+		}
+	}
+	sort.Strings(fields)
+	return fields
 }
 
 // placeNamed names a version for a refusal: its collection's name, or the fact

@@ -9,8 +9,8 @@ use rapidhash::RapidHashSet;
 use crate::transport_doc_pusher::TransportDocPusher;
 use crate::transport_version_syncer::TransportVersionSyncer;
 use crate::{
-    ExplicitReplayCapabilityInput, P2PError, P2PErrorExt as _, P2POperations, P2PResult,
-    P2pDocumentInfo, P2pDocumentRequest, ReplicationFilters, ReplicatorInfo, ReplicatorPushOptions,
+    ExplicitReplayCapabilityInput, P2PError, P2POperations, P2PResult, P2pDocumentInfo,
+    P2pDocumentRequest, ReplicationFilters, ReplicatorInfo, ReplicatorPushOptions,
     ReplicatorPushOptionsState, TransportPeerId,
 };
 
@@ -184,10 +184,11 @@ where
             })?
             .map_err(|error| match error {
                 defra_pinc::Error::P2p(p2p::Error::Unauthorized(message)) => {
-                    P2PError::unauthorized(message)
+                    P2PError::unauthorized(format!("failed to connect: {message}"))
                 }
-                // The endpoint's own connect bound is as long as this one, so
-                // whichever fires first is the same timeout.
+                // The adapter bounds the whole request. The endpoint bounds
+                // its dial and admission probe separately; either timeout
+                // reports the same public error.
                 defra_pinc::Error::P2p(p2p::Error::ConnectionTimeout(_)) => {
                     P2PError::transport(format!("failed to connect: timeout dialing {peer_id}"))
                 }

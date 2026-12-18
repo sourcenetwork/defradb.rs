@@ -2,7 +2,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use futures::Sink;
+use futures::{Sink, SinkExt};
 use pgwire::api::portal::Portal;
 use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
 use pgwire::api::results::{
@@ -10,19 +10,21 @@ use pgwire::api::results::{
 };
 use pgwire::api::stmt::{QueryParser, StoredStatement};
 use pgwire::api::store::PortalStore;
-use pgwire::api::{ClientInfo, ClientPortalStore, PgWireServerHandlers, Type};
+use pgwire::api::{ClientInfo, ClientPortalStore, PgWireServerHandlers, Type, DEFAULT_NAME};
 use pgwire::error::{PgWireError, PgWireResult};
+use pgwire::messages::extendedquery::{Bind, BindComplete};
 use pgwire::messages::PgWireBackendMessage;
 use tracing::debug;
 
 use crate::bridge::{
-    count_params, extract_table_from_statement, first_statement, is_select_or_returning,
-    is_system_catalog_query, is_transaction_control, substitute_params,
+    count_params, is_system_catalog_query, is_transaction_control, parse_statement,
+    statement_table, substitute_params,
 };
 use crate::encode;
+use crate::PgCompatError;
 
 use super::auth::DIDAuthHandler;
-use super::DefraQueryHandler;
+use super::{pg_error, DefraQueryHandler};
 
 // ── Simple Query Protocol ──
 
@@ -44,25 +46,43 @@ impl SimpleQueryHandler for DefraQueryHandler {
 
 pub struct DefraQueryParser;
 
+/// A prepared statement: its SQL text and the parameter arity Parse fixed.
+///
+/// The arity is the client's declared type count raised to the highest
+/// placeholder the text names, so every Describe and Bind sees one number.
+#[derive(Debug, Clone)]
+pub struct PreparedSql {
+    pub sql: String,
+    pub arity: usize,
+}
+
 #[async_trait]
 impl QueryParser for DefraQueryParser {
-    type Statement = String;
+    type Statement = PreparedSql;
 
     async fn parse_sql<C>(
         &self,
         _client: &C,
         sql: &str,
-        _types: &[Option<Type>],
+        types: &[Option<Type>],
     ) -> PgWireResult<Self::Statement>
     where
         C: ClientInfo + Unpin + Send + Sync,
     {
-        Ok(sql.to_string())
+        let highest = count_params(sql).map_err(|error| match error {
+            PgCompatError::InvalidParameterNumber => pg_error("42P02", error.to_string()),
+            other => pg_error("42601", other.to_string()),
+        })?;
+        Ok(PreparedSql {
+            sql: sql.to_string(),
+            arity: types.len().max(usize::from(highest)),
+        })
     }
 
     fn get_parameter_types(&self, stmt: &Self::Statement) -> PgWireResult<Vec<Type>> {
-        let count = count_params(stmt);
-        Ok(vec![Type::TEXT; count])
+        // Declarations determine the slot count, not the types: the bridge
+        // takes text even for unspecified types and gaps below the highest slot.
+        Ok(vec![Type::TEXT; stmt.arity])
     }
 
     fn get_result_schema(
@@ -78,11 +98,41 @@ impl QueryParser for DefraQueryParser {
 
 #[async_trait]
 impl ExtendedQueryHandler for DefraQueryHandler {
-    type Statement = String;
+    type Statement = PreparedSql;
     type QueryParser = DefraQueryParser;
 
     fn query_parser(&self) -> Arc<Self::QueryParser> {
         self.parser.clone()
+    }
+
+    async fn on_bind<C>(&self, client: &mut C, message: Bind) -> PgWireResult<()>
+    where
+        C: ClientInfo + ClientPortalStore + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        C::PortalStore: PortalStore<Statement = Self::Statement>,
+        C::Error: Debug,
+        PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
+    {
+        let named = message.statement_name.as_deref();
+        let name = named.unwrap_or(DEFAULT_NAME);
+        let Some(statement) = client.portal_store().get_statement(name) else {
+            return Err(PgWireError::StatementNotFound(name.to_owned()));
+        };
+        let (got, want) = (message.parameters.len(), statement.statement.arity);
+        if got != want {
+            return Err(pg_error(
+                "08P01",
+                format!(
+                    "bind message supplies {got} parameters, but prepared statement \"{}\" requires {want}",
+                    named.unwrap_or("")
+                ),
+            ));
+        }
+        let portal = Portal::try_new(&message, statement)?;
+        client.portal_store().put_portal(Arc::new(portal));
+        client
+            .send(PgWireBackendMessage::BindComplete(BindComplete::new()))
+            .await?;
+        Ok(())
     }
 
     async fn do_query<C>(
@@ -97,7 +147,7 @@ impl ExtendedQueryHandler for DefraQueryHandler {
         C::Error: Debug,
         PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
     {
-        let raw_sql = &portal.statement.statement;
+        let raw_sql = &portal.statement.statement.sql;
         let params = extract_params(portal);
         let sql = substitute_params(raw_sql, &params);
 
@@ -117,14 +167,10 @@ impl ExtendedQueryHandler for DefraQueryHandler {
         C::Error: Debug,
         PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
     {
-        let sql = &target.statement;
-        let param_types = self.parser.get_parameter_types(sql)?;
+        let sql = &target.statement.sql;
+        let param_types = self.parser.get_parameter_types(&target.statement)?;
 
         if is_transaction_control(sql) {
-            return Ok(DescribeStatementResponse::new(param_types, vec![]));
-        }
-
-        if !is_select_or_returning(sql) && !is_system_catalog_query(sql) {
             return Ok(DescribeStatementResponse::new(param_types, vec![]));
         }
 
@@ -143,17 +189,28 @@ impl ExtendedQueryHandler for DefraQueryHandler {
         C::Error: Debug,
         PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
     {
-        let sql = &target.statement.statement;
+        let sql = &target.statement.statement.sql;
 
         if is_transaction_control(sql) {
             return Ok(DescribePortalResponse::new(vec![]));
         }
 
-        if !is_select_or_returning(sql) && !is_system_catalog_query(sql) {
-            return Ok(DescribePortalResponse::new(vec![]));
+        // Use the same concrete values as Execute, never statement placeholders.
+        let bound;
+        let sql = if target.parameters.is_empty() {
+            sql.as_str()
+        } else {
+            bound = substitute_params(sql, &extract_params(target));
+            &bound
+        };
+        if is_system_catalog_query(&target.statement.statement.sql) {
+            let fields = match crate::bridge::catalog_classification(sql) {
+                crate::bridge::CatalogStatement::Planned(plan) => encode::catalog_fields(&plan),
+                _ => vec![],
+            };
+            return Ok(DescribePortalResponse::new(fields));
         }
-
-        let fields = self.build_field_infos_for_describe(sql).await?;
+        let fields = self.describe_fields(sql, false).await?;
         Ok(DescribePortalResponse::new(fields))
     }
 }
@@ -167,13 +224,45 @@ impl DefraQueryHandler {
             return Ok(encode::describe_system_catalog(sql));
         }
 
-        let statement = first_statement(sql);
-        if let Some(sqlparser::ast::Statement::Query(query)) = &statement {
+        self.describe_fields(sql, true).await
+    }
+
+    async fn describe_fields(&self, sql: &str, unbound: bool) -> PgWireResult<Vec<FieldInfo>> {
+        use sqlparser::ast::Statement;
+        let Ok(mut statement) = parse_statement(sql) else {
+            return Ok(vec![]);
+        };
+        match &statement {
+            Statement::Query(_)
+            | Statement::Update {
+                returning: Some(_), ..
+            } => {}
+            Statement::Insert(insert) if insert.returning.is_some() => {}
+            Statement::Delete(delete) if delete.returning.is_some() => {}
+            _ => return Ok(vec![]),
+        }
+        if let Statement::Query(query) = &mut statement {
+            if unbound
+                && sql.contains('$')
+                && crate::bridge::join::joined_select(&query.body).is_some()
+            {
+                // Statement Describe has no values yet. Validate the operators
+                // and windows with a legal scalar only at actual parameter nodes.
+                use sqlparser::ast::{visit_expressions_mut, Expr, Value};
+                let _ = visit_expressions_mut(query.as_mut(), |expr| {
+                    if let Expr::Value(value) = expr {
+                        if matches!(value.value, Value::Placeholder(_)) {
+                            value.value = Value::Number("0".into(), false);
+                        }
+                    }
+                    std::ops::ControlFlow::<()>::Continue(())
+                });
+            }
             if let Some(select) = crate::bridge::join::joined_select(query.body.as_ref()) {
-                return self.describe_join(select).await;
+                return self.describe_join(select, query).await;
             }
         }
-        let table_name = match statement.as_ref().and_then(extract_table_from_statement) {
+        let table_name = match statement_table(&statement) {
             Some(name) => name,
             None => return Ok(encode::describe_synthetic_query(sql)),
         };
@@ -232,7 +321,7 @@ impl PgWireServerHandlers for DefraHandlerFactory {
 
 // ── Helpers ──
 
-fn extract_params(portal: &Portal<String>) -> Vec<Option<String>> {
+fn extract_params(portal: &Portal<PreparedSql>) -> Vec<Option<String>> {
     portal
         .parameters
         .iter()
