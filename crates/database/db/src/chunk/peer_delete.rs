@@ -4,7 +4,6 @@ use datastore::NamespaceView;
 use document::{DocID, NormalValue};
 use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD};
 
-use crate::chunk::split::split;
 use crate::collection::Collection;
 use crate::database::DB;
 use crate::error::Result;
@@ -138,8 +137,9 @@ pub(crate) async fn parent_state(
     };
     let uses = match parent.get(&chunked.field_name) {
         Some(NormalValue::String(text)) => {
-            let config = crate::chunk::chunk_config(parent_col.name(), chunked)?;
-            Some(split(text, &config).iter().any(|chunk| chunk.hash == hash))
+            let cutter =
+                crate::chunk::chunk_cutter(parent_col.name(), chunked, db.options().cutters())?;
+            Some(cutter.cut(text).iter().any(|chunk| chunk.hash == hash))
         }
         None | Some(NormalValue::Null) => Some(false),
         Some(_) => None,

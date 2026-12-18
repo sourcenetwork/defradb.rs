@@ -336,6 +336,7 @@ where
                 .with_acp_registration_projection(self.acp_registration_projection.clone())
                 .with_retry_inputs(self.retry_inputs.clone())
                 .with_chunk_cut_cache(self.chunk_cuts.clone())
+                .with_cutters(self.cutters.clone())
                 .with_index_estimates(index_estimates);
             if !fts_scores.is_empty() {
                 planner = planner.with_fts_scores(fts_scores);
