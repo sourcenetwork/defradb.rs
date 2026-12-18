@@ -1,5 +1,6 @@
 //! Transaction registry trait and no-op implementation.
 
+use std::any::Any;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -11,6 +12,33 @@ use crate::error::TransactionError;
 
 use super::handle::TransactionHandle;
 use super::turn::TxnJob;
+
+/// A transaction job result erased across the registry boundary.
+#[cfg(not(target_arch = "wasm32"))]
+pub type TxnValue = Box<dyn Any + Send>;
+
+/// A transaction job result erased across the registry boundary.
+#[cfg(target_arch = "wasm32")]
+pub type TxnValue = Box<dyn Any>;
+
+fn erase_txn_job<T>(job: TxnJob<T>) -> TxnJob<TxnValue>
+where
+    T: MaybeSend + 'static,
+{
+    Box::new(move |turn| {
+        let output = job(turn);
+        Box::pin(async move { Box::new(output.await) as TxnValue })
+    })
+}
+
+fn typed_txn_value<T>(value: TxnValue) -> crate::Result<T>
+where
+    T: MaybeSend + 'static,
+{
+    value.downcast::<T>().map(|value| *value).map_err(|_| {
+        TransactionError::execution("transaction job returned a value of an unexpected type").into()
+    })
+}
 
 /// Registry for managing active transactions.
 ///
@@ -48,6 +76,30 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
     /// arrives later. A job still running after `timeout` is stopped, its
     /// statement undone, and the call fails with an execution error. A
     /// handle the caller does not own is not found.
+    async fn run_erased(
+        &self,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnValue>,
+    ) -> crate::Result<TxnValue> {
+        let _ = (handle, timeout, job);
+        Err(
+            TransactionError::not_supported("transactions are not supported in this configuration")
+                .into(),
+        )
+    }
+
+    /// Erased form of [`Self::run`] for the request `context` serves.
+    async fn run_as_erased(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnValue>,
+    ) -> crate::Result<TxnValue> {
+        context.mirror(self.run_erased(handle, timeout, job)).await
+    }
+
     async fn run<T>(
         &self,
         handle: &TransactionHandle,
@@ -55,13 +107,11 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         job: TxnJob<T>,
     ) -> crate::Result<T>
     where
+        Self: Sized,
         T: MaybeSend + 'static,
     {
-        let _ = (handle, timeout, job);
-        Err(
-            TransactionError::not_supported("transactions are not supported in this configuration")
-                .into(),
-        )
+        let value = self.run_erased(handle, timeout, erase_txn_job(job)).await?;
+        typed_txn_value(value)
     }
 
     /// [`Self::run`] for the request `context` serves.
@@ -73,9 +123,36 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         job: TxnJob<T>,
     ) -> crate::Result<T>
     where
+        Self: Sized,
         T: MaybeSend + 'static,
     {
-        context.mirror(self.run(handle, timeout, job)).await
+        let value = self
+            .run_as_erased(context, handle, timeout, erase_txn_job(job))
+            .await?;
+        typed_txn_value(value)
+    }
+
+    /// Erased form of [`Self::read`].
+    async fn read_erased(
+        &self,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnValue>,
+    ) -> crate::Result<TxnValue> {
+        let _ = (timeout, job);
+        Err(
+            TransactionError::not_supported("transactions are not supported in this configuration")
+                .into(),
+        )
+    }
+
+    /// Erased form of [`Self::read_as`] for the request `context` serves.
+    async fn read_as_erased(
+        &self,
+        context: &RequestContext,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnValue>,
+    ) -> crate::Result<TxnValue> {
+        context.mirror(self.read_erased(timeout, job)).await
     }
 
     /// Runs `job` against a read-only snapshot of its own, which no other
@@ -83,13 +160,11 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
     /// read. `timeout` stops it as [`run`](Self::run) does.
     async fn read<T>(&self, timeout: Option<Duration>, job: TxnJob<T>) -> crate::Result<T>
     where
+        Self: Sized,
         T: MaybeSend + 'static,
     {
-        let _ = (timeout, job);
-        Err(
-            TransactionError::not_supported("transactions are not supported in this configuration")
-                .into(),
-        )
+        let value = self.read_erased(timeout, erase_txn_job(job)).await?;
+        typed_txn_value(value)
     }
 
     /// [`Self::read`] for the request `context` serves.
@@ -100,9 +175,13 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         job: TxnJob<T>,
     ) -> crate::Result<T>
     where
+        Self: Sized,
         T: MaybeSend + 'static,
     {
-        context.mirror(self.read(timeout, job)).await
+        let value = self
+            .read_as_erased(context, timeout, erase_txn_job(job))
+            .await?;
+        typed_txn_value(value)
     }
 
     /// Commit a transaction, after every request for it that arrived earlier.
@@ -658,6 +737,67 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
     /// requests already queued for it. Must be idempotent and work without
     /// an async runtime (a guard's destructor calls it).
     fn abandon(&self, handle: &TransactionHandle);
+}
+
+/// Typed helpers on an erased registry. The trait's generic `run` and `read`
+/// methods need `Self: Sized` to keep the trait object-safe, so callers that
+/// hold `dyn TransactionRegistry` use these inherent forwarding methods.
+impl dyn TransactionRegistry {
+    /// Runs `job` on the transaction `handle` names.
+    pub async fn run_typed<T>(
+        &self,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<T>,
+    ) -> crate::Result<T>
+    where
+        T: MaybeSend + 'static,
+    {
+        let value = self.run_erased(handle, timeout, erase_txn_job(job)).await?;
+        typed_txn_value(value)
+    }
+
+    /// Runs `job` on the transaction `handle` names for `context`.
+    pub async fn run_as_typed<T>(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<T>,
+    ) -> crate::Result<T>
+    where
+        T: MaybeSend + 'static,
+    {
+        let value = self
+            .run_as_erased(context, handle, timeout, erase_txn_job(job))
+            .await?;
+        typed_txn_value(value)
+    }
+
+    /// Runs `job` against a read-only snapshot of its own.
+    pub async fn read_typed<T>(&self, timeout: Option<Duration>, job: TxnJob<T>) -> crate::Result<T>
+    where
+        T: MaybeSend + 'static,
+    {
+        let value = self.read_erased(timeout, erase_txn_job(job)).await?;
+        typed_txn_value(value)
+    }
+
+    /// Runs `job` against a read-only snapshot of its own for `context`.
+    pub async fn read_as_typed<T>(
+        &self,
+        context: &RequestContext,
+        timeout: Option<Duration>,
+        job: TxnJob<T>,
+    ) -> crate::Result<T>
+    where
+        T: MaybeSend + 'static,
+    {
+        let value = self
+            .read_as_erased(context, timeout, erase_txn_job(job))
+            .await?;
+        typed_txn_value(value)
+    }
 }
 
 /// The client-visible state of an explicit transaction's finalization.

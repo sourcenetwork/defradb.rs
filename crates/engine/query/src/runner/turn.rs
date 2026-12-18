@@ -1,7 +1,7 @@
 //! Running one request on a transaction's turn, where the transaction lives.
 //!
-//! The edge submits the request to the registry ([`TransactionRegistry::run`]
-//! for an explicit transaction, [`TransactionRegistry::read`] for a
+//! The edge submits the request to the registry ([`crate::txn::TransactionRegistry::run`]
+//! for an explicit transaction, [`crate::txn::TransactionRegistry::read`] for a
 //! standalone query's snapshot) and waits for one answer. On the transaction's
 //! side the request parses, opens its statement when it writes, borrows the
 //! transaction for its handles, runs, drops every handle and closes the
@@ -21,7 +21,7 @@ use crate::mutator::DocMutator;
 use crate::prepared::{PreparedInputMemo, PreparedInputRequest, PreparedMutations};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::sagax_bridge::remembered::RememberedQuery;
-use crate::txn::{txn_job, TransactionContext, TransactionRegistry, TxnJob, TxnTurn, WriteOutcome};
+use crate::txn::{txn_job, TransactionContext, TxnJob, TxnTurn, WriteOutcome};
 
 use super::executor::{check_nac_scoped, convert_variables};
 use super::nac_scope::{checks_for_operation, CheckScope, ScopedCheck};
@@ -149,11 +149,7 @@ fn request_error(error: &QueryError, invalid_request: bool) -> QueryResponse {
     )
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// The runner's deadline for one run, `None` for none.
     pub(super) fn deadline(&self) -> Option<Duration> {
         (self.query_timeout > 0).then(|| Duration::from_secs(self.query_timeout))

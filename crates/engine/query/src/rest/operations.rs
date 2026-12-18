@@ -10,9 +10,9 @@ use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, TransactionError};
 use crate::executor::{QueryExecutor, QueryRequest, TXN_CONFLICT_ERROR_CODE};
-use crate::fetcher::{CollectionProvider, DocFetcher};
+use crate::fetcher::CollectionProvider;
 use crate::runner::QueryRunner;
-use crate::txn::{TransactionHandle, TransactionRegistry};
+use crate::txn::TransactionHandle;
 
 use super::error::{RestError, RestResult};
 use super::gql;
@@ -21,22 +21,14 @@ use super::trait_def::{CollectionDocIdsPage, CollectionDocIdsPagination, RestOpe
 /// Production implementation of REST operations using QueryRunner.
 ///
 /// This wraps a QueryRunner and translates REST reads into GraphQL queries.
-pub struct RestOperationsImpl<F, R>
-where
-    F: DocFetcher,
-    R: TransactionRegistry,
-{
-    runner: Arc<QueryRunner<F, R>>,
+pub struct RestOperationsImpl {
+    runner: Arc<QueryRunner>,
     transaction: Option<(TransactionHandle, Arc<dyn CollectionProvider>)>,
 }
 
-impl<F, R> RestOperationsImpl<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl RestOperationsImpl {
     /// Create a new REST operations implementation.
-    pub fn new(runner: Arc<QueryRunner<F, R>>) -> Self {
+    pub fn new(runner: Arc<QueryRunner>) -> Self {
         Self {
             runner,
             transaction: None,
@@ -235,11 +227,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<F, R> RestOperations for RestOperationsImpl<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry + 'static,
-{
+impl RestOperations for RestOperationsImpl {
     fn bind_request(&self, context: &RequestContext) -> Option<Arc<dyn RestOperations>> {
         Some(Arc::new(Self {
             runner: Arc::new(self.runner.for_request(context.clone())),
@@ -293,11 +281,7 @@ where
             .map_err(crate::error::QueryError::from)
     }
 }
-impl<F, R> RestOperationsImpl<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry + 'static,
-{
+impl RestOperationsImpl {
     fn with_transaction_rest(
         &self,
         handle: TransactionHandle,

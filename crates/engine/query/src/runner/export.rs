@@ -5,15 +5,13 @@ use identity::Did;
 use rapidhash::RapidHashMap;
 use serde_json::{Map, Value};
 
+use super::{DocFetcher, QueryRunner};
 use crate::error::{QueryError, Result};
 use crate::executor::{FilterOrigin, GqlWarning, QueryExecutor, QueryRequest};
 use crate::mutator::{DocMutator, MutationBatchOperation};
 use crate::prepared::{PreparedInputMemo, PreparedMutations};
 use crate::query_parse::export::ExportOperation;
 use crate::query_parse::{validate_operation, ParsedOperation};
-use crate::txn::TransactionRegistry;
-
-use super::{DocFetcher, QueryRunner};
 
 type Variables = RapidHashMap<String, Value>;
 
@@ -26,11 +24,7 @@ pub(super) struct ExportWrite<'request> {
     pub request: &'request QueryRequest,
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     pub(super) async fn execute_export_query(
         &self,
         plan: Arc<ExportOperation>,

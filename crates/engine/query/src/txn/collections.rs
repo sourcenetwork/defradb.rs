@@ -21,19 +21,16 @@ use super::{txn_job, TransactionHandle, TransactionRegistry};
 /// The collections transaction `handle` sees, for the request `context`
 /// serves, falling back to `fallback` where the transaction has no provider
 /// of its own.
-pub struct TxnCollections<R> {
-    registry: Arc<R>,
+pub struct TxnCollections {
+    registry: Arc<dyn TransactionRegistry>,
     context: RequestContext,
     handle: TransactionHandle,
     fallback: Arc<dyn CollectionProvider>,
 }
 
-impl<R> TxnCollections<R>
-where
-    R: TransactionRegistry,
-{
+impl TxnCollections {
     pub fn new(
-        registry: Arc<R>,
+        registry: Arc<dyn TransactionRegistry>,
         context: RequestContext,
         handle: TransactionHandle,
         fallback: Arc<dyn CollectionProvider>,
@@ -65,7 +62,7 @@ where
             })
         });
         self.registry
-            .run_as(&self.context, &self.handle, None, job)
+            .run_as_typed(&self.context, &self.handle, None, job)
             .await
             .map_err(|error| QueryError::execution(error.to_string()))?
     }
@@ -73,10 +70,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<R> CollectionProvider for TxnCollections<R>
-where
-    R: TransactionRegistry,
-{
+impl CollectionProvider for TxnCollections {
     async fn get_collection(&self, name: &str) -> Result<Option<Arc<CollectionVersion>>> {
         let name = name.to_owned();
         self.lookup(move |provider| Box::pin(async move { provider.get_collection(&name).await }))

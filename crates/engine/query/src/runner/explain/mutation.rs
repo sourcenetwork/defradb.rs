@@ -3,19 +3,13 @@ use rapidhash::fast::RapidHashMap;
 use serde_json::{Map, Value as JsonValue};
 use std::sync::Arc;
 
+use super::super::plan_drive;
+use super::super::{DocFetcher, QueryRunner};
 use crate::error::{QueryError, Result};
 use crate::mapper::{Mutation, Select};
 use crate::query_parse::ExplainType;
-use crate::txn::TransactionRegistry;
 
-use super::super::plan_drive;
-use super::super::{DocFetcher, QueryRunner};
-
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     pub(crate) async fn execute_mutation_explain_on(
         &self,
         mutation_str: &str,
