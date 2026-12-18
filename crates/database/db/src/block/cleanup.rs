@@ -1,4 +1,4 @@
-use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 
 use crate::{Error, Result};
 use cid::Cid;
@@ -178,55 +178,67 @@ pub async fn delete_owned_dag(
 }
 
 /// Remove several aliases' ownership from every block reachable from `roots`.
-/// Shared blocks and everything they still reference remain intact. Whether a
-/// block is still owned is decided by a validated scan, so an owner edge a
-/// concurrent merge commits first aborts the attempt instead of losing the
-/// block.
+/// Shared blocks and everything they still reference remain intact.
 pub async fn delete_owned_dag_for_owners(
     blockstore: &NamespaceView,
     systemstore: &NamespaceView,
     roots: &[Cid],
     doc_ids: &[String],
 ) -> Result<()> {
-    let DagWalk {
-        visited,
-        edges,
-        signatures,
-    } = DagWalk::from_roots(blockstore, roots).await?;
-    let mut retained = RapidHashSet::new();
-    for cid in &visited {
-        let key = cid.to_string();
-        for doc_id in doc_ids {
-            crate::docid::map::delete_block_doc_id_mapping(systemstore, &key, doc_id).await?;
+    delete_owned_dags(blockstore, systemstore, &[(roots, doc_ids)]).await
+}
+
+/// Remove each document's ownership from every block reachable from its
+/// roots; `documents` pairs a document's roots with its aliases. Shared
+/// blocks and everything they still reference remain intact. Whether a block
+/// is still owned is decided by a validated scan, so an owner edge a
+/// concurrent merge commits first aborts the attempt instead of losing the
+/// block. The scan runs once per block after every edge is gone, since
+/// documents written together share most of their field blocks.
+pub async fn delete_owned_dags(
+    blockstore: &NamespaceView,
+    systemstore: &NamespaceView,
+    documents: &[(&[Cid], &[String])],
+) -> Result<()> {
+    let mut walk = DagWalk::default();
+    let mut reached = Vec::with_capacity(documents.len());
+    for (roots, doc_ids) in documents {
+        let cids = walk.extend(blockstore, roots).await?;
+        for cid in &cids {
+            drop_owners(systemstore, cid, doc_ids).await?;
         }
-        if crate::docid::map::block_has_owners(systemstore, &key).await? {
+        reached.push(cids);
+    }
+
+    let mut retained = RapidHashSet::new();
+    for cid in &walk.visited {
+        if crate::docid::map::block_has_owners(systemstore, &cid.to_string()).await? {
             retained.insert(*cid);
         }
     }
-
     let mut stack: Vec<Cid> = retained.iter().copied().collect();
     while let Some(cid) = stack.pop() {
-        if let Some(children) = edges.get(&cid) {
-            for child in children {
-                if retained.insert(*child) {
-                    stack.push(*child);
-                }
+        for child in walk.edges.get(&cid).into_iter().flatten() {
+            if retained.insert(*child) {
+                stack.push(*child);
             }
         }
     }
 
-    for cid in visited.difference(&retained) {
-        if let Some(signature_cid) = signatures.get(cid) {
-            drop_owners(systemstore, signature_cid, doc_ids).await?;
+    for ((_, doc_ids), cids) in documents.iter().zip(&reached) {
+        for cid in cids.difference(&retained) {
+            if let Some(signature_cid) = walk.signatures.get(cid) {
+                drop_owners(systemstore, signature_cid, doc_ids).await?;
+            }
+        }
+    }
+    for cid in walk.visited.difference(&retained) {
+        for doomed in walk.signatures.get(cid).into_iter().chain([cid]) {
             blockstore
-                .delete(&signature_cid.to_bytes())
+                .delete(&doomed.to_bytes())
                 .await
                 .map_err(Error::from)?;
         }
-        blockstore
-            .delete(&cid.to_bytes())
-            .await
-            .map_err(Error::from)?;
     }
     Ok(())
 }
@@ -241,7 +253,8 @@ pub async fn drop_dag_owners(
     roots: &[Cid],
     doc_ids: &[String],
 ) -> Result<()> {
-    let walk = DagWalk::from_roots(blockstore, roots).await?;
+    let mut walk = DagWalk::default();
+    walk.extend(blockstore, roots).await?;
     for cid in walk.visited.iter().chain(walk.signatures.values()) {
         drop_owners(systemstore, cid, doc_ids).await?;
     }
@@ -258,6 +271,7 @@ async fn drop_owners(systemstore: &NamespaceView, cid: &Cid, doc_ids: &[String])
 
 /// The blocks reachable from some roots, with each one's links and
 /// signature block.
+#[derive(Default)]
 struct DagWalk {
     visited: RapidHashSet<Cid>,
     edges: RapidHashMap<Cid, Vec<Cid>>,
@@ -265,30 +279,37 @@ struct DagWalk {
 }
 
 impl DagWalk {
-    async fn from_roots(blockstore: &NamespaceView, roots: &[Cid]) -> Result<Self> {
+    /// Add the blocks reachable from `roots`, loading only those no earlier
+    /// call reached, and return every block these roots reach.
+    async fn extend(
+        &mut self,
+        blockstore: &NamespaceView,
+        roots: &[Cid],
+    ) -> Result<RapidHashSet<Cid>> {
         let mut stack = roots.to_vec();
-        let mut walk = Self {
-            visited: RapidHashSet::new(),
-            edges: RapidHashMap::new(),
-            signatures: RapidHashMap::new(),
-        };
+        let mut reached = RapidHashSet::new();
         while let Some(cid) = stack.pop() {
-            if !walk.visited.insert(cid) {
+            if !reached.insert(cid) {
                 continue;
             }
-            let Some(block) = load_block(blockstore, &cid).await? else {
-                continue;
-            };
-            let mut children = block.all_links();
-            if let Some(encryption_cid) = block.encryption {
-                children.push(encryption_cid);
+            if self.visited.insert(cid) {
+                self.load(blockstore, cid).await?;
             }
-            if let Some(signature_cid) = block.signature {
-                walk.signatures.insert(cid, signature_cid);
-            }
-            stack.extend(children.iter().copied());
-            walk.edges.insert(cid, children);
+            stack.extend(self.edges.get(&cid).into_iter().flatten().copied());
         }
-        Ok(walk)
+        Ok(reached)
+    }
+
+    async fn load(&mut self, blockstore: &NamespaceView, cid: Cid) -> Result<()> {
+        let Some(block) = load_block(blockstore, &cid).await? else {
+            return Ok(());
+        };
+        let mut children = block.all_links();
+        children.extend(block.encryption);
+        if let Some(signature_cid) = block.signature {
+            self.signatures.insert(cid, signature_cid);
+        }
+        self.edges.insert(cid, children);
+        Ok(())
     }
 }
