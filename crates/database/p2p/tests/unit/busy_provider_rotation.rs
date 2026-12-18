@@ -82,7 +82,7 @@ async fn a_busy_reply_ends_the_window_at_once_as_busy_not_stalled() {
         &f.root,
         &[f.child],
         &f.transport,
-        &f.blockstore,
+        f.blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &f.alt_context(),
         ClosureDepth::initial(),
@@ -107,7 +107,7 @@ async fn a_busy_provider_is_rotated_past_without_spending_stall_budget() {
         &f.root,
         &[f.child],
         &f.transport,
-        &f.blockstore,
+        f.blockstore.as_ref(),
         &mut state,
         &context,
     )
@@ -232,7 +232,7 @@ async fn a_shed_attempt_that_delivered_first_still_counts_its_progress() {
 
     let outcome = fetch_dag_attempt(
         &f.transport,
-        &f.blockstore,
+        f.blockstore.as_ref(),
         f.root,
         &context,
         &mut state,

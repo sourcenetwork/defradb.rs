@@ -11,10 +11,7 @@ fn build_deleted_key(collection_id: &str, doc_short_id: u64) -> Vec<u8> {
     storage::keys::deleted_doc_key(collection_id, doc_short_id)
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Record, in the genesis merge's transaction, what the node owes or
     /// waits for on a replicated document it was planned to register or
     /// adopt ([`ReplicaStep`]). Transaction-supporting providers do not

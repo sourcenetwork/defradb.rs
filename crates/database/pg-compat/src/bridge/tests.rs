@@ -82,6 +82,8 @@ fn quoted_operands_follow_the_column_before_signs_apply() {
 
     for (input, expected) in [
         ("n = '007'", "n = 7"),
+        ("active = 'TRUE'", "active = true"),
+        ("active = 'FaLsE'", "active = false"),
         ("n = -'42'", "n = -42"),
         ("n IN (+'+42', '007')", "n IN (42, 7)"),
         ("f BETWEEN -'3.50' AND '3.50'", "f BETWEEN -3.5 AND 3.5"),
@@ -94,6 +96,10 @@ fn quoted_operands_follow_the_column_before_signs_apply() {
         );
     }
     assert_eq!(
+        translate("SELECT name FROM t WHERE active = 'Alice'").unwrap(),
+        SqlStatement::Query(r#"query { t(filter: {active: {_eq: "Alice"}}) { name } }"#.into())
+    );
+    assert_eq!(
         translate("SELECT name FROM t WHERE name = '3.50'").unwrap(),
         SqlStatement::Query(r#"query { t(filter: {name: {_eq: "3.50"}}) { name } }"#.into())
     );
@@ -104,10 +110,18 @@ fn quoted_operands_follow_the_column_before_signs_apply() {
     for (assignment, expected) in [
         ("n = 'Alice'", "invalid integer: Alice"),
         ("n = +'abc'", "invalid integer: abc"),
+        ("n = '3.50'", "invalid integer: 3.50"),
+        (
+            "n = '9223372036854775808'",
+            "invalid integer: 9223372036854775808",
+        ),
         (
             "n = -'-9223372036854775808'",
-            "invalid integer: --9223372036854775808",
+            "integer overflow negating -9223372036854775808",
         ),
+        ("f = 'NaN'", "invalid float: NaN"),
+        ("f = '1e999'", "invalid float: 1e999"),
+        ("f = 'abc'", "invalid float: abc"),
         ("name = -'42'", "unary sign requires a numeric literal"),
         ("active = +'true'", "unary sign requires a numeric literal"),
     ] {

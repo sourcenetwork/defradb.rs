@@ -724,7 +724,7 @@ mod pending_persistence {
     async fn manager_with_store(
         store: Arc<RegolithStore>,
     ) -> (
-        SyncManager<DefraBlockstore>,
+        SyncManager,
         p2p::sync::SyncEventReceiver,
         Arc<PendingDagStore>,
     ) {

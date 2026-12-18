@@ -124,7 +124,7 @@ where
 }
 
 async fn register_test_block_owner(
-    handler: &DbMergeHandler<DefraBlockstore>,
+    handler: &DbMergeHandler,
     collection_short_id: u32,
     doc_id: &str,
     cid: &Cid,
@@ -147,7 +147,7 @@ async fn register_test_block_owner(
 /// Create a document locally through the genesis-CID identity flow:
 /// blocks first (derives the DocID), then mappings, then the blob.
 pub(super) async fn create_doc_locally(
-    handler: &DbMergeHandler<DefraBlockstore>,
+    handler: &DbMergeHandler,
     collection: &Collection,
     doc: &mut Document,
 ) -> (DocID, u64, db::block::builder::BlockResult) {
@@ -208,7 +208,7 @@ pub(super) async fn create_doc_locally(
     output
 }
 
-fn make_handler() -> (DbMergeHandler<DefraBlockstore>, Arc<DefraBlockstore>) {
+fn make_handler() -> (DbMergeHandler, Arc<DefraBlockstore>) {
     let store = RegolithStore::in_memory().unwrap();
     let store_arc = Arc::new(store);
     let db = Arc::new(DB::from_arc(store_arc.clone()).unwrap());
@@ -283,11 +283,8 @@ fn agentdocs_collection_id() -> &'static str {
     &ID
 }
 
-pub(super) async fn make_handler_with_schema_and_bus() -> (
-    DbMergeHandler<DefraBlockstore>,
-    Arc<DefraBlockstore>,
-    Arc<ChannelBus>,
-) {
+pub(super) async fn make_handler_with_schema_and_bus(
+) -> (DbMergeHandler, Arc<DefraBlockstore>, Arc<ChannelBus>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let bus = Arc::new(ChannelBus::new());
 
@@ -305,7 +302,7 @@ pub(super) async fn make_handler_with_schema_and_bus() -> (
 }
 
 async fn make_counting_handler_with_schema() -> (
-    DbMergeHandler<CountingBlockstore<DefraBlockstore>>,
+    DbMergeHandler,
     Arc<DefraBlockstore>,
     Arc<CountingBlockstore<DefraBlockstore>>,
 ) {
@@ -321,8 +318,7 @@ async fn make_counting_handler_with_schema() -> (
     (handler, inner, blockstore)
 }
 
-async fn make_handler_with_counter_schema(
-) -> (DbMergeHandler<DefraBlockstore>, Arc<DefraBlockstore>) {
+async fn make_handler_with_counter_schema() -> (DbMergeHandler, Arc<DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
 
@@ -1675,17 +1671,13 @@ fn composite_merge_skips_locally_merged_counter_parent() {
     .unwrap()
 }
 
-async fn make_handler_with_immutable_schema(
-) -> (DbMergeHandler<DefraBlockstore>, Arc<DefraBlockstore>) {
+async fn make_handler_with_immutable_schema() -> (DbMergeHandler, Arc<DefraBlockstore>) {
     let (handler, blockstore, _) = make_handler_with_immutable_schema_and_bus().await;
     (handler, blockstore)
 }
 
-async fn make_handler_with_immutable_schema_and_bus() -> (
-    DbMergeHandler<DefraBlockstore>,
-    Arc<DefraBlockstore>,
-    Arc<ChannelBus>,
-) {
+async fn make_handler_with_immutable_schema_and_bus(
+) -> (DbMergeHandler, Arc<DefraBlockstore>, Arc<ChannelBus>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let bus = Arc::new(ChannelBus::new());
     let mut db = DB::from_arc(store.clone()).unwrap();
@@ -3410,17 +3402,13 @@ fn decrypt_block_data_no_kms_no_cid_passthrough() {
     .unwrap()
 }
 
-async fn make_handler_with_unique_index_schema(
-) -> (DbMergeHandler<DefraBlockstore>, Arc<DefraBlockstore>) {
+async fn make_handler_with_unique_index_schema() -> (DbMergeHandler, Arc<DefraBlockstore>) {
     let (handler, blockstore, _) = make_handler_with_unique_index_schema_and_bus().await;
     (handler, blockstore)
 }
 
-async fn make_handler_with_unique_index_schema_and_bus() -> (
-    DbMergeHandler<DefraBlockstore>,
-    Arc<DefraBlockstore>,
-    Arc<dyn events::Bus>,
-) {
+async fn make_handler_with_unique_index_schema_and_bus(
+) -> (DbMergeHandler, Arc<DefraBlockstore>, Arc<dyn events::Bus>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let mut db = DB::from_arc(store.clone()).unwrap();
     let bus: Arc<dyn events::Bus> = Arc::new(events::ChannelBus::new());
@@ -3737,7 +3725,7 @@ async fn build_session_merge_block(
 }
 
 async fn read_session_doc(
-    handler: &DbMergeHandler<DefraBlockstore>,
+    handler: &DbMergeHandler,
     collection: &Collection,
     doc_id: &DocID,
 ) -> Option<Document> {
@@ -3765,7 +3753,7 @@ async fn read_session_doc(
 /// `MergeOutcome::Rejected`, rather than the live-twin case #1126 now
 /// resolves deterministically.
 async fn corrupt_unique_index_entry(
-    handler: &DbMergeHandler<DefraBlockstore>,
+    handler: &DbMergeHandler,
     collection: &Collection,
     session_id: &str,
 ) {
