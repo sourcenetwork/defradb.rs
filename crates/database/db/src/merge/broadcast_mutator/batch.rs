@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use blockstore::Blockstore;
 use bytes::Bytes;
 use cid::Cid;
 use defra_core::RequestContext;
@@ -53,28 +52,26 @@ struct BroadcastCapture<'a> {
     follows: Option<FollowedParent>,
 }
 
-pub(crate) struct BroadcastBatchMutator<B, T>
+pub(crate) struct BroadcastBatchMutator<T>
 where
-    B: Blockstore,
     T: P2PTransport,
 {
     inner: Arc<dyn DocMutator>,
-    sync: Arc<SyncCoordinator<B, T>>,
+    sync: Arc<SyncCoordinator<T>>,
     db: Arc<DB>,
     pending_broadcasts: SegQueue<PendingBroadcast>,
     inner_controller: Arc<dyn MutationBatchController>,
     se_options: super::BroadcastSeOptions,
 }
 
-impl<B, T> BroadcastBatchMutator<B, T>
+impl<T> BroadcastBatchMutator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport + 'static,
 {
     pub(crate) fn new(
         inner: Arc<dyn DocMutator>,
         inner_controller: Arc<dyn MutationBatchController>,
-        sync: Arc<SyncCoordinator<B, T>>,
+        sync: Arc<SyncCoordinator<T>>,
         db: Arc<DB>,
         se_options: super::BroadcastSeOptions,
     ) -> Self {
@@ -120,7 +117,7 @@ where
             return Ok(Vec::new());
         };
         Ok(
-            super::BroadcastMutator::<B, T>::generate_se_artifacts_with_options(
+            super::BroadcastMutator::<T>::generate_se_artifacts_with_options(
                 self.se_options.clone(),
                 collection.schema(),
                 &doc_id.to_string(),
@@ -239,7 +236,7 @@ where
 
     /// Registers every pending broadcast's markers, returning their errors.
     async fn register_pending(
-        sync: &Arc<SyncCoordinator<B, T>>,
+        sync: &Arc<SyncCoordinator<T>>,
         pending: &[PendingBroadcast],
     ) -> Option<String> {
         let heads = pending.iter().flat_map(Self::pending_heads).collect();
@@ -293,7 +290,7 @@ where
     }
 
     async fn broadcast_pending_static(
-        sync: &SyncCoordinator<B, T>,
+        sync: &SyncCoordinator<T>,
         bus: Option<&Arc<dyn events::Bus>>,
         pending: PendingBroadcast,
     ) {
@@ -380,9 +377,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B, T> DocMutator for BroadcastBatchMutator<B, T>
+impl<T> DocMutator for BroadcastBatchMutator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     fn crdts(&self) -> crdt::Crdts {
@@ -711,9 +707,8 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B, T> MutationBatchController for BroadcastBatchMutator<B, T>
+impl<T> MutationBatchController for BroadcastBatchMutator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     async fn run(

@@ -9,17 +9,14 @@
 
 use std::sync::Arc;
 
-use blockstore::Blockstore;
-
 use super::authorizer::AccessAuthorizer;
 use super::SyncCoordinator;
 use crate::access::AccessMode;
 use crate::error::{Error, Result};
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// Returns true when this node has joined the collection's sync topic.

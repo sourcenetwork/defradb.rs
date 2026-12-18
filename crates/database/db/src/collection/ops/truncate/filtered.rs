@@ -71,6 +71,7 @@ impl crate::database::DB {
                         &collection,
                         &doc_ids,
                         crate::collection::ops::purge::AcpObjects::Keep,
+                        false,
                     )
                     .await?;
                 Ok::<_, crate::Error>(purged)

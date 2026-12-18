@@ -1,4 +1,6 @@
 use super::*;
+use crdt::field::LwwField;
+use crdt::FieldCrdt;
 
 impl Collection {
     /// Matches Go's validateCollectionFieldDefaultValue.
@@ -135,18 +137,29 @@ impl Collection {
             .filter(|field| field.immutable && checked(&field.name))
         {
             // Values compare by the state a register stores for them.
-            let stored = |doc: &Document| {
-                let value = doc.get(&field_def.name).unwrap_or(&NormalValue::Null);
-                crdt::field::LwwField::stored(String::new(), 0, value).map(|state| state.value)
+            let stored = |value: &NormalValue| {
+                let state =
+                    if super::value::is_json_field(field_def) || field_def.kind.is_relation() {
+                        LwwField.state(field_def, 0, value)
+                    } else {
+                        LwwField::stored(String::new(), 0, value)
+                    };
+                state.map(|state| state.value)
             };
-            let unchanged = stored(old_doc)
-                .and_then(|old| Ok(old == stored(new_doc)?))
-                .map_err(|error| {
-                    Error::InvalidDocument(format!(
-                        "immutable field '{}' holds a value that cannot be stored: {error}",
-                        field_def.name
-                    ))
-                })?;
+            let old = old_doc.get(&field_def.name).unwrap_or(&NormalValue::Null);
+            let new = new_doc.get(&field_def.name).unwrap_or(&NormalValue::Null);
+            let unchanged = if super::value::is_float_register(field_def) {
+                super::value::same_register(old, new, Some(field_def))
+            } else {
+                stored(old)
+                    .and_then(|old| Ok(old == stored(new)?))
+                    .map_err(|error| {
+                        Error::InvalidDocument(format!(
+                            "immutable field '{}' holds a value that cannot be stored: {error}",
+                            field_def.name
+                        ))
+                    })?
+            };
             if !unchanged {
                 return Err(Error::InvalidDocument(format!(
                     "immutable field '{}' cannot be changed",
@@ -173,7 +186,7 @@ fn has_null_element(value: &NormalValue) -> bool {
     }
 }
 
-fn is_value_compatible_with_kind(value: &NormalValue, kind: &FieldKind) -> bool {
+pub(super) fn is_value_compatible_with_kind(value: &NormalValue, kind: &FieldKind) -> bool {
     if value.is_nil() {
         return kind.is_nillable();
     }
@@ -261,6 +274,11 @@ fn is_value_compatible_with_scalar(value: &NormalValue, scalar: ScalarKind) -> b
         // and array values return as their inferred native variants. Restrict
         // these to JSON-native values; binary/document/time values remain invalid.
         ScalarKind::NillableJson => {
+            // An unrelated update carries the stored JSON frontier unchanged.
+            // Reading or patching that field still requires a renderable value.
+            if matches!(value, NormalValue::UnrenderableJson(_)) {
+                return true;
+            }
             matches!(
                 value,
                 NormalValue::Json(_)
@@ -408,4 +426,66 @@ trait ValidateImmutableFieldsCallback: Fn(&str) -> bool {}
 impl<CallbackImplementation> ValidateImmutableFieldsCallback for CallbackImplementation where
     CallbackImplementation: Fn(&str) -> bool + ?Sized
 {
+}
+
+#[test]
+fn immutable_floats_check_the_stored_vote_in_full_and_modified_documents() {
+    use crate::{AutoCommitMutator, DB};
+    use query::mutator::DocMutator;
+
+    workers::block_on(async {
+        let db = Arc::new(DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Sample { score: Float32 @immutable wide: Float64 @immutable }",
+        )
+        .await
+        .unwrap();
+        let collection = db.require_collection("Sample").unwrap();
+        let auto = AutoCommitMutator::new(db);
+        let mut original = Document::new(collection.schema_arc());
+        original.set("score", NormalValue::Int(16_777_217)).unwrap();
+        original.set("wide", NormalValue::Int(7)).unwrap();
+        let id = auto.create("Sample", original).await.unwrap().doc_id;
+        let stored = auto.get_for_update("Sample", &id).await.unwrap().unwrap();
+        assert_eq!(
+            stored.get("score"),
+            Some(&NormalValue::Float32(16_777_216.0))
+        );
+
+        // Exercise both validators directly: the mutator normally removes a
+        // repeated vote before the modified-field validator sees it.
+        assert_eq!(stored.get("wide"), Some(&NormalValue::Float64(7.0)));
+        for (name, value, unchanged) in [
+            ("score", NormalValue::Int(16_777_217), true),
+            (
+                "score",
+                NormalValue::NillableFloat64(Some(16_777_216.5)),
+                true,
+            ),
+            ("score", NormalValue::Int(16_777_218), false),
+            ("wide", NormalValue::Int(7), true),
+            ("wide", NormalValue::NillableInt(Some(7)), true),
+            ("wide", NormalValue::Int(8), false),
+        ] {
+            let fields = rapidhash::RapidHashSet::from_iter([name.into()]);
+            let mut input = stored.clone();
+            input.set(name, value).unwrap();
+            for result in [
+                collection.validate_immutable_fields_unchanged(&stored, &input),
+                collection.validate_modified_immutable_fields(&stored, &input, &fields),
+            ] {
+                if unchanged {
+                    result.unwrap();
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(Error::InvalidDocument(message))
+                            if message == format!("immutable field '{name}' cannot be changed")
+                    ));
+                }
+            }
+        }
+    })
+    .unwrap();
 }

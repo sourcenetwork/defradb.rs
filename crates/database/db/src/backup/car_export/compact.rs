@@ -28,12 +28,12 @@ use std::path::PathBuf;
 
 use car::{ArchiveWriter, BackupKind, Event, HeaderRecord, Record, WriterOptions};
 use cid::Cid;
-use defra_core::block::{Block, CrdtDelta, DocumentStatus, Encryption};
+use defra_core::block::{Block, CrdtDelta, DocumentStatus, Encryption, Signature};
 use rapidhash::{RapidHashMap, RapidHashSet};
 
-use super::chain::{self, ChainHeader, ChainInput};
+use super::chain::{self, ChainInput};
 use super::emit::Emit;
-use super::file_chain::{read_headers, validate_replay, FileCursor};
+use super::file_chain::{open_chain, replay_cursor};
 use crate::backup::BackupError;
 
 /// Compacts the chain `paths` into one full backup, written to `out` as it is
@@ -48,17 +48,40 @@ pub async fn compact(
     include_keys: bool,
     out: &mut dyn Emit,
 ) -> crate::Result<Cid> {
-    let headers = read_headers(paths, identities.as_ref()).await?;
-    let sources = super::file_chain::file_sources(paths, &headers, identities.clone());
+    let mut spool = Spool::default();
+    let result = compact_into(paths, identities, include_keys, &mut spool, out).await;
+    spool.cleanup().await;
+    result
+}
+
+async fn compact_into(
+    paths: &[PathBuf],
+    identities: Option<crate::backup::Identities>,
+    include_keys: bool,
+    spool: &mut Spool,
+    out: &mut dyn Emit,
+) -> crate::Result<Cid> {
+    let opened = open_chain(paths, identities.as_ref()).await?;
+    let headers = opened.iter().map(|file| file.header.clone()).collect();
+    let sources = opened
+        .iter()
+        .map(|file| {
+            std::sync::Arc::new(super::file_chain::FileChainSource::with_file(
+                std::sync::Arc::clone(&file.file),
+                file.path.clone(),
+                Some(file.header.trailer),
+                identities.clone(),
+            )) as std::sync::Arc<dyn super::chain::ChainSource>
+        })
+        .collect();
     let input = ChainInput::new(headers, sources);
     let base = input
         .headers
         .first()
         .ok_or_else(|| BackupError::Corrupt("compacting an empty chain".to_owned()))?;
     chain::check(&input, &base.collections, &base.node)?;
-    let mut spool = Spool::default();
-    let gathered = gather(&input.headers, paths, identities, include_keys, &mut spool).await?;
-    write(gathered, &input, &mut spool, out).await
+    let gathered = gather(&opened, identities.as_ref(), include_keys, spool).await?;
+    write(gathered, &input, spool, out).await
 }
 
 /// One item of a file's prelude or of its relationships, in its order.
@@ -67,7 +90,7 @@ enum Item {
     Block(Cid),
 }
 
-/// The blocks a chain holds, on a scratch file, by CID.
+/// The blocks and relationship records a chain holds, on a scratch file.
 ///
 /// The file is read and written through nuclei's handle, so no call blocks the
 /// thread it runs on: a compact runs inside an export's worker, and the house
@@ -80,6 +103,8 @@ enum Item {
 struct Spool {
     file: Option<nuclei::Handle<std::fs::File>>,
     offsets: RapidHashMap<Cid, (u64, u64)>,
+    /// Offsets and lengths of spooled relationship records, in order.
+    records: Vec<(u64, u64)>,
     length: u64,
 }
 
@@ -89,6 +114,20 @@ impl Spool {
         if self.offsets.contains_key(&cid) {
             return Ok(());
         }
+        let (offset, len) = self.append(bytes).await?;
+        self.offsets.insert(cid, (offset, len));
+        Ok(())
+    }
+
+    /// Copies a relationship record's bytes to the spool, answering its offset
+    /// and length.
+    async fn keep_record(&mut self, bytes: &[u8]) -> crate::Result<(u64, u64)> {
+        let range = self.append(bytes).await?;
+        self.records.push(range);
+        Ok(range)
+    }
+
+    async fn append(&mut self, bytes: &[u8]) -> crate::Result<(u64, u64)> {
         let len = bytes.len() as u64;
         let offset = self.length;
         self.file()
@@ -96,12 +135,11 @@ impl Spool {
             .write_all_at(bytes, offset)
             .await
             .map_err(corrupt)?;
-        self.offsets.insert(cid, (offset, len));
         self.length += len;
-        Ok(())
+        Ok((offset, len))
     }
 
-    /// The scratch file, made when the first block is kept.
+    /// The scratch file, made when the first bytes are kept.
     async fn file(&mut self) -> crate::Result<&mut nuclei::Handle<std::fs::File>> {
         if self.file.is_none() {
             // Read and write: the blocks are written as they arrive and read
@@ -116,16 +154,14 @@ impl Spool {
             .ok_or_else(|| corrupt(std::io::Error::other("compacting a chain: no scratch file")))
     }
 
-    /// Whether the spool holds the block `cid`.
-    fn holds(&self, cid: &Cid) -> bool {
-        self.offsets.contains_key(cid)
+    /// Drops the scratch file, if it made one: an unnamed file goes with its
+    /// handle.
+    async fn cleanup(&mut self) {
+        self.file = None;
     }
 
-    /// Reads the block `cid` back from the spool.
-    async fn block(&mut self, cid: &Cid) -> crate::Result<Option<Vec<u8>>> {
-        let Some((offset, len)) = self.offsets.get(cid).copied() else {
-            return Ok(None);
-        };
+    /// Reads a byte range back from the spool.
+    async fn range(&mut self, (offset, len): (u64, u64)) -> crate::Result<Vec<u8>> {
         let mut bytes = Vec::with_capacity(len as usize);
         let mut read = 0u64;
         while read < len {
@@ -144,7 +180,20 @@ impl Spool {
             bytes.extend_from_slice(&piece);
         }
         bytes.truncate(len as usize);
-        Ok(Some(bytes))
+        Ok(bytes)
+    }
+
+    /// Whether the spool holds the block `cid`.
+    fn holds(&self, cid: &Cid) -> bool {
+        self.offsets.contains_key(cid)
+    }
+
+    /// Reads the block `cid` back from the spool.
+    async fn block(&mut self, cid: &Cid) -> crate::Result<Option<Vec<u8>>> {
+        let Some(range) = self.offsets.get(cid).copied() else {
+            return Ok(None);
+        };
+        Ok(Some(self.range(range).await?))
     }
 }
 
@@ -186,7 +235,7 @@ struct CompactColl {
 /// What the chain holds, its blocks spooled.
 struct Gathered {
     prelude: Vec<Item>,
-    relationships: Vec<Item>,
+    relationships: Vec<(u64, u64)>,
     documents: Vec<CompactDoc>,
     collections: Vec<CompactColl>,
     /// The composites that delete a chunk document, each once and in the order
@@ -216,9 +265,8 @@ enum Holding {
 /// spooling its blocks as they arrive: a block's bytes go to the scratch file
 /// and only its CID is held, by the entry it belongs to.
 async fn gather(
-    headers: &[ChainHeader],
-    paths: &[PathBuf],
-    identities: Option<crate::backup::Identities>,
+    opened: &[super::file_chain::OpenedFile],
+    identities: Option<&crate::backup::Identities>,
     include_keys: bool,
     spool: &mut Spool,
 ) -> crate::Result<Gathered> {
@@ -236,12 +284,16 @@ async fn gather(
     // Every block the chain wrote so far, in the order it wrote them: a block
     // names only one before it, as a reader requires.
     let mut seen: RapidHashSet<Cid> = RapidHashSet::default();
-    let last = paths.len().saturating_sub(1);
-    for (position, path) in paths.iter().enumerate() {
+    let last = opened.len().saturating_sub(1);
+    for (position, opened) in opened.iter().enumerate() {
         let newest = position == last;
-        let expected = headers.get(position).map(|header| header.trailer);
-        validate_replay(path, expected, identities.as_ref()).await?;
-        let mut file = FileCursor::open(path, identities.as_ref()).await?;
+        let mut file = replay_cursor(
+            std::sync::Arc::clone(&opened.file),
+            &opened.path,
+            Some(opened.header.trailer),
+            identities,
+        )
+        .await?;
         let mut holding = Holding::Prelude;
         let mut body = false;
         while let Some(event) = file.next().await? {
@@ -302,9 +354,10 @@ async fn gather(
                 // kind, not its place (`defra.backup.car.format.order`).
                 Record::State(state @ car::StateRecord::Relationship(_)) => {
                     if newest {
+                        let bytes = Record::State(state).encode().map_err(BackupError::from)?;
                         gathered
                             .relationships
-                            .push(Item::Record(Record::State(state)));
+                            .push(spool.keep_record(&bytes).await?);
                     }
                 }
                 Record::State(state) => {
@@ -473,7 +526,9 @@ async fn write(
         ));
         emit(out, writer.record(&record).map_err(BackupError::from)?).await?;
         for cid in &doc.blocks {
-            write_signed(spool, cid, &mut writer, out, &mut written).await?;
+            let mut visiting = RapidHashSet::default();
+            write_dependency_order(spool, cid, &mut writer, out, &mut written, &mut visiting)
+                .await?;
         }
     }
     // A chunk document's delete is written when a document's final heads reach
@@ -484,7 +539,8 @@ async fn write(
         if !reached.contains(cid) {
             continue;
         }
-        write_signed(spool, cid, &mut writer, out, &mut written).await?;
+        let mut visiting = RapidHashSet::default();
+        write_dependency_order(spool, cid, &mut writer, out, &mut written, &mut visiting).await?;
     }
     for coll in &gathered.collections {
         for head in &coll.heads {
@@ -495,11 +551,15 @@ async fn write(
         let record = Record::Coll(car::CollRecord::new(coll.collection_id, coll.heads.clone()));
         emit(out, writer.record(&record).map_err(BackupError::from)?).await?;
         for cid in &coll.blocks {
-            write_signed(spool, cid, &mut writer, out, &mut written).await?;
+            let mut visiting = RapidHashSet::default();
+            write_dependency_order(spool, cid, &mut writer, out, &mut written, &mut visiting)
+                .await?;
         }
     }
-    for item in &gathered.relationships {
-        write_item(spool, item, &mut writer, out).await?;
+    for range in &gathered.relationships {
+        let bytes = spool.range(*range).await?;
+        let record = Record::decode(&bytes, car::RecordKind::State).map_err(BackupError::from)?;
+        emit(out, writer.record(&record).map_err(BackupError::from)?).await?;
     }
     let finish = writer.finish().map_err(BackupError::from)?;
     emit(out, finish.chunks).await?;
@@ -537,7 +597,18 @@ async fn reachable_deletes(
         let Some(bytes) = spool.block(&cid).await? else {
             return Err(BackupError::MissingBlock(cid).into());
         };
-        let block = Block::from_dag_cbor(&bytes).map_err(|_| BackupError::UndecodableBlock(cid))?;
+        let block = match Block::from_dag_cbor(&bytes) {
+            Ok(block) => block,
+            // Signature and encryption metadata leaves are not CRDT blocks and
+            // link to nothing, so they cannot lead to a delete.
+            Err(_)
+                if Signature::from_dag_cbor(&bytes).is_ok()
+                    || Encryption::from_dag_cbor(&bytes).is_ok() =>
+            {
+                continue;
+            }
+            Err(_) => return Err(BackupError::UndecodableBlock(cid).into()),
+        };
         pending.extend(block.all_links());
     }
     Ok(reached)
@@ -565,6 +636,43 @@ async fn emit(out: &mut dyn Emit, chunks: Vec<Vec<u8>>) -> crate::Result<()> {
     Ok(())
 }
 
+/// Writes `cid` after every block it names has been written: a block a sort
+/// moved ahead of its dependency pulls the dependency forward, and a
+/// dependency cycle or a missing block refuses the compaction instead of
+/// producing a file a reader cannot check.
+fn write_dependency_order<'a>(
+    spool: &'a mut Spool,
+    cid: &'a Cid,
+    writer: &'a mut ArchiveWriter,
+    out: &'a mut dyn Emit,
+    written: &'a mut RapidHashSet<Cid>,
+    visiting: &'a mut RapidHashSet<Cid>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::Result<()>> + 'a>> {
+    Box::pin(async move {
+        if written.contains(cid) {
+            return Ok(());
+        }
+        if !visiting.insert(*cid) {
+            return Err(BackupError::Corrupt(format!(
+                "compacting a chain: block {cid} links itself through its dependencies"
+            ))
+            .into());
+        }
+        let Some(bytes) = spool.block(cid).await? else {
+            return Err(BackupError::MissingBlock(*cid).into());
+        };
+        let links = crate::backup::links_of(cid, &bytes)?;
+        for link in links {
+            if !spool.holds(&link) && !written.contains(&link) {
+                return Err(BackupError::MissingBlock(link).into());
+            }
+            write_dependency_order(spool, &link, writer, out, written, visiting).await?;
+        }
+        visiting.remove(cid);
+        write_signed(spool, cid, writer, out, written).await
+    })
+}
+
 /// Writes the block `cid` with its signature before it, as the format puts a
 /// block's signature after the block it signs and before the next: one the
 /// spool holds is written, the delete it signs then the delete, in order.
@@ -582,14 +690,22 @@ async fn write_signed(
         .block(cid)
         .await?
         .ok_or_else(|| BackupError::Corrupt(format!("compacting a chain: no block {cid}")))?;
-    // A block this version does not read as a `Block` has no signature field to
-    // put before it: an encryption block is a document's key, and it is written
-    // where the chain wrote it (`defra.backup.car.compact`).
-    if let Ok(block) = Block::from_dag_cbor(&bytes) {
-        if let Some(signature) = block.signature {
-            if spool.holds(&signature) && written.insert(signature) {
-                write_block(spool, &signature, writer, out).await?;
-            }
+    // A signature or encryption metadata leaf is not a CRDT block: it is
+    // written as it is, never decoded as one. Anything else that is not a
+    // block is still refused.
+    let block = match Block::from_dag_cbor(&bytes) {
+        Ok(block) => Some(block),
+        Err(_)
+            if Signature::from_dag_cbor(&bytes).is_ok()
+                || Encryption::from_dag_cbor(&bytes).is_ok() =>
+        {
+            None
+        }
+        Err(_) => return Err(BackupError::UndecodableBlock(*cid).into()),
+    };
+    if let Some(signature) = block.and_then(|block| block.signature) {
+        if spool.holds(&signature) && written.insert(signature) {
+            write_block(spool, &signature, writer, out).await?;
         }
     }
     write_block(spool, cid, writer, out).await
@@ -644,23 +760,17 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("parent.car");
             std::fs::write(&path, archive(1)).unwrap();
-            let headers = read_headers(std::slice::from_ref(&path), None)
+            let opened = open_chain(std::slice::from_ref(&path), None)
                 .await
                 .unwrap();
-            let expected = headers[0].trailer;
+            let expected = opened[0].header.trailer;
             std::fs::write(&path, archive(2)).unwrap();
-            let actual = read_headers(std::slice::from_ref(&path), None)
+            let actual = open_chain(std::slice::from_ref(&path), None)
                 .await
                 .unwrap()[0]
+                .header
                 .trailer;
-            let error = match gather(
-                &headers,
-                std::slice::from_ref(&path),
-                None,
-                true,
-                &mut Spool::default(),
-            )
-            .await
+            let error = match gather(&opened, None, true, &mut Spool::default()).await
             {
                 Ok(_) => panic!("a parent replaced after its header was validated was replayed"),
                 Err(error) => error.to_string(),

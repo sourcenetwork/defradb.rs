@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use cid::Cid;
 use rapidhash::{HashSetExt, RapidHashSet};
 use storage::keys::{
     DataStoreKey, DatastoreSE, HeadstorePriorityKey, InstanceType, PrimaryDataStoreKey,
@@ -69,13 +70,54 @@ impl crate::database::DB {
                         acp::nac::NodePermission::CollectionTruncate,
                     )
                     .await?;
-                    db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release)
+                    db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release, false)
                         .await
                 })
             })
             .await?;
         tracing::info!(collection = %name, purged, "Purged documents");
         Ok(purged)
+    }
+
+    /// [`Self::purge_by_doc_ids_as`] for a backup import's headless entry: the
+    /// purge is an import write, so the transaction checks that the caller may
+    /// still import (`defra.backup.car.import`). It needs no collection
+    /// truncate permission: a headless purge applies the backup's own purge,
+    /// as a peer merge would.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn purge_imported_docs_as(
+        self: &Arc<Self>,
+        context: &defra_core::RequestContext,
+        name: &str,
+        doc_ids: &[document::DocID],
+    ) -> Result<usize> {
+        let Some(collection) = self.get_collection(name)? else {
+            let txn = self.new_txn(true).await?;
+            let decided = crate::backup::allowed_in(context, self, &txn).await;
+            let _ = txn.discard();
+            decided?;
+            return Err(Error::CollectionNotFound(name.to_string()));
+        };
+        let db = Arc::clone(self);
+        let context = context.clone();
+        let doc_ids = doc_ids.to_vec();
+        self.transact_db(move |txn| {
+            let (db, context, collection, doc_ids) = (
+                Arc::clone(&db),
+                context.clone(),
+                collection.clone(),
+                doc_ids.clone(),
+            );
+            Box::pin(async move {
+                crate::backup::allowed_in(&context, &db, txn).await?;
+                let collection = txn
+                    .load_collection_for_write_attempt(collection.name(), &collection)
+                    .await?;
+                db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release, true)
+                    .await
+            })
+        })
+        .await
     }
 
     /// Remove the documents `doc_ids` name from `collection` in `txn`, with
@@ -89,8 +131,11 @@ impl crate::database::DB {
         collection: &Collection,
         doc_ids: &[document::DocID],
         acp: AcpObjects,
+        imported: bool,
     ) -> Result<usize> {
-        crate::chunk::ensure_admin_changeable(collection.schema())?;
+        if !imported {
+            crate::chunk::ensure_admin_changeable(collection.schema())?;
+        }
         let chunk_collections = crate::chunk::purge::collections(txn, collection).await?;
         if !chunk_collections.is_empty() {
             // Chunks name their parent's canonical DocID, and the purge drops its mapping.
@@ -230,6 +275,11 @@ impl crate::database::DB {
 
             let heads = crate::block::heads::document::load(&headstore, doc_short_id).await?;
             let block_cids = crate::block::heads::document::live_cids(&heads);
+            let genesis = if acp == AcpObjects::Release {
+                genesis_cid(&blockstore, &block_cids).await?
+            } else {
+                None
+            };
             headstore
                 .delete(&crate::block::heads::document::set_key(doc_short_id))
                 .await
@@ -267,10 +317,102 @@ impl crate::database::DB {
                     aliases.iter().map(String::as_str),
                 )
                 .await?;
+                // A purge ends the document's created marks: a document added
+                // again under the same DocID is not the backup's creation, and
+                // an unchanged incremental must not restore an old grant on it
+                // (`defra.backup.car.import.access_control`).
+                invalidate_created_marks(
+                    &systemstore,
+                    genesis.iter().copied().map(|cid| cid.to_string()),
+                    aliases.iter().cloned(),
+                )
+                .await?;
             }
         }
         Ok(targets.len())
     }
+}
+
+/// The genesis composite of the history reachable from `heads`: the oldest
+/// composite with no parents, the lowest CID if a history has more than one.
+async fn genesis_cid(blockstore: &NamespaceView, heads: &[Cid]) -> Result<Option<Cid>> {
+    let mut stack = heads.to_vec();
+    let mut seen = RapidHashSet::new();
+    let mut genesis = None;
+    while let Some(cid) = stack.pop() {
+        if !seen.insert(cid) {
+            continue;
+        }
+        let Some(block) = crate::block::cleanup::load_block(blockstore, &cid).await? else {
+            continue;
+        };
+        if matches!(
+            block.delta,
+            defra_core::block::CrdtDelta::Composite(_)
+                | defra_core::block::CrdtDelta::Collection(_)
+        ) && block.heads.as_deref().unwrap_or_default().is_empty()
+            && genesis.is_none_or(|first| cid < first)
+        {
+            genesis = Some(cid);
+        }
+        stack.extend(block.all_links());
+    }
+    Ok(genesis)
+}
+
+/// Deletes the import's created marks for the documents whose genesis CIDs and
+/// DocIDs are given, across every backup header a node may hold. A validated
+/// scan so a mark a concurrent import writes first conflicts with the purge
+/// instead of surviving it.
+async fn invalidate_created_marks(
+    systemstore: &NamespaceView,
+    genesis: impl IntoIterator<Item = String>,
+    doc_ids: impl IntoIterator<Item = String>,
+) -> Result<()> {
+    let genesis: RapidHashSet<String> = genesis.into_iter().collect();
+    let doc_ids: RapidHashSet<String> = doc_ids.into_iter().collect();
+    if genesis.is_empty() && doc_ids.is_empty() {
+        return Ok(());
+    }
+    let prefix = "/backup/created/";
+    let opts = IterOptions::new()
+        .with_prefix(prefix.as_bytes().to_vec())
+        .with_keys_only(true)
+        .with_validation(true);
+    let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
+    loop {
+        let mut keys = Vec::new();
+        let mut seen = 0;
+        while seen < crate::index::pages::PAGE_ITEMS {
+            match iter.next().await.map_err(Error::Storage)? {
+                Some(pair) => {
+                    seen += 1;
+                    let key = pair.key;
+                    let Some(text) = std::str::from_utf8(&key).ok() else {
+                        continue;
+                    };
+                    let parts: Vec<&str> = text.split('/').collect();
+                    if parts.len() == 6
+                        && parts[1] == "backup"
+                        && parts[2] == "created"
+                        && ((parts[4] == "genesis" && genesis.contains(parts[5]))
+                            || (parts[4] == "doc" && doc_ids.contains(parts[5])))
+                    {
+                        keys.push(key.to_vec());
+                    }
+                }
+                None => break,
+            }
+        }
+        for key in keys {
+            systemstore.delete(&key).await.map_err(Error::from)?;
+        }
+        if seen < crate::index::pages::PAGE_ITEMS {
+            break;
+        }
+        workers::yield_now().await;
+    }
+    iter.close().await.map_err(Error::Storage)
 }
 
 /// What a purge does with the ACP objects of the documents it removes.

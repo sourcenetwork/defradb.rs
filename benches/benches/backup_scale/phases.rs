@@ -264,15 +264,16 @@ async fn counts(node: &Node) -> Value {
     {
         let response = runner
             .execute(QueryRequest::new(format!(
-                "query {{ {collection} {{ _docID }} }}"
+                "query {{ COUNT({collection}: {{}}) }}"
             )))
             .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let documents = response
             .data
             .as_ref()
-            .and_then(|data| data[collection].as_array())
-            .map_or(0, Vec::len);
+            .and_then(|data| data.get("COUNT"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         counts.insert(collection.into(), json!(documents));
     }
     Value::Object(counts)

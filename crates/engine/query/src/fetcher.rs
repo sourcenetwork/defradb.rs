@@ -382,6 +382,15 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// The collection provider for an implicit attempt that uses this fetcher.
+    /// A database-backed batch plans and authorizes against the same snapshot
+    /// as the documents it reads and writes.
+    fn transaction_collection_provider(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn CollectionProvider>>> {
+        Ok(None)
+    }
+
     /// Read the schema visible to this fetcher's transaction.
     async fn transaction_collection(
         &self,
@@ -520,6 +529,22 @@ pub trait DocFetcher: MaybeSendSync {
         _doc_ids: &[String],
         _fields: &rapidhash::RapidHashSet<String>,
     ) -> Result<Option<FetchByIdsResult>> {
+        Ok(None)
+    }
+
+    /// Get complete documents by ID as candidates the caller has not decided
+    /// on, in the order asked for, skipping absent and deleted ones: none of
+    /// their fields is validated, as in a collection scan that validates
+    /// nothing. The caller decides on the candidates it keeps by reading them
+    /// again with [`Self::get_by_ids_projected`] or [`Self::get_by_ids`].
+    ///
+    /// `None` from a fetcher that has no such read; the caller then reads
+    /// every candidate as a decision.
+    async fn get_candidates_by_ids(
+        &self,
+        _collection_name: &str,
+        _doc_ids: &[String],
+    ) -> Result<Option<Vec<Document>>> {
         Ok(None)
     }
 
@@ -688,6 +713,21 @@ pub trait DocFetcher: MaybeSendSync {
     /// Returns true if `get_by_index_scan` is implemented and functional.
     fn supports_index_queries(&self) -> bool {
         false
+    }
+
+    /// The document short IDs `params` names, read from the index alone.
+    ///
+    /// A caller that has already narrowed a query by an index uses this to
+    /// work from those documents instead of the collection. `None` when this
+    /// fetcher cannot read index entries, or the index cannot answer at this
+    /// snapshot (a reindex is owed), so the caller keeps its own scan.
+    async fn index_candidate_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+    ) -> Result<Option<Vec<u64>>> {
+        let _ = (collection_name, params);
+        Ok(None)
     }
 
     /// Estimate the index entries `params` would visit, bounded by `cap`.
@@ -867,7 +907,30 @@ pub trait DocFetcher: MaybeSendSync {
         field_name: &str,
         query: &str,
     ) -> Result<RapidHashMap<String, f64>> {
-        let _ = (collection_name, field_name, query);
+        self.search_fulltext_scored_within(collection_name, field_name, query, None)
+            .await
+    }
+
+    /// [`Self::search_fulltext_scored`] over `candidates` alone when they are
+    /// given: the documents the query's other conditions already selected.
+    ///
+    /// A filtered BM25 query knows which documents it can return before it
+    /// scores anything, so the search reads those documents' postings instead
+    /// of the whole collection's. Scores are unchanged: a document's score is
+    /// its own postings and the corpus-wide statistics, and neither depends on
+    /// the candidate set. The candidates must therefore be a superset of the
+    /// query's possible answers.
+    ///
+    /// `None` scores every matching document, which is the answer when nothing
+    /// narrows the query.
+    async fn search_fulltext_scored_within(
+        &self,
+        collection_name: &str,
+        field_name: &str,
+        query: &str,
+        candidates: Option<&[u64]>,
+    ) -> Result<RapidHashMap<String, f64>> {
+        let _ = (collection_name, field_name, query, candidates);
         Ok(RapidHashMap::new())
     }
 

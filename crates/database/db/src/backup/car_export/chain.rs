@@ -240,11 +240,6 @@ pub(super) struct ChainView {
     docs: Merge,
     /// The next document entry the merge holds.
     peeked_doc: Option<(String, DocRecord)>,
-    /// Entries the export's scan passed over: the chain holds the document and
-    /// the node no longer does, it having been purged
-    /// (`defra.backup.car.incremental.contents`). They are superseded by an
-    /// entry naming no heads.
-    purged: Vec<(String, DocRecord)>,
 }
 
 impl ChainView {
@@ -258,57 +253,69 @@ impl ChainView {
         Self {
             docs: merged(&chain.sources, collections),
             peeked_doc: None,
-            purged: Vec::new(),
+        }
+    }
+
+    /// The next parent-only document entry before `doc_id`, one at a time: the
+    /// chain holds the document and the node no longer does, it having been
+    /// purged (`defra.backup.car.incremental.contents`). A document the chain
+    /// already names with no heads is passed over.
+    pub(super) async fn purged_before(
+        &mut self,
+        doc_id: &str,
+    ) -> crate::Result<Option<(String, DocRecord)>> {
+        loop {
+            if self.peeked_doc.is_none() {
+                self.peeked_doc = self.read_doc().await?;
+            }
+            let Some((peeked, _)) = &self.peeked_doc else {
+                return Ok(None);
+            };
+            match peeked.as_str().cmp(doc_id) {
+                std::cmp::Ordering::Less => {
+                    let (doc_id, record) = self.peeked_doc.take().expect("the peeked entry");
+                    if !record.heads.is_empty() {
+                        return Ok(Some((doc_id, record)));
+                    }
+                }
+                std::cmp::Ordering::Equal => return Ok(None),
+                std::cmp::Ordering::Greater => return Ok(None),
+            }
         }
     }
 
     /// The chain's entry for the document `doc_id`, when the export's scan has
     /// reached it: the heads it names, and the genesis its entry gives.
     ///
-    /// The export calls this in its own DocID order, so the merge reads a step
-    /// at a time, never rewound.
+    /// The export calls this in its own DocID order, after draining the
+    /// parent-only entries before `doc_id` with [`Self::purged_before`].
     pub(super) async fn doc(&mut self, doc_id: &str) -> crate::Result<Option<DocRecord>> {
-        loop {
-            if self.peeked_doc.is_none() {
-                self.peeked_doc = self.read_doc().await?;
-            }
-            let Some((peeked, record)) = &self.peeked_doc else {
-                return Ok(None);
-            };
-            match peeked.as_str().cmp(doc_id) {
-                // A document the export no longer holds: the chain holds it and
-                // the node was purged of it. Kept, so the file supersedes the
-                // chain's entry with one naming no heads
-                // (`defra.backup.car.incremental.contents`); a document the
-                // section already purged is passed over.
-                std::cmp::Ordering::Less => {
-                    let (purged, record) = self.peeked_doc.take().expect("the peeked entry");
-                    if !record.heads.is_empty() {
-                        self.purged.push((purged, record));
-                    }
-                }
-                std::cmp::Ordering::Equal => return Ok(Some(record.clone())),
-                std::cmp::Ordering::Greater => return Ok(None),
-            }
+        if self.peeked_doc.is_none() {
+            self.peeked_doc = self.read_doc().await?;
+        }
+        let Some((peeked, record)) = &self.peeked_doc else {
+            return Ok(None);
+        };
+        match peeked.as_str().cmp(doc_id) {
+            std::cmp::Ordering::Equal => Ok(Some(record.clone())),
+            _ => Ok(None),
         }
     }
 
-    /// The entries the scan has passed over since it last asked, each a
-    /// document the node no longer holds: superseded by one naming no heads.
-    pub(super) fn take_purged(&mut self) -> Vec<(String, DocRecord)> {
-        std::mem::take(&mut self.purged)
-    }
-
-    /// The entries the scan passed over after its last document, with the ones
-    /// past it: every document the chain holds and the node no longer does,
-    /// whole.
-    pub(super) async fn drain_purged(&mut self) -> crate::Result<Vec<(String, DocRecord)>> {
-        while let Some((doc_id, record)) = self.read_doc().await? {
+    /// The next parent-only document entry after the last document, one at a
+    /// time: the chain holds it and the node no longer does. A document the
+    /// chain already names with no heads is passed over.
+    pub(super) async fn next_tail_purged(&mut self) -> crate::Result<Option<(String, DocRecord)>> {
+        if self.peeked_doc.is_none() {
+            self.peeked_doc = self.read_doc().await?;
+        }
+        while let Some((doc_id, record)) = self.peeked_doc.take() {
             if !record.heads.is_empty() {
-                self.purged.push((doc_id, record));
+                return Ok(Some((doc_id, record)));
             }
+            self.peeked_doc = self.read_doc().await?;
         }
-        Ok(std::mem::take(&mut self.purged))
+        Ok(None)
     }
 
     /// Moves past the document `doc_id` once the export has written it.
@@ -559,6 +566,67 @@ mod tests {
 
     fn source(file: Held) -> Arc<dyn ChainSource> {
         Arc::new(file)
+    }
+
+    /// A chain entry buffered by a lookup for an earlier DocID is drained as a
+    /// purged document: the export that ends before it never calls `doc` again.
+    #[test]
+    fn drain_purged_includes_a_buffered_entry() {
+        workers::block_on(async {
+            let collection = cid(9);
+            let sources = vec![source(held([ChainEntry::Doc(DocRecord::new(
+                cid(1),
+                collection,
+                vec![cid(2)],
+                Some("b".into()),
+            ))]))];
+            let chain = Chain {
+                trailers: Vec::new(),
+                sources,
+                colls: RapidHashMap::default(),
+            };
+            let mut view = ChainView::new(&chain, [collection].into_iter().collect());
+            assert!(view.doc("a").await.unwrap().is_none());
+            let purged = view.next_tail_purged().await.unwrap();
+            let (doc_id, _) = purged.expect("the buffered entry is drained");
+            assert_eq!(doc_id, "b");
+        })
+        .unwrap();
+    }
+
+    /// A parent-only entry lower than the current document is yielded one at a
+    /// time before the document, never buffered whole the way a later purge
+    /// after the unchanged-head shortcut would be skipped.
+    #[test]
+    fn purged_before_yields_an_earlier_entry_one_at_a_time() {
+        workers::block_on(async {
+            let collection = cid(9);
+            let first = crate::block::builder::derive_doc_id(&cid(1));
+            let second = crate::block::builder::derive_doc_id(&cid(2));
+            let (low, high) = if first < second { (1, 2) } else { (2, 1) };
+            let sources = vec![source(held([
+                doc(low, collection, 10),
+                doc(high, collection, 20),
+            ]))];
+            let chain = Chain {
+                trailers: Vec::new(),
+                sources,
+                colls: RapidHashMap::default(),
+            };
+            let mut view = ChainView::new(&chain, [collection].into_iter().collect());
+            let high_id = crate::block::builder::derive_doc_id(&cid(high));
+            let purged = view
+                .purged_before(&high_id)
+                .await
+                .unwrap()
+                .expect("the earlier entry is yielded");
+            assert_eq!(purged.0, crate::block::builder::derive_doc_id(&cid(low)));
+            assert!(
+                view.doc(&high_id).await.unwrap().is_some(),
+                "the later document is still available"
+            );
+        })
+        .unwrap();
     }
 
     /// A document's state is the last file's entry for it, `none` when no file

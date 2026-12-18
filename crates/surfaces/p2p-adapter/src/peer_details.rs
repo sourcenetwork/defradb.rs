@@ -3,8 +3,7 @@
 
 use chrono::{DateTime, Utc};
 
-#[cfg(any(test, feature = "pinc"))]
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use crate::{P2PError, P2PResult};
 
 /// Durable push retries this node still owes a peer.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -51,7 +50,6 @@ impl PeerPushRetries {
 
 /// Add the identity and push retries to the sync layer's details. A source
 /// that fails is named in `source_errors` instead of failing the call.
-#[cfg(any(test, feature = "pinc"))]
 pub(crate) fn peer_details_json(
     details: p2p::sync::PeerDetails,
     identity: Option<P2PResult<Option<identity::Did>>>,

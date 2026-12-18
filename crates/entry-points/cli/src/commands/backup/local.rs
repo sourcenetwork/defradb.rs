@@ -380,48 +380,53 @@ async fn restore(
     let reading = match chain {
         true => db::backup::choose_chain(head, identities.cloned()),
         false => db::backup::choose(head, identities.cloned()),
-    };
-    let mut opened = None;
-    match reading? {
+    }?;
+    let mut upload = db::backup::import_backup_as(context, database)
+        .await
+        .map_err(Error::LocalImport)?;
+    match reading {
         db::backup::Reading::Plaintext => {
-            let mut upload = db::backup::import_backup_as(context, database)
-                .await
-                .map_err(Error::LocalImport)?;
             let mut offset = 0u64;
-            while let Some(piece) = read_chunk(backup, &mut offset, file).await? {
-                upload
-                    .push(Bytes::from(piece))
-                    .await
-                    .map_err(Error::LocalImport)?;
+            loop {
+                let piece = match read_chunk(backup, &mut offset, file).await {
+                    Ok(piece) => piece,
+                    Err(error) => {
+                        upload.abort().await;
+                        return Err(error);
+                    }
+                };
+                let Some(piece) = piece else {
+                    break;
+                };
+                if let Err(error) = upload.push(Bytes::from(piece)).await {
+                    upload.abort().await;
+                    return Err(Error::LocalImport(error));
+                }
             }
-            upload.finish().await.map_err(Error::LocalImport)?;
         }
         db::backup::Reading::Encrypted(identities) => {
             let mut plain = db::backup::decrypt(file.to_path_buf(), identities);
-            plain.open().await.map_err(Error::LocalImport)?;
-            opened = Some(plain);
-        }
-    }
-    if let Some(mut plain) = opened {
-        let mut upload = db::backup::import_backup_as(context, database)
-            .await
-            .map_err(Error::LocalImport)?;
-        loop {
-            let next = match plain.next().await {
-                Ok(next) => next,
-                Err(error) => {
-                    upload.stop().await;
-                    return Err(Error::LocalImport(error));
-                }
-            };
-            let Some(piece) = next else { break };
-            if let Err(error) = upload.push(Bytes::from(piece)).await {
-                upload.stop().await;
+            if let Err(error) = plain.open().await {
+                upload.abort().await;
                 return Err(Error::LocalImport(error));
             }
+            loop {
+                let next = match plain.next().await {
+                    Ok(next) => next,
+                    Err(error) => {
+                        upload.abort().await;
+                        return Err(Error::LocalImport(error));
+                    }
+                };
+                let Some(piece) = next else { break };
+                if let Err(error) = upload.push(Bytes::from(piece)).await {
+                    upload.abort().await;
+                    return Err(Error::LocalImport(error));
+                }
+            }
         }
-        upload.finish().await.map_err(Error::LocalImport)?;
     }
+    upload.finish().await.map_err(Error::LocalImport)?;
     Ok(())
 }
 

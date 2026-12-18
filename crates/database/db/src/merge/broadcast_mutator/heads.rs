@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use blockstore::Blockstore;
 use bytes::Bytes;
 use cid::Cid;
 use futures::channel::oneshot;
@@ -47,9 +46,8 @@ impl CommittedHead {
         }
     }
 
-    async fn register<B, T>(&self, sync: &SyncCoordinator<B, T>) -> p2p::error::Result<()>
+    async fn register<T>(&self, sync: &SyncCoordinator<T>) -> p2p::error::Result<()>
     where
-        B: Blockstore + 'static,
         T: P2PTransport,
     {
         let creator = self.creator.as_deref();
@@ -89,13 +87,12 @@ impl CommittedHead {
         }
     }
 
-    async fn push_unfiltered<B, T>(
+    async fn push_unfiltered<T>(
         &self,
-        sync: &SyncCoordinator<B, T>,
+        sync: &SyncCoordinator<T>,
         creator: Option<&str>,
     ) -> p2p::error::Result<()>
     where
-        B: Blockstore + 'static,
         T: P2PTransport,
     {
         sync.push_to_replicators_with_creator(
@@ -114,12 +111,11 @@ impl CommittedHead {
 /// The registration runs as a coordinator task: a request dropped at its
 /// deadline must not leave a committed head with no marker, or no peer ever
 /// gets it.
-pub(super) async fn register_committed_heads<B, T>(
-    sync: &Arc<SyncCoordinator<B, T>>,
+pub(super) async fn register_committed_heads<T>(
+    sync: &Arc<SyncCoordinator<T>>,
     heads: Vec<CommittedHead>,
 ) -> Vec<Option<String>>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     if heads.is_empty() {

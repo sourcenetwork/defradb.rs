@@ -49,6 +49,7 @@ async fn feed_upload(
                 let stopped = BackupError::ImportStopped.into();
                 return Err(restore.stopped(stopped).await);
             }
+            Some(Upload::Abort) => return restore.abort().await,
             None => {
                 // A caller that dropped its upload before the end still gets
                 // what its whole records held: settling them is the same as a

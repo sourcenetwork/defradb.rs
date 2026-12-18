@@ -4,9 +4,9 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddNACActorRelationship, Close, DeleteNACActorRelationship,
-    ExportBackup, ImportBackup, NewNode, Request, Start, VerifyBackup,
+    ExportBackup, ImportBackup, NewNode, PurgeDocs, Request, Start, VerifyBackup,
 };
-use integration_test::scenario::Common;
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -165,6 +165,240 @@ fn an_identity_imports_only_once_granted_backup_import() {
         grant("backup-import"),
         import_as(Some(2), None),
     ]);
+}
+
+/// A headless entry's purge is an import write: revoking `backup-import`
+/// while the incremental is uploaded stops the purge even when the caller still
+/// holds `truncate-collection`, so the document survives
+/// (`defra.backup.car.import`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+#[mantra_macros::req_test("defra.backup.car.access")]
+fn a_headless_purge_is_refused_when_backup_import_is_revoked() {
+    let on = |node: &str, seed: Option<u64>| Common {
+        node: Some(node.into()),
+        identity_seed: seed,
+        ..Default::default()
+    };
+    let mut add = on("db0", None);
+    add.capture = captures([("doc", "/docID")]);
+    let actions: Vec<Actions> = vec![
+        NewNode {
+            common: on("db0", None),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: "type Book { title: String }".into(),
+            common: on("db0", None),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({ "title": "Notes" })),
+            common: add,
+            ..Default::default()
+        }
+        .into(),
+        ExportBackup {
+            file: "full.car".into(),
+            common: on("db0", None),
+            ..Default::default()
+        }
+        .into(),
+        PurgeDocs {
+            collection: "Book".into(),
+            doc_ids: vec![Text::reference("doc")],
+            expected_count: Some(1),
+            common: on("db0", None),
+            ..Default::default()
+        }
+        .into(),
+        ExportBackup {
+            file: "inc.car".into(),
+            parents: vec!["full.car".into()],
+            common: on("db0", None),
+            ..Default::default()
+        }
+        .into(),
+        NewNode {
+            common: on("db1", None),
+            ..Default::default()
+        }
+        .into(),
+        Close {
+            keep_data: true,
+            common: on("db1", None),
+            ..Default::default()
+        }
+        .into(),
+        Start {
+            enable_nac: true,
+            common: on("db1", Some(1)),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            file: "full.car".into(),
+            expected_data: json!({}),
+            common: on("db1", Some(1)),
+            ..Default::default()
+        }
+        .into(),
+        AddNACActorRelationship {
+            relation: "backup-import".into(),
+            target_identity_seed: Some(2),
+            expected_data: json!({ "existedAlready": false }),
+            common: on("db1", Some(1)),
+            ..Default::default()
+        }
+        .into(),
+        AddNACActorRelationship {
+            relation: "truncate-collection".into(),
+            target_identity_seed: Some(2),
+            expected_data: json!({ "existedAlready": false }),
+            common: on("db1", Some(1)),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            file: "inc.car".into(),
+            piece: Some(64),
+            revoke_after_first_piece: Some(DeleteNACActorRelationship {
+                relation: "backup-import".into(),
+                target_identity_seed: Some(2),
+                expected_data: json!({ "recordFound": true }),
+                common: on("db1", Some(1)),
+                ..Default::default()
+            }),
+            expected_error: Some(IMPORT_NOT_AUTHORIZED.into()),
+            common: on("db1", Some(2)),
+            ..Default::default()
+        }
+        .into(),
+        // The refused purge committed nothing: the document is still there.
+        Request {
+            request: "query { Book { title } }".into(),
+            expected_data: json!({ "Book": [{ "title": "Notes" }] }),
+            common: on("db1", Some(1)),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    TestCase {
+        client_types: Some(&[ClientType::InProcess]),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// A headless purge needs only `backup-import`; the importing identity is not
+/// granted `truncate-collection`, and the purged incremental still restores
+/// the purge (`defra.backup.car.import`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import")]
+fn a_headless_purge_needs_only_backup_import() {
+    let on = |node: &str, seed: Option<u64>| Common {
+        node: Some(node.into()),
+        identity_seed: seed,
+        ..Default::default()
+    };
+    let mut add = on("db0", None);
+    add.capture = captures([("doc", "/docID")]);
+    let actions: Vec<Actions> = vec![
+        NewNode {
+            common: on("db0", None),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: "type Book { title: String }".into(),
+            common: on("db0", None),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({ "title": "Notes" })),
+            common: add,
+            ..Default::default()
+        }
+        .into(),
+        ExportBackup {
+            file: "full.car".into(),
+            common: on("db0", None),
+            ..Default::default()
+        }
+        .into(),
+        PurgeDocs {
+            collection: "Book".into(),
+            doc_ids: vec![Text::reference("doc")],
+            expected_count: Some(1),
+            common: on("db0", None),
+            ..Default::default()
+        }
+        .into(),
+        ExportBackup {
+            file: "inc.car".into(),
+            parents: vec!["full.car".into()],
+            common: on("db0", None),
+            ..Default::default()
+        }
+        .into(),
+        NewNode {
+            common: on("db1", None),
+            ..Default::default()
+        }
+        .into(),
+        Close {
+            keep_data: true,
+            common: on("db1", None),
+            ..Default::default()
+        }
+        .into(),
+        Start {
+            enable_nac: true,
+            common: on("db1", Some(1)),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            file: "full.car".into(),
+            expected_data: json!({}),
+            common: on("db1", Some(1)),
+            ..Default::default()
+        }
+        .into(),
+        AddNACActorRelationship {
+            relation: "backup-import".into(),
+            target_identity_seed: Some(2),
+            expected_data: json!({ "existedAlready": false }),
+            common: on("db1", Some(1)),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            file: "inc.car".into(),
+            expected_data: json!({}),
+            common: on("db1", Some(2)),
+            ..Default::default()
+        }
+        .into(),
+        // The purge restored: the document is gone on db1.
+        Request {
+            request: "query { Book { title } }".into(),
+            expected_data: json!({ "Book": [] }),
+            common: on("db1", Some(1)),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    TestCase {
+        client_types: Some(&[ClientType::InProcess]),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }
 
 /// `backup-import` taken away while an import runs stops it at its next

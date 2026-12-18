@@ -828,7 +828,7 @@ where
 /// nobody reached (`defra.backup.car.encrypt`).
 pub struct Decrypted {
     /// The file and the keys that open it, until the first piece opens them.
-    source: Option<(PathBuf, Identities)>,
+    source: Option<Source>,
     /// The reader, between jobs: the job that reads a piece hands it back.
     plain: Option<Plain<std::fs::File>>,
     /// The reader is with a job that may still be running: a call that finds
@@ -836,6 +836,17 @@ pub struct Decrypted {
     in_job: bool,
     /// The plaintext ended: `next` answered `None`.
     ended: bool,
+}
+
+/// Where an encrypted backup is opened from: its path, or an already-open
+/// handle whose checked header it was found under.
+enum Source {
+    Path { path: PathBuf, identities: Identities },
+    File {
+        path: PathBuf,
+        file: std::fs::File,
+        identities: Identities,
+    },
 }
 
 impl Decrypted {
@@ -961,14 +972,26 @@ impl Decrypted {
         if self.plain.is_some() {
             return Ok(());
         }
-        let Some((path, identities)) = self.source.take() else {
+        let Some(source) = self.source.take() else {
             return Ok(());
         };
-        let opened = on_blocking_pool(move || {
-            let file = std::fs::File::open(&path).map_err(|error| {
-                BackupError::Corrupt(format!("failed to read {}: {error}", path.display()))
-            })?;
-            identities.open(file)
+        let opened = on_blocking_pool(move || match source {
+            Source::Path { path, identities } => {
+                let file = std::fs::File::open(&path).map_err(|error| {
+                    BackupError::Corrupt(format!("failed to read {}: {error}", path.display()))
+                })?;
+                identities.open(file)
+            }
+            Source::File {
+                path,
+                mut file,
+                identities,
+            } => {
+                file.seek(io::SeekFrom::Start(0)).map_err(|error| {
+                    BackupError::Corrupt(format!("failed to read {}: {error}", path.display()))
+                })?;
+                identities.open(file)
+            }
         })
         .await?;
         self.plain = Some(opened?);
@@ -1031,7 +1054,27 @@ fn crypt_failure(error: &workers::Error) -> crate::Error {
 /// header, so a file no identity opens is refused there.
 pub fn decrypt(path: PathBuf, identities: Identities) -> Decrypted {
     Decrypted {
-        source: Some((path, identities)),
+        source: Some(Source::Path { path, identities }),
+        plain: None,
+        in_job: false,
+        ended: false,
+    }
+}
+
+/// Decrypts an already-open backup file through `identities`, a piece at a
+/// time, as [`decrypt`] does for a path: the file is read from its start on
+/// the blocking pool and its header unwrapped by the first read.
+pub(crate) fn decrypt_file(
+    path: PathBuf,
+    file: std::fs::File,
+    identities: Identities,
+) -> Decrypted {
+    Decrypted {
+        source: Some(Source::File {
+            path,
+            file,
+            identities,
+        }),
         plain: None,
         in_job: false,
         ended: false,

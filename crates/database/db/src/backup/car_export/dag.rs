@@ -275,7 +275,7 @@ pub(super) async fn plan_collection(
                 return Err(BackupError::MissingBlock(*signature).into());
             }
         }
-        purged.before(&held.recorded).await?;
+        purged.before(&held.recorded, output, gate).await?;
         if frontier
             .expand(blocks, priority, &held, carried)
             .await?
@@ -309,7 +309,9 @@ async fn check_unordered(
         if read.is_multiple_of(WALK_SLICE) {
             page(output, gate).await?;
         }
-        purged.before(&recorded(blocks, &cid).await?).await?;
+        purged
+            .before(&recorded(blocks, &cid).await?, output, gate)
+            .await?;
     }
     Ok(CollectionHistory::Unordered)
 }
@@ -472,8 +474,9 @@ pub(super) struct PurgedHistory<'export> {
 }
 
 /// A block of the purged history being walked: its bytes, the blocks it
-/// names, and how many of those the walk has visited.
-type Open = (Cid, Bytes, Vec<Cid>, usize);
+/// names, how many of those the walk has visited, and whether it is an
+/// encryption key leaf.
+type Open = (Cid, Bytes, Vec<(Cid, bool)>, usize, bool);
 
 impl<'export> PurgedHistory<'export> {
     pub fn new(
@@ -495,31 +498,53 @@ impl<'export> PurgedHistory<'export> {
     /// The blocks a collection block records that are not written yet: its
     /// encryption block and the purged history its links reach, each after
     /// the blocks it names, with their bytes. A block the node does not hold
-    /// is refused.
-    pub async fn before(&mut self, recorded: &Recorded) -> crate::Result<Vec<(Cid, Bytes)>> {
-        self.keys |= recorded.encryption.is_some();
+    /// is refused. Every [`WALK_SLICE`] blocks it reads it passes `gate` and
+    /// stops once the caller is gone.
+    pub async fn before(
+        &mut self,
+        recorded: &Recorded,
+        output: &Output,
+        gate: Option<&dyn ExportGate>,
+    ) -> Result<Vec<(Cid, Bytes)>, Stop> {
         let mut order = Vec::new();
         let mut stack: Vec<Open> = Vec::new();
-        for root in recorded.encryption.iter().chain(&recorded.links) {
-            if !self.wanted(root, &stack).await? {
+        let mut read = 0usize;
+        let roots = recorded
+            .encryption
+            .iter()
+            .map(|cid| (*cid, true))
+            .chain(recorded.links.iter().map(|cid| (*cid, false)));
+        for (root, is_key) in roots {
+            if !self.wanted(&root, &stack).await? {
                 continue;
             }
-            let (bytes, children) = self.read(root).await?;
-            stack.push((*root, bytes, children, 0));
-            while let Some((_, _, children, next)) = stack.last_mut() {
+            if read.is_multiple_of(WALK_SLICE) {
+                page(output, gate).await?;
+            }
+            read += 1;
+            let (bytes, children) = self.read(&root).await?;
+            stack.push((root, bytes, children, 0, is_key));
+            while let Some((_, _, children, next, _)) = stack.last_mut() {
                 match children.get(*next).copied() {
-                    Some(child) => {
+                    Some((child, is_key)) => {
                         *next += 1;
                         if self.wanted(&child, &stack).await? {
+                            if read.is_multiple_of(WALK_SLICE) {
+                                page(output, gate).await?;
+                            }
+                            read += 1;
                             let (bytes, children) = self.read(&child).await?;
-                            stack.push((child, bytes, children, 0));
+                            stack.push((child, bytes, children, 0, is_key));
                         }
                     }
                     None => {
-                        let Some((cid, bytes, ..)) = stack.pop() else {
+                        let Some((cid, bytes, _, _, is_key)) = stack.pop() else {
                             break;
                         };
                         if self.written.insert(cid) {
+                            if is_key {
+                                self.keys = true;
+                            }
                             order.push((cid, bytes));
                         }
                     }
@@ -555,17 +580,20 @@ impl<'export> PurgedHistory<'export> {
 
     /// The bytes of `cid` and the blocks it names: its heads, field links,
     /// signature and encryption block. A signature or encryption block names
-    /// nothing.
-    async fn read(&mut self, cid: &Cid) -> crate::Result<(Bytes, Vec<Cid>)> {
+    /// nothing. Each child says whether it is an encryption key leaf.
+    async fn read(&mut self, cid: &Cid) -> crate::Result<(Bytes, Vec<(Cid, bool)>)> {
         let Some(bytes) = self.blocks.any(cid).await? else {
             return Err(BackupError::MissingBlock(*cid).into());
         };
         let children = match defra_core::Block::from_dag_cbor(&bytes) {
             Ok(block) => {
-                self.keys |= block.encryption.is_some();
-                let mut children = block.all_links();
-                children.extend(block.signature);
-                children.extend(block.encryption);
+                let mut children: Vec<(Cid, bool)> = block
+                    .all_links()
+                    .into_iter()
+                    .map(|child| (child, false))
+                    .collect();
+                children.extend(block.signature.map(|signature| (signature, false)));
+                children.extend(block.encryption.map(|key| (key, true)));
                 children
             }
             Err(_) => Vec::new(),

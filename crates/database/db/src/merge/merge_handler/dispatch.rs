@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::Block;
 use defra_core::merge::{
@@ -12,11 +13,12 @@ use crate::merge::governance::{RedrivenMerge, REDRIVE_BUDGET};
 use kovan_queue::seg_queue::SegQueue;
 use std::sync::Arc;
 
-struct MergeRetryAttempt<B>
-where
-    B: blockstore::Blockstore,
-{
-    handler: DbMergeHandler<B>,
+#[cfg(test)]
+#[path = "../../../tests/merge/dispatch_retry.rs"]
+mod retry_tests;
+
+struct MergeRetryAttempt {
+    handler: DbMergeHandler,
     cid: Cid,
     block_data: Vec<u8>,
     doc_id: Option<String>,
@@ -31,10 +33,7 @@ where
     history_rejection: Option<Box<super::HistoryRejection>>,
 }
 
-impl<B> storage::corekv::RetryAttemptFn for MergeRetryAttempt<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl storage::corekv::RetryAttemptFn for MergeRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -48,14 +47,14 @@ where
     }
 }
 
-impl<B> MergeRetryAttempt<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl MergeRetryAttempt {
     async fn run_attempt(
         &mut self,
         retry: &mut dyn storage::corekv::RetryTxn,
     ) -> Result<MergeOutcome, MergeError> {
+        // The previous attempt's transaction is gone; its wake keys describe
+        // merges that never committed.
+        self.handler.clear_wakes();
         self.handler.reset_retry_dek_prefetch_request();
         let io = retry
             .begin_attempt_io()
@@ -159,7 +158,7 @@ where
                 .merged_collections
                 .extend(merged_collections.iter().map(|cid| (*cid, ())));
             for cid in &merged_composites {
-                handler.release_merged_composite(cid, None).await;
+                handler.release_committed_composite(cid).await;
             }
             for action in actions {
                 if let Err(error) = action.run().await {
@@ -199,10 +198,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B> MergeHandler for DbMergeHandler<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl MergeHandler for DbMergeHandler {
     type Error = MergeError;
 
     fn error_disposition(&self, error: &Self::Error) -> MergeErrorDisposition {
@@ -267,10 +263,7 @@ fn leaves_unmerged(result: &Result<MergeOutcome, MergeError>) -> bool {
     )
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl DbMergeHandler {
     /// Merges one block, retrying a conflict, then re-drives what waited on
     /// it.
     pub(crate) async fn merge_and_redrive(
@@ -297,12 +290,7 @@ where
             tracing::warn!(%error, "could not hand an imported block to the peer's merge");
         }
     }
-}
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
     async fn merge_with_retries(
         &self,
         cid: &Cid,
@@ -366,7 +354,8 @@ where
                     Arc::clone(&retry_deks),
                     Arc::clone(&prefetch_requested),
                 )
-                .with_retry_inputs(Arc::clone(&retry_inputs));
+                .with_retry_inputs(Arc::clone(&retry_inputs))
+                .with_fresh_wakes();
             handler.history_mode = history_mode;
             let attempt = MergeRetryAttempt {
                 handler,

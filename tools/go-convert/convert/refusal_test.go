@@ -1,6 +1,7 @@
 package convert_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,6 +179,7 @@ func TestAnAutoEmbeddingStoreIsRefused(t *testing.T) {
 	embedding.Name = "Book"
 	embedding.VectorEmbeddings = []client.VectorEmbeddingDescription{{
 		FieldName: "summary",
+		Fields:    []string{"title"},
 	}}
 	writeVersion(t, root, embedding)
 
@@ -190,10 +192,317 @@ func TestAnAutoEmbeddingStoreIsRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("a store holding a collection with automatic embeddings converted")
 	}
-	for _, want := range []string{"Book", "embedding vectors"} {
+	for _, want := range []string{"Book", "summary", "title", "embedding vectors"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refusal does not say %q: %v", want, err)
 		}
+	}
+}
+
+// TestASecondaryRelationStoreIsRefused requires a store holding a collection
+// with a relation's secondary side to be refused by name: Go saves no
+// definition block for that side, so a restored collection would lose the
+// field and the reverse side of its relation.
+func TestASecondaryRelationStoreIsRefused(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "plain")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+
+	author := plainVersion(t, root)
+	author.Name = "Author"
+	author.Fields = append(author.Fields, client.CollectionFieldDescription{
+		Name:         "books",
+		Kind:         &client.CollectionKind{CollectionID: author.CollectionID, Array: true},
+		Typ:          client.LWW_REGISTER,
+		RelationName: immutable.Some("book_author"),
+		IsPrimary:    false,
+	})
+	writeVersion(t, root, author)
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+	_, err = convert.Run(s, discard{}, convert.Options{})
+	if err == nil {
+		t.Fatal("a store holding a secondary relation field converted")
+	}
+	for _, want := range []string{"Author", "books", "secondary relation"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal does not say %q: %v", want, err)
+		}
+	}
+}
+
+// TestAnEmbeddedOnlyStoreIsRefused requires a store holding a GraphQL interface
+// collection to be refused by name: Go marks it embedded-only, and no
+// definition block carries that bit, so a restore would serve it as a directly
+// queryable collection.
+func TestAnEmbeddedOnlyStoreIsRefused(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "plain")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+
+	node := plainVersion(t, root)
+	node.Name = "Node"
+	node.IsEmbeddedOnly = true
+	writeVersion(t, root, node)
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+	_, err = convert.Run(s, discard{}, convert.Options{})
+	if err == nil {
+		t.Fatal("a store holding an embedded-only collection converted")
+	}
+	for _, want := range []string{"Node", "embedded-only", "GraphQL interface"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal does not say %q: %v", want, err)
+		}
+	}
+}
+
+// TestAPrimaryRelationStoreIsRefused requires a store holding a collection
+// with a primary relation field to be refused by name: no definition block
+// carries the relation name or which side is primary, so a restore from the
+// blocks alone would lose that metadata (#4321).
+func TestAPrimaryRelationStoreIsRefused(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "plain")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+
+	book := plainVersion(t, root)
+	book.Name = "Book"
+	book.Fields = append(book.Fields, client.CollectionFieldDescription{
+		Name:         "author",
+		Kind:         &client.CollectionKind{CollectionID: book.CollectionID},
+		Typ:          client.LWW_REGISTER,
+		RelationName: immutable.Some("book_author"),
+		IsPrimary:    true,
+	})
+	writeVersion(t, root, book)
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+	_, err = convert.Run(s, discard{}, convert.Options{})
+	if err == nil {
+		t.Fatal("a store holding a primary relation field converted")
+	}
+	for _, want := range []string{"Book", "author", "primary relation", "#4321"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal does not say %q: %v", want, err)
+		}
+	}
+}
+
+// TestADefaultValueStoreIsRefused requires a store holding a collection with a
+// field default to be refused by name: Go stores defaults only in the
+// collection version, not in a field's definition block, so a restore from
+// the blocks alone would lose the default.
+func TestADefaultValueStoreIsRefused(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "plain")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+
+	secret := plainVersion(t, root)
+	for i := range secret.Fields {
+		if secret.Fields[i].Name == "value" {
+			secret.Fields[i].DefaultValue = "fallback"
+		}
+	}
+	writeVersion(t, root, secret)
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+	_, err = convert.Run(s, discard{}, convert.Options{})
+	if err == nil {
+		t.Fatal("a store holding a field default converted")
+	}
+	for _, want := range []string{"Secret", "value", "field defaults"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal does not say %q: %v", want, err)
+		}
+	}
+}
+
+// TestASizeConstraintStoreIsRefused requires a store holding a collection with
+// an array size constraint to be refused by name: like a default, Go stores it
+// only in the collection version, not in a field's definition block.
+func TestASizeConstraintStoreIsRefused(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "migrated")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+
+	var embedding client.CollectionVersion
+	for _, version := range versionsOf(t, root) {
+		if version.Name == "Embedding" {
+			embedding = version
+			break
+		}
+	}
+	if embedding.Name == "" {
+		t.Fatal("the fixture holds no Embedding collection")
+	}
+	found := false
+	for i := range embedding.Fields {
+		if embedding.Fields[i].Name == "vec" {
+			embedding.Fields[i].Size = 3
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the Embedding collection has no vec field")
+	}
+	writeVersion(t, root, embedding)
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+	_, err = convert.Run(s, discard{}, convert.Options{})
+	if err == nil {
+		t.Fatal("a store holding an array size constraint converted")
+	}
+	for _, want := range []string{"Embedding", "vec", "size constraints"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal does not say %q: %v", want, err)
+		}
+	}
+}
+
+// TestWriteFileRefusesAPathInsideTheStore requires a backup destination inside
+// the source node's root, directly or through a symlinked directory, to be
+// refused before anything is written: an archive renamed over a store file
+// such as Badger's MANIFEST would change the read-only source store.
+func TestWriteFileRefusesAPathInsideTheStore(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "plain")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+
+	dataDir := filepath.Join(root, "data")
+	manifest := filepath.Join(dataDir, "MANIFEST")
+	before, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatalf("read the fixture's manifest: %v", err)
+	}
+
+	refused := func(path string) {
+		t.Helper()
+		if _, err := convert.WriteFile(path, s, convert.Options{Created: fixtureCreated}); err == nil {
+			t.Fatalf("a backup inside the source store was written to %s", path)
+		} else if !strings.Contains(err.Error(), "inside the source store") {
+			t.Fatalf("the refusal for %s does not say why: %v", path, err)
+		}
+	}
+
+	refused(manifest)
+	after, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatalf("read the manifest after the refusal: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("a refused write changed the store's manifest")
+	}
+
+	link := filepath.Join(t.TempDir(), "store-data-link")
+	if err := os.Symlink(dataDir, link); err != nil {
+		t.Fatalf("link to the store data directory: %v", err)
+	}
+	viaLink := filepath.Join(link, "backup.car")
+	refused(viaLink)
+	if _, err := os.Stat(filepath.Join(dataDir, "backup.car")); !os.IsNotExist(err) {
+		t.Fatalf("a failed write through a symlink left a file in the store: %v", err)
+	}
+
+	outside := filepath.Join(t.TempDir(), "backup.car")
+	if _, err := convert.WriteFile(outside, s, convert.Options{Created: fixtureCreated}); err != nil {
+		t.Fatalf("a backup outside the source store was refused: %v", err)
+	}
+}
+
+// TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore requires the
+// resolved source data and keys directories to be protected when they are
+// symlinks to directories outside the node root, and ordinary destinations
+// beside them to keep working.
+func TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "plain")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+
+	base := t.TempDir()
+	externalData := filepath.Join(base, "data")
+	externalKeys := filepath.Join(base, "keys")
+	if err := os.Rename(filepath.Join(root, "data"), externalData); err != nil {
+		t.Fatalf("move the data directory outside the root: %v", err)
+	}
+	if err := os.Symlink(externalData, filepath.Join(root, "data")); err != nil {
+		t.Fatalf("symlink the data directory: %v", err)
+	}
+	if err := os.Rename(filepath.Join(root, "keys"), externalKeys); err != nil {
+		t.Fatalf("move the keys directory outside the root: %v", err)
+	}
+	if err := os.Symlink(externalKeys, filepath.Join(root, "keys")); err != nil {
+		t.Fatalf("symlink the keys directory: %v", err)
+	}
+
+	manifest := filepath.Join(externalData, "MANIFEST")
+	manifestBefore, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatalf("read the manifest: %v", err)
+	}
+	peerKey := filepath.Join(externalKeys, "peer-key")
+	peerKeyBefore, err := os.ReadFile(peerKey)
+	if err != nil {
+		t.Fatalf("read the peer key: %v", err)
+	}
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+
+	for _, path := range []string{manifest, peerKey} {
+		if _, err := convert.WriteFile(path, s, convert.Options{Created: fixtureCreated}); err == nil {
+			t.Fatalf("a backup inside the symlinked source directory was written to %s", path)
+		} else if !strings.Contains(err.Error(), "inside the source store") {
+			t.Fatalf("the refusal for %s does not say why: %v", path, err)
+		}
+	}
+	manifestAfter, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatalf("read the manifest after the refusal: %v", err)
+	}
+	if !bytes.Equal(manifestBefore, manifestAfter) {
+		t.Fatal("a refused write changed the store's manifest")
+	}
+	peerKeyAfter, err := os.ReadFile(peerKey)
+	if err != nil {
+		t.Fatalf("read the peer key after the refusal: %v", err)
+	}
+	if !bytes.Equal(peerKeyBefore, peerKeyAfter) {
+		t.Fatal("a refused write changed the store's peer key")
+	}
+
+	outside := filepath.Join(base, "backup.car")
+	if _, err := convert.WriteFile(outside, s, convert.Options{Created: fixtureCreated}); err != nil {
+		t.Fatalf("a backup beside the symlinked source directories was refused: %v", err)
 	}
 }
 

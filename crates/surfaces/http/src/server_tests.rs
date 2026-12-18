@@ -194,6 +194,40 @@ async fn backup_export_is_not_bound_by_the_import_limit() {
     );
 }
 
+/// A full export's JSON body is capped by the smaller of a configured
+/// nonzero `max_body_size` and the fixed 1 MiB request cap: a body over the
+/// configured limit is refused with 413 before it is buffered, while a valid
+/// request under it is answered.
+#[nuclei::test]
+async fn a_full_export_request_over_max_body_size_is_refused() {
+    let config = ServerConfig {
+        max_body_size: LIMIT,
+        ..Default::default()
+    };
+    let post = |body: String| {
+        let router = server(config.clone()).router().expect("router builds");
+        async move {
+            router
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/api/v0/backup/export")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    assert_eq!(
+        post("x".repeat(OVERSIZED)).await,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_ne!(post("{}".into()).await, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
 /// Must exceed axum's 2 MiB default extractor cap, or the assertion holds
 /// whether or not `0` actually means unlimited.
 const ABOVE_AXUM_DEFAULT: usize = 3 * 1024 * 1024;
@@ -587,8 +621,8 @@ fn a_backup_import_is_bound_by_the_request_timeout_between_pieces() {
             yield Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(b"backup"));
             std::future::pending::<()>().await;
         };
-        let response = nuclei::time::timeout(
-            UNTIL_IDLE,
+        let response = workers::timeout(
+            std::time::Duration::from_secs(10),
             router.oneshot(import(Body::from_stream(stalled))),
         )
         .await

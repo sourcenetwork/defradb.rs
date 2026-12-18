@@ -54,6 +54,12 @@ pub enum BackupError {
     #[cfg(not(target_arch = "wasm32"))]
     #[error(transparent)]
     Archive(#[from] car::Error),
+    /// Writing a compacted backup to its output failed.
+    #[error("failed to write the compacted backup: {source}")]
+    WriteCompact {
+        #[source]
+        source: std::io::Error,
+    },
     /// A backup block links a block no file before it holds: the block, then
     /// the CID it names. Boxed, as two CIDs would double every error's size.
     #[error("backup block {} names {}, which is not in the backup", .0.0, .0.1)]
@@ -103,6 +109,10 @@ pub enum BackupError {
     /// A document or collection head the backup names is not in it.
     #[error("backup head {0} is not in the backup")]
     MissingHead(Cid),
+    /// Two document records name the same head the backup has not held yet:
+    /// the head's owner would be ambiguous.
+    #[error("backup names head {0} in more than one document record")]
+    RepeatedHead(Cid),
     /// A block whose encrypted field the backup gave no key for before it
     /// (`defra.backup.car.import.missing_key`).
     #[error("backup is missing the encryption key for document {0}")]
@@ -134,9 +144,8 @@ pub enum BackupError {
     /// A relationship on a document this import did not create.
     #[error("backup relationship names document {0}, which this import did not create")]
     ForeignRelationship(String),
-    /// A relationship on a collection that is not a `@branchable` collection
-    /// this backup covers under the relationship's policy and resource.
-    #[error("backup relationship names collection {0}, which is not a @branchable collection this backup covers under its policy")]
+    /// A relationship on a collection this import did not create.
+    #[error("backup relationship names collection {0}, which this import did not create")]
     ForeignCollectionRelationship(String),
     /// A policy for a collection version the node serves without one.
     #[error("backup gives collection version {0} a policy, but this node serves it without one")]
@@ -144,6 +153,11 @@ pub enum BackupError {
     /// A `@branchable` collection version the node serves as a plain one.
     #[error("backup gives collection version {0} @branchable, but this node serves it as a plain collection")]
     BranchableOnPlainVersion(String),
+    /// A collection version record naming a collection other than the one
+    /// the node stores the version under: the version, the record's
+    /// collection, then the stored version's.
+    #[error("backup gives collection version {} as collection {}, but the node holds it as collection {}", .0.0, .0.1, .0.2)]
+    CollectionVersionMismatch(Box<(String, String, String)>),
     /// A document record whose head belongs to another document, by head,
     /// the record's document and the head's.
     #[error("backup head {} belongs to document {}, not to document {} its record names", .0.0, .0.2, .0.1)]
@@ -299,6 +313,8 @@ impl ChainError {
         }
     }
 }
+
+impl std::error::Error for ChainError {}
 
 impl std::fmt::Display for ChainError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

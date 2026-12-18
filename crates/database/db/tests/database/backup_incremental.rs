@@ -10,6 +10,7 @@ use db::backup::ExportOptions;
 use db::merge::merge_handler::DbMergeHandler;
 use defra_core::block::{
     Block, CollectionDeltaPayload, CompositeDeltaPayload, CrdtDelta, DAGLink, DocumentStatus,
+    Encryption, Signature, SignatureHeader, SignatureType,
 };
 use defra_core::merge::{BlockMetadata, MergeHandler};
 use query::QueryExecutor;
@@ -54,9 +55,8 @@ async fn parent(file: &[u8], name: &str) -> (tempfile::TempDir, db::backup::Chai
     let path = directory.path().join(name);
     std::fs::write(&path, file).unwrap();
     let inputs = vec![path.clone()];
-    let headers = db::backup::read_headers(&inputs, None).await.unwrap();
-    let sources = db::backup::file_sources(&inputs, &headers, None);
-    (directory, db::backup::ChainInput::new(headers, sources))
+    let chain = db::backup::read_chain(&inputs, None).await.unwrap();
+    (directory, chain)
 }
 
 /// The export of `database` against `parent`.
@@ -856,6 +856,51 @@ fn a_purged_document_is_superseded_by_an_entry_naming_no_heads() {
     .unwrap();
 }
 
+/// A document purged before a larger DocID is written before that document:
+/// the first incremental names the purge before the update, so a later file
+/// that recreates the smaller document is not skipped by an unchanged-head
+/// shortcut against the chain's stale entry.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental.contents")]
+fn a_purge_before_a_larger_document_is_written_in_doc_id_order() {
+    workers::block_on(async {
+        let (_, database, runner) = node_in(
+            "type User { name: String age: Int }",
+            db::DbOptions::new().with_development(true),
+        )
+        .await;
+        let ada = super::backup_export::add_user(&runner, "Ada").await;
+        let grace = super::backup_export::add_user(&runner, "Grace").await;
+        let (small, large) = if ada < grace {
+            (ada, grace)
+        } else {
+            (grace, ada)
+        };
+        let full = export(&database, false).await.unwrap();
+        database
+            .purge_by_doc_ids("User", &[db::DocID::from_string(&small).unwrap()], None)
+            .await
+            .unwrap();
+        rename(&runner, &large, "Renamed").await;
+        let (_directory, parent) = parent(&full, "full.car").await;
+        let file = incremental(&database, parent).await;
+        let named = doc_entries(&file);
+        let small_idx = named
+            .iter()
+            .position(|(id, heads)| id == &small && heads.is_empty())
+            .unwrap_or_else(|| panic!("the purge entry is written ({named:?})"));
+        let large_idx = named
+            .iter()
+            .position(|(id, _)| id == &large)
+            .unwrap_or_else(|| panic!("the updated document is written ({named:?})"));
+        assert!(
+            small_idx < large_idx,
+            "the purge of a smaller DocID precedes the larger document ({named:?})"
+        );
+    })
+    .unwrap();
+}
+
 /// Every document entry of `file`, with its DocID and heads.
 fn doc_entries(file: &[u8]) -> Vec<(String, Vec<Cid>)> {
     let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
@@ -933,6 +978,415 @@ fn a_document_naming_a_key_its_parent_holds_needs_no_include_keys() {
         // No refusal: the key is the chain's, so this file writes none.
         let file = incremental(&database, parent).await;
         assert!(!file.is_empty(), "the incremental is written");
+    })
+    .unwrap();
+}
+
+/// A field block naming an encryption key: a chain's encrypted field whose
+/// key the chain already holds must not require `--include-keys` when a new
+/// field block names the same key.
+fn field_naming_key(version: &str, priority: u64, key: Cid) -> (Cid, Vec<u8>) {
+    let mut block = Block::new(
+        CrdtDelta::Lww(defra_core::block::LwwDeltaPayload {
+            field_name: "secret".to_owned(),
+            priority,
+            collection_version_id: version.to_owned(),
+            data: b"ciphertext".to_vec(),
+        }),
+        Vec::new(),
+        Vec::new(),
+    );
+    block.encryption = Some(key);
+    let cid = block.generate_cid().unwrap();
+    (cid, block.to_dag_cbor().unwrap())
+}
+
+/// The old frontier records the encryption key of an encrypted field block it
+/// reads at discovery, not only when that field is later expanded: a new
+/// field block reusing the base's key needs no `--include-keys` even when the
+/// new frontier reaches the key candidate before the old frontier expands the
+/// base field.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental.contents")]
+fn an_inherited_field_key_is_reached_at_discovery() {
+    workers::block_on(async {
+        let (store, database, runner) =
+            node_in(LEDGER, db::DbOptions::new().with_development(true)).await;
+        let entry = add_entry(&runner, "first").await;
+        let entry_doc = run(&runner, r#"query { Ledger { _docID } }"#.into()).await["Ledger"][0]
+            ["_docID"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let version = crate::common::schema::parsed(LEDGER).version_id;
+        let key_bytes = Encryption::new(vec![9; 32]).to_dag_cbor().unwrap();
+        let key = defra_core::block::generate_cid_from_bytes(&key_bytes).unwrap();
+        let (field, field_bytes) = field_naming_key(&version, 0, key);
+        // A composite links the encrypted field at priority 0, below the
+        // document's other head at priority 1: the old frontier discovers the
+        // field but does not expand it before the new frontier empties.
+        let composite = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: version.clone(),
+                priority: 10,
+                status: DocumentStatus::Active as u8,
+            }),
+            vec![entry],
+            vec![DAGLink::new("secret", field)],
+        );
+        let composite_cid = composite.generate_cid().unwrap();
+        let composite_bytes = composite.to_dag_cbor().unwrap();
+        merge_from_peer(
+            &store,
+            &database,
+            &[
+                (key, key_bytes.clone()),
+                (field, field_bytes.clone()),
+                (composite_cid, composite_bytes),
+            ],
+        )
+        .await;
+        let full = export_with(
+            &database,
+            ExportOptions {
+                include_keys: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let full_named = doc_entries(&full);
+        assert!(
+            full_named
+                .iter()
+                .any(|(id, heads)| id == &entry_doc && heads.contains(&composite_cid)),
+            "full entry names old composite: {full_named:?}"
+        );
+        let (_directory, parent) = parent(&full, "full.car").await;
+
+        let (new_field, new_field_bytes) = field_naming_key(&version, 3, key);
+        let new_composite = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: version,
+                priority: 11,
+                status: DocumentStatus::Active as u8,
+            }),
+            vec![composite_cid],
+            vec![DAGLink::new("secret", new_field)],
+        );
+        let new_cid = new_composite.generate_cid().unwrap();
+        let new_bytes = new_composite.to_dag_cbor().unwrap();
+        merge_from_peer(
+            &store,
+            &database,
+            &[(new_field, new_field_bytes), (new_cid, new_bytes)],
+        )
+        .await;
+        let file = export_with(
+            &database,
+            ExportOptions {
+                parent: Some(parent),
+                ..Default::default()
+            },
+        )
+        .await;
+        let named = doc_entries(&file);
+        assert!(
+            named
+                .iter()
+                .any(|(id, heads)| id == &entry_doc && heads.contains(&new_cid)),
+            "the updated document entry names the new head: {named:?}"
+        );
+        assert!(
+            !body_blocks(&file).contains(&key),
+            "the chain already holds the key, so the incremental writes no key block"
+        );
+    })
+    .unwrap();
+}
+
+/// A `@branchable` collection's purged history preflight uses the collection's
+/// carry filter: an inherited encrypted field in a document that was updated
+/// plainly and then purged is not a key the file would write, so the
+/// incremental needs no `--include-keys`.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental.contents")]
+fn a_plaintext_update_and_purge_does_not_rewrite_an_inherited_key() {
+    workers::block_on(async {
+        let (_, database, runner) = node_in(
+            "type User @branchable { name: String secret: String }",
+            db::DbOptions::new().with_development(true),
+        )
+        .await;
+        let data = run(
+            &runner,
+            r#"mutation { add_User(input: {name: "Ada", secret: "first"}, encryptFields: [secret]) { _docID } }"#.into(),
+        )
+        .await;
+        let ada = data["add_User"][0]["_docID"].as_str().unwrap().to_owned();
+        let full = export_with(
+            &database,
+            ExportOptions {
+                include_keys: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let (_directory, parent) = parent(&full, "full.car").await;
+        run(
+            &runner,
+            format!(
+                r#"mutation {{ update_User(docID: "{ada}", input: {{name: "Ada Lovelace"}}) {{ _docID }} }}"#
+            ),
+        )
+        .await;
+        database
+            .purge_by_doc_ids("User", &[db::DocID::from_string(&ada).unwrap()], None)
+            .await
+            .unwrap();
+        let file = incremental(&database, parent).await;
+        let named = doc_entries(&file);
+        assert!(
+            named.iter().any(|(id, heads)| id == &ada && heads.is_empty()),
+            "the purged document is superseded in the incremental ({named:?})"
+        );
+    })
+    .unwrap();
+}
+
+/// A parent path replaced after `read_chain` checked its header cannot change
+/// the entries the export compares against: the source reads the open handle
+/// whose header was checked, not a newly opened path.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental.contents")]
+fn a_replaced_parent_path_cannot_change_the_checked_chain() {
+    workers::block_on(async {
+        let (_, database, runner) = node_in(
+            "type User { name: String }",
+            db::DbOptions::new().with_development(true),
+        )
+        .await;
+        let ada = super::backup_export::add_user(&runner, "Ada").await;
+        let original = export(&database, false).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("parent.car");
+        std::fs::write(&path, &original).unwrap();
+        let chain = db::backup::read_chain(std::slice::from_ref(&path), None)
+            .await
+            .unwrap();
+
+        // The node changes and the path is atomically replaced by a full
+        // backup of the new state: replacing it after the check must not swap
+        // the parent.
+        rename(&runner, &ada, "Ada Lovelace").await;
+        let replacement = export(&database, false).await.unwrap();
+        let replacement_path = directory.path().join("replacement.car");
+        std::fs::write(&replacement_path, &replacement).unwrap();
+        std::fs::rename(&replacement_path, &path).unwrap();
+
+        let file = incremental(&database, chain).await;
+        let named = doc_entries(&file);
+        assert!(
+            named
+                .iter()
+                .any(|(id, heads)| id == &ada && !heads.is_empty()),
+            "the update is written against the checked parent ({named:?})"
+        );
+    })
+    .unwrap();
+}
+
+/// A compact writes signature and encryption metadata leaves as they are: they
+/// are not CRDT blocks and decoding them as one would refuse the chain
+/// (`defra.backup.car.compact`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.compact")]
+fn a_compact_writes_metadata_leaves_without_decoding_them_as_blocks() {
+    use std::collections::BTreeSet;
+    workers::block_on(async {
+        let version = crate::common::schema::parsed(LEDGER).version_id;
+        let collection = collection_id(LEDGER);
+        let (genesis, genesis_bytes) = commit(&version, 1, Vec::new(), false);
+        let key = Encryption::new(vec![7; 32]);
+        let key_cid = key.generate_cid().unwrap();
+        let key_bytes = key.to_dag_cbor().unwrap();
+        let signature = Signature::new(
+            SignatureHeader::new(SignatureType::EdDSA, b"signer".to_vec()),
+            vec![1, 2, 3],
+        );
+        let signature_cid = signature.generate_cid().unwrap();
+        let signature_bytes = signature.to_dag_cbor().unwrap();
+        let blocks = vec![
+            (genesis, genesis_bytes),
+            (key_cid, key_bytes),
+            (signature_cid, signature_bytes),
+        ];
+        let (file, _) = handwritten_with(
+            car::BackupKind::Full,
+            Vec::new(),
+            &[(
+                genesis,
+                collection,
+                vec![genesis],
+                vec![genesis, key_cid, signature_cid],
+            )],
+            &blocks,
+            Some((collection, vec![genesis])),
+        );
+        let compacted = compact(&[file]).await;
+        let (cids, _) = written(&compacted);
+        let held: BTreeSet<Cid> = cids.iter().copied().collect();
+        assert!(held.contains(&key_cid), "the encryption leaf is written");
+        assert!(
+            held.contains(&signature_cid),
+            "the signature leaf is written"
+        );
+        assert!(held.contains(&genesis), "the document block is written");
+    })
+    .unwrap();
+}
+
+/// Compaction keeps the required DocID order while scheduling a block's
+/// dependencies first: a later entry's block links a block of an earlier
+/// entry that sorts after it, so the dependency is pulled forward and the
+/// compacted file verifies instead of naming a block it has not written yet.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.compact")]
+#[mantra_macros::req_test("defra.backup.car.format.order")]
+fn a_compact_pulls_a_dependency_forward_across_sorted_entries() {
+    workers::block_on(async {
+        let version = crate::common::schema::parsed(LEDGER).version_id;
+        let collection = collection_id(LEDGER);
+        let (dependency, dependency_bytes) = commit(&version, 1, Vec::new(), false);
+        let (dependent, dependent_bytes) = commit(&version, 2, vec![dependency], false);
+        let genesis_a = commit(&version, 40, Vec::new(), false).0;
+        let genesis_b = commit(&version, 41, Vec::new(), false).0;
+        let blocks = vec![(dependency, dependency_bytes), (dependent, dependent_bytes)];
+        // Both entries are named chunk documents, so they sort by name: "a"
+        // first, then "z". The first entry's block links the second's block,
+        // which the chain wrote in its earlier file.
+        let (first, trailer) = handwritten_named(
+            car::BackupKind::Full,
+            Vec::new(),
+            &[(
+                genesis_a,
+                collection,
+                vec![dependency],
+                vec![dependency],
+                Some("z".into()),
+            )],
+            &blocks,
+            None,
+        );
+        let (second, _) = handwritten_named(
+            car::BackupKind::Incremental,
+            vec![trailer],
+            &[(
+                genesis_b,
+                collection,
+                vec![dependent],
+                vec![dependent],
+                Some("a".into()),
+            )],
+            &blocks,
+            None,
+        );
+        let compacted = compact(&[first, second]).await;
+        let (cids, _) = written(&compacted);
+        let at = |cid: &Cid| {
+            cids.iter()
+                .position(|held| held == cid)
+                .unwrap_or_else(|| panic!("{cid} is written"))
+        };
+        assert!(
+            at(&dependency) < at(&dependent),
+            "the dependency is written before the block that links it ({cids:?})"
+        );
+        let mut verifier = db::backup::Verifier::new(false);
+        let mut file = verifier.file().unwrap();
+        file.feed(&compacted).unwrap();
+        file.finish().unwrap();
+    })
+    .unwrap();
+}
+
+/// Compaction writes the newest file's relationship records, in order, and
+/// none from an earlier file, even though it spools them rather than holding
+/// them.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.compact")]
+#[mantra_macros::req_test("defra.backup.car.format.order")]
+fn a_compact_writes_the_newest_files_relationships_in_order() {
+    workers::block_on(async {
+        let version = crate::common::schema::parsed(LEDGER).version_id;
+        let collection = collection_id(LEDGER);
+        let (genesis, genesis_bytes) = commit(&version, 1, Vec::new(), false);
+        let record = |relation: &str| {
+            Record::State(car::StateRecord::Relationship(
+                car::record::RelationshipState::new(
+                    "policy".into(),
+                    "users".into(),
+                    "object".into(),
+                    relation.into(),
+                    "subject".into(),
+                ),
+            ))
+        };
+        let write = |kind: car::BackupKind, parents: Vec<Cid>, relations: &[&str]| {
+            let mut writer = car::ArchiveWriter::new(car::WriterOptions::default()).unwrap();
+            let header = car::HeaderRecord::new(kind, 0, Vec::new(), "peer".into(), parents);
+            let mut file = writer.header(&header).unwrap().concat();
+            file.extend(
+                writer
+                    .record(&Record::Doc(car::DocRecord::new(
+                        genesis,
+                        collection,
+                        vec![genesis],
+                        None,
+                    )))
+                    .unwrap()
+                    .concat(),
+            );
+            file.extend(writer.block(&genesis, &genesis_bytes).unwrap().concat());
+            // Relationship records come after the body in the newest file.
+            for relation in relations {
+                file.extend(writer.record(&record(relation)).unwrap().concat());
+            }
+            let finish = writer.finish().unwrap();
+            file.extend(finish.chunks.concat());
+            (file, finish.trailer)
+        };
+        let (first, trailer) = write(car::BackupKind::Full, Vec::new(), &["old"]);
+        // Even an earlier file that closes with relationships of its own is
+        // superseded by the newest file's complete set.
+        let (second, _) = write(
+            car::BackupKind::Incremental,
+            vec![trailer],
+            &["first", "second"],
+        );
+        let compacted = compact(&[first, second]).await;
+        let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
+        let mut found = Vec::new();
+        let mut rest = compacted.as_slice();
+        loop {
+            let (now, later) = rest.split_at(reader.input_room().min(rest.len()));
+            if now.is_empty() {
+                reader.end();
+            } else {
+                reader.feed(now).unwrap();
+            }
+            while let Some(event) = reader.next_event().unwrap() {
+                if let Event::Record(Record::State(car::StateRecord::Relationship(relationship))) =
+                    event
+                {
+                    found.push(relationship.relation);
+                }
+            }
+            if now.is_empty() {
+                break;
+            }
+            rest = later;
+        }
+        assert_eq!(found, vec!["first", "second"]);
     })
     .unwrap();
 }

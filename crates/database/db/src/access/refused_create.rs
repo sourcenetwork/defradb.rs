@@ -75,6 +75,7 @@ impl DB {
                                 &collection,
                                 &[doc_id],
                                 crate::collection::ops::purge::AcpObjects::Keep,
+                                false,
                             )
                             .await?;
                         if purged != 1 {

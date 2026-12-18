@@ -2,16 +2,14 @@
 //! the terminal outcomes that discharge a pending-DAG registration, all
 //! answered by the sync manager.
 
-use blockstore::Blockstore;
 use cid::Cid;
 
 use super::SyncCoordinator;
 use crate::error::Result;
 use crate::transport::P2PTransport;
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// Mark a block as merged.

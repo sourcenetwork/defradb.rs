@@ -9,7 +9,6 @@ mod pubsub_raw;
 mod pushlog;
 mod topic_missed;
 
-use blockstore::Blockstore;
 use std::time::Duration;
 
 use super::SyncCoordinator;
@@ -19,9 +18,8 @@ use crate::signing::sign_with_transport;
 use crate::sync::rate_limiter::RateLimitDecision;
 use crate::transport::{P2PTransport, PeerId, TransportEvent};
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     async fn handle_peer_connected(&self, peer_id: PeerId) {
@@ -686,6 +684,7 @@ where
 mod tests {
     use super::*;
     use async_trait::async_trait;
+    use blockstore::Blockstore;
     use blockstore::DefraBlockstore;
     use bytes::Bytes;
     use cid::Cid;
@@ -978,6 +977,195 @@ mod tests {
             "creator1".to_string(),
             Bytes::from(block),
         )
+    }
+
+    /// A capacity refusal and an undecidable lookup are different outcomes, but
+    /// gossip must keep the head for both: it has no reply and the origin never
+    /// re-announces.
+    #[nuclei::test(threads = 0)]
+    async fn gossip_head_is_deferred_when_frontier_lookup_is_inconclusive() {
+        check_gossip_deferral("doc0", "collection1", 0).await;
+    }
+
+    #[nuclei::test(threads = 0)]
+    async fn gossip_head_is_deferred_when_an_unrelated_document_is_at_capacity() {
+        check_gossip_deferral("doc1", "collection2", 1).await;
+    }
+
+    async fn check_gossip_deferral(offered_doc: &str, collection: &str, expected_sheds: u64) {
+        use crate::sync::pending_store::{PendingDagStorage, PendingDagStore};
+
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let transport = TestTransport::new();
+        let (coordinator, _events) = SyncCoordinator::new(
+            transport,
+            blockstore.clone(),
+            crate::network::test_network(),
+            SyncConfig {
+                // One slot, one link per root: the resident head below fills
+                // both the slot and the origin's whole durable share.
+                max_pending_dags: 1,
+                max_pending_frontier_per_root: 1,
+                ..SyncConfig::default()
+            },
+        )
+        .await
+        .expect("coordinator");
+        let pending_store = Arc::new(PendingDagStore::new(Arc::new(
+            RegolithStore::in_memory().unwrap(),
+        )));
+        coordinator
+            .install_pending_dag_store(pending_store.clone())
+            .await;
+        // The hint's origin must be routable for an authenticated hint to be
+        // kept.
+        coordinator.peer_state().peer_connected("origin-peer");
+
+        // The resident head: two distinct absent links, from the origin.
+        let (first_leaf_cid, first_leaf) = create_lww_block("first");
+        let (second_leaf_cid, second_leaf) = create_lww_block("second");
+        // Two distinct absent links against a window of one: the resident
+        // root's frontier is truncated, so it is searched for an omitted link.
+        let resident_block = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: "schema1".to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![
+                DAGLink::new("first", first_leaf_cid),
+                DAGLink::new("second", second_leaf_cid),
+            ],
+        )
+        .to_dag_cbor()
+        .expect("encode resident head");
+        let resident_cid = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: "schema1".to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![
+                DAGLink::new("first", first_leaf_cid),
+                DAGLink::new("second", second_leaf_cid),
+            ],
+        )
+        .generate_cid()
+        .expect("resident cid");
+        let mut resident = make_broadcast("doc0", resident_cid, resident_block, "collection1");
+        resident.source_peer_id = Some("origin-peer".to_string());
+        resident.authenticate_origin_peer("origin-peer".to_string());
+        resident.authenticate_source_peer("origin-peer".to_string());
+        coordinator
+            .handle_gossip_message(
+                PeerId::new("origin-peer".to_string()),
+                resident,
+                "collection1".to_string(),
+            )
+            .await
+            .expect("the resident head is kept");
+        assert_eq!(coordinator.pending_dag_count(), 1, "the slot is filled");
+        let resident_dag = coordinator
+            .manager()
+            .pending_dag_snapshot(&resident_cid)
+            .expect("resident");
+        assert_eq!(resident_dag.missing.len(), 1, "the window is truncated");
+        assert!(resident_dag.omitted_links, "the truncation is recorded");
+
+        // The resident head's block is gone, so a lookup cannot decide.
+        blockstore.delete(&resident_cid).await.expect("delete");
+        // A retry of the missing root is equally inconclusive: it cannot stand
+        // in for a walk, so it must not clear the record.
+        assert!(
+            !coordinator
+                .manager()
+                .retry_pending_dag(&resident_cid)
+                .await
+                .unwrap(),
+            "a missing root is not ready"
+        );
+        assert!(
+            coordinator
+                .manager()
+                .pending_dag_snapshot(&resident_cid)
+                .unwrap()
+                .omitted_links,
+            "retry does not prove the frontier is complete"
+        );
+
+        let shed_before = coordinator
+            .manager()
+            .diagnostics()
+            .snapshot()
+            .pending_dag_capacity_shed;
+        let deferred_before = coordinator
+            .manager()
+            .diagnostics()
+            .snapshot()
+            .gossip_heads_deferred;
+
+        if expected_sheds == 0 {
+            let (cid, bytes) = if resident_dag.missing.contains(&first_leaf_cid) {
+                (second_leaf_cid, second_leaf)
+            } else {
+                (first_leaf_cid, first_leaf)
+            };
+            let mut leaf = make_broadcast("doc0", cid, bytes, "collection1");
+            leaf.source_peer_id = Some("origin-peer".to_string());
+            leaf.authenticate_origin_peer("origin-peer".to_string());
+            leaf.authenticate_source_peer("origin-peer".to_string());
+            let result = coordinator
+                .handle_gossip_message(
+                    PeerId::new("origin-peer".to_string()),
+                    leaf,
+                    "collection1".to_string(),
+                )
+                .await;
+            assert!(matches!(
+                result,
+                Err(crate::error::Error::PendingDagLookupInconclusive)
+            ));
+            assert!(!blockstore.has(&cid).await.unwrap());
+        }
+
+        // Only a sibling in the same collection probes the unreadable root.
+        let (field_cid, _) = create_lww_block("other");
+        let (other_cid, other_block) = create_composite_block(offered_doc, "other", field_cid);
+        let mut message = make_broadcast(offered_doc, other_cid, other_block, collection);
+        message.source_peer_id = Some("origin-peer".to_string());
+        message.authenticate_origin_peer("origin-peer".to_string());
+        message.authenticate_source_peer("origin-peer".to_string());
+        let outcome = coordinator
+            .handle_gossip_message(
+                PeerId::new("origin-peer".to_string()),
+                message,
+                collection.to_string(),
+            )
+            .await;
+        assert!(
+            outcome.is_ok(),
+            "the head is kept, not refused: {outcome:?}"
+        );
+
+        let kept = pending_store.load_all().await.unwrap();
+        assert!(
+            kept.iter().any(|(root, _)| *root == other_cid),
+            "the head is kept durably: {kept:?}"
+        );
+        let diagnostics = coordinator.manager().diagnostics().snapshot();
+        assert_eq!(
+            diagnostics.gossip_heads_deferred - deferred_before,
+            1,
+            "kept by the deferral, not by ordinary admission"
+        );
+        assert_eq!(
+            diagnostics.pending_dag_capacity_shed - shed_before,
+            expected_sheds,
+            "only an unrelated offer is refused for capacity"
+        );
     }
 
     #[nuclei::test(threads = 0)]

@@ -321,6 +321,23 @@ fn a_restored_branchable_collection_takes_a_document() {
     ]);
 }
 
+/// A store holding a relation's secondary side is refused: Go stores that side
+/// only on the node and no definition block carries it, so a restore would lose
+/// the field and the reverse side of the relation.
+#[test]
+#[mantra_macros::req_test("defra.backup.convert.go.secondary_relations")]
+fn a_secondary_relation_store_is_refused() {
+    let refusal = std::fs::read_to_string(fixture("secondary", "refusal.txt"))
+        .expect("read the secondary fixture's refusal");
+    let refusal = refusal.trim();
+    for want in ["Author", "books", "secondary relation"] {
+        assert!(
+            refusal.contains(want),
+            "the refusal does not name {want}: {refusal}"
+        );
+    }
+}
+
 /// A store holding a policied collection is refused until phase 3 carries the
 /// policy's body: a reference alone would let the restore synthesize a default
 /// body under the Go node's policy ID, which is a policy nobody chose.

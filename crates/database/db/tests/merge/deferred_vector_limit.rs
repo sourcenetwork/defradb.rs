@@ -24,7 +24,7 @@ const SDL: &str = "type User { name: String vector: [Float32!] @index(vector: {d
 struct Node {
     db: Arc<DB>,
     blockstore: Arc<DefraBlockstore>,
-    handler: DbMergeHandler<DefraBlockstore>,
+    handler: DbMergeHandler,
     mutator: AutoCommitMutator,
 }
 

@@ -1068,7 +1068,8 @@ sweep days="7":
 # Remove everything setup installed. Rerun `just setup` afterwards.
 [group('misc')]
 clean-tooling:
-    rm -rf "{{ tooling }}" "{{ root }}/proofs/tla/tools/tla2tools.jar"
+    # The jar's staging files too: a killed fetch can leave one behind.
+    rm -rf "{{ tooling }}" "{{ root }}/proofs/tla/tools/tla2tools.jar"*
 
 # Dependency and licence audit. Installs the subcommands on first use.
 [group('misc')]

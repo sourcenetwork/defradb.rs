@@ -15,22 +15,18 @@ use crate::sync::receive_gate::{ArrivalRefusal, CarBlocks, GateBlocks, SharedRec
 use crate::transport::P2PTransport;
 
 /// Blocks this node already stores.
-struct StoredBlocks<'a, B>(&'a B);
+struct StoredBlocks<'a>(&'a dyn Blockstore);
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B> GateBlocks for StoredBlocks<'_, B>
-where
-    B: Blockstore,
-{
+impl GateBlocks for StoredBlocks<'_> {
     async fn block(&self, cid: &Cid) -> Option<Bytes> {
         self.0.get(cid).await.ok().flatten()
     }
 }
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// Check every pushed document with `gate` before its blocks are fetched
@@ -84,7 +80,7 @@ where
         if verify_block_cid(&head, &message.block).is_err() {
             return true;
         }
-        let stored = StoredBlocks(self.manager.blockstore().as_ref());
+        let stored = StoredBlocks(self.manager.blockstore().inner().as_ref());
         if gate
             .allows(
                 &message.collection_id,
@@ -117,7 +113,7 @@ where
         let Some(pending) = self.manager.pending_dag_snapshot(root) else {
             return true;
         };
-        let stored = StoredBlocks(self.manager.blockstore().as_ref());
+        let stored = StoredBlocks(self.manager.blockstore().inner().as_ref());
         let car = CarBlocks::new(
             blocks
                 .iter()

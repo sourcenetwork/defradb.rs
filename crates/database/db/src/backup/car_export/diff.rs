@@ -162,6 +162,12 @@ impl Diff {
                     let Some(child) = read(blocks, &link).await? else {
                         return Ok(false);
                     };
+                    // A field block may be reached before its expansion: its
+                    // key is the chain's too, and recording it here keeps a new
+                    // block naming the same key from treating it as new.
+                    if let Some(encryption) = child.encryption {
+                        self.reached.insert(encryption);
+                    }
                     self.old.push(child.priority, link);
                 }
             } else {

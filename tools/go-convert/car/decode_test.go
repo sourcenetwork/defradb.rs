@@ -65,13 +65,23 @@ func TestDecodeFloats(t *testing.T) {
 // payload: a record holding one must cost what it holds, not stop at its head
 // and read the payload bytes as more items.
 func TestScanChargesFloats(t *testing.T) {
-	bytes := []byte{0xf9, 0x3e, 0x00}
-	if _, err := cost(bytes); err != nil {
-		t.Fatalf("cost: %v", err)
-	}
-	// A double is one item, its payload skipped, so nothing is left over.
-	if _, err := cost([]byte{0xfb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0}); err != nil {
-		t.Fatalf("cost of a double: %v", err)
+	for _, tc := range []struct {
+		name  string
+		bytes []byte
+	}{
+		{"a half", []byte{0xf9, 0x3e, 0x00}},
+		{"a single", []byte{0xfa, 0x3f, 0x80, 0, 0}},
+		{"a double", []byte{0xfb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			charge, err := cost(tc.bytes)
+			if err != nil {
+				t.Fatalf("cost: %v", err)
+			}
+			if charge != itemBytes {
+				t.Fatalf("a standalone float cost %d, want %d", charge, itemBytes)
+			}
+		})
 	}
 }
 

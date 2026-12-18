@@ -212,6 +212,7 @@ client_actions! {
     ],
     shared: [
         ParkedChunkReplay,
+        ReceiveCollectionVersion,
         LensFile,
         CorruptCollectionDefinition,
         StartCliHub,

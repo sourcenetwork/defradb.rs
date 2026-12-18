@@ -12,7 +12,9 @@ use defra_core::RequestContext;
 use identity::Did;
 
 use crate::error::{QueryError, Result, TransactionError};
-use crate::executor::{GqlWarning, QueryExecutor, QueryRequest, QueryResponse, QueryResponseError};
+use crate::executor::{
+    AtomicOperation, GqlWarning, QueryExecutor, QueryRequest, QueryResponse, QueryResponseError,
+};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::txn::{TransactionHandle, TransactionRegistry};
 
@@ -438,6 +440,28 @@ where
                 }
             }
         }
+    }
+
+    async fn execute_atomic(
+        &self,
+        context: RequestContext,
+        operation: AtomicOperation,
+    ) -> Result<JsonValue> {
+        super::atomic::drive_atomic(self, context, operation).await
+    }
+
+    async fn execute_atomic_prepared(
+        &self,
+        context: RequestContext,
+        operation: AtomicOperation,
+        prepared: Arc<crate::prepared::PreparedMutations>,
+    ) -> Result<JsonValue> {
+        await_with_timeout(
+            self.run_atomic_batch(context, operation, prepared),
+            self.deadline(),
+            self.deadline_pool.as_ref(),
+        )
+        .await
     }
 
     #[instrument(

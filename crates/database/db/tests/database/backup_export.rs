@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use blockstore::{Blockstore as _, DefraBlockstore};
-use car::record::{LensState, PolicyState, RelationshipState, VersionState};
+use car::record::{IndexKind, LensState, PolicyState, RelationshipState, VersionState};
 use car::{
     ArchiveReader, BackupKind, DocRecord, Event, FrameReader, HeaderRecord, ReaderOptions, Record,
     SeekTableEntry, StateRecord,
@@ -713,6 +713,26 @@ fn an_export_refuses_a_purged_history_missing_a_block_before_any_byte() {
     .unwrap();
 }
 
+/// A full-text index declared on a collection's field is exported under the
+/// name the node's own index listing gives it.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.format.state")]
+fn an_export_names_a_fulltext_index_canonically() {
+    workers::block_on(async {
+        let (database, _) = node("type Notes { body: String @fulltext }").await;
+        let read = read(&export(&database, false).await.unwrap());
+        let fulltext: Vec<_> = read
+            .versions
+            .iter()
+            .flat_map(|version| &version.indexes)
+            .filter(|index| index.kind == IndexKind::Fulltext)
+            .collect();
+        assert_eq!(fulltext.len(), 1, "{:?}", read.versions);
+        assert_eq!(fulltext[0].name, "__fulltext__:body");
+    })
+    .unwrap();
+}
+
 #[test]
 #[mantra_macros::req_test("defra.backup.car.export.missing_keys")]
 fn an_export_of_a_document_missing_its_keys_is_refused() {
@@ -929,6 +949,55 @@ fn an_export_dropped_mid_unordered_collection_walk_stops() {
             ),
             (0, 2),
             "the first walk's page, then the links-first walk's"
+        );
+    })
+    .unwrap();
+}
+
+/// The purged history a branchable collection links is walked before the
+/// file starts; that walk passes the gate and stops once the caller is gone,
+/// as the first walk does: dropped while held at the purged walk's first
+/// page, the export stops there, before it reaches a block the node no
+/// longer holds, and checks no document.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.export.stream")]
+fn an_export_dropped_mid_purged_history_walk_stops() {
+    workers::block_on(async {
+        let watch = Arc::new(Watch {
+            hold: 1,
+            ..Default::default()
+        });
+        let options = db::DbOptions::new()
+            .with_development(true)
+            .with_backup_export_gate(watch.clone());
+        let (_, database, runner) =
+            node_in("type User @branchable { name: String }", options).await;
+        add_user(&runner, "Ada").await;
+        let purged = add_user(&runner, "Grace").await;
+        let head = heads(&runner, "User", &purged).await[0];
+        let field = block(&database, &head).await.links.unwrap_or_default()[0].link;
+        let purged = document::DocID::from_string(&purged).unwrap();
+        database
+            .purge_by_doc_ids("User", &[purged], None)
+            .await
+            .unwrap();
+        remove_block(&database, &field).await;
+
+        let export = db::backup::export_backup(&database, ExportOptions::default());
+        match select(Box::pin(export), Box::pin(watch.held.wait())).await {
+            Either::Left((answer, _)) => {
+                panic!("the export answered while its purged walk was held: {answer:?}")
+            }
+            Either::Right(((), export)) => drop(export),
+        }
+        watch.ended.wait().await;
+        assert_eq!(
+            (
+                watch.documents.load(Ordering::SeqCst),
+                watch.pages.load(Ordering::SeqCst)
+            ),
+            (0, 2),
+            "the first walk's page, then the purged history walk's"
         );
     })
     .unwrap();

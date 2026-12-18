@@ -52,9 +52,7 @@ async fn chain(
     if paths.is_empty() {
         return Ok(None);
     }
-    let headers = db::backup::read_headers(paths, identities).await?;
-    let sources = db::backup::file_sources(paths, &headers, identities.cloned());
-    Ok(Some(db::backup::ChainInput::new(headers, sources)))
+    Ok(Some(db::backup::read_chain(paths, identities).await?))
 }
 
 /// Exports a block backup of the comma-separated `collections` (every

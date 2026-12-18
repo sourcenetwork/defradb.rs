@@ -60,14 +60,20 @@ impl IndexManager {
             let record = index_position_key(self.collection_short_id, desc.id, doc);
             // It only says which stored keys to hide at this snapshot, so a
             // drain that moves it later is no conflict.
-            hidden.extend(Self::recorded(
-                &Frame::new(&prefix, doc),
-                datastore.get_parts(&record, &[]).await?.as_deref(),
-            )?);
+            let frame = Frame::new(&prefix, doc);
+            let recorded =
+                frame.recorded(datastore.get_parts(&record, &[]).await?.as_deref(), desc)?;
             if let Some(live) = live_docs.get(doc).await? {
-                let values = self.extract_index_values(&live, desc, collection.schema())?;
-                added.extend(Self::entry_keys(index, doc, &values)?);
+                added.extend(self.live_entry_keys(
+                    index,
+                    doc,
+                    &live,
+                    collection.schema(),
+                    &frame,
+                    &recorded,
+                )?);
             }
+            hidden.extend(recorded);
         }
         Ok(Some(IndexRead {
             index,

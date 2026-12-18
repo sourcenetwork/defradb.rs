@@ -30,9 +30,10 @@ pub use access::may;
 pub use car_check::{InspectedCollection, Inspection, Inspector, Verifier, VerifyFile};
 #[cfg(not(target_arch = "wasm32"))]
 pub use car_export::{
-    compact, export_backup, export_backup_as, file_sources, read_headers, write_end, write_file,
-    write_request, BackupStream, ChainDocs, ChainEntry, ChainHeader, ChainInput, ChainRequest,
-    ChainSource, ChainSpool, Emit, ExportOptions, ParentHeader, SpoolSource,
+    compact, export_backup, export_backup_as, file_sources, read_chain, read_headers, write_end,
+    write_file, write_request, write_source, BackupStream, ChainDocs, ChainEntry, ChainHeader,
+    ChainInput, ChainRequest, ChainSource, ChainSpool, Emit, ExportOptions, ParentHeader,
+    SpoolSource,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use car_import::allowed_in;
