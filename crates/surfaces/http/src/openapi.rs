@@ -1,8 +1,10 @@
 //! The OpenAPI document generated from [`ROUTES`].
 //!
 //! Go's pinned document (`handlers::openapi::OPENAPI_GO`) is the base:
-//! every operation it describes is carried verbatim, so a client generated
-//! from this document still gets Go's request and response schemas. On top of
+//! every operation it describes is carried verbatim, except `POST
+//! /backup/export` and `POST /backup/import`, which this server answers with
+//! a block backup instead, so a client generated from this document still
+//! gets Go's request and response schemas. On top of
 //! that, every route in [`ROUTES`] that Go does not document gets an
 //! operation, which is what makes the served document true of this server
 //! instead of only of Go (#3263).
@@ -76,9 +78,93 @@ pub fn document() -> Value {
     doc["paths"] = paths;
     doc["openapi"] = json!(OPENAPI_VERSION);
     add_rust_error_response(&mut doc);
+    describe_backup_export(&mut doc);
+    describe_backup_import(&mut doc);
     describe_bearer_scheme(&mut doc);
     add_missing_tags(&mut doc);
     doc
+}
+
+/// Go's operations this server deliberately answers otherwise, by method and
+/// path as the document spells them: replaced, not carried verbatim. The tests
+/// that hold Go's operations to coming out identical skip these.
+#[cfg(test)]
+pub(crate) const DIVERGED: &[(&str, &str)] =
+    &[("post", "/backup/export"), ("post", "/backup/import")];
+
+/// `POST /backup/export` writes a block backup (`defra.backup.car.export`):
+/// Go's operation takes a file path and writes a JSON file on the node's host;
+/// this one takes the collections and `includeKeys` and answers with the
+/// backup itself as the response body.
+fn describe_backup_export(doc: &mut Value) {
+    doc["components"]["schemas"]["backup_export_request"] = json!({
+        "type": "object",
+        "properties": {
+            "collections": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "The collections to export, each with its chunk collections; every collection when empty or absent."
+            },
+            "includeKeys": {
+                "type": "boolean",
+                "description": "Write encrypted documents' keys into the backup in plaintext. An export that reaches an encrypted document is refused without it."
+            }
+        }
+    });
+    doc["paths"]["/backup/export"]["post"] = json!({
+        "description": "Export a block backup: a zstd-compressed CAR of every document of the chosen collections with its whole history, their definitions, policies and relationships, streamed as the response body. Every refusal (a missing `backup-export` permission, development mode, an unknown collection, pruned history, plaintext keys) is an error response before any byte of the backup; a failure after that ends the body without a trailer.",
+        "operationId": "export_backup",
+        "requestBody": {
+            "content": {
+                "application/json": {
+                    "schema": { "$ref": "#/components/schemas/backup_export_request" }
+                }
+            },
+            "required": true
+        },
+        "responses": {
+            "200": {
+                "description": "The backup file.",
+                "content": {
+                    "application/vnd.ipld.car+zstd": {
+                        "schema": { "type": "string", "format": "binary" }
+                    }
+                }
+            },
+            "400": { "$ref": "#/components/responses/rust_error" },
+            "401": { "$ref": "#/components/responses/rust_error" },
+            "403": { "$ref": "#/components/responses/rust_error" }
+        },
+        "tags": ["backup"]
+    });
+}
+
+/// `POST /backup/import` restores a block backup (`defra.backup.car.import`):
+/// Go's operation takes a file path on the node's host and reads a JSON file;
+/// this one takes the backup itself as the request body, streamed.
+fn describe_backup_import(doc: &mut Value) {
+    doc["paths"]["/backup/import"]["post"] = json!({
+        "description": "Import a block backup: the request body is the file a backup export wrote, read as it streams and restored through the merge handler. Every refusal (a missing `backup-import` permission, development mode, an upload larger than the node's `max_backup_size` or one with no length when that is set) is an error response before the body is read. An upload that sends nothing for the node's request timeout, when that is above 0, is refused with 408, which ends the import. A damaged file fails with the error the import gives; what was merged before it stays merged, and importing the file again finishes it.",
+        "operationId": "import_backup",
+        "requestBody": {
+            "content": {
+                "application/vnd.ipld.car+zstd": {
+                    "schema": { "type": "string", "format": "binary" }
+                }
+            },
+            "required": true
+        },
+        "responses": {
+            "200": { "$ref": "#/components/responses/success" },
+            "400": { "$ref": "#/components/responses/rust_error" },
+            "401": { "$ref": "#/components/responses/rust_error" },
+            "403": { "$ref": "#/components/responses/rust_error" },
+            "408": { "$ref": "#/components/responses/rust_error" },
+            "411": { "$ref": "#/components/responses/rust_error" },
+            "413": { "$ref": "#/components/responses/rust_error" }
+        },
+        "tags": ["backup"]
+    });
 }
 
 /// The JSON envelope returned by `HttpError`: `error` is always present, `code`
@@ -254,6 +340,10 @@ fn responses_for(path: &str, operation: &mut Value) {
 fn description(path: &str) -> &'static str {
     if path == "/storage/stats" {
         "Return logical key and value byte counts by store, collection, field and index from one read-only snapshot. One scan runs at a time; a request while one runs answers 503."
+    } else if path == "/storage/backups" {
+        "Back the store up into the node's backup directory (POST) or list its backups, oldest first (GET). Needs backup-store, or development mode with node ACP off. A create is not bound by the request timeout, and answers {\"id\", \"error\"} when the new backup's description does not read."
+    } else if path == "/storage/backups/purge" {
+        "Delete every store backup but the `keep` newest, given as {\"keep\": n}. Needs backup-store, or development mode with node ACP off. Not bound by the request timeout."
     } else if path.strip_prefix("/api/v0").unwrap_or(path) == "/graphql/ws" {
         "GraphQL subscriptions over a WebSocket upgrade, which this server does not serve yet: the route answers 501 Not Implemented. Any method is accepted."
     } else {
@@ -552,10 +642,17 @@ mod tests {
                 if !is_operation(method) {
                     continue;
                 }
-                assert_eq!(
-                    &document["paths"][path][method], operation,
-                    "the generated document rewrote Go's {method} {path}"
-                );
+                if DIVERGED.contains(&(method.as_str(), path.as_str())) {
+                    assert_ne!(
+                        &document["paths"][path][method], operation,
+                        "the generated document kept Go's diverged {method} {path}"
+                    );
+                } else {
+                    assert_eq!(
+                        &document["paths"][path][method], operation,
+                        "the generated document rewrote Go's {method} {path}"
+                    );
+                }
                 compared += 1;
             }
         }

@@ -49,7 +49,6 @@ impl Node {
     ) -> Arc<dyn db::Client> {
         let client = db::DbClient::new(
             query_setup.registry.clone(),
-            query_setup.runner.clone(),
             acp_setup.document_acp.clone(),
             query_limits(config),
         );

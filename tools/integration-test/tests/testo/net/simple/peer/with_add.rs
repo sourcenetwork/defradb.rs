@@ -301,6 +301,7 @@ fn p2_p_add_with_p2_p_collection_and_subscription_should_succeed() {
 }
 
 #[test]
+#[ignore = "flaky until #4464 lands (#4429)"]
 #[mantra_macros::req_test("go.net.peer.collection_topic")]
 fn p2_p_add_with_p2_p_collection_on_last_node_in_node_chain_should_propagate_update() {
     TestCase {

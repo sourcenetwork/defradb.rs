@@ -6,7 +6,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use commonware_codec::Encode as _;
 use serde_json::json;
 use vera::vera_rs::{
     DelegationSigner, Ed25519Signer, NativeWorker, P256Signer, Secp256k1Signer, VeraRsProvider,
@@ -32,6 +31,7 @@ resources:
 
 async fn start(directory: &Path) -> EmbeddedNode {
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id: DEPLOYMENT,
@@ -63,11 +63,11 @@ async fn provider(
         keyring::FileKeyring::open(directory.join("keys"), b"test-password").expect("keyring");
     let worker =
         NativeWorker::open(&directory.join("worker"), &keyring, DEPLOYMENT).expect("worker");
-    VeraRsProvider::with_signer(
+    VeraRsProvider::with_transition(
         transport.clone(),
         transport,
-        &hex::encode(node.consensus_key().encode()),
-        vera::vera_rs::GenesisSource::Hosted(node.genesis_id().0),
+        vera_embedded::home_trust(&node.record().expect("record"), node.genesis_id().0)
+            .expect("home trust"),
         signer,
         worker,
         &tuning,
