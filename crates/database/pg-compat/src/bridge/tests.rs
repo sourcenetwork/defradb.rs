@@ -71,6 +71,55 @@ fn signs_require_numeric_literals() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.signed_literals")]
+fn quoted_operands_follow_the_column_before_signs_apply() {
+    let mut types = FieldTypeMap::new();
+    types.insert("n".into(), ScalarKind::NillableInt);
+    types.insert("f".into(), ScalarKind::NillableFloat64);
+    types.insert("name".into(), ScalarKind::NillableString);
+    types.insert("active".into(), ScalarKind::NillableBool);
+    let translate = |sql: &str| sql_to_graphql_typed(sql, Some(&types));
+
+    for (input, expected) in [
+        ("n = '007'", "n = 7"),
+        ("n = -'42'", "n = -42"),
+        ("n IN (+'+42', '007')", "n IN (42, 7)"),
+        ("f BETWEEN -'3.50' AND '3.50'", "f BETWEEN -3.5 AND 3.5"),
+    ] {
+        let select = |predicate: &str| format!("SELECT name FROM t WHERE {predicate}");
+        assert_eq!(
+            translate(&select(input)).unwrap(),
+            translate(&select(expected)).unwrap(),
+            "{input}"
+        );
+    }
+    assert_eq!(
+        translate("SELECT name FROM t WHERE name = '3.50'").unwrap(),
+        SqlStatement::Query(r#"query { t(filter: {name: {_eq: "3.50"}}) { name } }"#.into())
+    );
+    assert_eq!(
+        translate("UPDATE t SET f = '3.50', n = '007'").unwrap(),
+        translate("UPDATE t SET f = 3.5, n = 7").unwrap()
+    );
+    for (assignment, expected) in [
+        ("n = 'Alice'", "invalid integer: Alice"),
+        ("n = +'abc'", "invalid integer: abc"),
+        (
+            "n = -'-9223372036854775808'",
+            "invalid integer: --9223372036854775808",
+        ),
+        ("name = -'42'", "unary sign requires a numeric literal"),
+        ("active = +'true'", "unary sign requires a numeric literal"),
+    ] {
+        let error = translate(&format!("UPDATE t SET {assignment}")).unwrap_err();
+        assert!(
+            matches!(&error, PgCompatError::UnsupportedSql(msg) if msg == expected),
+            "{assignment}: {error}"
+        );
+    }
+}
+
+#[test]
 fn select_with_order() {
     let stmt = sql_to_graphql("SELECT name FROM User ORDER BY name").unwrap();
     assert_eq!(
