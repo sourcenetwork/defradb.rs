@@ -73,6 +73,13 @@ A token whose `key_type` claim is missing or is not a string is refused with `au
 
 A token whose `sub` is not a public key of the type `key_type` names, or whose `key_type` names no supported type, is refused with `auth token subject is not a valid public key`.
 
+# `defra.auth.ml_dsa_key_reference`: ML-DSA-65 bearer tokens reference a configured key compactly
+
+- **Parents:** ["defra.auth"]
+- **Scenarios:** ["signature::ml_dsa::ml_dsa_bearer_authenticates_over_http"]
+
+An ML-DSA-65 bearer token minted by `new_token` carries format version 2 and a `kid` in its protected header. The `kid` is the SHA-256 reference of the key type and public key; the token omits `sub` and `iss`, so an `Authorization` header for an ML-DSA-65 key stays within 5 KiB. Every surface sharing `authenticate` and `verify_bearer` resolves the reference against the process's configured identities before verifying the signature: the resolved key type must match `key_type`, the key bytes must hash back to `kid`, and an unknown reference is refused with `invalid auth token`. Legacy self-contained ML-DSA-65 tokens with the hex public key in `sub` and matching `iss` still authenticate. Other key types keep their existing token format. A token minted for a receiver that cannot resolve an arbitrary client key, including CLI client tokens and P2P identity-challenge or management tokens, keeps the self-contained format.
+
 # `defra.auth.expiry`: An embedded caller's token bounds its requests too
 
 - **Parents:** ["defra.auth"]

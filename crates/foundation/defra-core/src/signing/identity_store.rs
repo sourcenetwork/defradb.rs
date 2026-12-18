@@ -208,6 +208,24 @@ pub fn get_identity(did: &str) -> Option<SigningConfig> {
         .and_then(|slot| slot.peek(|holders| holders.config.clone()))
 }
 
+/// The public keys of every configured signing identity.
+///
+/// The snapshot carries no private key material. Callers that resolve a key
+/// reference match against these keys without taking a hold on an identity.
+pub fn configured_public_keys() -> Vec<(super::SigningKeyType, Vec<u8>)> {
+    identity_store()
+        .iter()
+        .filter_map(|(_, slot)| {
+            slot.peek(|holders| {
+                holders
+                    .config
+                    .as_ref()
+                    .map(|config| (config.key_type, config.public_key_bytes.clone()))
+            })
+        })
+        .collect()
+}
+
 /// Find a registered DID backed by a remote signer.
 ///
 /// This is used by HTTP request handling when the authenticated caller DID has no

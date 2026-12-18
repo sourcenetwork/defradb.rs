@@ -17,8 +17,9 @@ use zeroize::Zeroize;
 mod identity_store;
 
 pub use identity_store::{
-    clear_identity_store, find_remote_signer_did, get_identity, hold_identity, release_identity,
-    retain_identity, store_identity, IdentityConflict, IdentityHold,
+    clear_identity_store, configured_public_keys, find_remote_signer_did, get_identity,
+    hold_identity, release_identity, retain_identity, store_identity, IdentityConflict,
+    IdentityHold,
 };
 
 #[cfg(any(test, feature = "ambient"))]
