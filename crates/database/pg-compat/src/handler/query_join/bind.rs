@@ -2,8 +2,9 @@ use pgwire::api::results::{FieldFormat, FieldInfo};
 use pgwire::api::Type;
 use pgwire::error::{PgWireError, PgWireResult};
 
-use crate::bridge::join::{JoinField, JoinOutput, JoinSelection};
+use crate::bridge::join::{JoinField, JoinOutput, JoinQualifier, JoinSelection};
 use crate::bridge::{AggFunc, JoinClause};
+use crate::encode::pg_type_name;
 use crate::types::field_kind_to_pg_type;
 
 use super::{join_fields, pg_error, JoinColumn, JoinSource};
@@ -12,7 +13,7 @@ pub(super) struct BoundJoin<'query> {
     pub left_source: usize,
     pub left_col: &'query str,
     pub right_col: &'query str,
-    pub right_is_text: bool,
+    pub datetime_key: bool,
     pub clause: &'query JoinClause,
 }
 
@@ -79,7 +80,19 @@ fn ambiguous(name: &str) -> PgWireError {
     pg_error("42702", format!("column reference \"{name}\" is ambiguous"))
 }
 
-fn qualified_source(sources: &[JoinSource<'_>], table: &str, field: &str) -> PgWireResult<usize> {
+pub(super) fn qualified_source<T>(
+    sources: &[JoinSource<'_>],
+    qualifier: &JoinQualifier<T>,
+    field: &str,
+) -> PgWireResult<usize>
+where
+    T: AsRef<str>,
+{
+    let missing = |name: &str| pg_error("42P01", format!("relation \"{name}\" does not exist"));
+    let table = match qualifier {
+        JoinQualifier::Table(table) => table.as_ref(),
+        JoinQualifier::UnknownSchema(name) => return Err(missing(name)),
+    };
     let by_alias = sources.iter().any(|source| source.alias == table);
     let mut matches = sources.iter().enumerate().filter(|(_, source)| {
         if by_alias {
@@ -88,9 +101,7 @@ fn qualified_source(sources: &[JoinSource<'_>], table: &str, field: &str) -> PgW
             source.collection.name == table
         }
     });
-    let (source, _) = matches
-        .next()
-        .ok_or_else(|| pg_error("42P01", format!("relation \"{table}\" does not exist")))?;
+    let (source, _) = matches.next().ok_or_else(|| missing(table))?;
     if matches.next().is_some() {
         return Err(ambiguous(&format!("{table}.{field}")));
     }
@@ -98,22 +109,29 @@ fn qualified_source(sources: &[JoinSource<'_>], table: &str, field: &str) -> PgW
 }
 
 fn field_type(source: &JoinSource<'_>, field: &str) -> PgWireResult<Type> {
-    let collection = &source.collection;
-    collection
-        .field_by_name(field)
-        .map(|description| field_kind_to_pg_type(&description.kind))
-        .ok_or_else(|| {
-            pg_error(
-                "XX000",
-                format!(
-                    "Cannot query field \"{field}\" on type \"{}\".",
-                    collection.name
-                ),
-            )
-        })
+    Ok(field_kind_to_pg_type(&resolve_field(source, field)?.kind))
 }
 
-fn unqualified_source(sources: &[JoinSource<'_>], field: &str) -> PgWireResult<Option<usize>> {
+pub(super) fn resolve_field<'a>(
+    source: &'a JoinSource<'_>,
+    field: &str,
+) -> PgWireResult<&'a schema::FieldDescription> {
+    let collection = &source.collection;
+    collection.field_by_name(field).ok_or_else(|| {
+        pg_error(
+            "XX000",
+            format!(
+                "Cannot query field \"{field}\" on type \"{}\".",
+                collection.name
+            ),
+        )
+    })
+}
+
+pub(super) fn unqualified_source(
+    sources: &[JoinSource<'_>],
+    field: &str,
+) -> PgWireResult<Option<usize>> {
     let mut matches = sources
         .iter()
         .enumerate()
@@ -125,6 +143,14 @@ fn unqualified_source(sources: &[JoinSource<'_>], field: &str) -> PgWireResult<O
     Ok(source)
 }
 
+fn invalid_join_keys() -> PgWireError {
+    pg_error(
+        "42601",
+        "unsupported SQL: JOIN ON requires equality between keys of the new and a prior input"
+            .into(),
+    )
+}
+
 fn bind_joins<'query>(
     sources: &[JoinSource<'_>],
     joins: &'query [JoinClause],
@@ -133,44 +159,46 @@ fn bind_joins<'query>(
     for (index, clause) in joins.iter().enumerate() {
         let right_source = index + 1;
         let visible = &sources[..=right_source];
-        let resolve = |key: &JoinField| {
-            key.table
-                .as_deref()
-                .map(|table| {
-                    if table == clause.alias {
-                        Ok(right_source)
-                    } else {
-                        qualified_source(visible, table, &key.field)
-                    }
-                })
-                .transpose()
+        let resolve = |key: &JoinField| match &key.table {
+            Some(JoinQualifier::Table(table)) if table == &clause.alias => Ok(right_source),
+            Some(table) => qualified_source(visible, table, &key.field),
+            // Resolve both operands before choosing a direction. An ambiguous
+            // name cannot be disambiguated by assuming the other side owns it.
+            None => unqualified_source(visible, &key.field)?.ok_or_else(invalid_join_keys),
         };
         let left = resolve(&clause.left)?;
         let right = resolve(&clause.right)?;
-        let (prior, left_col, right_col) = match (left, right) {
-            (Some(a), Some(b)) if (a == right_source) == (b == right_source) => {
-                return Err(pg_error(
-                    "42601",
-                    "JOIN condition must reference both sides".into(),
-                ));
-            }
-            (Some(a), _) if a == right_source => (right, &clause.right.field, &clause.left.field),
-            (None, Some(b)) if b != right_source => {
-                (right, &clause.right.field, &clause.left.field)
-            }
-            _ => (left, &clause.left.field, &clause.right.field),
+        let (left_source, left_col, right_col) = match (left == right_source, right == right_source)
+        {
+            (false, true) => (left, &clause.left.field, &clause.right.field),
+            (true, false) => (right, &clause.right.field, &clause.left.field),
+            _ => return Err(invalid_join_keys()),
         };
-        let left_source = match prior {
-            Some(source) => source,
-            None => unqualified_source(&sources[..right_source], left_col)?.unwrap_or(0),
-        };
-        field_type(&sources[left_source], left_col)?;
-        let right_is_text = field_type(&sources[right_source], right_col)? == Type::TEXT;
+        // Report operator errors in SQL operand order, not fetch order.
+        let left_type = field_type(&sources[left], &clause.left.field)?;
+        let right_type = field_type(&sources[right], &clause.right.field)?;
+        let numeric = |ty: &Type| matches!(*ty, Type::INT8 | Type::FLOAT4 | Type::FLOAT8);
+        if left_type != right_type && !(numeric(&left_type) && numeric(&right_type)) {
+            return Err(pg_error(
+                "42883",
+                format!(
+                    "operator does not exist: {} = {}",
+                    pg_type_name(&left_type),
+                    pg_type_name(&right_type),
+                ),
+            ));
+        }
+        if left_type == Type::JSONB {
+            return Err(pg_error(
+                "0A000",
+                "JOIN ON does not support jsonb equality".into(),
+            ));
+        }
         bound.push(BoundJoin {
             left_source,
             left_col,
             right_col,
-            right_is_text,
+            datetime_key: left_type == Type::TIMESTAMPTZ,
             clause,
         });
     }

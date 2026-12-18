@@ -18,6 +18,10 @@ pub struct VerifyBackup {
     /// default backup when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Copied from this host path to the backup file before it is read, for a
+    /// backup another tool wrote (`tools/go-convert`'s fixtures).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_from: Option<String>,
     /// Verify every block's signature too.
     pub signatures: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -65,14 +69,25 @@ impl Action for VerifyBackup {
 
 impl VerifyBackup {
     fn paths(&self, state: &State) -> crate::Result<Vec<PathBuf>> {
-        match self.files.is_empty() {
-            true => Ok(vec![state.backups.path("", false)?]),
+        let paths = match self.files.is_empty() {
+            true => vec![state.backups.path("", false)?],
             false => self
                 .files
                 .iter()
                 .map(|name| state.backups.path(name, false))
-                .collect(),
+                .collect::<crate::Result<Vec<_>>>()?,
+        };
+        if let Some(source) = &self.copy_from {
+            let [path] = paths.as_slice() else {
+                return Err(Failure::operation(
+                    "copyFrom names one backup file, not several".into(),
+                ));
+            };
+            std::fs::copy(source, path).map_err(|e| {
+                Failure::operation(format!("failed to copy {source} to the backup file: {e}"))
+            })?;
         }
+        Ok(paths)
     }
 }
 

@@ -8,16 +8,13 @@
 //! peers answer with none: what a lost hint carried there arrives with the
 //! document's next hint.
 
-use blockstore::Blockstore;
-
 use super::super::SyncCoordinator;
 use crate::message::{BranchableSyncRequest, DocSyncRequest};
 use crate::signing::sign_with_transport;
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     pub(super) async fn handle_topic_missed(&self, topic: &str, hub: &PeerId) {

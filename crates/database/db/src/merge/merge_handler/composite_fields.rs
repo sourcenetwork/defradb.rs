@@ -21,10 +21,7 @@ pub(super) fn indexes_field(collection: &Collection, field: &str) -> bool {
             .any(|index| index.field_name == field)
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// The DID this node holds a replicated document as, when a genesis asks
     /// whether the address it names is this node.
     ///

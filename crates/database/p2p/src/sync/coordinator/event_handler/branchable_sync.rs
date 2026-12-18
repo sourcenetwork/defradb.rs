@@ -1,8 +1,7 @@
 //! BranchableSync request and reply handling.
 
-use cid::Cid;
-
 use blockstore::Blockstore;
+use cid::Cid;
 
 use super::super::dag_context::DagFetchContext;
 use super::super::SyncCoordinator;
@@ -12,9 +11,8 @@ use crate::signing::sign_with_transport;
 use crate::sync::manager::links::find_all_missing_links;
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     async fn send_branchable_sync_reply(
@@ -163,7 +161,7 @@ where
                         Ok(true) => match self.manager.blockstore().get(&cid).await {
                             Ok(Some(data)) => {
                                 match find_all_missing_links(
-                                    self.manager.blockstore().as_ref(),
+                                    self.manager.blockstore().inner().as_ref(),
                                     &data,
                                     &self.manager.diagnostics(),
                                 )

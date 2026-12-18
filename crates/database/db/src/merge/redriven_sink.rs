@@ -11,35 +11,31 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use blockstore::Blockstore;
 use p2p::sync::SyncCoordinator;
 use p2p::transport::P2PTransport;
 
 use crate::merge::governance::{RedrivenMerge, RedrivenMergeSink};
 
-pub struct SyncRedrivenSink<B, T>
+pub struct SyncRedrivenSink<T>
 where
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
     T: P2PTransport + 'static,
 {
-    sync: Arc<SyncCoordinator<B, T>>,
+    sync: Arc<SyncCoordinator<T>>,
 }
 
-impl<B, T> SyncRedrivenSink<B, T>
+impl<T> SyncRedrivenSink<T>
 where
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
     T: P2PTransport + 'static,
 {
-    pub fn new(sync: Arc<SyncCoordinator<B, T>>) -> Self {
+    pub fn new(sync: Arc<SyncCoordinator<T>>) -> Self {
         Self { sync }
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B, T> RedrivenMergeSink for SyncRedrivenSink<B, T>
+impl<T> RedrivenMergeSink for SyncRedrivenSink<T>
 where
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
     T: P2PTransport + 'static,
 {
     async fn forward(&self, merged: RedrivenMerge) {
