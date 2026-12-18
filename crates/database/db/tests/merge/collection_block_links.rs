@@ -26,7 +26,7 @@ fn collection_id() -> String {
 
 const LEDGER_SDL: &str = "type Ledger @branchable { body: String }";
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 async fn node() -> (Arc<DB>, Handler, Arc<DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -420,10 +420,46 @@ async fn merge_batch(handler: &Handler, cid: &Cid, bytes: &[u8]) -> MergeOutcome
     }
 }
 
+#[test]
+#[mantra_macros::req_test("defra.document.collection_link_recovery")]
+fn an_applied_document_needs_no_field_to_install_a_later_collection_head() {
+    workers::block_on(async {
+        for batch in [false, true] {
+            let (db, handler, store) = node().await;
+            let (doc, blocks) = document("already applied");
+            for (cid, bytes) in &blocks {
+                store.put(cid, bytes).await.unwrap();
+            }
+            let (first, data) = collection_block(&[doc]);
+            store.put(&first, &data).await.unwrap();
+            assert_eq!(merge(&handler, &first, &data).await, MergeOutcome::Merged);
+            assert!(document_is_stored(&db, &doc).await);
+            store.delete(&blocks[0].0).await.unwrap();
+            assert!(!store.has(&blocks[0].0).await.unwrap());
+
+            let (next, data) = collection_block_over(&[doc], &[first]);
+            store.put(&next, &data).await.unwrap();
+            let fresh = DbMergeHandler::new(db.clone(), store.clone());
+            let outcome = if batch {
+                merge_batch(&fresh, &next, &data).await
+            } else {
+                merge(&fresh, &next, &data).await
+            };
+            // Only the collection head advances; the document was not applied twice.
+            assert_eq!(
+                outcome,
+                MergeOutcome::terminal_skip(MergeOutcome::NO_LINKED_COMPOSITES_NEEDED_MERGING)
+            );
+            assert_ancestor_superseded_by_root(&db, &next, &first).await;
+        }
+    })
+    .unwrap()
+}
+
 /// The batch walk keeps the available documents, but does not record the
 /// ancestor as merged while one of its composites lacks a field block.
 #[test]
-#[mantra_macros::req_test("defra.document.block_priority_reserved")]
+#[mantra_macros::req_test("defra.document.collection_link_recovery")]
 fn the_batch_walk_leaves_an_incomplete_ancestor_mergeable() {
     workers::block_on(async {
         let (db, handler, blockstore) = node().await;

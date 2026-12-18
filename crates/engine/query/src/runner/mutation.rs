@@ -217,6 +217,7 @@ where
         mutator: Arc<dyn DocMutator>,
         caller_identity: Option<Did>,
         fetcher_override: Option<Arc<dyn crate::fetcher::DocFetcher>>,
+        prepared: Option<&crate::prepared::PreparedMutations>,
     ) -> Result<JsonValue> {
         // What this request writes is created by its caller.
         let runner = self.for_caller(caller_identity.as_ref());
@@ -226,7 +227,7 @@ where
             mutator,
             caller_identity,
             fetcher_override,
-            None,
+            prepared,
         ))
         .await
     }
@@ -411,13 +412,17 @@ where
             }
         }
 
-        let base = match fetcher_override.as_ref() {
-            Some(fetcher) => Arc::clone(fetcher),
-            None => self.read_fetcher(),
+        // A lent turn already decided the bypass in its own transaction.
+        // Its atomic operations have a memo but no preselected documents.
+        let direct;
+        let direct_runner = if fetcher_override.is_some() {
+            self
+        } else {
+            direct = self
+                .with_attempt_dac_bypass(self.read_fetcher().as_ref(), prepared)
+                .await?;
+            &direct
         };
-        let direct_runner = self
-            .with_attempt_dac_bypass(base.as_ref(), prepared)
-            .await?;
         let mut results = Map::new();
 
         for mutation in mutations {
@@ -431,7 +436,7 @@ where
                     prepared.and_then(|p| p.mutations.get(&mutation.output_name())),
                     prepared.map(|p| p.inputs.clone()),
                     &mut created_ids,
-                    false,
+                    fetcher_override.is_some() && prepared.is_some(),
                 )
                 .await?;
             // Use alias if provided, otherwise full mutation name (e.g., "add_Users")

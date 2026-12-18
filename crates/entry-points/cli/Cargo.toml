@@ -7,9 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[package.metadata.cargo-machete]
-ignored = ["bytes", "futures", "rand", "serde_bytes", "serde_ipld_dagcbor"]
-
 [lib]
 bench = false
 name = "cli"
@@ -90,10 +87,6 @@ zeroize = "1"
 # Base64 encoding/decoding (JWK export/import)
 base64 = { workspace = true }
 
-# IPLD
-serde_ipld_dagcbor = { workspace = true }
-serde_bytes = { workspace = true }
-
 # HTTP client for CLI client commands, and the hub's diagnostics server.
 # HTTP on nuclei sockets; gRPC stays off unless the optional `orbis` feature enables it.
 net = { path = "../../building-blocks/net", default-features = false, features = ["client", "server", "http2"] }
@@ -158,7 +151,7 @@ tempfile = "3.17"
 portpicker = "0.1"
 # Delegations a test signs as a caller of `--document-acp-type vera-embedded`.
 vera-delegation = { path = "../../engine/vera-delegation" }
-vera-crypto = { version = "0.2.1", default-features = false }
+vera-crypto = { version = "0.3.0", default-features = false }
 mantra-macros = "0.9"
 
 [lints]

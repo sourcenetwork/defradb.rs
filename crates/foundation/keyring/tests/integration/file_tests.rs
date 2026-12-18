@@ -284,3 +284,63 @@ fn delete_unreadable_never_moves_a_readable_key() {
         (before.ctime(), before.ctime_nsec())
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn open_existing_reads_a_private_directory_without_changing_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let dir = temp_dir.path().join("keys");
+    FileKeyring::open(&dir, b"test-password")
+        .unwrap()
+        .set("test-key", b"secret")
+        .unwrap();
+
+    let keyring = FileKeyring::open_existing(&dir, b"test-password").unwrap();
+    assert_eq!(&keyring.get("test-key").unwrap()[..], b"secret");
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_existing_refuses_a_missing_directory() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let dir = temp_dir.path().join("absent");
+
+    assert!(FileKeyring::open_existing(&dir, b"test-password").is_err());
+    assert!(!dir.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn open_existing_refuses_a_group_or_world_readable_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for mode in [0o740, 0o704] {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let dir = temp_dir.path().join("keys");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+
+        let error = FileKeyring::open_existing(&dir, b"test-password")
+            .err()
+            .expect("a shared directory is refused");
+        assert!(error
+            .to_string()
+            .contains("keyring directory is not private"));
+        let kept = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(kept & 0o777, mode);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn open_existing_refuses_a_file() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let file = temp_dir.path().join("keys");
+    std::fs::write(&file, b"").unwrap();
+
+    assert!(FileKeyring::open_existing(&file, b"test-password").is_err());
+}

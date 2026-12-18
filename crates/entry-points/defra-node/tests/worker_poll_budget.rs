@@ -262,12 +262,6 @@ fn pooled_queries_backup_export_and_explicit_txn_yield_cooperatively() {
         .await
         .unwrap();
 
-        // Empty-collection backup export formatting (compact and pretty)
-        let empty_compact = node.anonymous().export_backup(&[], false).await.unwrap();
-        let empty_pretty = node.anonymous().export_backup(&[], true).await.unwrap();
-        assert_eq!(empty_compact, r#"{"Item":[]}"#);
-        assert_eq!(empty_pretty, "{\n\n  \"Item\": []\n}");
-
         // Batch creates (3000 docs in 15x200 batches): each 200-doc create yields multiple times.
         for batch in 0..15 {
             let mut inputs = Vec::with_capacity(200);
@@ -335,32 +329,24 @@ fn pooled_queries_backup_export_and_explicit_txn_yield_cooperatively() {
             );
         }
 
-        // Compact and pretty backup export
-        let (compact, compact_turns) = run_with_canary(&node, |node, _| async move {
-            node.anonymous().export_backup(&[], false).await.unwrap()
+        // Block backup export streams the CAR file while yielding
+        let (file_len, export_turns) = run_with_canary(&node, |node, _| async move {
+            let mut stream = node
+                .anonymous()
+                .export_backup(db::backup::ExportOptions::default())
+                .await
+                .unwrap();
+            let mut file = Vec::new();
+            while let Some(chunk) = stream.next().await.unwrap() {
+                file.extend_from_slice(&chunk);
+            }
+            file.len()
         })
         .await;
-        assert!(!compact.is_empty());
+        assert!(file_len > 0);
         assert!(
-            compact_turns >= 20,
-            "compact export_backup yielded only {compact_turns} times (expected >= 20)"
-        );
-
-        let (pretty, pretty_turns) = run_with_canary(&node, |node, _| async move {
-            node.anonymous().export_backup(&[], true).await.unwrap()
-        })
-        .await;
-        let compact_val: serde_json::Value = serde_json::from_str(&compact).unwrap();
-        let pretty_val: serde_json::Value = serde_json::from_str(&pretty).unwrap();
-        assert_eq!(compact_val, pretty_val);
-        assert_eq!(compact_val["Item"].as_array().unwrap().len(), 3000);
-        assert!(
-            pretty.starts_with("{\n\n  \"Item\": [\n    {\n"),
-            "pretty export_backup must preserve exact backup indentation"
-        );
-        assert!(
-            pretty_turns >= 20,
-            "pretty export_backup yielded only {pretty_turns} times (expected >= 20)"
+            export_turns >= 20,
+            "export_backup yielded only {export_turns} times (expected >= 20)"
         );
 
         // Explicit transaction: isolate canary turns strictly to the scan phase,

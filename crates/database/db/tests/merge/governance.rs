@@ -136,7 +136,7 @@ impl RedrivenMergeSink for RecordingSink {
 struct Node {
     db: Arc<DB>,
     blockstore: Arc<Blocks>,
-    handler: Arc<DbMergeHandler<Blocks>>,
+    handler: Arc<DbMergeHandler>,
     sink: Arc<RecordingSink>,
 }
 

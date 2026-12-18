@@ -102,6 +102,74 @@ fn describe_and_bind_use_the_same_parameter_count() {
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
+struct DeleteRange;
+
+impl Action for DeleteRange {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        state
+            .block_on(edge.spawn(run_session(edge.clone(), *self)))
+            .unwrap();
+    }
+}
+
+impl Session for DeleteRange {
+    type Output = ();
+
+    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+        sql(&mut client, "CREATE TABLE Items (n BIGINT)").await?;
+        sql(
+            &mut client,
+            "INSERT INTO Items (n) VALUES (1), (-9223372036854775808)",
+        )
+        .await?;
+        for literal in [
+            "- -18446744073709551616",
+            "- - -9223372036854775809",
+            "18446744073709551616",
+            "-9223372036854775809",
+            "+ -18446744073709551615",
+            "- 18446744073709551616",
+        ] {
+            let query = format!("DELETE FROM Items WHERE n = {literal}");
+            let Err(WireError::Server(error)) = sql(&mut client, &query).await else {
+                panic!("expected integer range refusal: {query}");
+            };
+            assert!(error.split(|b| *b == 0).any(|f| f == b"C42601"));
+            assert!(error
+                .split(|b| *b == 0)
+                .any(|f| f == b"Munsupported SQL: DELETE filter integer out of range"));
+        }
+        sql(
+            &mut client,
+            "DELETE FROM Items WHERE n = - -18446744073709551615",
+        )
+        .await?;
+        let mut remaining = sql(&mut client, "SELECT n FROM Items").await?;
+        remaining.sort();
+        assert_eq!(remaining, ["-9223372036854775808", "1"]);
+        sql(
+            &mut client,
+            "DELETE FROM Items WHERE n = - - -9223372036854775808",
+        )
+        .await?;
+        assert_eq!(sql(&mut client, "SELECT n FROM Items").await?, ["1"]);
+        Ok(())
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.cascade.parents", "defra.pg_compat.signed_literals")]
+fn delete_refuses_unrepresentable_integer_filters() {
+    testo::action::execute::<State, DeleteRange, DeleteRange>(
+        State::default(),
+        &[ActionInstance::Sync(DeleteRange)],
+    );
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
 struct Execute;
 
 impl Action for Execute {

@@ -426,6 +426,17 @@ pub struct PushLogBroadcast {
     )]
     pub source_peer_id: Option<String>,
 
+    /// Public key `SourcePeerID` names. A hybrid peer id is a digest, so a
+    /// relayed origin signature cannot be checked from the peer id alone.
+    /// Older readers ignore this field and older payloads decode with `None`.
+    #[serde(
+        rename = "SourcePublicKey",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "optional_bytes"
+    )]
+    pub source_public_key: Option<Vec<u8>>,
+
     /// Signature by `SourcePeerID` over the canonical broadcast with this
     /// field absent. Relays preserve the envelope, allowing receivers to
     /// authenticate the original publisher independently from the connected
@@ -483,6 +494,7 @@ impl From<LegacyPostcardPushLogBroadcast> for PushLogBroadcast {
             creator: value.creator,
             block: value.block,
             source_peer_id: None,
+            source_public_key: None,
             origin_signature: None,
             authenticated_source_peer_id: None,
             authenticated_origin_peer_id: None,
@@ -591,6 +603,7 @@ impl PushLogBroadcast {
             creator,
             block,
             source_peer_id: None,
+            source_public_key: None,
             origin_signature: None,
             authenticated_source_peer_id: None,
             authenticated_origin_peer_id: None,
@@ -610,6 +623,7 @@ impl PushLogBroadcast {
             // is the origin hint; a pinc receiver replaces it with the
             // publisher pinc verified unless an origin signature names another.
             source_peer_id: (!req.sender_id.is_empty()).then(|| req.sender_id.clone()),
+            source_public_key: (!req.pubkey.is_empty()).then(|| req.pubkey.clone()),
             origin_signature: None,
             authenticated_source_peer_id: None,
             authenticated_origin_peer_id: None,
@@ -628,6 +642,13 @@ impl PushLogBroadcast {
         unsigned.authenticated_origin_peer_id = None;
         unsigned.received_origin_signing_bytes = None;
         Ok(defra_core::cbor::to_vec(&unsigned)?)
+    }
+
+    /// Drop the cached unsigned CBOR copy once the origin signature has been
+    /// verified. Parking keeps the verified hint without retaining a second
+    /// full payload buffer.
+    pub(crate) fn clear_received_origin_signing_bytes(&mut self) {
+        self.received_origin_signing_bytes = None;
     }
 
     /// Record provider identity authenticated by transport ingress.
@@ -825,10 +846,14 @@ mod tests {
             Bytes::from_static(&[4, 5, 6]),
         );
         broadcast.source_peer_id = Some("origin-peer".to_string());
+        broadcast.source_public_key = Some(vec![9, 8, 7]);
         let unsigned = broadcast.origin_signing_bytes().unwrap();
         broadcast.origin_signature = Some(vec![7; 64]);
 
         assert_eq!(broadcast.origin_signing_bytes().unwrap(), unsigned);
+        broadcast.source_public_key.as_mut().unwrap()[0] ^= 1;
+        assert_ne!(broadcast.origin_signing_bytes().unwrap(), unsigned);
+        broadcast.source_public_key = Some(vec![9, 8, 7]);
         broadcast.doc_id.push_str("-tampered");
         assert_ne!(broadcast.origin_signing_bytes().unwrap(), unsigned);
     }

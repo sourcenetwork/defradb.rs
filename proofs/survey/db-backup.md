@@ -1,40 +1,32 @@
 # Survey: `crates/database/db (backup)/`
 
-> **Now a module, not a crate.** `db-backup` was folded into `db` as `crates/database/db/src/backup/`. The slice below is unchanged; only its location moved.
+> **Now a module, not a crate.** `db-backup` was folded into `db` as `crates/database/db/src/backup/`.
 
 ## Purpose
-Database export/import (backup) for DefraDB, extracted from `db` (#669 decomposition).
-Public API: `export_database` (serialize collections to JSON), `import_database`
-(load JSON into the DB, returns `ImportStats`). Plus reusable helpers:
-`classify_schema_fields`, `compute_doc_id_new`, `json_to_graphql_input`.
+Block backups (#3293): a backup is a framed, zstd-compressed CAR of every block a
+node's documents are made of, plus state records. Public API: `export_backup` /
+`export_backup_as` (`car_export`), `import_backup` / `import_backup_as`
+(`car_import`, which return a `BackupUpload` the caller pushes the file into),
+`Verifier` and `Inspector` (`car_check`), and `print_dump`. The JSON
+export and import Go wrote are gone.
 
 ## Responsibilities
-- Export: query each collection via the GraphQL runner, flatten relation fields to
-  `_fooID` FKs, compute a fresh content-addressed `_docIDNew`, remap cross-doc FKs to
-  the new IDs, recompute IDs, emit JSON (sorted by collection_id for Go parity).
-- Import: parse JSON, validate field names, strip+defer self-ref FKs, create docs via
-  `AutoCommitMutator`, then patch self-ref FKs with a follow-up update.
+- Export: read one snapshot, refuse pruned history, write the header, definitions,
+  state records, lens blocks, each document's whole history, collection blocks,
+  relationships and the trailer, in restore order.
+- Import: authorize (`backup/access.rs`), read the file as it arrives through
+  `car::ArchiveReader`, check each block's CID and signature, restore definitions,
+  policies, versions and lenses, store each document's blocks and merge its heads
+  through the merge handler in file order, install relationships, and record the
+  trailer CID.
 
 ## State machines
-None explicit. The only multi-step protocol is the export's three-phase pipeline
-(Phase 1 compute initial `_docIDNew` -> Phase 2 single-pass FK remap + recompute ->
-Phase 3 emit). It is a deterministic batch transform, not a concurrent/lifecycle FSM.
-Import is sequential create-then-update per doc; no concurrency, no retries.
+The import's `Restore` walks Header -> Prelude -> Lenses -> Body; a re-run skips
+blocks already merged and a recorded backup whole.
 
-## Candidates
-
-| name | kind | property | already-modeled | priority |
-|------|------|----------|-----------------|----------|
-| export FK-remap determinism | Lean | Phase-2's single pass over collections (CID-sorted) yields the same `_docIDNew` map regardless of collection order, and is a true fixpoint (no doc needs a second remap pass) | no | low |
-| docID content-addressing | Lean | `compute_doc_id_new` is a pure function of field values (FK-excluded, null-stripped) — same content => same ID; covered generically by content-addressing/CID work elsewhere | partial (CID/content-addressing themes already appear in convergence/integrity slices) | low |
-
-## Verdict
-**Plumbing, not model-worthy.** This crate is JSON (de)serialization, schema-field
-classification, and GraphQL-input string building — glue with no concurrency, no
-replication, no access-control, no liveness. Integration tests (`--test backup`:
-restore/dump/purge) cover behavior; Go-parity is the real spec. The one faintly
-interesting property (export's single-pass FK-remap actually reaching a correct
-fixpoint across collection ordering) is a low-priority determinism nicety, easily
-guarded by a property test against the existing backup suite rather than a Lean proof.
-`compute_doc_id_new` content-addressing is just a thin wrapper over `Document`'s ID
-generation, which lives (and would be modeled) in the document/CID layer, not here.
+## Models
+`BackupAccess.tla` (who may export or import), `BackupSnapshot.tla`,
+`BackupRestoreOrder.tla`, `BackupRestoreResume.tla`, `BackupIncremental.tla`,
+`CarSection.lean`, `BackupFrames.lean`, `BackupRecordKind.lean` and
+`Cid/SignedGenesis.lean` (`restore_keeps_the_creators_id`); registry entries in
+`proofs/src/registry/car_block_backup.rs` and `backup_access.rs`.

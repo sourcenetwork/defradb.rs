@@ -112,7 +112,7 @@ fn an_index_is_created_listed_and_deleted() {
 }
 
 #[test]
-fn an_exported_backup_imports_into_another_node() {
+fn an_export_writes_a_block_backup_in_the_only_format() {
     let source = development_node();
     add_collection(source, "type User { name: String }");
     query(
@@ -121,26 +121,32 @@ fn an_exported_backup_imports_into_another_node() {
     );
 
     let directory = tempfile::tempdir().unwrap();
-    let file = directory.path().join("backup.json");
+    let file = directory.path().join("backup.car");
     let path = cstr(&file.to_string_lossy());
+    let car = cstr("car");
     ok(unsafe {
-        crate::backup::defra_backup_export(source, path.as_ptr(), ptr::null(), ptr::null(), 1, 0)
+        crate::backup::defra_backup_export(source, path.as_ptr(), ptr::null(), car.as_ptr(), 0, 0)
     });
-    let exported: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(exported["User"].as_array().unwrap().len(), 2);
-
-    let target = development_node();
-    add_collection(target, "type User { name: String }");
-    ok(unsafe { crate::backup::defra_backup_import(target, path.as_ptr(), 0) });
-    let names = query(target, "{ User(order: {name: ASC}) { name } }");
-    assert_eq!(names["data"]["User"], json!([{"name": "A"}, {"name": "B"}]));
+    assert_eq!(
+        crate::test_support::backup_collections(&file),
+        [("User".to_string(), 2)]
+    );
 
     let xml = cstr("xml");
+    let refused = directory.path().join("refused.car");
+    let refused_path = cstr(&refused.to_string_lossy());
     err(unsafe {
-        crate::backup::defra_backup_export(source, path.as_ptr(), ptr::null(), xml.as_ptr(), 0, 0)
+        crate::backup::defra_backup_export(
+            source,
+            refused_path.as_ptr(),
+            ptr::null(),
+            xml.as_ptr(),
+            0,
+            0,
+        )
     });
+    assert!(!refused.exists());
     close(source);
-    close(target);
 }
 
 #[test]
