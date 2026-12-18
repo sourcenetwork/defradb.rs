@@ -129,6 +129,23 @@ fn deleting_a_staged_downsample_stops_checking_source_writes() {
 
 #[test]
 #[mantra_macros::req_test("defra.view.atomic_materialization.downsample_lifecycle")]
+fn deleting_a_renamed_staged_downsample_stops_checking_source_writes() {
+    let mut actions = begin(false);
+    actions.push(patch(r#"[{"op":"replace","path":"/Rollup/IsPlaceholder","value":true}]"#).into());
+    actions.push(
+        patch(
+            r#"[{"op":"replace","path":"/Rollup/Name","value":"Shifted"},{"op":"replace","path":"/Rollup/IsPlaceholder","value":false}]"#,
+        )
+        .into(),
+    );
+    actions.push(patch(r#"[{"op":"remove","path":"/Rollup"}]"#).into());
+    actions.push(sample(Some(0)).into());
+    actions.push(update(json!({"value": 9})).into());
+    run(integration_test::scenario_id!(), actions, 9);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.downsample_lifecycle")]
 fn deactivating_a_staged_downsample_stops_checking_source_writes() {
     let mut actions = begin(false);
     actions.push(patch(r#"[{"op":"replace","path":"/Rollup/IsActive","value":false}]"#).into());

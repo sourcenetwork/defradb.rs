@@ -826,7 +826,7 @@ impl DeleteCatalog for DbTxn {
 
     fn stage(&self, id: &str, removed_name: Option<&str>, head: Option<(cid::Cid, u64)>) {
         if let Some(name) = removed_name {
-            self.forget_collection(name);
+            self.forget_collection(name, id);
         }
         if let Some((cid, height)) = head {
             self.stage_schema_head(id, cid, height);

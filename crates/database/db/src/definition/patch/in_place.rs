@@ -124,7 +124,7 @@ impl crate::database::DB {
             if txn.is_explicit() {
                 match &cached_collection {
                     Some(collection) => txn.cache_collection(collection.clone()),
-                    None => txn.forget_collection(actual_name),
+                    None => txn.forget_collection(actual_name, &new_schema.collection_id),
                 }
             }
             let collections = std::sync::Arc::clone(&self.collections);

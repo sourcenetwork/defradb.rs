@@ -1331,9 +1331,11 @@ impl DbTxn {
         self.catalog.uncache(name);
     }
 
-    /// Forget a collection that the transaction deleted or deactivated.
-    pub(crate) fn forget_collection(&self, name: &str) {
-        self.catalog.remove(name);
+    /// Forget a collection that the transaction deleted or deactivated. `name`
+    /// is its registered lookup name, while `collection_id` is its identity,
+    /// which a rename does not change.
+    pub(crate) fn forget_collection(&self, name: &str, collection_id: &str) {
+        self.catalog.remove(name, collection_id);
     }
 
     /// Invalidate cached definitions while retaining live staged creations.

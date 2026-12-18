@@ -250,7 +250,7 @@ impl DbTransactionRegistry {
                 let name_key = storage::keys::systemstore::CollectionNameKey::new(&target.name);
                 if was_active {
                     systemstore.delete(&name_key.bytes()).await?;
-                    txn.forget_collection(&target.name);
+                    txn.forget_collection(&target.name, &target.collection_id);
                 }
                 drop(systemstore);
 

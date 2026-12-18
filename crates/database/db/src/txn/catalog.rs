@@ -165,12 +165,14 @@ impl Catalog {
     }
 
     /// Forgets a collection the transaction deleted, including its staged
-    /// created downsample.
-    pub(super) fn remove(&self, name: &str) {
+    /// created downsample. The cached entry is keyed by the registered `name`,
+    /// while the staged downsample is keyed by the collection identity, since
+    /// a rename changes the definition's name.
+    pub(super) fn remove(&self, name: &str, collection_id: &str) {
         self.update(|collections| {
             collections.cache.remove(name);
             if let Some(downsamples) = collections.created_downsamples.as_mut() {
-                Arc::make_mut(downsamples).retain(|_, collection| collection.name() != name);
+                Arc::make_mut(downsamples).remove(collection_id);
                 if downsamples.is_empty() {
                     collections.created_downsamples = None;
                 }
@@ -401,7 +403,7 @@ mod tests {
         let snapshot = catalog.snapshot();
         let changes: [CatalogChange; 7] = [
             |catalog| catalog.add(collection("users")),
-            |catalog| catalog.remove("users"),
+            |catalog| catalog.remove("users", "users"),
             |catalog| catalog.populate(vec![("books".into(), collection("books"))]),
             |catalog| catalog.mark_created(&collection("books")),
             |catalog| catalog.pin(collection("books")),
@@ -430,7 +432,7 @@ mod tests {
         );
         second.mark_created(&collection("users"));
         assert!(first.was_created("users"));
-        first.remove("users");
+        first.remove("users", "users");
         assert!(second.get("users").is_none());
         assert!(
             second.was_created("users"),
@@ -450,7 +452,7 @@ mod tests {
         let mut names = catalog.names();
         names.sort();
         assert_eq!(names, ["a", "b"]);
-        catalog.remove("a");
+        catalog.remove("a", "a");
         assert!(!catalog.is_fully_populated());
     }
 
@@ -461,7 +463,7 @@ mod tests {
         let snapshot = catalog.snapshot();
         catalog.add(collection("undone"));
         catalog.mark_created(&collection("undone"));
-        catalog.remove("kept");
+        catalog.remove("kept", "kept");
         catalog.restore(snapshot);
         assert!(catalog.get("kept").is_some());
         assert!(catalog.get("undone").is_none());
@@ -563,10 +565,42 @@ mod tests {
             "uncaching a collection keeps its staged downsample"
         );
 
-        catalog.remove("rollup");
+        catalog.remove("rollup", "rollup");
         assert!(
             catalog.created_downsamples().is_empty(),
             "a deleted collection is no longer a staged downsample"
+        );
+    }
+
+    #[test]
+    fn removing_a_renamed_created_downsample_forgets_it() {
+        let catalog = Catalog::new();
+        let rollup = Collection::new(downsample("rollup"), crdt::Crdts::default());
+        catalog.add(rollup.clone());
+        catalog.mark_created(&rollup);
+
+        let renamed = Collection::new(
+            CollectionVersion {
+                name: "shifted".into(),
+                ..downsample("rollup")
+            },
+            crdt::Crdts::default(),
+        );
+        catalog.add_named("rollup", renamed);
+        assert_eq!(
+            catalog
+                .created_downsamples()
+                .iter()
+                .map(|collection| collection.name())
+                .collect::<Vec<_>>(),
+            ["shifted"],
+            "the staged downsample follows the renamed definition"
+        );
+
+        catalog.remove("rollup", "rollup");
+        assert!(
+            catalog.created_downsamples().is_empty(),
+            "deleting by registered name forgets the renamed staged downsample"
         );
     }
 }
