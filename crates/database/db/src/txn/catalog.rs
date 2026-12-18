@@ -575,14 +575,18 @@ mod tests {
     #[test]
     fn removing_a_renamed_created_downsample_forgets_it() {
         let catalog = Catalog::new();
-        let rollup = Collection::new(downsample("rollup"), crdt::Crdts::default());
+        let rollup_schema = CollectionVersion {
+            collection_id: "col-rollup".into(),
+            ..downsample("rollup")
+        };
+        let rollup = Collection::new(rollup_schema.clone(), crdt::Crdts::default());
         catalog.add(rollup.clone());
         catalog.mark_created(&rollup);
 
         let renamed = Collection::new(
             CollectionVersion {
                 name: "shifted".into(),
-                ..downsample("rollup")
+                ..rollup_schema
             },
             crdt::Crdts::default(),
         );
@@ -597,7 +601,11 @@ mod tests {
             "the staged downsample follows the renamed definition"
         );
 
-        catalog.remove("rollup", "rollup");
+        catalog.remove("rollup", "col-rollup");
+        assert!(
+            catalog.get("rollup").is_none(),
+            "deleting by registered name removes the cached collection"
+        );
         assert!(
             catalog.created_downsamples().is_empty(),
             "deleting by registered name forgets the renamed staged downsample"
