@@ -669,8 +669,13 @@ TransientReplayFail(s, v) ==
   /\ IF ReplayFailurePolicy = "DropOnTransient"
      THEN /\ parkedHints' = parkedHints \ {<<s, v>>}
           /\ parkedOrder' = SelectSeq(parkedOrder, LAMBDA r : r # <<s, v>>)
+     \* Retain re-parks the hint with its original expiry and byte charge; it
+     \* re-enters at the tail of the arrival order, as Rust's requeue_retained
+     \* appends to the parked table.
      ELSE /\ parkedHints' = parkedHints
-          /\ parkedOrder' = parkedOrder
+          /\ parkedOrder' = Append(
+               SelectSeq(parkedOrder, LAMBDA r : r # <<s, v>>),
+               <<s, v>>)
   /\ UNCHANGED <<localV, dirty, payloadLedger, inflight, pending, originBound,
                  qualifiedOffers, qualifiedProvider, serveAuth, serveScopes,
                  flights, drained, ready, mergeFlights, terminalFlights,
