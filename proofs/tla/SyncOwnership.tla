@@ -181,7 +181,7 @@ VARIABLES
   downV,         \* [Scopes -> 0..MaxV], the head the hub's downstream replicator holds
   handoff,       \* SUBSET Scopes, committed heads whose markers are not registered yet
   senderUp,      \* BOOLEAN, the sender's P2P still registers markers
-  parked,        \* SUBSET Roots, relayed hints waiting for their origin's route (volatile)
+  parkedHints,   \* SUBSET Roots, relayed hints waiting for their origin's route (volatile)
   originConnected, \* SUBSET Scopes, origins with a currently live transport route
   originEverRoutable, \* SUBSET Scopes, origins that have had a route since startup
   unroutableHints \* SUBSET Roots, hints that arrived while their origin had no route
@@ -191,13 +191,13 @@ fwdVars == <<fwdDue, fwdDirty, downV>>
 
 \* The parking state and the transcript of hints that arrived without a route,
 \* grouped so every action that does not touch parking leaves them alone.
-hintVars == <<parked, originConnected, originEverRoutable, unroutableHints>>
+hintVars == <<parkedHints, originConnected, originEverRoutable, unroutableHints>>
 
 vars == <<localV, dirty, payloadLedger, inflight, pending, originBound, qualifiedOffers, qualifiedProvider,
           serveAuth, serveScopes,
           flights, drained, ready, mergeFlights, terminalFlights, fetchExhausted,
           lostCompletions, mergedV, crashed, fwdDue, fwdDirty, downV, handoff, senderUp,
-          parked, originConnected, originEverRoutable, unroutableHints>>
+          parkedHints, originConnected, originEverRoutable, unroutableHints>>
 
 \* The sender's commit-to-marker handoff; every receiver action leaves it as is.
 senderVars == <<handoff, senderUp>>
@@ -232,8 +232,8 @@ TypeOK ==
   /\ downV \in [Scopes -> 0..MaxV]
   /\ handoff \subseteq Scopes
   /\ senderUp \in BOOLEAN
-  /\ parked \subseteq Roots
-  /\ Cardinality(parked) <= Cap
+  /\ parkedHints \subseteq Roots
+  /\ Cardinality(parkedHints) <= Cap
   /\ originConnected \subseteq Scopes
   /\ originEverRoutable \subseteq Scopes
   /\ originConnected \subseteq originEverRoutable
@@ -268,7 +268,7 @@ Init ==
   /\ handoff = {}
   /\ senderUp = TRUE
   \* Nobody parked anything yet.
-  /\ parked = {}
+  /\ parkedHints = {}
   \* An unreachable-origin run starts disconnected; every other mode has a
   \* live route from the start.
   /\ originConnected = IF ProviderMode = "OriginUnroutable" THEN {} ELSE Scopes
@@ -541,7 +541,7 @@ ProcessRegister(s, v) ==
 \* Oldest parked hint: the lowest head version, matching the queue front that
 \* parked_hints.rs evicts first.
 OldestParked ==
-  CHOOSE r \in parked : \A q \in parked : r[2] <= q[2]
+  CHOOSE r \in parkedHints : \A q \in parkedHints : r[2] <= q[2]
 
 \* A relayed hint whose authenticated origin has no transport route is parked
 \* in volatile receiver memory, not registered durably. Rust:
@@ -562,10 +562,10 @@ ParkHint(s, v) ==
   \* An evicted hint leaves the arrival transcript too: bounded eviction is
   \* the documented loss, not a silent forget.
   /\ LET r == <<s, v>>
-         over == Cardinality(parked) >= Cap
+         over == Cardinality(parkedHints) >= Cap
          evicted == IF over THEN {OldestParked} ELSE {}
-         kept == parked \ evicted
-     IN /\ parked' = kept \cup {r}
+         kept == parkedHints \ evicted
+     IN /\ parkedHints' = kept \cup {r}
         /\ unroutableHints' = (unroutableHints \ evicted) \cup {r}
   \* The hint leaves the sender's in-flight set while parked. DropOnConnect
   \* is the buggy alternative: it has no durable record and drops the hint
@@ -591,9 +591,9 @@ ConnectOrigin(s) ==
   \* Green keeps parked hints for replay. Red DropOnConnect forgets every
   \* hint parked for this scope as the connect handler drains, without a
   \* durable want, a sender acknowledgement or a grant change.
-  /\ parked' = IF HintPolicy = "DropOnConnect"
-                THEN {r \in parked : r[1] # s}
-                ELSE parked
+  /\ parkedHints' = IF HintPolicy = "DropOnConnect"
+                THEN {r \in parkedHints : r[1] # s}
+                ELSE parkedHints
   /\ UNCHANGED <<localV, dirty, payloadLedger, inflight, pending, originBound, qualifiedOffers, qualifiedProvider, serveAuth, serveScopes, flights, drained, ready, mergeFlights, terminalFlights, fetchExhausted, lostCompletions, mergedV, crashed, unroutableHints, fwdVars>>
   /\ UNCHANGED senderVars
 
@@ -608,7 +608,7 @@ OriginConnect(s, v) ==
   /\ HintPolicy = "ParkUntilRoutable"
   /\ mergedV[s] < v
   /\ s \in originConnected
-  /\ <<s, v>> \in parked
+  /\ <<s, v>> \in parkedHints
   /\ LET covered == <<s, v>> \in pending
          superseded == Supersedes(s, v)
          retired == IF PendingMode = "ScopeCurrent" THEN superseded ELSE {}
@@ -625,7 +625,7 @@ OriginConnect(s, v) ==
         /\ mergeFlights' = [r \in Roots |-> IF r \in retired THEN 0 ELSE mergeFlights[r]]
         /\ terminalFlights' = [r \in Roots |-> IF r \in retired THEN 0 ELSE terminalFlights[r]]
         /\ lostCompletions' = lostCompletions \ retired
-  /\ parked' = parked \ {<<s, v>>}
+  /\ parkedHints' = parkedHints \ {<<s, v>>}
   /\ inflight' = inflight
   \* No sender dirty marker is cleared and no CAR grant is withdrawn here:
   \* collection-topic gossip has no acknowledgement, and ProcessRegister
@@ -1005,7 +1005,7 @@ Crash ==
   \* memory, so a restart forgets both; originEverRoutable records origins
   \* that were reachable before the restart so durable wants stay valid as
   \* the route re-establishes.
-  /\ parked' = {}
+  /\ parkedHints' = {}
   /\ originConnected' = {}
   \* Reachability history is monotone across a crash: a durable want for an
   \* origin that was routable before the restart stays valid.
@@ -1224,7 +1224,7 @@ INV_PendingHasRoutableProvider ==
 INV_UnroutableHintOwned ==
   \A r \in unroutableHints :
     \/ mergedV[r[1]] >= r[2]
-    \/ r \in parked
+    \/ r \in parkedHints
     \/ r \in inflight
     \/ r \in pending
     \/ \E q \in pending : q[1] = r[1] /\ q[2] > r[2]
