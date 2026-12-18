@@ -16,7 +16,7 @@ use p2p::access::ReplicatorRegistry;
 use p2p::error::{Error, Result};
 use p2p::message::{
     BranchableSyncReply, BranchableSyncRequest, CarFetchRequest, DocSyncReply, DocSyncRequest,
-    ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
+    HeldCids, ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
     PushLogReply, PushLogRequest, PushSEArtifactsRequest, QuerySEArtifactsReply,
     QuerySEArtifactsRequest,
 };
@@ -725,8 +725,11 @@ impl P2PTransport for PincTransport {
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
     ) -> Result<QueryId> {
-        self.sync(car_request(root, missing, None, Vec::new()), providers)
-            .await
+        self.sync(
+            car_request(root, missing, None, HeldCids::default()),
+            providers,
+        )
+        .await
     }
 
     async fn sync_blocks_within(
@@ -735,13 +738,10 @@ impl P2PTransport for PincTransport {
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
         max_depth: u32,
-        haves: Vec<Cid>,
+        held: HeldCids,
     ) -> Result<QueryId> {
-        self.sync(
-            car_request(root, missing, Some(max_depth), haves),
-            providers,
-        )
-        .await
+        self.sync(car_request(root, missing, Some(max_depth), held), providers)
+            .await
     }
 
     async fn cancel_sync(&self, query_id: QueryId) -> Result<bool> {
@@ -819,7 +819,7 @@ fn car_request(
     root: Cid,
     missing: Vec<Cid>,
     max_depth: Option<u32>,
-    haves: Vec<Cid>,
+    held: HeldCids,
 ) -> CarFetchRequest {
     if missing.is_empty() {
         CarFetchRequest::full_dag(root)
@@ -828,7 +828,7 @@ fn car_request(
             max_depth,
             ..CarFetchRequest::selective_dag(root, missing)
         }
-        .with_haves(haves)
+        .with_held(held)
     }
 }
 
