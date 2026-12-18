@@ -21,6 +21,19 @@ fn in_flight_single_flight_suppression_replies_with_backpressure() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.document.block_priority_reserved")]
+fn a_reserved_priority_is_a_permanent_arrival_refusal() {
+    let error = crate::error::Error::UnadvanceablePriority;
+    assert!(error.is_arrival_refusal());
+    let reply = build_pushlog_reply("message", &Err(error), true);
+    assert_eq!(reply.retry_after_ms, None);
+    assert_eq!(
+        reply.err_message.as_deref(),
+        Some("block priority u64::MAX has no successor")
+    );
+}
+
+#[test]
 fn pending_durability_does_not_pause_the_peer() {
     let result = Err(crate::error::Error::PushLogNotDurable { cid: "head".into() });
     let reply = build_pushlog_reply("message", &result, true);

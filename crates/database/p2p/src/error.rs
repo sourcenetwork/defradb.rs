@@ -442,11 +442,13 @@ impl Error {
         )
     }
 
-    /// Returns true for a push refused for good as it arrived: its sender is
-    /// answered and the refusal counted where it happens, so it is not a
-    /// fault.
+    /// A permanent refusal of the incoming head is reported to its sender,
+    /// not logged as a fault of the receiving node.
     pub fn is_arrival_refusal(&self) -> bool {
-        matches!(self, Error::UnsignedDocumentRefused { .. })
+        matches!(
+            self,
+            Error::UnsignedDocumentRefused { .. } | Error::UnadvanceablePriority
+        )
     }
 
     /// Reply text for hub-side backpressure rejections (rate limit or

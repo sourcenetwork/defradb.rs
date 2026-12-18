@@ -378,6 +378,12 @@ where
 
         let announced_block_kind = announced_block_kind(&msg.block);
         let head_priority = announced_block_kind.priority();
+        // Refusing a reserved priority needs neither capacity bookkeeping
+        // nor a content hash. No bytes are accepted on this path.
+        if head_priority == Some(u64::MAX) {
+            tracing::debug!(claimed_cid = %cid, "Refused pushed head with reserved priority");
+            return Err(Error::UnadvanceablePriority);
+        }
         // An already owned head, one taking over its scope's slot, or one
         // that fits in the durable store alone need not compete for a new
         // resident slot. For other pushes at capacity, either the resident
@@ -412,11 +418,6 @@ where
             return Err(p2p_err);
         }
 
-        // A head with no successor can never pass merge validation. Refuse
-        // it before acknowledging ownership or fetching missing children.
-        if head_priority == Some(u64::MAX) {
-            return Err(Error::UnadvanceablePriority);
-        }
         // An unrelated unreadable root must not veto a retained head's
         // registration attempt. Only the store can confirm its paid slot.
         // A confirmed waiter still follows the live path below.
@@ -1215,6 +1216,50 @@ pub(super) mod tests {
         );
         assert!(!manager.blockstore.has(&root).await.unwrap());
         assert_eq!(manager.pending_dag_count(), 0);
+    }
+
+    #[nuclei::test]
+    #[mantra_macros::req_test("defra.document.block_priority_reserved")]
+    async fn a_reserved_head_does_not_evict_expired_pending_work() {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let peer_state = Arc::new(PeerStateTracker::new());
+        let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+        let (old, bytes) = composite_with_priority(1, "old");
+        manager
+            .process_pushlog(
+                &make_broadcast("doc123", old, bytes, "collection1"),
+                Some("peer-1"),
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        // Model an unacknowledged registration already past its TTL.
+        manager.pending_dags.update(|pending| {
+            let dag = pending.get_mut(&old).unwrap();
+            dag.is_recovery_registered = false;
+            dag.inserted_at =
+                web_time::Instant::now() - manager.pending_dag_ttl - Duration::from_secs(1);
+        });
+
+        let (reserved, bytes) = composite_with_priority(u64::MAX, "new");
+        let result = manager
+            .process_pushlog(
+                &make_broadcast("doc456", reserved, bytes, "collection1"),
+                Some("peer-2"),
+                false,
+                None,
+            )
+            .await;
+        assert!(matches!(result, Err(Error::UnadvanceablePriority)));
+        assert_eq!(manager.pending_dag_cids(), [old]);
+        assert_eq!(manager.diagnostics().snapshot().pending_dag_expired, 0);
+
+        // The same entry really is evicted by the next capacity check.
+        assert!(manager.can_process_pushlog(&reserved));
+        assert!(manager.pending_dag_cids().is_empty());
+        assert_eq!(manager.diagnostics().snapshot().pending_dag_expired, 1);
     }
 
     /// A head retires its scope's current head only when it links it as a

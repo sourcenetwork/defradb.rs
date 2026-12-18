@@ -179,6 +179,16 @@ fn capture_users() -> Actions {
 #[test]
 #[mantra_macros::req_test("defra.document.block_priority_reserved")]
 fn a_reserved_priority_push_is_refused_before_fetch() {
+    reserved_priority_push(integration_test::scenario_id!(), false);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.block_priority_reserved", "defra.p2p.cid_check")]
+fn a_reserved_priority_push_precedes_cid_verification() {
+    reserved_priority_push(integration_test::scenario_id!(), true);
+}
+
+fn reserved_priority_push(id: &'static str, mismatch_cid: bool) {
     let mut actions = node("db0");
     actions.extend([
         capture_users(),
@@ -188,6 +198,7 @@ fn a_reserved_priority_push_is_refused_before_fetch() {
             version_id: Text::reference("version"),
             fields: user_fields("Refused", 1),
             priority: Some(u64::MAX),
+            mismatch_cid,
             expect_root_absent: true,
             expected_error: Some("block priority u64::MAX has no successor".into()),
             common: on("db0"),
@@ -209,7 +220,7 @@ fn a_reserved_priority_push_is_refused_before_fetch() {
         .into(),
     ]);
     TestCase {
-        id: integration_test::scenario_id!(),
+        id,
         actions: actions.into_iter().map(Into::into).collect(),
         client_types: Some(&[ClientType::InProcess]),
         ..Default::default()
