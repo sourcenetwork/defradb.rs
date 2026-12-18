@@ -438,6 +438,9 @@ fn the_backstops_refusal_is_the_walks() {
     assert_eq!(backstop.message, walk.message);
     assert_eq!(backstop.is_invalid_request(), walk.is_invalid_request());
     assert_eq!(backstop.code(), walk.code());
+    assert_eq!(walk.code(), None);
+    assert!(backstop.is_access_refused());
+    assert!(walk.is_access_refused());
     assert!(backstop
         .message
         .starts_with("not authorized to perform operation"));

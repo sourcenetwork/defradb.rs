@@ -546,6 +546,21 @@ impl NodeBuilder {
         self
     }
 
+    /// Hold every backup export's check at `gate` before each document, and
+    /// tell it when each export's task ends, so a test can watch an export
+    /// whose caller went away stop.
+    pub fn with_backup_export_gate(mut self, gate: Arc<dyn db::backup::ExportGate>) -> Self {
+        self.config.backup_export_gate = Some(crate::BackupExportGateHandle(gate));
+        self
+    }
+
+    /// Back the store up into `dir` when asked (`defra.backup.store`). A
+    /// node with a store on disk built without one refuses store backups.
+    pub fn with_backup_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config.backup_dir = Some(dir.into());
+        self
+    }
+
     /// Indexes at most `docs` documents per backfill transaction.
     pub fn with_backfill_batch_docs(mut self, docs: usize) -> Self {
         self.config.backfill_batch_docs = Some(docs.max(1));
@@ -932,6 +947,7 @@ impl NodeBuilder {
                 address: http_cfg.address,
                 request_timeout: crate::timeout_secs(http_cfg.request_timeout),
                 commit_timeout_ms: crate::timeout_millis(http_cfg.commit_timeout),
+                max_backup_size: http_cfg.max_backup_size,
                 query_limits,
                 no_signing: identity_only,
                 ..Default::default()
@@ -947,7 +963,6 @@ impl NodeBuilder {
             .with_pool(node.pool.clone())
             .with_client_arc(Arc::new(db::DbClient::new(
                 Arc::clone(&node.txn_registry),
-                node.runner.clone(),
                 Arc::clone(&node.document_acp),
                 query_limits,
             )));

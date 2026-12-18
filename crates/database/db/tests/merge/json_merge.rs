@@ -35,7 +35,7 @@ const NOTES_SDL: &str = r#"type Notes { meta: JSON @crdt(type: "json") }"#;
 struct Node {
     db: Arc<DB>,
     blocks: Arc<DefraBlockstore>,
-    handler: DbMergeHandler<DefraBlockstore>,
+    handler: DbMergeHandler,
     signing: SigningConfig,
 }
 

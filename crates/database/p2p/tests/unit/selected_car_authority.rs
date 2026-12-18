@@ -4,7 +4,7 @@ use defra_core::{Block, CompositeDeltaPayload, CrdtDelta, DAGLink, LwwDeltaPaylo
 async fn coordinator(
     store: Arc<RegolithStore>,
     transport: NoopTransport,
-) -> SyncCoordinator<TestBlockstore, NoopTransport> {
+) -> SyncCoordinator<NoopTransport> {
     let blockstore = Arc::new(DefraBlockstore::new(store.clone(), true));
     let (coordinator, _events) = SyncCoordinator::with_access_control_and_serve_gate(
         transport,

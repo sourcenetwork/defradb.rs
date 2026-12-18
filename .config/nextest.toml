@@ -35,7 +35,7 @@ filter = "(package(integration-test) & !binary(gen_scenarios)) | (package(defra-
 setup = "integration-binaries"
 
 [[profile.default.scripts]]
-filter = "package(integration-test) & binary(vera)"
+filter = "package(integration-test) & (binary(vera) | (binary(testo) & test(=backup::local_import::a_local_import_into_a_node_on_remote_document_acp_is_refused)))"
 setup = "vera-binary"
 
 [[profile.default.scripts]]

@@ -1,15 +1,13 @@
 //! Block signature verification for merge operations.
 
+use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::Block;
 
 use super::error::MergeError;
 use super::DbMergeHandler;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Verify block signature and return the verified creator identity.
     ///
     /// Returns:

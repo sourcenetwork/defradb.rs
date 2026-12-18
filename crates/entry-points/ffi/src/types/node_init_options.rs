@@ -369,6 +369,10 @@ pub struct NodeInitOptions {
     /// grants the new identity, and nobody once the identity is cleared. A
     /// grant already made stays with the identity it was made to.
     pub genesis_readers: *const c_char,
+    /// The directory store backups go into (`defra.backup.store`). Null or
+    /// empty leaves the node without store backups; a node whose store is in
+    /// memory has none either way.
+    pub backup_dir: *const c_char,
     /// The genesis block identifier of a Vera home whose trust root the
     /// `vera_home_` fields give, 32 bytes in hex (an `0x` prefix is allowed).
     /// A home finalizes every block with its epoch-0 ML-DSA-65 committee,
@@ -479,6 +483,7 @@ impl Default for NodeInitOptions {
             vera_deployment_id: ptr::null(),
             vera_worker_dir: ptr::null(),
             genesis_readers: ptr::null(),
+            backup_dir: ptr::null(),
             vera_home_genesis: ptr::null(),
             vera_home_epoch_length: ptr::null(),
             vera_home_historical_key: ptr::null(),

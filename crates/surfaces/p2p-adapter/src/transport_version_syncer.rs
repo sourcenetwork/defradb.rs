@@ -2,12 +2,12 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use blockstore::Blockstore;
+use blockstore::{Blockstore, DynBlockstore};
 use p2p::transport::PeerId;
 use p2p::P2PTransport;
 use rapidhash::{HashSetExt, RapidHashSet};
 
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use crate::{P2PError, P2PResult};
 
 /// Trait for syncing collection versions via a generic transport.
 #[async_trait]
@@ -24,20 +24,18 @@ pub trait TransportVersionSyncer: defra_core::thread_bounds::MaybeSendSync {
 /// A sync is storage work (block reads, merges, lens registrations): it runs
 /// on the database's worker pool, its requests to peers and its waits on the
 /// node's network edge (`db::DB::network`).
-pub struct DbTransportVersionSyncer<B, T>
+pub struct DbTransportVersionSyncer<T>
 where
-    B: Blockstore,
     T: P2PTransport,
 {
-    blockstore: Arc<B>,
-    merge_handler: Arc<db::merge::DbMergeHandler<B>>,
+    blockstore: Arc<DynBlockstore>,
+    merge_handler: Arc<db::merge::DbMergeHandler>,
     db: Arc<db::DB>,
     transport: T,
 }
 
-impl<B, T> Clone for DbTransportVersionSyncer<B, T>
+impl<T> Clone for DbTransportVersionSyncer<T>
 where
-    B: Blockstore,
     T: P2PTransport,
 {
     fn clone(&self) -> Self {
@@ -67,45 +65,49 @@ where
         .unwrap_or_else(|| Err(p2p::Error::Transport("the network is shutting down".into())))
 }
 
-impl<B, T> DbTransportVersionSyncer<B, T>
+impl<T> DbTransportVersionSyncer<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
-    pub fn new(
+    pub fn new<B>(
         blockstore: Arc<B>,
-        merge_handler: Arc<db::merge::DbMergeHandler<B>>,
+        merge_handler: Arc<db::merge::DbMergeHandler>,
         db: Arc<db::DB>,
         transport: T,
-    ) -> Self {
+    ) -> Self
+    where
+        B: Blockstore + 'static,
+    {
         Self {
-            blockstore,
+            blockstore: DynBlockstore::into_dyn_arc(blockstore),
             merge_handler,
             db,
             transport,
         }
     }
 
-    pub fn new_arc(
+    pub fn new_arc<B>(
         blockstore: Arc<B>,
-        merge_handler: Arc<db::merge::DbMergeHandler<B>>,
+        merge_handler: Arc<db::merge::DbMergeHandler>,
         db: Arc<db::DB>,
         transport: T,
-    ) -> Arc<dyn TransportVersionSyncer> {
+    ) -> Arc<dyn TransportVersionSyncer>
+    where
+        B: Blockstore + 'static,
+    {
         Arc::new(Self::new(blockstore, merge_handler, db, transport))
     }
 }
 
-async fn fetch_block<B, T>(
+async fn fetch_block<T>(
     target_cid: cid::Cid,
-    blockstore: &Arc<B>,
+    blockstore: &dyn Blockstore,
     network: &p2p::network::Network,
     transport: &T,
     peers: &[PeerId],
     timeout_secs: u64,
 ) -> P2PResult<bytes::Bytes>
 where
-    B: Blockstore,
     T: P2PTransport,
 {
     if let Ok(Some(data)) = blockstore.get(&target_cid).await {
@@ -130,15 +132,14 @@ where
     )))
 }
 
-async fn sync_lens<B, T>(
+async fn sync_lens<T>(
     transform_cid: &cid::Cid,
-    blockstore: &Arc<B>,
+    blockstore: &dyn Blockstore,
     transport: &T,
     db: &Arc<db::DB>,
     connected_peers: &[PeerId],
 ) -> P2PResult<()>
 where
-    B: Blockstore,
     T: P2PTransport,
 {
     use defra_core::{LensConfigBlock, LensModuleBlock, LensWasmBlock};
@@ -247,9 +248,8 @@ where
 }
 
 #[async_trait]
-impl<B, T> TransportVersionSyncer for DbTransportVersionSyncer<B, T>
+impl<T> TransportVersionSyncer for DbTransportVersionSyncer<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     async fn sync_versions(
@@ -267,9 +267,8 @@ where
     }
 }
 
-impl<B, T> DbTransportVersionSyncer<B, T>
+impl<T> DbTransportVersionSyncer<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     async fn sync(&self, version_ids: Vec<String>, connected_peers: Vec<PeerId>) -> P2PResult<()> {
@@ -413,7 +412,7 @@ where
 
             crate::schema_history::merge_schema_history(
                 version_cid,
-                self.blockstore.as_ref(),
+                self.blockstore.inner().as_ref(),
                 self.merge_handler.as_ref(),
             )
             .await?;
@@ -423,7 +422,7 @@ where
                     if let Some(ref transform_cid) = payload.query_transform {
                         if let Err(error) = sync_lens(
                             transform_cid,
-                            &self.blockstore,
+                            self.blockstore.inner().as_ref(),
                             &self.transport,
                             &self.db,
                             &connected_peers,

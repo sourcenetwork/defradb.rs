@@ -127,8 +127,10 @@ where
         replication_filter,
         index_build_gate,
         action_start_gate,
+        backup_export_gate,
         backfill_batch_docs,
         commit_gate,
+        backup_dir,
     } = config;
     let introspection_cache = introspection_cache.unwrap_or(true);
     #[cfg(not(feature = "p2p"))]
@@ -224,6 +226,9 @@ where
     if let Some(gate) = action_start_gate {
         db_options = db_options.with_action_start_gate(gate.0);
     }
+    if let Some(gate) = backup_export_gate {
+        db_options = db_options.with_backup_export_gate(gate.0);
+    }
     if let Some(docs) = backfill_batch_docs {
         db_options = db_options.with_backfill_batch_docs(docs);
     }
@@ -233,6 +238,22 @@ where
     if let Some(identity) = node_p2p_identity.as_ref() {
         db_options = db_options.with_node_identity_arc(identity.clone());
     }
+    // The database's own merges, a backup restore's among them, walk as far
+    // as the transport's.
+    #[cfg(feature = "p2p")]
+    if let TransportConfig::Pinc(pinc) = &transport {
+        db_options = db_options.with_max_merge_depth(pinc.max_merge_depth);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let backups = match persistence {
+            crate::Persistence::Persistent => storage::StoreBackups::on_disk(&store, backup_dir)?,
+            crate::Persistence::Memory => storage::StoreBackups::in_memory(),
+        };
+        db_options = db_options.with_store_backups(Arc::new(backups));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = backup_dir;
     let embedding_config = db_options.embedding_config();
     #[cfg(not(target_arch = "wasm32"))]
     let transaction_stats = storage::Store::transaction_stats_handle(store.as_ref());
@@ -499,6 +520,7 @@ where
         #[cfg(feature = "p2p")]
         if let Some(setup) = p2p_setup.as_mut() {
             kms.set_local_peer_id(setup.local_peer_id.clone());
+            database.set_peer_id(setup.local_peer_id.clone());
 
             // A Weak ref breaks the transport<->kms Arc cycle (transport holds
             // handler -> kms -> transports -> transport).

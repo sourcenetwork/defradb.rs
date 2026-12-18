@@ -84,7 +84,7 @@ Node options an embedder (`NodeBuilder`), a C caller (`NodeInitOptions`) and `de
 - **Parents:** ["defra.node_options"]
 - **Scenarios:** ["node::development::a_node_is_not_in_development_mode_by_default", "node_settings_tests::development_mode_is_off_unless_the_caller_turns_it_on"]
 
-Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The database reads it, so every client meets the same answer: the embedded node, its HTTP API, the CLI and FFI. A node out of development mode refuses a dump, a purge, a backup export or import, a lens module named by a file path on its disk, and a node access control purge; a client's own `--development` flag changes none of that. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
+Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The database reads it, so every client meets the same answer: the embedded node, its HTTP API, the CLI and FFI. A node out of development mode refuses a dump, a purge, a backup export or import, a store backup (the last three when node access control is off: `defra.backup.car.access`, `defra.backup.store.access`), a lens module named by a file path on its disk, and a node access control purge; a client's own `--development` flag changes none of that. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
 
 # `defra.node_options.development.dump`: Only a development node serves the dump
 
@@ -94,15 +94,6 @@ Development mode is off unless the node is started with it: `NodeBuilder::with_d
 A node in development mode lists its store's keys on `dump` (`GET /api/v0/debug/dump`, `defradb client dump`, `defra_print_dump`). A node out of development mode refuses it on every client with `dump is only available in development mode` (HTTP status 403). `defradb server-dump`, which reads a data directory no node serves, is not refused.
 
 This is an intentional divergence from Go, whose `PrintDump` is served on any node: Go only writes the store to its own log, while this dump hands the store's keys to the caller. testo cannot show it under go-http, because a Go node's dump returns no lines to the caller (`debug.dump` is an unsupported op on a Go node), so it is recorded here rather than in `.github/testo/divergences.txt`.
-
-# `defra.node_options.development.backup`: Only a development node exports or imports a backup
-
-- **Parents:** ["defra.node_options.development"]
-- **Scenarios:** ["node::development::a_development_node_exports_and_imports_a_backup", "node::development::a_node_out_of_development_mode_refuses_a_backup_export", "node::development::a_node_out_of_development_mode_refuses_a_backup_import"]
-
-A node in development mode exports its documents and imports a backup file. A node out of development mode refuses both on every client with `operation not permitted whilst development mode is disabled` (HTTP status 403) before it checks node access control, and an import it refuses writes no document.
-
-The refusal is the core's, so it comes after everything the surface checks first. Over HTTP the body is checked before the route calls the core: a malformed import body (not JSON, an empty object, a Go `filepath` request) is a 400 whatever the node's mode. With node access control on, a caller the node does not admit is refused with `not authorized to perform operation. Permission: read-document` for an export and `. Permission: update-document` for an import; the core checks development mode before that, so a node out of development mode answers 403 with the development refusal instead. An embedded node and the CLI call the core directly and meet the same order.
 
 # `defra.node_options.development.purge`: Only a development node purges its database
 

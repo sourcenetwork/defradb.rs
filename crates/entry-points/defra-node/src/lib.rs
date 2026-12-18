@@ -132,9 +132,12 @@ pub use config::PincConfig;
 #[cfg(feature = "p2p")]
 pub use config::SyncTuning;
 pub use config::{
-    ActionStartGateHandle, CommitGateHandle, DocumentAcpConfig, IndexBuildGateHandle, NodeConfig,
-    NodeSigning, Persistence, ReplicationFilterHandle, SigningKey, TransportConfig,
+    ActionStartGateHandle, BackupExportGateHandle, CommitGateHandle, DocumentAcpConfig,
+    IndexBuildGateHandle, NodeConfig, NodeSigning, Persistence, ReplicationFilterHandle,
+    SigningKey, TransportConfig,
 };
+/// The hook [`NodeBuilder::with_backup_export_gate`] takes.
+pub use db::backup::{ExportGate, ExportStep};
 /// The hook [`NodeBuilder::with_index_build_gate`] takes.
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
@@ -397,25 +400,14 @@ impl Node {
         self.execute_prepared_request(request, None).await
     }
 
-    async fn execute_prepared_request(
+    /// [`Self::execute_request`] in `txn_handle`, if given, as a request of
+    /// its own.
+    pub(crate) async fn execute_prepared_request(
         &self,
         request: QueryRequest,
         txn_handle: Option<TransactionHandle>,
     ) -> QueryResponse {
-        self.execute_admitted_request(request, txn_handle, Admit::Request)
-            .await
-    }
-
-    /// [`Self::execute_prepared_request`], admitted as `admit` says.
-    pub(crate) async fn execute_admitted_request(
-        &self,
-        request: QueryRequest,
-        txn_handle: Option<TransactionHandle>,
-        admit: Admit,
-    ) -> QueryResponse {
-        self.request_path()
-            .execute(request, txn_handle, admit)
-            .await
+        self.request_path().execute(request, txn_handle).await
     }
 
     /// This node's request path, borrowed.
@@ -426,21 +418,6 @@ impl Node {
             node_identity_did: self.node_identity_did.as_deref(),
             node_query_identity: self.node_query_identity.as_ref(),
             requests: self.network.as_ref().map(NodeEdge::requests),
-        }
-    }
-
-    /// This node's request path, owned, for work that outlives a borrow of
-    /// the node, such as a backup import's driver.
-    pub(crate) fn owned_request_path(&self) -> request_path::OwnedRequestPath {
-        request_path::OwnedRequestPath {
-            runner: Arc::clone(&self.runner),
-            node_signs: self.node_signs,
-            node_identity_did: self.node_identity_did.clone(),
-            node_query_identity: self.node_query_identity.clone(),
-            requests: self
-                .network
-                .as_ref()
-                .map(|network| network.requests().clone()),
         }
     }
 
@@ -455,20 +432,7 @@ impl Node {
         F: std::future::Future + defra_core::thread_bounds::MaybeSend + 'static,
         F::Output: defra_core::thread_bounds::MaybeSend + 'static,
     {
-        self.admitted(Admit::Request, work).await
-    }
-
-    /// [`Self::as_request`], admitted as `admit` says.
-    pub(crate) async fn admitted<F>(
-        &self,
-        admit: Admit,
-        work: F,
-    ) -> std::result::Result<F::Output, edge::EdgeError>
-    where
-        F: std::future::Future + defra_core::thread_bounds::MaybeSend + 'static,
-        F::Output: defra_core::thread_bounds::MaybeSend + 'static,
-    {
-        self.request_path().admitted(admit, work).await
+        self.request_path().admitted(work).await
     }
 
     /// Runs the data-path call `make` builds on the database's worker pool
@@ -1106,30 +1070,6 @@ fn refused_transaction(error: edge::EdgeError, step: &str) -> query::Transaction
     }
 }
 
-/// How a request's task is admitted to the node's request scope.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Admit {
-    /// A request of its own: refused once shutdown stops admitting.
-    Request,
-    /// Work of a request already admitted, such as a backup import's writes
-    /// ([`Node::import_backup`]): still
-    /// admitted while that request is in flight, so shutdown drains it.
-    Continuation,
-}
-
-impl Admit {
-    fn spawn<F>(self, edge: &edge::Edge, work: F) -> edge::Task<F::Output>
-    where
-        F: std::future::Future + defra_core::thread_bounds::MaybeSend + 'static,
-        F::Output: defra_core::thread_bounds::MaybeSend + 'static,
-    {
-        match self {
-            Self::Request => edge.spawn(work),
-            Self::Continuation => edge.spawn_continuation(work),
-        }
-    }
-}
-
 async fn execute_autocommit_request(
     executor: &dyn QueryExecutor,
     request: QueryRequest,
@@ -1554,6 +1494,9 @@ mod vera_mode_signing_tests;
 
 #[cfg(all(test, feature = "http"))]
 mod http_signing_tests;
+
+#[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
+mod export_stop_tests;
 
 #[cfg(all(test, feature = "http"))]
 #[path = "../tests/unit/http_acp.rs"]
