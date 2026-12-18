@@ -98,15 +98,21 @@ impl TestActionGate {
         Ok(())
     }
 
-    pub fn list<F>(&self, read: F) -> Result<Value, Failure>
+    pub fn list<F>(&self, require_gate: bool, read: F) -> Result<Value, Failure>
     where
         F: ListActionsRead,
     {
         let Some(held) = self.active.load_clone() else {
+            if require_gate {
+                return Err(Failure::operation("the action gate was not armed".into()));
+            }
             return read();
         };
         let release = Release { gate: self, held };
         self.wait_entered(&release.held)?;
+        // The guard now owns the wait. A second list during the hold must
+        // read the live records without opening the first listing's gate.
+        self.active.store(None);
         let answer = read();
         release.open()?;
         if self.expired(&release.held)? {
@@ -235,7 +241,7 @@ mod tests {
         held.entered.set();
 
         let failure = gate
-            .list(|| {
+            .list(false, || {
                 let answer = json!({
                     "actions": [{"CollectionID": "users", "Action": 1, "Status": 1}]
                 });

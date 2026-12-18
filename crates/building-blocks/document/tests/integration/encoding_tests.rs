@@ -440,6 +440,151 @@ fn to_map_keeps_the_float_just_below_two_pow_63_an_integer() {
 }
 
 #[test]
+fn commit_rows_infer_wide_numbers_as_floats() {
+    let row = document::CommitRow::from_map(
+        serde_json::from_value(json!({
+            "signed": i64::MAX,
+            "wide": u64::MAX,
+            "first": [1_u64 << 63, 1],
+            "mixed": [0.5, u64::MAX],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(row.get("signed"), Some(&NormalValue::Int(i64::MAX)));
+    assert_eq!(
+        row.get("wide"),
+        Some(&NormalValue::Float64(u64::MAX as f64))
+    );
+    assert_eq!(
+        row.get("first"),
+        Some(&NormalValue::Float64Array(vec![(1_u64 << 63) as f64, 1.0]))
+    );
+    assert_eq!(
+        row.get("mixed"),
+        Some(&NormalValue::Float64Array(vec![0.5, u64::MAX as f64]))
+    );
+}
+
+#[test]
+fn declared_json_preserves_wide_integers_while_float_fields_round() {
+    use schema::{CType, CollectionBuilder, FieldDescription, FieldKind};
+
+    let collection = [
+        ("number", FieldKind::json()),
+        ("numbers", FieldKind::json()),
+        ("score", FieldKind::float64()),
+        ("scores", FieldKind::float64_array()),
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(
+        CollectionBuilder::new("Test", "bafytest"),
+        |builder, (i, (name, kind))| {
+            builder.field(FieldDescription::new(
+                i.to_string(),
+                name,
+                kind,
+                CType::LwwRegister,
+            ))
+        },
+    )
+    .build();
+    let wide = (1_u64 << 63) + 1;
+    let doc = Document::from_json_str(
+        &json!({
+            "number": wide,
+            "numbers": [0.5, wide],
+            "score": wide,
+            "scores": [0.5, wide],
+        })
+        .to_string(),
+        collection,
+    )
+    .unwrap();
+    assert_eq!(doc.get("number"), Some(&NormalValue::Json(json!(wide))));
+    assert_eq!(
+        doc.get("numbers"),
+        Some(&NormalValue::JsonArray(vec![json!(0.5), json!(wide)]))
+    );
+    assert_eq!(doc.get("score"), Some(&NormalValue::Float64(wide as f64)));
+    assert_eq!(
+        doc.get("scores"),
+        Some(&NormalValue::Float64Array(vec![0.5, wide as f64]))
+    );
+}
+
+#[test]
+fn unsigned_json_register_numbers_only_match_exact_floats() {
+    use document::encoding::{
+        cbor_to_normal_value, lossless_float_json_to_cbor, register_json_to_cbor,
+        same_register_json,
+    };
+
+    let start = 1_u64 << 63;
+    for (integer, exact) in [
+        (start, true),
+        (start + 1, false),
+        (start + 2048, true),
+        (u64::MAX - 2047, true),
+        (u64::MAX, false),
+    ] {
+        let n = json!(integer);
+        let f = json!(integer as f64);
+        assert_eq!(same_register_json(&n, &f), exact, "{integer}");
+        let vote = register_json_to_cbor(&n).unwrap();
+        let float_vote = register_json_to_cbor(&f).unwrap();
+        assert_eq!(vote == float_vote, exact, "{integer}");
+
+        let scalar = lossless_float_json_to_cbor(&n).unwrap();
+        let expected = NormalValue::Json(n);
+        assert_eq!(cbor_to_normal_value(vote).unwrap(), expected);
+        assert_eq!(scalar == ciborium::Value::Float(integer as f64), exact);
+        if !exact {
+            assert_eq!(cbor_to_normal_value(scalar).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn unsigned_json_materializes_without_changing_go_document_bytes() {
+    use document::encoding::{cbor_to_normal_value, normal_value_to_json, register_json_to_cbor};
+
+    let input = json!({
+        "scalar": u64::MAX,
+        "first": [u64::MAX, 1],
+        "last": [1, null, u64::MAX],
+        "mixed": [0.5, u64::MAX],
+        "object": {"n": [1_u64 << 63, (1_u64 << 63) + 1]},
+    });
+    let doc = common::from_json(&input.to_string()).unwrap();
+    for (name, value) in input.as_object().unwrap() {
+        assert_eq!(
+            &normal_value_to_json(doc.get(name).unwrap()).unwrap(),
+            value
+        );
+        let stored = register_json_to_cbor(value).unwrap();
+        let materialized = cbor_to_normal_value(stored).unwrap();
+        assert_eq!(&normal_value_to_json(&materialized).unwrap(), value);
+    }
+
+    // Go computes IDs with float64 JSON numbers even where the register must
+    // distinguish the input from that rounded representation.
+    let rounded = common::from_json(
+        &json!({
+            "scalar": u64::MAX as f64,
+            "first": [u64::MAX as f64, 1.0],
+            "last": [1.0, null, u64::MAX as f64],
+            "mixed": [0.5, u64::MAX as f64],
+            "object": {"n": [(1_u64 << 63) as f64, (1_u64 << 63) as f64]},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(doc.to_cbor().unwrap(), rounded.to_cbor().unwrap());
+}
+
+#[test]
 fn cbor_json_object_preserves_float_boundary_and_signed_zero() {
     let mut doc = common::doc(&["payload"]);
     doc.set(

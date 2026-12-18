@@ -133,6 +133,23 @@ fn the_node_default_leaves_the_blocks_unsigned_on_a_node_that_does_not_sign() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.signature.per_op_enable")]
+fn the_node_default_leaves_the_blocks_unsigned_on_a_node_with_an_identity_that_does_not_sign() {
+    let identity = unsafe { defra_identity_new(ptr::null()) }.identity_ptr;
+    let node = node_with(NodeInitOptions {
+        disable_signing: 1,
+        identity_ptr: identity,
+        ..local_options()
+    });
+    add_collection(node, "type Widget { name: String }");
+    let doc_id = add_widget(node, 0, 0);
+    let signatures = signatures(node, &doc_id);
+    assert!(none_signed(&signatures), "{signatures:?}");
+    close(node);
+    defra_identity_free(identity);
+}
+
+#[test]
 fn opting_in_signs_as_the_callers_identity_on_a_node_that_does_not_sign() {
     let node = widgets(false);
     let identity = unsafe { defra_identity_new(ptr::null()) }.identity_ptr;

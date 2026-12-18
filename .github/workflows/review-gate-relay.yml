@@ -31,7 +31,7 @@ jobs:
               ...context.repo, workflow_id: 'ci.yml', head_sha: head, event: 'pull_request', per_page: 1,
             })).data.workflow_runs[0];
             if (!run) return core.info(`No CI run for ${head} yet.`);
-            // A Merge gate that has not started reads the reviews and the title when it
+            // A Merge gate that has not started reads the reviews when it
             // starts. One that is running may have read them already, so wait for it to
             // finish and rerun it.
             let gate;
@@ -42,7 +42,7 @@ jobs:
               gate = jobs.find((j) => j.name === 'Merge gate');
               if (gate?.status === 'completed') break;
               if (gate?.status !== 'in_progress') {
-                if (run.status !== 'completed') return core.info(`CI run ${run.id}'s Merge gate has not started; it reads the reviews and the title when it starts.`);
+                if (run.status !== 'completed') return core.info(`CI run ${run.id}'s Merge gate has not started; it reads the reviews when it starts.`);
                 return core.setFailed(`CI run ${run.id} has no finished Merge gate job.`);
               }
               if (i === 60) return core.setFailed(`Merge gate (job ${gate.id}) is still running after 10 minutes.`);

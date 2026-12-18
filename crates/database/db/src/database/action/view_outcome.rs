@@ -62,11 +62,17 @@ impl DB {
                 Box::pin(async move {
                     let systemstore = txn.systemstore()?;
                     let mut events = Vec::new();
-                    let batch_size = claims.len();
+                    let mut current_claims = 0;
                     for (claim, batch) in claims {
                         let key = &claim.key;
+                        if !claim.owner_is_current(&systemstore).await? {
+                            // A retired refresh never settles the record of the
+                            // replacement that owns this key now.
+                            continue;
+                        }
+                        current_claims += 1;
                         let status = ActionStatusKey::with_subject(
-                            &key.collection_id,
+                            key.collection_id.to_string(),
                             key.action,
                             &key.subject,
                         );
@@ -74,7 +80,7 @@ impl DB {
                             continue;
                         };
                         let event_reason = if decode_status(&raw_status) == Some(ActionStatus::ERRORED) {
-                            let reason_key = ActionReasonKey::new(&key.collection_id, key.action, &key.subject);
+                            let reason_key = ActionReasonKey::new(key.collection_id.to_string(), key.action, &key.subject);
                             match systemstore.get(&reason_key.bytes()).await? {
                                 Some(raw) => String::from_utf8(raw.to_vec()).map_err(|error| crate::Error::Serialization(error.to_string()))?,
                                 None => reason.clone(),
@@ -93,7 +99,7 @@ impl DB {
                         systemstore
                             .delete(
                                 &ActionProgressKey::new(
-                                    &key.collection_id,
+                                    key.collection_id.to_string(),
                                     key.action,
                                     &key.subject,
                                 )
@@ -101,7 +107,7 @@ impl DB {
                             )
                             .await?;
                         let event = ActionExecution {
-                            collection_id: key.collection_id.clone(),
+                            collection_id: key.collection_id.to_string(),
                             action: key.action,
                             subject: key.subject.clone(),
                             status: ActionStatus::ERRORED,
@@ -111,7 +117,7 @@ impl DB {
                         events.push((claim, batch, event));
                     }
                     let failed = !events.is_empty();
-                    if failed && events.len() != batch_size {
+                    if !events.is_empty() && events.len() != current_claims {
                         return Err(crate::Error::Other(
                             "view action batch has only some of its action records; cannot determine the commit outcome".into(),
                         ));
@@ -140,7 +146,17 @@ impl DB {
     }
 
     async fn restore_completed_view_actions(&self, actions: &[ActionExecutionLease]) -> Result<()> {
-        if actions
+        let txn = self.new_txn(true).await?;
+        let systemstore = txn.systemstore()?;
+        let mut current = Vec::new();
+        for action in actions {
+            if action.claim.owner_is_current(&systemstore).await? {
+                current.push(action);
+            }
+        }
+        drop(systemstore);
+        txn.discard()?;
+        if current
             .iter()
             .all(|action| action.claim.delivered(action.view_batch))
         {
@@ -148,7 +164,7 @@ impl DB {
         }
         // An uncertain commit may have lost its cache-publication callback too.
         self.load_collections().await?;
-        for action in actions {
+        for action in current {
             self.publish_completed_action(action);
         }
         Ok(())

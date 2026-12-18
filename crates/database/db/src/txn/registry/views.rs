@@ -966,11 +966,7 @@ impl DB {
                 );
                 let result = match actions {
                     Some(actions) => {
-                        let claimed = actions
-                            .iter()
-                            .map(|action| action.collection_id().to_owned())
-                            .collect::<Vec<_>>();
-                        self.refresh_views_with_txn(txn, &selector, &claimed, lenses)
+                        self.refresh_views_with_txn(txn, &selector, actions, lenses)
                             .await
                     }
                     None if request.txn().is_some() => {

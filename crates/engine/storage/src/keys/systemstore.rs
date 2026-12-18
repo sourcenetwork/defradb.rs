@@ -772,9 +772,9 @@ impl Key for LensConfigKey {
     }
 }
 
-/// CollectionIDSequenceKey: Monotonic sequence counter for generating collection IDs
-///
-/// Structure: /seq/collection (singleton key with value as counter)
+/// Last collection ID issued by the legacy counter. Rust wrote big-endian
+/// u32; initialization also accepts a big-endian u64 that fits in a short ID.
+/// Read only to initialize the engine's collection root allocator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectionIDSequenceKey;
 

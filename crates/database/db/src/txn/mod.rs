@@ -36,6 +36,45 @@ pub use view_acp::ViewAcpRegistrationInput;
 /// before it lets other tasks on the worker run.
 const VERSION_SCAN_YIELD_EVERY: u32 = 256;
 
+/// Resolve a registered name through this transaction, including legacy names
+/// that contain the definition instead of its version ID.
+pub(crate) async fn load_collection_definition(
+    systemstore: &NamespaceView,
+    name: &str,
+) -> Result<Option<CollectionVersion>> {
+    let Some(mapping) = systemstore
+        .get(&CollectionNameKey::new(name).bytes())
+        .await?
+    else {
+        return Ok(None);
+    };
+    let definition = match std::str::from_utf8(&mapping) {
+        Ok(version_id) if !version_id.starts_with('{') => {
+            let Some(data) = systemstore
+                .get(&CollectionKey::new(version_id).bytes())
+                .await?
+            else {
+                tracing::warn!(
+                    collection_name = %name,
+                    version_id = %version_id,
+                    "Collection version_id found but definition missing"
+                );
+                return Ok(None);
+            };
+            data
+        }
+        _ => mapping,
+    };
+    let mut schema = serde_json::from_slice(&definition).map_err(|error| {
+        Error::collection_schema_json(
+            format!("failed to deserialize schema for collection '{}'", name),
+            error,
+        )
+    })?;
+    populate_collection_root_id(systemstore, &mut schema).await?;
+    Ok(Some(schema))
+}
+
 pub(crate) struct ProjectionInputs(pub query::prepared::PreparedInputMemo);
 
 pub(crate) const VIEW_ACP_CLEANING_PREFIX: &[u8] = b"cleaning:";
@@ -1059,83 +1098,12 @@ impl DbTxn {
             return Ok(Some(collection));
         }
 
-        // Cache miss: extract systemstore synchronously, then do async operation
-        let systemstore = self.systemstore()?;
-        let name_key = CollectionNameKey::new(name);
-
-        // Step 1: Get version_id from name mapping
-        let maybe_version_id = systemstore
-            .get(&name_key.bytes())
-            .await
-            .map_err(Error::from)?;
-
-        let version_id = match maybe_version_id {
-            Some(data) => {
-                // Try to parse as version_id string first (new format)
-                match std::str::from_utf8(&data) {
-                    Ok(vid) if !vid.starts_with('{') => vid.to_string(), // Not JSON, it's a version_id
-                    _ => {
-                        // Fallback: Old format where full JSON is stored at name key
-                        // This handles backward compatibility during migration
-                        let mut schema: CollectionVersion =
-                            serde_json::from_slice(&data).map_err(|e| {
-                                tracing::error!(
-                                    error = ?e,
-                                    collection_name = %name,
-                                    "Failed to deserialize schema for collection"
-                                );
-                                Error::collection_schema_json(
-                                    format!(
-                                        "failed to deserialize schema for collection '{}'",
-                                        name
-                                    ),
-                                    e,
-                                )
-                            })?;
-                        populate_collection_root_id(&systemstore, &mut schema).await?;
-                        let collection = Collection::new(schema, self.crdts.clone());
-                        self.catalog.add_named(name, collection.clone());
-                        return Ok(Some(collection));
-                    }
-                }
-            }
-            None => return Ok(None),
+        let Some(schema) = load_collection_definition(&self.systemstore()?, name).await? else {
+            return Ok(None);
         };
-
-        // Step 2: Get full collection from /collection/id/{version_id}
-        let collection_key = CollectionKey::new(&version_id);
-        let maybe_data = systemstore
-            .get(&collection_key.bytes())
-            .await
-            .map_err(Error::from)?;
-
-        // Process result and update cache
-        if let Some(data) = maybe_data {
-            let mut schema: CollectionVersion = serde_json::from_slice(&data).map_err(|e| {
-                tracing::error!(
-                    error = ?e,
-                    collection_name = %name,
-                    version_id = %version_id,
-                    "Failed to deserialize schema for collection"
-                );
-                Error::collection_schema_json(
-                    format!("failed to deserialize schema for collection '{}'", name),
-                    e,
-                )
-            })?;
-            populate_collection_root_id(&systemstore, &mut schema).await?;
-            let collection = Collection::new(schema, self.crdts.clone());
-            self.catalog.add_named(name, collection.clone());
-            return Ok(Some(collection));
-        }
-
-        // version_id found but no collection data - inconsistent state
-        tracing::warn!(
-            collection_name = %name,
-            version_id = %version_id,
-            "Collection version_id found but definition missing"
-        );
-        Ok(None)
+        let collection = Collection::new(schema, self.crdts.clone());
+        self.catalog.add_named(name, collection.clone());
+        Ok(Some(collection))
     }
 
     /// The collection ID of the collection named `name`, read from the name
@@ -1441,8 +1409,13 @@ impl DbTxn {
         // An inactive version the request selected is written at that
         // version: pinned for this attempt, not reloaded as the active one.
         if !expected.schema().is_active {
-            self.catalog.pin(expected.clone());
-            return Ok(expected.clone());
+            // A pin skips the name lookup, not the definition read. The
+            // latter makes deletion conflict with an in-flight write.
+            // A historical handle may lack live index actions. Pin the
+            // snapshot's write set rather than comparing it to defaults.
+            let pinned = self.persisted_collection_for_write(expected).await?;
+            self.catalog.pin(pinned.clone());
+            return Ok(pinned);
         }
         let systemstore = self.systemstore()?;
         let collection = crate::collection::loader::load_collection_for_write_attempt(
@@ -1485,6 +1458,18 @@ impl DbTxn {
         &self,
         collection: &Collection,
     ) -> Result<()> {
+        let persisted = self.persisted_collection_for_write(collection).await?;
+        if !persisted.same_index_statuses(collection) {
+            return Err(Error::Other(format!(
+                "cached index actions differ for collection '{}'",
+                collection.name()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Check the immutable definition and load index actions in the same snapshot.
+    async fn persisted_collection_for_write(&self, collection: &Collection) -> Result<Collection> {
         let systemstore = self.systemstore()?;
         let schema_bytes = systemstore
             .get(&CollectionKey::new(collection.version_id()).bytes())
@@ -1511,11 +1496,13 @@ impl DbTxn {
                 )
                 .await?,
             );
-        let persisted = if exact {
+        if exact {
             let statuses =
                 crate::collection::IndexStatuses::load_for(&systemstore, collection.schema())
                     .await?;
-            Collection::with_index_actions_reusing_schema(collection, &statuses)
+            Ok(Collection::with_index_actions_reusing_schema(
+                collection, &statuses,
+            ))
         } else {
             let mut persisted_schema: CollectionVersion = serde_json::from_slice(&schema_bytes)
                 .map_err(|error| {
@@ -1542,19 +1529,12 @@ impl DbTxn {
             }
             let statuses =
                 crate::collection::IndexStatuses::load_for(&systemstore, &persisted_schema).await?;
-            Collection::with_index_actions_unwired(
+            Ok(Collection::with_index_actions_unwired(
                 persisted_schema,
                 &statuses,
                 systemstore.crdts().clone(),
-            )
-        };
-        if !persisted.same_index_statuses(collection) {
-            return Err(Error::Other(format!(
-                "cached index actions differ for collection '{}'",
-                collection.name()
-            )));
+            ))
         }
-        Ok(())
     }
 
     /// Stage branchable collection ACP registration to run before commit.

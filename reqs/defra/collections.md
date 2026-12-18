@@ -678,10 +678,19 @@ With the option, two adds of the same missing collection at once both succeed: o
 # `go.collection.refresh_actions`: View refresh in the actions list
 
 - **Parents:** ["go.collection"]
-- **Scenarios:** ["collection.refresh.list_actions.refresh_collection_list_action_does_not_list_completed_refreshes", "collection.refresh.list_actions.refresh_collection_list_action_lists_uncompleted_refresh", "collection.refresh.list_actions.refresh_collection_list_action_records_error_against_refresh_action"]
-- **Scope:** "the uncompleted and failed refresh tests run only with materialized views"
+- **Scenarios:** ["collection.refresh.list_actions.refresh_collection_list_action_does_not_list_completed_refreshes", "collection.refresh.list_actions.refresh_collection_list_action_lists_uncompleted_refresh", "collection.refresh.list_actions.refresh_collection_list_action_records_error_against_refresh_action", "collection::refresh::list_actions::deleting_a_view_retires_the_running_refresh", "collection::refresh::list_actions::deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling", "collection::refresh::list_actions::patching_a_view_allows_refreshing_the_new_version", "collection::refresh::list_actions::patching_a_view_query_in_place_retires_the_running_refresh", "collection::refresh::list_actions::patching_an_inactive_sibling_retires_the_active_refresh", "collection_version::updates::replacement_patch::replacing_the_last_versions_keeps_the_collection_and_view_usable"]
+- **Scope:** "The uncompleted and failed refresh scenarios use materialized views. The client action gate pauses after registration. The patch scenarios run on Rust clients only: Go's collection-wide claim blocks the new refresh until the old one returns. Only the internal database API can supply a subject when registering a refresh. Database tests in crates/database/db/tests/view/cache_replace.rs check that a nonempty subject is refused with `a datastore refresh has no subject` before the action is recorded, pause between selection and registration and hold a lease across replacement, deactivation and reactivation."
 
 `ListActions` shows a materialized view refresh with status 1 and its collection ID after its action record is written and before the refresh completes, records a failed refresh with its error (`collection not found`) and no longer lists completed refreshes.
+A refresh lists the collection ID and an empty `Subject`. Changing the query of an active materialized view retires its running refresh even if the version ID stays the same. A new refresh can start immediately. Only the new refresh can publish rows or report an error against the changed view.
+
+Unlike a non-materialized view, which uses the changed query on the next read, a materialized view keeps returning the rows committed by the last successful refresh. The query change alone does not clear or replace those rows. The next successful `RefreshViews` replaces them with the results of the changed query.
+Deleting, deactivating or dematerializing the active view removes its refresh action on commit, even when an inactive sibling survives. Reactivating the same version allows a new refresh without waiting for the old one. Deleting the last version also clears any remaining refresh action. If the refresh has not yet run its query, looking up the deleted view fails with `collection not found: <view name>`. An old refresh that reaches publication after deletion or replacement fails with `collection not found. collection version: <version ID>`. Neither failure can appear against a recreated collection, even when the collection ID is reused.
+
+An old refresh cannot block a new version's refresh or overwrite or clear its action record. This holds both for a replacement and when `PatchCollection` adds a field to a view, keeping the collection ID and making a new version active. If the selected version is no longer active at registration or publication, the refresh fails with `collection not found. collection version: <version ID>` naming the selected version.
+
+Activating a version retires the previous refresh even when the patch starts from an inactive sibling or the activated version is not materialized. If the displaced refresh queries a field absent from the sibling, it fails (for example, `Cannot query field "note" on type "UserView".`) without restoring its action. Deactivating and reactivating the same version also invalidates a refresh that already selected its generation but has not yet recorded its start.
+
 # `defra.collection_version.transaction_branch_ids`: Branch IDs are stable inside a transaction
 
 - **Parents:** ["go.collection_version.version_branches"]
@@ -699,12 +708,39 @@ A rename patch that defines a placeholder updates the definition's name. Collect
 
 Go resolves the renamed collection by its new name instead.
 
+# `go.collection.delete.with_documents`: Collections with documents cannot be deleted
+
+- **Parents:** ["go.collection.delete"]
+- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::materialized_rows_block_deletion", "db::txn::catalog::tests::an_inactive_write_attempt_conflicts_with_deletion_of_its_definition"]
+- **Scope:** "Testo checks the refusal for stored rows. Only the database test an_inactive_write_attempt_conflicts_with_deletion_of_its_definition can pause a write to an inactive version after it has read the definition and commit the deletion first. Clients cannot order these internal transaction steps."
+
+Deleting a collection that has documents, soft-deleted ones included, fails with `invalid patch: cannot delete a collection that has documents, first delete the documents and then delete the version`. The same applies to cached rows of a materialized view and to removing the last version even when inactive. A concurrent write and a deletion cannot both commit and leave rows without a definition.
+
+# `go.collection.delete.recreate`: Re-adding a deleted collection
+
+- **Parents:** ["go.collection.delete"]
+- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::recreating_a_patched_collection_starts_fresh"]
+
+Adding a collection with the name (or names, or the same shape) of a deleted one creates a fresh collection: none of the old fields (`Cannot query field "name" on type "Users".`), versions or documents carry over.
+
 # `defra.collection_version.transaction_recreate`: A recreated collection is visible after commit
 
 - **Parents:** ["go.collection_version"]
 - **Scenarios:** ["collection_version::updates::transaction_branch_ids::a_collection_recreated_in_the_same_transaction_stays_visible"]
 
 If a patch removes the last version of an empty collection and that same transaction recreates the collection from identical SDL, a transaction begun after commit can list the recreated collection by its original version ID. This deliberately diverges from Go, where that lookup returns `failed to get collection by version ID: collection not found. VersionID: <version ID>`. Rust publishes the recreation after the deletion so the newly committed collection is visible.
+
+# `defra.collection_version.patch_replacement`: Replace every version in one patch
+
+- **Parents:** ["go.collection_version"]
+- **Scenarios:** ["collection_version::updates::replacement_patch::replacing_the_last_versions_keeps_the_collection_and_view_usable", "collection_version::updates::replacement_patch::replacing_a_relation_target_preserves_the_surviving_relation", "acp::nac::collection_grants::replacement::replacing_all_versions_transfers_ownership_and_drops_readers", "acp::nac::collection_grants::replacement::keeping_a_version_preserves_the_owner_and_readers"]
+- **Scope:** "The database test crates/database/db/tests/nac/collection_owner.rs::replacement_patch_records_only_the_creator_in_the_patch_transaction also checks visibility before commit."
+
+When a single `PatchCollection` removes every version of an empty collection or view and adds an active replacement with the same collection ID, a new transaction lists the replacement and clients can use it by name. The replacement keeps its collection, version and field blocks. A replacement materialized view starts with a fresh, empty cache: a refresh prepared for the old view cannot fill it, and refreshing the replacement publishes its own rows.
+
+A surviving relation can still point to an active replacement with the same name and collection ID. Removing the target without a replacement fails with `cannot remove a collection while another field references it`.
+
+With collection ownership enabled, the replacement belongs to its creator. Readers of the removed collection do not inherit access. Keeping a version of the original collection preserves its existing ownership and grants.
 
 # `defra.downsample.refresh.background`: A node refreshes `@downsample` views itself
 
