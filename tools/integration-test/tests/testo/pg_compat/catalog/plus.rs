@@ -206,8 +206,33 @@ impl Session for SignedText {
         ] {
             assert_eq!(sql(&mut client, query).await?, ["seven"], "{query}");
         }
+        sql(
+            &mut client,
+            "INSERT INTO Contacts (n, label) VALUES (-9223372036854775808, 'minimum')",
+        )
+        .await?;
+        for operand in [
+            "-9223372036854775808",
+            "- - -9223372036854775808",
+            "- -'-9223372036854775808'",
+        ] {
+            let query = format!("SELECT label FROM Contacts WHERE n = {operand}");
+            assert_eq!(sql(&mut client, &query).await?, ["minimum"], "{query}");
+        }
         for (predicate, reason) in [
             ("n = 'Alice'", "invalid integer: Alice"),
+            (
+                "n = - -9223372036854775808",
+                "invalid integer: 9223372036854775808",
+            ),
+            (
+                "n = - -'9223372036854775808'",
+                "invalid integer: 9223372036854775808",
+            ),
+            (
+                "n = - -'+9223372036854775808'",
+                "invalid integer: +9223372036854775808",
+            ),
             (
                 "n = '9223372036854775808'",
                 "invalid integer: 9223372036854775808",
