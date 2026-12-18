@@ -7,7 +7,9 @@ In a `WHERE` comparison, `IN` list or `BETWEEN` bound, unary `+` preserves a num
 
 In these predicates, `VALUES` rows and `SET` assignments, applying either sign to a string, boolean or `NULL` fails before execution with SQLSTATE `42601` and `unsupported SQL: unary sign requires a numeric literal`. Quoted text whose destination column is numeric is coerced first: text that parses as an integer or float becomes that number and the sign applies to it, so `+$1` bound to `+42` compares as `42` in an integer column. A sign inside quoted text is part of the text, not an operator.
 
-For example, `'007'` compares as `7` in an integer column and `'3.50'` as `3.5` in a floating-point column. Text comparisons keep the original spelling. Invalid numeric text and a negation that would overflow the signed integer range fail with `42601`.
+For example, `'007'` compares as `7` in an integer column and `'3.50'` as `3.5` in a floating-point column. Text comparisons keep the original spelling. In a Boolean column, unsigned quoted `'TRUE'` and `'FaLsE'` become Boolean values regardless of ASCII case. Other quoted text such as `'Alice'` remains a string during translation.
+
+Invalid or out-of-range quoted integers fail with SQLSTATE `42601` and `unsupported SQL: invalid integer: <text>`. Invalid or nonfinite quoted floats fail with `42601` and `unsupported SQL: invalid float: <text>`. If the integer parses but negating it would overflow, the error is `42601`, `unsupported SQL: integer overflow negating <text>`. Each message uses the original text without the surrounding quotes.
 
 # `defra.pg_compat.having.exact_equality`: HAVING compares computed numbers without a tolerance
 
