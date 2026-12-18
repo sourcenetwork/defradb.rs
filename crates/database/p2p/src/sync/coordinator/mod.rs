@@ -1354,6 +1354,9 @@ where
         let inbound_budget = self.transport().inbound_budget().await.unwrap_or_default();
         let disconnect_gate = self.transport().disconnect_gate().await.ok().flatten();
         let peer_fetches = self.transport().fetch_stats().await.unwrap_or_default();
+        // An idle node still reports hints that aged out, without waiting for
+        // the next park or take to prune them.
+        self.access.parked_hints.evict_expired();
         let push_updates_coalesced_total = push_backlog.coalesced_total;
         let estimates = self.manager.pending_dag_estimates();
         SyncStatus {

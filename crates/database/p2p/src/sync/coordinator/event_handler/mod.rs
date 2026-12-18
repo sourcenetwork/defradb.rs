@@ -1491,6 +1491,360 @@ mod tests {
         .expect("parked head hints were not replayed before the deadline");
     }
 
+    /// A retryable processing failure during replay keeps the hint with its
+    /// original expiry and byte charge; the next scheduled attempt replays it.
+    #[nuclei::test(threads = 0)]
+    async fn transient_replay_failure_retains_parked_hint_until_retry() {
+        use crate::sync::manager::BlockingPendingDagStore;
+        use crate::sync::pending_store::PendingDagStorage;
+
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store.clone(), true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            TestTransport::new(),
+            blockstore,
+            crate::network::test_network(),
+            SyncConfig::default(),
+        )
+        .await
+        .expect("coordinator");
+        let (field_cid, _) = create_lww_block("name");
+        let (root_cid, root_block) = create_composite_block("doc123", "name", field_cid);
+        let pending_store = Arc::new(BlockingPendingDagStore::refusing_once(
+            store.clone(),
+            root_cid,
+        ));
+        coordinator
+            .install_pending_dag_store(pending_store.clone())
+            .await;
+
+        let mut message = make_broadcast("doc123", root_cid, root_block, "collection1");
+        message.source_peer_id = Some("origin-peer".to_string());
+        message.authenticate_origin_peer("origin-peer".to_string());
+        message.authenticate_source_peer("relay-peer".to_string());
+        coordinator
+            .handle_gossip_message(
+                PeerId::new("relay-peer".to_string()),
+                message,
+                "collection1".to_string(),
+            )
+            .await
+            .expect("parked");
+
+        coordinator
+            .handle_transport_event(TransportEvent::PeerConnected(PeerId::new(
+                "origin-peer".to_string(),
+            )))
+            .await
+            .expect("peer connected handled");
+
+        // First registration is blocked and refused: a transient failure.
+        crate::rt::time::timeout(
+            Duration::from_secs(2),
+            pending_store.register_entered.notified(),
+        )
+        .await
+        .expect("replay reached storage");
+        pending_store.register_release.notify_one();
+
+        crate::rt::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if coordinator.access.parked_hints.has_origin("origin-peer") {
+                    break;
+                }
+                crate::rt::yield_now().await;
+            }
+        })
+        .await
+        .expect("a retryable replay failure must retain the hint");
+
+        // The retained hint is retried on the bounded schedule and succeeds.
+        wait_for_replayed(&coordinator, 1).await;
+        let status = coordinator.sync_status().await;
+        assert_eq!(status.gossip_hints_parked_total, 1);
+        assert_eq!(status.gossip_hints_replayed_total, 1);
+        assert_eq!(status.gossip_hints_evicted_total, 0);
+        let records = pending_store.load_all().await.expect("load pending roots");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0, root_cid);
+    }
+
+    /// A permanent validation failure during replay is terminal: the hint is
+    /// taken and dropped rather than retained for retry.
+    #[nuclei::test(threads = 0)]
+    async fn permanent_replay_failure_drops_parked_hint() {
+        use crate::sync::pending_store::{PendingDagStorage, PendingDagStore};
+
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            TestTransport::new(),
+            blockstore,
+            crate::network::test_network(),
+            SyncConfig::default(),
+        )
+        .await
+        .expect("coordinator");
+        let pending_store = Arc::new(PendingDagStore::new(Arc::new(
+            RegolithStore::in_memory().unwrap(),
+        )));
+        coordinator
+            .install_pending_dag_store(pending_store.clone())
+            .await;
+
+        // A composite head with the reserved priority is rejected at
+        // processing with a permanent error before any durable registration.
+        let (field_cid, _) = create_lww_block("name");
+        let block = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: "schema1".to_string(),
+                priority: u64::MAX,
+                status: 1,
+            }),
+            vec![],
+            vec![DAGLink::new("name", field_cid)],
+        );
+        let root_block = block.to_dag_cbor().expect("encode composite block");
+        let root_cid = block.generate_cid().expect("generate composite cid");
+        let mut message = make_broadcast("doc123", root_cid, root_block, "collection1");
+        message.source_peer_id = Some("origin-peer".to_string());
+        message.authenticate_origin_peer("origin-peer".to_string());
+        message.authenticate_source_peer("relay-peer".to_string());
+        coordinator
+            .handle_gossip_message(
+                PeerId::new("relay-peer".to_string()),
+                message,
+                "collection1".to_string(),
+            )
+            .await
+            .expect("parked");
+        assert_eq!(coordinator.sync_status().await.gossip_hints_parked_total, 1);
+
+        coordinator
+            .handle_transport_event(TransportEvent::PeerConnected(PeerId::new(
+                "origin-peer".to_string(),
+            )))
+            .await
+            .expect("peer connected handled");
+
+        // The permanent failure must release the hint's reservation and
+        // leave no durable registration.
+        crate::rt::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !coordinator.access.parked_hints.has_origin("origin-peer")
+                    && coordinator.access.parked_hints.bytes_len() == 0
+                {
+                    break;
+                }
+                crate::rt::yield_now().await;
+            }
+        })
+        .await
+        .expect("a permanent replay failure must drop the hint");
+
+        let status = coordinator.sync_status().await;
+        assert_eq!(status.gossip_hints_parked_total, 1);
+        assert_eq!(status.gossip_hints_replayed_total, 0);
+        assert_eq!(status.gossip_hints_evicted_total, 0);
+        assert!(pending_store.load_all().await.unwrap().is_empty());
+    }
+
+    /// A signed origin may use a non-canonical pinc spelling; it is parked and
+    /// replayed under the canonical spelling the transport connects with.
+    #[nuclei::test(threads = 0)]
+    async fn non_canonical_origin_spelling_is_canonicalized_and_replayed_on_connect() {
+        use crate::sync::pending_store::{PendingDagStorage, PendingDagStore};
+
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            TestTransport::new(),
+            blockstore,
+            crate::network::test_network(),
+            SyncConfig::default(),
+        )
+        .await
+        .expect("coordinator");
+        let pending_store = Arc::new(PendingDagStore::new(Arc::new(
+            RegolithStore::in_memory().unwrap(),
+        )));
+        coordinator
+            .install_pending_dag_store(pending_store.clone())
+            .await;
+
+        let upper = "A".repeat(64);
+        let lower = "a".repeat(64);
+        let (field_cid, _) = create_lww_block("name");
+        let (root_cid, root_block) = create_composite_block("doc123", "name", field_cid);
+        let mut message = make_broadcast("doc123", root_cid, root_block, "collection1");
+        message.source_peer_id = Some(upper.clone());
+        message.authenticate_origin_peer(upper);
+        message.authenticate_source_peer("relay-peer".to_string());
+        coordinator
+            .handle_gossip_message(
+                PeerId::new("relay-peer".to_string()),
+                message,
+                "collection1".to_string(),
+            )
+            .await
+            .expect("parked");
+        assert_eq!(coordinator.sync_status().await.gossip_hints_parked_total, 1);
+        assert!(
+            coordinator.access.parked_hints.has_origin(&lower),
+            "the non-canonical origin is parked under its canonical spelling"
+        );
+
+        coordinator
+            .handle_transport_event(TransportEvent::PeerConnected(PeerId::new(lower)))
+            .await
+            .expect("peer connected handled");
+        wait_for_replayed(&coordinator, 1).await;
+        let records = pending_store.load_all().await.expect("load pending roots");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0, root_cid);
+    }
+
+    /// A hint larger than the whole parked byte cap is counted as oversized
+    /// and is neither parked nor evicting another hint.
+    #[nuclei::test(threads = 0)]
+    async fn oversized_parked_hint_is_counted_oversized_and_not_parked() {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            TestTransport::new(),
+            blockstore,
+            crate::network::test_network(),
+            SyncConfig {
+                gossip_hint_max_bytes: 1,
+                ..SyncConfig::default()
+            },
+        )
+        .await
+        .expect("coordinator");
+
+        let (field_cid, _) = create_lww_block("name");
+        let (root_cid, root_block) = create_composite_block("doc123", "name", field_cid);
+        let mut message = make_broadcast("doc123", root_cid, root_block, "collection1");
+        message.source_peer_id = Some("origin-peer".to_string());
+        message.authenticate_origin_peer("origin-peer".to_string());
+        message.authenticate_source_peer("relay-peer".to_string());
+        coordinator
+            .handle_gossip_message(
+                PeerId::new("relay-peer".to_string()),
+                message,
+                "collection1".to_string(),
+            )
+            .await
+            .expect("handled");
+        let status = coordinator.sync_status().await;
+        assert_eq!(status.gossip_hints_oversized_total, 1);
+        assert_eq!(status.gossip_hints_parked_total, 0);
+        assert_eq!(status.gossip_hints_evicted_total, 0);
+        assert!(!coordinator.access.parked_hints.has_origin("origin-peer"));
+    }
+
+    /// A hint the receive gate refuses is not parked even when its origin is
+    /// unroutable.
+    #[nuclei::test(threads = 0)]
+    async fn receive_gate_refused_unroutable_hint_is_not_parked() {
+        struct RefuseAll;
+
+        #[async_trait]
+        impl crate::sync::receive_gate::ReceiveGate for RefuseAll {
+            async fn allows(
+                &self,
+                _collection_id: &str,
+                _doc_id: &str,
+                _head: &[u8],
+                _blocks: &dyn crate::sync::receive_gate::GateBlocks,
+            ) -> bool {
+                false
+            }
+        }
+
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            TestTransport::new(),
+            blockstore,
+            crate::network::test_network(),
+            SyncConfig::default(),
+        )
+        .await
+        .expect("coordinator");
+        coordinator.set_receive_gate(Arc::new(RefuseAll));
+
+        let (field_cid, _) = create_lww_block("name");
+        let (root_cid, root_block) = create_composite_block("doc123", "name", field_cid);
+        let mut message = make_broadcast("doc123", root_cid, root_block, "collection1");
+        message.source_peer_id = Some("origin-peer".to_string());
+        message.authenticate_origin_peer("origin-peer".to_string());
+        message.authenticate_source_peer("relay-peer".to_string());
+        coordinator
+            .handle_gossip_message(
+                PeerId::new("relay-peer".to_string()),
+                message,
+                "collection1".to_string(),
+            )
+            .await
+            .expect("handled");
+
+        let status = coordinator.sync_status().await;
+        assert_eq!(status.gossip_hints_parked_total, 0);
+        assert_eq!(status.receive_gate_refusals, 1);
+        assert_eq!(status.gossip_hints_evicted_total, 0);
+        assert!(!coordinator.access.parked_hints.has_origin("origin-peer"));
+    }
+
+    /// An idle node reports expired parked hints as evictions when sync status
+    /// is read, without waiting for a park or take to prune them.
+    #[nuclei::test(start_paused = true)]
+    async fn expired_parked_hint_is_counted_when_sync_status_is_read() {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let (coordinator, _events) = SyncCoordinator::new(
+            TestTransport::new(),
+            blockstore,
+            crate::network::test_network(),
+            SyncConfig {
+                gossip_hint_ttl: Duration::from_secs(1),
+                ..SyncConfig::default()
+            },
+        )
+        .await
+        .expect("coordinator");
+
+        let (field_cid, _) = create_lww_block("name");
+        let (root_cid, root_block) = create_composite_block("doc123", "name", field_cid);
+        let mut message = make_broadcast("doc123", root_cid, root_block, "collection1");
+        message.source_peer_id = Some("origin-peer".to_string());
+        message.authenticate_origin_peer("origin-peer".to_string());
+        message.authenticate_source_peer("relay-peer".to_string());
+        coordinator
+            .handle_gossip_message(
+                PeerId::new("relay-peer".to_string()),
+                message,
+                "collection1".to_string(),
+            )
+            .await
+            .expect("parked");
+        assert_eq!(
+            coordinator.sync_status().await.gossip_hints_evicted_total,
+            0
+        );
+
+        nuclei::time::advance(Duration::from_secs(2)).await;
+        let status = coordinator.sync_status().await;
+        assert_eq!(status.gossip_hints_evicted_total, 1);
+        assert_eq!(status.gossip_hints_parked_total, 1);
+        assert!(!coordinator.access.parked_hints.has_origin("origin-peer"));
+        assert_eq!(
+            coordinator.sync_status().await.gossip_hints_evicted_total,
+            1,
+            "an expired hint is counted once"
+        );
+    }
+
     /// A connect that lands between the authorization check and the park
     /// must still wake the hint: the connect's drain already ran and missed
     /// it, so the park sees the live route and schedules replay itself.

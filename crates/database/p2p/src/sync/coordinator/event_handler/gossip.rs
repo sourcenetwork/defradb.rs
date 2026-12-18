@@ -103,7 +103,9 @@ where
                 );
                 Ok(match outcome {
                     ParkOutcome::Inserted | ParkOutcome::Duplicate => GossipHintDisposition::Parked,
-                    ParkOutcome::Oversized | ParkOutcome::Expired => GossipHintDisposition::Ignored,
+                    ParkOutcome::Oversized | ParkOutcome::Expired | ParkOutcome::AtCapacity => {
+                        GossipHintDisposition::Ignored
+                    }
                 })
             }
         }
@@ -647,6 +649,12 @@ impl GossipContext {
                 if origin_unroutable || !self.access.peer_state.is_connected(&origin) {
                     for entry in retry_entries {
                         self.access.parked_hints.requeue_retained(entry);
+                    }
+                    // If the origin reconnected while this batch was being
+                    // re-parked, keep draining under the same claim instead
+                    // of leaving the requeued hints until another connect.
+                    if self.access.peer_state.is_connected(&origin) {
+                        continue;
                     }
                     return;
                 }

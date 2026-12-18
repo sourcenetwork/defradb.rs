@@ -51,6 +51,8 @@ pub(super) enum ParkOutcome {
     Duplicate,
     /// The hint alone exceeds the whole byte cap and was refused.
     Oversized,
+    /// In-flight replay reservations leave no room for this hint.
+    AtCapacity,
     /// The hint's original lifetime already elapsed before it could requeue.
     Expired,
 }
@@ -67,9 +69,50 @@ impl Drop for ParkedHintReplayClaim {
     }
 }
 
+/// One hint taken from the parked table for replay. Its byte and count
+/// reservation stays charged until it is dropped or re-parked.
+pub(super) struct ParkedReplayEntry {
+    entry: Option<Arc<ParkedHintEntry>>,
+    hints: ParkedHeadHints,
+}
+
+impl ParkedReplayEntry {
+    fn new(entry: Arc<ParkedHintEntry>, hints: ParkedHeadHints) -> Self {
+        Self {
+            entry: Some(entry),
+            hints,
+        }
+    }
+
+    fn entry_ref(&self) -> &Arc<ParkedHintEntry> {
+        self.entry
+            .as_ref()
+            .expect("replay entry still owns its hint")
+    }
+}
+
+impl std::ops::Deref for ParkedReplayEntry {
+    type Target = ParkedHintEntry;
+
+    fn deref(&self) -> &Self::Target {
+        self.entry_ref()
+    }
+}
+
+impl Drop for ParkedReplayEntry {
+    fn drop(&mut self) {
+        if let Some(entry) = self.entry.take() {
+            self.hints.release_in_flight(&entry);
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 struct ParkedHintState {
     entries: VecDeque<Arc<ParkedHintEntry>>,
+    /// Hints taken for replay whose budget reservation is still held.
+    in_flight: VecDeque<Arc<ParkedHintEntry>>,
+    /// Resident bytes of parked and in-flight hints together.
     total_bytes: usize,
 }
 
@@ -133,7 +176,9 @@ impl ParkedHeadHints {
     /// Park `message` for `origin`. A duplicate head already parked for the
     /// same origin is ignored; a full per-origin, total or byte bound evicts
     /// the oldest entry first. A head larger than the whole byte cap is
-    /// dropped rather than admitted alone.
+    /// dropped rather than admitted alone. In-flight replay reservations keep
+    /// their share of the total and byte bounds, so a batch being replayed
+    /// cannot be displaced by another origin's new hints.
     pub(super) fn park(
         &self,
         origin: String,
@@ -192,6 +237,7 @@ impl ParkedHeadHints {
                 bytes,
             }),
             count_parked,
+            false,
         )
     }
 
@@ -206,8 +252,11 @@ impl ParkedHeadHints {
     }
 
     /// Remove and return every live entry parked for `origin`, oldest first,
-    /// with its original insertion time and byte charge intact.
-    pub(super) fn take_origin_entries(&self, origin: &str) -> Vec<Arc<ParkedHintEntry>> {
+    /// with its original insertion time and byte charge intact. Each returned
+    /// hint keeps its count and byte reservation charged until it is dropped
+    /// or re-parked, so an in-flight replay batch stays inside the shared
+    /// retention budget.
+    pub(super) fn take_origin_entries(&self, origin: &str) -> Vec<ParkedReplayEntry> {
         let canonical = crate::transport::canonical_peer_id(origin);
         let origin = canonical.as_ref();
         // Read-only fast path: most peer connects have no parked hints and no
@@ -227,7 +276,10 @@ impl ParkedHeadHints {
         self.inner.state.rcu(|current: &ParkedHintState| {
             let now = Instant::now();
             let mut remaining = VecDeque::with_capacity(current.entries.len());
-            let mut total = 0usize;
+            let mut in_flight = current.in_flight.clone();
+            let mut total = in_flight
+                .iter()
+                .fold(0usize, |sum, entry| sum.saturating_add(entry.bytes));
             taken.clear();
             evicted_now = 0;
             for entry in &current.entries {
@@ -237,6 +289,8 @@ impl ParkedHeadHints {
                 }
                 if entry.origin.as_ref() == origin {
                     taken.push(Arc::clone(entry));
+                    in_flight.push_back(Arc::clone(entry));
+                    total = total.saturating_add(entry.bytes);
                     continue;
                 }
                 total = total.saturating_add(entry.bytes);
@@ -244,6 +298,7 @@ impl ParkedHeadHints {
             }
             ParkedHintState {
                 entries: remaining,
+                in_flight,
                 total_bytes: total,
             }
         });
@@ -253,29 +308,135 @@ impl ParkedHeadHints {
                 .fetch_add(evicted_now, Ordering::Relaxed);
         }
         taken
+            .into_iter()
+            .map(|entry| ParkedReplayEntry::new(entry, self.clone()))
+            .collect()
     }
 
     /// Put a retained entry back into the table after a retryable replay
     /// failure, keeping its original insertion time and byte charge. It is
     /// dropped if its lifetime elapsed meanwhile.
-    pub(super) fn requeue_retained(&self, entry: Arc<ParkedHintEntry>) -> ParkOutcome {
-        self.insert_prepared(entry, false)
+    pub(super) fn requeue_retained(&self, entry: ParkedReplayEntry) -> ParkOutcome {
+        let mut entry = entry;
+        let Some(entry) = entry.entry.take() else {
+            return ParkOutcome::Expired;
+        };
+        self.insert_prepared(entry, false, true)
+    }
+
+    /// Drop one entry's in-flight budget reservation when replay finishes
+    /// with it without re-parking it.
+    fn release_in_flight(&self, entry: &Arc<ParkedHintEntry>) {
+        self.inner.state.rcu(|current: &ParkedHintState| {
+            let mut in_flight = VecDeque::with_capacity(current.in_flight.len());
+            let mut removed = false;
+            for held in &current.in_flight {
+                if !removed && Arc::ptr_eq(held, entry) {
+                    removed = true;
+                    continue;
+                }
+                in_flight.push_back(Arc::clone(held));
+            }
+            if !removed {
+                return current.clone();
+            }
+            ParkedHintState {
+                entries: current.entries.clone(),
+                in_flight,
+                total_bytes: current.total_bytes.saturating_sub(entry.bytes),
+            }
+        });
+    }
+
+    /// Count and release parked hints whose lifetime elapsed, so an idle
+    /// node's sync status reflects them without waiting for another park or
+    /// take. In-flight replay entries keep their reservation until replay
+    /// finishes with them.
+    pub(super) fn evict_expired(&self) -> u64 {
+        let needs_prune = self.inner.state.peek(|current| {
+            current
+                .entries
+                .iter()
+                .any(|entry| Instant::now().duration_since(entry.inserted_at) >= self.inner.ttl)
+        });
+        if !needs_prune {
+            return 0;
+        }
+        let mut evicted_now = 0u64;
+        self.inner.state.rcu(|current: &ParkedHintState| {
+            evicted_now = 0;
+            let in_flight_bytes = current
+                .in_flight
+                .iter()
+                .fold(0usize, |sum, entry| sum.saturating_add(entry.bytes));
+            let mut entries = VecDeque::with_capacity(current.entries.len());
+            let mut total = in_flight_bytes;
+            for entry in &current.entries {
+                if Instant::now().duration_since(entry.inserted_at) >= self.inner.ttl {
+                    evicted_now += 1;
+                    continue;
+                }
+                total = total.saturating_add(entry.bytes);
+                entries.push_back(Arc::clone(entry));
+            }
+            if evicted_now == 0 {
+                return current.clone();
+            }
+            ParkedHintState {
+                entries,
+                in_flight: current.in_flight.clone(),
+                total_bytes: total,
+            }
+        });
+        if evicted_now > 0 {
+            self.inner
+                .evicted_total
+                .fetch_add(evicted_now, Ordering::Relaxed);
+        }
+        evicted_now
     }
 
     /// Insert a prepared entry, evicting expired and over-cap entries and
-    /// preserving its original insertion time and byte charge.
-    fn insert_prepared(&self, entry: Arc<ParkedHintEntry>, count_parked: bool) -> ParkOutcome {
+    /// preserving its original insertion time and byte charge. An entry
+    /// re-parked from replay already holds its budget reservation, so it is
+    /// removed from the in-flight accounting while staying charged.
+    fn insert_prepared(
+        &self,
+        entry: Arc<ParkedHintEntry>,
+        count_parked: bool,
+        from_in_flight: bool,
+    ) -> ParkOutcome {
         let mut outcome = ParkOutcome::Duplicate;
         let mut evicted_now = 0u64;
         self.inner.state.rcu(|current: &ParkedHintState| {
             let now = Instant::now();
             evicted_now = 0;
+            let mut in_flight = current.in_flight.clone();
+            let mut total = current.total_bytes;
+            if from_in_flight {
+                let mut removed = false;
+                let mut held = VecDeque::with_capacity(in_flight.len());
+                for existing in &in_flight {
+                    if !removed && Arc::ptr_eq(existing, &entry) {
+                        removed = true;
+                        continue;
+                    }
+                    held.push_back(Arc::clone(existing));
+                }
+                if removed {
+                    in_flight = held;
+                    total = total.saturating_sub(entry.bytes);
+                }
+            }
             if now.duration_since(entry.inserted_at) >= self.inner.ttl {
                 outcome = ParkOutcome::Expired;
-                return current.clone();
+                return ParkedHintState {
+                    entries: current.entries.clone(),
+                    in_flight,
+                    total_bytes: total,
+                };
             }
             let mut entries: VecDeque<Arc<ParkedHintEntry>> = current.entries.clone();
-            let mut total = current.total_bytes;
             let mut evicted = 0u64;
             entries.retain(|old| {
                 let fresh = now.duration_since(old.inserted_at) < self.inner.ttl;
@@ -285,7 +446,7 @@ impl ParkedHeadHints {
                 }
                 fresh
             });
-            let duplicate = entries.iter().any(|old| {
+            let duplicate = entries.iter().chain(in_flight.iter()).any(|old| {
                 old.origin.as_ref() == entry.origin.as_ref()
                     && old.hint.message.collection_id == entry.hint.message.collection_id
                     && old.hint.message.doc_id == entry.hint.message.doc_id
@@ -296,6 +457,29 @@ impl ParkedHeadHints {
                 evicted_now = evicted;
                 return ParkedHintState {
                     entries,
+                    in_flight,
+                    total_bytes: total,
+                };
+            }
+            let in_flight_bytes = in_flight
+                .iter()
+                .fold(0usize, |sum, held| sum.saturating_add(held.bytes));
+            let in_flight_for_origin = in_flight
+                .iter()
+                .filter(|old| old.origin.as_ref() == entry.origin.as_ref())
+                .count();
+            // An in-flight replay batch cannot be evicted, so when its
+            // reservations alone leave no room refuse before touching any
+            // parked hint.
+            if in_flight_for_origin >= self.inner.max_per_origin
+                || in_flight.len() >= self.inner.max_total
+                || in_flight_bytes.saturating_add(entry.bytes) > self.inner.max_bytes
+            {
+                outcome = ParkOutcome::AtCapacity;
+                evicted_now = evicted;
+                return ParkedHintState {
+                    entries,
+                    in_flight,
                     total_bytes: total,
                 };
             }
@@ -303,6 +487,7 @@ impl ParkedHeadHints {
                 .iter()
                 .filter(|old| old.origin.as_ref() == entry.origin.as_ref())
                 .count()
+                + in_flight_for_origin
                 >= self.inner.max_per_origin
             {
                 let Some(index) = entries
@@ -316,7 +501,7 @@ impl ParkedHeadHints {
                     evicted += 1;
                 }
             }
-            while entries.len() >= self.inner.max_total
+            while entries.len() + in_flight.len() >= self.inner.max_total
                 || total.saturating_add(entry.bytes) > self.inner.max_bytes
             {
                 let Some(removed) = entries.pop_front() else {
@@ -325,12 +510,24 @@ impl ParkedHeadHints {
                 total = total.saturating_sub(removed.bytes);
                 evicted += 1;
             }
+            if entries.len() + in_flight.len() >= self.inner.max_total
+                || total.saturating_add(entry.bytes) > self.inner.max_bytes
+            {
+                outcome = ParkOutcome::AtCapacity;
+                evicted_now = evicted;
+                return ParkedHintState {
+                    entries,
+                    in_flight,
+                    total_bytes: total,
+                };
+            }
             entries.push_back(Arc::clone(&entry));
             total = total.saturating_add(entry.bytes);
             outcome = ParkOutcome::Inserted;
             evicted_now = evicted;
             ParkedHintState {
                 entries,
+                in_flight,
                 total_bytes: total,
             }
         });
@@ -419,7 +616,7 @@ impl ParkedHeadHints {
     }
 
     #[cfg(test)]
-    fn bytes_len(&self) -> usize {
+    pub(super) fn bytes_len(&self) -> usize {
         self.inner.state.peek(|current| current.total_bytes)
     }
 }
@@ -547,7 +744,62 @@ mod tests {
         park(&hints, "origin-a", "doc-a", 1, 128);
         assert_eq!(hints.parked_total(), 0);
         assert_eq!(hints.evicted_total(), 0);
+        assert_eq!(hints.oversized_total(), 1);
         assert!(hints.take_origin("origin-a").is_empty());
+    }
+
+    #[nuclei::test(start_paused = true)]
+    async fn expiry_is_counted_when_a_reader_asks_without_replay_or_parking() {
+        let ttl = Duration::from_secs(300);
+        let hints = ParkedHeadHints::new(4, 4, 1024 * 1024, ttl);
+        park(&hints, "origin-a", "doc-a", 1, 16);
+        assert_eq!(hints.evicted_total(), 0);
+
+        nuclei::time::advance(ttl + Duration::from_secs(1)).await;
+        assert_eq!(hints.evict_expired(), 1);
+        assert_eq!(hints.evicted_total(), 1);
+        assert_eq!(hints.bytes_len(), 0);
+        assert_eq!(hints.evict_expired(), 0, "an expired hint is counted once");
+        assert_eq!(hints.evicted_total(), 1);
+    }
+
+    #[test]
+    fn replay_batch_stays_charged_against_total_and_byte_caps() {
+        let hints = ParkedHeadHints::new(8, 2, 1024 * 1024, Duration::from_secs(300));
+        park(&hints, "origin-a", "doc-a", 1, 16);
+        park(&hints, "origin-a", "doc-b", 2, 16);
+        let in_flight_bytes = hints.bytes_len();
+        assert!(in_flight_bytes > 0);
+
+        let taken = hints.take_origin_entries("origin-a");
+        assert_eq!(taken.len(), 2);
+        assert_eq!(
+            hints.bytes_len(),
+            in_flight_bytes,
+            "a taken replay batch stays charged until it finishes"
+        );
+
+        // Both total slots are reserved by the batch: a new origin cannot
+        // evict or displace it.
+        let outcome = hints.park(
+            "origin-b".to_string(),
+            PeerId::new("relay-peer".to_string()),
+            hint("doc-c", 3, 16),
+            "collection1".to_string(),
+        );
+        assert_eq!(outcome, ParkOutcome::AtCapacity);
+        assert!(hints.take_origin("origin-b").is_empty());
+
+        drop(taken.into_iter().next());
+        let outcome = hints.park(
+            "origin-b".to_string(),
+            PeerId::new("relay-peer".to_string()),
+            hint("doc-c", 3, 16),
+            "collection1".to_string(),
+        );
+        assert_eq!(outcome, ParkOutcome::Inserted);
+        assert_eq!(hints.take_origin("origin-b").len(), 1);
+        assert_eq!(hints.bytes_len(), 0);
     }
 
     #[test]
