@@ -69,7 +69,7 @@ impl crate::database::DB {
                         acp::nac::NodePermission::CollectionTruncate,
                     )
                     .await?;
-                    db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release)
+                    db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release, false)
                         .await
                 })
             })
@@ -112,7 +112,7 @@ impl crate::database::DB {
                 let collection = txn
                     .load_collection_for_write_attempt(collection.name(), &collection)
                     .await?;
-                db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release)
+                db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release, true)
                     .await
             })
         })
@@ -130,8 +130,11 @@ impl crate::database::DB {
         collection: &Collection,
         doc_ids: &[document::DocID],
         acp: AcpObjects,
+        imported: bool,
     ) -> Result<usize> {
-        crate::chunk::ensure_admin_changeable(collection.schema())?;
+        if !imported {
+            crate::chunk::ensure_admin_changeable(collection.schema())?;
+        }
         let chunk_collections = crate::chunk::purge::collections(txn, collection).await?;
         if !chunk_collections.is_empty() {
             // Chunks name their parent's canonical DocID, and the purge drops its mapping.

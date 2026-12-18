@@ -472,6 +472,55 @@ resources:
     run(actions);
 }
 
+/// A chunked document purged after the full backup: the incremental carries a
+/// headless purge for the article and its chunk documents, and the import
+/// restores both purges, although a user's truncate of the generated chunk
+/// collection stays refused (`defra.backup.car.import.faithful`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+fn a_chain_restore_leaves_out_a_purged_chunked_document() {
+    let mut with_body = on("db0");
+    with_body.capture = captures([("article", "/docID")]);
+    let long =
+        "Paragraph one is long enough to be a chunk of its own. Paragraph two is long enough too.";
+    let actions = vec![
+        node("db0"),
+        collection("db0", ARTICLES),
+        AddDoc {
+            collection: "Article".into(),
+            doc_map: Some(json!({ "title": "first", "body": long })),
+            common: with_body,
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "full.car").into(),
+        PurgeDocs {
+            collection: "Article".into(),
+            doc_ids: vec![Text::reference("article")],
+            expected_count: Some(1),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        incremental("db0", "inc.car", &["full.car"]),
+        node("db1"),
+        ImportBackup {
+            files: vec!["full.car".into(), "inc.car".into()],
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        query("db1", "query { Article { title } }", json!({ "Article": [] })),
+        query(
+            "db1",
+            "query { Article__body_chunk { text } }",
+            json!({ "Article__body_chunk": [] }),
+        ),
+    ];
+    run(actions);
+}
+
 /// A chunked document whose body is deleted: `compact` files the delete under
 /// the chunk document it deletes, after every document, and the compacted file
 /// imports. A compaction that keyed the delete by the last document written
