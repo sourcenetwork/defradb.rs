@@ -46,10 +46,22 @@ async fn restore_p2p_state_erased(
         workers::Target::LeastLoaded,
         move || async move {
             let peerstore = storage::stores::Peerstore::new(store);
-            (
-                peerstore.list_replicators().await,
-                peerstore.load_documents().await,
-            )
+            let replicators = match peerstore.list_replicators().await {
+                Ok(entries) => {
+                    let mut with_incarnation = Vec::with_capacity(entries.len());
+                    for (peer_id, data) in entries {
+                        let incarnation = peerstore
+                            .get_replicator_incarnation(&peer_id)
+                            .await
+                            .ok()
+                            .flatten();
+                        with_incarnation.push((peer_id, data, incarnation));
+                    }
+                    Ok(with_incarnation)
+                }
+                Err(error) => Err(error),
+            };
+            (replicators, peerstore.load_documents().await)
         },
     )
     .await
@@ -63,11 +75,12 @@ async fn restore_p2p_state_erased(
 
     match replicators {
         Ok(entries) => {
-            for (peer_id_str, data) in entries {
-                let Some(replicator) = crate::restored_replicator(pusher, &peer_id_str, &data)
+            for (peer_id_str, data, incarnation) in entries {
+                let Some(mut replicator) = crate::restored_replicator(pusher, &peer_id_str, &data)
                 else {
                     continue;
                 };
+                replicator.incarnation = incarnation;
                 let peer_id = p2p::transport::PeerId::new(replicator.peer_id_str().to_string());
                 // Restore the complete durable record. Reconstructing it from
                 // collection IDs silently discarded filters and addresses, so

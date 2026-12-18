@@ -347,10 +347,32 @@ impl PincP2PAdapter {
         crate::collections_to_remove(self.doc_pusher.as_ref(), collections)
     }
 
+    async fn live_replicator(
+        &self,
+        peer_id: &p2p::transport::PeerId,
+    ) -> P2PResult<Option<p2p::ReplicatorInfo>> {
+        if let Some(ref coordinator) = self.sync_coordinator {
+            coordinator
+                .replicator(peer_id)
+                .await
+                .map_err(|error| P2PError::transport(error.to_string()))
+        } else {
+            self.transport
+                .get_replicator(peer_id)
+                .await
+                .map_err(|error| P2PError::transport(error.to_string()))
+        }
+    }
+
     /// Drop every trace of a revoked peer's replication, so nothing dials it
     /// again on a timer. Mirrors the full-deletion branch of
     /// `remove_replicator` (all collections, not a subset), plus the durable
     /// retry record that survives a restart.
+    ///
+    /// Both deletes are fenced to the registration observed before the
+    /// revocation began: a replacement keeps its live record and durable row.
+    /// The live record is removed first so an interruption before the durable
+    /// delete leaves the durable row for the next attempt, never the reverse.
     ///
     /// Idempotent: a peer that was never a replicator has nothing to delete
     /// and that is not an error, which matters because revoking a peer that
@@ -358,32 +380,30 @@ impl PincP2PAdapter {
     async fn deregister_revoked_replicator(
         &self,
         peer_id: &p2p::transport::PeerId,
-        expected_incarnation: Option<u64>,
+        live_incarnation: Option<Option<u64>>,
+        durable_incarnation: Option<u64>,
     ) -> P2PResult<()> {
-        if let Some(ref pusher) = self.doc_pusher {
-            // Fence the durable delete first: a replacement registered after
-            // this revocation observed the row must survive both deletes.
-            let deleted = pusher
-                .delete_persisted_replicator_if_incarnation(
-                    &peer_id.to_string(),
-                    expected_incarnation,
-                )
-                .await?;
-            if !deleted {
-                return Ok(());
+        if let Some(expected_live) = live_incarnation {
+            if let Some(ref coordinator) = self.sync_coordinator {
+                coordinator
+                    .delete_replicator_if_incarnation(peer_id, expected_live)
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?;
+            } else {
+                self.transport
+                    .delete_replicator_if_incarnation(peer_id, expected_live)
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?;
             }
         }
 
-        if let Some(ref coordinator) = self.sync_coordinator {
-            coordinator
-                .delete_replicator(peer_id)
-                .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
-        } else {
-            self.transport
-                .delete_replicator(peer_id)
-                .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
+        if let Some(ref pusher) = self.doc_pusher {
+            pusher
+                .delete_persisted_replicator_if_incarnation(
+                    &peer_id.to_string(),
+                    durable_incarnation,
+                )
+                .await?;
         }
 
         Ok(())
@@ -637,16 +657,19 @@ impl P2POperations for PincP2PAdapter {
 
         let peer_id = parse_canonical_peer_id(peer_id.as_str())
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
-        let expected_incarnation = match self.doc_pusher {
-            Some(ref pusher) => pusher.replicator_incarnation(peer_id.as_str()).await?,
-            None => None,
+        let live = self.live_replicator(&peer_id).await;
+        let durable = match self.doc_pusher {
+            Some(ref pusher) => pusher.replicator_incarnation(peer_id.as_str()).await,
+            None => Ok(None),
         };
         self.transport
             .deny_peer(&peer_id)
             .await
             .map_err(|error| P2PError::transport(error.to_string()))?;
 
-        self.deregister_revoked_replicator(&peer_id, expected_incarnation)
+        let live_incarnation = live?.map(|info| info.incarnation);
+        let durable_incarnation = durable?;
+        self.deregister_revoked_replicator(&peer_id, live_incarnation, durable_incarnation)
             .await
     }
 
@@ -795,6 +818,12 @@ impl P2POperations for PincP2PAdapter {
         } else {
             None
         };
+        let expected_incarnation = replay
+            .as_ref()
+            .and_then(|replay| replay.plan.as_ref().map(|plan| plan.id));
+        if let Some(incarnation) = expected_incarnation {
+            replicator_info.incarnation = Some(incarnation);
+        }
         self.transport
             .clear_explicit_replay_capabilities(&peer_id, &collection_cids);
         for (collection_id, capability) in validated_capabilities {
@@ -849,16 +878,33 @@ impl P2POperations for PincP2PAdapter {
             }
         };
         if revoked {
-            let expected_incarnation = replay
-                .as_ref()
-                .and_then(|replay| replay.plan.as_ref().map(|plan| plan.id));
-            self.deregister_revoked_replicator(&peer_id, expected_incarnation)
-                .await?;
+            self.deregister_revoked_replicator(
+                &peer_id,
+                Some(expected_incarnation),
+                expected_incarnation,
+            )
+            .await?;
             return Err(P2PError::invalid_input(format!(
                 "peer {peer_id} is not admitted, or its admission could not be confirmed, \
                  while its replicator was being registered; the registration has been \
                  rolled back and can be retried"
             )));
+        }
+        if let Some(expected) = expected_incarnation {
+            let live = self.live_replicator(&peer_id).await?;
+            let durable = match self.doc_pusher {
+                Some(ref pusher) => pusher.replicator_incarnation(peer_id.as_str()).await?,
+                None => None,
+            };
+            if live.and_then(|info| info.incarnation) != Some(expected) || durable != Some(expected)
+            {
+                self.deregister_revoked_replicator(&peer_id, Some(Some(expected)), Some(expected))
+                    .await?;
+                return Err(P2PError::invalid_input(format!(
+                    "peer {peer_id}'s replicator registration was removed or replaced while \
+                     it was being added; retry the add"
+                )));
+            }
         }
 
         if let Some(mut replay) = replay.take() {
