@@ -80,8 +80,9 @@ impl crate::database::DB {
 
     /// [`Self::purge_by_doc_ids_as`] for a backup import's headless entry: the
     /// purge is an import write, so the transaction checks that the caller may
-    /// still import as well as the collection truncate permission
-    /// (`defra.backup.car.import`).
+    /// still import (`defra.backup.car.import`). It needs no collection
+    /// truncate permission: a headless purge applies the backup's own purge,
+    /// as a peer merge would.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn purge_imported_docs_as(
         self: &Arc<Self>,
@@ -111,13 +112,6 @@ impl crate::database::DB {
                 let collection = txn
                     .load_collection_for_write_attempt(collection.name(), &collection)
                     .await?;
-                db.check_collection_access_in_txn(
-                    &context,
-                    txn.acpstore()?,
-                    collection.collection_id(),
-                    acp::nac::NodePermission::CollectionTruncate,
-                )
-                .await?;
                 db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release)
                     .await
             })

@@ -1453,6 +1453,81 @@ mod tests {
         .unwrap();
     }
 
+    /// A headless purge is an import write and needs only `backup-import`:
+    /// the caller need not hold `truncate-collection`
+    /// (`defra.backup.car.import`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import")]
+    fn a_headless_purge_needs_only_backup_import() {
+        use crate::nac::{NacConfig, NacManager};
+        use acp::nac::NodePermission;
+        use acp::PersistentZanzibarStore;
+        use defra_core::RequestContext;
+        use document::{Document, NormalValue};
+        use identity::Did;
+        use query::mutator::DocMutator as _;
+
+        workers::block_on(async {
+            let sdl = "type User { name: String }";
+            let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+            let target = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::clone(&store),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            target
+                .add_collection(&RequestContext::ambient(), sdl)
+                .await
+                .unwrap();
+            let version = target.get_collection("User").unwrap().unwrap().schema_arc();
+            let collection_id = Cid::try_from(version.collection_id.as_str()).unwrap();
+            let mutator = crate::write::autocommit::AutoCommitMutator::new(Arc::clone(&target));
+            let mut doc = Document::new(Arc::clone(&version));
+            doc.set("name", NormalValue::String("Ada".into())).unwrap();
+            let doc_id = mutator.create("User", doc).await.unwrap().doc_id;
+
+            let nac = Arc::new(NacManager::new_bound(
+                Arc::new(PersistentZanzibarStore::from_store(Arc::clone(&store))),
+                NacConfig::new().with_enabled(),
+            ));
+            let owner =
+                Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
+            let writer =
+                Did::new("did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH").unwrap();
+            nac.initialize(Some(&owner)).await.unwrap();
+            nac.add_permission_grant(&owner, &writer, NodePermission::BackupImport)
+                .await
+                .unwrap();
+            target.set_nac_manager(nac.clone());
+            let caller = RequestContext::default().with_identity(Some(writer.to_string()));
+            let mut restore = Restore::new(&caller, &target).unwrap();
+            let entry = DocRecord::new(
+                collection_id,
+                collection_id,
+                Vec::new(),
+                Some(doc_id.to_string()),
+            );
+            restore
+                .purge(&entry)
+                .await
+                .expect("a headless purge with backup-import");
+            let txn = target.new_txn(false).await.unwrap();
+            let exists = target
+                .get_collection("User")
+                .unwrap()
+                .unwrap()
+                .exists_by_doc_id(&txn.datastore().unwrap(), &txn.systemstore().unwrap(), &doc_id)
+                .await
+                .unwrap();
+            let _ = txn.discard();
+            assert!(!exists, "the purged document still exists");
+        })
+        .unwrap();
+    }
+
     #[test]
     fn a_block_the_node_holds_already_is_applied() {
         applied(&cid(), "", Ok(MergeOutcome::Merged)).unwrap();
