@@ -35,6 +35,9 @@ pub struct PushCommit {
     /// Composite priority before signing. Ordinary genesis commits use one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u64>,
+    /// Announce a linked block's CID instead of the composite's own CID.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mismatch_cid: bool,
     /// Check the target's blockstore for the pushed CID as soon as it replies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expect_root_absent: bool,
@@ -107,12 +110,18 @@ impl Op for PushCommit {
             &author(0x11),
             self.priority.unwrap_or(1),
         );
+        let announced = if self.mismatch_cid {
+            // Genesis always includes a signature block before the composite.
+            fragment.blocks[0].0
+        } else {
+            fragment.root
+        };
         let collection_id = self.collection_id.as_str().to_owned();
-        let (peer, reply, root) = edge::testing::edge()
+        let (peer, reply) = edge::testing::edge()
             .block_on(async move {
                 let peer = HostilePeer::dial(&addresses).await;
-                let reply = peer.push_root(&fragment, &collection_id).await;
-                (peer, reply, fragment.root)
+                let reply = peer.push_root(&fragment, announced, &collection_id).await;
+                (peer, reply)
             })
             .map_err(|e| Failure::operation(format!("push did not run: {e}")))?;
         let peer_id = peer.peer_id();
@@ -122,7 +131,7 @@ impl Op for PushCommit {
         // Expected errors don't yield captures, so check the exact root here.
         if self.expect_root_absent {
             BlocksAbsent {
-                cids: vec![root.to_string().into()],
+                cids: vec![announced.to_string().into()],
                 common: Common {
                     node: Some(self.target.clone()),
                     ..Default::default()
