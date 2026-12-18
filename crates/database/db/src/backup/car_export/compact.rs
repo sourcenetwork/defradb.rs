@@ -760,18 +760,13 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("parent.car");
             std::fs::write(&path, archive(1)).unwrap();
-            let opened = open_chain(std::slice::from_ref(&path), None)
-                .await
-                .unwrap();
+            let opened = open_chain(std::slice::from_ref(&path), None).await.unwrap();
             let expected = opened[0].header.trailer;
             std::fs::write(&path, archive(2)).unwrap();
-            let actual = open_chain(std::slice::from_ref(&path), None)
-                .await
-                .unwrap()[0]
+            let actual = open_chain(std::slice::from_ref(&path), None).await.unwrap()[0]
                 .header
                 .trailer;
-            let error = match gather(&opened, None, true, &mut Spool::default()).await
-            {
+            let error = match gather(&opened, None, true, &mut Spool::default()).await {
                 Ok(_) => panic!("a parent replaced after its header was validated was replayed"),
                 Err(error) => error.to_string(),
             };

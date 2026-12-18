@@ -6,9 +6,7 @@
 use acp::{DocumentACP as _, DocumentPermission, Identity};
 use defra_node::{Node, QueryRequest};
 
-use super::switching::{
-    certify, eventually, listing, pair, paired_devices, until_settled, vera, PICKED,
-};
+use super::switching::{certify, eventually, pair, paired_devices, until_settled, vera};
 use super::STRANGER;
 
 /// A book's author is an `author` the creator must be allowed to publish
@@ -120,9 +118,10 @@ fn a_gated_create_on_a_backup_settles_with_its_relationships_after_a_take_over()
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let mut pairing = pair();
-        let deployment = listing(&[&pairing[0].key, &pairing[1].key])
-            .deal(PICKED)
-            .expect("deployment");
+        let deployment = super::home::deal(&[
+            (&pairing[0].key, directories[0].path()),
+            (&pairing[1].key, directories[1].path()),
+        ]);
         let [laptop, phone] = paired_devices(
             [directories[0].path(), directories[1].path()],
             &mut pairing,
@@ -210,7 +209,7 @@ fn a_gated_create_on_a_backup_settles_with_its_relationships_after_a_take_over()
         drop(laptop);
         let change = until_settled(|| vera(&phone).takeover_change()).await;
         phone
-            .take_over_embedded_vera(deployment.keys().clone(), certify(change))
+            .take_over_embedded_vera(certify(change))
             .await
             .expect("take-over");
         eventually("the phone settles the book", || async {

@@ -841,7 +841,10 @@ pub struct Decrypted {
 /// Where an encrypted backup is opened from: its path, or an already-open
 /// handle whose checked header it was found under.
 enum Source {
-    Path { path: PathBuf, identities: Identities },
+    Path {
+        path: PathBuf,
+        identities: Identities,
+    },
     File {
         path: PathBuf,
         file: std::fs::File,

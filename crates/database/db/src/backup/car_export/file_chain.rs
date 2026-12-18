@@ -99,10 +99,7 @@ impl FileCursor {
             crate::backup::Reading::Plaintext => {}
             crate::backup::Reading::Encrypted(identities) => {
                 let cloned = self.file.try_clone().await.map_err(|error| {
-                    BackupError::Corrupt(format!(
-                        "failed to read {}: {error}",
-                        self.path.display()
-                    ))
+                    BackupError::Corrupt(format!("failed to read {}: {error}", self.path.display()))
                 })?;
                 self.plain = Some(crate::backup::crypt::decrypt_file(
                     self.path.clone(),
@@ -343,15 +340,13 @@ impl ChainDocs for FileChainDocs {
                     Some(file) => Arc::clone(file),
                     None => open(&self.path).await?,
                 };
-                let replay = replay_cursor(
-                    file,
-                    &self.path,
-                    self.expected,
-                    self.identities.as_ref(),
-                )
-                .await?;
+                let replay =
+                    replay_cursor(file, &self.path, self.expected, self.identities.as_ref())
+                        .await?;
                 self.cursor = Some(replay);
-                self.cursor.as_mut().expect("the replay cursor was just opened")
+                self.cursor
+                    .as_mut()
+                    .expect("the replay cursor was just opened")
             }
         };
         loop {
