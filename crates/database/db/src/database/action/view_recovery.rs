@@ -442,25 +442,11 @@ impl DB {
     }
 
     async fn recover_view_action_batch(self: &Arc<Self>, id: u64, batch: Batch) -> Result<bool> {
-        let txn = self.new_txn(true).await?;
-        let systemstore = txn.systemstore()?;
         for collection in &batch.ids {
-            if self
-                .action_claim_is_busy(
-                    &systemstore,
-                    collection,
-                    crate::Action::REFRESH_DATASTORE,
-                    "",
-                )
-                .await?
-            {
-                drop(systemstore);
-                txn.discard()?;
+            if self.action_claim_is_busy(collection, crate::Action::REFRESH_DATASTORE, "") {
                 return Ok(false);
             }
         }
-        drop(systemstore);
-        txn.discard()?;
         let mut actions = Vec::new();
         for collection in &batch.ids {
             match self.resume_action(collection, crate::Action::REFRESH_DATASTORE, "") {

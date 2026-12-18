@@ -5,8 +5,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use db::{CollectionSelector, DbTransactionRegistry, DB};
+use db::{ActionStatus, CollectionSelector, DbTransactionRegistry, DB};
 use defra_core::RequestContext;
+use events::{Bus, ChannelBus, EventName};
 use query::txn::TransactionRegistry;
 use query::{mutator::DocMutator, DocFetcher};
 use storage::corekv::Key;
@@ -284,6 +285,165 @@ fn a_source_delete_before_commit_conflicts_an_explicit_refresh() {
                 .is_empty(),
             "the deleted document's row came back"
         );
+    })
+    .unwrap();
+}
+
+/// A durable recovery batch owns its collection's refresh action, so an
+/// explicit refresh refuses exactly as an autocommit refresh does.
+#[test]
+fn an_explicit_refresh_waits_for_an_owned_recovery_batch() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let context = RequestContext::ambient();
+        let registry = DbTransactionRegistry::new(db.clone());
+        db.add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap();
+        let view = registry
+            .add_view(
+                &context,
+                "Source { name }",
+                "type Cached @materialized(if: true) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let batch = 9u64;
+        let txn = db.new_txn(false).await.unwrap();
+        let system = txn.systemstore().unwrap();
+        system
+            .set(
+                format!("/view-outcome/owner/{}", view.collection_id).as_bytes(),
+                &batch.to_be_bytes(),
+            )
+            .await
+            .unwrap();
+        let record = serde_json::json!({
+            "ids": [view.collection_id],
+            "phase": "Attempted",
+            "cleanup": "None",
+        });
+        system
+            .set(
+                &[b"/view-outcome/batch/".as_slice(), &batch.to_be_bytes()].concat(),
+                &serde_json::to_vec(&record).unwrap(),
+            )
+            .await
+            .unwrap();
+        drop(system);
+        txn.commit().await.unwrap();
+
+        assert!(matches!(
+            db.refresh_views(CollectionSelector::all()).await,
+            Err(db::Error::ActionInProgress { .. })
+        ));
+        let handle = registry.begin_as(&context, false).await.unwrap();
+        let explicit = registry
+            .refresh_views_in_txn(&context, handle.as_str(), CollectionSelector::all())
+            .await;
+        assert!(
+            matches!(explicit, Err(db::Error::ActionInProgress { .. })),
+            "an explicit refresh must wait for the owned recovery batch: {explicit:?}"
+        );
+        registry.discard(&handle).await.unwrap();
+    })
+    .unwrap();
+}
+
+/// Recovery must not take the lease of a live refresh whose owner was retired
+/// by a patch, nor publish COMPLETED over it.
+#[test]
+fn recovery_does_not_publish_completion_for_a_retired_live_refresh() {
+    workers::block_on(async {
+        let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
+        let mut database = DB::open(RegolithStore::in_memory().unwrap()).await.unwrap();
+        database.set_event_bus(bus.clone());
+        let db = Arc::new(database);
+        let context = RequestContext::ambient();
+        let registry = DbTransactionRegistry::new(db.clone());
+        db.add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap();
+        let view = registry
+            .add_view(
+                &context,
+                "Source { name }",
+                "type Cached @materialized(if: true) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let live = db
+            .register_action(&view.collection_id, db::Action::REFRESH_DATASTORE)
+            .await
+            .unwrap();
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/Cached/Fields/-","value":{"Name":"note","Kind":"String"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let batch = 7u64;
+        let txn = db.new_txn(false).await.unwrap();
+        let system = txn.systemstore().unwrap();
+        system
+            .set(
+                format!("/view-outcome/owner/{}", view.collection_id).as_bytes(),
+                &batch.to_be_bytes(),
+            )
+            .await
+            .unwrap();
+        let record = serde_json::json!({
+            "ids": [view.collection_id],
+            "phase": "Attempted",
+            "cleanup": "None",
+        });
+        system
+            .set(
+                &[b"/view-outcome/batch/".as_slice(), &batch.to_be_bytes()].concat(),
+                &serde_json::to_vec(&record).unwrap(),
+            )
+            .await
+            .unwrap();
+        drop(system);
+        txn.commit().await.unwrap();
+
+        let mut events = bus.subscribe(&[EventName::ActionExecution]);
+        db.resume_view_actions().await.unwrap();
+        let mut statuses = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            let execution = event.as_action_execution().unwrap();
+            if execution.collection_id == view.collection_id {
+                statuses.push(execution.status);
+            }
+        }
+        assert!(
+            !statuses.contains(&ActionStatus::COMPLETED),
+            "recovery published completion for a retired live lease: {statuses:?}"
+        );
+        // Recovery did not take the live lease's batch either.
+        let txn = db.new_txn(true).await.unwrap();
+        let system = txn.systemstore().unwrap();
+        assert!(system
+            .get(&[b"/view-outcome/batch/".as_slice(), &batch.to_be_bytes()].concat())
+            .await
+            .unwrap()
+            .is_some());
+        assert!(system
+            .get(format!("/view-outcome/owner/{}", view.collection_id).as_bytes())
+            .await
+            .unwrap()
+            .is_some());
+        drop(system);
+        txn.discard().unwrap();
+        drop(live);
     })
     .unwrap();
 }
