@@ -77,6 +77,33 @@ impl P2PError {
     }
 }
 
+#[cfg(feature = "pinc")]
+impl P2PError {
+    pub(crate) fn invalid_input(message: impl Into<String>) -> Self {
+        Self::InvalidInput(message.into())
+    }
+
+    pub(crate) fn not_found(message: impl Into<String>) -> Self {
+        Self::NotFound(message.into())
+    }
+
+    pub(crate) fn unauthorized(message: impl Into<String>) -> Self {
+        Self::Unauthorized(message.into())
+    }
+
+    pub(crate) fn transport(message: impl Into<String>) -> Self {
+        Self::Transport(message.into())
+    }
+
+    pub(crate) fn persistence(message: impl Into<String>) -> Self {
+        Self::Internal(message.into())
+    }
+
+    pub(crate) fn internal(message: impl Into<String>) -> Self {
+        Self::Internal(message.into())
+    }
+}
+
 impl From<p2p::Error> for P2PError {
     fn from(source: p2p::Error) -> Self {
         Self::Network(crate::CapturedCause::new(source))
