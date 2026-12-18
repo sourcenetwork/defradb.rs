@@ -194,6 +194,10 @@ pub enum Error {
     #[error("collection already exists. Name: {0}")]
     CollectionAlreadyExists(String),
 
+    /// End a patch attempt to prepare IDs outside the retried transaction.
+    #[error("patch requires a reservation of {0} collection roots")]
+    NeedsCollectionRoots(usize),
+
     #[error("invalid patch: {0}")]
     InvalidPatch(String),
 
@@ -362,6 +366,13 @@ pub enum Error {
     /// A `@chunk` field's definition names splitting rules this node lacks.
     #[error("cannot cut or check the chunks of {field}: {source}")]
     UnknownSplitterVersion {
+        field: String,
+        source: chunk_split::Error,
+    },
+
+    /// A `@chunk` field's definition names a cutter this node lacks.
+    #[error("cannot cut or check the chunks of {field}: {source}")]
+    UnknownCutter {
         field: String,
         source: chunk_split::Error,
     },

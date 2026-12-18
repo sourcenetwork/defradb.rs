@@ -45,6 +45,7 @@ async fn feed_upload(
         match input.next().await {
             Some(Upload::Bytes(bytes)) => restore.feed(&bytes).await?,
             Some(Upload::End) => return restore.end().await,
+            Some(Upload::Abort) => return restore.abort().await,
             None => return Err(BackupError::ImportStopped.into()),
         }
     }

@@ -38,6 +38,15 @@ impl CollectionTxnAuth {
         view: datastore::NamespaceView,
         collection_id: &str,
     ) -> Result<()> {
+        self.check_target_in_txn(view, Some(collection_id)).await
+    }
+
+    /// A missing collection needs the node permission before reporting it missing.
+    pub(crate) async fn check_target_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        collection_id: Option<&str>,
+    ) -> Result<()> {
         if self
             .identity
             .as_ref()
@@ -53,12 +62,28 @@ impl CollectionTxnAuth {
                 &wildcard
             }
         };
-        let decision = self
-            .nac
-            .decide_collection_in_txn(view, collection_id, identity, &self.permission.go_order())
-            .await
-            .map_err(|error| Error::Acp(error.to_string()))?;
+        let permissions = self.permission.go_order();
+        let decision = match collection_id {
+            Some(id) => {
+                self.nac
+                    .decide_collection_in_txn(view, id, identity, &permissions)
+                    .await
+            }
+            None => self.nac.decide_in_txn(view, identity, &permissions).await,
+        }
+        .map_err(|error| Error::Acp(error.to_string()))?;
         authorized(decision)
+    }
+
+    pub(crate) async fn clear_relations_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        collection_ids: &[String],
+    ) -> Result<()> {
+        self.nac
+            .clear_collection_relations_in_txn(view, collection_ids)
+            .await?;
+        Ok(())
     }
 }
 
@@ -362,29 +387,6 @@ impl DB {
                 operation: "adds a collection",
             }));
         }
-        Ok(())
-    }
-
-    /// Remove every relationship on each of `object_ids` in the transaction
-    /// `view` belongs to, whether or not NAC is enabled, so a collection added
-    /// again under the same ID starts with no relation.
-    pub(crate) async fn clear_collection_relations_in_txn(
-        &self,
-        view: datastore::NamespaceView,
-        object_ids: &[String],
-    ) -> Result<()> {
-        let Some(nac) = self.nac_manager() else {
-            return Ok(());
-        };
-        if object_ids.is_empty() {
-            return Ok(());
-        }
-        // A manager that cannot bind the deleting transaction answers `None`.
-        // It holds no collection relation: the only collection write through
-        // this node is the owner write above, which an unbound manager
-        // refuses, so there is nothing to clear.
-        nac.clear_collection_relations_in_txn(view, object_ids)
-            .await?;
         Ok(())
     }
 

@@ -71,7 +71,7 @@ where
         // onto the root collection through relation foreign keys.
         let precompute_fulltext_start = Instant::now();
         let fts_scores = self
-            .precompute_fulltext_scores(select, fetcher, &collections_map)
+            .precompute_fulltext_scores(select, fetcher, &collections_map, identity.as_ref())
             .await?;
         profile.precompute_fulltext_elapsed = precompute_fulltext_start.elapsed();
 
@@ -88,6 +88,7 @@ where
             .with_read_validator(self.read_validator.clone())
             .with_retry_inputs(self.retry_inputs.clone())
             .with_chunk_cut_cache(self.chunk_cuts.clone())
+            .with_cutters(self.cutters.clone())
             .with_index_estimates(index_estimates);
         if !fts_scores.is_empty() {
             planner = planner.with_fts_scores(fts_scores);

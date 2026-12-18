@@ -4,12 +4,12 @@
 //! edge stops accepting finishes the message in progress, an idle one
 //! closes at once.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use edge::{Edge, Task};
+use edge::{Edge, Scope, Task};
 use futures::Sink;
 use nuclei::io::{AsyncReadExt, AsyncWriteExt};
 use nuclei::net::{TcpListener, TcpStream};
@@ -104,22 +104,194 @@ fn startup() -> Vec<u8> {
     bytes
 }
 
+/// The next backend message, with its length checked before its body is read.
+async fn next_message(client: &mut TcpStream) -> (u8, Vec<u8>) {
+    let mut header = [0u8; 5];
+    client.read_exact(&mut header).await.unwrap();
+    let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+    assert!(length <= 1 << 20, "a backend message of {length} bytes");
+    let mut body = vec![0u8; length - 4];
+    client.read_exact(&mut body).await.unwrap();
+    (header[0], body)
+}
+
+/// The backend messages up to and including ReadyForQuery, bodies included.
+async fn messages_until_ready(client: &mut TcpStream) -> Vec<(u8, Vec<u8>)> {
+    let mut messages = Vec::new();
+    loop {
+        let (kind, body) = next_message(client).await;
+        let ready = kind == b'Z';
+        messages.push((kind, body));
+        if ready {
+            return messages;
+        }
+    }
+}
+
 /// The types of the backend messages up to and including ReadyForQuery,
 /// and the body of the first.
 async fn until_ready(client: &mut TcpStream) -> (Vec<u8>, Vec<u8>) {
-    let (mut kinds, mut first) = (Vec::new(), None);
-    loop {
-        let mut header = [0u8; 5];
-        client.read_exact(&mut header).await.unwrap();
-        let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
-        let mut body = vec![0u8; length - 4];
-        client.read_exact(&mut body).await.unwrap();
-        first.get_or_insert(body);
-        kinds.push(header[0]);
-        if header[0] == b'Z' {
-            return (kinds, first.unwrap_or_default());
+    let mut messages = messages_until_ready(client).await;
+    let first = messages.first_mut().map(|(_, body)| std::mem::take(body));
+    (
+        messages.into_iter().map(|(kind, _)| kind).collect(),
+        first.unwrap_or_default(),
+    )
+}
+
+/// A null-terminated string as the protocol carries it.
+fn cstring(value: &str) -> Vec<u8> {
+    let mut bytes = value.as_bytes().to_vec();
+    bytes.push(0);
+    bytes
+}
+
+/// A Parse: a statement name, its SQL, and the parameter types the client declared.
+fn parse_message(name: &str, query: &str, type_oids: &[u32]) -> Vec<u8> {
+    let mut body = cstring(name);
+    body.extend(cstring(query));
+    body.extend((type_oids.len() as u16).to_be_bytes());
+    for oid in type_oids {
+        body.extend(oid.to_be_bytes());
+    }
+    message(b'P', &body)
+}
+
+/// A Describe of a prepared statement.
+fn describe_statement(name: &str) -> Vec<u8> {
+    let mut body = vec![b'S'];
+    body.extend(cstring(name));
+    message(b'D', &body)
+}
+
+/// A Bind of a prepared statement to a portal with `parameters`.
+fn bind_message(portal: &str, statement: &str, parameters: &[Option<&[u8]>]) -> Vec<u8> {
+    let mut body = cstring(portal);
+    body.extend(cstring(statement));
+    body.extend(0u16.to_be_bytes());
+    body.extend((parameters.len() as u16).to_be_bytes());
+    for parameter in parameters {
+        match parameter {
+            None => body.extend((-1i32).to_be_bytes()),
+            Some(data) => {
+                body.extend((data.len() as i32).to_be_bytes());
+                body.extend_from_slice(data);
+            }
         }
     }
+    body.extend(0u16.to_be_bytes());
+    message(b'B', &body)
+}
+
+fn sync_message() -> Vec<u8> {
+    message(b'S', &[])
+}
+
+/// The `C` (SQLSTATE) and `M` (message) fields of an ErrorResponse body.
+fn error_fields(body: &[u8]) -> (String, String) {
+    let (mut code, mut message) = (String::new(), String::new());
+    let mut rest = body;
+    while let Some(&field) = rest.first() {
+        if field == 0 {
+            break;
+        }
+        let end = rest[1..]
+            .iter()
+            .position(|&byte| byte == 0)
+            .map_or(rest.len(), |offset| offset + 1);
+        let value = String::from_utf8_lossy(&rest[1..end]).into_owned();
+        match field {
+            b'C' => code = value,
+            b'M' => message = value,
+            _ => {}
+        }
+        rest = &rest[end + 1..];
+    }
+    (code, message)
+}
+
+/// Each slot is described as TEXT, even when Parse declared another type.
+fn assert_text_parameters(messages: &[(u8, Vec<u8>)], expected: u16) {
+    let (_, body) = messages
+        .iter()
+        .find(|(kind, _)| *kind == b't')
+        .expect("a ParameterDescription");
+    assert_eq!(&body[..2], &expected.to_be_bytes());
+    assert_eq!(body.len(), 2 + 4 * usize::from(expected));
+    for oid in body[2..].as_chunks::<4>().0 {
+        assert_eq!(u32::from_be_bytes(*oid), 25);
+    }
+}
+
+/// A query executor the tests never reach: their statements stop at Parse,
+/// Describe or Bind.
+struct UnusedExecutor;
+
+#[async_trait]
+impl QueryExecutor for UnusedExecutor {
+    async fn execute(&self, _request: QueryRequest) -> QueryResponse {
+        unreachable!("the test statements never execute")
+    }
+
+    async fn execute_in_txn(
+        &self,
+        _request: QueryRequest,
+        _handle: &TransactionHandle,
+    ) -> QueryResponse {
+        unreachable!("the test statements never execute")
+    }
+
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        unreachable!("the test statements never begin a transaction")
+    }
+
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        unreachable!("the test statements never commit")
+    }
+
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        unreachable!("the test statements never discard")
+    }
+
+    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+
+    async fn schema(&self) -> query::Result<String> {
+        Ok(String::new())
+    }
+}
+
+/// A real `PgServer` serving `executor` on a new scope of `edge`, with a
+/// client past its anonymous startup.
+async fn anonymous_session(
+    edge: &Edge,
+    executor: Arc<dyn QueryExecutor>,
+) -> (TcpStream, Scope, Task<Result<(), String>>) {
+    let scope = edge.scope();
+    let (address, task) = real_server(edge, &scope, executor).await;
+    let mut client = TcpStream::connect(address).await.unwrap();
+    // The real server treats a non-anonymous username as a DID and requests a
+    // JWT; use its anonymous startup path here.
+    let mut startup_body = 196_608u32.to_be_bytes().to_vec();
+    startup_body.extend_from_slice(b"user\0anonymous\0database\0test\0\0");
+    let mut startup = (startup_body.len() as u32 + 4).to_be_bytes().to_vec();
+    startup.extend_from_slice(&startup_body);
+    send(&mut client, &startup).await;
+    timeout(LIMIT, until_ready(&mut client))
+        .await
+        .expect("the server completes startup");
+    (client, scope, task)
+}
+
+/// Stops `scope`, checks the client's connection closed with nothing more
+/// from the server, and that the server finished without error.
+async fn shut_down(scope: Scope, mut client: TcpStream, server: Task<Result<(), String>>) {
+    scope.close();
+    let mut rest = Vec::new();
+    let _ = timeout(LIMIT, client.read_to_end(&mut rest)).await;
+    assert!(rest.is_empty(), "the server sent {rest:?} while closing");
+    assert!(scope.drain(LIMIT).await.is_complete());
+    let served = timeout(LIMIT, server).await.expect("the server finishes");
+    assert!(matches!(served, Ok(Ok(()))), "{served:?}");
 }
 
 async fn send(client: &mut TcpStream, bytes: &[u8]) {
@@ -243,11 +415,13 @@ fn an_idle_connection_closes_at_once_when_the_edge_starts_closing() {
 /// it. An explicit transaction it begins is `txn`; `abandoned` says it was
 /// dropped without a COMMIT or ROLLBACK. `dispatched` holds who each request
 /// acted as and when its authorization runs out, as the query runner checks
-/// it at dispatch.
+/// it at dispatch. Only the cascade conflict case sets `cascade_step`:
+/// one begin, discovery, parent delete, child delete and a refused commit.
 struct GatedExecutor {
     started: Arc<Event>,
     release: Arc<Event>,
     abandoned: AtomicBool,
+    cascade_step: Option<AtomicUsize>,
     dispatched: SegQueue<(Option<String>, Option<u64>)>,
 }
 
@@ -257,6 +431,7 @@ impl GatedExecutor {
             started,
             release,
             abandoned: AtomicBool::new(false),
+            cascade_step: None,
             dispatched: SegQueue::new(),
         }
     }
@@ -272,6 +447,10 @@ impl GatedExecutor {
 #[async_trait]
 impl QueryExecutor for GatedExecutor {
     async fn execute(&self, request: QueryRequest) -> QueryResponse {
+        assert!(
+            self.cascade_step.is_none(),
+            "cascade escaped its transaction"
+        );
         self.dispatched.push((
             request.context.identity().map(str::to_owned),
             request.context.authorization_expiration(),
@@ -284,17 +463,61 @@ impl QueryExecutor for GatedExecutor {
     async fn execute_in_txn(
         &self,
         request: QueryRequest,
-        _handle: &TransactionHandle,
+        handle: &TransactionHandle,
     ) -> QueryResponse {
+        if let Some(step) = &self.cascade_step {
+            assert_eq!(handle.as_str(), "txn");
+            let data = match step.fetch_add(1, Ordering::SeqCst) {
+                1 => {
+                    assert!(request.query.contains("Users(filter: $filter) { name }"));
+                    assert_eq!(
+                        request.variables,
+                        Some(serde_json::json!({"filter": {"city": {"_eq": "O'York"}}}))
+                    );
+                    serde_json::json!({"Users": [{"name": "A\"da\\B"}, {"name": "Bob"}, {"name": "Bob"}]})
+                }
+                phase @ (2 | 4) => {
+                    assert_eq!(
+                        request.variables,
+                        Some(
+                            serde_json::json!({"filter": {"author": {"_in": ["A\"da\\B", "Bob"]}}})
+                        )
+                    );
+                    if phase == 2 {
+                        assert!(request.query.contains("Posts(filter: $filter) { title }"));
+                        serde_json::json!({"Posts": []})
+                    } else {
+                        assert!(request.query.contains("delete_Posts(filter: $filter)"));
+                        serde_json::json!({"delete_Posts": []})
+                    }
+                }
+                3 => {
+                    assert!(request.query.contains("delete_Users(filter: $filter)"));
+                    assert_eq!(
+                        request.variables,
+                        Some(serde_json::json!({"filter": {"city": {"_eq": "O'York"}}}))
+                    );
+                    serde_json::json!({"delete_Users": [{"_docID": "parent"}]})
+                }
+                _ => panic!("unexpected cascade request: {}", request.query),
+            };
+            return QueryResponse::success(data);
+        }
         self.execute(request).await
     }
 
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        if let Some(step) = &self.cascade_step {
+            assert_eq!(step.fetch_add(1, Ordering::SeqCst), 0, "cascade retried");
+        }
         Ok(TransactionHandle::new("txn".to_owned()))
     }
 
-    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
-        unreachable!("no test commits")
+    async fn commit_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
+        assert_eq!(handle.as_str(), "txn");
+        let step = self.cascade_step.as_ref().expect("unexpected commit");
+        assert_eq!(step.fetch_add(1, Ordering::SeqCst), 5);
+        Err(query::TransactionError::conflict("concurrent parent write").into())
     }
 
     async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
@@ -507,6 +730,52 @@ async fn statement_after_login(
     statement(&mut client, "SELECT name FROM Users").await
 }
 
+/// Drive a lost commit through the real listener without depending on the
+/// timing of a second writer. A second attempt fails the executor assertion.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.cascade.walk", "defra.pg_compat.cascade.parents")]
+fn cascade_commit_conflict_is_reported_without_retry() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor {
+            cascade_step: Some(AtomicUsize::new(0)),
+            ..GatedExecutor::released()
+        });
+        let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+        let (signer, did, now) = alice();
+        let token = token_expiring_at(&signer, &address.to_string(), now + 300);
+        let (mut client, _, _) = login(address, &did, &token).await;
+        let alter =
+            "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+        assert_eq!(statement(&mut client, alter).await.0, b"CZ");
+        let nested =
+            "ALTER TABLE Comments ADD FOREIGN KEY (post) REFERENCES Posts(title) ON DELETE CASCADE";
+        assert_eq!(statement(&mut client, nested).await.0, b"CZ");
+        let (tags, error) =
+            statement(&mut client, "DELETE FROM Users WHERE city = 'O''York'").await;
+        assert_eq!(tags, b"EZ");
+        let mut fields = error.split(|b| *b == 0);
+        assert!(fields.clone().any(|field| field == b"CXX000"));
+        assert!(fields.clone().any(|field| field == b"SERROR"));
+        assert!(fields.any(|field| field == b"Mtransaction conflict: concurrent parent write"));
+        assert_eq!(
+            executor
+                .cascade_step
+                .as_ref()
+                .unwrap()
+                .load(Ordering::SeqCst),
+            6
+        );
+        assert!(executor.abandoned.load(Ordering::SeqCst));
+        drop(client);
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
 /// The Unix second now.
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -662,6 +931,182 @@ fn a_refused_login_says_why() {
         scope.close();
         assert!(scope.drain(LIMIT).await.is_complete());
         assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pgwire.prepared.arity")]
+fn parse_rejects_oversized_parameter_before_describe() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (mut client, scope, server) = anonymous_session(&edge, Arc::new(UnusedExecutor)).await;
+
+        for sql in ["SELECT $99999999999999", "SELECT $65536", "SELECT $0"] {
+            send(
+                &mut client,
+                &[parse_message("", sql, &[]), sync_message()].concat(),
+            )
+            .await;
+            let (kinds, body) = timeout(LIMIT, until_ready(&mut client))
+                .await
+                .expect("Sync recovers from the failed Parse");
+            assert_eq!(kinds, b"EZ", "no ParseComplete for {sql}");
+            let (code, message) = error_fields(&body);
+            assert_eq!(code, "42P02");
+            assert_eq!(message, "parameter number must be between 1 and 65535");
+
+            // Describe must run after Sync, not while the server skips messages.
+            send(
+                &mut client,
+                &[describe_statement(""), sync_message()].concat(),
+            )
+            .await;
+            let (kinds, body) = timeout(LIMIT, until_ready(&mut client))
+                .await
+                .expect("the server answers Describe");
+            assert_eq!(kinds, b"EZ", "no statement prepared for {sql}");
+            assert_eq!(error_fields(&body).0, "26000");
+        }
+
+        shut_down(scope, client, server).await;
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pgwire.prepared.arity")]
+fn describe_uses_declared_and_inferred_arity() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (mut client, scope, server) = anonymous_session(&edge, Arc::new(UnusedExecutor)).await;
+
+        let cases: &[(&str, &str, &[u32])] = &[
+            ("from_text", "SELECT $1, $2", &[25]),
+            ("from_types", "SELECT $1", &[23, 25]),
+            ("gap", "SELECT $2", &[]),
+            ("unspecified", "SELECT $1", &[0, 25]),
+            ("unknown", "SELECT $1", &[705, 25]),
+        ];
+        for &(name, sql, types) in cases {
+            send(
+                &mut client,
+                &[
+                    parse_message(name, sql, types),
+                    describe_statement(name),
+                    bind_message("", name, &[None, None]),
+                    sync_message(),
+                ]
+                .concat(),
+            )
+            .await;
+            let messages = timeout(LIMIT, messages_until_ready(&mut client))
+                .await
+                .expect("the server reaches ReadyForQuery");
+            assert_eq!(messages[0].0, b'1', "Parse completes for {name}");
+            assert_text_parameters(&messages, 2);
+            assert_eq!(
+                messages[messages.len() - 2].0,
+                b'2',
+                "Bind completes for {name}"
+            );
+        }
+
+        shut_down(scope, client, server).await;
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pgwire.prepared.arity")]
+fn bind_requires_exact_prepared_arity() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (mut client, scope, server) = anonymous_session(&edge, Arc::new(UnusedExecutor)).await;
+
+        send(&mut client, &parse_message("one", "SELECT $1", &[])).await;
+        assert_eq!(
+            timeout(LIMIT, next_message(&mut client))
+                .await
+                .expect("the server answers the Parse")
+                .0,
+            b'1'
+        );
+
+        // No values for a one-slot statement.
+        send(
+            &mut client,
+            &[bind_message("", "one", &[]), sync_message()].concat(),
+        )
+        .await;
+        let messages = timeout(LIMIT, messages_until_ready(&mut client))
+            .await
+            .expect("the server reaches ReadyForQuery");
+        assert_eq!(
+            messages.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            b"EZ",
+            "no BindComplete after a mismatch"
+        );
+        let (code, message) = error_fields(&messages[0].1);
+        assert_eq!(code, "08P01");
+        assert_eq!(
+            message,
+            "bind message supplies 0 parameters, but prepared statement \"one\" requires 1"
+        );
+
+        // A missing BindComplete alone does not prove the portal was never
+        // installed. Describe it after Sync has cleared error recovery.
+        send(
+            &mut client,
+            &[self::message(b'D', b"P\0"), sync_message()].concat(),
+        )
+        .await;
+        let (kinds, body) = timeout(LIMIT, until_ready(&mut client))
+            .await
+            .expect("the server answers portal Describe");
+        assert_eq!(kinds, b"EZ");
+        assert_eq!(error_fields(&body).0, "26000");
+
+        // Two values for a one-slot statement.
+        send(
+            &mut client,
+            &[
+                bind_message("", "one", &[Some(b"1"), Some(b"2")]),
+                sync_message(),
+            ]
+            .concat(),
+        )
+        .await;
+        let messages = timeout(LIMIT, messages_until_ready(&mut client))
+            .await
+            .expect("the server reaches ReadyForQuery");
+        assert_eq!(
+            messages.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            b"EZ",
+            "no BindComplete after a mismatch"
+        );
+        let (code, message) = error_fields(&messages[0].1);
+        assert_eq!(code, "08P01");
+        assert_eq!(
+            message,
+            "bind message supplies 2 parameters, but prepared statement \"one\" requires 1"
+        );
+
+        // One explicitly null value matches.
+        send(
+            &mut client,
+            &[bind_message("", "one", &[None]), sync_message()].concat(),
+        )
+        .await;
+        let messages = timeout(LIMIT, messages_until_ready(&mut client))
+            .await
+            .expect("the server reaches ReadyForQuery");
+        assert_eq!(
+            messages.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            b"2Z"
+        );
+
+        shut_down(scope, client, server).await;
     })
     .unwrap();
 }

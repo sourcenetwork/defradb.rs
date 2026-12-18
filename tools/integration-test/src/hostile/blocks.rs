@@ -48,7 +48,7 @@ pub struct Fragment {
 
 /// A new document's genesis: one LWW block per field, linked from a
 /// composite that `signer` signs.
-pub fn genesis(fields: &Fields, version_id: &str, signer: &Author) -> Fragment {
+pub fn genesis(fields: &Fields, version_id: &str, signer: &Author, priority: u64) -> Fragment {
     let mut blocks = Vec::new();
     let mut links = Vec::new();
     for (name, value) in &fields.0 {
@@ -70,7 +70,7 @@ pub fn genesis(fields: &Fields, version_id: &str, signer: &Author) -> Fragment {
     let mut composite = Block::new(
         CrdtDelta::Composite(CompositeDeltaPayload {
             collection_version_id: version_id.to_string(),
-            priority: 1,
+            priority,
             status: ACTIVE,
         }),
         vec![],

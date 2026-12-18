@@ -127,6 +127,11 @@ pub enum MergeError {
     #[error("merge admission timed out: the node is at its merge capacity; try again")]
     AdmissionTimedOut,
 
+    /// A block claims the reserved priority `u64::MAX`: no head can extend it,
+    /// so accepting it would make the document permanently unwritable.
+    #[error("block priority u64::MAX has no successor")]
+    UnadvanceablePriority,
+
     /// DAG traversal depth limit exceeded.
     ///
     /// A maliciously crafted deeply-nested DAG could otherwise consume unbounded resources.
@@ -266,6 +271,7 @@ impl MergeError {
             | Self::ChunkRejected(_)
             | Self::RetryRejected(_)
             | Self::SignatureVerificationFailed { .. }
+            | Self::UnadvanceablePriority
             | Self::DepthExceeded { .. }
             | Self::RestoreKeyMissing { .. }
             | Self::RestoreForeignHead { .. }
@@ -344,6 +350,18 @@ mod tests {
             refused.to_string(),
             "not authorized to perform operation. Permission: backup-import"
         );
+    }
+
+    #[test]
+    fn a_reserved_priority_is_terminal_and_fails_the_block() {
+        let error = MergeError::UnadvanceablePriority;
+
+        assert_eq!(
+            error.to_string(),
+            "block priority u64::MAX has no successor"
+        );
+        assert_eq!(error.disposition(), MergeErrorDisposition::Terminal);
+        assert!(error.fails_block());
     }
 
     #[test]

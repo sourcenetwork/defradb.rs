@@ -53,7 +53,7 @@ fn export(collections: &[&str], expected_data: Value) -> Actions {
     .into()
 }
 
-fn refused(collections: &[&str], expected_error: &str) -> ExportBackup {
+fn refused(collections: &[&str], expected_error: impl Into<Text>) -> ExportBackup {
     ExportBackup {
         collections: collections.iter().map(|name| (*name).into()).collect(),
         expected_error: Some(expected_error.into()),
@@ -211,7 +211,14 @@ fn an_export_reaching_pruned_history_fails_and_writes_nothing() {
             ..Default::default()
         }
         .into(),
-        refused(&[], "cannot back up documents whose history was pruned: ").into(),
+        refused(
+            &[],
+            Text::concat([
+                Text::from("cannot back up documents whose history was pruned: "),
+                Text::reference("john"),
+            ]),
+        )
+        .into(),
         no_file(),
     ]);
 }

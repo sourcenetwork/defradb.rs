@@ -4,6 +4,36 @@
 
 A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses. A String field may use the default LWW register or the Text CRDT; a Text CRDT field's chunks are rebuilt from the text its merged blocks produce.
 
+# `defra.chunk.cutter`: The cutter interface
+
+- **Parents:** ["defra.chunk"]
+
+A cutter is a way of cutting a chunked field's text: it has a name, a version, and a `cut` that returns the chunks a text cuts into. A `@chunk` field records the name of the cutter that cuts it, and every path that cuts or checks a field's chunks asks for that cutter rather than cutting by itself. The built-in text cutter is the default provider and cuts exactly as the text was cut before the interface existed.
+
+# `defra.chunk.cutter.interface`: A cutter has a name, a required version and one way of cutting
+
+- **Parents:** ["defra.chunk.cutter"]
+- **Scenarios:** ["chunk::declare_cutter::chunk_cuts_the_text_it_names", "chunk_cutter::a_field_cuts_with_the_cutter_the_node_registers", "chunk_cutter::a_node_without_the_cutter_refuses_the_definition", "chunk_cutter::a_cutter_registered_twice_fails_the_build", "cutter::the_cutter_a_definition_names_is_the_text_one", "cutter::the_text_cutter_reports_the_definitions_version"]
+- **Scope:** "the cutter's own name and version are crate-test matters: `cutter::` is `chunk-split`'s test binary, which no testo client reaches, and the testo test `chunk::declare_cutter::` checks that a node cuts with the cutter its definition names, not what that cutter reports about itself; a testo client builds its node itself and so cannot register a cutter, which is what the `chunk_cutter::` tests of `defra-node` do"
+
+A cutter reports the name a field definition writes for it and the version of its rules, and cuts a text into the chunks' `start`, `end`, `text` and `hash`. Both are required of every cutter: there is no unnamed and no unversioned cutter. A node cuts with the cutters it is built with: the built-in `text` and the cutters a provider registered on its builder under the name a definition writes. So a provider outside the node adds one, by registering it, with no change to the node. A definition naming a cutter the node was not built with is refused, and the refusal lists the names the node has. Two nodes cut a text alike only on the same name and version.
+
+# `defra.chunk.cutter.default`: The text cutter is the default provider and cuts as before
+
+- **Parents:** ["defra.chunk.cutter"]
+- **Scenarios:** ["cutter::the_text_cutter_cuts_where_the_splitter_cuts", "db::chunk::config::a_parsed_field_cuts_with_the_text_cutter", "chunk::cutter_default::a_field_that_names_no_cutter_cuts_as_text_did_before"]
+- **Scope:** "the `cutter::` and `db::` checks are crate tests, not testo: the first is `chunk-split`'s test binary and the second `db`'s, and each compares cutters in memory, which no testo client does; the testo test `chunk::cutter_default::` reads the chunks an unnamed field's text was cut into, which is what a client sees"
+
+A field that names no cutter cuts with the built-in text cutter, whose name is `text`, and whose version is the splitter version the field records. It gives the chunks the text was cut into before cutters were named: for the same text and settings, the same `start`, `end`, `text`, `hash`, chunk IDs and chunk count, so a chunk written before the interface existed is found again after it.
+
+# `defra.chunk.cutter.identity`: The cutter is part of the definition, and naming none changes nothing
+
+- **Parents:** ["defra.chunk.cutter"]
+- **Scenarios:** ["ipld::tests::the_default_cutter_leaves_the_delta_bytes_unchanged", "ipld::tests::the_cutter_changes_the_delta_bytes", "ipld::tests::an_explicit_default_cutter_decodes", "chunk_validation_tests::the_cutter_is_part_of_the_identity", "chunk_validation_tests::the_stored_record_omits_the_default_cutter", "chunk_validation_tests::changing_the_cutter_is_refused", "db::merge::chunk_definition_guard::a_patch_that_changes_the_cutter_is_rejected", "db::chunk::sync::tests::a_write_to_a_field_whose_cutter_this_node_lacks_is_refused", "chunk::declare_unknown_cutter::chunk_is_refused_with_a_cutter_this_node_lacks"]
+- **Scope:** "the encoding, definition and merge checks are crate tests, not testo: `ipld::tests::` are `defra-core`'s unit tests, `chunk_validation_tests::` is `schema`'s test binary and `db::merge::chunk_definition_guard::` and `db::chunk::sync::tests::` are `db`'s, and each builds the definition's bytes, identity or patch by hand, or a peer's definition, which no testo client does; the refusal a client sees when it declares such a cutter is the testo test `chunk::declare_unknown_cutter::`"
+
+A field's `@chunk` definition records the cutter that cuts it, beside its `maxChars`, `overlap` and splitter version. The default `text` is left out of the stored definition, so a definition written before cutters were named reads back as the text cutter with the same bytes, the same collection ID and the same chunks; only another cutter is written out, and it changes both the definition's bytes and its ID, since another cutter cuts other chunks. A patch that names another cutter fails with an error containing `Changed: the @chunk cutter`: a field's cutter and splitter version cannot change, so another cutter is a new field or a new collection. A definition naming a cutter this node does not provide is refused when its chunks are cut or checked: a local declaration is refused as `defra.chunk.declare.unknown_cutter` says, and a definition received from a peer is kept as written and its text writes and merges fail until the node provides that cutter.
+
 # `defra.chunk.declare`: Declaring a chunked field
 
 - **Parents:** ["defra.chunk"]
@@ -50,7 +80,7 @@ Adding `type Note { _x: String @chunk }` creates the collection `Note___x_chunk`
 - **Parents:** ["defra.chunk.declare"]
 - **Scenarios:** ["chunk::declare_unknown_argument::chunk_is_refused_with_an_unknown_argument"]
 
-Adding `type Note { body: String @chunk(size: 100) }` fails with `@chunk has no argument size. It takes maxChars and overlap. Field: Note.body`. Nothing is stored: `type Note { body: String }` can be added afterwards.
+Adding `type Note { body: String @chunk(size: 100) }` fails with `@chunk has no argument size. It takes maxChars, overlap and cutter. Field: Note.body`. Nothing is stored: `type Note { body: String }` can be added afterwards.
 
 # `defra.chunk.declare.repeated_argument`: `@chunk` refuses an argument given twice
 
@@ -58,6 +88,20 @@ Adding `type Note { body: String @chunk(size: 100) }` fails with `@chunk has no 
 - **Scenarios:** ["chunk::declare_repeated_argument::chunk_is_refused_with_an_argument_given_twice"]
 
 Adding `type Note { body: String @chunk(maxChars: 64, maxChars: 10) }` fails with `@chunk has maxChars twice. Field: Note.body`. Nothing is stored: `type Note { body: String }` can be added afterwards.
+
+# `defra.chunk.declare.cutter`: `@chunk` cuts with the cutter it names
+
+- **Parents:** ["defra.chunk.declare"]
+- **Scenarios:** ["chunk::declare_cutter::chunk_cuts_the_text_it_names"]
+
+`@chunk` takes a `cutter` naming how the field's text is cut, and a field that names none cuts with `text`. Adding `type Note { body: String @chunk(cutter: "text") }` and then a `Note` whose `body` is `Some text.` gives the collection `Note__body_chunk` and one chunk whose `text` is `Some text.`, the same chunks the unnamed cutter gives.
+
+# `defra.chunk.declare.unknown_cutter`: `@chunk` refuses a cutter it cannot cut with
+
+- **Parents:** ["defra.chunk.declare"]
+- **Scenarios:** ["chunk::declare_unknown_cutter::chunk_is_refused_with_a_cutter_this_node_lacks", "chunk::declare_unknown_cutter::chunk_is_refused_with_a_cutter_that_is_not_a_string"]
+
+Adding `type Note { body: String @chunk(cutter: "scenes") }` fails with `@chunk cutter 'scenes' is not provided by this node, which provides 'text'. Upgrade the node to write or check these chunks. Field: Note.body`. Adding `type Note { body: String @chunk(cutter: 5) }` fails with `@chunk cutter must be a string. Field: Note.body`. Nothing is stored either way: `type Note { body: String }` can be added afterwards.
 
 # `defra.chunk.declare.once`: `@chunk` may appear once on a field
 
@@ -378,9 +422,11 @@ Two nodes that sign their blocks share an unprotected article. While disconnecte
 # `defra.chunk.replicate.protected`: A peer's chunk of a protected parent merges only from a signer who may update the parent
 
 - **Parents:** ["defra.chunk.replicate"]
-- **Scenarios:** ["chunk::replicate_protected::a_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent", "chunk::replicate_protected::an_encrypted_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent", "chunk::replicate_protected::a_chunk_that_arrives_before_its_parent_merges_when_the_parent_arrives", "chunk::replicate_protected::an_encrypted_protected_chunk_merges_after_its_parent"]
+- **Scenarios:** ["chunk::replicate_protected::a_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent", "chunk::replicate_protected::an_encrypted_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent", "chunk::replicate_protected::a_chunk_waits_for_its_parent_to_commit", "chunk::replicate_protected::an_encrypted_protected_chunk_merges_after_its_parent"]
 
 A chunk of a parent under a policy is an update of that parent. The writer signs the chunks of a protected parent, and a peer builds none of them itself: they come from the writer, and a document sync of the parent sends them with it. A merge stores a peer's new chunk of a protected parent only once the parent has arrived (until then it is skipped with `the chunk's parent has not arrived` and merged again when the parent arrives), and only when the chunk's signer may update the parent there; otherwise the chunk is refused for good with `chunk rejected: its signer may not update its parent: signer <did> lacks update permission on protected document <parent docID>`, or `signer unsigned lacks ...` for an unsigned chunk. A node started with signing disabled is an intentional exception: its protected chunks are unsigned and peers refuse them because they name no signer who may update the parent. Protected chunk replication requires signing to be enabled. An encrypted chunk needs its parent first, because the KMS authorizes its decryption key through the parent; once the parent is present, the chunk's decrypted source ID resolves the parent and the signer check is the same. Alice's article on `db0`, synced to `db1`, shows Alice the same chunks there when `db1`'s host has opted the collection into genesis read access, so `db1` registers Alice as the replicated document's owner (`defra.acp.local_incoming_genesis`); a replica of a collection nobody opted in is public on the peer, and no identity there manages its relationships. When Bob, whom only `db1` lets update the article, rewrites it there and `db0` syncs the article and Bob's chunk documents, `db0` keeps Alice's text and chunks and holds no `_commits` of Bob's chunks.
+
+When a receiver syncs a protected article's chunks first, it can hold their blocks without showing them to queries. Staging the same signed article in a local transaction and then discarding it leaves the article and chunks absent from queries outside the transaction. Syncing the article from its author then exposes the author's exact article and chunk commits without another chunk-only sync.
 
 # `defra.chunk.replicate.encrypted`: Encrypting peers that write the same text show each chunk once
 
