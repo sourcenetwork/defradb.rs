@@ -979,7 +979,9 @@ impl DB {
                 );
                 let result = match actions {
                     Some(actions) => {
-                        self.refresh_views_with_txn(txn, &selector, actions, lenses)
+                        let targets: Vec<CollectionVersion> =
+                            materialized.iter().map(|view| (*view).clone()).collect();
+                        self.refresh_views_with_txn(txn, &targets, actions, lenses)
                             .await
                     }
                     None if request.txn().is_some() => {
