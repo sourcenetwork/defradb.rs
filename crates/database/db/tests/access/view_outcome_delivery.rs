@@ -36,6 +36,18 @@ fn embedded_recovery_reaches_a_batch_behind_four_active_leases() {
                 .unwrap(),
         );
         let mut leases = Vec::new();
+        let store = db.store().clone();
+        let txn = db.new_txn(false).await.unwrap();
+        for id in 1..=5 {
+            db.ensure_persisted_collection_short_id(
+                &txn.systemstore().unwrap(),
+                &format!("view-{id}"),
+            )
+            .await
+            .unwrap();
+        }
+        txn.commit().await.unwrap();
+        let _ = store;
         for id in 1..=5 {
             let lease = db
                 .register_action(&format!("view-{id}"), Action::REFRESH_DATASTORE)

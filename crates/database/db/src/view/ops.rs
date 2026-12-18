@@ -12,6 +12,7 @@ use schema::CollectionSelector;
 use schema::CollectionVersion;
 use std::sync::Arc;
 use std::time::Duration;
+use storage::corekv::Key;
 use storage::corekv::OnCommit;
 #[cfg(not(target_arch = "wasm32"))]
 use web_time::Instant;
@@ -23,6 +24,55 @@ use super::cache_replace::replace_cache_rows;
 /// Embedded-only views are excluded, unlike Go: they cannot be queried.
 pub fn is_refreshable_view(collection: &CollectionVersion) -> bool {
     collection.query.is_some() && collection.is_materialized && !collection.is_embedded_only
+}
+
+/// A patch derived from an inactive sibling can leave the displaced
+/// definition marked active. The registered name decides who owns the view.
+pub(crate) async fn registered_view(
+    systemstore: &datastore::NamespaceView,
+    view: &CollectionVersion,
+) -> Result<bool> {
+    use storage::corekv::Key;
+    use storage::keys::systemstore::CollectionNameKey;
+
+    if !view.is_active || !is_refreshable_view(view) {
+        return Ok(false);
+    }
+    if let Some(binding) = systemstore
+        .get(&CollectionNameKey::new(&view.name).bytes())
+        .await?
+    {
+        if binding.as_ref() == view.version_id.as_bytes() {
+            return Ok(true);
+        }
+    }
+    // Synced definitions can have a different registered spelling, and
+    // legacy name keys can contain an inline definition rather than an ID.
+    Ok(
+        crate::collection::ops::registered_collection_names(systemstore)
+            .await?
+            .values()
+            .any(|version| version == &view.version_id),
+    )
+}
+
+/// Refresh rows and actions must still belong to the selected definition on
+/// the attempt that commits. A patch can change the version without moving the root.
+pub(crate) async fn owns_refresh(
+    systemstore: &datastore::NamespaceView,
+    root: u32,
+    version_id: &str,
+    generation: u64,
+) -> Result<bool> {
+    let Some(view) =
+        crate::definition::loader::get_collection_by_version_id(systemstore, version_id).await?
+    else {
+        return Ok(false);
+    };
+    Ok(view.root_id == root
+        && registered_view(systemstore, &view).await?
+        && crate::database::action::refresh_generation(systemstore, &view.collection_id).await?
+            == generation)
 }
 
 /// The views of `collections` a refresh with `options` rebuilds, or why it
@@ -117,14 +167,7 @@ impl crate::database::DB {
             .checkpoint_view_action_attempt(&actions, true, ViewCleanupCheckpoint::None)
             .await;
         let actions = Arc::new(actions);
-        let claimed = Arc::new(
-            actions
-                .iter()
-                .map(|action| action.collection_id().to_owned())
-                .collect::<Vec<_>>(),
-        );
         let attempt_actions = actions.clone();
-        let attempt_claimed = claimed.clone();
         let db = self.clone();
         let context = context.cloned();
         let result = async move {
@@ -134,7 +177,6 @@ impl crate::database::DB {
                 let context = context.clone();
                 let options = options.clone();
                 let actions = attempt_actions.clone();
-                let claimed = attempt_claimed.clone();
                 Box::pin(async move {
                     if let Some(context) = &context {
                         db.check_node_access_in_txn(
@@ -144,7 +186,7 @@ impl crate::database::DB {
                         )
                         .await?;
                     }
-                    db.refresh_views_with_txn(txn, &options, &claimed, db.lens_store().clone())
+                    db.refresh_views_with_txn(txn, &options, &actions, db.lens_store().clone())
                         .await?;
                     for action in actions.iter() {
                         db.stage_action_completion(&txn.systemstore()?, action)
@@ -211,15 +253,7 @@ impl crate::database::DB {
                     let systemstore = txn.systemstore()?;
                     let mut actions = Vec::new();
                     for view in targets {
-                        actions.push(
-                            db.stage_action(
-                                &systemstore,
-                                &view.collection_id,
-                                crate::Action::REFRESH_DATASTORE,
-                                "",
-                            )
-                            .await?,
-                        );
+                        actions.push(db.stage_view_refresh(&systemstore, view).await?);
                     }
                     if !actions.is_empty() {
                         db.stage_view_action_batch(&systemstore, batch, &mut actions)
@@ -253,8 +287,13 @@ impl crate::database::DB {
                     let mut actions = Vec::new();
                     for id in ids.iter() {
                         actions.push(
-                            db.stage_action(&systemstore, id, crate::Action::REFRESH_DATASTORE, "")
-                                .await?,
+                            db.stage_view_action(
+                                &systemstore,
+                                id,
+                                crate::Action::REFRESH_DATASTORE,
+                                "",
+                            )
+                            .await?,
                         );
                     }
                     db.stage_view_action_batch(&systemstore, batch, &mut actions)
@@ -282,14 +321,28 @@ impl crate::database::DB {
         &self,
         txn: &LentTxn,
         options: &CollectionSelector,
-        claimed: &[String],
+        claimed: &[ActionExecutionLease],
         lenses: Arc<dyn lens::TransformStore>,
     ) -> Result<()> {
         let collections = self.refresh_collections(txn, options).await?;
         for view in refresh_targets(&collections, options)?
             .into_iter()
-            .filter(|view| claimed.iter().any(|id| id == &view.collection_id))
+            .filter(|view| {
+                claimed
+                    .iter()
+                    .any(|action| action.collection_id() == view.collection_id.as_str())
+            })
         {
+            let action = claimed
+                .iter()
+                .find(|action| action.collection_id() == view.collection_id.as_str())
+                .expect("claimed view has its action");
+            if !action
+                .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
+                .await?
+            {
+                return Err(Error::CollectionVersionNotFound(view.version_id.clone()));
+            }
             self.build_view_cache(txn, view, &collections, lenses.clone())
                 .await?;
         }
@@ -306,13 +359,34 @@ impl crate::database::DB {
         for view in refresh_targets(&collections, options)? {
             // The action reports the statement's outcome, independently of
             // whether the caller later commits or discards the rebuilt cache.
-            let action = self
-                .register_action(&view.collection_id, crate::Action::REFRESH_DATASTORE)
-                .await?;
-            match self
-                .build_view_cache(txn, view, &collections, lenses.clone())
-                .await
+            let committed = {
+                let snapshot = self.new_txn(true).await?;
+                let stored = snapshot
+                    .systemstore()?
+                    .get(&storage::keys::systemstore::CollectionKey::new(&view.version_id).bytes())
+                    .await?;
+                snapshot.discard()?;
+                stored.is_some()
+            };
+            let action = if committed {
+                self.register_view_refresh(view).await?
+            } else {
+                self.register_staged_view_action(
+                    &view.collection_id,
+                    crate::Action::REFRESH_DATASTORE,
+                )
+                .await?
+            };
+            let result = if action
+                .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
+                .await?
             {
+                self.build_view_cache(txn, view, &collections, lenses.clone())
+                    .await
+            } else {
+                Err(Error::CollectionVersionNotFound(view.version_id.clone()))
+            };
+            match result {
                 Ok(()) => self.complete_action(action).await?,
                 Err(error) => {
                     if let Err(action_error) = self.fail_action(action, &error.to_string()).await {

@@ -2,6 +2,7 @@ use super::*;
 use events::{Message, Update};
 use storage::corekv::OnCommit;
 
+use crate::collection::value::same_register_field;
 use crate::write::update as pipeline;
 use crate::write::WriteStores;
 use query::runner::DocFetcher;
@@ -295,7 +296,7 @@ impl AutoCommitMutator {
             modified_fields.retain(|field| {
                 attempt.input.pending_op(field).is_some()
                     || (projected && !dependencies.contains(field))
-                    || attempt.input.get(field) != current_doc.get(field)
+                    || !same_register_field(&attempt.input, &current_doc, field)
             });
         }
         for field in &modified_fields {
@@ -415,7 +416,7 @@ impl AutoCommitMutator {
                     &self.db,
                     &stores,
                     &target,
-                    &current_doc,
+                    &mut current_doc,
                     &modified_fields,
                     heads.into_owned(),
                     &attempt.context,
@@ -423,8 +424,8 @@ impl AutoCommitMutator {
                 )
                 .await?;
                 Ok((
-                    current_doc.clone(),
-                    current_doc.values().len(),
+                    current_doc,
+                    modified_fields.len(),
                     updated.cid,
                     updated.block,
                     updated.collection_block,

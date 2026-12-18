@@ -616,15 +616,27 @@ impl DocFetcher for ScopedFetcher {
         Err(Self::refused())
     }
 
-    async fn search_fulltext_scored(
+    async fn index_candidate_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+    ) -> Result<Option<Vec<u64>>> {
+        self.allowed(collection_name)?;
+        self.inner
+            .index_candidate_short_ids(collection_name, params)
+            .await
+    }
+
+    async fn search_fulltext_scored_within(
         &self,
         collection_name: &str,
         field_name: &str,
         query: &str,
+        candidates: Option<&[u64]>,
     ) -> Result<rapidhash::RapidHashMap<String, f64>> {
         self.allowed(collection_name)?;
         self.inner
-            .search_fulltext_scored(collection_name, field_name, query)
+            .search_fulltext_scored_within(collection_name, field_name, query, candidates)
             .await
     }
 

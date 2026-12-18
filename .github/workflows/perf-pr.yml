@@ -12,13 +12,18 @@ name: Performance (pull request)
 # `workflow_dispatch`, which can be pointed at any branch.
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    # labeled: ci:full makes the pull request more than a single one, and its
+    # suite has to come back without waiting for the next push.
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
 
 concurrency:
-  group: perf-pr-${{ github.ref }}
+  # A label other than ci:full measures nothing again, so it gets a group of its
+  # own: in the run's group it would cancel the measurement in flight and, having
+  # nothing to run, leave the head unmeasured until the next push.
+  group: perf-pr-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci:full' && '-label' || '' }}
   cancel-in-progress: true
 
 env:
@@ -49,6 +54,26 @@ jobs:
         with:
           script: |
             const pr = context.payload.pull_request;
+            // Only ci:full changes whether this runs: any other label, a ci:<job>
+            // one included, leaves the pull request as it was, and nothing is
+            // measured again for it.
+            const labelled = context.payload.action === 'labeled' && context.payload.label.name;
+            if (labelled && labelled !== 'ci:full') {
+              core.info(`#${pr.number}: ${context.payload.action} ${labelled}, which measures nothing again`);
+              core.setOutput('run', 'false');
+              core.setOutput('base', pr.base.sha);
+              return;
+            }
+            // A pull request without ci:full runs no suite (ci.yml's `single`) and is
+            // not measured: perf.yml measures main once it lands. A ci:<job> label
+            // runs that CI job alone and measures nothing.
+            const single = !pr.labels.some((l) => l.name === 'ci:full');
+            if (single) {
+              core.info(`#${pr.number}: a single pull request, not measured here`);
+              core.setOutput('run', 'false');
+              core.setOutput('base', pr.base.sha);
+              return;
+            }
             const stack = pr.stack;
             const tip = !stack || stack.position === stack.size;
             let run = pr.user.login !== 'dependabot[bot]' && tip;
@@ -135,6 +160,11 @@ jobs:
       DEFRA_BASELINE_OPERATIONS: '256'
       DEFRA_BASELINE_LOAD_GUARD: ${{ github.workspace }}/loadguard.json
       DEFRA_BASELINE_PROFILE: release-fast
+      # As in ci.yml: with the dirty flag pinned, defra-node's build script
+      # stops watching .git/index, so a git command between passes does not
+      # rebuild every bench; a fixed build time keeps sccache hits.
+      DEFRA_NODE_BUILD_TIME_OVERRIDE: ci
+      DEFRA_NODE_GIT_DIRTY_OVERRIDE: ''
     steps:
       - if: github.event.pull_request.head.repo.full_name == github.repository
         uses: runs-on/action@v2

@@ -259,6 +259,7 @@ pub fn normal_value_to_cbor(value: &NormalValue) -> Result<ciborium::Value> {
             }
             None => Ok(ciborium::Value::Null),
         },
+        NormalValue::UnrenderableJson(_) => Err(Error::StoredJsonTooDeep),
         // JsonLeaf is an internal type for index key generation, not for CBOR encoding
         NormalValue::JsonLeaf(_) => Err(Error::CborEncode(
             "JsonLeaf is an internal indexing type and cannot be encoded to CBOR".to_string(),
@@ -266,12 +267,47 @@ pub fn normal_value_to_cbor(value: &NormalValue) -> Result<ciborium::Value> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum JsonNumbers {
+    GoFloat,
+    LosslessFloat,
+    Register,
+}
+
 /// Convert a JSON value to a ciborium::Value.
 pub(crate) fn json_to_cbor_value(value: &serde_json::Value) -> Result<ciborium::Value> {
+    encode_json(value, JsonNumbers::GoFloat)
+}
+
+/// Scalar and relation votes retain their float spelling except where it
+/// would round an integer, including inside child maps and arrays.
+pub fn lossless_float_json_to_cbor(value: &serde_json::Value) -> Result<ciborium::Value> {
+    encode_json(value, JsonNumbers::LosslessFloat)
+}
+
+/// Register containers retain exact integers and encode integral floats
+/// the same way they materialize, so reading and restating a value cannot
+/// change its vote. Document IDs keep the Go-compatible float representation.
+pub fn register_json_to_cbor(value: &serde_json::Value) -> Result<ciborium::Value> {
+    encode_json(value, JsonNumbers::Register)
+}
+
+fn encode_json(value: &serde_json::Value, numbers: JsonNumbers) -> Result<ciborium::Value> {
     match value {
         serde_json::Value::Null => Ok(ciborium::Value::Null),
         serde_json::Value::Bool(b) => Ok(ciborium::Value::Bool(*b)),
         serde_json::Value::Number(n) => {
+            if matches!(numbers, JsonNumbers::Register) {
+                use crate::encoding::{register_number, RegisterNumber};
+                return match register_number(n) {
+                    Some(RegisterNumber::Integer(i)) => Ok(ciborium::Value::Integer(i.into())),
+                    Some(RegisterNumber::Unsigned(u)) => Ok(ciborium::Value::Integer(u.into())),
+                    Some(RegisterNumber::Float(bits)) => {
+                        Ok(ciborium::Value::Float(f64::from_bits(bits)))
+                    }
+                    None => Err(Error::JsonNumberOutOfRange(n.to_string())),
+                };
+            }
             // Go's JSON type stores ALL numbers as float64 (via GetFloat64()).
             // CBOR canonical encoding with ShortestFloat16 then encodes them
             // as the smallest float representation. We must match this to
@@ -279,13 +315,21 @@ pub(crate) fn json_to_cbor_value(value: &serde_json::Value) -> Result<ciborium::
             let f = n
                 .as_f64()
                 .ok_or_else(|| Error::JsonNumberOutOfRange(n.to_string()))?;
+            if matches!(numbers, JsonNumbers::LosslessFloat) {
+                if let Some(i) = crate::encoding::rounded_integer(n, f) {
+                    let integer = i
+                        .try_into()
+                        .map_err(|_| Error::JsonNumberOutOfRange(n.to_string()))?;
+                    return Ok(ciborium::Value::Integer(integer));
+                }
+            }
             Ok(ciborium::Value::Float(f))
         }
         serde_json::Value::String(s) => Ok(ciborium::Value::Text(s.clone())),
         serde_json::Value::Array(arr) => {
             let mut result = Vec::with_capacity(arr.len());
             for v in arr {
-                result.push(json_to_cbor_value(v)?);
+                result.push(encode_json(v, numbers)?);
             }
             Ok(ciborium::Value::Array(result))
         }
@@ -299,7 +343,7 @@ pub(crate) fn json_to_cbor_value(value: &serde_json::Value) -> Result<ciborium::
             let mut entries = Vec::with_capacity(obj.len());
             for k in keys {
                 let v = obj.get(k).unwrap();
-                entries.push((ciborium::Value::Text(k.clone()), json_to_cbor_value(v)?));
+                entries.push((ciborium::Value::Text(k.clone()), encode_json(v, numbers)?));
             }
             Ok(ciborium::Value::Map(entries))
         }
@@ -314,14 +358,10 @@ pub fn cbor_to_normal_value(value: ciborium::Value) -> Result<NormalValue> {
         ciborium::Value::Null => Ok(NormalValue::Null),
         ciborium::Value::Bool(b) => Ok(NormalValue::Bool(b)),
         ciborium::Value::Integer(i) => {
-            let val: i128 = i.into();
-            if val >= i64::MIN as i128 && val <= i64::MAX as i128 {
-                Ok(NormalValue::Int(val as i64))
-            } else {
-                Err(Error::CborDecode(format!(
-                    "integer out of i64 range: {}",
-                    val
-                )))
+            let val = i128::from(i);
+            match i64::try_from(val) {
+                Ok(i) => Ok(NormalValue::Int(i)),
+                Err(_) => cbor_integer_to_json(val).map(NormalValue::Json),
             }
         }
         ciborium::Value::Float(f) => Ok(NormalValue::Float64(f)),
@@ -363,21 +403,16 @@ pub fn cbor_to_normal_value(value: ciborium::Value) -> Result<NormalValue> {
                         ))
                     }
                 }
-                ciborium::Value::Integer(_) => {
+                ciborium::Value::Integer(first) if i64::try_from(i128::from(*first)).is_ok() => {
                     let mut ints = Vec::with_capacity(arr.len());
                     let mut has_null = false;
                     for v in &arr {
                         match v {
                             ciborium::Value::Integer(i) => {
-                                let val: i128 = (*i).into();
-                                if val >= i64::MIN as i128 && val <= i64::MAX as i128 {
-                                    ints.push(Some(val as i64));
-                                } else {
-                                    return Err(Error::CborDecode(format!(
-                                        "integer out of i64 range: {}",
-                                        val
-                                    )));
-                                }
+                                let Ok(i) = i64::try_from(i128::from(*i)) else {
+                                    return cbor_array_to_json_array(arr.into_iter());
+                                };
+                                ints.push(Some(i));
                             }
                             ciborium::Value::Null => {
                                 has_null = true;
@@ -501,22 +536,18 @@ where
     Ok(NormalValue::JsonArray(json_arr))
 }
 
+fn cbor_integer_to_json(value: i128) -> Result<serde_json::Value> {
+    serde_json::Number::from_i128(value)
+        .map(serde_json::Value::Number)
+        .ok_or_else(|| Error::CborDecode(format!("integer out of JSON range: {value}")))
+}
+
 /// Convert a ciborium::Value to a serde_json::Value.
 fn cbor_value_to_json(value: &ciborium::Value) -> Result<serde_json::Value> {
     match value {
         ciborium::Value::Null => Ok(serde_json::Value::Null),
         ciborium::Value::Bool(b) => Ok(serde_json::Value::Bool(*b)),
-        ciborium::Value::Integer(i) => {
-            let val: i128 = (*i).into();
-            if val >= i64::MIN as i128 && val <= i64::MAX as i128 {
-                Ok(serde_json::json!(val as i64))
-            } else {
-                Err(Error::CborDecode(format!(
-                    "integer out of i64 range: {}",
-                    val
-                )))
-            }
-        }
+        ciborium::Value::Integer(i) => cbor_integer_to_json(i128::from(*i)),
         ciborium::Value::Float(f) => crate::encoding::float64_to_json(*f),
         ciborium::Value::Text(s) => Ok(serde_json::Value::String(s.clone())),
         ciborium::Value::Bytes(b) => Ok(serde_json::Value::String(base64_encode(b))),

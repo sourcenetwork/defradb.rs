@@ -3,12 +3,406 @@
 
 use integration_test::actions::shared::ExpectedAction;
 use integration_test::actions::{
-    AddCollection, AddDoc, AddView, ListActions, PatchCollection, RefreshViews,
+    AddCollection, AddDoc, AddView, DeleteCollection, GetCollections, ListActions, PatchCollection,
+    ReceiveCollectionVersion, RefreshViews, Request,
 };
-use integration_test::m;
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::{m, ClientType};
 use serde_json::json;
 use testo::prelude::IntoAsync;
+
+const VIEW: &str = "bafyreiex5xc3do2a42ymbt7tscfx7ifsdmgwkty6dbnfnktyiplqgeap4q";
+
+#[test]
+#[mantra_macros::req_test("go.collection.refresh_actions")]
+fn patching_a_view_allows_refreshing_the_new_version() {
+    // Go's collection-wide action claim blocks the replacement until the old refresh returns.
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        actions: vec![
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                query: "Users { name }".into(),
+                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({"name": "Ada"})),
+                ..Default::default()
+            }
+            .into(),
+            ListActions {
+                after_action: Some(ExpectedAction {
+                    collection_id: VIEW.into(),
+                    action: 2,
+                    status: 1,
+                }),
+                ..Default::default()
+            }
+            .into(),
+            RefreshViews {
+                expected_error: Some(format!("collection not found. collection version: {VIEW}")),
+                ..Default::default()
+            }
+            .into_async(),
+            ListActions {
+                before_release: vec![
+                    PatchCollection {
+                        patch: r#"[{"op":"add","path":"/UserView/Fields/-","value":{"Name":"email","Kind":"String"}}]"#.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    RefreshViews::default().into(),
+                    Request {
+                        request: "query { UserView { name } }".into(),
+                        expected_data: json!({"UserView": [{"name":"Ada"}]}),
+                        ..Default::default()
+                    }
+                    .into(),
+                ],
+                ..Default::default()
+            }
+            .into_async(),
+            ListActions {
+                expected_data: json!({"actions": []}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("go.collection.refresh_actions")]
+fn patching_a_view_query_in_place_retires_the_running_refresh() {
+    let empty = ListActions {
+        expected_data: json!({"actions": []}),
+        ..Default::default()
+    };
+    let view_row = |name: &str| Request {
+        request: "query { UserView { name } }".into(),
+        expected_data: json!({"UserView": [{"name": name}]}),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        actions: vec![
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({"name": "Ada"})),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                query: "Users { name }".into(),
+                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: "type Authors { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Authors".into(),
+                doc_map: Some(json!({"name": "Grace"})),
+                ..Default::default()
+            }
+            .into(),
+            view_row("Ada").into(),
+            ListActions {
+                after_action: Some(ExpectedAction {
+                    collection_id: VIEW.into(),
+                    action: 2,
+                    status: 1,
+                }),
+                ..Default::default()
+            }
+            .into(),
+            RefreshViews {
+                expected_error: Some(format!("collection not found. collection version: {VIEW}")),
+                ..Default::default()
+            }
+            .into_async(),
+            ListActions {
+                expected_data: json!({"actions": [m::object(json!({
+                    "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": ""
+                }))]}),
+                before_release: vec![
+                    PatchCollection {
+                        patch: r#"[
+                            {"op":"replace","path":"/UserView/IsActive","value":true},
+                            {"op":"replace","path":"/UserView/Query/Query",
+                             "value":{"Name":"Authors","Fields":[{"Name":"name"}]}}
+                        ]"#
+                        .into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    GetCollections {
+                        collection_name: Some("UserView".into()),
+                        filtered: true,
+                        expected_data: json!({"collections": [m::object(json!({
+                            "CollectionID": VIEW, "VersionID": VIEW, "IsActive": true
+                        }))]}),
+                        ..Default::default()
+                    }
+                    .into(),
+                    empty.clone().into(),
+                    view_row("Ada").into(),
+                    RefreshViews::default().into(),
+                    empty.clone().into(),
+                    view_row("Grace").into(),
+                ],
+                ..Default::default()
+            }
+            .into_async(),
+            empty.into(),
+            view_row("Grace").into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("go.collection.refresh_actions")]
+fn patching_an_inactive_sibling_retires_the_active_refresh() {
+    let empty = ListActions {
+        expected_data: json!({"actions": []}),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        actions: vec![
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }.into(),
+            AddView {
+                query: "Users { name }".into(),
+                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                ..Default::default()
+            }.into(),
+            PatchCollection {
+                patch: r#"[{"op":"add","path":"/UserView/Fields/-","value":{"Name":"note","Kind":"String"}}]"#.into(),
+                ..Default::default()
+            }.into(),
+            ListActions {
+                after_action: Some(ExpectedAction {
+                    collection_id: VIEW.into(), action: 2, status: 1,
+                }),
+                ..Default::default()
+            }.into(),
+            RefreshViews {
+                // The displaced version selected note, which its sibling never had.
+                expected_error: Some(r#"Cannot query field "note" on type "UserView"."#.into()),
+                ..Default::default()
+            }.into_async(),
+            ListActions {
+                before_release: vec![
+                    // VIEW now names the inactive original, not the running refresh's version.
+                    PatchCollection {
+                        patch: json!([{"op":"add","path":format!("/{VIEW}/Fields/-"),
+                            "value":{"Name":"label","Kind":"String"}}]).to_string().into(),
+                        ..Default::default()
+                    }.into(),
+                    empty.clone().into(),
+                ],
+                ..Default::default()
+            }.into_async(),
+            empty.into(),
+        ],
+        ..Default::default()
+    }.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("go.collection.refresh_actions")]
+fn deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling() {
+    let empty = ListActions {
+        expected_data: json!({"actions": []}),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        actions: vec![
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                query: "Users { name }".into(),
+                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            ReceiveCollectionVersion {
+                parent: VIEW.into(),
+                common: Common {
+                    capture: captures([("document", "/versionID")]),
+                    ..Default::default()
+                },
+            }
+            .into(),
+            PatchCollection {
+                patch: Text::concat([
+                    r#"[
+                        {"op":"copy","from":"/UserView","path":"/Sibling"},
+                        {"op":"replace","path":"/Sibling/VersionID","value":""#
+                        .into(),
+                    Text::reference("document"),
+                    r#""},
+                        {"op":"replace","path":"/Sibling/Name","value":"ArchivedUsers"},
+                        {"op":"replace","path":"/Sibling/IsActive","value":false},
+                        {"op":"remove","path":"/Sibling/Query"}
+                    ]"#
+                    .into(),
+                ]),
+                ..Default::default()
+            }
+            .into(),
+            ListActions {
+                after_action: Some(ExpectedAction {
+                    collection_id: VIEW.into(),
+                    action: 2,
+                    status: 1,
+                }),
+                ..Default::default()
+            }
+            .into(),
+            RefreshViews {
+                expected_error: Some("collection not found: UserView".into()),
+                ..Default::default()
+            }
+            .into_async(),
+            ListActions {
+                before_release: vec![
+                    ListActions {
+                        expected_data: json!({"actions": [m::object(json!({
+                            "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": ""
+                        }))]}),
+                        ..Default::default()
+                    }
+                    .into(),
+                    DeleteCollection {
+                        names: vec!["UserView".into()],
+                        active_only: true,
+                        ..Default::default()
+                    }
+                    .into(),
+                    empty.clone().into(),
+                    PatchCollection {
+                        patch: Text::concat([
+                            r#"[{"op":"remove","path":"/"#.into(),
+                            Text::reference("document"),
+                            r#""}]"#.into(),
+                        ]),
+                        ..Default::default()
+                    }
+                    .into(),
+                    empty.clone().into(),
+                ],
+                ..Default::default()
+            }
+            .into_async(),
+            empty.into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("go.collection.refresh_actions")]
+fn deleting_a_view_retires_the_running_refresh() {
+    let view = AddView {
+        query: "Users { name }".into(),
+        sdl: "type UserView @materialized(if: true) { name: String }".into(),
+        ..Default::default()
+    };
+    let empty = ListActions {
+        expected_data: json!({"actions": []}),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        // The action is visible before the refresh resolves its view by name.
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        actions: vec![
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            view.clone().into(),
+            ListActions {
+                after_action: Some(ExpectedAction {
+                    collection_id: VIEW.into(),
+                    action: 2,
+                    status: 1,
+                }),
+                ..Default::default()
+            }
+            .into(),
+            RefreshViews {
+                expected_error: Some(
+                    "failed to execute view query: collection not found: UserView".into(),
+                ),
+                ..Default::default()
+            }
+            .into_async(),
+            ListActions {
+                before_release: vec![
+                    DeleteCollection {
+                        names: vec!["UserView".into()],
+                        ..Default::default()
+                    }
+                    .into(),
+                    empty.clone().into(),
+                ],
+                ..Default::default()
+            }
+            .into_async(),
+            // Check the late failure before AddView's initial refresh can
+            // overwrite the action record under the same collection ID.
+            empty.clone().into(),
+            view.into(),
+            GetCollections {
+                collection_name: Some("UserView".into()),
+                filtered: true,
+                expected_data: json!({"collections": [m::object(json!({
+                    "CollectionID": VIEW, "VersionID": VIEW, "IsActive": true
+                }))]}),
+                ..Default::default()
+            }
+            .into(),
+            empty.into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
 
 #[test]
 #[mantra_macros::req_test("go.collection.refresh_actions")]

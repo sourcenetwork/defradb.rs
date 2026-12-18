@@ -59,6 +59,21 @@ pub(super) struct OwedReindex {
     failure: Option<OwedFailure>,
 }
 
+impl OwedReindex {
+    pub(super) fn failed(&self) -> bool {
+        self.failure.is_some()
+    }
+
+    /// A failure already cleared progress. Keep the failure visible to
+    /// writers, but fence off settlement of the old, conditional obligation.
+    pub(super) fn include_format_rebuild(&mut self, indexes: &[u32]) {
+        self.indexes = super::union(self.indexes.take(), Some(indexes));
+        self.migration_destination = None;
+        self.persists_migrations = true;
+        self.token = rand::random();
+    }
+}
+
 /// The unique index a stopped rebuild could not fill, and why.
 #[derive(Serialize, Deserialize)]
 struct OwedFailure {
@@ -210,7 +225,7 @@ pub(super) async fn owe_full_reindex(
     .await
 }
 
-async fn write_owed(
+pub(super) async fn write_owed(
     systemstore: &NamespaceView,
     collections: &Arc<EpochedCollections>,
     collection_id: &str,

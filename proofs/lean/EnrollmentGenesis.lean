@@ -69,6 +69,20 @@ theorem other_address_grants_nothing (a r : String) (h : a ≠ r) :
   -- The names differ, so the equality test fails.
   simp [genesisReader, h]
 
+/-- A node whose host cleared its identity grants an addressed genesis
+nobody: the receiver is none, whatever the genesis names. -/
+theorem cleared_receiver_grants_nobody (address : Option String) :
+    genesisReader .addressedBy address none = none := by
+  -- With no receiver, every address falls into the catch-all branch.
+  cases address <;> rfl
+
+/-- A genesis naming the node's current identity grants exactly that
+identity: after the host changes the identity, the new one is the receiver. -/
+theorem current_receiver_granted (r : String) :
+    genesisReader .addressedBy (some r) (some r) = some r := by
+  -- Both names are equal, so the equality test succeeds.
+  simp [genesisReader]
+
 /-- Without an address, an addressed collection stays private. -/
 theorem ordinary_delivery_keeps_private (receiver : Option String) :
     genesisReader .addressedBy none receiver = none := by

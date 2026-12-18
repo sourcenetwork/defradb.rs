@@ -5,8 +5,10 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use defra_core::{Action, ActionExecution, ActionStatus};
-use storage::corekv::{IterOptions, Key};
-use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey, ActionStatusKey};
+use storage::corekv::{IterOptions, Key, OnCommit};
+use storage::keys::systemstore::{
+    ActionProgressKey, ActionReasonKey, ActionStatusKey, CollectionKey,
+};
 
 use crate::error::{Error, Result};
 
@@ -58,9 +60,84 @@ pub fn decode_status(bytes: &[u8]) -> Option<ActionStatus> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ActionKey {
-    collection_id: String,
+    collection_id: Arc<str>,
     action: Action,
     subject: String,
+    // A replacement can start its own refresh before a retired one returns.
+    refresh: Option<RefreshOwner>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RefreshOwner {
+    root: u32,
+    generation: u64,
+    target: RefreshTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum RefreshTarget {
+    View(Arc<str>),
+    Collection,
+}
+
+fn generation_key(id: &str) -> Vec<u8> {
+    format!("/a/refresh-generation/{id}").into_bytes()
+}
+
+/// The same version can be made active again under the same root. Keep
+/// this counter across refresh completion, but not across root deletion.
+pub(crate) async fn refresh_generation(
+    systemstore: &datastore::NamespaceView,
+    id: &str,
+) -> Result<u64> {
+    let Some(value) = systemstore.get(&generation_key(id)).await? else {
+        return Ok(0);
+    };
+    let bytes = value.as_ref().try_into().map_err(|_| {
+        Error::Serialization(format!("invalid refresh generation for collection '{id}'"))
+    })?;
+    Ok(u64::from_be_bytes(bytes))
+}
+
+impl RefreshOwner {
+    async fn is_current(&self, systemstore: &datastore::NamespaceView, id: &str) -> Result<bool> {
+        if crate::collection::load_persisted_collection_short_id(systemstore, id).await?
+            != Some(self.root)
+        {
+            return Ok(false);
+        }
+        match &self.target {
+            RefreshTarget::View(version) => {
+                crate::view::ops::owns_refresh(systemstore, self.root, version, self.generation)
+                    .await
+            }
+            RefreshTarget::Collection => {
+                Ok(refresh_generation(systemstore, id).await? == self.generation)
+            }
+        }
+    }
+}
+
+impl ActionKey {
+    /// Process-local delivery dedup follows the action, not the refresh owner
+    /// that claimed it: recovery resumes the same action without an owner.
+    fn delivery(&self) -> Self {
+        Self {
+            refresh: None,
+            ..self.clone()
+        }
+    }
+
+    fn execution(&self, status: ActionStatus, reason: &str) -> ActionExecution {
+        ActionExecution {
+            collection_id: self.collection_id.to_string(),
+            action: self.action,
+            subject: self.subject.clone(),
+            status,
+            reason: reason.to_owned(),
+            pending: None,
+        }
+    }
 }
 
 pub struct ActionRegistry {
@@ -105,8 +182,18 @@ struct ActiveAction {
 }
 
 impl ActiveAction {
+    async fn owner_is_current(&self, systemstore: &datastore::NamespaceView) -> Result<bool> {
+        if let Some(owner) = &self.key.refresh {
+            owner
+                .is_current(systemstore, self.key.collection_id.as_ref())
+                .await
+        } else {
+            Ok(true)
+        }
+    }
+
     fn delivered(&self, batch: Option<u64>) -> bool {
-        batch.is_some_and(|id| self.registry.view_delivered.get(&self.key) == Some(id))
+        batch.is_some_and(|id| self.registry.view_delivered.get(&self.key.delivery()) == Some(id))
     }
 
     fn publish_terminal(
@@ -120,7 +207,7 @@ impl ActiveAction {
         }
         bus.publish(events::Message::action_execution(execution));
         if let Some(id) = batch {
-            self.registry.view_delivered.insert(self.key.clone(), id);
+            self.registry.view_delivered.insert(self.key.delivery(), id);
         }
     }
 }
@@ -131,11 +218,13 @@ impl ActionExecutionLease {
         collection_id: &str,
         action: Action,
         subject: &str,
+        refresh: Option<RefreshOwner>,
     ) -> Result<Self> {
         let key = ActionKey {
-            collection_id: collection_id.to_string(),
+            collection_id: Arc::from(collection_id),
             action,
             subject: subject.to_string(),
+            refresh,
         };
         if registry.active.insert_if_absent(key.clone(), ()).is_some() {
             return Err(Error::ActionInProgress {
@@ -166,7 +255,30 @@ impl ActionExecutionLease {
             self.claim
                 .registry
                 .view_delivered
-                .remove_if(&self.claim.key, |delivered| *delivered == id);
+                .remove_if(&self.claim.key.delivery(), |delivered| *delivered == id);
+        }
+    }
+
+    /// A refresh prepared for a selected view may only publish rows while it
+    /// still owns that view's definition and generation. A lease with no
+    /// refresh owner was claimed for a view created in the caller's
+    /// transaction and has no committed definition to fence against.
+    pub(crate) async fn owns_view_refresh(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        root: u32,
+        version_id: &str,
+    ) -> Result<bool> {
+        match &self.claim.key.refresh {
+            Some(RefreshOwner {
+                root: owner_root,
+                generation,
+                target: RefreshTarget::View(owner_version),
+            }) if *owner_root == root && owner_version.as_ref() == version_id => {
+                crate::view::ops::owns_refresh(systemstore, root, version_id, *generation).await
+            }
+            Some(_) => Ok(false),
+            None => Ok(true),
         }
     }
 }
@@ -199,6 +311,42 @@ pub(crate) async fn delete_action_record(
         &action_record_keys(collection_id, action, subject),
     )
     .await
+}
+
+/// A retired lease cannot settle against another active definition. Remove
+/// its record in the transaction that hands the view to its successor.
+pub(crate) async fn retire_view_refresh(
+    systemstore: &datastore::NamespaceView,
+    previous: &schema::CollectionVersion,
+) -> Result<()> {
+    if !previous.is_active {
+        return Ok(());
+    }
+    retire_active_refresh(systemstore, &previous.collection_id).await
+}
+
+pub(crate) async fn retire_active_refresh(
+    systemstore: &datastore::NamespaceView,
+    id: &str,
+) -> Result<()> {
+    // A registration may already hold the generation without a durable
+    // start record. Fence it even if the same version is reactivated.
+    let next = refresh_generation(systemstore, id)
+        .await?
+        .checked_add(1)
+        .ok_or_else(|| Error::Other(format!("refresh generation exhausted for '{id}'")))?;
+    systemstore
+        .set(&generation_key(id), &next.to_be_bytes())
+        .await?;
+    delete_action_record(systemstore, id, Action::REFRESH_DATASTORE, "").await
+}
+
+pub(crate) async fn retire_root_refresh(
+    systemstore: &datastore::NamespaceView,
+    id: &str,
+) -> Result<()> {
+    systemstore.delete(&generation_key(id)).await?;
+    delete_action_record(systemstore, id, Action::REFRESH_DATASTORE, "").await
 }
 
 /// Start the durable action in the transaction that defines its work.
@@ -234,6 +382,67 @@ pub(crate) async fn stage_action_failure(
         .map_err(Error::from)
 }
 
+enum ActionChange {
+    Start,
+    Fail(String),
+    Complete,
+}
+
+struct WriteAction {
+    key: ActionKey,
+    change: ActionChange,
+    bus: Option<Arc<dyn events::Bus>>,
+}
+
+impl super::BasicWrite for WriteAction {
+    async fn run(&mut self, txn: &datastore::BasicTxn) -> Result<()> {
+        let systemstore = txn.systemstore();
+        let id = self.key.collection_id.as_ref();
+        let action = self.key.action;
+        let subject = &self.key.subject;
+        if let Some(owner) = &self.key.refresh {
+            if !owner.is_current(&systemstore, id).await? {
+                // Never publish an event or mutate the replacement's record.
+                if matches!(self.change, ActionChange::Start) {
+                    return Err(match &owner.target {
+                        RefreshTarget::View(version) => {
+                            Error::CollectionVersionNotFound(version.to_string())
+                        }
+                        RefreshTarget::Collection => Error::CollectionNotFound(id.to_owned()),
+                    });
+                }
+                return Ok(());
+            }
+        }
+        let (status, reason) = match &self.change {
+            ActionChange::Start => {
+                stage_action_start(&systemstore, id, action, subject).await?;
+                (ActionStatus::IN_PROGRESS, "")
+            }
+            ActionChange::Fail(reason) => {
+                stage_action_failure(&systemstore, id, action, subject, reason).await?;
+                let progress = ActionProgressKey::new(id, action, subject).bytes();
+                systemstore.delete(&progress).await?;
+                (ActionStatus::ERRORED, reason.as_str())
+            }
+            ActionChange::Complete => {
+                delete_action_record(&systemstore, id, action, subject).await?;
+                (ActionStatus::COMPLETED, "")
+            }
+        };
+        if let Some(bus) = &self.bus {
+            let bus = Arc::clone(bus);
+            let execution = self.key.execution(status, reason);
+            systemstore
+                .on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                    bus.publish(events::Message::action_execution(execution));
+                })))
+                .await?;
+        }
+        Ok(())
+    }
+}
+
 impl Drop for ActiveAction {
     fn drop(&mut self) {
         self.registry.active.remove(&self.key);
@@ -256,17 +465,150 @@ impl crate::database::DB {
         action: Action,
         subject: &str,
     ) -> Result<ActionExecutionLease> {
+        let lease = if action == Action::REFRESH_DATASTORE {
+            let txn = self.new_txn(true).await?;
+            let lease = self
+                .claim_refresh(&txn.systemstore()?, collection_id, subject)
+                .await?;
+            txn.discard()?;
+            lease
+        } else {
+            self.resume_action(collection_id, action, subject)?
+        };
+        self.write_action(&lease, ActionChange::Start).await?;
+        self.enter_action_gate(&lease).await;
+        Ok(lease)
+    }
+
+    /// An in-place query patch keeps the version ID. Only take the generation
+    /// from a snapshot that still holds the definition selected for the query.
+    async fn selected_view_generation(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        view: &schema::CollectionVersion,
+    ) -> Result<u64> {
+        let missing = || Error::CollectionVersionNotFound(view.version_id.clone());
+        if !crate::view::ops::registered_view(systemstore, view).await? {
+            return Err(missing());
+        }
+        let root =
+            crate::collection::load_persisted_collection_short_id(systemstore, &view.collection_id)
+                .await?
+                .ok_or_else(missing)?;
+        let definition = systemstore
+            .get(&CollectionKey::new(&view.version_id).bytes())
+            .await?
+            .ok_or_else(missing)?;
+
+        // Reuse a decoded definition only for the exact stored bytes and root.
+        let exact = self.collections.peek(|cache| {
+            cache.by_version(&view.version_id).is_some_and(|known| {
+                crate::collection::loader::exact_schema_wire_matches(
+                    known,
+                    &view.version_id,
+                    &definition,
+                    Some(root),
+                ) && known.schema() == view
+            })
+        });
+        if !exact {
+            let mut stored: schema::CollectionVersion = serde_json::from_slice(&definition)
+                .map_err(|error| {
+                    Error::collection_schema_json(
+                        format!(
+                            "failed to deserialize collection version '{}'",
+                            view.version_id
+                        ),
+                        error,
+                    )
+                })?;
+            stored.root_id = root;
+            if &stored != view {
+                return Err(missing());
+            }
+        }
+        refresh_generation(systemstore, &view.collection_id).await
+    }
+
+    /// Claim both the root and the active version selected before registration.
+    pub(crate) async fn register_view_refresh(
+        &self,
+        view: &schema::CollectionVersion,
+    ) -> Result<ActionExecutionLease> {
+        let txn = self.new_txn(true).await?;
+        let generation = self
+            .selected_view_generation(&txn.systemstore()?, view)
+            .await?;
+        txn.discard()?;
+        let lease = ActionExecutionLease::acquire(
+            Arc::clone(&self.active_actions),
+            &view.collection_id,
+            Action::REFRESH_DATASTORE,
+            "",
+            Some(RefreshOwner {
+                root: view.root_id,
+                generation,
+                target: RefreshTarget::View(Arc::from(view.version_id.as_str())),
+            }),
+        )?;
+        self.write_action(&lease, ActionChange::Start).await?;
+        self.enter_action_gate(&lease).await;
+        Ok(lease)
+    }
+
+    async fn enter_action_gate(&self, lease: &ActionExecutionLease) {
+        if let Some(gate) = &self.options().action_start_gate {
+            gate.enter(lease.collection_id(), lease.action()).await;
+        }
+    }
+
+    /// Stage a refresh for a selected, committed view in the caller's
+    /// transaction. The lease carries the view's root and generation, so a
+    /// later patch retires or fences this start.
+    pub(crate) async fn stage_view_refresh(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        view: &schema::CollectionVersion,
+    ) -> Result<ActionExecutionLease> {
+        let generation = self.selected_view_generation(systemstore, view).await?;
+        view_recovery::check_view_action_available(systemstore, &view.collection_id).await?;
+        let lease = ActionExecutionLease::acquire(
+            Arc::clone(&self.active_actions),
+            &view.collection_id,
+            Action::REFRESH_DATASTORE,
+            "",
+            Some(RefreshOwner {
+                root: view.root_id,
+                generation,
+                target: RefreshTarget::View(Arc::from(view.version_id.as_str())),
+            }),
+        )?;
+        stage_action_start(
+            systemstore,
+            &view.collection_id,
+            Action::REFRESH_DATASTORE,
+            "",
+        )
+        .await?;
+        Ok(lease)
+    }
+
+    /// Register and commit an unowned refresh action for a view created in an
+    /// explicit transaction, whose definition is not committed yet.
+    pub async fn register_staged_view_action(
+        &self,
+        collection_id: &str,
+        action: Action,
+    ) -> Result<ActionExecutionLease> {
         let txn = self.new_txn(false).await?;
         let systemstore = txn.systemstore()?;
         let lease = self
-            .stage_action(&systemstore, collection_id, action, subject)
+            .stage_view_action(&systemstore, collection_id, action, "")
             .await?;
         drop(systemstore);
         txn.commit().await?;
         self.publish_started_action(&lease);
-        if let Some(gate) = &self.options().action_start_gate {
-            gate.enter(collection_id, action).await;
-        }
+        self.enter_action_gate(&lease).await;
         Ok(lease)
     }
 
@@ -277,17 +619,119 @@ impl crate::database::DB {
         action: Action,
         subject: &str,
     ) -> Result<ActionExecutionLease> {
-        let lease = ActionExecutionLease::acquire(
-            Arc::clone(&self.active_actions),
-            collection_id,
-            action,
-            subject,
-        )?;
+        let lease = if action == Action::REFRESH_DATASTORE {
+            self.claim_refresh(systemstore, collection_id, subject)
+                .await?
+        } else {
+            self.resume_action(collection_id, action, subject)?
+        };
         if action == Action::REFRESH_DATASTORE && subject.is_empty() {
             view_recovery::check_view_action_available(systemstore, collection_id).await?;
         }
         stage_action_start(systemstore, collection_id, action, subject).await?;
         Ok(lease)
+    }
+
+    /// Claim an action for a view whose definition is not committed yet, such
+    /// as one staged by the transaction that is adding it. There is no
+    /// committed root or generation to fence against, so the lease carries no
+    /// refresh owner and only the local claim and durable owner key guard it.
+    pub async fn stage_view_action(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        collection_id: &str,
+        action: Action,
+        subject: &str,
+    ) -> Result<ActionExecutionLease> {
+        let lease = self.resume_action(collection_id, action, subject)?;
+        if action == Action::REFRESH_DATASTORE && subject.is_empty() {
+            view_recovery::check_view_action_available(systemstore, collection_id).await?;
+        }
+        stage_action_start(systemstore, collection_id, action, subject).await?;
+        Ok(lease)
+    }
+
+    async fn claim_refresh(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        collection_id: &str,
+        subject: &str,
+    ) -> Result<ActionExecutionLease> {
+        if !subject.is_empty() {
+            return Err(Error::Other("a datastore refresh has no subject".into()));
+        }
+        let Some(root) =
+            crate::collection::load_persisted_collection_short_id(systemstore, collection_id)
+                .await?
+        else {
+            // A local action may be recorded for an ID no definition owns yet,
+            // such as the recovery batches or a staged view. It carries no
+            // root or generation to fence against.
+            return self.resume_action(collection_id, Action::REFRESH_DATASTORE, subject);
+        };
+        // The cache supplies only a spelling. Resolve it against this transaction,
+        // never by choosing the first active flag in the version history.
+        let hint = self
+            .collections
+            .peek(|cache| cache.by_id(collection_id).map(|c| c.name().to_owned()));
+        let mut current = match hint {
+            Some(name) => crate::txn::load_collection_definition(systemstore, &name)
+                .await?
+                .filter(|v| v.collection_id == collection_id && v.is_active),
+            None => None,
+        };
+        if current.is_none() {
+            if let Some(name) =
+                crate::collection::ops::registered_name_for_collection(systemstore, collection_id)
+                    .await?
+            {
+                current = crate::txn::load_collection_definition(systemstore, &name).await?;
+            }
+        }
+        let target = current
+            .filter(|v| v.is_active && crate::is_refreshable_view(v))
+            .map_or(RefreshTarget::Collection, |v| {
+                RefreshTarget::View(Arc::from(v.version_id))
+            });
+        ActionExecutionLease::acquire(
+            Arc::clone(&self.active_actions),
+            collection_id,
+            Action::REFRESH_DATASTORE,
+            subject,
+            Some(RefreshOwner {
+                root,
+                generation: refresh_generation(systemstore, collection_id).await?,
+                target,
+            }),
+        )
+    }
+
+    /// Whether some live process claim already owns `collection_id`'s action,
+    /// whatever refresh owner it carries. A stale owner no longer describes the
+    /// current definition and does not keep recovery away from a new batch.
+    pub(crate) async fn action_claim_is_busy(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        collection_id: &str,
+        action: Action,
+        subject: &str,
+    ) -> Result<bool> {
+        for other in self.active_actions.active.keys() {
+            if other.collection_id.as_ref() != collection_id
+                || other.action != action
+                || other.subject != subject
+            {
+                continue;
+            }
+            match &other.refresh {
+                None => return Ok(true),
+                Some(owner) if owner.is_current(systemstore, collection_id).await? => {
+                    return Ok(true)
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(false)
     }
 
     /// Claim a committed action for this process, leaving its durable record as is.
@@ -302,6 +746,7 @@ impl crate::database::DB {
             collection_id,
             action,
             subject,
+            None,
         )
     }
 
@@ -312,15 +757,11 @@ impl crate::database::DB {
                 .claim
                 .registry
                 .view_delivered
-                .remove_if(&lease.claim.key, |prior| Some(*prior) != lease.view_batch);
+                .remove_if(&lease.claim.key.delivery(), |prior| {
+                    Some(*prior) != lease.view_batch
+                });
         }
-        self.publish_action(ActionExecution {
-            collection_id: lease.collection_id().to_string(),
-            action: lease.action(),
-            subject: lease.subject().to_string(),
-            status: ActionStatus::IN_PROGRESS,
-            ..Default::default()
-        });
+        self.publish_action(lease, ActionStatus::IN_PROGRESS, "");
     }
 
     /// Whether any action of `leases` still has its durable record. A commit
@@ -354,45 +795,26 @@ impl crate::database::DB {
         Ok(false)
     }
 
-    pub async fn fail_action(&self, lease: ActionExecutionLease, reason: &str) -> Result<()> {
-        let txn = self.new_txn(false).await?;
-        let systemstore = txn.systemstore()?;
-        stage_action_failure(
-            &systemstore,
-            lease.collection_id(),
-            lease.action(),
-            lease.subject(),
-            reason,
-        )
-        .await?;
-        let [_, _, progress] =
-            action_record_keys(lease.collection_id(), lease.action(), lease.subject());
-        delete_keys(&systemstore, &[progress]).await?;
-        drop(systemstore);
-        txn.commit().await?;
-        self.publish_failed_action(&lease, reason);
-        Ok(())
+    pub(crate) fn publish_failed_action(&self, lease: &ActionExecutionLease, reason: &str) {
+        self.publish_action(lease, ActionStatus::ERRORED, reason);
     }
 
-    pub(crate) fn publish_failed_action(&self, lease: &ActionExecutionLease, reason: &str) {
-        self.publish_action(ActionExecution {
-            collection_id: lease.collection_id().to_string(),
-            action: lease.action(),
-            subject: lease.subject().to_string(),
-            status: ActionStatus::ERRORED,
-            reason: reason.to_string(),
-            pending: None,
-        });
+    async fn write_action(&self, lease: &ActionExecutionLease, change: ActionChange) -> Result<()> {
+        self.transact_basic(WriteAction {
+            key: lease.claim.key.clone(),
+            change,
+            bus: self.event_bus().cloned(),
+        })
+        .await
+    }
+
+    pub async fn fail_action(&self, lease: ActionExecutionLease, reason: &str) -> Result<()> {
+        self.write_action(&lease, ActionChange::Fail(reason.to_owned()))
+            .await
     }
 
     pub async fn complete_action(&self, lease: ActionExecutionLease) -> Result<()> {
-        let txn = self.new_txn(false).await?;
-        let systemstore = txn.systemstore()?;
-        self.stage_action_completion(&systemstore, &lease).await?;
-        drop(systemstore);
-        txn.commit().await?;
-        self.publish_completed_action(&lease);
-        Ok(())
+        self.write_action(&lease, ActionChange::Complete).await
     }
 
     pub(crate) async fn stage_action_completion(
@@ -497,9 +919,11 @@ impl crate::database::DB {
         Ok(executions)
     }
 
-    fn publish_action(&self, execution: ActionExecution) {
+    fn publish_action(&self, lease: &ActionExecutionLease, status: ActionStatus, reason: &str) {
         if let Some(bus) = self.event_bus() {
-            bus.publish(events::Message::action_execution(execution));
+            bus.publish(events::Message::action_execution(
+                lease.claim.key.execution(status, reason),
+            ));
         }
     }
 }

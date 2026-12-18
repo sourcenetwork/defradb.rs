@@ -552,7 +552,7 @@ impl DocMutator for DbDocMutator {
                 .retain_changed_fields(
                     &datastore,
                     doc_short_id,
-                    &doc,
+                    &mut doc,
                     &mut modified_fields,
                     query::update_parts::Run::First,
                 )
@@ -623,7 +623,7 @@ impl DocMutator for DbDocMutator {
             &self.db,
             &stores,
             &target,
-            &doc,
+            &mut doc,
             &modified_fields,
             heads,
             context,
