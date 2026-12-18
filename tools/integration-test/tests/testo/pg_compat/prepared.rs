@@ -120,8 +120,19 @@ impl Session for DeleteRange {
 
     async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
         sql(&mut client, "CREATE TABLE Items (n BIGINT)").await?;
-        sql(&mut client, "INSERT INTO Items (n) VALUES (1)").await?;
-        for literal in ["18446744073709551616", "-9223372036854775809"] {
+        sql(
+            &mut client,
+            "INSERT INTO Items (n) VALUES (1), (-9223372036854775808)",
+        )
+        .await?;
+        for literal in [
+            "- -18446744073709551616",
+            "- - -9223372036854775809",
+            "18446744073709551616",
+            "-9223372036854775809",
+            "+ -18446744073709551615",
+            "- 18446744073709551616",
+        ] {
             let query = format!("DELETE FROM Items WHERE n = {literal}");
             let Err(WireError::Server(error)) = sql(&mut client, &query).await else {
                 panic!("expected integer range refusal: {query}");
@@ -131,6 +142,19 @@ impl Session for DeleteRange {
                 .split(|b| *b == 0)
                 .any(|f| f == b"Munsupported SQL: DELETE filter integer out of range"));
         }
+        sql(
+            &mut client,
+            "DELETE FROM Items WHERE n = - -18446744073709551615",
+        )
+        .await?;
+        let mut remaining = sql(&mut client, "SELECT n FROM Items").await?;
+        remaining.sort();
+        assert_eq!(remaining, ["-9223372036854775808", "1"]);
+        sql(
+            &mut client,
+            "DELETE FROM Items WHERE n = - - -9223372036854775808",
+        )
+        .await?;
         assert_eq!(sql(&mut client, "SELECT n FROM Items").await?, ["1"]);
         Ok(())
     }
