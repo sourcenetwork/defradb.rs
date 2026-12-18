@@ -39,6 +39,7 @@ impl Fields {
 
 /// One commit as it goes on the wire: the blocks, children before the root,
 /// and the document ID and creator the PushLog envelope claims for them.
+#[derive(Clone)]
 pub struct Fragment {
     pub doc_id: String,
     pub creator: String,

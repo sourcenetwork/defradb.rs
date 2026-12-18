@@ -21,6 +21,24 @@ pub type PincBlockstore = blockstore::DefraBlockstore;
 pub type PincCoordinator = defra_pinc::PincSyncCoordinator<PincBlockstore>;
 pub type PincReplicationStack = db::merge::ReplicationStack<PincBlockstore, PincTransport>;
 
+/// A non-default sync value is an explicit coordinator choice; otherwise the
+/// endpoint timeout, which the node configuration fills, is authoritative.
+fn effective_block_sync_timeout(
+    endpoint: std::time::Duration,
+    sync: std::time::Duration,
+) -> std::time::Duration {
+    let timeout = if sync != defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT {
+        sync
+    } else {
+        endpoint
+    };
+    if timeout.is_zero() {
+        defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT
+    } else {
+        timeout
+    }
+}
+
 #[cfg(feature = "kms")]
 pub trait KmsBinder: FnOnce(Arc<dyn kms::KmsService>) + Send + 'static {}
 
@@ -79,11 +97,11 @@ impl PincPeer {
         config: PincPeerConfig,
     ) -> crate::Result<Self> {
         let PincPeerConfig {
-            endpoint,
+            mut endpoint,
             edge,
             document_acp,
             strict_replicated_doc_access,
-            sync,
+            mut sync,
             access_mode,
             rebroadcast_on_merge,
             max_merge_depth,
@@ -99,6 +117,11 @@ impl PincPeer {
         if governance_sweep_interval.is_zero() {
             return Err(crate::Error::ZeroGovernanceSweepInterval);
         }
+
+        endpoint.block_sync_timeout =
+            effective_block_sync_timeout(endpoint.block_sync_timeout, sync.block_sync_timeout);
+        sync.block_sync_timeout = endpoint.block_sync_timeout;
+        let block_sync_timeout = sync.block_sync_timeout;
 
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
@@ -340,6 +363,7 @@ impl PincPeer {
             Arc::clone(&replication.merge_handler_inner),
             Arc::clone(&database),
             transport.clone(),
+            block_sync_timeout,
         );
         let restored_doc_ids = crate::restore_p2p_state(
             Arc::clone(&store),
@@ -438,4 +462,26 @@ async fn stop_endpoint(transport: &PincTransport, endpoint_task: p2p::Completion
         tracing::debug!(%error, "failed to signal pinc endpoint during setup rollback");
     }
     let _ = endpoint_task.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_sync_timeout_override_beats_the_endpoint_default() {
+        assert_eq!(
+            effective_block_sync_timeout(Duration::from_secs(30), Duration::from_secs(300)),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            effective_block_sync_timeout(Duration::from_secs(45), Duration::from_secs(30)),
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            effective_block_sync_timeout(Duration::ZERO, Duration::from_secs(30)),
+            defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT
+        );
+    }
 }

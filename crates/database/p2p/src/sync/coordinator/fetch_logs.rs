@@ -10,7 +10,6 @@ use cid::Cid;
 use tracing::{debug, error, warn};
 
 use super::dag_context::DagFetchContext;
-use super::dag_fetcher::BLOCK_SYNC_COMPLETION_WATCHDOG;
 use super::dag_retry::ProviderRotation;
 use super::fetch_failures::{FetchFailures, WindowFailure};
 use crate::sync::manager::log_throttle::{
@@ -73,6 +72,7 @@ macro_rules! failure_line {
 pub(super) fn log_no_progress_batch(
     root_cid: &Cid,
     requested_count: usize,
+    watchdog: Duration,
     failures: &FetchFailures,
     logs: &DagFetchLogThrottles,
 ) {
@@ -82,7 +82,7 @@ pub(super) fn log_no_progress_batch(
         failures,
         root_cid = %root_cid,
         requested_count,
-        watchdog_secs = BLOCK_SYNC_COMPLETION_WATCHDOG.as_secs(),
+        watchdog_secs = watchdog.as_secs(),
         "Selective block batch made no progress: {}",
         failures.batch_reason()
     );

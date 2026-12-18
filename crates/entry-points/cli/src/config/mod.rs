@@ -129,6 +129,7 @@ impl Config {
         config.resolve_paths();
 
         config.load_secret_file()?;
+        config.net.normalize_block_sync_timeout();
 
         // `defradb start` applies its own network flags next and checks the
         // whole config they leave (`StartArgs::apply_to_config`), so the

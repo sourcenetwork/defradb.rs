@@ -203,12 +203,14 @@ fn go_sections_and_keys_match_in_any_case() {
 fn go_only_keys_and_badger_are_ignored() {
     let root = tempfile::tempdir().unwrap();
     let sections_only = load_yaml(root.path(), "api: {}\nlog: {}\nnet: {}\ndatastore: {}\n");
-    let config = load_yaml(
+    let mut config = load_yaml(
         root.path(),
         "\"\": ./root\napi:\n  audience: someone\nlog:\n  caller: true\nnet:\n  p2pblocksynctimeout: 5\n\
          \x20 p2paddresses: [/ip4/0.0.0.0/tcp/9999]\n  pubsubenabled: false\n  relay: true\n\
          datastore:\n  badger:\n    valuelogfilesize: 1073741824\n",
     );
+    assert_eq!(config.net.p2p_block_sync_timeout, 5);
+    config.net.p2p_block_sync_timeout = 30;
     assert_eq!(
         serde_yaml::to_value(&config).unwrap(),
         serde_yaml::to_value(&sections_only).unwrap()
@@ -285,18 +287,13 @@ fn the_binary_warns_about_each_ignored_go_key() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
         root.path().join("config.yaml"),
-        "api:\n  audience: someone\nlog:\n  caller: true\nnet:\n  p2pblocksynctimeout: 5\n\
+        "api:\n  audience: someone\nlog:\n  caller: true\nnet:\n\
          \x20 p2paddresses: [/ip4/0.0.0.0/tcp/9999]\n  pubsubenabled: false\n  relay: true\n\
          acp:\n  document:\n    remote:\n      keyname: signer\n",
     )
     .unwrap();
     let printed = run_version(root.path());
-    for key in [
-        "api.audience",
-        "log.caller",
-        "net.p2pblocksynctimeout",
-        "acp.document.remote.keyname",
-    ] {
+    for key in ["api.audience", "log.caller", "acp.document.remote.keyname"] {
         assert_eq!(
             printed.matches(&format!("{key} is ignored")).count(),
             1,
@@ -369,13 +366,11 @@ async fn start_runs_a_go_config() {
         "peer info {listed} lists no pinc address"
     );
     let text = log.text();
-    for key in ["net.p2pblocksynctimeout", "net.p2paddresses"] {
-        assert_eq!(
-            text.matches(&format!("{key} is ignored")).count(),
-            1,
-            "one warning for {key} in:\n{text}"
-        );
-    }
+    assert_eq!(
+        text.matches("net.p2paddresses is ignored").count(),
+        1,
+        "one warning for net.p2paddresses in:\n{text}"
+    );
 }
 
 /// Kills the child when the test ends, whether it passed or panicked.

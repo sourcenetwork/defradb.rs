@@ -30,7 +30,8 @@ mod head_scope;
 mod manager;
 
 pub use coordinator::{
-    dag_fetcher::BLOCK_SYNC_COMPLETION_WATCHDOG, dag_retry::CLOCK_ATTEMPT_QUANTUM,
+    dag_context::BLOCK_SYNC_COMPLETION_GRACE, dag_fetcher::BLOCK_SYNC_COMPLETION_WATCHDOG,
+    dag_fetcher::MAX_DEADLINE_AHEAD, dag_retry::CLOCK_ATTEMPT_QUANTUM,
 };
 pub use manager::pending::{PENDING_DAG_TTL, PENDING_RECOVERY_WORST_CASE_SECS};
 mod merge;
