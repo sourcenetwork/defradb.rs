@@ -10,10 +10,7 @@ use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD};
 
 use super::*;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Exact `CollectionVersion` stored under `version_id` (not redirected to
     /// the collection's active version).
     pub(super) async fn exact_collection_version(

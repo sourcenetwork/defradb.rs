@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::Encryption;
 use defra_core::merge::BlockMetadata;
@@ -7,10 +8,7 @@ use defra_core::merge::BlockMetadata;
 use super::{DbMergeHandler, MergeError};
 use crate::database::spawn::spawn_task;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Fire-and-forget cross-peer DEK request for an encrypted field block
     /// whose owner is not yet known locally (its merge is deferred to the
     /// composite). Go parity: Go requests the DEK unconditionally at DAG-sync
