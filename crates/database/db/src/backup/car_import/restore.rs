@@ -50,9 +50,7 @@ use std::sync::Arc;
 use identity::Identity as _;
 
 use blockstore::{Blockstore, DefraBlockstore};
-use car::record::{
-    DocRecord, LensState, PolicyState, RelationshipState, StateRecord, VersionState,
-};
+use car::record::{LensState, PolicyState, RelationshipState, StateRecord, VersionState};
 use car::{ArchiveReader, BackupKind, Event, HeaderRecord, ReaderOptions, Record};
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta, Encryption, Signature};
@@ -527,13 +525,13 @@ impl Restore {
             }
             Record::Doc(doc) => {
                 self.body().await?;
-                // An entry naming no heads supersedes the chain's for a document
-                // this node was purged of: the chain held it, the node did not
-                // (`defra.backup.car.incremental.contents`). The document is
-                // purged here too, so the chain's history for it goes as it did
-                // on the node the file was taken from.
+                // An entry naming no heads is a purge on the source node: the
+                // chain held the document and that node no longer does. An
+                // import is add-only: it adds what the backup holds and never
+                // deletes, so a headless entry is skipped and the target keeps
+                // the document, with any local update
+                // (`defra.backup.car.incremental`).
                 if doc.heads.is_empty() {
-                    self.purge(&doc).await?;
                     return Ok(());
                 }
                 for head in &doc.heads {
@@ -574,36 +572,6 @@ impl Restore {
             }
             Record::Header(_) | Record::Trailer(_) => {}
         }
-        Ok(())
-    }
-
-    /// Purges the document the entry `doc` supersedes with no heads: the file's
-    /// chain held it, and the node the file was taken from was purged of it, so
-    /// a restore of the chain leaves it out as that node does
-    /// (`defra.backup.car.incremental.contents`). A document the node does not
-    /// hold, one no earlier file of the chain restored, is passed over.
-    async fn purge(&mut self, doc: &DocRecord) -> crate::Result<()> {
-        let doc_id = doc
-            .doc_id
-            .clone()
-            .unwrap_or_else(|| crate::block::builder::derive_doc_id(&doc.genesis));
-        let collection_id = doc.collection_id.to_string();
-        let Some(collection) = self
-            .database
-            .find_collection_by_id(&collection_id)?
-            .map(|collection| collection.name().to_owned())
-        else {
-            return Ok(());
-        };
-        let doc_id = crate::DocID::from_string(&doc_id).map_err(|error| {
-            BackupError::Corrupt(format!("backup document {doc_id} does not parse: {error}"))
-        })?;
-        // A DocID the node does not hold is skipped, as a purge skips one: the
-        // chain may name a document an earlier import never restored. The purge
-        // transaction checks that the caller may still import.
-        self.database
-            .purge_imported_docs_as(&self.caller, &collection, &[doc_id])
-            .await?;
         Ok(())
     }
 
@@ -1432,165 +1400,6 @@ mod tests {
                 "a batch of {peak_merges} heads merged, holding {peak_held} bytes: the second \
                  head joined a batch that was then over its bound"
             );
-        })
-        .unwrap();
-    }
-
-    /// A headless entry's purge is an import write: once `backup-import` is
-    /// gone, the restore's purge transaction refuses it even with
-    /// `truncate-collection`, so the document stays
-    /// (`defra.backup.car.import`).
-    #[test]
-    #[mantra_macros::req_test("defra.backup.car.import")]
-    fn a_headless_purge_refuses_a_revoked_import_grant() {
-        use crate::nac::{NacConfig, NacManager};
-        use acp::nac::NodePermission;
-        use acp::PersistentZanzibarStore;
-        use defra_core::RequestContext;
-        use document::{Document, NormalValue};
-        use identity::Did;
-        use query::mutator::DocMutator as _;
-
-        workers::block_on(async {
-            let sdl = "type User { name: String }";
-            let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
-            let target = Arc::new(
-                DB::open_from_arc_with_options(
-                    Arc::clone(&store),
-                    crate::DbOptions::new().with_development(true),
-                )
-                .await
-                .unwrap(),
-            );
-            target
-                .add_collection(&RequestContext::ambient(), sdl)
-                .await
-                .unwrap();
-            let version = target.get_collection("User").unwrap().unwrap().schema_arc();
-            let collection_id = Cid::try_from(version.collection_id.as_str()).unwrap();
-            let mutator = crate::write::autocommit::AutoCommitMutator::new(Arc::clone(&target));
-            let mut doc = Document::new(Arc::clone(&version));
-            doc.set("name", NormalValue::String("Ada".into())).unwrap();
-            let doc_id = mutator.create("User", doc).await.unwrap().doc_id;
-
-            let nac = Arc::new(NacManager::new_bound(
-                Arc::new(PersistentZanzibarStore::from_store(Arc::clone(&store))),
-                NacConfig::new().with_enabled(),
-            ));
-            let owner =
-                Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
-            let writer =
-                Did::new("did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH").unwrap();
-            nac.initialize(Some(&owner)).await.unwrap();
-            for permission in [
-                NodePermission::BackupImport,
-                NodePermission::CollectionTruncate,
-            ] {
-                nac.add_permission_grant(&owner, &writer, permission)
-                    .await
-                    .unwrap();
-            }
-            target.set_nac_manager(nac.clone());
-            let caller = RequestContext::default().with_identity(Some(writer.to_string()));
-            let mut restore = Restore::new(&caller, &target).unwrap();
-            nac.remove_permission_grant(&owner, &writer, NodePermission::BackupImport)
-                .await
-                .unwrap();
-            // The entry names the document by its `doc_id`, so its genesis is
-            // not read by the purge; the collection ID is a placeholder.
-            let entry = DocRecord::new(
-                collection_id,
-                collection_id,
-                Vec::new(),
-                Some(doc_id.to_string()),
-            );
-            let refused = restore
-                .purge(&entry)
-                .await
-                .expect_err("a purge after the import grant was revoked");
-            assert!(
-                refused.to_string().contains("backup-import"),
-                "the purge was not refused for the permission: {refused}"
-            );
-        })
-        .unwrap();
-    }
-
-    /// A headless purge is an import write and needs only `backup-import`:
-    /// the caller need not hold `truncate-collection`
-    /// (`defra.backup.car.import`).
-    #[test]
-    #[mantra_macros::req_test("defra.backup.car.import")]
-    fn a_headless_purge_needs_only_backup_import() {
-        use crate::nac::{NacConfig, NacManager};
-        use acp::nac::NodePermission;
-        use acp::PersistentZanzibarStore;
-        use defra_core::RequestContext;
-        use document::{Document, NormalValue};
-        use identity::Did;
-        use query::mutator::DocMutator as _;
-
-        workers::block_on(async {
-            let sdl = "type User { name: String }";
-            let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
-            let target = Arc::new(
-                DB::open_from_arc_with_options(
-                    Arc::clone(&store),
-                    crate::DbOptions::new().with_development(true),
-                )
-                .await
-                .unwrap(),
-            );
-            target
-                .add_collection(&RequestContext::ambient(), sdl)
-                .await
-                .unwrap();
-            let version = target.get_collection("User").unwrap().unwrap().schema_arc();
-            let collection_id = Cid::try_from(version.collection_id.as_str()).unwrap();
-            let mutator = crate::write::autocommit::AutoCommitMutator::new(Arc::clone(&target));
-            let mut doc = Document::new(Arc::clone(&version));
-            doc.set("name", NormalValue::String("Ada".into())).unwrap();
-            let doc_id = mutator.create("User", doc).await.unwrap().doc_id;
-
-            let nac = Arc::new(NacManager::new_bound(
-                Arc::new(PersistentZanzibarStore::from_store(Arc::clone(&store))),
-                NacConfig::new().with_enabled(),
-            ));
-            let owner =
-                Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
-            let writer =
-                Did::new("did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH").unwrap();
-            nac.initialize(Some(&owner)).await.unwrap();
-            nac.add_permission_grant(&owner, &writer, NodePermission::BackupImport)
-                .await
-                .unwrap();
-            target.set_nac_manager(nac.clone());
-            let caller = RequestContext::default().with_identity(Some(writer.to_string()));
-            let mut restore = Restore::new(&caller, &target).unwrap();
-            let entry = DocRecord::new(
-                collection_id,
-                collection_id,
-                Vec::new(),
-                Some(doc_id.to_string()),
-            );
-            restore
-                .purge(&entry)
-                .await
-                .expect("a headless purge with backup-import");
-            let txn = target.new_txn(false).await.unwrap();
-            let exists = target
-                .get_collection("User")
-                .unwrap()
-                .unwrap()
-                .exists_by_doc_id(
-                    &txn.datastore().unwrap(),
-                    &txn.systemstore().unwrap(),
-                    &doc_id,
-                )
-                .await
-                .unwrap();
-            let _ = txn.discard();
-            assert!(!exists, "the purged document still exists");
         })
         .unwrap();
     }

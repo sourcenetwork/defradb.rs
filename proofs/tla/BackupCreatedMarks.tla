@@ -43,9 +43,8 @@
 \*     invalidate_created_marks, genesis_cid (a purge ends the marks);
 \*   crates/database/db/src/backup/car_import/state.rs store_relationships,
 \*     created (a relationship needs a chain file's mark);
-\*   crates/database/db/src/backup/car_import/restore.rs Restore::created,
-\*     Restore::purge; crates/database/db/src/backup/car_import/record.rs
-\*     genesis_mark, doc_mark.
+\*   crates/database/db/src/backup/car_import/restore.rs Restore::created;
+\*   crates/database/db/src/backup/car_import/record.rs genesis_mark, doc_mark.
 
 EXTENDS Naturals
 
