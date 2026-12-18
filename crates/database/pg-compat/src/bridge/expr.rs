@@ -102,11 +102,10 @@ fn member(name: &str, value: JsonValue) -> JsonValue {
 
 // Push NOT to the leaves: negating the two-valued GraphQL result would
 // turn SQL UNKNOWN into TRUE, including the null guard on inequality.
-fn predicate<F: WhereFilter>(
-    expr: &Expr,
-    types: Option<&FieldTypeMap>,
-    invert: bool,
-) -> Result<F, PgCompatError> {
+fn predicate<F>(expr: &Expr, types: Option<&FieldTypeMap>, invert: bool) -> Result<F, PgCompatError>
+where
+    F: WhereFilter,
+{
     let expr = peel_nested(expr);
     match expr {
         Expr::BinaryOp { left, op, right } => translate_binary_op(left, op, right, types, invert),
@@ -229,13 +228,16 @@ fn predicate<F: WhereFilter>(
     }
 }
 
-fn translate_binary_op<F: WhereFilter>(
+fn translate_binary_op<F>(
     left: &Expr,
     op: &BinaryOperator,
     right: &Expr,
     types: Option<&FieldTypeMap>,
     invert: bool,
-) -> Result<F, PgCompatError> {
+) -> Result<F, PgCompatError>
+where
+    F: WhereFilter,
+{
     match op {
         BinaryOperator::And | BinaryOperator::Or => {
             let l = predicate(left, types, invert)?;
@@ -259,7 +261,10 @@ fn translate_binary_op<F: WhereFilter>(
     }
 }
 
-fn no_match<F: WhereFilter>(field: &str) -> F {
+fn no_match<F>(field: &str) -> F
+where
+    F: WhereFilter,
+{
     F::combine(
         "_and",
         F::compare(field, "_eq", F::null()),
@@ -267,7 +272,10 @@ fn no_match<F: WhereFilter>(field: &str) -> F {
     )
 }
 
-fn comparison<F: WhereFilter>(field: &str, op: &str, value: F) -> F {
+fn comparison<F>(field: &str, op: &str, value: F) -> F
+where
+    F: WhereFilter,
+{
     // After pushing down NOT, only SQL TRUE should pass. GraphQL's negative
     // operators also accept null fields, so require a non-null left operand.
     if value.is_null() {
