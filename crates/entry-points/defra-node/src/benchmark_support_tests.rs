@@ -1422,6 +1422,73 @@ content
         .unwrap()
 }
 
+/// Through GraphQL on a node with a data dir: a field's own model beats its
+/// collection's, a collection's beats the node's, and only a collection that
+/// names none follows the node, also after a restart with another default.
+#[test]
+fn embedding_settings_resolve_field_then_collection_then_node_across_a_restart() {
+    edge::testing::edge()
+        .block_on(async {
+            let server = MockEmbeddingServer::start().await;
+            let dir = tempfile::tempdir().unwrap();
+            let start = |model: &'static str| {
+                crate::Node::builder()
+                    .data_path(dir.path())
+                    .with_embedding_provider("openai")
+                    .with_embedding_model(model)
+                    .with_embedding_url(server.base_url.clone())
+                    .build()
+            };
+            let models = |from: usize| -> Vec<String> {
+                let mut models: Vec<String> = server.requests()[from..]
+                    .iter()
+                    .map(|request| request.model.clone())
+                    .collect();
+                models.sort();
+                models
+            };
+            async fn write(node: &crate::Node, word: &str) {
+                let request = format!(
+                    r#"mutation {{
+                        add_Coll(input: {{a: "{word}", b: "{word}"}}) {{ _docID }}
+                        add_Plain(input: {{c: "{word}"}}) {{ _docID }}
+                    }}"#
+                );
+                ensure_success(node.execute(&request).await, "write").unwrap();
+            }
+
+            let node = start("node-a").await.unwrap();
+            node.anonymous()
+                .add_collection(&format!(
+                    r#"type Coll @embedding(provider: "openai", model: "coll-model", url: "{url}") {{
+                        a: String
+                        a_v: [Float32!] @embedding(fields: ["a"])
+                        b: String
+                        b_v: [Float32!] @embedding(fields: ["b"], provider: "openai", model: "field-model", url: "{url}")
+                    }}
+                    type Plain {{
+                        c: String
+                        c_v: [Float32!] @embedding(fields: ["c"])
+                    }}"#,
+                    url = server.base_url
+                ))
+                .await
+                .unwrap();
+            let before = server.requests().len();
+            write(&node, "rivers").await;
+            assert_eq!(models(before), ["coll-model", "field-model", "node-a"]);
+            node.shutdown().await.unwrap();
+            drop(node);
+
+            let node = start("node-b").await.unwrap();
+            let before = server.requests().len();
+            write(&node, "engines").await;
+            assert_eq!(models(before), ["coll-model", "field-model", "node-b"]);
+            node.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
 /// A dense search that names no `max_tokens` cuts its query text with the
 /// vector field's `maxTokens`, as the field's documents are cut.
 #[test]
@@ -1491,6 +1558,63 @@ fn dense_search_on_a_parent_takes_its_chunk_embeddings_max_tokens() {
                 server.requests().last().map(|request| request.input.clone()),
                 Some("q".repeat(64))
             );
+        })
+        .unwrap()
+}
+
+/// A dense search over a vector field embeds its query as the field's
+/// documents are: a collection naming an OpenAI model on an Ollama node
+/// queries OpenAI, and a request naming another provider or model is
+/// refused before any request leaves the node.
+#[test]
+#[mantra_macros::req_test("defra.embedding.defaults.query")]
+fn dense_search_embeds_its_query_with_the_vector_fields_settings() {
+    edge::testing::edge()
+        .block_on(async {
+            let server = MockEmbeddingServer::start().await;
+            let node = crate::Node::builder()
+                .with_embedding_provider("ollama")
+                .with_embedding_model("nomic-embed-text")
+                .with_embedding_url("http://127.0.0.1:1/api")
+                .build()
+                .await
+                .unwrap();
+            node.anonymous()
+                .add_collection(&format!(
+                    r#"type Note @embedding(model: "text-embedding-3-small", url: "{url}") {{
+                        text: String
+                        text_v: [Float32!] @embedding(fields: ["text"])
+                    }}"#,
+                    url = server.base_url
+                ))
+                .await
+                .unwrap();
+            ensure_success(
+                node.execute(r#"mutation { add_Note(input: {text: "rivers"}) { _docID } }"#)
+                    .await,
+                "write",
+            )
+            .unwrap();
+
+            let request =
+                crate::DenseHybridSearchRequest::new("Note", "question", "text_v", vec!["text"]);
+            let response = node.hybrid_search_dense(&request).await.unwrap();
+            assert_eq!(response.embedding_model, "text-embedding-3-small");
+            let last = server.requests().last().cloned().unwrap();
+            assert_eq!(
+                (last.model.as_str(), last.input.as_str()),
+                ("text-embedding-3-small", "question")
+            );
+
+            let sent = server.requests().len();
+            for refused in [
+                request.clone().with_embedding_provider("ollama"),
+                request.clone().with_embedding_model("nomic-embed-text"),
+            ] {
+                let error = node.hybrid_search_dense(&refused).await.unwrap_err();
+                assert!(error.to_string().contains("cannot be compared"), "{error}");
+            }
+            assert_eq!(server.requests().len(), sent);
         })
         .unwrap()
 }

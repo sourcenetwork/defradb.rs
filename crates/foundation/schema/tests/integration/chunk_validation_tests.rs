@@ -3,6 +3,7 @@
 use defra_core::DEFAULT_SPLITTER_VERSION;
 use schema::definition_validation::{
     validate_collection_changes, validate_new_collections_with_existing,
+    validate_stored_embedding_changes,
 };
 use schema::{
     CType, ChunkSettingsChange, ChunkSource, ChunkedField, CollectionVersion, Commitments,
@@ -417,6 +418,31 @@ fn switching_a_chunk_collections_embedding_model_is_allowed() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.chunk.embed.switch.refused")]
+fn a_switch_cannot_clear_a_chunk_embeddings_settings() {
+    let mut embedded = chunk();
+    embedded
+        .vector_embeddings
+        .push(embedding("body_v", "text", "m1").with_url("https://api.openai.com/v1"));
+    // A cleared value would resolve through each node's own defaults, so two
+    // nodes would embed the same chunk with different settings.
+    for clear in [0, 1, 2] {
+        let mut cleared = embedded.clone();
+        let description = &mut cleared.vector_embeddings[0];
+        match clear {
+            0 => description.provider = String::new(),
+            1 => description.model = String::new(),
+            _ => description.url = String::new(),
+        }
+        let err = check(vec![article(), embedded.clone()], vec![article(), cleared]).unwrap_err();
+        assert!(
+            err.contains("a generated chunk collection's embeddings cannot be mutated. Collection: Article__body_chunk"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn an_embedding_of_a_chunked_field_on_the_parent_is_refused() {
     let mut patched = article();
     patched
@@ -439,6 +465,50 @@ fn a_template_embedding_that_reads_a_chunked_field_on_the_parent_is_refused() {
     let err = check(vec![article(), chunk()], vec![patched, chunk()]).unwrap_err();
     assert!(
         err.contains("an embedding over a chunked field belongs to its chunk collection. Field: Article.body_v"),
+        "{err}"
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.patch")]
+fn a_stored_chunk_embedding_cannot_change_to_what_a_default_resolves() {
+    let mut embedded = chunk();
+    embedded
+        .vector_embeddings
+        .push(embedding("body_v", "text", "m1").with_url("https://proxy.example/v1"));
+    let mut cleared = embedded.clone();
+    cleared.vector_embeddings[0].url = String::new();
+    // A node whose endpoint is `https://proxy.example/v1` (an OpenAI one)
+    // stands in for the cleared URL of an OpenAI field, so both versions
+    // resolve alike and the resolved check alone does not see the change
+    // (this fixture's chunk collection has no `body_v` field, which that
+    // check reports apart).
+    let node = schema::VectorEmbeddingDefaults {
+        url: "https://proxy.example/v1".into(),
+        ..Default::default()
+    };
+    let resolve = |versions: Vec<CollectionVersion>| -> Vec<CollectionVersion> {
+        versions
+            .iter()
+            .map(|version| schema::with_resolved_embeddings(version, &node))
+            .collect()
+    };
+    let resolved = check(
+        resolve(vec![article(), embedded.clone()]),
+        resolve(vec![article(), cleared.clone()]),
+    );
+    assert!(
+        !resolved
+            .err()
+            .unwrap_or_default()
+            .contains("embeddings cannot be mutated"),
+        "the resolved check sees no change"
+    );
+    let err = validate_stored_embedding_changes(&[article(), embedded], &[article(), cleared])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("a generated chunk collection's embeddings cannot be mutated. Collection: Article__body_chunk"),
         "{err}"
     );
 }

@@ -278,7 +278,7 @@ impl crate::database::DB {
             broadcaster: broadcaster.as_ref(),
             follows: None,
         };
-        let config = self.options().embedding_config();
+        let config = self.options().embedding_config_for(new_schema);
         for embedding in &new_schema.vector_embeddings {
             crate::search::embedding::resolve_embedding_config(embedding, &config).map_err(
                 |_| {

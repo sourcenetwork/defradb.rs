@@ -133,6 +133,13 @@ const GLOBAL_VALIDATORS: &[Validator] = &[
     validate_relation_name_unique,
     validate_collection_materialized,
     validate_materialized_has_no_policy,
+];
+
+/// Validators that check embedding settings. A patch runs them on the whole
+/// new state and again on the versions whose settings it writes, resolved
+/// through this node's defaults, so a setting it breaks is always reported
+/// while a collection only defaults since gone once completed stays patchable.
+const EMBEDDING_VALIDATORS: &[Validator] = &[
     validate_embedding_and_kind_compatible,
     validate_embedding_fields_for_generation,
     validate_vector_index_metrics,
@@ -209,6 +216,90 @@ pub fn validate_new_collections_with_existing(
     }
 }
 
+/// Refuses a change to what a collection stores that resolving its embedding
+/// settings would hide: a generated chunk collection's stored embeddings
+/// cannot change, even to a value its defaults would resolve to the same.
+pub fn validate_stored_embedding_changes(
+    old_collections: &[CollectionVersion],
+    new_collections: &[CollectionVersion],
+) -> crate::Result<()> {
+    let old_state = DefinitionState::new(old_collections);
+    let new_state = DefinitionState::new(new_collections);
+    let errors = validate_chunks_not_modified(&new_state, &old_state);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n").into())
+    }
+}
+
+/// A patch's validators.
+///
+/// Every check runs over the whole new state, so a patch that breaks a field
+/// an embedding names is caught. The embedding checks, which each read one
+/// version, do not report a message that version already carried when the
+/// patch leaves its settings alone: one such message is dropped for each the
+/// same version held in the old state, so a version this node's defaults no
+/// longer complete stays patchable field by field after a restart without
+/// them, while a patch that removes a field an embedding names still reports
+/// it. A message never cancels across versions, so a version the patch
+/// removes excuses nothing. A version whose settings the patch writes
+/// (`written_old`) suppresses nothing: what it breaks is always reported, and
+/// so is a field one of its embeddings names.
+pub fn validate_patch_changes(
+    old_collections: &[CollectionVersion],
+    new_collections: &[CollectionVersion],
+    written_old: &[CollectionVersion],
+) -> crate::Result<()> {
+    let old_state = DefinitionState::new(old_collections);
+    let new_state = DefinitionState::new(new_collections);
+
+    let mut errors = Vec::new();
+    for validator in UPDATE_VALIDATORS {
+        errors.extend(validator(&new_state, &old_state));
+    }
+    for validator in GLOBAL_VALIDATORS {
+        errors.extend(validator(&new_state, &old_state));
+    }
+
+    let carried_by = |version: &CollectionVersion| -> Option<&CollectionVersion> {
+        if written_old
+            .iter()
+            .any(|written| written.version_id == version.version_id)
+        {
+            return None;
+        }
+        old_collections
+            .iter()
+            .find(|old| old.version_id == version.version_id)
+    };
+    for validator in EMBEDDING_VALIDATORS {
+        for version in new_collections {
+            let state = DefinitionState::new(std::slice::from_ref(version));
+            let mut carried = carried_by(version)
+                .map(|old| {
+                    let old_state = DefinitionState::new(std::slice::from_ref(old));
+                    validator(&old_state, &old_state)
+                })
+                .unwrap_or_default();
+            for message in validator(&state, &state) {
+                match carried.iter().position(|held| *held == message) {
+                    Some(index) => {
+                        carried.remove(index);
+                    }
+                    None => errors.push(message),
+                }
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n").into())
+    }
+}
+
 /// Run all validators comparing old and new collection states.
 ///
 /// Returns Ok(()) if all validators pass, or an error with all validation
@@ -225,6 +316,9 @@ pub fn validate_collection_changes(
         errors.extend(validator(&new_state, &old_state));
     }
     for validator in GLOBAL_VALIDATORS {
+        errors.extend(validator(&new_state, &old_state));
+    }
+    for validator in EMBEDDING_VALIDATORS {
         errors.extend(validator(&new_state, &old_state));
     }
 

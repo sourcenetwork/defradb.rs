@@ -447,7 +447,6 @@ fn create_error(collection: &str, message: String) -> String {
 /// The embedding answers the file's chunk vectors give: each chunk's text,
 /// asked of this node's model, answered with the vector the file holds.
 fn known_vectors(database: &Arc<DB>, root: &Map<String, JsonValue>) -> Result<KnownInputs, String> {
-    let config = database.options().embedding_config();
     let mut known = RapidHashMap::default();
     for (collection_name, docs_value) in root {
         let Some(collection) = database
@@ -521,6 +520,7 @@ fn known_vectors(database: &Arc<DB>, root: &Map<String, JsonValue>) -> Result<Kn
                     .map_err(|e| invalid(format!("{}: {e}", embedding.field_name)))?;
                 // A node without a model or URL for it asks for nothing, so
                 // there is nothing to answer.
+                let config = database.options().embedding_config_for(schema);
                 let Ok(request) = crate::search::embedding::prepared_embedding_request(
                     embedding, &chunk, &config,
                 ) else {

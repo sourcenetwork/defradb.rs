@@ -32,7 +32,6 @@ pub(crate) fn embedding_requests(
     if embedded.is_empty() {
         return Ok(Vec::new());
     }
-    let config = db.options().embedding_config();
     let mut requests = Vec::new();
     for doc in docs {
         for plan in plan_chunks(parent, doc, None, None)? {
@@ -46,6 +45,7 @@ pub(crate) fn embedding_requests(
                 // The request names only the text and the model, so the parent's ID is not needed.
                 let chunk = chunk_document(chunks, "", text, &hash)?;
                 // A missing model or URL is reported by the attempt itself.
+                let config = db.options().embedding_config_for(chunks.schema());
                 requests.extend(
                     chunks
                         .schema()
