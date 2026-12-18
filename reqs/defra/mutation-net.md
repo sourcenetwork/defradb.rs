@@ -279,6 +279,13 @@ A disconnect does not revoke the peer. Disconnecting before or after an operator
 
 A node's pinc identity is Ed25519 plus ML-DSA-65, and neither half alone authenticates it: a peer signature whose Ed25519 or ML-DSA-65 half does not verify is refused through DefraDB's signed-sender verification. Its peer ID is pinc's tagged hybrid node ID, `04.` followed by 64 lowercase hex digits. Two hybrid-identity nodes connect and replicate a document. An existing 32-byte Ed25519 peer seed is migrated deterministically to the hybrid seed on every start, so the same store keeps the same identity from one start to the next. The first start on this release changes the node's peer ID from the legacy 64-hex Ed25519 ID to the `04.` hybrid ID, so peer IDs stored in replica configuration, allowlists and hub tickets must be updated once. A hybrid node accepts an older node's Ed25519 origins and signed senders that still identify themselves by the legacy key; an older node cannot verify a hybrid node's tagged signatures or origins, so mixed-version connectivity is one-way during the upgrade. A relayed hybrid origin must carry `SourcePublicKey`, because the tagged node ID is a digest rather than the public key.
 
+# `defra.net.peers.pinc_no_early_data`: No application data before a pinc peer answers
+
+- **Parents:** ["go.net.peers"]
+- **Scenarios:** ["defra_pinc::tests::redial::a_resumed_connection_does_not_write_application_data_before_the_peer_answers"]
+
+A DefraDB node sends no application stream or datagram on a pinc connection until the peer has answered the handshake, including a resumed connection whose prior access and ticket pinc still holds. Opening a stream to a peer that stopped therefore fails before any request is written, and the peer is not counted as connected.
+
 # `defra.net.peers.pinc_address`: Peer addresses are pinc addresses, not multiaddrs
 
 - **Parents:** ["go.net.peers"]

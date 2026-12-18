@@ -708,8 +708,10 @@ where
         let mut to = NodeAddr::new(*peer);
         to.direct = direct;
         // A dial is handed over before the peer answers when its access was
-        // allowed lately; the peer counts as connected only once it answered,
-        // so a peer that stopped is never reported reachable.
+        // allowed lately. Waiting here keeps every application stream off a
+        // resumed connection until the peer answers, so DefraDB emits no 0-RTT
+        // application data; pinc does not expose its early_data switch yet
+        // (sourcenetwork/pinc#792).
         let dial = async {
             let connection = self.ep.connect(to, ALPN_MUX).await?;
             connection.answered().await?;
