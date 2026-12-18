@@ -475,11 +475,12 @@ const RECORD_RETRY_MAX: std::time::Duration = std::time::Duration::from_millis(1
 /// Serve one embedder protocol stream: its handler runs on a separate edge task
 /// until it returns, the protocol's deadline passes, or the connection closes,
 /// whichever comes first. The pumps stay here. At the deadline or on a closed
-/// connection the pumps reset the stream at once, even under a handler stuck
-/// in synchronous code, so the opener never mistakes a cut-short reply for a
-/// whole one; the handler task is stopped at its next `.await`. A handler that
-/// returns stops the receive half with `STOP_HANDLED`, the one stop an opener's
-/// finish reads as a success.
+/// connection the pumps stop the upload half with `RESET_CANCELLED`, then reset
+/// the reply half, even under a handler stuck in synchronous code, so an opener
+/// that sees the reset has seen the stop and never mistakes a cut-short reply
+/// for a whole one; the handler task is stopped at its next `.await`. A handler
+/// that returns stops the receive half with `STOP_HANDLED`, the one stop an
+/// opener's finish reads as a success.
 #[allow(clippy::too_many_arguments)]
 async fn serve_protocol<H>(
     registered: &Registered,

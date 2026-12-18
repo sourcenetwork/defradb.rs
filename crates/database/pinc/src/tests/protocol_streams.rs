@@ -447,7 +447,7 @@ fn a_finish_after_the_handler_was_cut_at_its_deadline_fails() {
         p2p::rt::time::timeout(IO_TIMEOUT, was_cut.recv())
             .await
             .expect("the handler outlived its deadline");
-        // The cut resets the reply half and stops the upload half together.
+        // The cut stops the upload half before it resets the reply half.
         let ended = drain(&mut recv).await;
         assert!(
             matches!(
