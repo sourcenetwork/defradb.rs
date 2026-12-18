@@ -1019,12 +1019,24 @@ jobs:
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: |
-          cargo test -p defra-wasm --target wasm32-unknown-unknown --lib --tests 2>&1 | tee wasm-test.log
+          set -o pipefail
+          python3 .github/scripts/wasm-browser-tests.py --lib --tests 2>&1 | tee wasm-test.log
           if grep -q "running 0 tests" wasm-test.log; then
             echo "::error::a wasm test binary registered zero tests"
             exit 1
           fi
           grep -qE "^test result: ok\. [1-9][0-9]* passed" wasm-test.log
+      - name: Run lean browser embedding regression
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: |
+          set -o pipefail
+          python3 .github/scripts/wasm-browser-tests.py --no-default-features --test remote_embeddings 2>&1 | tee wasm-embedding-lean-test.log
+          if grep -q "running 0 tests" wasm-embedding-lean-test.log; then
+            echo "::error::the lean browser embedding regression registered zero tests"
+            exit 1
+          fi
+          grep -qE "^test result: ok\. [1-9][0-9]* passed" wasm-embedding-lean-test.log
 
   # A backup file is a CAR a go-car reader must accept and a zstd reader must
   # decompress: the sample the crate writes is decompressed with `zstd -d` and
