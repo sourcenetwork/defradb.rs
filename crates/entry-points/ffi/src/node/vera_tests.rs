@@ -14,6 +14,12 @@ use crate::test_support::{cstr, local_options};
 use crate::types::NodeInitOptions;
 
 const RPC: &str = "http://127.0.0.1:26657";
+/// A valid home trust root's byte fields, as the options spell them in hex.
+const HOME_GENESIS: &str = "0x0202020202020202020202020202020202020202020202020202020202020202";
+const HOME_COMMITMENT: &str = "0x0303030303030303030303030303030303030303030303030303030303030303";
+const HOME_CREATOR: &str = "0x0404040404040404040404040404040404040404040404040404040404040404";
+const HOME_COMMITTEE: &str = "0505050505050505";
+const HOME_EPOCH_LENGTH: &str = "256";
 /// A deployment's consensus public key: a BLS12-381 min-sig public key in hex.
 const CONSENSUS_KEY: &str = "92b050b6fbe80695b5d56835e978918e37c8707a7fad09a01ae782d4c3170c9baa4c2c196b36eac6b78ceb210b287aeb0727ef1c60e48042142f7bcc8b6382305cd50c5a4542c44ec72a4de6640c194f8ef36bea1dbed168ab6fd8681d910d55";
 const GENESIS: &str = "0x0101010101010101010101010101010101010101010101010101010101010101";
@@ -180,6 +186,138 @@ fn the_node_identity_owns_the_policies_without_a_signer_key() {
         defra_node::VeraActor::Secp256k1Key(key.into())
     );
     defra_identity_free(identity);
+}
+
+/// The six `vera_home_` fields, kept alive for the call.
+struct HomeStrings {
+    genesis: std::ffi::CString,
+    epoch_length: std::ffi::CString,
+    historical_key: std::ffi::CString,
+    commitment: std::ffi::CString,
+    committee: std::ffi::CString,
+    creator: std::ffi::CString,
+}
+
+impl HomeStrings {
+    fn new() -> Self {
+        Self {
+            genesis: cstr(HOME_GENESIS),
+            epoch_length: cstr(HOME_EPOCH_LENGTH),
+            historical_key: cstr(CONSENSUS_KEY),
+            commitment: cstr(HOME_COMMITMENT),
+            committee: cstr(HOME_COMMITTEE),
+            creator: cstr(HOME_CREATOR),
+        }
+    }
+
+    /// The valid options of a home trust root over `strings`' Vera options,
+    /// with no consensus key.
+    fn options(&self, strings: &Strings) -> NodeInitOptions {
+        NodeInitOptions {
+            vera_consensus_key: std::ptr::null(),
+            vera_home_genesis: self.genesis.as_ptr(),
+            vera_home_epoch_length: self.epoch_length.as_ptr(),
+            vera_home_historical_key: self.historical_key.as_ptr(),
+            vera_home_activation_commitment: self.commitment.as_ptr(),
+            vera_home_committee: self.committee.as_ptr(),
+            vera_home_creator: self.creator.as_ptr(),
+            ..strings.options(&[7; 32])
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.vera_acp.ffi_config")]
+fn the_home_trust_options_configure_a_home_without_a_consensus_key() {
+    let strings = Strings::new("/data/worker");
+    let home = HomeStrings::new();
+    let config = vera(home.options(&strings));
+    assert_eq!(config.consensus_key, "");
+    assert_eq!(config.genesis_id, None);
+    assert_eq!(
+        config.home,
+        Some(vera::vera_rs::HomeTrust {
+            genesis: [2; 32],
+            epoch_length: std::num::NonZeroU64::new(256).expect("nonzero"),
+            historical_key: hex::decode(CONSENSUS_KEY).expect("the consensus key in hex"),
+            activation_commitment: [3; 32],
+            committee: vec![5; 8],
+            creator: [4; 32],
+        })
+    );
+    assert_eq!(config.deployment_id, 9001);
+    assert_eq!(config.worker_dir, PathBuf::from("/data/worker"));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.vera_acp.ffi_refused")]
+fn a_partial_home_trust_is_refused() {
+    let strings = Strings::new("/data/worker");
+    let home = HomeStrings::new();
+    assert_eq!(
+        refused(NodeInitOptions {
+            vera_home_genesis: home.genesis.as_ptr(),
+            ..strings.options(&[7; 32])
+        }),
+        "vera_home_epoch_length is required when any vera_home_ option is set"
+    );
+    assert_eq!(
+        refused(NodeInitOptions {
+            vera_consensus_key: std::ptr::null(),
+            vera_home_genesis: home.genesis.as_ptr(),
+            vera_home_epoch_length: home.epoch_length.as_ptr(),
+            vera_home_historical_key: home.historical_key.as_ptr(),
+            vera_home_activation_commitment: home.commitment.as_ptr(),
+            vera_home_committee: home.committee.as_ptr(),
+            ..strings.options(&[7; 32])
+        }),
+        "vera_home_creator is required when any vera_home_ option is set"
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.vera_acp.ffi_refused")]
+fn malformed_home_trust_options_are_refused() {
+    let strings = Strings::new("/data/worker");
+    let home = HomeStrings::new();
+    let not_hex = cstr("zz");
+    assert_eq!(
+        refused(NodeInitOptions {
+            vera_home_genesis: not_hex.as_ptr(),
+            ..home.options(&strings)
+        }),
+        "vera_home_genesis: Invalid character 'z' at position 0"
+    );
+    let short = cstr("0x0102");
+    assert_eq!(
+        refused(NodeInitOptions {
+            vera_home_genesis: short.as_ptr(),
+            ..home.options(&strings)
+        }),
+        "vera_home_genesis: 2 bytes, not 32"
+    );
+    let zero = cstr("0");
+    assert_eq!(
+        refused(NodeInitOptions {
+            vera_home_epoch_length: zero.as_ptr(),
+            ..home.options(&strings)
+        }),
+        "vera_home_epoch_length '0' is not a positive number in decimal"
+    );
+    let bad_key = cstr("ab12");
+    let error = refused(NodeInitOptions {
+        vera_home_historical_key: bad_key.as_ptr(),
+        ..home.options(&strings)
+    });
+    assert!(error.starts_with("vera_home_historical_key: "), "{error}");
+    let bad_committee = cstr("zz");
+    assert_eq!(
+        refused(NodeInitOptions {
+            vera_home_committee: bad_committee.as_ptr(),
+            ..home.options(&strings)
+        }),
+        "vera_home_committee: Invalid character 'z' at position 0"
+    );
 }
 
 #[test]
@@ -512,11 +650,20 @@ fn a_host_keyring_needs_both_callbacks() {
 #[mantra_macros::req_test("defra.node_options.vera_acp.ffi_refused")]
 fn vera_options_without_vera_document_acp_are_refused() {
     let rpc = cstr(RPC);
-    assert_eq!(
-        refused(NodeInitOptions {
+    let genesis = cstr(HOME_GENESIS);
+    for options in [
+        NodeInitOptions {
             vera_rpc_address: rpc.as_ptr(),
             ..local_options()
-        }),
-        "the vera_ options are set but document_acp_type is \"local\"; set it to \"vera\""
-    );
+        },
+        NodeInitOptions {
+            vera_home_genesis: genesis.as_ptr(),
+            ..local_options()
+        },
+    ] {
+        assert_eq!(
+            refused(options),
+            "the vera_ options are set but document_acp_type is \"local\"; set it to \"vera\""
+        );
+    }
 }

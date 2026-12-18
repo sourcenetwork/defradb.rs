@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use acp::{AppAttemptId, ViewJournalId};
 use alloy_primitives::{Address, Bytes, Keccak256, B256};
 use serde::{Deserialize, Serialize};
-use vera_domain::NativeTx;
+use vera_domain::NativeRequest;
 
 use super::{failure, BoundConfirmation};
 use crate::vera_rs::outcome_note::{persist_before_rename, remove_staging};
@@ -25,7 +25,9 @@ pub(super) struct Reservation {
 
 impl Reservation {
     pub(super) fn submission(&self, wire: &[u8], deployment: u64) -> crate::Result<B256> {
-        let tx = NativeTx::decode_wire(wire).map_err(failure)?;
+        let tx = NativeRequest::decode_wire(wire)
+            .map(NativeRequest::into_native)
+            .map_err(failure)?;
         if tx.chain_id != deployment
             || tx.nonce != self.sequence
             || tx.target != self.target

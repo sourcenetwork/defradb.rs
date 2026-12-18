@@ -130,7 +130,7 @@ impl VeraRsProvider {
         } else {
             let Some(response) = self
                 .client
-                .receipt(prepared.submission, &self.trusted)
+                .receipt_with_live_finality(prepared.submission, &self.trust)
                 .await
                 .map_err(unavailable)?
             else {
@@ -141,13 +141,13 @@ impl VeraRsProvider {
             }
             let revision = response.revision.height;
             let receipt = response
-                .verify(prepared.submission, &self.trusted)
+                .verify_with_finality(prepared.submission, &self.trust)
                 .map_err(unavailable)?
                 .clone();
             super::submission::ConfirmedSubmission {
                 receipt,
                 revision,
-                execution_block: response.revision.block_hash.parse().map_err(unavailable)?,
+                block_hash: response.revision.block_hash.parse().map_err(unavailable)?,
                 sequence: prepared.sequence,
             }
         };
@@ -157,7 +157,7 @@ impl VeraRsProvider {
                 deployment: prepared.deployment,
                 submission: prepared.submission.0,
                 revision: confirmed.revision,
-                execution_block: Some(confirmed.execution_block.0),
+                execution_block: Some(confirmed.block_hash.0),
                 sequence: confirmed.sequence,
             },
             created: confirmed.receipt.success(),
@@ -188,12 +188,12 @@ impl VeraRsProvider {
         }
         let response = self
             .client
-            .receipt(bound.submission, &self.trusted)
+            .receipt_with_live_finality(bound.submission, &self.trust)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| unavailable("the handoff receipt is unavailable"))?;
         let receipt = response
-            .verify(bound.submission, &self.trusted)
+            .verify_with_finality(bound.submission, &self.trust)
             .map_err(unavailable)?;
         // A term replay may replace the execution block even at the same height.
         let execution_block = response
