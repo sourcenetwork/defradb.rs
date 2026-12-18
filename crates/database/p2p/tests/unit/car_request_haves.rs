@@ -40,6 +40,26 @@ fn a_request_without_haves_keeps_its_bytes() {
 }
 
 #[test]
+fn a_pre_present_request_decodes_with_no_present_cids() {
+    let before = PreHavesRequest {
+        root_cid: cid(1),
+        wanted_cids: vec![cid(2)],
+        recursive: true,
+        max_depth: Some(2),
+    };
+    let bytes = defra_core::cbor::to_vec(&before).unwrap();
+
+    let decoded: CarFetchRequest = defra_core::cbor::from_slice(&bytes).unwrap();
+
+    assert_eq!(decoded.root_cid, cid(1));
+    assert_eq!(decoded.wanted_cids, vec![cid(2)]);
+    assert!(decoded.recursive);
+    assert_eq!(decoded.max_depth, Some(2));
+    assert!(decoded.have_cids.is_empty());
+    assert!(decoded.present_cids.is_empty());
+}
+
+#[test]
 fn a_request_with_present_round_trips_and_older_peers_read_the_rest() {
     let request = CarFetchRequest {
         max_depth: Some(2),
