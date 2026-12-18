@@ -20,9 +20,9 @@ enum BatchExpected {
     Error(&'static str, Option<&'static str>),
 }
 
-// Both rows have the right width. Only the second hits the update path,
-// whose invalid assignment is rejected by the database.
-const FAILED_WRITE: &str = "INSERT INTO Stock (item, quantity) VALUES \
+// The integer hint rejects the update assignment before either row runs.
+// wire::failed_upsert_batch_never_commits_its_prefix covers a staged first row.
+const INVALID_ASSIGNMENT: &str = "INSERT INTO Stock (item, quantity) VALUES \
     ('new', 2), ('existing', 3) ON CONFLICT (item) DO UPDATE SET quantity = 'invalid'";
 
 const BAD_SIGN: BatchExpected = Error(
@@ -153,7 +153,7 @@ const BATCH: &[(&str, BatchExpected)] = &[
         Rows(&["another", "initial", "third", "updated"]),
     ),
     (
-        FAILED_WRITE,
+        INVALID_ASSIGNMENT,
         Error("42601", Some("unsupported SQL: invalid integer: invalid")),
     ),
     ("SELECT item FROM Stock", Rows(&["existing"])),
@@ -167,7 +167,7 @@ const BATCH: &[(&str, BatchExpected)] = &[
         Rows(&["pending"]),
     ),
     (
-        FAILED_WRITE,
+        INVALID_ASSIGNMENT,
         Error("42601", Some("unsupported SQL: invalid integer: invalid")),
     ),
     ("SELECT item FROM Stock", Error("25P02", None)),

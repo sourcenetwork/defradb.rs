@@ -367,6 +367,12 @@ impl Session for Typed {
         )
         .await?;
         assert_eq!(pattern.rows, [b"\0\x01\0\0\0\x03123".as_slice()]);
+        let joined_text =
+            "SELECT a.name FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE a.name =";
+        let quoted = sql(&mut client, &format!("{joined_text} '123'")).await?;
+        let bound = bind_text(&mut client, &format!("{joined_text} $1"), "123").await?;
+        assert_eq!(quoted, ["123", "123"]);
+        assert_eq!(bound.rows, [b"\0\x01\0\0\0\x03123".as_slice(); 2]);
         let union = bind_text(&mut client,
             "SELECT label FROM Labels WHERE active = $1 UNION ALL SELECT label FROM Flags WHERE active = $1",
             "true").await?;
