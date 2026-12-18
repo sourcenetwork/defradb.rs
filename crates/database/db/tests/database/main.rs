@@ -7,6 +7,7 @@ mod action;
 mod backup_batches;
 mod backup_export;
 mod backup_import;
+mod backup_incremental;
 mod client_block;
 mod db;
 mod encryption;

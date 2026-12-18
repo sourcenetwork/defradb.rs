@@ -21,6 +21,10 @@ pub struct ImportBackup {
     /// The backup by the name it was kept under; the default one when empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file: String,
+    /// A chain by the names its files were kept under, full backup first: each
+    /// file is imported in order, and `file` is not read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     /// Written to the file before the import, in place of a backup the test
     /// exported: a file that is not one.
     #[serde(rename = "content", default, skip_serializing_if = "String::is_empty")]
@@ -66,6 +70,9 @@ impl Op for ImportBackup {
     }
 
     fn run(&self, state: &State) -> crate::Result<Value> {
+        if !self.files.is_empty() {
+            return self.run_chain(state);
+        }
         let identity = self.common.client_identity(Self::name())?;
         let path = self.path(state)?;
         let bytes = std::fs::read(&path)
@@ -110,6 +117,33 @@ impl Action for ImportBackup {
 }
 
 impl ImportBackup {
+    /// The chain's files imported in order, each into the node, answered with
+    /// `{}`.
+    fn run_chain(&self, state: &State) -> crate::Result<Value> {
+        let identity = self.common.client_identity(Self::name())?;
+        let paths = self
+            .files
+            .iter()
+            .map(|name| state.backups.path(name, false))
+            .collect::<crate::Result<Vec<_>>>()?;
+        let outcome = state.block_on(async {
+            let node = state.node_on(self.common.node())?;
+            let scope = state.scope_as(None, identity);
+            for path in &paths {
+                let bytes = std::fs::read(path).map_err(|e| format!("failed to open file: {e}"))?;
+                let mut upload = scope.scoped(&node).import_backup().await?;
+                upload.push(bytes).await?;
+                upload.finish().await?;
+            }
+            Ok::<(), Box<dyn std::error::Error>>(())
+        });
+        self.whole(
+            outcome
+                .map(|()| json!({}))
+                .map_err(|e| Failure::operation(e.to_string())),
+        )
+    }
+
     /// The file the import reads: the backup kept under `file`, first
     /// overwritten with `content`, or copied from `copy_from`, when the action
     /// gives one. The two say where the file comes from, so one action cannot
@@ -130,6 +164,19 @@ impl ImportBackup {
             })?;
         }
         Ok(path)
+    }
+
+    /// The files the import reads: the chain `files` names, or the one `file`
+    /// does.
+    fn paths(&self, state: &State) -> crate::Result<Vec<PathBuf>> {
+        match self.files.is_empty() {
+            true => Ok(vec![self.path(state)?]),
+            false => self
+                .files
+                .iter()
+                .map(|name| state.backups.path(name, false))
+                .collect(),
+        }
     }
 
     /// Only the in-process client chooses how the file is cut up, and
@@ -174,10 +221,13 @@ impl HttpRun for ImportBackup {
             let identity = action.common.client_identity(Self::name())?;
             refuse_go(state, Self::name())?;
             action.refuse_piece()?;
-            let path = action.path(state)?;
-            let outcome = state
+            let paths = action.paths(state)?;
+            let outcome: crate::Result<Value> = state
                 .http_as(action.common.node(), identity, |client| async move {
-                    client.backup_import(&path).await
+                    for path in &paths {
+                        client.backup_import(path).await?;
+                    }
+                    Ok::<(), cli::Error>(())
                 })?
                 .map(|()| json!({}))
                 .map_err(|e| Failure::operation(e.to_string()));
@@ -191,9 +241,13 @@ impl CliRun for ImportBackup {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
             action.refuse_piece()?;
-            let path = action.path(state)?;
-            let file = path.to_string_lossy();
-            let args = ["backup", "import", file.as_ref()];
+            let paths = action.paths(state)?;
+            let files: Vec<String> = paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            let mut args = vec!["backup", "import"];
+            args.extend(files.iter().map(String::as_str));
             action.whole(
                 state
                     .defra_client_as_harness(action.common.node(), None, identity, &args)

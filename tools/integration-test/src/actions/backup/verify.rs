@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::files::backup_failure;
 use crate::clients::{defradb_offline, CliRun, HttpRun};
-use crate::scenario::{Common, Failure, Op};
+use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,10 +24,14 @@ pub struct VerifyBackup {
     pub copy_from: Option<String>,
     /// Verify every block's signature too.
     pub signatures: bool,
+    /// Require the files to form one chain, in order.
+    pub chain: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
+    /// A reference is resolved before the op runs, so the text here is plain
+    /// and its whole value is the error's (`scenario::run`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_error: Option<String>,
+    pub expected_error: Option<Text>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -42,18 +46,37 @@ impl Op for VerifyBackup {
     }
 
     fn expected_error(&self) -> Option<&str> {
-        self.expected_error.as_deref()
+        // The text `scenario::run` resolved from the captures, or the error is
+        // never matched: a `$ref` left unresolved reads as an empty string.
+        self.expected_error
+            .as_ref()
+            .map(Text::as_str)
+            .filter(|text| !text.is_empty())
     }
 
     fn run(&self, state: &State) -> crate::Result<Value> {
-        let mut verifier = db::backup::Verifier::new(self.signatures);
+        let mut verifier = match self.chain {
+            true => db::backup::Verifier::chain(self.signatures),
+            false => db::backup::Verifier::new(self.signatures),
+        };
         let paths = self.paths(state)?;
+        let base = paths.first().cloned();
         for path in &paths {
             let bytes = std::fs::read(path)
                 .map_err(|e| Failure::operation(format!("failed to open file: {e}")))?;
             let mut file = verifier.file().map_err(backup_failure)?;
-            file.feed(&bytes).map_err(backup_failure)?;
-            file.finish().map_err(backup_failure)?;
+            // A chain's break names the file and the base, as the command
+            // prints it (`defra.backup.car.verify.chain`), and a file is
+            // checked as it arrives: its header names the break.
+            let base = base.as_deref().unwrap_or(path.as_path());
+            let failure = |error: db::Error| match &error {
+                db::Error::Backup(db::backup::BackupError::Chain(chain)) => {
+                    Failure::operation(chain.message(path, base))
+                }
+                _ => backup_failure(error),
+            };
+            file.feed(&bytes).map_err(failure)?;
+            file.finish().map_err(failure)?;
         }
         Ok(json!({ "verified": paths.len() }))
     }
@@ -111,6 +134,9 @@ impl CliRun for VerifyBackup {
             args.extend(paths.iter().map(String::as_str));
             if action.signatures {
                 args.push("--signatures");
+            }
+            if action.chain {
+                args.push("--chain");
             }
             let printed = defradb_offline(&args).map_err(Failure::operation)?;
             let verified = printed

@@ -516,6 +516,7 @@ mod tests {
             record_cid(b"genesis").expect("cid"),
             record_cid(b"collection").expect("cid"),
             vec![head(); heads],
+            None,
         ))
     }
 

@@ -422,7 +422,7 @@ fn the_largest_records_the_budget_admits_decode_within_it() {
     let genesis = car::record_cid(b"genesis").expect("cid");
     let collection = car::record_cid(b"collection").expect("cid");
     let doc = |heads| {
-        car::DocRecord::new(genesis, collection, vec![head; heads])
+        car::DocRecord::new(genesis, collection, vec![head; heads], None)
             .encode()
             .expect("encodes")
     };

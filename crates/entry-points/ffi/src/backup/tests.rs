@@ -40,7 +40,15 @@ fn an_export_of_named_collections_holds_only_those() {
     let path = cstr(&file.to_string_lossy());
     let collections = cstr("Address");
     ok(unsafe {
-        defra_backup_export(node, path.as_ptr(), collections.as_ptr(), ptr::null(), 0, 0)
+        defra_backup_export(
+            node,
+            path.as_ptr(),
+            collections.as_ptr(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+        )
     });
 
     assert_eq!(backup_collections(&file), [("Address".to_string(), 1)]);
@@ -65,7 +73,17 @@ fn an_export_imports_into_another_node() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("backup.car");
     let path = cstr(&file.to_string_lossy());
-    ok(unsafe { defra_backup_export(source, path.as_ptr(), ptr::null(), ptr::null(), 0, 0) });
+    ok(unsafe {
+        defra_backup_export(
+            source,
+            path.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+        )
+    });
     let exported = query(source, "{ User { _docID name } }")["data"]["User"].clone();
     close(source);
 
@@ -113,7 +131,17 @@ fn backup_refuses_a_transaction_handle() {
     assert_eq!(txn.status, 0);
     let (_directory, path) = file_with("{}");
     err(unsafe { defra_backup_import(txn.txn_ptr, path.as_ptr(), 0) });
-    err(unsafe { defra_backup_export(txn.txn_ptr, path.as_ptr(), ptr::null(), ptr::null(), 0, 0) });
+    err(unsafe {
+        defra_backup_export(
+            txn.txn_ptr,
+            path.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+        )
+    });
     crate::txn::defra_transaction_discard(txn.txn_ptr);
     close(node);
 }
@@ -144,7 +172,15 @@ fn node_access_control_refuses_an_export_or_import_to_a_stranger() {
     let path = cstr(&file.to_string_lossy());
 
     let export_as = |caller| unsafe {
-        defra_backup_export(node, path.as_ptr(), ptr::null(), ptr::null(), 0, caller)
+        defra_backup_export(
+            node,
+            path.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            caller,
+        )
     };
     assert_eq!(
         err(export_as(stranger)),
@@ -206,8 +242,17 @@ fn an_export_reads_an_empty_format_as_car_and_refuses_json() {
         let file = directory.path().join(name);
         let path = cstr(&file.to_string_lossy());
         let format = cstr(format);
-        let result =
-            unsafe { defra_backup_export(node, path.as_ptr(), ptr::null(), format.as_ptr(), 0, 0) };
+        let result = unsafe {
+            defra_backup_export(
+                node,
+                path.as_ptr(),
+                ptr::null(),
+                format.as_ptr(),
+                0,
+                ptr::null(),
+                0,
+            )
+        };
         (file, result)
     };
     for (name, format) in [("empty.car", ""), ("car.car", "car"), ("upper.car", "CAR")] {
