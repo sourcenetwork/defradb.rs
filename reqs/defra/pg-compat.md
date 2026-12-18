@@ -96,6 +96,8 @@ A `$1` inside a quoted string, a quoted identifier or a comment is the statement
 
 A numeric predicate accepts a unary plus on its operand, including `+$1`. In a text column the numeric expression `+42` stores `42`, while the quoted string `'+42'` retains its sign. `LIKE` and `ILIKE` patterns, including negated forms, use text even when a parameter such as `123` looks numeric.
 
+Repeated unary minus signs on a numeric literal cancel in pairs before range checking. For example, `DELETE FROM Contacts WHERE n = - -50` deletes only rows with `n = 50`.
+
 In ordinary single-quoted patterns, `%` is a wildcard and `"` is literal. Explicit `ESCAPE`, any backslash (including `\b`, `\%` and `\_`) and the single-character wildcard `_` fail with `42601`. This includes `_` in numeric operands such as `1_0` and `CAST(1_0 AS TEXT)`. Escape strings (`E'…'`), dollar-quoted strings and Unicode escape strings (`U&'…'`) are outside this pattern contract.
 
 # `defra.pg_compat.where.nulls`: Negation does not turn an unknown predicate into a match

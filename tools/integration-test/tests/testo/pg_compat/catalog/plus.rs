@@ -100,6 +100,15 @@ impl Session for SignedText {
             sql(&mut client, "SELECT phone FROM Contacts WHERE n = 51").await?,
             ["+42"]
         );
+        sql(&mut client, "DELETE FROM Contacts WHERE n = - -50").await?;
+        assert_eq!(
+            sql(
+                &mut client,
+                "SELECT phone FROM Contacts WHERE n IN (50, 51)"
+            )
+            .await?,
+            ["+42"]
+        );
         // Each occurrence of the same text parameter takes its column's type.
         let integer = bind_text(
             &mut client,

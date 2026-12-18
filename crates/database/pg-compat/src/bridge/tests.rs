@@ -535,6 +535,11 @@ fn delete_with_where() {
 #[test]
 fn delete_integer_filters_never_round_to_float() {
     for (literal, expected) in [
+        ("- -5", serde_json::json!(5)),
+        ("-(-5)", serde_json::json!(5)),
+        ("- - -5", serde_json::json!(-5)),
+        ("- -18446744073709551615", serde_json::json!(u64::MAX)),
+        ("- - -9223372036854775808", serde_json::json!(i64::MIN)),
         ("-9223372036854775808", serde_json::json!(i64::MIN)),
         ("18446744073709551615", serde_json::json!(u64::MAX)),
         ("-0", serde_json::json!(0)),
