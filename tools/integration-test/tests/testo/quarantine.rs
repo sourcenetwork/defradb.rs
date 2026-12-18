@@ -1053,13 +1053,14 @@ fn pending_head(id: u32) -> (Cid, p2p::PushLogBroadcast) {
 }
 
 async fn check_gossip_repush() {
-    use defra_pinc::{generate_seed, spawn_endpoint, PincEndpointConfig};
+    use defra_pinc::{spawn_endpoint, PeerSeeds, PincEndpointConfig};
     use p2p::sync::{SyncCoordinator, SyncEvent};
     use p2p::transport::{MessageId, P2PTransport, PeerId, TransportEvent};
 
     let fixture = QuarantineFixture::new();
     let edge = edge::testing::edge();
-    let config = PincEndpointConfig::new(generate_seed().unwrap(), ([127, 0, 0, 1], 0).into());
+    let config =
+        PincEndpointConfig::new(PeerSeeds::generate().unwrap(), ([127, 0, 0, 1], 0).into());
     let (transport, _ingress, _replicators, endpoint) =
         spawn_endpoint(config, edge.clone()).await.unwrap();
     let (receiver, mut events) = SyncCoordinator::new(

@@ -40,10 +40,10 @@ fn keyring_marker_rejects_missing_and_replaced_backends() {
             .contains("does not match"));
         backend.set(keyring::PEER_KEY, &original).unwrap();
         assert_eq!(
-            *load_with_keyring(&peerstore, None, Some(&keyring), None)
+            load_with_keyring(&peerstore, None, Some(&keyring), None)
                 .await
                 .unwrap(),
-            *seed
+            seed
         );
     })
     .unwrap()
@@ -69,10 +69,11 @@ fn keyring_identity_survives_reopen_without_plaintext_peerstore_key() {
         assert!(peerstore.get_local_peer_key().await.unwrap().is_none());
         let reopened = keyring::FileKeyring::open(dir.path(), b"test-password").unwrap();
         assert_eq!(reopened.get(keyring::PEER_KEY).unwrap().len(), 64);
+        assert_eq!(reopened.get(keyring::PEER_ML_DSA_KEY).unwrap().len(), 32);
         let keyring = crate::PeerKeyring::new(Arc::new(reopened));
         assert_eq!(
-            *first,
-            *load_with_keyring(&peerstore, None, Some(&keyring), None)
+            first,
+            load_with_keyring(&peerstore, None, Some(&keyring), None)
                 .await
                 .unwrap()
         );
@@ -126,6 +127,33 @@ fn corrupt_keyring_key_is_not_regenerated() {
             b"corrupt"
         );
         assert!(peerstore.get_local_peer_key().await.unwrap().is_none());
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_keyring_with_only_an_ed25519_key_gets_one_stable_ml_dsa_seed() {
+    workers::block_on(async {
+        use crypto::Key;
+
+        let dir = tempfile::tempdir().unwrap();
+        let peerstore = store();
+        let backend = Arc::new(keyring::FileKeyring::open(dir.path(), b"test-password").unwrap());
+        let ed25519 = crypto::generate_ed25519().unwrap();
+        backend.set(keyring::PEER_KEY, ed25519.raw()).unwrap();
+        let keyring = crate::PeerKeyring::new(backend.clone());
+
+        let first = load_with_keyring(&peerstore, None, Some(&keyring), None)
+            .await
+            .unwrap();
+        let second = load_with_keyring(&peerstore, None, Some(&keyring), None)
+            .await
+            .unwrap();
+
+        assert_eq!(first, second);
+        assert_eq!(first.ed25519().as_slice(), &ed25519.raw()[..32]);
+        assert_eq!(backend.get(keyring::PEER_ML_DSA_KEY).unwrap().len(), 32);
+        assert_ne!(first.ml_dsa().as_slice(), first.ed25519().as_slice());
     })
     .unwrap()
 }
@@ -226,31 +254,31 @@ fn keyring_errors_never_fall_back_to_plaintext_storage() {
 #[test]
 fn a_start_key_is_used_as_given_and_leaves_a_plain_store_as_it_was() {
     workers::block_on(async {
-        use crypto::Key;
-
         let peerstore = store();
         let plain = load_with_keyring(&peerstore, None, None, None)
             .await
             .unwrap();
-        let start_key = crate::StartPeerKey::from_ed25519_private_key(
-            crypto::generate_ed25519().unwrap().raw(),
-        )
-        .unwrap();
+        let (ed25519, ml_dsa) = ([7u8; 32], [8u8; 32]);
+        let start_key = crate::StartPeerKey::from_seed_pair(ed25519, ml_dsa);
 
         let used = load_with_keyring(&peerstore, None, None, Some(&start_key))
             .await
             .unwrap();
-        assert_eq!(*used, **start_key.seed(), "the start key is used as given");
+        assert_eq!(
+            used,
+            defra_pinc::PeerSeeds::from_arrays(ed25519, ml_dsa),
+            "both halves of the start key are used as given"
+        );
         assert!(peerstore
             .get_local_peer_keyring_identity()
             .await
             .unwrap()
             .is_none());
         assert_eq!(
-            *load_with_keyring(&peerstore, None, None, None)
+            load_with_keyring(&peerstore, None, None, None)
                 .await
                 .unwrap(),
-            *plain,
+            plain,
             "a plain start after it uses the store's own key"
         );
     })
@@ -288,10 +316,10 @@ fn a_start_key_starts_a_keyring_store_without_changing_it() {
             "the recorded identity is unchanged"
         );
         assert_eq!(
-            *load_with_keyring(&peerstore, None, Some(&keyring), None)
+            load_with_keyring(&peerstore, None, Some(&keyring), None)
                 .await
                 .unwrap(),
-            *pinned
+            pinned
         );
         assert!(load_with_keyring(&peerstore, None, None, None)
             .await

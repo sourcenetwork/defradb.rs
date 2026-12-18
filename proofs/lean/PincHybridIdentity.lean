@@ -1,25 +1,22 @@
 /-!
 # PincHybridIdentity: hybrid and legacy origin acceptance
 
-The story in plain words: a node starts from one stored peer seed. The seed
-names a hybrid identity with an Ed25519 half and an ML-DSA-65 seed derived
-from a domain-separated input. A hybrid peer proves that identity with two
-signatures and a public key bound to its tagged node id. An older peer has an
-untagged Ed25519 node id, whose bytes are the public key, and proves an origin
-with the Ed25519 half alone. If it carries a public key, that key must still
-bind to the claimed node id; only an absent key uses the node-id fallback.
+The story in plain words: a node starts from two independently stored peer
+seeds, one Ed25519 seed and one ML-DSA-65 seed. Together they name a hybrid
+identity. A hybrid peer proves that identity with two signatures and a public
+key bound to its tagged node id. An older peer has an untagged Ed25519 node
+id, whose bytes are the public key, and proves an origin with the Ed25519 half
+alone. If it carries a public key, that key must still bind to the claimed
+node id; only an absent key uses the node-id fallback.
 
 What must never happen: a hybrid proof is accepted when either signature half
 is invalid, when its source public key is missing, or when that key does not
 bind to the claimed node id. What must also hold: starting twice from the same
-stored seed derives the same hybrid identity.
+stored seed pair names the same hybrid identity, while changing only the
+ML-DSA-65 seed names a different identity.
 
-The digest itself is outside this model. `contextTag` models the domain
-separator supplied to SHA-256; the proof establishes the branch structure and
-binding checks around that deterministic input.
-
-Rust anchors: `crates/database/pinc/src/identity.rs` `PincIdentity::from_ed_seed`,
-`hybrid_seed`, `peer_id_from_seed`; `crates/database/pinc/src/serve.rs` `verify_signed_sender`;
+Rust anchors: `crates/database/pinc/src/identity.rs` `PincIdentity::from_seeds`,
+`hybrid_seed`, `peer_id_from_seeds`; `crates/database/pinc/src/serve.rs` `verify_signed_sender`;
 `crates/database/pinc/src/topics.rs` `authenticate_origin`, `verify_origin`.
 The same acceptance law applies to `local_link/proof.rs` `Handshake::check`:
 legacy proofs use the node ID as their key, while hybrid proofs carry the
@@ -70,27 +67,17 @@ def acceptsOrigin (checks : Checks) (proof : OriginProof) : Bool :=
       checks.ed25519 && checks.mlDsa65 && proof.ed25519 && proof.mlDsa65
         && proof.publicKeyPresent && proof.keyMatchesNode
 
--- A hybrid identity derived from one stored seed. The ML-DSA half records the
--- domain-separated input whose digest Rust uses as the second seed.
+-- A hybrid identity named by two independently stored seed halves.
 structure Identity where
   -- The stored Ed25519 seed half.
   ed25519Seed : Nat
-  -- The domain separator and stored seed fed to SHA-256 for the ML-DSA-65 seed.
-  mlDsa65Input : String × Nat
+  -- The separately generated and stored ML-DSA-65 seed half.
+  mlDsa65Seed : Nat
   deriving DecidableEq
 
--- The domain separator in Rust's `HYBRID_SEED_CONTEXT`.
-def contextTag : String := "defradb/pinc/hybrid-ml-dsa-65-seed/v1"
-
--- Migration keeps the Ed25519 seed and derives the ML-DSA input with its tag.
-def hybridIdentity (seed : Nat) : Identity :=
-  { ed25519Seed := seed, mlDsa65Input := (contextTag, seed) }
-
--- The derivation's domain separator is the exact Rust constant.
-theorem context_is_the_domain_separator (seed : Nat) :
-    (hybridIdentity seed).mlDsa65Input.1 = "defradb/pinc/hybrid-ml-dsa-65-seed/v1" := by
-  -- Unfold the derivation; the first component is the context tag.
-  rfl
+-- The identity keeps both stored seed halves as given.
+def hybridIdentity (ed25519 mlDsa65 : Nat) : Identity :=
+  { ed25519Seed := ed25519, mlDsa65Seed := mlDsa65 }
 
 -- Both production checks are enabled.
 def productionChecks : Checks :=
@@ -142,10 +129,26 @@ theorem legacy_origin_without_key_still_verifies (proof : OriginProof)
   -- No carried key means no separate key binding is needed.
   simp [acceptsOrigin, productionChecks, kind, missing, valid]
 
--- Two starts with the same stored seed derive the same hybrid identity.
-theorem same_seed_same_identity (first second : Nat) (same : first = second) :
-    hybridIdentity first = hybridIdentity second := by
-  subst second
+-- Two starts with the same stored seed pair give the same hybrid identity.
+theorem same_seeds_same_identity (firstEd firstMl secondEd secondMl : Nat)
+    (sameEd : firstEd = secondEd) (sameMl : firstMl = secondMl) :
+    hybridIdentity firstEd firstMl = hybridIdentity secondEd secondMl := by
+  cases sameEd
+  cases sameMl
+  rfl
+
+-- Keeping the same Ed25519 seed but changing the ML-DSA-65 seed changes the
+-- hybrid identity.
+theorem different_ml_dsa_seed_different_identity (ed firstMl secondMl : Nat)
+    (different : firstMl ≠ secondMl) :
+    hybridIdentity ed firstMl ≠ hybridIdentity ed secondMl := by
+  intro same
+  simp [hybridIdentity] at same
+  exact different same
+
+-- The ML-DSA-65 half is stored independently, not copied from the Ed25519 seed.
+theorem independent_ml_dsa_seed_is_kept (ed mlDsa65 : Nat) :
+    (hybridIdentity ed mlDsa65).mlDsa65Seed = mlDsa65 := by
   rfl
 
 end PincHybridIdentity

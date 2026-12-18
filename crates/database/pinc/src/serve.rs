@@ -762,7 +762,7 @@ mod signed_sender_tests {
     }
 
     fn hybrid_signed() -> (PeerId, PushLogRequest, Keypair) {
-        let seed = crate::identity::hybrid_seed(&[7; 32]);
+        let seed = crate::identity::hybrid_seed(&crate::PeerSeeds::from_arrays([7; 32], [8; 32]));
         let key = Keypair::from_seed(IdentityAlg::Hybrid, seed.as_slice()).unwrap();
         let node = key.node_id();
         let peer = PeerId::new(pinc::node_to_string(&node));

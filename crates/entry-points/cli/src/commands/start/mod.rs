@@ -839,7 +839,7 @@ mod tests {
         config.net.pinc_hub_ca = Some(std::path::PathBuf::from("/srv/node/certs/hub.pem"));
         let endpoint = Node::pinc_endpoint_config(
             &config,
-            zeroize::Zeroizing::new([7u8; 32]),
+            defra_pinc::PeerSeeds::from_arrays([7u8; 32], [8u8; 32]),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
             None,
         );

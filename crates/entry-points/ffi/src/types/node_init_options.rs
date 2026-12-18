@@ -85,11 +85,14 @@ pub struct NodeInitOptions {
     /// Reserved, so the struct has no padding: leave it zero. Short of a C API
     /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved1: u32,
-    /// The Ed25519 private key the node's peer identity uses for this start
-    /// (its 32-byte seed, or seed and public key), or null for the node's
-    /// stored key. As Go's `P2PPrivateKey`, it applies to this start only: it
-    /// is never checked against or recorded in the store, so a later start
-    /// without it, or with another key, works and uses that start's key.
+    /// The private key the node's peer identity uses for this start: an
+    /// Ed25519 key (its 32-byte seed, or 64-byte seed and public key), or a
+    /// 96-byte hybrid key (the 64-byte Ed25519 key followed by the 32-byte
+    /// ML-DSA-65 seed), or null for the node's stored key. An Ed25519-only
+    /// start key gets a fresh independent ML-DSA-65 seed for that start. As
+    /// Go's `P2PPrivateKey`, it applies to this start only: it is never
+    /// checked against or recorded in the store, so a later start without it,
+    /// or with another key, works and uses that start's key.
     pub p2p_private_key: *const u8,
     /// Length of `p2p_private_key` in bytes.
     pub p2p_private_key_len: c_int,

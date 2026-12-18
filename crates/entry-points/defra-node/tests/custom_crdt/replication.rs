@@ -37,9 +37,9 @@ async fn node(with_type: bool, path: Option<&Path>) -> Node {
 /// An open loopback hub, running until its task is dropped: what reaches a
 /// node over its collection's topic goes through it.
 async fn hub() -> (String, edge::Task<()>) {
-    let seed = defra_pinc::generate_seed().unwrap();
+    let seeds = defra_pinc::PeerSeeds::generate().unwrap();
     let bind = std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-    let mut config = defra_node::PincHubConfig::new(seed, bind);
+    let mut config = defra_node::PincHubConfig::new(seeds, bind);
     config.members = defra_pinc::PincAllowlistConfig::AcceptAll;
     let (ticket, _, task) = defra_node::spawn_pinc_hub(config, edge::testing::edge())
         .await

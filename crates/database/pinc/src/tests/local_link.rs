@@ -1,7 +1,7 @@
 //! Two endpoints that reach each other only over a local link: the link
 //! proves each side's node, carries pinc, and its end is reported.
 
-use super::{loopback, next_two_stream_request, run, seed, signed_request, TestNode, IO_TIMEOUT};
+use super::{loopback, next_two_stream_request, run, signed_request, TestNode, IO_TIMEOUT};
 use crate::{MemoryRadio, PincEndpointConfig, PincTransport};
 use p2p::message::PushLogReply;
 use p2p::signing::sign_with_transport;
@@ -12,7 +12,7 @@ async fn linked_pair() -> (std::sync::Arc<MemoryRadio>, TestNode, TestNode) {
     let mut nodes = Vec::new();
     for _ in 0..2 {
         let (_, links) = radio.join().unwrap();
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(super::seeds(), loopback());
         config.max_connections = 8;
         config.links = Some(links);
         nodes.push(TestNode::with_config(config).await);
@@ -119,7 +119,7 @@ fn a_link_closed_before_the_node_takes_it_is_dropped_and_asked_for_again() {
         let mut nodes = Vec::new();
         for _ in 0..2 {
             let (_, links) = radio.join().unwrap();
-            let mut config = PincEndpointConfig::new(seed(), loopback());
+            let mut config = PincEndpointConfig::new(super::seeds(), loopback());
             config.max_connections = 8;
             config.links = Some(links);
             nodes.push(TestNode::with_config(config).await);
@@ -147,7 +147,7 @@ fn a_handshake_message_the_host_refuses_closes_the_link_and_the_next_one_proves(
         let mut nodes = Vec::new();
         for _ in 0..2 {
             let (_, links) = radio.join().unwrap();
-            let mut config = PincEndpointConfig::new(seed(), loopback());
+            let mut config = PincEndpointConfig::new(super::seeds(), loopback());
             config.max_connections = 8;
             config.links = Some(links);
             nodes.push(TestNode::with_config(config).await);
@@ -178,7 +178,7 @@ fn a_node_with_no_room_for_links_is_refused_at_start() {
     run(async {
         let (_, mut links) = MemoryRadio::new().join().unwrap();
         links.max_links = 0;
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(super::seeds(), loopback());
         config.links = Some(links);
         let started = crate::spawn_endpoint(config, edge::testing::edge()).await;
         let Err(error) = started else {
@@ -198,7 +198,7 @@ fn a_device_that_sends_a_node_its_own_hello_back_never_links_and_is_shut() {
         let mut nodes = Vec::new();
         for _ in 0..2 {
             let (_, links) = radio.join().unwrap();
-            let mut config = PincEndpointConfig::new(seed(), loopback());
+            let mut config = PincEndpointConfig::new(super::seeds(), loopback());
             config.max_connections = 8;
             config.links = Some(links);
             nodes.push(TestNode::with_config(config).await);

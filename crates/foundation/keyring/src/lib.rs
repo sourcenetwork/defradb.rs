@@ -38,6 +38,9 @@ pub const KEYRING_SECRET_ENV: &str = "DEFRA_KEYRING_SECRET";
 /// Standard key name for peer identity (Ed25519 64-byte full keypair)
 pub const PEER_KEY: &str = "peer-key";
 
+/// Standard key name for the 32-byte ML-DSA-65 seed paired with [`PEER_KEY`].
+pub const PEER_ML_DSA_KEY: &str = "peer-key-ml-dsa";
+
 /// Standard key name for data encryption (AES-256)
 pub const ENCRYPTION_KEY: &str = "encryption-key";
 

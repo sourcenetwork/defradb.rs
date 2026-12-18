@@ -7,7 +7,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use defra_pinc::{generate_seed, spawn_endpoint, PincEndpointConfig, PincTransport};
+use defra_pinc::{spawn_endpoint, PeerSeeds, PincEndpointConfig, PincTransport};
 use p2p::transport::{P2PTransport, PeerId};
 use p2p::{PushLogReply, PushLogRequest};
 
@@ -31,7 +31,7 @@ impl HostilePeer {
     pub async fn dial(p2p_addrs: &[String]) -> Self {
         // On loopback, where the harness binds its nodes.
         let config = PincEndpointConfig::new(
-            generate_seed().expect("seed"),
+            PeerSeeds::generate().expect("seeds"),
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         );
         let edge = edge::testing::edge();

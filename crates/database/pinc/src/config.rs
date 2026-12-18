@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rapidhash::RapidHashSet;
-use zeroize::Zeroizing;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::local_link::LinkConfig;
+use super::seed::PeerSeeds;
 use super::stream_protocols::StreamRegistration;
 
 /// Who may open a connection to this node. Revocation is separate and bars a
@@ -26,8 +26,8 @@ pub enum PincAllowlistConfig {
 /// A pinc endpoint's configuration.
 #[derive(Clone)]
 pub struct PincEndpointConfig {
-    /// The stored Ed25519 seed the node's hybrid pinc identity is derived from.
-    pub seed: Zeroizing<[u8; 32]>,
+    /// The stored Ed25519 and ML-DSA-65 seeds that make up the hybrid identity.
+    pub seeds: PeerSeeds,
     /// The UDP address to bind; port 0 picks one. A wildcard IP (`0.0.0.0`,
     /// `[::]`) listens on every interface and lists each interface's
     /// address, never loopback.
@@ -108,9 +108,9 @@ impl PincEndpointConfig {
         }
     }
 
-    pub fn new(seed: Zeroizing<[u8; 32]>, bind: SocketAddr) -> Self {
+    pub fn new(seeds: PeerSeeds, bind: SocketAddr) -> Self {
         Self {
-            seed,
+            seeds,
             bind,
             public_addrs: Vec::new(),
             allowlist: PincAllowlistConfig::AcceptAll,

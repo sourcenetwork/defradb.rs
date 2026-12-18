@@ -1,11 +1,12 @@
-//! The node's peer key: the Ed25519 seed its hybrid pinc identity is derived from.
+//! The node's two peer seeds: the Ed25519 and ML-DSA-65 halves of its pinc identity.
 //!
 //! An application keyring keeps new peer keys outside the database. Without
 //! one, the existing peerstore-backed identity remains supported.
 
 use std::path::Path;
 
-use crate::error::{Error, Result, SeedLength};
+use crate::error::{Error, MlDsaSeedLength, Result, SeedLength};
+use defra_pinc::{generate_ml_dsa_seed, PeerSeeds};
 use storage::stores::Peerstore;
 use zeroize::Zeroizing;
 
@@ -16,16 +17,16 @@ pub(crate) const LEGACY_LIBP2P_KEY_ID: &str = "__local_p2p_identity__";
 
 pub(crate) type Seed = Zeroizing<[u8; 32]>;
 
-/// The node's peer key seed for this start: the caller's start key as given,
+/// The node's peer seeds for this start: the caller's start key as given,
 /// else the keyring's, else the store's (`proofs/tla/PeerKeyLoad.tla`).
 pub(crate) async fn load_with_keyring(
     peerstore: &Peerstore,
     key_file: Option<&Path>,
     keyring: Option<&crate::PeerKeyring>,
     start_key: Option<&crate::StartPeerKey>,
-) -> Result<Seed> {
+) -> Result<PeerSeeds> {
     if let Some(start_key) = start_key {
-        return Ok(start_key.seed().clone());
+        return start_key.seeds();
     }
     let Some(keyring) = keyring else {
         return load_or_create(peerstore, key_file).await;
@@ -66,46 +67,93 @@ pub(crate) async fn load_with_keyring(
         Err(error) => return Err(Error::KeyringRead(error)),
     };
     let public_key = key.public_key();
-    match expected {
-        Some(expected) if expected.as_ref() != public_key.raw() => {
-            return Err(Error::KeyringIdentityMismatch);
-        }
-        None => {
-            peerstore
-                .set_local_peer_keyring_identity(public_key.raw())
-                .await?
-        }
-        Some(_) => {}
+    if expected
+        .as_ref()
+        .is_some_and(|expected| expected.as_ref() != public_key.raw())
+    {
+        return Err(Error::KeyringIdentityMismatch);
     }
-    Ok(seed_from_slice(&key.raw()[..32])?)
+    let ed25519 = seed_from_slice(&key.raw()[..32])?;
+    let ml_dsa = keyring_ml_dsa_seed(keyring)?;
+    if expected.is_none() {
+        peerstore
+            .set_local_peer_keyring_identity(public_key.raw())
+            .await?
+    }
+    Ok(PeerSeeds::new(ed25519, ml_dsa))
 }
 
-/// Load the node's peer key seed, creating it on first start.
+/// Load the node's peer seeds, creating them on first start.
 ///
 /// A node that predates the stored key keeps the identity it had: its key
 /// file, when one is named and exists, is imported once. `key_file` is only
 /// ever read.
-pub(crate) async fn load_or_create(peerstore: &Peerstore, key_file: Option<&Path>) -> Result<Seed> {
+pub(crate) async fn load_or_create(
+    peerstore: &Peerstore,
+    key_file: Option<&Path>,
+) -> Result<PeerSeeds> {
     if peerstore.get_local_peer_keyring_identity().await?.is_some() {
         return Err(Error::PeerKeyringRequired);
     }
-    if let Some(bytes) = peerstore
+    let (ed25519, store_ed25519) = match peerstore
         .get_local_peer_key()
         .await
         .map_err(Error::PeerKeyRead)?
     {
-        return seed_from_slice(&bytes).map_err(Error::StoredPeerKeyCorrupt);
-    }
-
-    let seed = match key_file_seed(key_file).await? {
-        Some(seed) => seed,
-        None => generate()?,
+        Some(bytes) => (
+            seed_from_slice(&bytes).map_err(Error::StoredPeerKeyCorrupt)?,
+            false,
+        ),
+        None => {
+            let seed = match key_file_seed(key_file).await? {
+                Some(seed) => seed,
+                None => generate()?,
+            };
+            (seed, true)
+        }
     };
-    peerstore
-        .set_local_peer_key(seed.as_slice())
+    let ml_dsa = match peerstore
+        .get_local_peer_ml_dsa_seed()
         .await
-        .map_err(Error::PeerKeyStore)?;
-    Ok(seed)
+        .map_err(Error::PeerKeyRead)?
+    {
+        Some(bytes) => ml_dsa_seed_from_slice(&bytes).map_err(Error::StoredMlDsaSeedCorrupt)?,
+        None => {
+            let seed = generate_ml_dsa_seed()?;
+            peerstore
+                .set_local_peer_ml_dsa_seed(seed.as_slice())
+                .await
+                .map_err(Error::PeerKeyStore)?;
+            seed
+        }
+    };
+    if store_ed25519 {
+        peerstore
+            .set_local_peer_key(ed25519.as_slice())
+            .await
+            .map_err(Error::PeerKeyStore)?;
+    }
+    Ok(PeerSeeds::new(ed25519, ml_dsa))
+}
+
+fn keyring_ml_dsa_seed(keyring: &crate::PeerKeyring) -> Result<Zeroizing<[u8; 32]>> {
+    use keyring::PEER_ML_DSA_KEY;
+
+    match keyring.0.get(PEER_ML_DSA_KEY) {
+        Ok(bytes) => ml_dsa_seed_from_slice(&bytes).map_err(Error::KeyringMlDsaSeedCorrupt),
+        Err(keyring::Error::NotFound(_)) => {
+            let seed = generate_ml_dsa_seed()?;
+            match keyring.0.create(PEER_ML_DSA_KEY, seed.as_slice()) {
+                Ok(()) => Ok(seed),
+                Err(keyring::Error::AlreadyExists(_)) => {
+                    let stored = keyring.0.get(PEER_ML_DSA_KEY).map_err(Error::KeyringRead)?;
+                    ml_dsa_seed_from_slice(&stored).map_err(Error::KeyringMlDsaSeedCorrupt)
+                }
+                Err(error) => Err(Error::KeyringPersist(error)),
+            }
+        }
+        Err(error) => Err(Error::KeyringRead(error)),
+    }
 }
 
 async fn key_file_seed(path: Option<&Path>) -> Result<Option<Seed>> {
@@ -139,6 +187,13 @@ fn seed_from_slice(bytes: &[u8]) -> Result<Seed, SeedLength> {
     Ok(Zeroizing::new(seed))
 }
 
+fn ml_dsa_seed_from_slice(
+    bytes: &[u8],
+) -> std::result::Result<Zeroizing<[u8; 32]>, MlDsaSeedLength> {
+    let seed: [u8; 32] = bytes.try_into().map_err(|_| MlDsaSeedLength(bytes.len()))?;
+    Ok(Zeroizing::new(seed))
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/peer_keyring.rs"]
 mod keyring_tests;
@@ -161,7 +216,7 @@ mod tests {
             let first = load_or_create(&peerstore, None).await.unwrap();
             let second = load_or_create(&peerstore, None).await.unwrap();
 
-            assert_eq!(*first, *second);
+            assert_eq!(first, second);
         })
         .unwrap()
     }
@@ -175,12 +230,17 @@ mod tests {
             std::fs::write(&path, [7u8; 32]).unwrap();
 
             let imported = load_or_create(&peerstore, Some(&path)).await.unwrap();
-            assert_eq!(*imported, [7u8; 32]);
+            assert_eq!(imported.ed25519().as_slice(), &[7u8; 32]);
+            assert_ne!(
+                imported.ml_dsa().as_slice(),
+                imported.ed25519().as_slice(),
+                "the key file supplies no ML-DSA seed, so an independent one is generated"
+            );
             assert_eq!(std::fs::read(&path).unwrap(), [7u8; 32]);
 
             std::fs::remove_file(&path).unwrap();
             let reloaded = load_or_create(&peerstore, Some(&path)).await.unwrap();
-            assert_eq!(*reloaded, [7u8; 32]);
+            assert_eq!(reloaded, imported);
         })
         .unwrap()
     }
@@ -206,6 +266,31 @@ mod tests {
             peerstore.set_local_peer_key(b"short").await.unwrap();
 
             assert!(load_or_create(&peerstore, None).await.is_err());
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_legacy_ed25519_peerstore_key_gets_one_stable_ml_dsa_seed() {
+        workers::block_on(async {
+            let peerstore = peerstore();
+            peerstore.set_local_peer_key(&[7u8; 32]).await.unwrap();
+
+            let first = load_or_create(&peerstore, None).await.unwrap();
+            let second = load_or_create(&peerstore, None).await.unwrap();
+
+            assert_eq!(first, second);
+            assert_eq!(first.ed25519().as_slice(), &[7u8; 32]);
+            assert_ne!(first.ml_dsa().as_slice(), first.ed25519().as_slice());
+            assert_eq!(
+                peerstore
+                    .get_local_peer_ml_dsa_seed()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .as_ref(),
+                first.ml_dsa().as_slice()
+            );
         })
         .unwrap()
     }
