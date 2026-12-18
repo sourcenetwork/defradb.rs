@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chunk_split::hash::text_hash as hash;
-use chunk_split::split::{split, ChunkConfig};
+use chunk_split::split::{split, ChunkConfig, Cutters};
 use document::{DocID, Document, NormalValue};
 use schema::{
     CType, ChunkSource, ChunkedField, CollectionBuilder, CollectionVersion, FieldDescription,
@@ -27,6 +27,7 @@ fn chunked(splitter_version: u32) -> ChunkedField {
         max_chars: 64,
         overlap: 0,
         splitter_version,
+        cutter: defra_core::DEFAULT_CUTTER.into(),
     }
 }
 
@@ -266,6 +267,7 @@ impl Store {
             None,
             None,
             Default::default(),
+            Cutters::default(),
         )
     }
 
@@ -350,6 +352,7 @@ fn a_gate_without_a_fetcher_or_parent_shows_no_chunk() {
             None,
             None,
             Default::default(),
+            Cutters::default(),
         );
         let no_fetcher = ChunkGate::new(
             None,
@@ -358,6 +361,7 @@ fn a_gate_without_a_fetcher_or_parent_shows_no_chunk() {
             None,
             None,
             Default::default(),
+            Cutters::default(),
         );
         assert!(!no_parent.allows(&chunk, None).await.unwrap());
         assert!(!no_fetcher.allows(&chunk, None).await.unwrap());
@@ -379,11 +383,19 @@ fn a_parent_cut_is_reused_by_text_and_settings() {
     let cache = ChunkCutCache::new(1024 * 1024);
 
     let first = cache
-        .get_or_cut(&parent_with("Some text."), &chunked(version))
+        .get_or_cut(
+            &parent_with("Some text."),
+            &chunked(version),
+            &Cutters::default(),
+        )
         .unwrap();
     // Another read of the same text, as another document value, hits.
     let second = cache
-        .get_or_cut(&parent_with("Some text."), &chunked(version))
+        .get_or_cut(
+            &parent_with("Some text."),
+            &chunked(version),
+            &Cutters::default(),
+        )
         .unwrap();
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(cache.len(), 1);
@@ -394,7 +406,7 @@ fn a_parent_cut_is_reused_by_text_and_settings() {
         ..chunked(version)
     };
     cache
-        .get_or_cut(&parent_with("Some text."), &wider)
+        .get_or_cut(&parent_with("Some text."), &wider, &Cutters::default())
         .unwrap();
     assert_eq!(cache.len(), 2);
     assert_eq!(cache.stats().misses, 2);
@@ -405,16 +417,24 @@ fn an_edited_parent_text_is_cut_afresh() {
     let version = defra_core::DEFAULT_SPLITTER_VERSION;
     let cache = ChunkCutCache::new(1024 * 1024);
     let before = cache
-        .get_or_cut(&parent_with("Some text."), &chunked(version))
+        .get_or_cut(
+            &parent_with("Some text."),
+            &chunked(version),
+            &Cutters::default(),
+        )
         .unwrap();
     // A transaction's uncommitted edit reads another text, so it never
     // answers from, or writes over, the committed text's entry.
     let after = cache
-        .get_or_cut(&parent_with("Other text."), &chunked(version))
+        .get_or_cut(
+            &parent_with("Other text."),
+            &chunked(version),
+            &Cutters::default(),
+        )
         .unwrap();
     assert_eq!(
         *after,
-        text_hashes("Other text.", &chunked(version)).unwrap()
+        text_hashes("Other text.", &chunked(version), &Cutters::default()).unwrap()
     );
     assert_ne!(before, after);
     assert_eq!(cache.stats().hits, 0);
@@ -426,7 +446,11 @@ fn a_cut_larger_than_the_budget_is_not_kept() {
     let cache = ChunkCutCache::new(1);
 
     assert!(cache
-        .get_or_cut(&parent_with("Some text."), &chunked(version))
+        .get_or_cut(
+            &parent_with("Some text."),
+            &chunked(version),
+            &Cutters::default()
+        )
         .is_some());
     assert_eq!(cache.len(), 0);
     assert_eq!(cache.bytes(), 0);
@@ -436,20 +460,40 @@ fn a_cut_larger_than_the_budget_is_not_kept() {
 fn a_full_cut_cache_drops_its_oldest_cut_first() {
     let version = defra_core::DEFAULT_SPLITTER_VERSION;
     let probe = ChunkCutCache::new(1024 * 1024);
-    probe.get_or_cut(&parent_with("text 0"), &chunked(version));
+    probe.get_or_cut(
+        &parent_with("text 0"),
+        &chunked(version),
+        &Cutters::default(),
+    );
     let one = probe.bytes();
     // Room for two cuts, not three.
     let budget = one * 2 + one / 2;
     let cache = ChunkCutCache::new(budget);
     for index in 0..3 {
-        cache.get_or_cut(&parent_with(&format!("text {index}")), &chunked(version));
+        cache.get_or_cut(
+            &parent_with(&format!("text {index}")),
+            &chunked(version),
+            &Cutters::default(),
+        );
         assert!(cache.bytes() <= budget, "{} > {budget}", cache.bytes());
     }
     assert_eq!(cache.len(), 2);
-    cache.get_or_cut(&parent_with("text 2"), &chunked(version));
-    cache.get_or_cut(&parent_with("text 1"), &chunked(version));
+    cache.get_or_cut(
+        &parent_with("text 2"),
+        &chunked(version),
+        &Cutters::default(),
+    );
+    cache.get_or_cut(
+        &parent_with("text 1"),
+        &chunked(version),
+        &Cutters::default(),
+    );
     assert_eq!(cache.stats().hits, 2);
-    cache.get_or_cut(&parent_with("text 0"), &chunked(version));
+    cache.get_or_cut(
+        &parent_with("text 0"),
+        &chunked(version),
+        &Cutters::default(),
+    );
     assert_eq!(cache.stats().misses, 4);
 }
 
@@ -550,6 +594,7 @@ fn a_chunk_listing_scans_its_parent_once_for_all_copies() {
                 None,
                 None,
                 Default::default(),
+                Cutters::default(),
             );
 
             assert!(gate.allows(&first_shown, None).await.unwrap());
@@ -596,6 +641,7 @@ fn a_search_seeks_a_few_hashes_before_it_reads_all_of_a_parents_entries() {
             None,
             None,
             Default::default(),
+            Cutters::default(),
         )
         .with_hash_seeks(HASHES);
         let mut reads = Vec::new();
