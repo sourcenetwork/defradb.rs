@@ -25,12 +25,16 @@ use crate::error::{Error, Result};
 const LOCKED: &str = "database directory is already locked for read-write access";
 
 /// Restores the backups at `files` into the store `config` names, in order, as
-/// the identity `identity` names (the ambient one when it is `None`).
+/// the identity `identity` names (the ambient one when it is `None`), and with
+/// the keys `key_identity` and `passphrase_file` name for an encrypted file
+/// (`defra.backup.car.encrypt`).
 pub(crate) async fn import(
     config: &Config,
     edge: &edge::Edge,
     files: &[std::path::PathBuf],
     identity: Option<&str>,
+    key_identity: Option<&Path>,
+    passphrase_file: Option<&Path>,
 ) -> Result<()> {
     if config.datastore.store == DatastoreType::Memory {
         return Err(Error::LocalImportNeedsDisk);
@@ -67,11 +71,30 @@ pub(crate) async fn import(
         }
     };
 
-    // The store, and so node access control, decides before a file is opened
-    // (`defra.backup.car.import.local_file`): a caller without `backup-import`
-    // never has a path it names read, and a missing file is reported only once
-    // the import would have read it.
+    // The store, and so node access control, decides before a file or a key
+    // file is read (`defra.backup.car.import.local_file`,
+    // `defra.backup.car.access`): a caller without `backup-import` never has a
+    // path it names read, and a missing file is reported only once the import
+    // would have read it.
     let mut outcome = check_may_import(&database, config, &pool, &caller).await;
+    // Then the file's keys, still before a byte of the backup is read
+    // (`defra.backup.car.encrypt`).
+    let identities = match outcome {
+        Ok(()) => {
+            match db::backup::identities_for(key_identity.map(Path::to_path_buf), passphrase_file) {
+                Ok(identities) => identities,
+                Err(error) => {
+                    outcome = Err(Error::LocalImport(error));
+                    None
+                }
+            }
+        }
+        Err(_) => None,
+    };
+    // A chain may mix encryption (`defra.backup.car.encrypt`): its files are
+    // read with the key any member names, a lone file with the strict refusal
+    // of a key it does not need.
+    let chain = files.len() > 1;
     for file in files {
         if outcome.is_err() {
             break;
@@ -83,7 +106,15 @@ pub(crate) async fn import(
                 break;
             }
         };
-        outcome = restore_as(&database, &caller, &backup, file).await;
+        outcome = restore_as(
+            &database,
+            &caller,
+            &backup,
+            file,
+            identities.as_ref(),
+            chain,
+        )
+        .await;
         if outcome.is_err() {
             break;
         }
@@ -153,9 +184,11 @@ async fn restore_as(
     did: &Option<identity::Did>,
     backup: &nuclei::fs::File,
     file: &Path,
+    identities: Option<&db::backup::Identities>,
+    chain: bool,
 ) -> Result<()> {
     let context = RequestContext::default().with_identity(did.as_ref().map(ToString::to_string));
-    restore(&context, database, backup, file).await
+    restore(&context, database, backup, file, identities, chain).await
 }
 
 /// `database`'s document ACP as `config` decides it, before NAC, which decides
@@ -302,11 +335,11 @@ async fn check_may_import(
     did: &Option<identity::Did>,
 ) -> Result<()> {
     set_document_acp(database, config);
-    let Some(_) = node_access(database, config, pool, did).await? else {
-        // No NAC: only a node in development mode imports, which the import
-        // itself decides as it would for a full backup.
-        return Ok(());
-    };
+    // Node access control is loaded whatever the flags, as `defradb start`
+    // loads it, and the permission is decided next: the caller's
+    // `backup-import` with it, and development mode without it, both before any
+    // key file is opened (`defra.backup.car.access`).
+    let _ = node_access(database, config, pool, did).await?;
     let context = RequestContext::default().with_identity(did.as_ref().map(ToString::to_string));
     db::backup::may(
         &context,
@@ -336,28 +369,70 @@ async fn restore(
     database: &Arc<db::DB>,
     backup: &nuclei::fs::File,
     file: &Path,
+    identities: Option<&db::backup::Identities>,
+    chain: bool,
 ) -> Result<()> {
+    let (read, head) = backup
+        .read_at_owned(Vec::with_capacity(db::backup::AGE_MAGIC.len()), 0)
+        .await;
+    read.map_err(|error| super::open_error(file, error))?;
+    let head = &head[..head.len().min(db::backup::AGE_MAGIC.len())];
+    let reading = match chain {
+        true => db::backup::choose_chain(head, identities.cloned()),
+        false => db::backup::choose(head, identities.cloned()),
+    }?;
+    // An encrypted file's key is accepted before the import turn is taken:
+    // opening the decryptor unwraps the file's header, so a readable identity
+    // that does not open the file is refused before anything is written to
+    // the store (`defra.backup.car.encrypt`).
+    let mut decrypted = match reading {
+        db::backup::Reading::Plaintext => None,
+        db::backup::Reading::Encrypted(identities) => {
+            let mut plain = db::backup::decrypt(file.to_path_buf(), identities);
+            plain.open().await.map_err(Error::LocalImport)?;
+            Some(plain)
+        }
+    };
     let mut upload = db::backup::import_backup_as(context, database)
         .await
         .map_err(Error::LocalImport)?;
-    let mut offset = 0u64;
-    loop {
-        let piece = match read_chunk(backup, &mut offset, file).await {
-            Ok(piece) => piece,
-            Err(error) => {
-                upload.abort().await;
-                return Err(error);
+    match &mut decrypted {
+        None => {
+            let mut offset = 0u64;
+            loop {
+                let piece = match read_chunk(backup, &mut offset, file).await {
+                    Ok(piece) => piece,
+                    Err(error) => {
+                        upload.abort().await;
+                        return Err(error);
+                    }
+                };
+                let Some(piece) = piece else {
+                    break;
+                };
+                if let Err(error) = upload.push(Bytes::from(piece)).await {
+                    upload.abort().await;
+                    return Err(Error::LocalImport(error));
+                }
             }
-        };
-        let Some(piece) = piece else {
-            break;
-        };
-        if let Err(error) = upload.push(Bytes::from(piece)).await {
-            upload.abort().await;
-            return Err(Error::LocalImport(error));
         }
+        Some(plain) => loop {
+            let next = match plain.next().await {
+                Ok(next) => next,
+                Err(error) => {
+                    upload.abort().await;
+                    return Err(Error::LocalImport(error));
+                }
+            };
+            let Some(piece) = next else { break };
+            if let Err(error) = upload.push(Bytes::from(piece)).await {
+                upload.abort().await;
+                return Err(Error::LocalImport(error));
+            }
+        },
     }
-    upload.finish().await.map_err(Error::LocalImport)
+    upload.finish().await.map_err(Error::LocalImport)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -462,6 +537,8 @@ mod tests {
             &edge::testing::edge(),
             &[std::path::PathBuf::from("x")],
             None,
+            None,
+            None,
         ))
         .expect("the import runs on this thread")
         .expect_err("a memory store imported");
@@ -482,6 +559,8 @@ mod tests {
             &edge::testing::edge(),
             &[std::path::PathBuf::from("x")],
             None,
+            None,
+            None,
         ))
         .expect("the import runs on this thread")
         .expect_err("a node on remote document ACP imported");
@@ -500,6 +579,8 @@ mod tests {
             &config("vera-embedded"),
             &edge::testing::edge(),
             &[std::path::PathBuf::from("x")],
+            None,
+            None,
             None,
         ))
         .expect("the import runs on this thread")

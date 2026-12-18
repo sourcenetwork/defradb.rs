@@ -98,6 +98,10 @@ pub enum Event {
     /// The trailer, checked against the sections before it, and its CID: the one
     /// the section carries, which the decoded record's own bytes reproduce only
     /// when it holds no field this version does not know.
+    ///
+    /// Its seal, when it has one, is not checked here: the reader has no
+    /// verdict on who signed a file, which is the verifier's
+    /// (`crates/database/db/src/backup/seal.rs`).
     Trailer { record: TrailerRecord, cid: Cid },
     /// The file ended cleanly after its trailer and its seek table.
     End,

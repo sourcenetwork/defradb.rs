@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::file::refuse_go;
+use super::files::{identities, plain};
 use crate::actions::DeleteNACActorRelationship;
 use crate::clients::{CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op, Text};
@@ -48,6 +49,14 @@ pub struct ImportBackup {
     /// HTTP client put before it, not only contain it.
     #[serde(default)]
     pub whole_error: bool,
+    /// The age identity file's text that opens an encrypted backup
+    /// (`defra.backup.car.encrypt.keys`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    /// The passphrase that opens an encrypted backup
+    /// (`defra.backup.car.encrypt.passphrase`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<String>,
     /// Revoked once the in-process client has pushed the first piece: a
     /// permission taken away while the import runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,8 +84,14 @@ impl Op for ImportBackup {
         }
         let identity = self.common.client_identity(Self::name())?;
         let path = self.path(state)?;
-        let bytes = std::fs::read(&path)
-            .map_err(|e| Failure::operation(format!("failed to open file: {e}")))?;
+        // What the file is decides how its bytes reach the import, before its
+        // first section is read (`defra.backup.car.encrypt`).
+        let keys = identities(state, self.identity.as_deref(), self.passphrase.as_deref())?;
+        // A chain's files may mix encryption, a lone file may not: the same
+        // condition the CLI and the HTTP client use
+        // (`defra.backup.car.encrypt`).
+        let chain = self.files.len() > 1;
+        let bytes = plain(&path, keys, chain)?;
         let piece = self.piece.unwrap_or(PIECE).max(1);
         let node = state.node_on(self.common.node())?;
         let scope = state.scope_as(None, identity);
@@ -129,8 +144,11 @@ impl ImportBackup {
         let outcome = state.block_on(async {
             let node = state.node_on(self.common.node())?;
             let scope = state.scope_as(None, identity);
+            let keys = identities(state, self.identity.as_deref(), self.passphrase.as_deref())
+                .map_err(|e| e.to_string())?;
+            let chain = paths.len() > 1;
             for path in &paths {
-                let bytes = std::fs::read(path).map_err(|e| format!("failed to open file: {e}"))?;
+                let bytes = plain(path, keys.clone(), chain).map_err(|e| e.to_string())?;
                 let mut upload = scope.scoped(&node).import_backup().await?;
                 upload.push(bytes).await?;
                 upload.finish().await?;
@@ -222,10 +240,18 @@ impl HttpRun for ImportBackup {
             refuse_go(state, Self::name())?;
             action.refuse_piece()?;
             let paths = action.paths(state)?;
+            let keys = identities(
+                state,
+                action.identity.as_deref(),
+                action.passphrase.as_deref(),
+            )?;
             let outcome: crate::Result<Value> = state
                 .http_as(action.common.node(), identity, |client| async move {
+                    let keys = keys.clone();
+                    // A chain may mix encryption (`defra.backup.car.encrypt`).
+                    let chain = paths.len() > 1;
                     for path in &paths {
-                        client.backup_import(path).await?;
+                        client.backup_import(path, keys.clone(), chain).await?;
                     }
                     Ok::<(), cli::Error>(())
                 })?
@@ -248,6 +274,24 @@ impl CliRun for ImportBackup {
                 .collect();
             let mut args = vec!["backup", "import"];
             args.extend(files.iter().map(String::as_str));
+            let identity_file = action
+                .identity
+                .as_ref()
+                .map(|text| state.backups.key("identity.txt", text))
+                .transpose()?;
+            let identity_file = identity_file.map(|path| path.to_string_lossy().into_owned());
+            if let Some(identity_file) = &identity_file {
+                args.extend(["--key-identity", identity_file.as_str()]);
+            }
+            let passphrase = action
+                .passphrase
+                .as_ref()
+                .map(|text| state.backups.key("passphrase.txt", text))
+                .transpose()?;
+            let passphrase = passphrase.map(|path| path.to_string_lossy().into_owned());
+            if let Some(passphrase) = &passphrase {
+                args.extend(["--passphrase-file", passphrase.as_str()]);
+            }
             action.whole(
                 state
                     .defra_client_as_harness(action.common.node(), None, identity, &args)

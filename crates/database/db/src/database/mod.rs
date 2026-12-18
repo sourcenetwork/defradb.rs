@@ -51,6 +51,12 @@ pub struct DbOptions {
     /// - Authenticating with the ACP (Access Control Policy) system
     /// - Identifying this node in P2P interactions
     pub node_identity: Option<Arc<RawIdentity>>,
+    /// The DID of a node identity whose key this process does not hold: a
+    /// node whose identity is a registered remote signer
+    /// (`defra.backup.car.seal`). The signing store holds its signer, and a
+    /// backup's trailer is sealed through it; without one the node has no
+    /// key here to seal with.
+    pub node_identity_did: Option<String>,
     /// Fallback OpenAI-compatible embedding base URL.
     pub embedding_url: String,
     /// Fallback embedding model name.
@@ -121,6 +127,7 @@ impl std::fmt::Debug for DbOptions {
                         .unwrap_or_else(|_| "<invalid>".to_string())
                 }),
             )
+            .field("node_identity_did", &self.node_identity_did)
             .field("embedding_url", &self.embedding_url)
             .field("embedding_model", &self.embedding_model)
             .field(
@@ -160,6 +167,14 @@ impl DbOptions {
     /// Sets the node identity from an Arc for this database.
     pub fn with_node_identity_arc(mut self, identity: Arc<RawIdentity>) -> Self {
         self.node_identity = Some(identity);
+        self
+    }
+
+    /// Sets the DID of a node identity whose key this process does not hold:
+    /// a node whose identity is a registered remote signer
+    /// (`defra.backup.car.seal`).
+    pub fn with_node_identity_did(mut self, did: impl Into<String>) -> Self {
+        self.node_identity_did = Some(did.into());
         self
     }
 
@@ -1415,6 +1430,13 @@ impl DB {
             .node_identity
             .as_ref()
             .and_then(|id| id.did().ok())
+    }
+
+    /// The DID a node identity's key is registered under, when this process
+    /// holds no key for it: the node whose backup trailer a remote signer
+    /// seals (`defra.backup.car.seal`).
+    pub fn node_identity_did(&self) -> Option<&str> {
+        self.options.node_identity_did.as_deref()
     }
 
     /// The lens transform store this database runs its migrations on.

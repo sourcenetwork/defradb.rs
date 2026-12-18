@@ -111,6 +111,9 @@ rustls = { version = "0.23", default-features = false }
 # tokio runtime is reached through `edge::compat`, the one caller of
 # async-compat.
 nuclei = "0.5.10"
+# Backup file encryption (`defra.backup.car.encrypt`): age's X25519 and scrypt
+# recipients, MIT OR Apache-2.0. Its `legacy` feature keeps the X25519 types.
+age = "0.13"
 async-compat = { version = "0.2.6", features = ["multi-thread"] }
 async-trait = "0.1.92"
 futures = "0.3"

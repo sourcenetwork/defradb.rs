@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::files::{backup_failure, inspect_file};
+use super::files::{backup_failure, identities, inspect_file_with};
 use crate::clients::{defradb_offline, CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
@@ -22,6 +22,19 @@ pub struct CompactBackup {
     pub file: String,
     /// Write it under a directory that does not exist.
     pub missing_file: bool,
+    /// The age identity file's text that opens an encrypted chain
+    /// (`defra.backup.car.encrypt.keys`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    /// The passphrase that opens an encrypted chain
+    /// (`defra.backup.car.encrypt.passphrase`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<String>,
+    /// Write the chain's encryption keys into the plaintext backup. A chain
+    /// that holds one is refused without it
+    /// (`defra.backup.car.compact`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_keys: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,12 +68,20 @@ impl Op for CompactBackup {
             }
         }
         let mut memory = Memory(Vec::new());
+        let keys = identities(state, self.identity.as_deref(), self.passphrase.as_deref())?;
         state
-            .block_on(db::backup::compact(&paths, &mut memory))
+            .block_on(db::backup::compact(
+                &paths,
+                keys,
+                self.include_keys,
+                &mut memory,
+            ))
             .map_err(backup_failure)?;
         std::fs::write(&output, memory.0)
             .map_err(|e| Failure::operation(format!("failed to create file: {e}")))?;
-        inspect_file(&output)
+        // The compaction runs with no node, so it has no identity to seal
+        // with: its file is unsealed (`defra.backup.car.seal`).
+        inspect_file_with(&output, None)
     }
 }
 
@@ -104,9 +125,30 @@ impl CliRun for CompactBackup {
             args.extend(paths.iter().map(|path| path.to_string_lossy().into_owned()));
             args.push("--output".into());
             args.push(output.to_string_lossy().into_owned());
+            let identity_file = action
+                .identity
+                .as_ref()
+                .map(|text| state.backups.key("identity.txt", text))
+                .transpose()?;
+            let identity_file = identity_file.map(|path| path.to_string_lossy().into_owned());
+            if let Some(identity_file) = &identity_file {
+                args.extend(["--identity".into(), identity_file.clone()]);
+            }
+            let passphrase = action
+                .passphrase
+                .as_ref()
+                .map(|text| state.backups.key("passphrase.txt", text))
+                .transpose()?;
+            let passphrase = passphrase.map(|path| path.to_string_lossy().into_owned());
+            if let Some(passphrase) = &passphrase {
+                args.extend(["--passphrase-file".into(), passphrase.clone()]);
+            }
+            if action.include_keys {
+                args.push("--include-keys".into());
+            }
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             defradb_offline(&args).map_err(Failure::operation)?;
-            inspect_file(&output)
+            inspect_file_with(&output, None)
         });
     }
 }

@@ -132,6 +132,9 @@ fn an_export_writes_a_block_backup_in_the_only_format() {
             car.as_ptr(),
             0,
             ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
             0,
         )
     });
@@ -150,6 +153,9 @@ fn an_export_writes_a_block_backup_in_the_only_format() {
             ptr::null(),
             xml.as_ptr(),
             0,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
             ptr::null(),
             0,
         )

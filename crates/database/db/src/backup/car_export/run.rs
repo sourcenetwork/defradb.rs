@@ -33,6 +33,7 @@ use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::{Block, CrdtDelta, DocumentStatus};
 use defra_core::RequestContext;
+use futures::future::{select, Either};
 use rapidhash::{RapidHashMap, RapidHashSet};
 
 use super::blocks::Blocks;
@@ -246,7 +247,22 @@ async fn write(
     write_chunk_deletes(snapshot, scope, &mut writer, output, chain.as_ref()).await?;
     write_collections(snapshot, scope, prepared.collections, &mut writer, output).await?;
     write_relationships(snapshot, scope, &mut writer, output).await?;
-    let finish = writer.finish()?;
+    // The node identity seals the trailer (`defra.backup.car.seal`): a node
+    // without one writes a file with no seal. A node whose identity is a
+    // registered remote signer seals through it, so its file is sealed like
+    // any node with an identity, and the export fails rather than writing an
+    // unsealed file the node meant to seal.
+    let claims = writer.claims()?;
+    // A remote signer may wait for a service this process cannot reach: the
+    // caller dropping its stream abandons the signing future, so the export's
+    // transaction is discarded rather than retained until the signer answers.
+    let signing = std::pin::pin!(crate::backup::seal::seal_with(database, &claims));
+    let gone = std::pin::pin!(output.gone_wait());
+    let seal = match select(signing, gone).await {
+        Either::Left((seal, _)) => seal?,
+        Either::Right(_) => return Err(Stop::Gone),
+    };
+    let finish = writer.finish_with(seal.as_ref())?;
     output.finish(finish.chunks).await?;
     Ok(())
 }
