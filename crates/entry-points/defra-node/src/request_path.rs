@@ -1,13 +1,13 @@
 //! The node's request path: what a query needs to run as
 //! [`Node::execute_request`](crate::Node::execute_request) runs it, borrowed
-//! from the node for each request, or owned by work that outlives its
-//! caller's borrow of the node, such as a backup import's driver.
+//! from the node for each request.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use query::{QueryExecutor, QueryRequest, QueryResponse, TransactionHandle};
 
-use crate::{embedded_signer, execute_autocommit_request, signed_query, Admit};
+use crate::{embedded_signer, execute_autocommit_request, signed_query};
 
 /// The node's request path, borrowed from the node.
 #[derive(Clone, Copy)]
@@ -20,37 +20,12 @@ pub(crate) struct RequestPath<'a> {
     pub(crate) requests: Option<&'a edge::Edge>,
 }
 
-/// [`RequestPath`], cloned out of the node once, for work that outlives a
-/// borrow of it.
-#[derive(Clone)]
-pub(crate) struct OwnedRequestPath {
-    pub(crate) runner: Arc<dyn QueryExecutor>,
-    pub(crate) node_signs: bool,
-    pub(crate) node_identity_did: Option<String>,
-    pub(crate) node_query_identity: Option<identity::Did>,
-    pub(crate) requests: Option<edge::Edge>,
-}
-
-impl OwnedRequestPath {
-    /// This path, borrowed.
-    pub(crate) fn path(&self) -> RequestPath<'_> {
-        RequestPath {
-            runner: &self.runner,
-            node_signs: self.node_signs,
-            node_identity_did: self.node_identity_did.as_deref(),
-            node_query_identity: self.node_query_identity.as_ref(),
-            requests: self.requests.as_ref(),
-        }
-    }
-}
-
 impl RequestPath<'_> {
-    /// Runs `request`, admitted as `admit` says, in `txn_handle` if given.
+    /// Runs `request` as a request of its own, in `txn_handle` if given.
     pub(crate) async fn execute(
         self,
         request: QueryRequest,
         txn_handle: Option<TransactionHandle>,
-        admit: Admit,
     ) -> QueryResponse {
         // Read before the node's default fills in the actor: a caller's key
         // signs only for an actor the caller named.
@@ -83,7 +58,7 @@ impl RequestPath<'_> {
             }
             let runner = Arc::clone(self.runner);
             return self
-                .admitted(admit, async move {
+                .admitted(async move {
                     match txn_handle {
                         Some(handle) => runner.execute_in_txn(request, &handle).await,
                         None => execute_autocommit_request(runner.as_ref(), request).await,
@@ -118,8 +93,7 @@ impl RequestPath<'_> {
         };
 
         #[cfg(not(target_arch = "wasm32"))]
-        signed_query::execute_signed(
-            admit,
+        signed_query::execute_with_signing_context(
             requests,
             Arc::clone(self.runner),
             request,
@@ -130,25 +104,17 @@ impl RequestPath<'_> {
         .await
     }
 
-    /// Runs `work` as a task of the node's request scope, admitted as `admit`
-    /// says, with no deadline of its own, so it runs to its end if its caller
-    /// stops waiting. A node with no network runs it in place.
-    pub(crate) async fn admitted<F>(
-        self,
-        admit: Admit,
-        work: F,
-    ) -> Result<F::Output, edge::EdgeError>
+    /// Runs `work` as a task of the node's request scope, refused once
+    /// shutdown stops admitting, with no deadline of its own, so it runs to
+    /// its end if its caller stops waiting. A node with no network runs it in
+    /// place.
+    pub(crate) async fn admitted<F>(self, work: F) -> Result<F::Output, edge::EdgeError>
     where
-        F: std::future::Future + defra_core::thread_bounds::MaybeSend + 'static,
+        F: Future + defra_core::thread_bounds::MaybeSend + 'static,
         F::Output: defra_core::thread_bounds::MaybeSend + 'static,
     {
         match self.requests {
-            Some(requests) => {
-                admit
-                    .spawn(requests, work)
-                    .within(std::time::Duration::MAX)
-                    .await
-            }
+            Some(requests) => requests.spawn(work).within(std::time::Duration::MAX).await,
             None => Ok(work.await),
         }
     }

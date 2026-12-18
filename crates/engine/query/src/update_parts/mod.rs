@@ -193,7 +193,7 @@ where
 
 /// The stored fields `filter` compares, or `None` when it reaches past the
 /// document. The document ID is the document's identity, not one of its parts.
-fn compared(collection: &CollectionVersion, filter: &Filter) -> Option<Vec<String>> {
+pub(crate) fn compared(collection: &CollectionVersion, filter: &Filter) -> Option<Vec<String>> {
     if filter.has_relation_filters() || filter.has_alias_filter() {
         return None;
     }

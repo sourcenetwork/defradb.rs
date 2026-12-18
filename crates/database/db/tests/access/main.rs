@@ -29,5 +29,6 @@ mod external_view_stale_cleanup;
 mod foreign_create;
 mod nac_toggle_race;
 mod registration_batch;
+mod store_backup_turn;
 mod view_checkpoint_failure;
 mod view_outcome_delivery;

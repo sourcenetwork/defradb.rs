@@ -367,6 +367,10 @@ pub struct NodeInitOptions {
     /// grants the new identity, and nobody once the identity is cleared. A
     /// grant already made stays with the identity it was made to.
     pub genesis_readers: *const c_char,
+    /// The directory store backups go into (`defra.backup.store`). Null or
+    /// empty leaves the node without store backups; a node whose store is in
+    /// memory has none either way.
+    pub backup_dir: *const c_char,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -453,6 +457,7 @@ impl Default for NodeInitOptions {
             vera_deployment_id: ptr::null(),
             vera_worker_dir: ptr::null(),
             genesis_readers: ptr::null(),
+            backup_dir: ptr::null(),
         }
     }
 }

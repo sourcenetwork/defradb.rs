@@ -62,7 +62,7 @@ fn signer() -> Signer {
 }
 
 struct Fixture {
-    handler: AcpMergeHandler<Blocks>,
+    handler: AcpMergeHandler,
     strict: bool,
     blockstore: Arc<Blocks>,
     doc_id: String,

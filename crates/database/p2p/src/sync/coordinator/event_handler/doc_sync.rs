@@ -1,9 +1,8 @@
 //! DocSync request and reply handling.
 
+use blockstore::Blockstore;
 use cid::Cid;
 use futures::future::join_all;
-
-use blockstore::Blockstore;
 
 use super::super::authorizer::AccessAuthorizer;
 use super::super::dag_context::{block_context_from_data, DagFetchContext};
@@ -17,9 +16,8 @@ use crate::sync::doc_sync_ids::{
 };
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     async fn send_doc_sync_reply(
@@ -481,7 +479,7 @@ where
                         let missing = crate::sync::manager::links::frontier_or_unknown(
                             cid,
                             crate::sync::manager::links::find_all_missing_links(
-                                self.manager.blockstore().as_ref(),
+                                self.manager.blockstore().inner().as_ref(),
                                 &data,
                                 &self.manager.diagnostics(),
                             )

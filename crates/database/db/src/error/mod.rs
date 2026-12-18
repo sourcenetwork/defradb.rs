@@ -370,6 +370,13 @@ pub enum Error {
         source: chunk_split::Error,
     },
 
+    /// A `@chunk` field's definition names a cutter this node lacks.
+    #[error("cannot cut or check the chunks of {field}: {source}")]
+    UnknownCutter {
+        field: String,
+        source: chunk_split::Error,
+    },
+
     /// A view names a lens transform CID with no committed lens config.
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),
@@ -544,6 +551,7 @@ impl Error {
             Self::Storage(source)
             | Self::SeArtifactStorage(source)
             | Self::Datastore(datastore::Error::Storage(source)) => source.is_storage_full(),
+            Self::Backup(error) => error.is_storage_full(),
             _ => self
                 .transaction_storage()
                 .is_some_and(storage::Error::is_storage_full),

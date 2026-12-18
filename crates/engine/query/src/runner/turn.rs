@@ -18,10 +18,10 @@ use identity::Did;
 use crate::error::{QueryError, TransactionError};
 use crate::executor::{GqlWarning, QueryRequest, QueryResponse, QueryResponseError};
 use crate::mutator::DocMutator;
-use crate::prepared::{PreparedInputMemo, PreparedInputRequest};
+use crate::prepared::{PreparedInputMemo, PreparedInputRequest, PreparedMutations};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::sagax_bridge::remembered::RememberedQuery;
-use crate::txn::{txn_job, TransactionRegistry, TxnJob, TxnTurn, WriteOutcome};
+use crate::txn::{txn_job, TransactionContext, TransactionRegistry, TxnJob, TxnTurn, WriteOutcome};
 
 use super::executor::{check_nac_scoped, convert_variables};
 use super::nac_scope::{checks_for_operation, CheckScope, ScopedCheck};
@@ -36,6 +36,13 @@ pub(super) enum Turned {
     /// and run the request again. The transaction's mutator comes along to
     /// fetch it with when the runner has none of its own.
     NeedsInput(PreparedInputRequest, Option<Arc<dyn DocMutator>>),
+}
+
+/// An engine-owned batch shares one input memo and time across all statements
+/// and attempts. A transaction turn instead owns the inputs for one statement.
+pub(super) enum TurnInputs<'request> {
+    Statement(PreparedInputMemo, Option<DateTime<FixedOffset>>),
+    Atomic(&'request PreparedMutations),
 }
 
 /// How a run of a request begins.
@@ -290,18 +297,21 @@ where
         // on the transaction sees the active version (proofs/tla/VersionPin.tla).
         let turned = match self.pin_selected_version(turn, &request).await {
             Ok(pinned) => {
-                let turned = self
-                    .lent(
-                        turn,
-                        parsed,
-                        request,
-                        variables,
-                        inputs,
-                        delegation,
-                        request_time,
-                    )
-                    .await
-                    .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
+                let turned = match turn.context() {
+                    Ok(context) => {
+                        self.lent(
+                            context.as_ref(),
+                            parsed,
+                            request,
+                            variables,
+                            TurnInputs::Statement(inputs, request_time),
+                            delegation,
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                }
+                .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
                 match pinned.then(|| turn.pin_collection(None)) {
                     Some(Err(error)) => Turned::Done(QueryResponse::error(format!(
                         "failed to clear the selected collection version: {error}"
@@ -427,18 +437,21 @@ where
 
     /// The part of a run that holds the transaction: every handle it makes
     /// is dropped when it returns.
-    #[allow(clippy::too_many_arguments)]
-    async fn lent(
+    pub(super) async fn lent(
         &self,
-        turn: &mut dyn TxnTurn,
+        txn_ctx: &dyn TransactionContext,
         parsed: ParsedOperation,
         request: QueryRequest,
         variables: Option<rapidhash::RapidHashMap<String, serde_json::Value>>,
-        inputs: PreparedInputMemo,
+        inputs: TurnInputs<'_>,
         delegation: Option<DelegatedAuthority>,
-        request_time: Option<DateTime<FixedOffset>>,
     ) -> crate::Result<Turned> {
-        let txn_ctx = turn.context()?;
+        let (inputs, request_time, prepared) = match inputs {
+            TurnInputs::Statement(inputs, time) => (inputs, time, None),
+            TurnInputs::Atomic(batch) => {
+                (batch.inputs.clone(), Some(batch.request_time), Some(batch))
+            }
+        };
         let require_authority = request.context.transactional_authority_required();
         if require_authority
             && matches!(&parsed, ParsedOperation::Export(plan) if plan.is_mutation())
@@ -630,6 +643,9 @@ where
             };
         let mut scoped_runner = this.scoped_runner(scoped_acp);
         scoped_runner.collection_provider = txn_provider.clone();
+        if prepared.is_some() {
+            scoped_runner.retry_inputs = Some(inputs.clone());
+        }
         if !txn_ctx.is_readonly() {
             scoped_runner.committed_collection_provider = Some(self.collection_provider.clone());
         }
@@ -794,6 +810,7 @@ where
                                 attempt,
                                 identity,
                                 Some(read_fetcher.clone()),
+                                prepared,
                             )
                             .await
                     }

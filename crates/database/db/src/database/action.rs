@@ -1,6 +1,7 @@
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::{HashMapExt, RapidHashMap};
+use regolith::sync::Notify;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
@@ -142,6 +143,7 @@ impl ActionKey {
 
 pub struct ActionRegistry {
     pub active: HopscotchMap<ActionKey, (), RandomState>,
+    finished: Notify,
     view_delivered: HopscotchMap<ActionKey, u64, RandomState>,
     view_resume_after: AtomicU64,
     view_registration_resume_after: AtomicU64,
@@ -151,6 +153,7 @@ impl Default for ActionRegistry {
     fn default() -> Self {
         Self {
             active: HopscotchMap::with_hasher(RandomState::default()),
+            finished: Notify::new(),
             view_delivered: HopscotchMap::with_hasher(RandomState::default()),
             view_resume_after: AtomicU64::new(0),
             view_registration_resume_after: AtomicU64::new(0),
@@ -162,6 +165,11 @@ impl ActionRegistry {
     /// True when no process-local action claim is held.
     pub(crate) fn is_empty(&self) -> bool {
         self.active.is_empty()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_active(&self, key: &ActionKey) -> bool {
+        self.active.contains_key(key)
     }
 }
 
@@ -462,10 +470,32 @@ impl super::BasicWrite for WriteAction {
 impl Drop for ActiveAction {
     fn drop(&mut self) {
         self.registry.active.remove(&self.key);
+        self.registry.finished.notify_waiters();
     }
 }
 
 impl crate::database::DB {
+    /// Wait until no process-local lease holds `action` for `subject`, or
+    /// the database starts to close.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn wait_for_action(&self, collection_id: &str, action: Action, subject: &str) {
+        let key = ActionKey {
+            collection_id: collection_id.to_string().into(),
+            action,
+            subject: subject.to_string(),
+            refresh: None,
+        };
+        loop {
+            let finished = self.active_actions.finished.notified();
+            if !self.active_actions.is_active(&key) || self.is_closed() {
+                return;
+            }
+            let closing = self.closing();
+            let _ =
+                futures::future::select(std::pin::pin!(finished), std::pin::pin!(closing)).await;
+        }
+    }
+
     pub async fn register_action(
         &self,
         collection_id: &str,
