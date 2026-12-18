@@ -256,6 +256,33 @@ impl Session for SignedText {
                 &query,
             );
         }
+        let overflow = "UPDATE Contacts SET label = 'overflow' WHERE n = - -9223372036854775808";
+        let Err(WireError::Server(body)) = sql(&mut client, overflow).await else {
+            panic!("accepted {overflow}");
+        };
+        assert_server_error(
+            &body,
+            "42601",
+            "unsupported SQL: invalid integer: 9223372036854775808",
+            overflow,
+        );
+        sql(
+            &mut client,
+            "UPDATE Contacts SET label = 'updated' WHERE n = -9223372036854775808",
+        )
+        .await?;
+        assert_eq!(
+            sql(
+                &mut client,
+                "SELECT label FROM Contacts WHERE n = -9223372036854775808"
+            )
+            .await?,
+            ["updated"]
+        );
+        assert_eq!(
+            sql(&mut client, "SELECT label FROM Contacts WHERE n = 7").await?,
+            ["seven"]
+        );
         sql(
             &mut client,
             "CREATE TABLE Flags (active BOOLEAN, label TEXT)",
