@@ -6,7 +6,7 @@ use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddNACActorRelationship, Close, DeleteNACActorRelationship,
     ExportBackup, ImportBackup, NewNode, Request, Start, VerifyBackup,
 };
-use integration_test::scenario::{captures, Common};
+use integration_test::scenario::Common;
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
