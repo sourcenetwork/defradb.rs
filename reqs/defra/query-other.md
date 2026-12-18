@@ -634,11 +634,15 @@ A JSON number can match a floating column of equal value. Two JSONB columns comp
 
 An explicit table alias must be unique (`42712`, `table name "<name>" specified more than once`). Unlike PostgreSQL, the listener accepts repeated unaliased joins and `*` includes every occurrence. An outer `OFFSET` and `LIMIT` page the result of a parenthesized join after any inner page. Both grouped and ungrouped joins report `54000`, `JOIN working memory limit exceeded` when the working set exceeds the per-statement budget (`api.pg_join_memory_bytes`, default 64 MiB). Zero allows no working memory.
 
-An unused `WITH` definition does not change the join result. `WHERE` conditions on separate tables may be combined with `AND`. A filter on the nullable side of a `LEFT JOIN` must exclude unmatched rows. See `defra.pg_compat.joins` for the errors on extra `FROM` inputs, invalid `ON` conditions, unsupported predicates, `SELECT DISTINCT` and ordering or fetching from a parenthesized join.
+With PostgreSQL enabled, `defradb start --pg-join-memory-bytes <bytes>` overrides `DEFRA_PG_JOIN_MEMORY_BYTES`, which overrides `api.pg_join_memory_bytes` in the configuration file. Unlike `--query-max-join-rows`, zero is a hard limit, not an unlimited budget.
+
+An unused read-only `WITH` definition does not change the join result. A data-modifying CTE or a join referencing a CTE on either side fails during Describe and execution with `42601`, `unsupported SQL: WITH with JOIN`, even if a collection has the same name. `WHERE` conditions on separate tables may be combined with `AND`. A filter on the nullable side of a `LEFT JOIN` must exclude unmatched rows. See `defra.pg_compat.joins` for the errors on extra `FROM` inputs, invalid `ON` conditions, unsupported predicates, `SELECT DISTINCT` and ordering or fetching from a parenthesized join.
 
 Other unsupported forms fail with `42601`, `unsupported SQL: ` followed by `only simple table references in JOIN` (including a table call such as `Teams(1)`), `<clause> with JOIN` (`ORDER BY`, `HAVING`, `GROUP BY ALL`, `FETCH`, `SELECT INTO`, `QUALIFY`, `TABLESAMPLE`, `alias column list`) or `unsupported JOIN aggregate: <expression>` (including `COUNT(ALL *)`, `FILTER` or `OVER`).
 
 A join result with more than 32,767 columns after wildcard expansion fails at binding with `54011`, `too many columns in JOIN result`. The working memory limit includes generated fetch requests and encoded rows. A null `LIMIT` or `OFFSET` is equivalent to omitting that bound. Unquoted aliases compare case-insensitively; quoted aliases preserve case.
+
+JOIN output labels fold unquoted aliases to lowercase: `COUNT(*) AS N` returns `n`, while `COUNT(*) AS "N"` returns `N`. Single-table aggregates preserve the spelling `N` in both cases. Quote the alias for a consistent mixed-case label across these query shapes.
 
 A join can name a collection directly or qualify it with `public` (case-insensitive when unquoted) or `"public"`. Other schemas, including `"Public"`, and three-part relation names fail with `42P01` rather than falling back to the unqualified collection.
 

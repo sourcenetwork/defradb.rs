@@ -42,11 +42,7 @@ impl DefraQueryHandler {
             let handle = id
                 .parse()
                 .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
-            let context = identity::auth::request_context(
-                caller.map(|c| &c.did),
-                None,
-                caller.map(|c| c.expires_at),
-            );
+            let context = super::session_context(caller);
             snapshot = self
                 .executor
                 .collections_in_txn(context, &handle)
