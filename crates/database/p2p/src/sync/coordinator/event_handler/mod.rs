@@ -1479,7 +1479,7 @@ mod tests {
     /// replayed, under a deadline instead of assuming the connect handler
     /// replayed them inline.
     async fn wait_for_replayed(
-        coordinator: &SyncCoordinator<DefraBlockstore, TestTransport>,
+        coordinator: &SyncCoordinator<TestTransport>,
         expected: u64,
     ) {
         crate::rt::time::timeout(Duration::from_secs(5), async {
