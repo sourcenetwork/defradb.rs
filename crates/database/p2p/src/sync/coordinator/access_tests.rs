@@ -409,8 +409,8 @@ where
             dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::default()),
             filter_matcher: Arc::new(crate::replicator::EqOnlyFilterMatcher),
         },
-        manager,
-        access: SyncAccessState {
+        manager: Arc::new(manager),
+        access: Arc::new(SyncAccessState {
             peer_state,
             local_peer_id,
             access_mode,
@@ -421,7 +421,7 @@ where
             )),
             gossip_unfollowed_dropped: std::sync::atomic::AtomicU64::new(0),
             parked_hints: super::parked_hints::ParkedHeadHints::default(),
-        },
+        }),
         subscriptions: SyncSubscriptionState {
             collections: super::subscriptions::CollectionSubscriptions::new(
                 Arc::new(MemoryCollectionStorage::default()),
@@ -430,14 +430,18 @@ where
             ),
             head_provider,
         },
-        doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable::default(),
+        doc_sync_requests: Arc::new(
+            crate::sync::doc_sync_continuation::DocSyncRequestTable::default(),
+        ),
         authorizer,
         classifier: Arc::new(crate::access::DefaultBlockClassifier),
         serve_acp: Arc::new(crate::access::LateBoundServeAcp::new()),
-        rooted_authorization: crate::sync::car_authorization::RootedAuthorizationProgress::new(),
-        document_acp: regolith::sync::OnceCell::new(),
+        rooted_authorization: Arc::new(
+            crate::sync::car_authorization::RootedAuthorizationProgress::new(),
+        ),
+        document_acp: Arc::new(regolith::sync::OnceCell::new()),
         #[cfg(feature = "kms")]
-        kms_transport: regolith::sync::OnceCell::new(),
+        kms_transport: Arc::new(regolith::sync::OnceCell::new()),
     };
 
     (coordinator, events)

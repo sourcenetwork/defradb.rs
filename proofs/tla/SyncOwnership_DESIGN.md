@@ -887,7 +887,10 @@ hop as the content author. The pinc peer ID is the public key and
 `OriginSignature` is cleared for canonical encoding, so the original hint is
 verified independently. Durable recovery prefers that verified origin when it
 is transport-routable. A relayed hint whose verified origin is not routable is
-dropped; the authenticated propagation hop is never promoted into a durable
+parked in the receiver's bounded in-memory `ParkedHeadHints` table (bounded by
+per-origin count, total count, resident bytes and a TTL) and replayed through the
+normal gossip path when that origin connects; a malformed CID is rejected before
+parking. The authenticated propagation hop is never promoted into a durable
 provider merely because it forwarded gossip. Provider rotation may add a peer
 only after positive evidence for a CID on the missing frontier. The additive-field Go fixture
 proves existing Go decoders continue to accept the core head hint without

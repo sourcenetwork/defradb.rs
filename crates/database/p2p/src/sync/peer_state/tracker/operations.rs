@@ -28,7 +28,7 @@ impl PeerStateTracker {
     /// Record that a peer connected.
     pub fn peer_connected(&self, peer_id: &str) {
         let info = self.peer_entry(peer_id);
-        info.connected.store(true, Ordering::Relaxed);
+        info.connected.store(true, Ordering::SeqCst);
         info.connect_count.fetch_add(1, Ordering::Relaxed);
         let now = self.touch(&info);
         info.last_connected_at_ms.store(now, Ordering::Relaxed);
@@ -38,7 +38,7 @@ impl PeerStateTracker {
     /// Record that a peer disconnected.
     pub fn peer_disconnected(&self, peer_id: &str) {
         if let Some(info) = self.peers.get(peer_id) {
-            info.connected.store(false, Ordering::Relaxed);
+            info.connected.store(false, Ordering::SeqCst);
             info.disconnect_count.fetch_add(1, Ordering::Relaxed);
             let now = self.touch(&info);
             info.last_disconnected_at_ms.store(now, Ordering::Relaxed);

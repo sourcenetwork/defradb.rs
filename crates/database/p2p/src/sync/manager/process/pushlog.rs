@@ -993,6 +993,9 @@ pub(super) mod tests {
     pub(crate) struct BlockingPendingDagStore {
         inner: PendingDagStore,
         refused: Option<Cid>,
+        /// When true, every registration waits for `register_release`,
+        /// whatever root it names.
+        block_all: bool,
         pub(crate) register_entered: Notify,
         pub(crate) register_release: Notify,
     }
@@ -1002,8 +1005,18 @@ pub(super) mod tests {
             Self {
                 inner: PendingDagStore::new(store),
                 refused: None,
+                block_all: false,
                 register_entered: Notify::new(),
                 register_release: Notify::new(),
+            }
+        }
+
+        /// Holds every registration until the test releases it, so a caller
+        /// can prove it returned without waiting for replay storage.
+        pub(crate) fn blocking_all(store: Arc<RegolithStore>) -> Self {
+            Self {
+                block_all: true,
+                ..Self::new(store)
             }
         }
 
@@ -1023,7 +1036,7 @@ pub(super) mod tests {
             registration: Registration<'_>,
             view: &Arc<PersistedView>,
         ) -> Result<Admission> {
-            if self.refused.is_some_and(|root| root != registration.root) {
+            if !self.block_all && self.refused.is_some_and(|root| root != registration.root) {
                 return self.inner.register(registration, view).await;
             }
             self.register_entered.notify_one();

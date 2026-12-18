@@ -2,9 +2,10 @@
 //! waits for that origin to connect, then completes the sync.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddCollectionSubscription, AddDoc, ConnectPeers, DisconnectPeers,
-    NewNode, Request, SyncCounters, WaitForPeersEvents, WaitForSync,
+    Actions, ActivePeers, AddCollection, AddCollectionSubscription, AddDoc, ConnectPeers,
+    DisconnectPeers, NewNode, PeerInfo, Request, SyncCounters, WaitForPeersEvents, WaitForSync,
 };
+use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -80,6 +81,20 @@ fn a_hint_from_an_unroutable_origin_is_replayed_when_it_connects() {
         actions.push(node(name));
         actions.push(collection(name));
     }
+    // Capture the addresses db4's active-peer list would name if db0 had a
+    // direct link to it.
+    for (name, capture) in [("db0", "peer0"), ("db3", "peer3")] {
+        actions.push(
+            PeerInfo {
+                common: Common {
+                    capture: captures([(capture, "/addresses/0")]),
+                    ..on(name)
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
     for name in ["db0", "db1", "db2", "db3", "db4"] {
         actions.push(watched(name));
     }
@@ -94,13 +109,6 @@ fn a_hint_from_an_unroutable_origin_is_replayed_when_it_connects() {
             ..Default::default()
         }
         .into(),
-        WaitForPeersEvents {
-            stays_disconnected: Some(vec!["db0".into()]),
-            millis: Some(1000),
-            common: on("db4"),
-            ..Default::default()
-        }
-        .into(),
         connect("db1", "db0"),
         connect("db2", "db1"),
         connect("db3", "db2"),
@@ -108,6 +116,16 @@ fn a_hint_from_an_unroutable_origin_is_replayed_when_it_connects() {
         connected("db4", &["db3"]),
         WaitForPeersEvents {
             peers_learned: Some(vec!["db3".into()]),
+            common: on("db4"),
+            ..Default::default()
+        }
+        .into(),
+        // The peer list's discovery dials landed or failed by now; db0 refuses
+        // db4, so db4's only active peer is its chain neighbor db3.
+        ActivePeers {
+            expected_data: json!({
+                "addresses": m::unordered(json!([m::r("peer3")]))
+            }),
             common: on("db4"),
             ..Default::default()
         }

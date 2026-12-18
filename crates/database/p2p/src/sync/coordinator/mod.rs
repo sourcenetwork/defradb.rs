@@ -1082,6 +1082,7 @@ impl SyncShutdownHandle {
 }
 
 /// Runtime services and async limits used by coordinator handlers.
+#[derive(Clone)]
 pub(super) struct SyncRuntime<T>
 where
     T: P2PTransport,
@@ -1169,10 +1170,12 @@ pub(super) struct SyncAccessState {
     pub(super) parked_hints: parked_hints::ParkedHeadHints,
 }
 
+
 /// A set of document IDs.
 pub type FollowedDocuments = kovan_map::HopscotchMap<String, (), rapidhash::fast::RandomState>;
 
 /// Subscription and document head support state for the coordinator.
+#[derive(Clone)]
 pub(super) struct SyncSubscriptionState<T>
 where
     T: P2PTransport,
@@ -1198,16 +1201,16 @@ where
     pub(super) runtime: SyncRuntime<T>,
 
     /// Sync manager for block storage.
-    pub(super) manager: SyncManager<B>,
+    pub(super) manager: Arc<SyncManager<B>>,
 
     /// Access control and peer identity state.
-    pub(super) access: SyncAccessState,
+    pub(super) access: Arc<SyncAccessState>,
 
     /// Subscription and doc-sync support state.
     pub(super) subscriptions: SyncSubscriptionState<T>,
 
     /// Replies this node is waiting for from DocSync requests it sent.
-    pub(super) doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable,
+    pub(super) doc_sync_requests: Arc<crate::sync::doc_sync_continuation::DocSyncRequestTable>,
 
     /// Shared peer-authorization backend. Used by both the two-stream
     /// access helpers and the `pubsub_rpc` handlers so both paths make
@@ -1222,15 +1225,40 @@ where
 
     /// Resumable progress for rooted CAR authorization walks that exhausted a
     /// budget, so a retried request continues the traversal (#1727).
-    pub(super) rooted_authorization: crate::sync::car_authorization::RootedAuthorizationProgress,
+    pub(super) rooted_authorization:
+        Arc<crate::sync::car_authorization::RootedAuthorizationProgress>,
 
     /// Optional document ACP used for local ACP relationship snapshot replay.
-    pub(super) document_acp: regolith::sync::OnceCell<Arc<dyn DocumentACP>>,
+    pub(super) document_acp: Arc<regolith::sync::OnceCell<Arc<dyn DocumentACP>>>,
 
     /// KMS pubsub transport. Set by the embedded-node layer when a transport
     /// that supports raw gossip is in use. Left empty otherwise.
     #[cfg(feature = "kms")]
-    pub(super) kms_transport: regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>,
+    pub(super) kms_transport:
+        Arc<regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>>,
+}
+
+impl<B, T> Clone for SyncCoordinator<B, T>
+where
+    B: Blockstore,
+    T: P2PTransport,
+{
+    fn clone(&self) -> Self {
+        Self {
+            runtime: self.runtime.clone(),
+            manager: Arc::clone(&self.manager),
+            access: Arc::clone(&self.access),
+            subscriptions: self.subscriptions.clone(),
+            doc_sync_requests: Arc::clone(&self.doc_sync_requests),
+            authorizer: Arc::clone(&self.authorizer),
+            classifier: Arc::clone(&self.classifier),
+            serve_acp: Arc::clone(&self.serve_acp),
+            rooted_authorization: Arc::clone(&self.rooted_authorization),
+            document_acp: Arc::clone(&self.document_acp),
+            #[cfg(feature = "kms")]
+            kms_transport: Arc::clone(&self.kms_transport),
+        }
+    }
 }
 
 impl<B, T> SyncCoordinator<B, T>

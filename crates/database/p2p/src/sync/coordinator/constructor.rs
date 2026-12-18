@@ -222,6 +222,7 @@ where
         let parked_hints = super::parked_hints::ParkedHeadHints::new(
             config.gossip_hint_max_per_origin,
             config.gossip_hint_max_total,
+            config.gossip_hint_max_bytes,
             config.gossip_hint_ttl,
         );
         let (manager, events) =
@@ -291,8 +292,8 @@ where
                     )),
                     filter_matcher,
                 },
-                manager,
-                access: SyncAccessState {
+                manager: Arc::new(manager),
+                access: Arc::new(SyncAccessState {
                     peer_state,
                     local_peer_id,
                     access_mode,
@@ -303,21 +304,23 @@ where
                     )),
                     gossip_unfollowed_dropped: std::sync::atomic::AtomicU64::new(0),
                     parked_hints,
-                },
+                }),
                 subscriptions: SyncSubscriptionState {
                     collections,
                     head_provider,
                 },
-                doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable::default(
+                doc_sync_requests: Arc::new(
+                    crate::sync::doc_sync_continuation::DocSyncRequestTable::default(),
                 ),
                 authorizer,
                 classifier,
                 serve_acp,
-                rooted_authorization:
+                rooted_authorization: Arc::new(
                     crate::sync::car_authorization::RootedAuthorizationProgress::new(),
-                document_acp: regolith::sync::OnceCell::new(),
+                ),
+                document_acp: Arc::new(regolith::sync::OnceCell::new()),
                 #[cfg(feature = "kms")]
-                kms_transport: regolith::sync::OnceCell::new(),
+                kms_transport: Arc::new(regolith::sync::OnceCell::new()),
             },
             events,
         ))

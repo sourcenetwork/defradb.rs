@@ -51,7 +51,9 @@ pub(super) struct PeerInfo {
     pub(super) last_disconnected_at_ms: AtomicU64,
     pub(super) blocks_received: history::OutcomeCounters,
     pub(super) heads_pushed: history::OutcomeCounters,
-    /// Whether peer is currently connected
+    /// Whether peer is currently connected. Synchronized with the parked
+    /// head-hint table's connection recheck, so both sides observe each
+    /// other's transition without a lost wakeup.
     pub(super) connected: AtomicBool,
 }
 
@@ -73,7 +75,7 @@ impl PeerInfo {
     }
 
     pub(super) fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::Relaxed)
+        self.connected.load(Ordering::SeqCst)
     }
 
     pub(super) fn last_seen(&self) -> u64 {

@@ -346,10 +346,19 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",
-        name: "INV_ObligationConservation / INV_PendingServiceable / INV_PendingHasAuthenticatedProvider / INV_SingleFlight / INV_SingleMergeWriter / INV_SenderMarkersOnly",
+        name: "ParkedHeadHints.per_origin_bounded / total_bounded / bytes_bounded / duplicate_not_parked / expired_not_replayed / oversized_refused / take_origin_only — the parked head-hint table stays within its per-origin, total and byte bounds, never parks a duplicate, never replays expired hints and removes only the connecting origin",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/sync/coordinator/parked_hints.rs ParkedHeadHints::park, ParkedHeadHints::repark, ParkedHeadHints::take_origin, hint_bytes",
+        model_ref: "ParkedHeadHints (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Sync ownership transfer (head hint / receiver pull)",
+        name: "INV_ObligationConservation / INV_PendingServiceable / INV_PendingHasAuthenticatedProvider / INV_SingleFlight / INV_SingleMergeWriter / INV_SenderMarkersOnly / INV_UnroutableHintOwned",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync coordinator + pending DAG clock; crates/database/db (merge) push replay; crates/engine/storage peerstore retry markers",
-        model_ref: "MC_SyncOwnership_{Green,Green_ParkedOrigin,Green_RelayOrigin,Red_BlockingHostEvent,Red_BusyExhaustion,Red_CancelOnProgress,Red_DocOnlyMarkers,Red_DroppedParkedHint,Red_DuplicateFetch,Red_DuplicateTerminal,Red_EagerIdentityLookup,Red_EdgeTriggeredCompletion,Red_EveryRoot,Red_ParallelMerge,Red_PayloadLedger,Red_ProviderRebind,Red_RecursiveFirst,Red_RelayOnlyProvider,Red_RootOnlyHop,Red_SharedServeWorkers,Red_ShedAsStall,Red_StaleAckClears,Red_UnauthorizedOrigin,Red_UnroutableOrigin,Red_UnsignedRelayOrigin,Red_VolatileRegistration,Red_VolatileServeAuthority,Red_WorkerSaturatedCompletion}.cfg",
+        anchor: "crates/database/p2p/src/sync coordinator + pending DAG clock; crates/database/p2p/src/sync/coordinator/parked_hints.rs ParkedHeadHints; crates/database/p2p/src/sync/coordinator/event_handler/gossip.rs authorize_gossip_hint, park_gossip_hint, replay_parked_head_hints; crates/database/p2p/src/sync/coordinator/event_handler/mod.rs handle_peer_connected; crates/database/db (merge) push replay; crates/engine/storage peerstore retry markers",
+        model_ref: "MC_SyncOwnership_{Green,Green_ParkedOrigin,Green_ParkedOriginLiveness,Green_RelayOrigin,Red_BlockingHostEvent,Red_BusyExhaustion,Red_CancelOnProgress,Red_DocOnlyMarkers,Red_DroppedParkedHint,Red_DuplicateFetch,Red_DuplicateTerminal,Red_EagerIdentityLookup,Red_EdgeTriggeredCompletion,Red_EveryRoot,Red_ParallelMerge,Red_PayloadLedger,Red_ProviderRebind,Red_RecursiveFirst,Red_RelayOnlyProvider,Red_RootOnlyHop,Red_SharedServeWorkers,Red_ShedAsStall,Red_StaleAckClears,Red_UnauthorizedOrigin,Red_UnroutableOrigin,Red_UnsignedRelayOrigin,Red_VolatileRegistration,Red_VolatileServeAuthority,Red_WorkerSaturatedCompletion}.cfg",
         // The deterministic A/B and restart/fanout witnesses live in the
         // integration-test crate, outside this conformance binary's behavioral
         // harness. Keep this binding honest until that harness drives them.

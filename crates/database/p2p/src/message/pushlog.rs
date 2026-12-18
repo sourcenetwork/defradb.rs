@@ -644,6 +644,13 @@ impl PushLogBroadcast {
         Ok(defra_core::cbor::to_vec(&unsigned)?)
     }
 
+    /// Drop the cached unsigned CBOR copy once the origin signature has been
+    /// verified. Parking keeps the verified hint without retaining a second
+    /// full payload buffer.
+    pub(crate) fn clear_received_origin_signing_bytes(&mut self) {
+        self.received_origin_signing_bytes = None;
+    }
+
     /// Record provider identity authenticated by transport ingress.
     #[allow(dead_code)] // exercised by transport feature implementations
     pub fn authenticate_source_peer(&mut self, peer_id: String) {

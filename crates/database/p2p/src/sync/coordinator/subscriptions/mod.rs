@@ -52,6 +52,17 @@ where
     shared: Arc<Shared<T>>,
 }
 
+impl<T> Clone for CollectionSubscriptions<T>
+where
+    T: P2PTransport,
+{
+    fn clone(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+}
+
 /// What the subscription calls and the reconcilers share.
 struct Shared<T>
 where
