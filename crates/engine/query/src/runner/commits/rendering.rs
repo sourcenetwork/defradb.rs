@@ -134,58 +134,12 @@ where
                     let field_name = &nested.field.name;
                     let output_name = nested.field.output_name();
 
-                    // Handle nested selections (links, heads) with optional filter
-                    if let Some(value) = commit.get(field_name) {
-                        if let Ok(json_val) = crate::json_convert::normal_value_to_json(value) {
-                            if let Some(arr) = json_val.as_array() {
-                                // Apply filter if present on the nested selection
-                                let filtered_items: Vec<&JsonValue> =
-                                    if let Some(ref filter) = nested.filter {
-                                        arr.iter()
-                                            .filter(|item| {
-                                                // Check each filter condition against the item
-                                                self.json_item_matches_filter(item, filter)
-                                            })
-                                            .collect()
-                                    } else {
-                                        arr.iter().collect()
-                                    };
-
-                                let nested_results: Vec<JsonValue> = filtered_items
-                                    .into_iter()
-                                    .map(|item| {
-                                        let mut nested_obj = serde_json::Map::new();
-                                        for nested_field in &nested.fields {
-                                            if let Requestable::Field(nf) = nested_field {
-                                                let nf_name = &nf.name;
-                                                let nf_output = nf.output_name();
-                                                if let Some(nv) = item.get(nf_name) {
-                                                    nested_obj
-                                                        .insert(nf_output.to_string(), nv.clone());
-                                                } else {
-                                                    nested_obj.insert(
-                                                        nf_output.to_string(),
-                                                        JsonValue::Null,
-                                                    );
-                                                }
-                                            }
-                                        }
-                                        JsonValue::Object(nested_obj)
-                                    })
-                                    .collect();
-                                obj.insert(
-                                    output_name.to_string(),
-                                    JsonValue::Array(nested_results),
-                                );
-                            } else {
-                                obj.insert(output_name.to_string(), JsonValue::Null);
-                            }
-                        } else {
-                            obj.insert(output_name.to_string(), JsonValue::Null);
-                        }
-                    } else {
-                        obj.insert(output_name.to_string(), JsonValue::Array(vec![]));
-                    }
+                    let rendered = match commit.get(field_name) {
+                        Some(value) => crate::json_convert::normal_value_to_json(value)
+                            .map_or(JsonValue::Null, |json| self.render_nested(&json, nested)),
+                        None => JsonValue::Array(vec![]),
+                    };
+                    obj.insert(output_name.to_string(), rendered);
                 }
                 Requestable::Aggregate(agg) => {
                     let output_name = agg.output_name();
@@ -204,5 +158,50 @@ where
         }
 
         Ok(JsonValue::Object(obj))
+    }
+
+    /// Render a nested selection (`links`, `heads`, `signature`) of a commit
+    /// at any depth: a list keeps the items its filter matches, each item
+    /// rendered with the selection's own fields and nested selections.
+    fn render_nested(&self, value: &JsonValue, select: &Select) -> JsonValue {
+        match value {
+            JsonValue::Array(items) => JsonValue::Array(
+                items
+                    .iter()
+                    .filter(|item| {
+                        select
+                            .filter
+                            .as_ref()
+                            .is_none_or(|filter| self.json_item_matches_filter(item, filter))
+                    })
+                    .map(|item| self.render_nested_object(item, select))
+                    .collect(),
+            ),
+            JsonValue::Object(_) => self.render_nested_object(value, select),
+            _ => JsonValue::Null,
+        }
+    }
+
+    fn render_nested_object(&self, item: &JsonValue, select: &Select) -> JsonValue {
+        let mut obj = serde_json::Map::new();
+        for requestable in &select.fields {
+            match requestable {
+                Requestable::Field(field) => {
+                    let value = item.get(&field.name).cloned().unwrap_or(JsonValue::Null);
+                    obj.insert(field.output_name().to_string(), value);
+                }
+                Requestable::Select(inner) => {
+                    let value = item.get(&inner.field.name).map_or_else(
+                        || JsonValue::Array(vec![]),
+                        |value| self.render_nested(value, inner),
+                    );
+                    obj.insert(inner.field.output_name().to_string(), value);
+                }
+                Requestable::Aggregate(_)
+                | Requestable::Similarity(_)
+                | Requestable::FullTextSearch(_) => {}
+            }
+        }
+        JsonValue::Object(obj)
     }
 }
