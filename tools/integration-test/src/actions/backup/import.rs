@@ -25,6 +25,10 @@ pub struct ImportBackup {
     /// exported: a file that is not one.
     #[serde(rename = "content", default, skip_serializing_if = "String::is_empty")]
     pub import_content: String,
+    /// Copied from this host path to the backup file before the import, for a
+    /// backup another tool wrote (`tools/go-convert`'s fixtures).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_from: Option<String>,
     /// Read it from a directory that does not exist.
     pub missing_file: bool,
     /// The in-process client pushes the file this many bytes at a time, so
@@ -107,12 +111,23 @@ impl Action for ImportBackup {
 
 impl ImportBackup {
     /// The file the import reads: the backup kept under `file`, first
-    /// overwritten with `content` when the action gives one.
+    /// overwritten with `content`, or copied from `copy_from`, when the action
+    /// gives one. The two say where the file comes from, so one action cannot
+    /// give both.
     fn path(&self, state: &State) -> crate::Result<PathBuf> {
         let path = state.backups.path(&self.file, self.missing_file)?;
+        if !self.import_content.is_empty() && self.copy_from.is_some() {
+            return Err(Failure::unsupported(
+                "backup.import importContent and copyFrom: the file comes from one of them",
+            ));
+        }
         if !self.import_content.is_empty() {
             std::fs::write(&path, &self.import_content)
                 .map_err(|e| Failure::operation(format!("failed to create file: {e}")))?;
+        } else if let Some(source) = &self.copy_from {
+            std::fs::copy(source, &path).map_err(|e| {
+                Failure::operation(format!("failed to copy {source} to the backup file: {e}"))
+            })?;
         }
         Ok(path)
     }

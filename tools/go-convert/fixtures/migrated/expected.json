@@ -1,0 +1,45 @@
+[
+  {
+    "CollectionID": "bafyreig226u7gfueiztcop7pl354rit7qzc7fxn6rdg6a3z3nxoarfursi",
+    "Indexes": [
+      {
+        "Fields": [
+          {
+            "Descending": false,
+            "Name": "vec"
+          }
+        ],
+        "Kind": 1,
+        "KindDescription": {
+          "Algorithm": "HNSW",
+          "Dimensions": 3,
+          "HNSW": {
+            "EfConstruction": 128,
+            "EfSearch": 64,
+            "M": 16
+          },
+          "Metric": "COSINE"
+        },
+        "Name": "Embedding_vec_ASC",
+        "Unique": false
+      }
+    ],
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "Embedding",
+    "VersionID": "bafyreig226u7gfueiztcop7pl354rit7qzc7fxn6rdg6a3z3nxoarfursi"
+  },
+  {
+    "CollectionID": "bafyreibujlltmitpyjl7u66ayu2v5hro6lubfyeugcrkslrj33nginfu34",
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "Note",
+    "PreviousVersion": {
+      "SourceCollectionID": "bafyreibujlltmitpyjl7u66ayu2v5hro6lubfyeugcrkslrj33nginfu34",
+      "Transform": "bafyreiheuoxeopqqzkply7ligo4eqfh6yuths25gqclbllsvmuxkpwnbh4"
+    },
+    "VersionID": "bafyreif7ewznf4jtlugl3tsjan7aiykzkkoctnypror5mpajwx54jpcp3a"
+  }
+]

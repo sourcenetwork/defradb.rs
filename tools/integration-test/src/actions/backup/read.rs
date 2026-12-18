@@ -40,6 +40,10 @@ pub struct ReadBackup {
     /// The backup by the name it was kept under; the default one when empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file: String,
+    /// Copied from this host path to the backup file before it is read, for a
+    /// backup another tool wrote (`tools/go-convert`'s fixtures).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_from: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,6 +67,11 @@ impl Op for ReadBackup {
 
     fn run(&self, state: &State) -> crate::Result<Value> {
         let path = state.backups.path(&self.file, false)?;
+        if let Some(source) = &self.copy_from {
+            std::fs::copy(source, &path).map_err(|e| {
+                Failure::operation(format!("failed to copy {source} to the backup file: {e}"))
+            })?;
+        }
         let bytes = std::fs::read(&path)
             .map_err(|e| Failure::operation(format!("failed to open file: {e}")))?;
         read(&bytes)
