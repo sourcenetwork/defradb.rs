@@ -11,16 +11,14 @@
 \*   - M, which stores field blocks as they arrive, applies them later (the
 \*     merge commits and claims the block's applied key, h/p/), asks a peer
 \*     for the set, and checks a reply;
-\*   - honest peers, which answer with the true set while they keep it; a
-\*     peer keeps the set of every leaf reachable from a member tree it
-\*     keeps, and its own state can move on at any time;
+\*   - honest peers, which answer with the true set; how long a peer keeps
+\*     it, and why M is answered in the end even so, is ViewLeafSetRetention's;
 \*   - one forging peer, which answers with any set it likes.
 \*
 \* What must never happen: M lists h without having applied every block h's
 \* leaf names (a forged set, or a block stored but not yet applied, would let
 \* it claim writes it never merged). And if M comes to hold every block
-\* applied, it eventually lists h, even after every honest peer's own state
-\* has moved on.
+\* applied, it eventually lists h.
 \*
 \* Abstractions. One head h, one member whose leaf differs, one maintainer M.
 \* A set of block names stands for a CID set; SHA-256 is assumed collision
@@ -39,24 +37,20 @@ CONSTANTS
   Honest,      \* the honest peers
   Forger,      \* the forging peer, or "none"
   HashCheck,   \* "On": M checks a reply hashes to the leaf | "Off" (bug): it trusts any reply
-  AppliedCheck,\* "Applied": a block must be applied on M | "Stored" (bug): stored is enough
-  Retention    \* "Reachable": a peer keeps a set while a kept tree reaches its leaf | "Current" (bug): only while it is the peer's own state
+  AppliedCheck \* "Applied": a block must be applied on M | "Stored" (bug): stored is enough
 
 \* h's true set is made of existing blocks, and is not empty.
 ASSUME TrueSet \subseteq Blocks /\ TrueSet # {}
 \* Each switch is one of the values its comment lists.
 ASSUME HashCheck \in {"On", "Off"} /\ AppliedCheck \in {"Applied", "Stored"}
-\* Same for retention.
-ASSUME Retention \in {"Reachable", "Current"}
 
 VARIABLES
   stored,   \* the blocks M has stored
   applied,  \* the blocks M has applied (a merge committed them)
-  keeps,    \* the honest peers that still keep h's set
   reply,    \* a peer's answer waiting for M's check: on, and the set it names
   listed    \* whether M has listed h as a parent
 
-vars == <<stored, applied, keeps, reply, listed>>
+vars == <<stored, applied, reply, listed>>
 
 \* "No reply waiting" (a record, so TLC can compare it with one that is).
 NoReply == [on |-> FALSE, set |-> {}]
@@ -66,8 +60,6 @@ Peers == Honest \cup (IF Forger = "none" THEN {} ELSE {Forger})
 TypeOK ==
   \* M's stored and applied blocks are blocks, and applied ones are stored.
   /\ stored \subseteq Blocks /\ applied \subseteq stored
-  \* The peers keeping the set are honest peers.
-  /\ keeps \subseteq Honest
   \* A reply is a flag and a set of blocks.
   /\ reply \in [on : BOOLEAN, set : SUBSET Blocks]
   \* Listed is a yes or no.
@@ -76,8 +68,6 @@ TypeOK ==
 Init ==
   \* M holds none of h's blocks yet.
   /\ stored = {} /\ applied = {}
-  \* Every honest peer keeps the set: h is current where it was written.
-  /\ keeps = Honest
   \* Nothing is asked or listed yet.
   /\ reply = NoReply /\ listed = FALSE
 
@@ -85,33 +75,24 @@ Init ==
 Store(b) ==
   /\ b \notin stored
   /\ stored' = stored \cup {b}
-  /\ UNCHANGED <<applied, keeps, reply, listed>>
+  /\ UNCHANGED <<applied, reply, listed>>
 
 \* The merge of a stored block commits: it is applied.
 Apply(b) ==
   /\ b \in stored \ applied
   /\ applied' = applied \cup {b}
-  /\ UNCHANGED <<stored, keeps, reply, listed>>
+  /\ UNCHANGED <<stored, reply, listed>>
 
-\* An honest peer's own state moves on. Under "Reachable" it still keeps h's
-\* set, since h is still a head where M is; under the bug it drops it.
-MoveOn(p) ==
-  /\ p \in keeps
-  /\ Retention = "Current"
-  /\ keeps' = keeps \ {p}
-  /\ UNCHANGED <<stored, applied, reply, listed>>
-
-\* M asks peer p for h's set. An honest peer that keeps it answers the true
-\* set; one that does not answers nothing; the forger answers any set.
+\* M asks peer p for h's set. An honest peer answers the true set; the
+\* forger answers any set.
 Ask(p) ==
   /\ ~listed
   /\ reply = NoReply
   /\ p \in Peers
   /\ IF p = Forger
        THEN \E s \in SUBSET Blocks : reply' = [on |-> TRUE, set |-> s]
-       ELSE /\ p \in keeps
-            /\ reply' = [on |-> TRUE, set |-> TrueSet]
-  /\ UNCHANGED <<stored, applied, keeps, listed>>
+       ELSE reply' = [on |-> TRUE, set |-> TrueSet]
+  /\ UNCHANGED <<stored, applied, listed>>
 
 \* M checks a reply: it must hash to h's leaf (be the true set, as SHA-256 is
 \* collision free), and every block in it must be applied (or, under the bug,
@@ -122,16 +103,15 @@ Check ==
          have == IF AppliedCheck = "Applied" THEN applied ELSE stored
      IN listed' = (hashOk /\ reply.set \subseteq have)
   /\ reply' = NoReply
-  /\ UNCHANGED <<stored, applied, keeps>>
+  /\ UNCHANGED <<stored, applied>>
 
 Next ==
   \/ \E b \in Blocks : Store(b) \/ Apply(b)
-  \/ \E p \in Honest : MoveOn(p)
   \/ \E p \in Peers : Ask(p)
   \/ Check
 
-\* M keeps storing and applying h's blocks and checks replies; the forger and
-\* peers moving on are not forced. M asks its peers in turn, so a forger that
+\* M keeps storing and applying h's blocks and checks replies; the forger is
+\* not forced. M asks its peers in turn, so a forger that
 \* answers often cannot crowd out an honest peer: asking each honest peer is
 \* strongly fair (taken if possible again and again, not only continuously).
 Fairness ==
