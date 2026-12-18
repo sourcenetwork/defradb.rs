@@ -3220,7 +3220,6 @@ dependencies = [
  "events",
  "futures",
  "futures-lite",
- "hex",
  "identity",
  "kms",
  "kovan",
@@ -6847,6 +6846,7 @@ version = "0.5.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "chrono",
  "crypto",
  "db",
  "defra-core",

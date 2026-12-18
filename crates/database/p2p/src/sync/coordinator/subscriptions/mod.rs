@@ -25,7 +25,6 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
-use blockstore::Blockstore;
 use futures::{stream, StreamExt};
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
@@ -334,9 +333,8 @@ fn distinct(collection_ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// Subscribe to a collection for sync.

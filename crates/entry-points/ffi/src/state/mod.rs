@@ -32,7 +32,7 @@ pub type FfiDatabase = db::DB;
 pub type FfiBlockstore = DefraBlockstore;
 
 /// Type alias for the merge handler used in FFI.
-pub type FfiMergeHandler = db::merge::DbMergeHandler<FfiBlockstore>;
+pub type FfiMergeHandler = db::merge::DbMergeHandler;
 
 /// Type alias for node handles (opaque to FFI callers).
 pub type NodeHandle = usize;

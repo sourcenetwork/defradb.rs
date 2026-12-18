@@ -1375,7 +1375,6 @@ pub(crate) mod tests {
         assert!(probes.is_empty());
     }
 
-    #[cfg(feature = "pinc")]
     mod pinc_probe {
         use std::future::Future;
         use std::net::{IpAddr, Ipv4Addr, SocketAddr};

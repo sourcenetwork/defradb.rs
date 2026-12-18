@@ -139,10 +139,7 @@ fn trace_admit(
     );
 }
 
-impl<B> SyncManager<B>
-where
-    B: Blockstore + 'static,
-{
+impl SyncManager {
     /// The handler holds its lane slot and the CID guard, so it never waits
     /// for room in the merge loop's channel: a full channel drops the report.
     fn emit_sync_error(&self, cid: &Cid, error: &Error) -> Result<()> {
@@ -505,8 +502,12 @@ where
             self.emit_sync_error(cid, &e)?;
             return Err(e);
         }
-        let walk =
-            find_all_missing_links(self.blockstore.as_ref(), &msg.block, &self.diagnostics).await;
+        let walk = find_all_missing_links(
+            self.blockstore.inner().as_ref(),
+            &msg.block,
+            &self.diagnostics,
+        )
+        .await;
         // A failed walk says nothing about the whole frontier: the root stays
         // eligible for a link it could not enumerate.
         let omitted_links = walk.is_err();

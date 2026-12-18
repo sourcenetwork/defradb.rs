@@ -70,10 +70,12 @@ impl WalkState {
         !self.queue.is_empty() || !self.missing.is_empty() || self.in_flight.is_some()
     }
 
-    async fn run<B>(&mut self, blockstore: &B, budget: Duration, max_nodes: usize) -> Result<()>
-    where
-        B: Blockstore,
-    {
+    async fn run(
+        &mut self,
+        blockstore: &dyn Blockstore,
+        budget: Duration,
+        max_nodes: usize,
+    ) -> Result<()> {
         // Cancellation drops the future, not the cursor. Retry the interrupted read.
         if let Some(cid) = self.in_flight.take() {
             self.queue.push_front(cid);

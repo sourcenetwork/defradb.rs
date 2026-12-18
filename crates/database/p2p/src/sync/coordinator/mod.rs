@@ -10,7 +10,7 @@
 //! ```text
 //! Database Layer
 //!       ↓
-//! SyncCoordinator<B, T>
+//! SyncCoordinator<T>
 //!       ├── Broadcaster<T> (publish updates)
 //!       ├── SyncManager (store blocks, emit events)
 //!       └── Event loop (receive TransportEvents)
@@ -82,7 +82,6 @@ use std::time::Duration;
 use crate::rt::Notify;
 use crate::rt::{mpsc, oneshot};
 use acp::DocumentACP;
-use blockstore::Blockstore;
 use cid::Cid;
 use defra_core::thread_bounds::MaybeSend;
 use futures::future::Shared;
@@ -1199,16 +1198,15 @@ where
 ///
 /// This is the main integration point between the P2P layer and the database.
 /// Generic over `T: P2PTransport` to support different transport backends.
-pub struct SyncCoordinator<B, T>
+pub struct SyncCoordinator<T>
 where
-    B: Blockstore,
     T: P2PTransport,
 {
     /// Runtime services and async coordination primitives.
     pub(super) runtime: SyncRuntime<T>,
 
     /// Sync manager for block storage.
-    pub(super) manager: Arc<SyncManager<B>>,
+    pub(super) manager: Arc<SyncManager>,
 
     /// Access control and peer identity state.
     pub(super) access: Arc<SyncAccessState>,
@@ -1244,9 +1242,8 @@ where
     pub(super) kms_transport: Arc<regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>>,
 }
 
-impl<B, T> Clone for SyncCoordinator<B, T>
+impl<T> Clone for SyncCoordinator<T>
 where
-    B: Blockstore,
     T: P2PTransport,
 {
     fn clone(&self) -> Self {
@@ -1267,9 +1264,8 @@ where
     }
 }
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// Drain one transport event stream through the shared bounded scheduler.

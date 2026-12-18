@@ -60,8 +60,9 @@
 \*     answers up to four ops and 256 KiB, and a receive pump gathers what
 \*     its stream holds into chunks of at most 64 KiB, four of them; it also
 \*     returns the StreamCancel),
-\*     StreamCancel::fire (Fire: the pumps reset the send side and stop the
-\*     receive side, code 7, at once), pump_send (BlockWrite: a write waits on
+\*     StreamCancel::fire (Fire: the pumps stop the receive side, code 7, then
+\*     reset the send side once that stop is sent, so the opener sees the
+\*     stop before the reset), pump_send (BlockWrite: a write waits on
 \*     the opener's window; the cancel races a write in flight),
 \*     finish_outcome (OpenerFinish: only STOP_HANDLED, code 8, lets a
 \*     finish hold);
@@ -364,9 +365,10 @@ Return(s) == /\ handler[s] = "running"
              \* nothing else moves
              /\ UNCHANGED <<writing, spinning, open, revoked, down, edgeOpen, fin, cancel, queued>>
 
-\* StreamCancel::fire, then the abort: the pumps on the endpoint thread
-\* reset the stream at once, with code 7, and an abort is sent to the
-\* handler task. The handler keeps its request and room until it stops.
+\* StreamCancel::fire, then the abort: the pumps on the endpoint thread stop
+\* the upload side with code 7, then reset the send side once that stop is
+\* sent, and an abort is sent to the handler task. The handler keeps its
+\* request and room until it stops.
 \* The stream stays open only if a write the cancel does not race holds it,
 \* or in the old order, where the reset waited for a busy handler to yield.
 Fire(s) == /\ phase' = [phase EXCEPT ![s] = IF Lingers(s) THEN "lingering" ELSE "reset"]

@@ -328,6 +328,12 @@ impl DocFetcher for ScopedFetcher {
         self.inner.transaction_outbox(provider).await
     }
 
+    fn transaction_collection_provider(
+        &self,
+    ) -> Result<Option<Arc<dyn crate::CollectionProvider>>> {
+        self.inner.transaction_collection_provider()
+    }
+
     async fn transaction_collection(
         &self,
         name: &str,

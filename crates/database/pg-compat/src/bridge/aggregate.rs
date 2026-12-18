@@ -5,8 +5,11 @@ use sqlparser::ast::{
 
 use crate::error::PgCompatError;
 
-use super::expr::{expr_to_field_name, translate_where};
-use super::{extract_table_name, AggFunc, AggregateExpr, HavingOp, HavingPredicate, SqlStatement};
+use super::expr::{expr_to_field_name, peel_nested, translate_where};
+use super::{
+    extract_table_name, AggFunc, AggregateExpr, FieldTypeMap, HavingOp, HavingPredicate,
+    SqlStatement,
+};
 
 pub(super) fn is_aggregate_query(select: &sqlparser::ast::Select) -> bool {
     select.projection.iter().any(|item| match item {
@@ -25,6 +28,7 @@ pub(super) fn has_group_by(select: &sqlparser::ast::Select) -> bool {
 pub(super) fn translate_aggregate(
     select: &sqlparser::ast::Select,
     _query: &sqlparser::ast::Query,
+    types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
     let table_name = if select.from.is_empty() {
         return Err(PgCompatError::UnsupportedSql(
@@ -58,7 +62,11 @@ pub(super) fn translate_aggregate(
         ));
     }
 
-    let filter = select.selection.as_ref().map(translate_where).transpose()?;
+    let filter = select
+        .selection
+        .as_ref()
+        .map(|sel| translate_where(sel, types))
+        .transpose()?;
 
     Ok(SqlStatement::Aggregate {
         table_name,
@@ -70,6 +78,7 @@ pub(super) fn translate_aggregate(
 pub(super) fn translate_group_by(
     select: &sqlparser::ast::Select,
     _query: &sqlparser::ast::Query,
+    types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
     let table_name = if select.from.is_empty() {
         return Err(PgCompatError::UnsupportedSql(
@@ -119,7 +128,11 @@ pub(super) fn translate_group_by(
         }
     }
 
-    let filter = select.selection.as_ref().map(translate_where).transpose()?;
+    let filter = select
+        .selection
+        .as_ref()
+        .map(|sel| translate_where(sel, types))
+        .transpose()?;
 
     let having_filter = select
         .having
@@ -185,13 +198,6 @@ fn aggregate_expr(func: AggFunc, field: Option<String>, distinct: bool) -> Aggre
         alias,
         distinct,
     }
-}
-
-fn peel_nested(mut expr: &Expr) -> &Expr {
-    while let Expr::Nested(inner) = expr {
-        expr = inner;
-    }
-    expr
 }
 
 // Unlike the legacy aggregate parser, this only accepts AST shapes that the
