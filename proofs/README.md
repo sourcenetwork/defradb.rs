@@ -344,6 +344,21 @@ reconnect, or honor the stepped-back deadline.
 `RetrySchedule.Delivery` proves the restart's arithmetic in Lean. Time is
 abstract and which marker a bounded pass reaches first is out of scope.
 
+## Pinc dependency
+
+DefraDB's pinc transport pins `pinc` 0.1.0. Its handshake, hybrid identity and
+record proofs live upstream rather than being copied here:
+[`Handshake.tla`](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/Handshake.tla)
+with `Handshake_xbroken.cfg`, `Handshake_pskleak.cfg` and
+`Handshake_bothbroken.cfg`, [`TraceHandshake.tla`](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/TraceHandshake.tla),
+[`CryptoIdentity.tla`](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/CryptoIdentity.tla),
+and [`HandshakeHybrid.lean`](https://github.com/sourcenetwork/pinc/blob/master/proofs/lean/Pinc/HandshakeHybrid.lean).
+`PincHybridIdentity.tla` and `PincHybridIdentity.lean` therefore model
+DefraDB's checks around `pinc_crypto::verify_node` and `NodeId::matches`: exact
+lengths, mismatch-first binding, both hybrid signature halves, the `04.` plus
+64-hex node-id text, and legacy local-link/proof acceptance. Cryptographic
+primitive soundness and the pinned pinc handshake remain upstream boundaries.
+
 The adapter-owned `Ssi.tla` and `SsiRange.tla` families and their eight TLC
 configurations are retired. They modeled the removed `ConflictTracker`, including
 its old document-scan carve-out. The real point-read write-skew regression remains

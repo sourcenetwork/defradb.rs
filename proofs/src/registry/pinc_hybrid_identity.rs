@@ -20,7 +20,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         // key must bind to that same id. The
         // hybrid seed, and so the peer id, is a function of the stored seed.
         family: "Pinc hybrid peer identity",
-        name: "INV_NoSingleHalfAuthentication / INV_StableIdentity: one valid half, a missing source key, or a key for another node cannot authenticate a hybrid origin; a legacy origin uses Ed25519; one stored seed names one hybrid identity",
+        name: "INV_NoSingleHalfAuthentication / INV_NodeIdEncoding / INV_StableIdentity: acceptance follows modeled key lengths, mismatch-first NodeId::matches and both signature halves; hybrid node ids are `04.` plus 64 hex chars; a legacy origin uses its Ed25519 key; one stored seed names one hybrid identity",
         axis: Tla,
         anchor: "crates/database/pinc/src/identity.rs PincIdentity::from_ed_seed, hybrid_seed, peer_id_from_seed; crates/database/pinc/src/serve.rs verify_signed_sender; crates/database/pinc/src/topics.rs authenticate_origin, verify_origin; crates/database/pinc/src/local_link/proof.rs Handshake::check",
         model_ref: "MC_PincHybridIdentity_{Green,Red_NoEd,Red_NoMlDsa,Red_NoKeyPresent,Red_NoKeyBinding,Red_NoLegacyBinding}.cfg",
@@ -33,7 +33,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         // acceptance needs the Ed25519 half and any carried key's binding;
         // migration is deterministic.
         family: "Pinc hybrid peer identity",
-        name: "invalid_ed25519_half_is_refused / invalid_ml_dsa_65_half_is_refused / missing_hybrid_public_key_is_refused / mismatched_hybrid_public_key_is_refused / mismatched_legacy_public_key_is_refused / legacy_origin_without_key_still_verifies / legacy_origin_uses_ed25519_half / same_seed_same_identity",
+        name: "hybrid_node_id_encoding / legacy_node_id_encoding / mismatch_is_checked_before_length / invalid_ed25519_half_is_refused / invalid_ml_dsa_65_half_is_refused / missing_hybrid_public_key_is_refused / mismatched_hybrid_public_key_is_refused / mismatched_legacy_public_key_is_refused / legacy_origin_without_key_still_verifies / same_seed_same_identity",
         axis: Lean,
         anchor: "crates/database/pinc/src/identity.rs PincIdentity::from_ed_seed, hybrid_seed, peer_id_from_seed; crates/database/pinc/src/serve.rs verify_signed_sender; crates/database/pinc/src/local_link/proof.rs Handshake::check",
         model_ref: "PincHybridIdentity (lake build)",

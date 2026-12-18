@@ -251,4 +251,61 @@ theorem readSealed_short (rest : List Nat) (h : rest.length < aeadSize + macSize
   -- The version passes; the length check refuses.
   simp [readSealed, h]
 
+-- `ReplyOpener::open` is the same version-led read as `readSealed`.
+def openReply : List Nat → Except Refusal Sealed := readSealed
+
+-- Promise: `ReplyOpener::open` refuses another version byte before inspecting
+-- the body length or authentication tag.
+theorem openReply_otherVersion (v : Nat) (rest : List Nat) (hv : v ≠ version) :
+    openReply (v :: rest) = .error .unsupported := by
+  -- Unfold the alias and apply the version check.
+  exact readSealed_otherVersion v rest hv
+
+-- Promise: `ReplyOpener::open` refuses a version 2 value shorter than the
+-- nonce, tag and HMAC it always expects.
+theorem openReply_short (rest : List Nat) (h : rest.length < aeadSize + macSize) :
+    openReply (version :: rest) = .error .truncated := by
+  exact readSealed_short rest h
+
+-- The ordered inputs to HKDF's expand: domain separator, recipient key,
+-- encapsulation and decapsulation context. `derive_keys` feeds each component
+-- separately through `expand_multi_info`, so changing the context changes the
+-- label even when the shared secret and both wire values stay the same.
+def keyLabel (domain recipient encapsulation context : String) : List String :=
+  [domain, recipient, encapsulation, context]
+
+-- Promise: two decapsulations with different responder contexts derive
+-- different key labels, so a reply bound to one peer cannot open under another.
+theorem derive_keys_context_separation
+    (domain recipient encapsulation first second : String)
+    (different : first ≠ second) :
+    keyLabel domain recipient encapsulation first ≠
+      keyLabel domain recipient encapsulation second := by
+  -- Reduce list equality to equality of the four components; the last differs.
+  intro same
+  simp [keyLabel] at same
+  exact different same
+
+-- Promise: changing the recipient key also changes the derived label.
+theorem derive_keys_recipient_separation
+    (domain first second encapsulation context : String)
+    (different : first ≠ second) :
+    keyLabel domain first encapsulation context ≠
+      keyLabel domain second encapsulation context := by
+  -- The second component differs, so the labels cannot match.
+  intro same
+  simp [keyLabel] at same
+  exact different same
+
+-- Promise: changing the encapsulation also changes the derived label.
+theorem derive_keys_encapsulation_separation
+    (domain recipient first second context : String)
+    (different : first ≠ second) :
+    keyLabel domain recipient first context ≠
+      keyLabel domain recipient second context := by
+  -- The third component carries the encapsulation.
+  intro same
+  simp [keyLabel] at same
+  exact different same
+
 end HybridKmsEnvelope
