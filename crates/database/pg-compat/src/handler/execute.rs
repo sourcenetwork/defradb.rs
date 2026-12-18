@@ -16,8 +16,7 @@ use crate::bridge::{
 use crate::encode;
 use crate::metadata::{IndexInfo, PrimaryKeyInfo};
 
-use super::auth;
-use super::{pg_error, DefraQueryHandler, TXN_ID_KEY};
+use super::{auth, cascade, pg_error, DefraQueryHandler, TXN_ID_KEY};
 
 impl DefraQueryHandler {
     /// Translate SQL, execute, and return a single Response.
@@ -56,16 +55,45 @@ impl DefraQueryHandler {
                 graphql,
                 table_name,
                 mutation_name,
-                kind: MutationKind::Delete { arguments },
-            } if self
-                .ddl_metadata
-                .peek(|meta| !meta.cascade_children_of(&table_name).is_empty()) =>
-            {
+                kind:
+                    MutationKind::Delete {
+                        selector,
+                        returning,
+                    },
+            } => {
+                // Keep the same foreign keys from dispatch through discovery.
+                // Do not hold an Atom guard across database awaits.
+                let references = self.ddl_metadata.peek(|meta| {
+                    let edges = meta.foreign_keys.iter().filter(|fk| fk.on_delete_cascade);
+                    edges
+                        .clone()
+                        .any(|fk| fk.to_table == table_name)
+                        .then(|| edges.cloned().collect())
+                });
+                let Some(references) = references else {
+                    return self
+                        .handle_mutation_single(
+                            &graphql,
+                            &table_name,
+                            &mutation_name,
+                            MutationKind::Delete {
+                                selector,
+                                returning,
+                            },
+                            txn_id.as_deref(),
+                            caller.as_ref(),
+                        )
+                        .await;
+                };
                 self.handle_delete_with_cascade(
                     &graphql,
-                    table_name,
-                    &mutation_name,
-                    arguments,
+                    cascade::RootDelete {
+                        table_name,
+                        references,
+                        mutation_name,
+                        selector,
+                        returning,
+                    },
                     txn_id.as_deref(),
                     caller.as_ref(),
                 )

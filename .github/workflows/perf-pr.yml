@@ -12,7 +12,7 @@ name: Performance (pull request)
 # `workflow_dispatch`, which can be pointed at any branch.
 on:
   pull_request:
-    # labeled: a ci: label makes the pull request more than a single one, and its
+    # labeled: ci:full makes the pull request more than a single one, and its
     # suite has to come back without waiting for the next push.
     types: [opened, synchronize, reopened, labeled]
 
@@ -20,10 +20,10 @@ permissions:
   contents: read
 
 concurrency:
-  # A label that is not a ci: one measures nothing again, so it gets a group of its
+  # A label other than ci:full measures nothing again, so it gets a group of its
   # own: in the run's group it would cancel the measurement in flight and, having
   # nothing to run, leave the head unmeasured until the next push.
-  group: perf-pr-${{ github.ref }}${{ github.event.action == 'labeled' && !startsWith(github.event.label.name, 'ci:') && '-label' || '' }}
+  group: perf-pr-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci:full' && '-label' || '' }}
   cancel-in-progress: true
 
 env:
@@ -54,18 +54,20 @@ jobs:
         with:
           script: |
             const pr = context.payload.pull_request;
-            // Only a ci: label changes whether this runs: any other label leaves
-            // the pull request as it was, and nothing is measured again for it.
+            // Only ci:full changes whether this runs: any other label, a ci:<job>
+            // one included, leaves the pull request as it was, and nothing is
+            // measured again for it.
             const labelled = context.payload.action === 'labeled' && context.payload.label.name;
-            if (labelled && !labelled.startsWith('ci:')) {
+            if (labelled && labelled !== 'ci:full') {
               core.info(`#${pr.number}: ${context.payload.action} ${labelled}, which measures nothing again`);
               core.setOutput('run', 'false');
               core.setOutput('base', pr.base.sha);
               return;
             }
-            // A pull request without a ci: label runs no suite (ci.yml's
-            // `single`) and is not measured: perf.yml measures main once it lands.
-            const single = !pr.labels.some((l) => l.name.startsWith('ci:'));
+            // A pull request without ci:full runs no suite (ci.yml's `single`) and is
+            // not measured: perf.yml measures main once it lands. A ci:<job> label
+            // runs that CI job alone and measures nothing.
+            const single = !pr.labels.some((l) => l.name === 'ci:full');
             if (single) {
               core.info(`#${pr.number}: a single pull request, not measured here`);
               core.setOutput('run', 'false');

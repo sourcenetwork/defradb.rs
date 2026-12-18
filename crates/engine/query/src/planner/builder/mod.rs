@@ -81,6 +81,8 @@ pub struct Planner {
     pub(super) fetcher: Option<Arc<dyn DocFetcher>>,
     /// Cut hashes shared by the query runners of this node.
     pub(super) chunk_cuts: Option<Arc<crate::plan::ChunkCutCache>>,
+    /// The `@chunk` cutters of this node. The default holds the text cutter alone.
+    pub(super) cutters: chunk_split::split::Cutters,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
     /// Optional ACP for permission filtering in plans
@@ -139,6 +141,7 @@ impl Planner {
             collections_by_id,
             fetcher: None,
             chunk_cuts: None,
+            cutters: Default::default(),
             lens_store: None,
             acp: None,
             acp_registration_projection: None,
@@ -164,6 +167,11 @@ impl Planner {
 
     pub(crate) fn with_chunk_cut_cache(mut self, cuts: Arc<crate::plan::ChunkCutCache>) -> Self {
         self.chunk_cuts = Some(cuts);
+        self
+    }
+
+    pub(crate) fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        self.cutters = cutters;
         self
     }
 
@@ -246,19 +254,13 @@ impl Planner {
     }
 
     pub(super) fn acp_read(&self, collection: &CollectionVersion) -> Option<crate::plan::AcpRead> {
-        match (&self.acp, &collection.policy) {
-            (Some(acp), Some(policy)) => Some(crate::plan::AcpRead {
-                acp: acp.clone(),
-                identity: acp::Identity::from(self.identity_did.clone()),
-                dac_bypass: self.dac_bypass,
-                strict: self.strict_access,
-                policy_id: policy.id.clone(),
-                resource_name: policy.resource_name.clone(),
-                collection_id: collection.collection_id.clone(),
-                is_branchable: collection.is_branchable,
-            }),
-            _ => None,
-        }
+        crate::plan::AcpRead::bind(
+            self.acp.as_ref()?,
+            self.identity_did.clone(),
+            self.dac_bypass,
+            self.strict_access,
+            collection,
+        )
     }
 
     pub(super) fn app_read(
