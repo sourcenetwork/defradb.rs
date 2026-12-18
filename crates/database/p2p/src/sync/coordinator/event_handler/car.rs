@@ -29,10 +29,10 @@ fn sample_cids(cids: &[Cid]) -> Vec<String> {
     cids.iter().take(4).map(ToString::to_string).collect()
 }
 
-async fn sample_cid_presence<B>(blockstore: &B, cids: &[Cid]) -> Vec<(String, Option<bool>)>
-where
-    B: Blockstore,
-{
+async fn sample_cid_presence(
+    blockstore: &dyn Blockstore,
+    cids: &[Cid],
+) -> Vec<(String, Option<bool>)> {
     let mut presence = Vec::with_capacity(cids.len().min(4));
     for cid in cids.iter().take(4) {
         presence.push((cid.to_string(), blockstore.has(cid).await.ok()));
@@ -40,9 +40,8 @@ where
     presence
 }
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// Handle an inbound CAR fetch request: collect the DAG and send CARv1 response.
@@ -78,14 +77,18 @@ where
         let response_roots = request.response_roots();
         let collected = if request.recursive {
             collect_missing_region(
-                self.manager.blockstore().as_ref(),
+                self.manager.blockstore().inner().as_ref(),
                 &response_roots,
                 &request.have_cids,
                 request.max_depth,
             )
             .await?
         } else {
-            collect_exact_blocks(self.manager.blockstore().as_ref(), &request.wanted_cids).await?
+            collect_exact_blocks(
+                self.manager.blockstore().inner().as_ref(),
+                &request.wanted_cids,
+            )
+            .await?
         };
         let truncated = collected.truncated();
         let collected_count = collected.blocks.len();
@@ -132,9 +135,11 @@ where
                     "CAR handler: no blocks found for request"
                 );
             } else {
-                let requested_presence =
-                    sample_cid_presence(self.manager.blockstore().as_ref(), &request.wanted_cids)
-                        .await;
+                let requested_presence = sample_cid_presence(
+                    self.manager.blockstore().inner().as_ref(),
+                    &request.wanted_cids,
+                )
+                .await;
                 tracing::warn!(
                     root_cid = %request.root_cid,
                     peer_id = %peer_id,
@@ -221,7 +226,7 @@ where
             match self
                 .rooted_authorization
                 .walk(
-                    self.manager.blockstore().as_ref(),
+                    self.manager.blockstore().inner().as_ref(),
                     *root_cid,
                     blocks
                         .blocks
@@ -633,7 +638,7 @@ where
         let walk = match self.manager.blockstore().get(root_cid).await {
             Ok(Some(data)) => {
                 crate::sync::manager::links::find_all_missing_links(
-                    self.manager.blockstore().as_ref(),
+                    self.manager.blockstore().inner().as_ref(),
                     &data,
                     &self.manager.diagnostics,
                 )

@@ -8,6 +8,8 @@
 
 use std::sync::Arc;
 
+use blockstore::Blockstore as _;
+
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::Block;
@@ -126,10 +128,7 @@ enum LateChunkRead {
     Encrypted,
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Replaces a late old-generation chunk create block on arrival under the
     /// active embedding generation, committing the active-generation chunk and
     /// marking the old-generation composite CID merged without storing it.

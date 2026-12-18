@@ -259,10 +259,7 @@ async fn cleanup(
     Ok(more)
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     pub(super) async fn composite_was_applied(
         systemstore: &NamespaceView,
         headstore: &NamespaceView,

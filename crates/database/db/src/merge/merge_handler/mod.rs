@@ -58,6 +58,7 @@ use rapidhash::{RapidHashMap, RapidHashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+use blockstore::{Blockstore, DynBlockstore};
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::{
@@ -116,14 +117,11 @@ pub fn cid_set() -> CidSet {
 ///
 /// This handler decodes IPLD blocks, extracts CRDT deltas, and applies
 /// them to the database using the appropriate CRDT type.
-pub struct DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+pub struct DbMergeHandler {
     /// Reference to the database for creating transactions.
     pub(crate) db: Arc<DB>,
     /// Reference to the blockstore for loading linked blocks.
-    pub(crate) blockstore: Arc<B>,
+    pub(crate) blockstore: Arc<DynBlockstore>,
     /// Shared parent-chain depth policy for identity and merge traversals.
     max_merge_depth: usize,
     history_mode: bool,
@@ -194,10 +192,7 @@ where
         Arc<regolith::sync::OnceCell<Arc<dyn crate::merge::governance::RedrivenMergeSink>>>,
 }
 
-impl<B> Clone for DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl Clone for DbMergeHandler {
     fn clone(&self) -> Self {
         Self {
             db: Arc::clone(&self.db),
@@ -227,10 +222,7 @@ where
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// The bytes of `cid`, from the field blocks a collection walk already
     /// judged when it judged this one, so a second read cannot fail a link
     /// that passed.
@@ -404,15 +396,33 @@ where
     }
 
     /// Create a new database merge handler.
-    pub fn new(db: Arc<DB>, blockstore: Arc<B>) -> Self {
+    pub fn new<B>(db: Arc<DB>, blockstore: Arc<B>) -> Self
+    where
+        B: Blockstore + 'static,
+    {
         Self::new_with_max_merge_depth(db, blockstore, DEFAULT_MAX_MERGE_DEPTH)
     }
 
     /// Create a merge handler with an explicit parent-chain depth limit.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub fn new_with_max_merge_depth(
+    pub fn new_with_max_merge_depth<B>(
         db: Arc<DB>,
         blockstore: Arc<B>,
+        max_merge_depth: usize,
+    ) -> Self
+    where
+        B: Blockstore + 'static,
+    {
+        Self::new_with_max_merge_depth_erased(
+            db,
+            DynBlockstore::into_dyn_arc(blockstore),
+            max_merge_depth,
+        )
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn new_with_max_merge_depth_erased(
+        db: Arc<DB>,
+        blockstore: Arc<DynBlockstore>,
         max_merge_depth: usize,
     ) -> Self {
         Self {
@@ -545,7 +555,7 @@ where
     }
 
     /// Get reference to blockstore.
-    pub fn blockstore(&self) -> &Arc<B> {
+    pub fn blockstore(&self) -> &Arc<DynBlockstore> {
         &self.blockstore
     }
 }

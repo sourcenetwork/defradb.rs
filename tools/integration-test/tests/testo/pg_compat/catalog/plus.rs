@@ -195,13 +195,66 @@ impl Session for SignedText {
             "+1",
         )
         .await?;
+        sql(
+            &mut client,
+            "INSERT INTO Contacts (n, score, label) VALUES (7, 3.5, 'seven')",
+        )
+        .await?;
+        for query in [
+            "SELECT label FROM Contacts WHERE n = '007'",
+            "SELECT label FROM Contacts WHERE score = '3.50'",
+        ] {
+            assert_eq!(sql(&mut client, query).await?, ["seven"], "{query}");
+        }
+        for (predicate, reason) in [
+            ("n = 'Alice'", "invalid integer: Alice"),
+            (
+                "n = '9223372036854775808'",
+                "invalid integer: 9223372036854775808",
+            ),
+            (
+                "n = -'-9223372036854775808'",
+                "integer overflow negating -9223372036854775808",
+            ),
+            ("score = 'NaN'", "invalid float: NaN"),
+            ("score = '1e999'", "invalid float: 1e999"),
+            ("score = 'abc'", "invalid float: abc"),
+        ] {
+            let query = format!("SELECT label FROM Contacts WHERE {predicate}");
+            let Err(WireError::Server(body)) = sql(&mut client, &query).await else {
+                panic!("accepted {query}");
+            };
+            assert_server_error(
+                &body,
+                "42601",
+                &format!("unsupported SQL: {reason}"),
+                &query,
+            );
+        }
+        sql(
+            &mut client,
+            "CREATE TABLE Flags (active BOOLEAN, label TEXT)",
+        )
+        .await?;
+        sql(
+            &mut client,
+            "INSERT INTO Flags (active, label) VALUES (true, 'on'), (false, 'off')",
+        )
+        .await?;
+        for (text, expected) in [("TRUE", "on"), ("FaLsE", "off")] {
+            let query = format!("SELECT label FROM Flags WHERE active = '{text}'");
+            assert_eq!(sql(&mut client, &query).await?, [expected], "{query}");
+        }
         Ok((integer, float, phone, limited, all))
     }
 }
 
-#[mantra_macros::req_test("defra.pg_compat.signed_literals")]
 #[test]
-#[mantra_macros::req_test("defra.pg_compat.parameters", "defra.pg_compat.cascade.parents")]
+#[mantra_macros::req_test(
+    "defra.pg_compat.signed_literals",
+    "defra.pg_compat.parameters",
+    "defra.pg_compat.cascade.parents"
+)]
 fn prepared_plus_follows_the_column() {
     testo::action::execute::<State, SignedText, SignedText>(
         State::default(),

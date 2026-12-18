@@ -23,10 +23,7 @@ const MAX_LEVEL: usize = 128;
 /// has its whole closure held. A provider that has not seen this node's
 /// newest updates still finds a block both hold; the doubling gaps bound what
 /// it sends again to about the depth this node diverged by.
-pub(crate) async fn haves_from_heads<B>(blockstore: &B, heads: Vec<Cid>) -> Vec<Cid>
-where
-    B: Blockstore,
-{
+pub(crate) async fn haves_from_heads(blockstore: &dyn Blockstore, heads: Vec<Cid>) -> Vec<Cid> {
     let mut haves = Vec::with_capacity(MAX_HAVE_CIDS);
     let mut seen = RapidHashSet::with_capacity(MAX_HAVE_CIDS);
     let mut level_cids = heads;
@@ -58,9 +55,8 @@ where
     haves
 }
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     /// The have list for a fetch of `doc_id`; empty when this node holds none
@@ -75,7 +71,7 @@ where
             .get_document_heads(doc_id)
             .await
             .unwrap_or_default();
-        haves_from_heads(self.manager.blockstore().as_ref(), heads).await
+        haves_from_heads(self.manager.blockstore().inner().as_ref(), heads).await
     }
 }
 

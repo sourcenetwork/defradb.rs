@@ -1,8 +1,7 @@
+use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta};
 use defra_core::merge::MergeBlock;
-#[cfg(not(target_arch = "wasm32"))]
-use defra_core::thread_bounds::MaybeSendSync;
 use std::future::Future;
 
 use crate::merge::merge_handler::{DbMergeHandler, MergeError};
@@ -12,10 +11,7 @@ use crate::merge::merge_handler::{DbMergeHandler, MergeError};
 /// enumeration of the unmerged set plus a bounded number of verdicts.
 pub const SWEEP_BUDGET: usize = 256;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl DbMergeHandler {
     /// One bounded pass over the composites of governed collections that this
     /// node holds unmerged, re-driving each through the normal verifying merge
     /// path. Returns how many were enqueued.
@@ -146,13 +142,11 @@ pub const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6
 /// interval to re-judge what it deferred before it stopped. The interval is a
 /// timer of the worker pool's deadline queue; [`start_governance_sweep`] runs
 /// the whole sweep there.
-pub async fn run_governance_sweep<B>(
-    handler: std::sync::Arc<DbMergeHandler<B>>,
+pub async fn run_governance_sweep(
+    handler: std::sync::Arc<DbMergeHandler>,
     interval: std::time::Duration,
     shutdown: p2p::sync::SyncShutdownHandle,
-) where
-    B: blockstore::Blockstore + 'static,
-{
+) {
     loop {
         if shutdown.is_shutting_down() {
             return;
@@ -190,14 +184,11 @@ pub async fn run_governance_sweep<B>(
 /// Starts [`run_governance_sweep`] in the background on the database's worker
 /// pool. It ends at `shutdown`, when aborted, or when its worker stops.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn start_governance_sweep<B>(
-    handler: std::sync::Arc<DbMergeHandler<B>>,
+pub fn start_governance_sweep(
+    handler: std::sync::Arc<DbMergeHandler>,
     interval: std::time::Duration,
     shutdown: p2p::sync::SyncShutdownHandle,
-) -> crate::Background
-where
-    B: blockstore::Blockstore + MaybeSendSync + 'static,
-{
+) -> crate::Background {
     let pool = handler.db.pool().cloned();
     workers::spawn_background(pool.as_ref(), "db::governance_sweep", move || {
         run_governance_sweep(handler, interval, shutdown)

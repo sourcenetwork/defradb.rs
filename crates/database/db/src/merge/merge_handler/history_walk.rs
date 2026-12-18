@@ -1,10 +1,7 @@
 use super::*;
 use crate::merge::replica::ReplicaStep;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn history_page(
         &self,
