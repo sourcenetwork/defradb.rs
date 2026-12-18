@@ -1,17 +1,14 @@
 //! Backup endpoint handlers.
 //!
-//! These handlers provide HTTP access to database backup operations:
-//! - Export database to JSON
-//! - Import database from JSON
-//!
-//! The core serves both only in development mode, and checks the caller's
-//! node permission after that: `DocumentRead` for export, `DocumentUpdate`
-//! for import. The handlers keep their body checks in front, so a malformed
-//! import is a 400 rather than the core's 403.
-//!
-//! Note: Export uses POST method with JSON body to match Go DefraDB behavior.
-//! Go DefraDB writes to a file path specified in the request; this implementation
-//! returns the data in the response body for HTTP-native usage.
+//! - Export: a block backup (`defra.backup.car.export`), streamed as the
+//!   response body as the core writes it. The core authorizes the export
+//!   and checks its documents before the first byte, so every refusal is an
+//!   ordinary error response with no body; a failure after that ends the
+//!   body without a trailer.
+//! - Import: a JSON backup, which the core serves only in development mode
+//!   and with the `DocumentUpdate` node permission. The handler keeps its
+//!   body checks in front, so a malformed import is a 400 rather than the
+//!   core's 403.
 
 use axum::{
     body::{Body, Bytes},
@@ -20,6 +17,7 @@ use axum::{
     response::Response,
     Json,
 };
+use futures::StreamExt;
 use serde::Deserialize;
 
 use crate::error::HttpError;
@@ -31,23 +29,49 @@ use crate::validation::validate_collection_name;
 /// Maximum number of collections that can be specified in export request.
 const MAX_EXPORT_COLLECTIONS: usize = 100;
 
-/// Request body for export (Go-compatible format).
+/// The content type of a backup file: a zstd-compressed CAR.
+const BACKUP_CONTENT_TYPE: &str = "application/vnd.ipld.car+zstd";
+
+/// Request body for export.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExportRequest {
     /// Collections to export (if empty, exports all).
     #[serde(default)]
     pub collections: Vec<String>,
-    /// Whether to pretty-print the JSON output.
-    #[serde(default)]
-    pub pretty: bool,
-    /// Format for export (only "json" is supported).
+    /// Write encryption keys in plaintext.
+    #[serde(default, rename = "includeKeys")]
+    pub include_keys: bool,
+    /// Go's export format (`json` or `pretty`): only a block backup (`car`,
+    /// or no format, as FFI reads an empty one) is written here.
     #[serde(default)]
     pub format: Option<String>,
-    /// Filepath (Go-compatible, but not supported - see note below).
-    /// Go DefraDB writes to this file path. This implementation returns
-    /// data in the response body instead.
+    /// Go's file to write on the server: here the file is the response body,
+    /// so a request naming one is refused, whatever its format.
     #[serde(default)]
     pub filepath: Option<String>,
+}
+
+impl ExportRequest {
+    /// Why the request is not one for a block backup in the response body:
+    /// a format other than `car` (refused as FFI refuses it), or a file to
+    /// write, which with no format is a request for Go's default, JSON.
+    fn refusal(&self) -> Option<String> {
+        let format = self
+            .format
+            .as_deref()
+            .filter(|format| !format.is_empty())
+            .map(str::to_lowercase);
+        match (format, &self.filepath) {
+            (Some(format), _) if format != "car" => {
+                Some(format!("unsupported export format: {format}"))
+            }
+            (None, Some(_)) => Some("unsupported export format: json".to_owned()),
+            (Some(_), Some(_)) => Some(
+                "unsupported export option: filepath (the backup is the response body)".to_owned(),
+            ),
+            _ => None,
+        }
+    }
 }
 
 /// Request body for Go-compatible import.
@@ -58,24 +82,17 @@ pub struct GoImportRequest {
     pub filepath: Option<String>,
 }
 
-/// Export the database.
+/// Export a block backup.
 ///
 /// POST /api/v0/backup/export
 ///
-/// Accepts JSON body with export configuration (Go-compatible format):
 /// ```json
-/// {
-///   "collections": ["Users", "Posts"],
-///   "pretty": true,
-///   "format": "json"
-/// }
+/// { "collections": ["Users", "Posts"], "includeKeys": false }
 /// ```
 ///
-/// Note: Go DefraDB also accepts a "filepath" field and writes to disk.
-/// This implementation ignores filepath and returns the data in the response body instead.
-///
-/// Requires `DocumentRead` permission when NAC is enabled, checked by the
-/// core after its development check.
+/// The response body is the backup file. With node access control the
+/// caller needs `backup-export`; without it only a node in development mode
+/// exports.
 pub async fn export(
     State(state): State<AppState>,
     identity: ExtractIdentity,
@@ -83,50 +100,35 @@ pub async fn export(
 ) -> crate::Result<Response> {
     let client = state.require_backup()?;
 
-    // Log warning if filepath was provided (Go-compatibility note)
-    if let Some(ref filepath) = request.filepath {
-        tracing::warn!(
-            filepath = %filepath,
-            "filepath parameter ignored - export data returned in response body instead of file"
-        );
+    if let Some(refusal) = request.refusal() {
+        return Err(HttpError::BadRequest(refusal));
     }
-
-    // Validate format if specified (only "json" is supported)
-    if let Some(ref format) = request.format {
-        if !format.eq_ignore_ascii_case("json") {
-            return Err(HttpError::BadRequest(format!(
-                "unsupported export format '{}': only 'json' is supported",
-                format
-            )));
-        }
-    }
-
-    // Validate collection count limit
     if request.collections.len() > MAX_EXPORT_COLLECTIONS {
         return Err(HttpError::BadRequest(format!(
             "too many collections specified (max: {})",
             MAX_EXPORT_COLLECTIONS
         )));
     }
-
-    // Validate collection names if provided
     for col in &request.collections {
         validate_collection_name(col)?;
     }
 
-    let data = client
-        .export_backup(&identity.context(), &request.collections, request.pretty)
-        .await?;
+    let options = db::backup::ExportOptions {
+        collections: request.collections,
+        include_keys: request.include_keys,
+    };
+    let stream = client.export_backup(&identity.context(), options).await?;
+    let body = stream.into_chunks().map(|chunk| {
+        chunk
+            .map(Bytes::from)
+            .map_err(|error| std::io::Error::other(error.to_string()))
+    });
 
-    // Return as JSON with appropriate content type
-    // Go returns empty body (writes to file), but we return data in response
-    let response = Response::builder()
+    Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(data))
-        .map_err(|e| HttpError::Internal(e.to_string()))?;
-
-    Ok(response)
+        .header(header::CONTENT_TYPE, BACKUP_CONTENT_TYPE)
+        .body(Body::from_stream(body))
+        .map_err(|e| HttpError::Internal(e.to_string()))
 }
 
 /// Import the database.
@@ -220,26 +222,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_export_request_empty() {
+    fn an_export_request_reads_its_collections_and_include_keys() {
+        let json = r#"{"collections": ["Users", "Posts"], "includeKeys": true}"#;
+        let request: ExportRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(request.collections, ["Users", "Posts"]);
+        assert!(request.include_keys);
+    }
+
+    #[test]
+    fn an_empty_export_request_covers_everything_without_keys() {
         let request: ExportRequest = serde_json::from_str("{}").unwrap();
         assert!(request.collections.is_empty());
-        assert!(!request.pretty);
-        assert!(request.format.is_none());
-    }
-
-    #[test]
-    fn test_export_request_with_collections() {
-        let json = r#"{"collections": ["Users", "Posts"], "pretty": true}"#;
-        let request: ExportRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(request.collections.len(), 2);
-        assert!(request.pretty);
-    }
-
-    #[test]
-    fn test_export_request_with_format() {
-        let json = r#"{"collections": ["Users"], "format": "json"}"#;
-        let request: ExportRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(request.format, Some("json".to_string()));
+        assert!(!request.include_keys);
     }
 }
 

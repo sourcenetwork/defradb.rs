@@ -138,6 +138,9 @@ pub struct NodeSpec {
     /// The gate explicit commits pass before they begin, for a real-node
     /// scenario that holds a commit past its HTTP bound.
     pub commit_gate: Option<Arc<crate::commit_gate::TestCommitGate>>,
+    /// The gate an in-process node's backup exports pass, which holds one
+    /// with a `meanwhile` write at its first document check.
+    pub export_hold: Arc<crate::export_hold::TestExportHold>,
     /// The HTTP server's bound on answering a commit; `None` leaves it off.
     pub commit_timeout: Option<Duration>,
     /// The node's bound on each step of a request; `None` keeps the default.
@@ -789,6 +792,7 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(gate) = &spec.commit_gate {
         builder = builder.with_commit_gate(gate.clone());
     }
+    builder = builder.with_backup_export_gate(spec.export_hold.clone());
     if spec.registered_identity {
         builder = builder
             .with_node_identity_did(register_node_identity(spec).map_err(crate::Error::operation)?);

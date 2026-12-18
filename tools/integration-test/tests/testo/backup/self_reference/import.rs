@@ -1,9 +1,7 @@
 //! Generated from the conformance scenarios of tests/integration/backup/self_reference/import_test.go at defradb 137dc624052b.
 //! License: AGPL-3.0-only OR LicenseRef-BSL-tests. Copyright 2026 Democratized Data Foundation.
 
-use integration_test::actions::{
-    AddCollection, AddDoc, ExportBackup, ImportBackup, NewNode, Request, UpdateDoc,
-};
+use integration_test::actions::{AddCollection, AddDoc, ImportBackup, NewNode, Request, UpdateDoc};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -176,12 +174,18 @@ fn backup_self_ref_import_self_ref_no_error() {
         id: integration_test::scenario_id!(),
         actions: vec![
             NewNode {
-                common: Common { node: Some("db0".into()), ..Default::default() },
+                common: Common {
+                    node: Some("db0".into()),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),
             NewNode {
-                common: Common { node: Some("db1".into()), ..Default::default() },
+                common: Common {
+                    node: Some("db1".into()),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),
@@ -193,8 +197,12 @@ fn backup_self_ref_import_self_ref_no_error() {
                         boss: User @primary @relation(name: "boss_minion")
                         minion: User @relation(name: "boss_minion")
                     }
-                "#.into(),
-                common: Common { node: Some("db0".into()), ..Default::default() },
+                "#
+                .into(),
+                common: Common {
+                    node: Some("db0".into()),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),
@@ -206,15 +214,23 @@ fn backup_self_ref_import_self_ref_no_error() {
                         boss: User @primary @relation(name: "boss_minion")
                         minion: User @relation(name: "boss_minion")
                     }
-                "#.into(),
-                common: Common { node: Some("db1".into()), ..Default::default() },
+                "#
+                .into(),
+                common: Common {
+                    node: Some("db1".into()),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),
             AddDoc {
                 collection: "User".into(),
                 doc_map: Some(json!({ "name": "Bob", "age": 31 })),
-                common: Common { node: Some("db0".into()), capture: captures([("doc0_0", "/docID")]), ..Default::default() },
+                common: Common {
+                    node: Some("db0".into()),
+                    capture: captures([("doc0_0", "/docID")]),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),
@@ -223,26 +239,28 @@ fn backup_self_ref_import_self_ref_no_error() {
                 doc_id: Text::reference("doc0_0"),
                 doc_map: json!({ "_bossID": m::r("doc0_0") }),
                 expected_data: json!({}),
-                common: Common { node: Some("db0".into()), ..Default::default() },
-                ..Default::default()
-            }
-            .into(),
-            ExportBackup {
-                format: "".into(),
-                pretty: false,
-                collections: vec![],
-                missing_file: false,
-                expected_data: json!({
-                    "content": m::concat([json!(r#"{"User":[{"_bossID":""#), m::r("doc0_0"), json!(r#"","_docID":""#), m::r("doc0_0"), json!(r#"","_docIDNew":""#), m::r("doc0_0"), json!(r#"","age":31,"name":"Bob"}]}"#)]),
-                }),
-                common: Common { node: Some("db0".into()), ..Default::default() },
+                common: Common {
+                    node: Some("db0".into()),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),
             ImportBackup {
-                import_content: Text::concat([Text::from(r#"{"User":[{"_bossID":""#), Text::reference("doc0_0"), Text::from(r#"","_docID":""#), Text::reference("doc0_0"), Text::from(r#"","_docIDNew":""#), Text::reference("doc0_0"), Text::from(r#"","age":31,"name":"Bob"}]}"#)]),
+                import_content: Text::concat([
+                    Text::from(r#"{"User":[{"_bossID":""#),
+                    Text::reference("doc0_0"),
+                    Text::from(r#"","_docID":""#),
+                    Text::reference("doc0_0"),
+                    Text::from(r#"","_docIDNew":""#),
+                    Text::reference("doc0_0"),
+                    Text::from(r#"","age":31,"name":"Bob"}]}"#),
+                ]),
                 missing_file: false,
-                common: Common { node: Some("db1".into()), ..Default::default() },
+                common: Common {
+                    node: Some("db1".into()),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),
@@ -256,9 +274,13 @@ fn backup_self_ref_import_self_ref_no_error() {
                             }
                         }
                     }
-                "#.into(),
+                "#
+                .into(),
                 expected_data: json!({ "User": [{ "boss": { "name": "Bob" }, "name": "Bob" }] }),
-                common: Common { node: Some("db1".into()), ..Default::default() },
+                common: Common {
+                    node: Some("db1".into()),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),
