@@ -54,6 +54,12 @@ pub enum BackupError {
     #[cfg(not(target_arch = "wasm32"))]
     #[error(transparent)]
     Archive(#[from] car::Error),
+    /// Writing a compacted backup to its output failed.
+    #[error("failed to write the compacted backup: {source}")]
+    WriteCompact {
+        #[source]
+        source: std::io::Error,
+    },
     /// A backup block links a block no file before it holds: the block, then
     /// the CID it names. Boxed, as two CIDs would double every error's size.
     #[error("backup block {} names {}, which is not in the backup", .0.0, .0.1)]
@@ -216,6 +222,8 @@ impl ChainError {
         }
     }
 }
+
+impl std::error::Error for ChainError {}
 
 impl std::fmt::Display for ChainError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

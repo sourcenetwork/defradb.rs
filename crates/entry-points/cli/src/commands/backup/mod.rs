@@ -163,7 +163,10 @@ fn chain_error(path: &Path, files: &[PathBuf], error: db::Error) -> Error {
         return error.into();
     };
     let base = files.first().map(PathBuf::as_path).unwrap_or(path);
-    Error::CheckFailed(chain.message(path, base))
+    Error::ChainBroken {
+        message: chain.message(path, base),
+        error: chain.clone(),
+    }
 }
 
 impl CompactArgs {
@@ -217,7 +220,7 @@ impl CompactArgs {
             };
             db::backup::compact(&self.files, &mut sink).await
         };
-        written.map_err(|error| Error::CheckFailed(error.to_string()))?;
+        written.map_err(Error::CheckFailedDb)?;
         file.sync_all().await.map_err(create)
     }
 }
@@ -234,10 +237,8 @@ impl db::backup::Emit for FileSink<'_> {
         self.file
             .write_all_at(chunk, self.offset)
             .await
-            .map_err(|error| {
-                db::Error::Backup(db::backup::BackupError::Corrupt(format!(
-                    "failed to write the compacted backup: {error}"
-                )))
+            .map_err(|source| {
+                db::Error::Backup(db::backup::BackupError::WriteCompact { source })
             })?;
         self.offset += chunk.len() as u64;
         Ok(())
@@ -324,4 +325,109 @@ async fn read_file(path: &Path, mut feed: impl FeedCallback) -> Result<()> {
         feed(&piece)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chain_of<'a>(
+        error: &'a (dyn std::error::Error + 'static),
+    ) -> Vec<&'a (dyn std::error::Error + 'static)> {
+        let mut found = vec![error];
+        let mut current = error;
+        while let Some(source) = current.source() {
+            found.push(source);
+            current = source;
+        }
+        found
+    }
+
+    /// A chain's break keeps its structured cause while printing the same
+    /// path-aware message (`defra.backup.car.verify.chain`).
+    #[test]
+    fn a_chain_error_keeps_its_structured_cause() {
+        let files = [PathBuf::from("full.car"), PathBuf::from("inc.car")];
+        let broken = chain_error(
+            &files[1],
+            &files,
+            db::Error::Backup(db::backup::BackupError::Chain(
+                db::backup::ChainError::FirstIncremental,
+            )),
+        );
+        assert_eq!(
+            broken.to_string(),
+            "backup inc.car is an incremental with no parent before it"
+        );
+        assert!(
+            chain_of(&broken)
+                .iter()
+                .any(|source| source.downcast_ref::<db::backup::ChainError>().is_some()),
+            "the structured chain error is not a source: {broken:?}"
+        );
+    }
+
+    /// A compacted backup write keeps the original I/O error as its source
+    /// (`defra.backup.car.compact`).
+    #[test]
+    fn a_compacted_backup_write_keeps_the_io_cause() {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("read-only.car");
+            std::fs::write(&path, b"").unwrap();
+            let mut options = nuclei::fs::OpenOptions::new();
+            options.read(true);
+            let file = options.open(&path).await.unwrap();
+            let mut sink = FileSink {
+                file: &file,
+                offset: 0,
+            };
+            let refused = db::backup::Emit::write(&mut sink, b"bytes")
+                .await
+                .expect_err("writing a read-only handle fails");
+            assert!(
+                chain_of(&refused).iter().any(|source| {
+                    source.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                        io.kind() == std::io::ErrorKind::PermissionDenied
+                            || io.raw_os_error().is_some()
+                    })
+                }),
+                "the I/O error is not a source: {refused:?}"
+            );
+            assert!(
+                refused
+                    .to_string()
+                    .starts_with("failed to write the compacted backup: "),
+                "unexpected message: {refused}"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A database failure while compacting keeps the database error as its
+    /// source (`defra.backup.car.compact`).
+    #[test]
+    fn a_compaction_failure_keeps_the_database_cause() {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let broken = directory.path().join("broken.car");
+            std::fs::write(&broken, b"not a backup").unwrap();
+            let temp = directory.path().join("out.car.temp");
+            let args = CompactArgs {
+                files: vec![broken],
+                output: directory.path().join("out.car"),
+            };
+            let error = args
+                .write(&temp)
+                .await
+                .expect_err("compacting a broken file fails");
+            assert!(
+                chain_of(&error)
+                    .iter()
+                    .any(|source| source.downcast_ref::<db::Error>().is_some()),
+                "the database error is not a source: {error:?}"
+            );
+        })
+        .unwrap();
+    }
 }

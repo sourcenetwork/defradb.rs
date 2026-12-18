@@ -335,10 +335,7 @@ impl crate::database::DB {
 
 /// The genesis composite of the history reachable from `heads`: the oldest
 /// composite with no parents, the lowest CID if a history has more than one.
-async fn genesis_cid(
-    blockstore: &NamespaceView,
-    heads: &[Cid],
-) -> Result<Option<Cid>> {
+async fn genesis_cid(blockstore: &NamespaceView, heads: &[Cid]) -> Result<Option<Cid>> {
     let mut stack = heads.to_vec();
     let mut seen = RapidHashSet::new();
     let mut genesis = None;
@@ -351,7 +348,8 @@ async fn genesis_cid(
         };
         if matches!(
             block.delta,
-            defra_core::block::CrdtDelta::Composite(_) | defra_core::block::CrdtDelta::Collection(_)
+            defra_core::block::CrdtDelta::Composite(_)
+                | defra_core::block::CrdtDelta::Collection(_)
         ) && block.heads.as_deref().unwrap_or_default().is_empty()
             && genesis.is_none_or(|first| cid < first)
         {

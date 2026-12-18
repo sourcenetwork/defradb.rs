@@ -1519,7 +1519,11 @@ mod tests {
                 .get_collection("User")
                 .unwrap()
                 .unwrap()
-                .exists_by_doc_id(&txn.datastore().unwrap(), &txn.systemstore().unwrap(), &doc_id)
+                .exists_by_doc_id(
+                    &txn.datastore().unwrap(),
+                    &txn.systemstore().unwrap(),
+                    &doc_id,
+                )
                 .await
                 .unwrap();
             let _ = txn.discard();

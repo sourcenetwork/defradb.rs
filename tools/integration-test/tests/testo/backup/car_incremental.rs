@@ -654,7 +654,11 @@ fn a_chain_restore_leaves_out_a_purged_chunked_document() {
             ..Default::default()
         }
         .into(),
-        query("db1", "query { Article { title } }", json!({ "Article": [] })),
+        query(
+            "db1",
+            "query { Article { title } }",
+            json!({ "Article": [] }),
+        ),
         query(
             "db1",
             "query { Article__body_chunk { text } }",

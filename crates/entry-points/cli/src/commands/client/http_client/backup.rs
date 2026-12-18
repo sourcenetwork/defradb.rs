@@ -282,7 +282,7 @@ async fn chain_body(
     request: &ExportRequest<'_>,
     parents: &[PathBuf],
 ) -> Result<db::backup::ChainSpool> {
-    let corrupt = |error: db::Error| Error::CheckFailed(error.to_string());
+    let corrupt = |error: db::Error| Error::CheckFailedDb(error);
     let mut spool = db::backup::ChainSpool::temp().await.map_err(corrupt)?;
     // Open each file once: its checked header and the entries framed below
     // come from the same handle, so replacing a path after the check cannot
