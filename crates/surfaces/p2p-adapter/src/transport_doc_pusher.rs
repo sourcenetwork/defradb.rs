@@ -156,6 +156,26 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
 
     async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()>;
 
+    /// The persisted replicator's incarnation, or `None` when it has no row.
+    async fn replicator_incarnation(&self, _peer_id: &str) -> P2PResult<Option<u64>> {
+        Ok(None)
+    }
+
+    /// Delete the persisted replicator only while it is still the
+    /// `expected_incarnation`; `None` deletes nothing. Returns whether it did.
+    async fn delete_persisted_replicator_if_incarnation(
+        &self,
+        peer_id: &str,
+        expected_incarnation: Option<u64>,
+    ) -> P2PResult<bool> {
+        if expected_incarnation.is_none() {
+            return Ok(false);
+        }
+        self.delete_persisted_replicator(peer_id)
+            .await
+            .map(|()| true)
+    }
+
     async fn load_persisted_replicators(&self) -> P2PResult<Option<Vec<p2p::ReplicatorInfo>>> {
         Ok(None)
     }
@@ -409,7 +429,30 @@ impl TransportDocPusher for DbTransportDocPusher {
             })?;
         let info = match stored.map(|bytes| p2p::ReplicatorInfo::from_bytes(&bytes)) {
             Some(Ok(info)) => info,
-            None => p2p::ReplicatorInfo::from_raw(peer_id_str.clone(), Vec::new(), Vec::new()),
+            None => {
+                tracing::warn!(
+                    peer_id = %peer_id_str,
+                    doc_id,
+                    collection_id,
+                    "retry marker cleared: the stored replicator is gone"
+                );
+                return peerstore
+                    .complete_retry_scope(
+                        &peer_id_str,
+                        doc_id,
+                        collection_id,
+                        false,
+                        generation,
+                        &[],
+                    )
+                    .await
+                    .map(drop)
+                    .map_err(|error| {
+                        P2PError::persistence(format!(
+                            "failed to clear retry marker of {doc_id}: {error}"
+                        ))
+                    });
+            }
             Some(Err(error)) => {
                 // Its filters are unknown, so pushing would send what they refuse.
                 tracing::warn!(
@@ -459,6 +502,30 @@ impl TransportDocPusher for DbTransportDocPusher {
         collection_id: &str,
         generation: u64,
     ) -> P2PResult<()> {
+        let peer_id_str = peer_id.to_string();
+        let peerstore = self.db.peerstore();
+        let stored = peerstore
+            .get_replicator(&peer_id_str)
+            .await
+            .map_err(|error| {
+                P2PError::persistence(format!("failed to load persisted replicator: {error}"))
+            })?;
+        if stored.is_none() {
+            tracing::warn!(
+                peer_id = %peer_id_str,
+                collection_id,
+                "collection retry marker cleared: the stored replicator is gone"
+            );
+            return peerstore
+                .complete_retry_scope(&peer_id_str, "", collection_id, true, generation, &[])
+                .await
+                .map(drop)
+                .map_err(|error| {
+                    P2PError::persistence(format!(
+                        "failed to clear collection retry marker of {collection_id}: {error}"
+                    ))
+                });
+        }
         db::merge::retry_collection_commit(
             &self.transport,
             &self.db,
@@ -624,6 +691,30 @@ impl TransportDocPusher for DbTransportDocPusher {
         peerstore.delete_replicator(peer_id).await.map_err(|error| {
             P2PError::persistence(format!("failed to delete persisted replicator: {error}"))
         })
+    }
+
+    async fn replicator_incarnation(&self, peer_id: &str) -> P2PResult<Option<u64>> {
+        self.db
+            .peerstore()
+            .get_replicator_incarnation(peer_id)
+            .await
+            .map_err(|error| {
+                P2PError::persistence(format!("failed to read replicator incarnation: {error}"))
+            })
+    }
+
+    async fn delete_persisted_replicator_if_incarnation(
+        &self,
+        peer_id: &str,
+        expected_incarnation: Option<u64>,
+    ) -> P2PResult<bool> {
+        self.db
+            .peerstore()
+            .delete_replicator_if_incarnation(peer_id, expected_incarnation)
+            .await
+            .map_err(|error| {
+                P2PError::persistence(format!("failed to delete persisted replicator: {error}"))
+            })
     }
 
     async fn load_persisted_replicators(&self) -> P2PResult<Option<Vec<p2p::ReplicatorInfo>>> {

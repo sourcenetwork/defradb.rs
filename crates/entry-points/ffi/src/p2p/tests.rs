@@ -408,6 +408,43 @@ mod pinc {
         close(node_c);
     }
 
+    /// A C node started with an explicitly empty allowlist admits nobody
+    /// until the host admits one peer at runtime, and still refuses the rest.
+    #[test]
+    #[mantra_macros::req_test("defra.node.p2p_peer_admission")]
+    fn an_explicitly_empty_allowlist_admits_only_the_peer_allowed_at_runtime() {
+        let node_a = p2p_node();
+        let node_c = p2p_node();
+        let listen = cstr("127.0.0.1:0");
+        let node_b = node_with(NodeInitOptions {
+            disable_p2p: 0,
+            listening_addresses: listen.as_ptr(),
+            pinc_allowed_peers: std::ptr::null(),
+            pinc_allowed_peers_explicit: 1,
+            ..local_options()
+        });
+        let address_a = address(node_a);
+        let peer_a = cstr(peer_id(&address_a));
+        let address_b = cstr(&address(node_b));
+
+        dial(node_a, &address_b);
+        eventually(json!(0), || json!(connected(node_b)));
+        eventually(json!(0), || json!(connected(node_a)));
+
+        ok(unsafe { defra_p2p_allow_peer(node_b, peer_a.as_ptr(), 0) });
+        ok(unsafe { defra_p2p_connect(node_a, address_b.as_ptr(), 0) });
+        eventually(json!(1), || json!(connected(node_a)));
+        eventually(json!(1), || json!(connected(node_b)));
+
+        dial(node_c, &address_b);
+        eventually(json!(0), || json!(connected(node_c)));
+        assert_eq!(connected(node_b), 1);
+
+        close(node_a);
+        close(node_b);
+        close(node_c);
+    }
+
     /// A denied peer's connection is cut, it cannot reconnect, and the node
     /// refuses its own dial to the peer too, until it is admitted again.
     #[test]

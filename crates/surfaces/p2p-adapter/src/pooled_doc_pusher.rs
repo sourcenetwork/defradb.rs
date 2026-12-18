@@ -283,6 +283,26 @@ impl TransportDocPusher for PooledDocPusher {
             .await
     }
 
+    async fn replicator_incarnation(&self, peer_id: &str) -> P2PResult<Option<u64>> {
+        let peer_id = peer_id.to_owned();
+        self.on_pool(move |inner| async move { inner.replicator_incarnation(&peer_id).await })
+            .await
+    }
+
+    async fn delete_persisted_replicator_if_incarnation(
+        &self,
+        peer_id: &str,
+        expected_incarnation: Option<u64>,
+    ) -> P2PResult<bool> {
+        let peer_id = peer_id.to_owned();
+        self.on_pool(move |inner| async move {
+            inner
+                .delete_persisted_replicator_if_incarnation(&peer_id, expected_incarnation)
+                .await
+        })
+        .await
+    }
+
     async fn load_persisted_replicators(&self) -> P2PResult<Option<Vec<p2p::ReplicatorInfo>>> {
         self.on_pool(|inner| async move { inner.load_persisted_replicators().await })
             .await

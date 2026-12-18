@@ -358,7 +358,22 @@ impl PincP2PAdapter {
     async fn deregister_revoked_replicator(
         &self,
         peer_id: &p2p::transport::PeerId,
+        expected_incarnation: Option<u64>,
     ) -> P2PResult<()> {
+        if let Some(ref pusher) = self.doc_pusher {
+            // Fence the durable delete first: a replacement registered after
+            // this revocation observed the row must survive both deletes.
+            let deleted = pusher
+                .delete_persisted_replicator_if_incarnation(
+                    &peer_id.to_string(),
+                    expected_incarnation,
+                )
+                .await?;
+            if !deleted {
+                return Ok(());
+            }
+        }
+
         if let Some(ref coordinator) = self.sync_coordinator {
             coordinator
                 .delete_replicator(peer_id)
@@ -369,12 +384,6 @@ impl PincP2PAdapter {
                 .delete_replicator(peer_id)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
-        }
-
-        if let Some(ref pusher) = self.doc_pusher {
-            pusher
-                .delete_persisted_replicator(&peer_id.to_string())
-                .await?;
         }
 
         Ok(())
@@ -628,12 +637,17 @@ impl P2POperations for PincP2PAdapter {
 
         let peer_id = parse_canonical_peer_id(peer_id.as_str())
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+        let expected_incarnation = match self.doc_pusher {
+            Some(ref pusher) => pusher.replicator_incarnation(peer_id.as_str()).await?,
+            None => None,
+        };
         self.transport
             .deny_peer(&peer_id)
             .await
             .map_err(|error| P2PError::transport(error.to_string()))?;
 
-        self.deregister_revoked_replicator(&peer_id).await
+        self.deregister_revoked_replicator(&peer_id, expected_incarnation)
+            .await
     }
 
     async fn notify_network_change(&self) -> P2PResult<()> {
@@ -835,7 +849,11 @@ impl P2POperations for PincP2PAdapter {
             }
         };
         if revoked {
-            self.deregister_revoked_replicator(&peer_id).await?;
+            let expected_incarnation = replay
+                .as_ref()
+                .and_then(|replay| replay.plan.as_ref().map(|plan| plan.id));
+            self.deregister_revoked_replicator(&peer_id, expected_incarnation)
+                .await?;
             return Err(P2PError::invalid_input(format!(
                 "peer {peer_id} is not admitted, or its admission could not be confirmed, \
                  while its replicator was being registered; the registration has been \
