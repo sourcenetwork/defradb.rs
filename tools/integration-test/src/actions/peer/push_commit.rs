@@ -35,10 +35,10 @@ pub struct PushCommit {
     /// Composite priority before signing. Ordinary genesis commits use one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u64>,
-    /// Announce a linked block's CID instead of the composite's own CID.
+    /// Announce the signature CID instead of the composite's own CID.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mismatch_cid: bool,
-    /// Check the target's blockstore for the pushed CID as soon as it replies.
+    /// Check that neither the actual nor the announced root was stored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expect_root_absent: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -110,11 +110,11 @@ impl Op for PushCommit {
             &author(0x11),
             self.priority.unwrap_or(1),
         );
+        let root = fragment.root;
         let announced = if self.mismatch_cid {
-            // Genesis always includes a signature block before the composite.
-            fragment.blocks[0].0
+            fragment.signature
         } else {
-            fragment.root
+            root
         };
         let collection_id = self.collection_id.as_str().to_owned();
         let (peer, reply) = edge::testing::edge()
@@ -130,8 +130,13 @@ impl Op for PushCommit {
         state.pushers.keep(peer);
         // Expected errors don't yield captures, so check the exact root here.
         if self.expect_root_absent {
+            let mut cids = Vec::with_capacity(if self.mismatch_cid { 2 } else { 1 });
+            cids.push(root.to_string().into());
+            if self.mismatch_cid {
+                cids.push(announced.to_string().into());
+            }
             BlocksAbsent {
-                cids: vec![announced.to_string().into()],
+                cids,
                 common: Common {
                     node: Some(self.target.clone()),
                     ..Default::default()
