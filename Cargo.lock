@@ -6851,6 +6851,7 @@ version = "0.5.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "chrono",
  "crypto",
  "db",
  "defra-core",
