@@ -56,7 +56,11 @@ impl Action for Prepared {
 impl Session for Prepared {
     type Output = Vec<(u8, Vec<u8>)>;
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         // Parse declares one text type, but the query uses two parameters.
         // Describe must expose both, and Bind with one NULL must be refused.
         let requests: &[(u8, &[u8])] = &[
@@ -118,7 +122,11 @@ impl Action for DeleteRange {
 impl Session for DeleteRange {
     type Output = ();
 
-    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
         sql(&mut client, "CREATE TABLE Items (n BIGINT)").await?;
         sql(
             &mut client,
@@ -147,7 +155,7 @@ impl Session for DeleteRange {
             "DELETE FROM Items WHERE n = - -18446744073709551615",
         )
         .await?;
-        let mut remaining = sql(&mut client, "SELECT n FROM Items").await?;
+        let mut remaining = sql(&mut client, "SELECT n FROM Items").await?.column();
         remaining.sort();
         assert_eq!(remaining, ["-9223372036854775808", "1"]);
         sql(
@@ -155,7 +163,10 @@ impl Session for DeleteRange {
             "DELETE FROM Items WHERE n = - - -9223372036854775808",
         )
         .await?;
-        assert_eq!(sql(&mut client, "SELECT n FROM Items").await?, ["1"]);
+        assert_eq!(
+            sql(&mut client, "SELECT n FROM Items").await?.column(),
+            ["1"]
+        );
         Ok(())
     }
 }
@@ -187,7 +198,11 @@ impl Action for Execute {
 impl Session for Execute {
     type Output = Vec<String>;
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         sql(&mut client, "CREATE TABLE Labels (name TEXT, marker TEXT)").await?;
         sql(
             &mut client,
@@ -205,7 +220,7 @@ impl Session for Execute {
             (b'S', b""),
         ];
         send_requests(&mut client, requests).await?;
-        Ok(read_rows(&mut client).await?.0)
+        Ok(read_rows(&mut client).await?.column())
     }
 }
 

@@ -1,154 +1,302 @@
+use std::borrow::Cow;
 use std::ops::ControlFlow;
 
+use rapidhash::{HashMapExt, RapidHashMap};
 use sqlparser::ast::{
-    visit_expressions, BinaryOperator, Expr, Ident, JoinConstraint, JoinOperator, OrderByKind,
-    Query, SelectItem, SetExpr, TableFactor, UnaryOperator,
+    visit_expressions_mut, BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
+    GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, Query, Select, SelectItem,
+    SetExpr, TableFactor, Value,
 };
 
 use crate::error::PgCompatError;
 
 use super::aggregate;
-use super::expr::{peel_nested, translate_order, translate_where};
-use super::{table_name_only, AggregateExpr, FieldTypeMap, JoinClause, JoinType, SqlStatement};
+use super::expr::peel_nested;
+use super::{object_name_to_string, AggFunc, AggregateExpr, JoinType};
 
-pub(crate) fn has_joins(select: &sqlparser::ast::Select) -> bool {
-    select.from.iter().any(|from| !from.joins.is_empty())
+#[derive(Debug, PartialEq)]
+pub struct JoinPlan {
+    // SQL aliases identify slots, not collections: a self join has two slots.
+    pub tables: Vec<String>,
+    pub qualifiers: Vec<String>,
+    pub joins: Vec<JoinClause>,
+    // Bind WHERE against the same schema snapshot as the join keys.
+    pub(crate) predicate: Option<Box<Expr>>,
+    explicit: Vec<bool>,
+    pub limit: usize,
+    pub offset: usize,
+    pub projection: Vec<JoinItem>,
+    // Keep input field spelling; only the output-alias fallback folds case.
+    pub group_columns: Vec<(JoinColumn, Option<String>)>,
 }
 
-/// The joined SELECT a query body reduces to through parentheses, so Describe
-/// answers what Execute would emit for `(SELECT ... JOIN ...) LIMIT $1`.
-pub(crate) fn joined_select(body: &sqlparser::ast::SetExpr) -> Option<&sqlparser::ast::Select> {
-    match body {
-        sqlparser::ast::SetExpr::Select(select) if has_joins(select) => Some(select),
-        sqlparser::ast::SetExpr::Query(inner) => joined_select(inner.body.as_ref()),
-        _ => None,
+impl JoinPlan {
+    pub(crate) fn predicate_table(&self, expr: &Expr) -> crate::Result<Option<JoinTable>> {
+        qualifier(
+            expr,
+            Names {
+                tables: &self.tables,
+                qualifiers: &self.qualifiers,
+                explicit: &self.explicit,
+            },
+            false,
+        )
+    }
+
+    pub(crate) fn grouped(&self) -> bool {
+        !self.group_columns.is_empty()
+            || self
+                .projection
+                .iter()
+                .any(|item| matches!(item, JoinItem::Aggregate { .. }))
     }
 }
 
-/// Keep invalid schemas until binding, so a predicate error still precedes a
-/// bad join key. The diagnostic spelling must never participate in lookup.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum JoinQualifier<T = String> {
-    Table(T),
-    UnknownSchema(String),
+#[derive(Debug, PartialEq)]
+pub struct JoinClause {
+    pub join_type: JoinType,
+    pub left: JoinColumn,
+    pub right: JoinColumn,
 }
 
-impl From<&str> for JoinQualifier {
-    fn from(table: &str) -> Self {
-        Self::Table(table.to_owned())
-    }
+// A base name can still resolve when the relation has an alias. Keep
+// which spelling matched so diagnostics can use the original reference.
+#[derive(Debug, PartialEq)]
+pub enum JoinTable {
+    Qualifier(usize),
+    BaseName(usize),
+    Public(usize),
+    PublicAlias(usize),
+    // WHERE must be checked before ON, including invalid ON qualifiers.
+    Missing(String),
+    Ambiguous(String),
 }
 
-impl JoinQualifier<&str> {
-    fn into_owned(self) -> JoinQualifier {
+impl JoinTable {
+    pub(crate) fn slot(&self) -> usize {
         match self {
-            Self::Table(name) => name.into(),
-            Self::UnknownSchema(name) => JoinQualifier::UnknownSchema(name),
+            Self::Qualifier(slot)
+            | Self::BaseName(slot)
+            | Self::Public(slot)
+            | Self::PublicAlias(slot) => *slot,
+            Self::Missing(_) | Self::Ambiguous(_) => unreachable!("unbound JOIN qualifier"),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct JoinField {
-    pub table: Option<JoinQualifier>,
+#[derive(Debug, PartialEq)]
+pub struct JoinColumn {
+    pub table: Option<JoinTable>,
     pub field: String,
 }
 
-/// One SELECT item of a join query, before the binder resolves it to a source.
-/// A quoted `"*"` is a name like any other, so the bare wildcard cannot share a
-/// marker with it.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum JoinOutput {
-    /// A column, qualified by a table occurrence or not.
-    Field {
-        table: Option<JoinQualifier>,
-        field: String,
+impl JoinColumn {
+    pub(crate) fn slot(&self) -> usize {
+        self.table
+            .as_ref()
+            .expect("JOIN column bound before the walk")
+            .slot()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum JoinItem {
+    Wildcard(Option<usize>),
+    Column {
+        source: JoinColumn,
         alias: String,
     },
-    /// A bare `*`: every occurrence in order, once per item.
-    Wildcard,
-    /// `occurrence.*`, named by an alias or by a table without one.
-    QualifiedWildcard(JoinQualifier),
+    Aggregate {
+        table: Option<JoinTable>,
+        expr: AggregateExpr,
+        explicit_alias: bool,
+    },
 }
 
-/// Describe can resolve the columns before parameters in WHERE or LIMIT are bound.
-#[derive(Debug, PartialEq)]
-pub(crate) struct JoinSelection {
-    pub primary_table: String,
-    pub primary_alias: String,
-    pub joins: Vec<JoinClause>,
-    pub output: Vec<JoinOutput>,
-    pub group_columns: Vec<JoinField>,
-    pub group_aggregates: Vec<(usize, AggregateExpr)>,
+pub(super) fn has_joins(select: &Select) -> bool {
+    select.from.iter().any(|from| {
+        !from.joins.is_empty() || matches!(from.relation, TableFactor::NestedJoin { .. })
+    })
 }
 
-impl JoinSelection {
-    pub(crate) fn sources(&self) -> impl Iterator<Item = (&str, &str)> {
-        std::iter::once((self.primary_table.as_str(), self.primary_alias.as_str())).chain(
-            self.joins
-                .iter()
-                .map(|join| (join.table_name.as_str(), join.alias.as_str())),
-        )
-    }
-}
-
-fn is_public(id: &Ident) -> bool {
-    id.value == "public" || (id.quote_style.is_none() && id.value.eq_ignore_ascii_case("public"))
-}
-
-pub(crate) fn qualifier<'a, I>(parts: I) -> JoinQualifier<&'a str>
-where
-    I: Iterator<Item = &'a Ident> + Clone,
-{
-    let mut names = parts.clone();
-    match (names.next(), names.next(), names.next()) {
-        (Some(table), None, None) => JoinQualifier::Table(&table.value),
-        (Some(schema), Some(table), None) if is_public(schema) => {
-            JoinQualifier::Table(&table.value)
-        }
-        _ => JoinQualifier::UnknownSchema(
-            parts
-                .map(|id| id.value.as_str())
-                .collect::<Vec<_>>()
-                .join("."),
-        ),
-    }
-}
-
-fn collection_name(relation: &TableFactor) -> Result<String, PgCompatError> {
-    match relation {
-        TableFactor::Table { name, .. }
-            if name.0.len() == 1
-                || matches!(name.0.as_slice(), [schema, _] if schema.as_ident().is_some_and(is_public)) =>
-        {
-            Ok(table_name_only(name))
-        }
-        _ => super::extract_table_name(relation),
-    }
-}
-
-pub(crate) fn join_selection(
-    select: &sqlparser::ast::Select,
-    query: &Query,
-) -> Result<JoinSelection, PgCompatError> {
-    // Describe and Execute must reject unsupported clauses before binding
-    // any input. Even the innermost ordering can change an outer page.
-    if matches!(query.body.as_ref(), SetExpr::Query(_)) {
-        let mut level = query;
-        loop {
-            if level.order_by.is_some() || level.fetch.is_some() {
-                return Err(PgCompatError::UnsupportedSql(
-                    "ORDER BY or FETCH with parenthesized JOIN".into(),
-                ));
-            }
-            let SetExpr::Query(inner) = level.body.as_ref() else {
-                break;
-            };
-            level = inner;
-        }
+fn unsupported_clause(query: &Query) -> Option<&'static str> {
+    if query.order_by.is_some() {
+        Some("ORDER BY")
     } else if query.fetch.is_some() {
-        return Err(PgCompatError::UnsupportedSql("FETCH with JOIN".into()));
+        Some("FETCH")
+    } else if !query.limit_by.is_empty() {
+        Some("LIMIT BY")
+    } else if !query.locks.is_empty() || query.for_clause.is_some() {
+        Some("FOR")
+    } else if query.settings.is_some() {
+        Some("SETTINGS")
+    } else if query.format_clause.is_some() {
+        Some("FORMAT")
+    } else {
+        None
     }
+}
+
+fn page(query: &Query) -> crate::Result<(usize, usize)> {
+    let size = |expr: Option<&Expr>, default| {
+        let Some(expr) = expr else {
+            return Ok(default);
+        };
+        if matches!(peel_nested(expr), Expr::Value(v) if v.value == Value::Null) {
+            return Ok(default);
+        }
+        super::catalog::bind::window_value(expr).ok_or_else(|| {
+            PgCompatError::UnsupportedSql(format!("unsupported LIMIT/OFFSET expression: {expr}"))
+        })
+    };
+    let limit = size(query.limit.as_ref(), usize::MAX)?;
+    let offset = size(query.offset.as_ref().map(|o| &o.value), 0)?;
+    Ok((limit, offset))
+}
+
+// Reject ordering anywhere in a parenthesized join before resolving names,
+// including those in the innermost query. A bad page also precedes lookup.
+pub(super) fn validate_outer_query(query: &Query) -> crate::Result<()> {
+    let mut level = query;
+    loop {
+        if level.order_by.is_some() || level.fetch.is_some() {
+            return Err(PgCompatError::UnsupportedSql(
+                "ORDER BY or FETCH with parenthesized JOIN".into(),
+            ));
+        }
+        let SetExpr::Query(inner) = level.body.as_ref() else {
+            break;
+        };
+        level = inner;
+    }
+    if let SetExpr::Select(select) = level.body.as_ref() {
+        validate_with(query, select)?;
+    }
+    page(query)?;
+    Ok(())
+}
+
+impl JoinPlan {
+    // The outer page sees only rows left by the inner page, not the base join.
+    pub(super) fn apply_outer_page(&mut self, query: &Query) -> crate::Result<()> {
+        if let Some(clause) = unsupported_clause(query) {
+            return Err(PgCompatError::UnsupportedSql(format!(
+                "{clause} with parenthesized JOIN"
+            )));
+        }
+        let (limit, offset) = page(query)?;
+        let skip = offset.min(self.limit);
+        self.offset = self.offset.saturating_add(skip);
+        if self.limit != usize::MAX {
+            self.limit -= skip;
+        }
+        self.limit = self.limit.min(limit);
+        Ok(())
+    }
+}
+
+pub(crate) fn involves_join(body: &SetExpr) -> bool {
+    match body {
+        SetExpr::Select(select) => select.from.len() > 1 || has_joins(select),
+        SetExpr::Query(query) => involves_join(&query.body),
+        SetExpr::SetOperation { left, right, .. } => involves_join(left) || involves_join(right),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn describe_plan(sql: &str) -> crate::Result<Option<JoinPlan>> {
+    match super::dml::describe_target(sql)? {
+        super::dml::DescribeTarget::Join(plan) => Ok(Some(plan)),
+        _ => Ok(None),
+    }
+}
+
+/// Describe has no bound values. Only the shape matters: use a numeric literal
+/// for parameter nodes (valid in filters and page sizes), never edit SQL text.
+pub(super) fn describe_query(query: &mut Query) -> crate::Result<Option<JoinPlan>> {
+    if !involves_join(&query.body) {
+        return Ok(None);
+    }
+    let _ = visit_expressions_mut(query, |expr| {
+        if let Expr::Value(value) = expr {
+            if matches!(value.value, Value::Placeholder(_)) {
+                value.value = Value::Number("0".into(), false);
+            }
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    match super::dml::translate_query(query, None)? {
+        super::SqlStatement::Join(plan) => Ok(Some(plan)),
+        super::SqlStatement::SetOperation {
+            left_query,
+            right_query,
+            ..
+        } => {
+            super::set_ops::operands(&left_query, &right_query)?;
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+// Fold SQL aliases, never the Defra collection or field names.
+fn alias_name(ident: &Ident) -> Cow<'_, str> {
+    if ident.quote_style.is_none() && ident.value.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(ident.value.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(&ident.value)
+    }
+}
+
+fn is_public(schema: &Ident) -> bool {
+    schema.value == "public"
+        || (schema.quote_style.is_none() && schema.value.eq_ignore_ascii_case("public"))
+}
+
+fn relation_name(name: &ObjectName) -> crate::Result<&Ident> {
+    match name.0.as_slice() {
+        [table] => table.as_ident(),
+        [schema, table] if schema.as_ident().is_some_and(is_public) => table.as_ident(),
+        _ => None,
+    }
+    .ok_or_else(|| PgCompatError::MissingRelation(object_name_to_string(name)))
+}
+
+// An unused read-only CTE does not affect the join. Never mistake a
+// reference to a CTE for a collection with the same name.
+fn validate_with(query: &Query, select: &Select) -> crate::Result<()> {
+    let Some(with) = &query.with else {
+        return Ok(());
+    };
+    for cte in &with.cte_tables {
+        let name = alias_name(&cte.alias.name);
+        let referenced = select.from.iter().any(|from| {
+            std::iter::once(&from.relation)
+                .chain(from.joins.iter().map(|join| &join.relation))
+                .any(|relation| match relation {
+                    TableFactor::Table { name: table, .. } if table.0.len() == 1 => table.0[0]
+                        .as_ident()
+                        .is_some_and(|ident| alias_name(ident) == name),
+                    _ => false,
+                })
+        });
+        if referenced
+            || !matches!(
+                cte.query.body.as_ref(),
+                SetExpr::Select(_)
+                    | SetExpr::Values(_)
+                    | SetExpr::Query(_)
+                    | SetExpr::SetOperation { .. }
+            )
+        {
+            return Err(PgCompatError::UnsupportedSql("WITH with JOIN".into()));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn translate_join(select: &Select, query: &Query) -> crate::Result<JoinPlan> {
     let [from] = select.from.as_slice() else {
         return Err(PgCompatError::UnsupportedSql(
             "exactly one FROM table is required".into(),
@@ -159,390 +307,384 @@ pub(crate) fn join_selection(
             "DISTINCT on a JOIN is not supported".into(),
         ));
     }
-    let primary_table = collection_name(&from.relation)?;
-    let primary_alias = extract_alias(&from.relation)
-        .unwrap_or(&primary_table)
-        .to_owned();
-    let mut joins: Vec<JoinClause> = Vec::with_capacity(from.joins.len());
-    for input in &from.joins {
-        let join = parse_join_clause(input)?;
-        // Bare repeats can contribute multiple wildcard slots, but an
-        // explicit alias must identify exactly one occurrence.
-        let explicit = extract_alias(&input.relation).is_some();
-        let prior = std::iter::once((&from.relation, &primary_alias)).chain(
-            from.joins
-                .iter()
-                .zip(&joins)
-                .map(|(input, join)| (&input.relation, &join.alias)),
-        );
-        for (relation, name) in prior {
-            if name == &join.alias && (explicit || extract_alias(relation).is_some()) {
-                return Err(PgCompatError::UnsupportedSql(
-                    "JOIN inputs require distinct names".into(),
-                ));
-            }
-        }
-        joins.push(join);
+    let unsupported = if select.into.is_some() {
+        Some("SELECT INTO")
+    } else if select.qualify.is_some() {
+        Some("QUALIFY")
+    } else if select.having.is_some() {
+        Some("HAVING")
+    } else {
+        unsupported_clause(query)
+    };
+    if let Some(clause) = unsupported {
+        return Err(PgCompatError::UnsupportedSql(format!("{clause} with JOIN")));
     }
-    let group_columns = match &select.group_by {
-        sqlparser::ast::GroupByExpr::Expressions(exprs, _) => exprs
-            .iter()
-            .map(join_field)
-            .collect::<Result<Vec<_>, _>>()?,
-        sqlparser::ast::GroupByExpr::All(_) => {
+    validate_with(query, select)?;
+    let (limit, offset) = page(query)?;
+    let mut tables = Vec::with_capacity(from.joins.len() + 1);
+    let mut qualifiers = Vec::with_capacity(tables.capacity());
+    let mut explicit = Vec::with_capacity(tables.capacity());
+    for relation in std::iter::once(&from.relation).chain(from.joins.iter().map(|j| &j.relation)) {
+        let TableFactor::Table {
+            name,
+            alias,
+            args: None,
+            sample,
+            ..
+        } = relation
+        else {
             return Err(PgCompatError::UnsupportedSql(
-                "GROUP BY ALL with JOIN".into(),
+                "only simple table references in JOIN".into(),
+            ));
+        };
+        if sample.is_some() {
+            return Err(PgCompatError::UnsupportedSql(
+                "TABLESAMPLE with JOIN".into(),
             ));
         }
+        if alias.as_ref().is_some_and(|a| !a.columns.is_empty()) {
+            return Err(PgCompatError::UnsupportedSql(
+                "alias column list with JOIN".into(),
+            ));
+        }
+        let table = relation_name(name)?.value.clone();
+        explicit.push(alias.is_some());
+        qualifiers.push(
+            alias
+                .as_ref()
+                .map_or_else(|| table.clone(), |a| alias_name(&a.name).into_owned()),
+        );
+        tables.push(table);
+    }
+    let mut aliases = RapidHashMap::with_capacity(qualifiers.len());
+    for (name, &aliased) in qualifiers.iter().zip(&explicit) {
+        if aliases
+            .insert(name.as_str(), aliased)
+            .is_some_and(|old| old || aliased)
+        {
+            return Err(PgCompatError::DuplicateAlias(name.clone()));
+        }
+    }
+    let names = Names {
+        tables: &tables,
+        qualifiers: &qualifiers,
+        explicit: &explicit,
     };
-    let mut group_aggregates = Vec::new();
-    let mut output = Vec::new();
-    for (index, item) in select.projection.iter().enumerate() {
-        match item {
-            SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
-                let alias = match item {
-                    SelectItem::ExprWithAlias { alias, .. } => Some(alias.value.clone()),
+    let joins = from
+        .joins
+        .iter()
+        .enumerate()
+        .map(|(idx, join)| {
+            parse_join_clause(
+                join,
+                Names {
+                    tables: &tables[..idx + 2],
+                    qualifiers: &qualifiers[..idx + 2],
+                    explicit: &explicit[..idx + 2],
+                },
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    let group_columns: Vec<_> = match &select.group_by {
+        GroupByExpr::Expressions(keys, modifiers) if modifiers.is_empty() => keys
+            .iter()
+            .map(|expr| {
+                let folded = match peel_nested(expr) {
+                    Expr::Identifier(id) => match alias_name(id) {
+                        Cow::Owned(name) => Some(name),
+                        Cow::Borrowed(_) => None,
+                    },
                     _ => None,
                 };
-                if !group_columns.is_empty() {
-                    if let Some(mut aggregate) = aggregate::parse_aggregate_function(expr) {
-                        if let Some(alias) = alias {
-                            aggregate.alias = alias;
-                        }
-                        group_aggregates.push((index, aggregate));
-                        continue;
-                    }
-                }
-                let JoinField { table, field } = join_field(expr)?;
-                let alias = alias.unwrap_or_else(|| field.clone());
-                output.push(JoinOutput::Field {
-                    table,
-                    field,
-                    alias,
-                });
-            }
-            SelectItem::Wildcard(_) => {
-                // One item per star: each bare star spans every occurrence once.
-                output.push(JoinOutput::Wildcard);
-            }
-            SelectItem::QualifiedWildcard(kind, _) => {
-                let tbl_name = match kind {
-                    sqlparser::ast::SelectItemQualifiedWildcardKind::ObjectName(name) => {
-                        qualifier(name.0.iter().filter_map(|part| part.as_ident())).into_owned()
-                    }
-                    _ => {
-                        return Err(PgCompatError::UnsupportedSql(
-                            "expected a table wildcard".into(),
-                        ))
-                    }
-                };
-                output.push(JoinOutput::QualifiedWildcard(tbl_name));
-            }
-        }
-    }
-
-    Ok(JoinSelection {
-        primary_table,
-        primary_alias,
-        joins,
-        output,
-        group_columns,
-        group_aggregates,
-    })
-}
-
-// An outer page can only skip or take rows left by the inner one.
-fn join_window(query: &Query) -> Result<(usize, Option<usize>), PgCompatError> {
-    let (mut offset, mut limit) = match query.body.as_ref() {
-        SetExpr::Query(inner) => join_window(inner)?,
-        _ => (0, None),
-    };
-    let bound = |expr: &Expr| {
-        super::catalog::bind::window_value(expr).ok_or_else(|| {
-            PgCompatError::UnsupportedSql(format!("unsupported LIMIT/OFFSET expression: {expr}"))
-        })
-    };
-    if let Some(skip) = &query.offset {
-        let mut skip = bound(&skip.value)?;
-        if let Some(remaining) = &mut limit {
-            skip = skip.min(*remaining);
-            *remaining -= skip;
-        }
-        offset = offset.saturating_add(skip);
-    }
-    if let Some(take) = &query.limit {
-        let take = bound(take)?;
-        limit = Some(limit.map_or(take, |remaining| remaining.min(take)));
-    }
-    Ok((offset, limit))
-}
-
-pub(crate) fn translate_join(
-    mut selection: JoinSelection,
-    predicate: Option<&Expr>,
-    query: &sqlparser::ast::Query,
-    types: Option<&FieldTypeMap>,
-    joined_types: &[FieldTypeMap],
-) -> Result<SqlStatement, PgCompatError> {
-    let mut filter = None;
-    if let Some(predicate) = predicate {
-        bind_filters(&mut selection, predicate, types, joined_types, &mut filter)?;
-    }
-
-    let order = if let Some(order_by) = &query.order_by {
-        match order_by {
-            sqlparser::ast::OrderBy {
-                kind: OrderByKind::Expressions(exprs),
-                ..
-            } if !exprs.is_empty() => Some(translate_order(exprs)?),
-            _ => None,
-        }
-    } else {
-        None
-    };
-
-    let (skip, take) = join_window(query)?;
-    let limit = take.map(|n| n.to_string());
-    let offset = (skip != 0).then(|| skip.to_string());
-
-    Ok(SqlStatement::Join {
-        selection,
-        filter,
-        order,
-        limit,
-        offset,
-    })
-}
-
-fn parse_join_clause(join: &sqlparser::ast::Join) -> Result<JoinClause, PgCompatError> {
-    let table_name = collection_name(&join.relation)?;
-    let alias = extract_alias(&join.relation)
-        .unwrap_or(&table_name)
-        .to_owned();
-    let (join_type, constraint) = match &join.join_operator {
-        JoinOperator::Join(on) | JoinOperator::Inner(on) => (JoinType::Inner, on),
-        JoinOperator::LeftOuter(constraint) | JoinOperator::Left(constraint) => {
-            (JoinType::Left, constraint)
-        }
-        other => {
+                Ok((column(expr, names, false)?, folded))
+            })
+            .collect::<crate::Result<_>>()?,
+        _ => {
             return Err(PgCompatError::UnsupportedSql(format!(
-                "unsupported JOIN type: {:?}",
-                other
+                "{} with JOIN",
+                select.group_by
             )))
         }
     };
+    let mut projection = Vec::with_capacity(select.projection.len());
+    for item in &select.projection {
+        let (expr, alias) = match item {
+            SelectItem::UnnamedExpr(expr) => (expr, None),
+            SelectItem::ExprWithAlias { expr, alias } => {
+                (expr, Some(alias_name(alias).into_owned()))
+            }
+            SelectItem::Wildcard(_) => {
+                projection.push(JoinItem::Wildcard(None));
+                continue;
+            }
+            SelectItem::QualifiedWildcard(
+                sqlparser::ast::SelectItemQualifiedWildcardKind::ObjectName(name),
+                _,
+            ) => {
+                let table = names.resolve(relation_name(name)?, None, false)?;
+                projection.push(JoinItem::Wildcard(Some(table.slot())));
+                continue;
+            }
+            _ => {
+                return Err(PgCompatError::UnsupportedSql(
+                    "expected a table wildcard".into(),
+                ))
+            }
+        };
+        let expr = peel_nested(expr);
+        if let Expr::Function(func) = expr {
+            let unsupported =
+                || PgCompatError::UnsupportedSql(format!("unsupported JOIN aggregate: {expr}"));
+            if aggregate::has_function_modifiers(func) {
+                return Err(unsupported());
+            }
+            let mut agg = aggregate::parse_aggregate_function(expr).ok_or_else(unsupported)?;
+            let FunctionArguments::List(args) = &func.args else {
+                return Err(unsupported());
+            };
+            let table = match args.args.as_slice() {
+                [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))] if agg.field.is_some() => {
+                    qualifier(arg, names, false)?
+                }
+                [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]
+                    if agg.func == AggFunc::Count && args.duplicate_treatment.is_none() =>
+                {
+                    None
+                }
+                _ => return Err(unsupported()),
+            };
+            let explicit_alias = alias.is_some();
+            if let Some(name) = alias {
+                agg.alias = name;
+            }
+            projection.push(JoinItem::Aggregate {
+                table,
+                expr: agg,
+                explicit_alias,
+            });
+        } else {
+            let source = column(expr, names, false)?;
+            let alias = alias.unwrap_or_else(|| source.field.clone());
+            projection.push(JoinItem::Column { source, alias });
+        }
+    }
 
-    let (left, right) = parse_join_on(constraint)?;
-
-    Ok(JoinClause {
-        table_name,
-        alias,
-        filter: None,
-        join_type,
-        left,
-        right,
+    Ok(JoinPlan {
+        tables,
+        qualifiers,
+        joins,
+        predicate: select.selection.clone().map(Box::new),
+        explicit,
+        limit,
+        offset,
+        projection,
+        group_columns,
     })
 }
 
-fn parse_join_on(constraint: &JoinConstraint) -> Result<(JoinField, JoinField), PgCompatError> {
-    match constraint {
-        JoinConstraint::On(expr) => match peel_nested(expr) {
-            // The walker only matches equal keys, so another operator would
-            // return rows the predicate rejects.
-            Expr::BinaryOp {
-                left,
-                op: BinaryOperator::Eq,
-                right,
-            } => Ok((join_field(left)?, join_field(right)?)),
-            _ => Err(PgCompatError::UnsupportedSql(
-                "only simple ON conditions supported".into(),
-            )),
-        },
-        _ => Err(PgCompatError::UnsupportedSql(
-            "only ON clause supported in JOIN".into(),
-        )),
-    }
+#[derive(Clone, Copy)]
+struct Names<'query> {
+    tables: &'query [String],
+    qualifiers: &'query [String],
+    explicit: &'query [bool],
 }
 
-fn join_field(expr: &Expr) -> Result<JoinField, PgCompatError> {
-    match peel_nested(expr) {
-        Expr::Identifier(ident) => Ok(JoinField {
-            table: None,
-            field: ident.value.clone(),
-        }),
-        Expr::CompoundIdentifier(parts) if parts.len() >= 2 => Ok(JoinField {
-            table: Some(qualifier(parts[..parts.len() - 1].iter()).into_owned()),
-            field: parts[parts.len() - 1].value.clone(),
-        }),
-        _ => Err(PgCompatError::UnsupportedSql(format!(
-            "expected column, got: {expr}"
-        ))),
-    }
-}
-
-fn extract_alias(table: &TableFactor) -> Option<&str> {
-    match table {
-        TableFactor::Table { alias, .. } => alias.as_ref().map(|a| a.name.value.as_str()),
-        _ => None,
-    }
-}
-
-/// Only a rejecting conjunct on the same input can make it safe to push
-/// a null test through a LEFT JOIN.
-fn bind_filters(
-    selection: &mut JoinSelection,
-    predicate: &Expr,
-    types: Option<&FieldTypeMap>,
-    joined_types: &[FieldTypeMap],
-    primary: &mut Option<String>,
-) -> Result<(), PgCompatError> {
-    let mut filters = JoinFilters {
-        selection,
-        types,
-        joined_types,
-        primary,
-        needs_match: Vec::new(),
-    };
-    filters.bind(predicate)?;
-    if filters
-        .needs_match
-        .iter()
-        .any(|&index| filters.selection.joins[index].join_type == JoinType::Left)
-    {
-        return Err(PgCompatError::UnsupportedSql(
-            "LEFT JOIN null tests require post-join filtering".into(),
-        ));
-    }
-    Ok(())
-}
-
-/// Would WHERE keep an unmatched right input? Push NOT through AND/OR so
-/// UNKNOWN comparisons never pass, even under negation.
-fn matches_null_row(expr: &Expr, negated: bool) -> bool {
-    match peel_nested(expr) {
-        Expr::UnaryOp {
-            op: UnaryOperator::Not,
-            expr,
-        } => matches_null_row(expr, !negated),
-        Expr::BinaryOp {
-            left,
-            op: op @ (BinaryOperator::And | BinaryOperator::Or),
-            right,
-        } => {
-            if matches!(op, BinaryOperator::And) ^ negated {
-                matches_null_row(left, negated) && matches_null_row(right, negated)
-            } else {
-                matches_null_row(left, negated) || matches_null_row(right, negated)
-            }
-        }
-        Expr::IsNull(_) => !negated,
-        Expr::IsNotNull(_) => negated,
-        _ => false,
-    }
-}
-
-// Keep the literal type and the filter on the same table occurrence.
-struct JoinFilters<'query> {
-    selection: &'query mut JoinSelection,
-    types: Option<&'query FieldTypeMap>,
-    joined_types: &'query [FieldTypeMap],
-    primary: &'query mut Option<String>,
-    needs_match: Vec<usize>,
-}
-
-impl JoinFilters<'_> {
-    fn qualified_source(&self, name: &str) -> Option<usize> {
-        let by_alias = self.selection.sources().any(|(_, alias)| alias == name);
-        let mut matches = self
-            .selection
-            .sources()
-            .enumerate()
-            .filter(|(_, (table, alias))| {
-                if by_alias {
-                    *alias == name
-                } else {
-                    *table == name
-                }
-            });
-        let (index, _) = matches.next()?;
-        matches.next().is_none().then_some(index)
-    }
-
-    fn unqualified_source(&self, field: &str) -> Option<usize> {
-        let mut matches = std::iter::once(self.types)
-            .chain(self.joined_types.iter().map(Some))
-            .enumerate()
-            .filter(|(_, types)| types.is_some_and(|fields| fields.contains_key(field)));
-        // As for projection, let the primary collection report an unknown field.
-        let index = matches.next().map_or(0, |(index, _)| index);
-        matches.next().is_none().then_some(index)
-    }
-
-    fn bind(&mut self, expr: &Expr) -> Result<(), PgCompatError> {
-        let expr = peel_nested(expr);
-        if let Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } = expr
+impl Names<'_> {
+    fn resolve(self, ident: &Ident, field: Option<&str>, on: bool) -> crate::Result<JoinTable> {
+        // SQL aliases fold; Defra collection names do not. An explicit alias
+        // shadows a base name even with a public qualifier.
+        let alias = alias_name(ident);
+        if let Some(slot) = self
+            .qualifiers
+            .iter()
+            .zip(self.explicit)
+            .position(|(name, &explicit)| explicit && name == alias.as_ref())
         {
-            self.bind(left)?;
-            return self.bind(right);
+            return Ok(JoinTable::Qualifier(slot));
         }
-
-        // A disjunction cannot be distributed between separate fetches.
-        let mut owner = None;
-        let result = visit_expressions(expr, |part| {
-            let source = match part {
-                Expr::CompoundIdentifier(parts) if parts.len() >= 2 => {
-                    match qualifier(parts[..parts.len() - 1].iter()) {
-                        JoinQualifier::Table(table) => self.qualified_source(table),
-                        JoinQualifier::UnknownSchema(_) => None,
-                    }
+        let name = ident.value.as_str();
+        let last = self.tables.len() - 1;
+        if on && !self.explicit[last] && self.tables[last] == name {
+            return Ok(JoinTable::Qualifier(last));
+        }
+        // Prefer an unaliased occurrence over an aliased collection with
+        // that name. Bare repeats are allowed for wildcard projections.
+        for aliased in [false, true] {
+            let mut matches = self
+                .tables
+                .iter()
+                .enumerate()
+                .filter(|(slot, table)| self.explicit[*slot] == aliased && *table == name);
+            if let Some((slot, _)) = matches.next() {
+                if matches.next().is_some() {
+                    let field = field.unwrap_or("*");
+                    return Err(PgCompatError::AmbiguousColumn(format!("{name}.{field}")));
                 }
-                Expr::Identifier(name) => self.unqualified_source(&name.value),
-                _ => return ControlFlow::Continue(()),
-            };
-            let Some(source) = source else {
-                return ControlFlow::Break(());
-            };
-            if owner
-                .replace(source)
-                .is_some_and(|previous| previous != source)
-            {
-                return ControlFlow::Break(());
-            }
-            ControlFlow::Continue(())
-        });
-        if result.is_break() {
-            return Err(PgCompatError::UnsupportedSql(
-                "JOIN predicate must identify one input".into(),
-            ));
-        }
-
-        let joined = owner.and_then(|source| source.checked_sub(1));
-        if let Some(index) = joined {
-            let join = &mut self.selection.joins[index];
-            if join.join_type == JoinType::Left {
-                if matches_null_row(expr, false) {
-                    self.needs_match.push(index);
+                return Ok(if aliased {
+                    JoinTable::BaseName(slot)
                 } else {
-                    join.join_type = JoinType::Inner;
-                }
+                    JoinTable::Qualifier(slot)
+                });
             }
         }
-        let (target, types) = match joined {
-            Some(index) => (
-                &mut self.selection.joins[index].filter,
-                self.joined_types.get(index),
-            ),
-            None => (&mut *self.primary, self.types),
-        };
-        let filter = translate_where(expr, types)?;
-        *target = Some(match target.take() {
-            Some(previous) => format!("_and: [{{{previous}}}, {{{filter}}}]"),
-            None => filter,
-        });
-        Ok(())
+        if field.is_none() {
+            Err(PgCompatError::MissingRelation(name.to_owned()))
+        } else {
+            Err(PgCompatError::MissingFromEntry(name.to_owned()))
+        }
     }
+}
+
+fn qualifier(expr: &Expr, names: Names<'_>, on: bool) -> crate::Result<Option<JoinTable>> {
+    match peel_nested(expr) {
+        Expr::CompoundIdentifier(parts) if parts.len() >= 2 => {
+            let (field, path) = parts.split_last().unwrap();
+            let name = match path {
+                [name] => name,
+                [schema, name] if is_public(schema) => name,
+                _ => {
+                    let path = path.iter().map(|p| p.value.as_str()).collect::<Vec<_>>();
+                    return Err(PgCompatError::MissingFromEntry(path.join(".")));
+                }
+            };
+            let table = names.resolve(name, Some(&field.value), on)?;
+            Ok(Some(if path.len() > 1 {
+                let slot = table.slot();
+                if matches!(table, JoinTable::Qualifier(_)) && names.explicit[slot] {
+                    JoinTable::PublicAlias(slot)
+                } else {
+                    JoinTable::Public(slot)
+                }
+            } else {
+                table
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn column(expr: &Expr, names: Names<'_>, on: bool) -> crate::Result<JoinColumn> {
+    let field = match peel_nested(expr) {
+        Expr::Identifier(ident) => &ident.value,
+        Expr::CompoundIdentifier(parts) if parts.len() >= 2 => &parts.last().unwrap().value,
+        _ => {
+            return Err(PgCompatError::UnsupportedSql(format!(
+                "expected column, got: {expr}"
+            )))
+        }
+    };
+    let table = match qualifier(expr, names, on) {
+        Err(PgCompatError::MissingFromEntry(name)) if on => Some(JoinTable::Missing(name)),
+        Err(PgCompatError::AmbiguousColumn(name)) if on => Some(JoinTable::Ambiguous(name)),
+        result => result?,
+    };
+    Ok(JoinColumn {
+        table,
+        field: field.clone(),
+    })
+}
+
+fn parse_join_clause(
+    join: &sqlparser::ast::Join,
+    names: Names<'_>,
+) -> Result<JoinClause, PgCompatError> {
+    let (join_type, constraint) = match &join.join_operator {
+        JoinOperator::Join(c) | JoinOperator::Inner(c) => (JoinType::Inner, c),
+        JoinOperator::LeftOuter(c) | JoinOperator::Left(c) => (JoinType::Left, c),
+        other => {
+            return Err(PgCompatError::UnsupportedSql(format!(
+                "unsupported JOIN type: {other:?}"
+            )))
+        }
+    };
+    let invalid = || PgCompatError::UnsupportedSql("only simple ON conditions supported".into());
+    let JoinConstraint::On(expr) = constraint else {
+        return Err(PgCompatError::UnsupportedSql(
+            "only ON clause supported in JOIN".into(),
+        ));
+    };
+    let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Eq,
+        right,
+    } = peel_nested(expr)
+    else {
+        return Err(invalid());
+    };
+    Ok(JoinClause {
+        join_type,
+        left: column(left, names, true)?,
+        right: column(right, names, true)?,
+    })
+}
+
+#[test]
+fn null_join_pages_are_omitted_even_when_bound() {
+    let sql = "SELECT a.id FROM Accounts a JOIN Entries e ON a.id = e.owner";
+    let plain = super::sql_to_graphql(sql).unwrap();
+    let limited = super::sql_to_graphql(&format!("{sql} LIMIT 3 OFFSET 1")).unwrap();
+    for (query, expected) in [
+        (format!("{sql} LIMIT NULL OFFSET NULL"), &plain),
+        (format!("({sql}) LIMIT ((NULL)) OFFSET (NULL)"), &plain),
+        (format!("({sql}) LIMIT (3) OFFSET ((1))"), &limited),
+        (
+            format!("({sql} LIMIT NULL OFFSET NULL) LIMIT 3 OFFSET 1"),
+            &limited,
+        ),
+        (
+            format!("({sql} LIMIT 3 OFFSET 1) LIMIT NULL OFFSET NULL"),
+            &limited,
+        ),
+    ] {
+        assert_eq!(&super::sql_to_graphql(&query).unwrap(), expected);
+        let described = describe_plan(&query).unwrap().unwrap();
+        assert_eq!(&super::SqlStatement::Join(described), expected);
+    }
+    let prepared = format!("({sql} LIMIT ($1) OFFSET $2) LIMIT $3 OFFSET (($4))");
+    let described = describe_plan(&prepared).unwrap().unwrap();
+    let bound = super::substitute_params(&prepared, &[None, None, None, None]);
+    let super::SqlStatement::Join(executed) = super::sql_to_graphql(&bound).unwrap() else {
+        panic!("expected a join")
+    };
+    assert_eq!(described.projection, executed.projection);
+    assert_eq!(super::SqlStatement::Join(executed), plain);
+}
+
+#[test]
+fn join_qualifiers_preserve_collection_and_quoted_alias_case() {
+    let sql = r#"SELECT A.*, "A".*, a.id, "A".owner
+                 FROM Accounts A JOIN Entries "A" ON a.id = "A".owner"#;
+    let plan = describe_plan(sql).unwrap().unwrap();
+    assert_eq!(plan.tables, ["Accounts", "Entries"]);
+    assert_eq!(plan.qualifiers, ["a", "A"]);
+    assert_eq!(plan.projection[0], JoinItem::Wildcard(Some(0)));
+    assert_eq!(plan.projection[1], JoinItem::Wildcard(Some(1)));
+    assert_eq!(plan.joins[0].left.slot(), 0);
+    assert_eq!(plan.joins[0].right.slot(), 1);
+    assert_eq!(
+        super::sql_to_graphql(sql).unwrap(),
+        super::SqlStatement::Join(plan)
+    );
+
+    let plain = "SELECT Accounts.*, Entries.owner FROM Accounts JOIN Entries \
+                 ON Accounts.id = Entries.owner";
+    let public = r#"SELECT PUBLIC.Accounts.*, public.Entries.owner
+                    FROM "public".Accounts JOIN public.Entries ON public.Accounts.id = Entries.owner"#;
+    let qualified = describe_plan(public).unwrap().unwrap();
+    let plain = describe_plan(plain).unwrap().unwrap();
+    assert_eq!(qualified.tables, plain.tables);
+    assert_eq!(qualified.joins[0].left.table, Some(JoinTable::Public(0)));
+    assert_eq!(qualified.joins[0].left.slot(), plain.joins[0].left.slot());
+}
+
+#[test]
+fn parenthesized_on_binds_the_same_columns() {
+    let prefix = "SELECT a.id FROM Accounts a JOIN Entries e ON";
+    let plain = super::sql_to_graphql(&format!("{prefix} a.id = e.owner")).unwrap();
+    let nested = format!("{prefix} ((a.id = e.owner))");
+    assert_eq!(super::sql_to_graphql(&nested).unwrap(), plain);
+    assert_eq!(
+        super::SqlStatement::Join(describe_plan(&nested).unwrap().unwrap()),
+        plain
+    );
 }

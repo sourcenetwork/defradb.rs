@@ -5,9 +5,9 @@
 \* We use two occurrences, each with one key and one other field. Zero is
 \* a missing document. SQL parsing and GraphQL literal escaping are tested
 \* at the wire, not simulated here.
-\* Rust: crates/database/pg-compat/src/handler/query_join/bind.rs projection;
-\* crates/database/pg-compat/src/handler/query_join.rs JoinWalker::value,
-\* JoinWalker::project, encode_join_rows and encode_grouped_join_rows.
+\* Rust: crates/database/pg-compat/src/handler/query_join/bind.rs expand_wildcards and BoundJoin::bind;
+\* crates/database/pg-compat/src/handler/query_join.rs JoinWalker::window and encode_join_rows;
+\* crates/database/pg-compat/src/handler/query_join/grouped.rs encode_grouped_join_rows.
 EXTENDS Naturals, Sequences, FiniteSets       \* Count slots, concatenate them and count matches.
 CONSTANT Mode                                 \* Each red run plants one mistake.
 VARIABLES first, second, header, described, row, sent, page \* Describe precedes row delivery.
