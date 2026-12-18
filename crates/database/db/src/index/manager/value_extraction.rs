@@ -209,6 +209,14 @@ impl IndexManager {
         index_desc: &IndexDescription,
         schema: &CollectionVersion,
     ) -> Result<Vec<Vec<NormalValue>>> {
+        if index_desc.is_vector() {
+            let mut tuple = Vec::with_capacity(index_desc.fields.len());
+            for field in &index_desc.fields {
+                let (value, _) = Self::index_input(doc, index_desc, schema, &field.name)?;
+                tuple.push(Self::vector_value(value));
+            }
+            return Ok(vec![tuple]);
+        }
         let mut field_value_sets = Vec::with_capacity(index_desc.fields.len());
         for field in &index_desc.fields {
             field_value_sets.push(Self::index_field_values(
@@ -221,12 +229,12 @@ impl IndexManager {
         Ok(Self::cartesian_product(field_value_sets))
     }
 
-    fn index_field_values(
-        doc: &document::Document,
+    fn index_input<'a>(
+        doc: &'a document::Document,
         index_desc: &IndexDescription,
-        schema: &CollectionVersion,
+        schema: &'a CollectionVersion,
         name: &str,
-    ) -> Result<Vec<NormalValue>> {
+    ) -> Result<(&'a NormalValue, Option<&'a schema::FieldKind>)> {
         let field = schema.field_by_name(name);
         if !name.starts_with('_') && field.is_none() {
             return Err(Error::Other(format!(
@@ -234,33 +242,73 @@ impl IndexManager {
                 index_desc.name, name
             )));
         }
-        let value = doc.get(name).cloned().unwrap_or(NormalValue::Null);
+        let value = doc.get(name).unwrap_or(&NormalValue::Null);
         if matches!(value, NormalValue::UnrenderableJson(_)) {
             return Err(document::Error::StoredJsonTooDeep.into());
         }
+        Ok((value, field.map(|field| &field.kind)))
+    }
 
-        // Repair the schema-blind CBOR round-trip: a DateTime field loaded
-        // from storage comes back as a String (see document::encoding_cbor),
-        // which the index encoder would place in a disjoint byte range from
-        // live-written Time entries — silently hiding the row from DateTime
-        // cursor/range queries. Coerce to the declared kind before encoding.
-        let value = match field {
-            Some(schema::FieldDescription {
-                kind: schema::FieldKind::Scalar(kind),
-                ..
-            }) => document::encoding::coerce_stored_value_for_kind(value, kind),
-            _ => value,
+    fn index_field_values(
+        doc: &document::Document,
+        index_desc: &IndexDescription,
+        schema: &CollectionVersion,
+        name: &str,
+    ) -> Result<Vec<NormalValue>> {
+        let (value, kind) = Self::index_input(doc, index_desc, schema, name)?;
+        // Reloaded JSON scalars and arrays can be native values. Use the
+        // same leaf encoding on inserts, removals and opaque sibling repair.
+        let value = match kind {
+            Some(schema::FieldKind::Scalar(kind))
+                if kind.base_kind() == schema::ScalarKind::NillableJson =>
+            {
+                return Ok(match value {
+                    NormalValue::Json(json) => Self::json_index_values(json),
+                    other => {
+                        Self::json_index_values(&document::encoding::normal_value_to_json(other)?)
+                    }
+                });
+            }
+            Some(schema::FieldKind::Scalar(kind)) => {
+                document::encoding::coerce_stored_value_for_kind(value.clone(), kind)
+            }
+            _ => value.clone(),
         };
+        Ok(Self::expand_value_for_indexing(value))
+    }
 
-        // A vector is one value, not a set of them. Expanding it would
-        // index each component as its own entry, which is both wrong and
-        // enormous: a 768-dimension embedding would become 768 entries.
-        let expanded = if index_desc.is_vector() {
-            vec![value]
-        } else {
-            Self::expand_value_for_indexing(value)
+    /// Fresh JSON and mixed numeric CBOR arrays can still be JSON-shaped.
+    /// Leave native arrays and invalid values to `VectorIndex::vector_of`.
+    fn vector_value(value: &NormalValue) -> NormalValue {
+        let items = match value {
+            NormalValue::Json(serde_json::Value::Array(items)) | NormalValue::JsonArray(items) => {
+                items
+            }
+            NormalValue::Json(serde_json::Value::Null) => return NormalValue::Null,
+            _ => return value.clone(),
         };
-        Ok(expanded)
+        match items
+            .iter()
+            .map(serde_json::Value::as_f64)
+            .collect::<Option<Vec<_>>>()
+        {
+            Some(numbers) => NormalValue::Float64Array(numbers),
+            None => value.clone(),
+        }
+    }
+
+    fn json_index_values(json: &serde_json::Value) -> Vec<NormalValue> {
+        if json.is_null() {
+            return vec![NormalValue::Null];
+        }
+        let entries = document::json_index_leaves(json);
+        let has_value = entries.iter().any(|leaf| !leaf.is_empty_array_marker());
+        let mut expanded = Vec::with_capacity(entries.len() + usize::from(!has_value));
+        if !has_value {
+            expanded.push(NormalValue::Null);
+        }
+        expanded.extend(entries.into_iter().map(NormalValue::JsonLeaf));
+        expanded
     }
 
     /// Expand a value for multi-value indexing.
@@ -316,19 +364,7 @@ impl IndexManager {
         }
 
         match value {
-            NormalValue::Json(ref json) => {
-                if json.is_null() {
-                    return vec![NormalValue::Null];
-                }
-                let entries = document::json_index_leaves(json);
-                let has_value = entries.iter().any(|leaf| !leaf.is_empty_array_marker());
-                let mut expanded = Vec::with_capacity(entries.len() + usize::from(!has_value));
-                if !has_value {
-                    expanded.push(NormalValue::Null);
-                }
-                expanded.extend(entries.into_iter().map(NormalValue::JsonLeaf));
-                expanded
-            }
+            NormalValue::Json(ref json) => Self::json_index_values(json),
 
             NormalValue::Null
             | NormalValue::Bool(_)

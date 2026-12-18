@@ -183,7 +183,8 @@ impl Node {
 
         let nac = Self::setup_nac_manager(
             config,
-            hardware_owner.or(user_did.as_ref()),
+            hardware_owner,
+            user_did.as_ref(),
             database.store().clone(),
             database.pool(),
         )

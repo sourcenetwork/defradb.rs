@@ -30,27 +30,27 @@ Provisioning a slot that already holds a key fails with `YubiKey slot 9c is alre
 - **Parents:** ["defra.identity.yubikey"]
 - **Scenarios:** ["keyring::yubikey::tests::private_operations_fail_without_opening_a_device", "commands::yubikey::tests::refuses_private_key_output_before_generating"]
 
-With the YubiKey backend, `identity import`, `identity export --output-key`, `keyring get --raw`, `keyring add` and `identity delete` fail with `keyring error: YubiKey identities do not support private key import, export, or deletion` without opening the card. Slot deletion stays with YubiKey tooling.
+With the YubiKey backend, `identity import`, `identity new --output-key`, `keyring add` and `identity delete` cannot import, export or delete a private key. With a valid configuration they fail with `keyring error: YubiKey identities do not support private key import, export, or deletion`. The `keyring get --raw` command reads the public point from the card. Slot deletion stays with YubiKey tooling.
 
 # `defra.identity.yubikey.bearer`: A client signs an ES256 bearer token on the card
 
 - **Parents:** ["defra.identity.yubikey"]
-- **Scenarios:** ["acp::dac::yubikey_identity::a_keyring_signed_es256_token_reads_a_document_granted_to_its_did"]
+- **Scenarios:** ["acp::dac::yubikey_identity::a_keyring_signed_es256_token_reads_a_document_granted_to_its_did", "commands::yubikey::tests::a_card_token_binds_the_slot_and_audience_without_exporting_the_key"]
 
-A client using `--keyring-backend yubikey --identity-name 9c` with `DEFRA_YUBIKEY_PIN` set signs an ES256 bearer token on the selected device. The token authenticates as the exported DID, including when document access is granted directly to that DID: the granted DID reads the document and another identity reads nothing. A signer whose returned signature does not verify against the public key it loaded fails locally, before the request is sent, with twice-prefixed `token encoding failed: signing failed: crypto error: keyring signature does not match the identity public key`.
+The `identity token` command signs with the selected PIV slot for the requested audience and lifetime. A client using `--keyring-backend yubikey --identity-name 9c` with `DEFRA_YUBIKEY_PIN` set signs an ES256 bearer token on the selected device. The token authenticates as the exported DID, including when document access is granted directly to that DID: the granted DID reads the document and another identity reads nothing. A signer whose returned signature does not verify against the public key it loaded fails locally, before the request is sent, with twice-prefixed `token encoding failed: signing failed: crypto error: keyring signature does not match the identity public key`.
 
 # `defra.identity.yubikey.claim`: Signing and provisioning hold one claim per device
 
 - **Parents:** ["defra.identity.yubikey"]
-- **Scenarios:** ["keyring::yubikey::tests::a_second_claim_on_a_card_waits_for_the_first", "keyring::yubikey::tests::every_process_claims_the_same_file_for_one_card", "keyring::yubikey::tests::the_claim_file_is_widened_for_every_participating_account", "keyring::yubikey::tests::a_claim_file_another_account_left_unwritable_can_still_be_taken", "keyring::yubikey::tests::a_windows_claim_without_a_machine_wide_directory_is_refused"]
+- **Scenarios:** ["keyring::yubikey::tests::a_second_claim_on_a_card_waits_for_the_first", "keyring::yubikey::tests::every_process_claims_the_same_file_for_one_card", "keyring::yubikey::claim::tests::existing_claim_permissions_are_preserved", "keyring::yubikey::claim::tests::a_redirected_claim_never_changes_the_target", "keyring::yubikey::claim::tests::a_claim_refuses_a_directory_or_fifo_without_a_writer"]
 - **Scope:** "Card-bound: testo's clients reach a node, and no client can present a PIV card, so the claim is tested in `keyring` against the real files it locks; the file mode is asserted on the file `open_claim` leaves"
 
-Signing holds one claim per device, across processes, from before the PIN retry check until the signature returns, and provisioning holds it from before the empty-slot check until generation returns. Every process takes it in the same place — `/tmp/defradb-yubikey-<serial>.lock` on Unix, `%ProgramData%\defradb-yubikey-<serial>.lock` on Windows — so a different `TMPDIR` does not split it, and one file per serial means two cards do not wait on each other. A second process waits for the claim. On Unix the claim file is widened to `0666`, whatever umask created it, and one left narrower by an earlier version or another account is still claimed through a read-only handle, which takes the same lock. On Windows, a missing `ProgramData` fails with `ProgramData is not set, so the machine-wide YubiKey claim has no directory` rather than falling back to a per-user directory. Other PC/SC clients (`ykman`, `yubico-piv-tool`, a browser) take no such claim and can still interleave with it.
+Signing holds one claim per device, across processes, from before the PIN retry check until the signature returns, and provisioning holds it from before the empty-slot check until generation returns. Unix clients use `/tmp/defradb-yubikey-<serial>.lock`. Creation is exclusive and private. A nonblocking open refuses symlinks, directories, FIFOs, multiple hard links, and files owned by anyone other than the caller or root. The opener never changes an existing file's permissions. Windows clients use the machine ProgramData known folder, reject reparse points and share a service account. A missing known folder fails closed. Other PC/SC clients (`ykman`, `yubico-piv-tool`, a browser) take no such claim and can still interleave with it.
 
 # `defra.identity.yubikey.contention`: A second signer gives up after 30 seconds
 
 - **Parents:** ["defra.identity.yubikey"]
-- **Scenarios:** ["keyring::yubikey::tests::a_second_claim_on_a_card_waits_for_the_first"]
+- **Scenarios:** ["keyring::yubikey::tests::a_second_claim_on_a_card_waits_for_the_first", "keyring::yubikey::tests::a_held_card_refuses_a_second_claim_at_the_deadline"]
 - **Scope:** "Card-bound: the 30-second give-up is a wait on a lock, tested in `keyring`; a testo test would have to hold a card for 30 seconds"
 
 A process that cannot take the claim within 30 seconds fails with `YubiKey: device <serial> is still held by another process after 30s` rather than waiting forever.
@@ -61,11 +61,11 @@ A process that cannot take the claim within 30 seconds fails with `YubiKey: devi
 - **Scenarios:** ["keyring::yubikey::tests::a_signature_below_the_retry_floor_is_refused_without_sending_the_pin"]
 - **Scope:** "Card-bound: the retry count lives on the card, and no testo client can present one; the floor is tested in `keyring` against the count it would refuse"
 
-Signing with fewer than two PIN retries left fails with `YubiKey: refusing to verify the PIN with <n> retry remaining`, where `<n>` is the count the card reported, before the PIN is sent, so a refused call never blocks the PIN. The check happens under the device claim.
+Signing with fewer than two PIN retries left fails under the device claim before a PIN is sent. For one remaining retry, verify the correct PIN using PIV management tooling. At zero retries the operator must use the PUK to unblock the PIN.
 
 # `defra.identity.yubikey.owner`: `start` uses the slot's DID as the node ACP owner
 
 - **Parents:** ["defra.identity.yubikey"]
-- **Scenarios:** ["node::node_acp_owner::a_node_started_with_a_node_acp_owner_is_owned_by_that_did", "commands::wizard::flow::yubikey_backend_stores_operational_keys_in_the_file_keyring", "commands::start::tests::a_card_owner_needs_its_slot_and_cannot_also_select_vera"]
+- **Scenarios:** ["node::node_acp_owner::a_node_started_with_a_node_acp_owner_is_owned_by_that_did", "commands::wizard::flow::yubikey_backend_stores_operational_keys_in_the_file_keyring", "commands::start::tests::a_card_owner_needs_its_slot_and_cannot_also_select_vera", "commands::start::server_acp::nac_tests::a_card_initializes_nac_without_an_inline_identity"]
 
 With `start --keyring-backend yubikey --identity 9c`, the slot's exported DID is used to initialize node access control when it is enabled: the node is owned by that DID, and a request still authenticates with its own bearer token, which the card signs. The node's own operational keys — its peer key, block signer and encryption keys — stay in the file keyring named by the configuration, with `DEFRA_KEYRING_SECRET`. Starting with the YubiKey backend and no `--identity` fails with `invalid identity: YubiKey startup requires --identity 9a or --identity 9c`. A YubiKey owner cannot also select Vera document ACP: that fails with `invalid config: YubiKey identities can own node ACP, but Vera document ACP requires an inline secp256k1 --identity`.

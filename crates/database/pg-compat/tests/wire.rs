@@ -469,17 +469,35 @@ impl QueryExecutor for GatedExecutor {
             assert_eq!(handle.as_str(), "txn");
             let data = match step.fetch_add(1, Ordering::SeqCst) {
                 1 => {
-                    assert!(request.query.contains("Users { name }"));
-                    serde_json::json!({"Users": [{"name": "Ada"}]})
+                    assert!(request.query.contains("Users(filter: $filter) { name }"));
+                    assert_eq!(
+                        request.variables,
+                        Some(serde_json::json!({"filter": {"city": {"_eq": "O'York"}}}))
+                    );
+                    serde_json::json!({"Users": [{"name": "A\"da\\B"}, {"name": "Bob"}, {"name": "Bob"}]})
                 }
-                2 => {
-                    assert!(request.query.contains("delete_Users"));
-                    serde_json::json!({"delete_Users": [{"_docID": "parent"}]})
+                phase @ (2 | 4) => {
+                    assert_eq!(
+                        request.variables,
+                        Some(
+                            serde_json::json!({"filter": {"author": {"_in": ["A\"da\\B", "Bob"]}}})
+                        )
+                    );
+                    if phase == 2 {
+                        assert!(request.query.contains("Posts(filter: $filter) { title }"));
+                        serde_json::json!({"Posts": []})
+                    } else {
+                        assert!(request.query.contains("delete_Posts(filter: $filter)"));
+                        serde_json::json!({"delete_Posts": []})
+                    }
                 }
                 3 => {
-                    assert!(request.query.contains("delete_Posts"));
-                    assert!(request.query.contains("author: {_eq: \"Ada\"}"));
-                    serde_json::json!({"delete_Posts": [{"_docID": "child"}]})
+                    assert!(request.query.contains("delete_Users(filter: $filter)"));
+                    assert_eq!(
+                        request.variables,
+                        Some(serde_json::json!({"filter": {"city": {"_eq": "O'York"}}}))
+                    );
+                    serde_json::json!({"delete_Users": [{"_docID": "parent"}]})
                 }
                 _ => panic!("unexpected cascade request: {}", request.query),
             };
@@ -498,7 +516,7 @@ impl QueryExecutor for GatedExecutor {
     async fn commit_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
         assert_eq!(handle.as_str(), "txn");
         let step = self.cascade_step.as_ref().expect("unexpected commit");
-        assert_eq!(step.fetch_add(1, Ordering::SeqCst), 4);
+        assert_eq!(step.fetch_add(1, Ordering::SeqCst), 5);
         Err(query::TransactionError::conflict("concurrent parent write").into())
     }
 
@@ -715,7 +733,7 @@ async fn statement_after_login(
 /// Drive a lost commit through the real listener without depending on the
 /// timing of a second writer. A second attempt fails the executor assertion.
 #[test]
-#[mantra_macros::req_test("defra.pg_compat.cascade.walk")]
+#[mantra_macros::req_test("defra.pg_compat.cascade.walk", "defra.pg_compat.cascade.parents")]
 fn cascade_commit_conflict_is_reported_without_retry() {
     let edge = edge::testing::edge();
     edge.block_on(async {
@@ -731,7 +749,11 @@ fn cascade_commit_conflict_is_reported_without_retry() {
         let alter =
             "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
         assert_eq!(statement(&mut client, alter).await.0, b"CZ");
-        let (tags, error) = statement(&mut client, "DELETE FROM Users").await;
+        let nested =
+            "ALTER TABLE Comments ADD FOREIGN KEY (post) REFERENCES Posts(title) ON DELETE CASCADE";
+        assert_eq!(statement(&mut client, nested).await.0, b"CZ");
+        let (tags, error) =
+            statement(&mut client, "DELETE FROM Users WHERE city = 'O''York'").await;
         assert_eq!(tags, b"EZ");
         let mut fields = error.split(|b| *b == 0);
         assert!(fields.clone().any(|field| field == b"CXX000"));
@@ -743,7 +765,7 @@ fn cascade_commit_conflict_is_reported_without_retry() {
                 .as_ref()
                 .unwrap()
                 .load(Ordering::SeqCst),
-            5
+            6
         );
         assert!(executor.abandoned.load(Ordering::SeqCst));
         drop(client);

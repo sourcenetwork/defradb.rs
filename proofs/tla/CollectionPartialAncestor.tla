@@ -1,46 +1,70 @@
 --------------------- MODULE CollectionPartialAncestor ---------------------
-\* A node walks a delivered collection root through its ancestor first. One
-\* ancestor document has all its blocks; the other lacks one field block.
-\* Keep the complete sibling and continue to the root without marking the
-\* ancestor. When the field arrives and the ancestor is delivered again,
-\* finish the ancestor without superseding the root it already precedes.
-\* Rust: merge/merge_handler/collection.rs judge_linked_priorities selects
-\* complete documents; process_collection_delta_body and
-\* process_collection_delta_in_txn_body leave the partial ancestor unmarked;
-\* process_collection_delta_in_txn walks the root; append_merged_collection_head
-\* records each completed frame while honoring existing supersession.
-\* This models one successful walk and a later retry, not transaction
-\* durability or decode failures. All held blocks are otherwise valid.
+\* A collection frame links a complete sibling and a composite missing one
+\* field. The frame can be the delivered root or a historical ancestor of a
+\* complete root. Only the ancestor may keep the sibling and continue the
+\* walk when the missing field is required. Its retry must not replace the root.
+\* Rust: merge/merge_handler/collection.rs judge_linked_priorities judges the
+\* frame before process_collection_delta_body or process_collection_delta_in_txn_body
+\* merges any document. process_collection_delta_in_txn walks the root;
+\* append_merged_collection_head honors existing supersession.
 
-\* Each non-default mode plants one bug in the walk or retry.
 CONSTANT Mode
 
-\* The phase tracks delivery; documents and records track the worker's
-\* effects. The live head is separate from the record that a frame completed.
-VARIABLES phase, documents, recorded, head
-vars == <<phase, documents, recorded, head>>
+\* Fixed inputs. Neither an owner mapping nor another applied version of
+\* the same document proves this CID was applied. A handled replacement is
+\* not publication. Committed, staged and recovered publications all refer
+\* to the exact CID and priority in the frame's writing transaction.
+VARIABLES frame, evidence, reserved
+inputs == <<frame, evidence, reserved>>
+Applied == evidence \in {"committed", "batch", "published"}
+InitialDocuments == IF Applied THEN {"linked"} ELSE {}
 
-\* The root has arrived but the walk starts at its incomplete ancestor.
-Init == /\ phase = "ancestor"
-        /\ documents = {}
+\* BlockPriority.INV_Check partitions every readable, decoded block into
+\* admitted or reserved. The linked composite has a readable field in
+\* addition to the absent or unreadable one. Decode failures are out of scope.
+Readable == {"composite", "field", "sibling", "siblingField"}
+Judged == IF Applied /\ Mode = "SkipAppliedPriority"
+          THEN Readable \ {"field"} ELSE Readable
+Satisfied == (Applied /\ Mode # "RequireAppliedField")
+             \/ (evidence \in {"mapping", "otherCID", "handled"} /\ Mode = "TrustOther")
+
+VARIABLES phase, documents, recorded, head
+vars == <<inputs, phase, documents, recorded, head>>
+
+Init == /\ frame \in {"ancestor", "root"}
+        /\ evidence \in {"none", "mapping", "otherCID", "handled", "committed", "batch", "published"}
+        /\ reserved \in SUBSET Readable
+        /\ phase = "visit"
+        /\ documents = InitialDocuments
         /\ recorded = {}
         /\ head = "none"
 
-\* Merge the complete sibling, skip the incomplete sibling, and leave the
-\* ancestor unmarked. The walk can now move on to the root.
-VisitIncompleteAncestor ==
-    /\ phase = "ancestor"
-    /\ phase' = "root"
-    /\ documents' = (IF Mode = "DropSibling" THEN {} ELSE {"complete"})
-                    \cup (IF Mode = "ApplyMissing" THEN {"incomplete"} ELSE {})
-    /\ recorded' = IF Mode = "MarkIncomplete" THEN {"ancestor"} ELSE recorded
-    /\ head' = IF Mode = "MarkIncomplete" THEN "ancestor" ELSE head
+\* Refusal precedes even the retryable skip. A satisfied link needs no
+\* second application; the complete sibling still merges and the frame records.
+VisitFrame ==
+    /\ phase = "visit"
+    /\ UNCHANGED inputs
+    /\ IF reserved \cap Judged # {}
+       THEN /\ phase' = "refused"
+            /\ UNCHANGED <<documents, recorded, head>>
+       ELSE IF frame = "root" /\ ~Satisfied
+       THEN /\ phase' = "blocked"
+            /\ UNCHANGED <<documents, recorded, head>>
+       ELSE /\ phase' = IF frame = "ancestor" THEN "root" ELSE "done"
+            /\ documents' = documents
+                    \cup (IF Mode = "DropSibling" THEN {} ELSE {"complete"})
+                    \cup (IF Mode = "ApplyMissing" THEN {"linked"} ELSE {})
+            /\ IF Satisfied \/ Mode = "MarkIncomplete"
+               THEN /\ recorded' = {frame}
+                    /\ head' = frame
+               ELSE UNCHANGED <<recorded, head>>
 
-\* The root applies its own document, records completion, and becomes the
-\* live head. It names the ancestor as superseded even if not yet complete.
+\* After a historical frame, the complete root supersedes that ancestor
+\* even if it is not yet recorded. Only an unfinished ancestor needs retry.
 VisitRoot ==
     /\ phase = "root"
-    /\ phase' = "await-field"
+    /\ UNCHANGED inputs
+    /\ phase' = IF "ancestor" \in recorded THEN "done" ELSE "await-field"
     /\ IF Mode = "StopAtAncestor"
        THEN UNCHANGED <<documents, recorded, head>>
        ELSE /\ documents' = documents \cup {"current"}
@@ -52,49 +76,61 @@ VisitRoot ==
 ArriveField ==
     /\ phase = "await-field"
     /\ phase' = "await-redelivery"
-    /\ UNCHANGED <<documents, recorded, head>>
+    /\ UNCHANGED <<inputs, documents, recorded, head>>
 
 RedeliverAncestor ==
     /\ phase = "await-redelivery"
     /\ phase' = "retry"
-    /\ UNCHANGED <<documents, recorded, head>>
+    /\ UNCHANGED <<inputs, documents, recorded, head>>
 
-\* An already-recorded frame would be skipped. Otherwise the retry can now
-\* apply the remaining document and record the frame. The root stays live.
 RetryAncestor ==
     /\ phase = "retry"
     /\ phase' = "done"
-    /\ IF "ancestor" \in recorded \/ Mode = "DropRetry"
+    /\ UNCHANGED inputs
+    /\ IF Mode = "DropRetry"
        THEN UNCHANGED <<documents, recorded, head>>
-       ELSE /\ documents' = documents \cup {"incomplete"}
+       ELSE /\ documents' = documents \cup {"linked"}
             /\ recorded' = recorded \cup {"ancestor"}
             /\ head' = IF Mode = "PromoteAncestor" THEN "ancestor" ELSE head
 
 \* Asynchronous delivery may stall, but the worker processes a ready frame.
-Next == VisitIncompleteAncestor \/ VisitRoot \/ ArriveField \/ RedeliverAncestor \/ RetryAncestor
+Next == VisitFrame \/ VisitRoot \/ ArriveField \/ RedeliverAncestor \/ RetryAncestor
 Spec == Init /\ [][Next]_vars /\ WF_vars(VisitRoot) /\ WF_vars(RetryAncestor)
 
-\* No document is applied before the field it needs is held.
-INV_NoIncompleteDocument == phase \in {"ancestor", "root", "await-field"} =>
-    "incomplete" \notin documents
+INV_JudgeReadable == phase # "visit" /\ reserved # {} =>
+    /\ phase = "refused"
+    /\ documents = InitialDocuments
+    /\ recorded = {}
+    /\ head = "none"
 
-\* An incomplete sibling does not prevent a complete ancestor document from merging.
-INV_KeepCompleteSibling == phase # "ancestor" => "complete" \in documents
+INV_AppliedSatisfiesFrame == phase # "visit" /\ reserved = {} /\ Applied =>
+    /\ frame \in recorded
+    /\ "linked" \in documents
+    /\ head = (IF phase = "root" THEN "ancestor" ELSE "root")
 
-\* Nothing marks the ancestor as done or makes it a head before it can finish.
-INV_NoEarlyAncestorRecord == phase # "done" =>
+INV_IncompleteRootWaits ==
+    frame = "root" /\ phase # "visit" /\ reserved = {} /\ ~Applied =>
+        /\ phase = "blocked"
+        /\ documents = {}
+        /\ recorded = {}
+        /\ head = "none"
+
+INV_NoIncompleteDocument == ~Applied /\ phase # "done" => "linked" \notin documents
+
+INV_KeepCompleteSibling == phase \notin {"visit", "blocked", "refused"} =>
+    "complete" \in documents
+
+INV_NoEarlyAncestorRecord == ~Applied /\ phase # "done" =>
     /\ "ancestor" \notin recorded
     /\ head # "ancestor"
 
-\* The walk reaches the root and keeps it live even after the ancestor finishes.
-INV_RootRemainsHead == phase \notin {"ancestor", "root"} =>
+INV_RootRemainsHead == frame = "ancestor" /\ phase \notin {"visit", "refused", "root"} =>
     /\ "current" \in documents
     /\ "root" \in recorded
     /\ head = "root"
 
-\* Retrying with the field held finishes the previously incomplete ancestor.
-INV_RetryCompletesAncestor == phase = "done" =>
-    /\ "incomplete" \in documents
+INV_RetryCompletesAncestor == frame = "ancestor" /\ phase = "done" =>
+    /\ "linked" \in documents
     /\ "ancestor" \in recorded
 
 \* This progress guarantee starts at redelivery, not at the first merge.

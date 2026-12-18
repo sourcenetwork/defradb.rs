@@ -75,8 +75,9 @@ fetch_jar() {
 # rather than produce a misleading model-checking verdict.
 if ! verified "$JAR"; then
   if [ -f "$JAR" ]; then
+    # fetch_jar renames over it: unlinking first could delete a valid jar
+    # another lane just installed and leave none for a lane about to start java.
     echo "warning: $JAR does not match the pinned checksum; re-fetching" >&2
-    rm -f "$JAR"
   fi
   fetch_jar
 fi

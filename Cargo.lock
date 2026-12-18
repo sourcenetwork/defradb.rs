@@ -3293,6 +3293,7 @@ dependencies = [
  "nuclei",
  "p2p",
  "pinc",
+ "pinc-connect",
  "pinc-core",
  "pinc-crypto",
  "rand 0.10.3",
@@ -3305,6 +3306,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "uuid",
+ "wasm-bindgen-test",
+ "web-time",
  "workers",
  "zeroize",
 ]
@@ -5060,6 +5063,7 @@ dependencies = [
  "base64 0.23.1",
  "blockstore",
  "bs58",
+ "bytes",
  "chrono",
  "chunk-split",
  "ciborium",
@@ -5095,6 +5099,7 @@ dependencies = [
  "nuclei",
  "p2p",
  "paste",
+ "pinc-crypto",
  "query",
  "rapidhash",
  "rcgen",
@@ -5499,18 +5504,21 @@ dependencies = [
  "aes-gcm",
  "aes-kw",
  "base64 0.23.1",
+ "dirs-sys",
  "hex",
  "josekit",
  "keyring 3.6.3",
  "log",
- "pbkdf2 0.12.2",
+ "pbkdf2",
  "rand 0.10.3",
+ "rustix",
  "serde_json",
  "serial_test",
  "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "windows-sys 0.61.2",
  "yubikey",
  "zeroize",
 ]
@@ -6744,7 +6752,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
 dependencies = [
- "ecdsa 0.17.0",
+ "ecdsa 0.17.1",
  "elliptic-curve 0.14.3",
  "fiat-crypto",
  "primefield",
@@ -6824,16 +6832,6 @@ name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
-
-[[package]]
-name = "pbkdf2"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
-dependencies = [
- "digest 0.11.3",
- "hmac 0.13.0",
-]
 
 [[package]]
 name = "pbkdf2"
@@ -7032,8 +7030,6 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 [[package]]
 name = "pinc"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "834a6c5b08540ab2b3a536d85d5175fbfff168ad1f8d49a7ab7d566cc3953d0c"
 dependencies = [
  "hashbrown 0.17.1",
  "once_cell",
@@ -12100,14 +12096,14 @@ dependencies = [
  "curve25519-dalek",
  "der 0.8.3",
  "des",
- "ecdsa 0.17.0",
+ "ecdsa 0.17.1",
  "ed25519-dalek",
  "elliptic-curve 0.14.3",
  "log",
  "nom 8.0.0",
  "p256",
  "p384",
- "pbkdf2 0.13.0",
+ "pbkdf2",
  "pcsc",
  "rand 0.10.3",
  "rand_core 0.10.1",

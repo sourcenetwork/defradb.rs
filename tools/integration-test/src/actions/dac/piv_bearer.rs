@@ -89,7 +89,7 @@ impl Op for PivBearer {
         let node = self.common.node();
         let audience = match state.client_type() {
             ClientType::InProcess => "in-process".to_owned(),
-            ClientType::RustHttp | ClientType::GoHttp => {
+            ClientType::RustHttp => {
                 let url = state.url_on(node)?;
                 let (_, audience) = url.split_once("://").expect("HTTP node URL");
                 audience.to_owned()

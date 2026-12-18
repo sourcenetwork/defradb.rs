@@ -2,7 +2,8 @@
 A delete may find the same child through several parents, or even lead
 back to itself. Write each new request at the end of a list. This keeps
 the user's delete first and gives every child at most one turn.
-Each natural number identifies a table and its complete selection. A
+Each natural number identifies one table, column and typed key. Several
+such logical requests can share a single `_in` filter. A
 missing key gives no request, unlike a key containing the text "null".
 Rust: crates/database/pg-compat/src/handler/cascade.rs
 `CascadePlan::schedule`, `cascade_children`.

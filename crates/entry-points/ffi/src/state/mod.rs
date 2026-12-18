@@ -17,7 +17,9 @@ use zeroize::Zeroizing;
 
 use blockstore::DefraBlockstore;
 
-pub use identity::{IdentityHandle, IdentityRegistry, IdentityState, NodeIdentity, IDENTITIES};
+pub use identity::{
+    IdentityHandle, IdentityReceiver, IdentityRegistry, IdentityState, NodeIdentity, IDENTITIES,
+};
 pub use p2p::P2PState;
 pub use registry::{GraphQLSubscriptionRegistry, NodeRegistry, GRAPHQL_SUBSCRIPTIONS, NODES};
 pub use turns::{Ticket, Turns};
@@ -65,8 +67,9 @@ pub struct NodeState {
     pub p2p: Option<Arc<P2PState>>,
     /// The node's identity (set when signing is enabled), with the node's
     /// hold on its key. Used as fallback identity for signing blocks when no
-    /// explicit identity is provided.
-    pub node_identity: Atom<Option<NodeIdentity>>,
+    /// explicit identity is provided. Shared with the database, which reads
+    /// the genesis receiver from it (`IdentityReceiver`).
+    pub node_identity: Arc<Atom<Option<NodeIdentity>>>,
     /// Whether block signing is enabled on this node.
     /// When true, anonymous requests still sign with node identity (matching Go).
     pub signing_enabled: bool,

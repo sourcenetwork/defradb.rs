@@ -148,13 +148,31 @@ DefraDB are unavailable. Manage slot deletion with YubiKey tooling.
 ```sh
 defradb identity new --keyring-backend yubikey --name 9c
 defradb identity export --keyring-backend yubikey --name 9c --output json
+```
+
+Grant access to the exported P-256 DID and set `DEFRA_YUBIKEY_PIN` before
+running the query. The client sends an ES256 bearer token signed by the card.
+
+```sh
 defradb client query --keyring-backend yubikey --identity-name 9c 'query { Users { name } }'
 ```
 
-Grant access to the exported P-256 DID. Set `DEFRA_YUBIKEY_PIN` for the client
-command. The client sends an ES256 bearer token signed by the card. Clients
-that specifically require ES256K or Vera delegations need a compatible
-identity instead.
+For an external client, `defradb identity token --keyring-backend yubikey
+--name 9c --audience localhost:5432` prints a token for that address.
+Treat the token as a secret. Only use these tokens with Rust nodes. The Go
+node rejects ES256 bearers. Vera delegations require a secp256k1 identity.
+
+If only one PIN retry remains, signing stops. Verify the correct PIN with
+your PIV management tool to restore the retry counter. At zero retries, use
+the PUK to unblock the PIN. Never guess the remaining PIN or PUK.
+
+Run clients for a card under one service account. On Unix the first client
+creates `/tmp/defradb-yubikey-<serial>.lock` with mode `0600`. For several
+accounts, an administrator can provision an empty root-owned regular file at
+that path with read access for the participating group. Never replace or
+remove the file while a client is running. Windows clients use the machine
+ProgramData known folder and require a single service account with access to
+the claim file. Other PC/SC tools do not observe these locks.
 
 For node access control, run
 `defradb start --keyring-backend yubikey --identity 9c --node-acp-enable`

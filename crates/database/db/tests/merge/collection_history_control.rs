@@ -1144,7 +1144,7 @@ fn a_collection_merges_the_field_it_judged() {
             once: field_cid,
             reads: std::sync::atomic::AtomicUsize::new(0),
         });
-        let handler = DbMergeHandler::new(db.clone(), failing);
+        let handler = DbMergeHandler::new(db, failing);
 
         let (cid, payload, block) = collection_block(&[composite_cid], &[], 1);
         let doc = crate::block::builder::derive_doc_id(&composite_cid);
@@ -1156,6 +1156,100 @@ fn a_collection_merges_the_field_it_judged() {
             .unwrap();
         assert_eq!(outcome, MergeOutcome::Merged, "{outcome:?}");
         assert!(handler.has_merged_composite(&composite_cid));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.collection_link_recovery")]
+fn an_unreadable_field_requires_an_applied_composite() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let field = lww("name", users_version_id(), "ada")
+            .generate_cid()
+            .unwrap();
+        let document = composite(users_version_id(), vec![DAGLink::new("name", field)]);
+        let cid = document.generate_cid().unwrap();
+        let failing = Arc::new(FailsAfterFirstRead {
+            inner: DefraBlockstore::new(store, true),
+            once: field,
+            reads: std::sync::atomic::AtomicUsize::new(1),
+        });
+        failing
+            .put(&cid, &document.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let handler = DbMergeHandler::new(db.clone(), failing);
+        let (root, payload, block) = collection_block(&[cid], &[], 1);
+        let txn = db.new_txn(false).await.unwrap();
+        let system = txn.systemstore().unwrap();
+        let heads = txn.headstore().unwrap();
+        let doc = crate::block::builder::derive_doc_id(&cid);
+        crate::docid::map::set_doc_id_mapping(&system, 1, 1, &doc)
+            .await
+            .unwrap();
+        crate::docid::map::set_block_doc_id_mapping(&system, &cid.to_string(), &doc)
+            .await
+            .unwrap();
+        // Replacement can mark an old CID handled without publishing it.
+        handler.merged_composites.insert(cid, ());
+        let batch = super::super::cid_set();
+        batch.insert(cid, ());
+        let collections = super::super::cid_set();
+        let attempt = || async {
+            handler
+                .process_collection_delta_in_txn(
+                    &txn.datastore().unwrap(),
+                    &heads,
+                    &system,
+                    &root,
+                    &block,
+                    &payload,
+                    &BlockMetadata::normal(
+                        &doc,
+                        users_collection_id(),
+                        "peer",
+                        Some("peer"),
+                        false,
+                    ),
+                    &batch,
+                    &collections,
+                    &SegQueue::new(),
+                    &SegQueue::new(),
+                    &SegQueue::new(),
+                    0,
+                )
+                .await
+                .unwrap()
+        };
+        assert!(matches!(
+            attempt().await,
+            MergeOutcome::Skipped {
+                terminal: false,
+                ..
+            }
+        ));
+        assert!(!collections.contains_key(&root));
+
+        // Stage publication without committing or changing the handler.
+        let set = crate::block::heads::document::load(&heads, 1)
+            .await
+            .unwrap();
+        let mut write = storage::merge::head_set::Write::default();
+        let head = storage::keys::headstore::HeadstoreDocKey::new(1, "C", cid);
+        crate::block::heads::document::publish(&heads, &set, &mut write, &head, 1, &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            attempt().await,
+            MergeOutcome::terminal_skip(MergeOutcome::NO_LINKED_COMPOSITES_NEEDED_MERGING)
+        );
+        assert!(collections.contains_key(&root));
+        let _ = txn.discard();
     })
     .unwrap();
 }

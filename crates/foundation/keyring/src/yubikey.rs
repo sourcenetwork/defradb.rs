@@ -8,6 +8,9 @@ use yubikey::{
 };
 use zeroize::Zeroizing;
 
+mod claim;
+
+use self::claim::{lock_path, open_claim};
 use crate::{Error, Keyring, Result};
 
 const SLOTS: [(&str, SlotId); 2] = [("9a", SlotId::Authentication), ("9c", SlotId::Signature)];
@@ -41,15 +44,39 @@ struct DeviceLock {
     _file: File,
 }
 
+trait PinDevice {
+    fn remaining_retries(&mut self) -> Result<u8>;
+    fn send_pin(&mut self, pin: &[u8]) -> Result<()>;
+}
+
+impl PinDevice for YubiKey {
+    fn remaining_retries(&mut self) -> Result<u8> {
+        self.get_pin_retries().map_err(device_error)
+    }
+
+    fn send_pin(&mut self, pin: &[u8]) -> Result<()> {
+        self.verify_pin(pin).map_err(device_error)
+    }
+}
+
 impl DeviceLock {
+    fn verify_pin(&self, device: &mut impl PinDevice, pin: &[u8]) -> Result<()> {
+        check_pin_retries(device.remaining_retries()?)?;
+        device.send_pin(pin)
+    }
+
     /// Claim the card with `serial`, waiting for another holder up to
     /// [`DEVICE_LOCK_WAIT`].
     fn acquire(serial: u32) -> Result<Self> {
+        Self::acquire_with_wait(serial, DEVICE_LOCK_WAIT)
+    }
+
+    fn acquire_with_wait(serial: u32, wait: Duration) -> Result<Self> {
         let path = lock_path(serial)?;
         let file = open_claim(&path).map_err(|error| {
             Error::YubiKey(format!("could not open {}: {error}", path.display()))
         })?;
-        let deadline = Instant::now() + DEVICE_LOCK_WAIT;
+        let deadline = Instant::now() + wait;
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Self { _file: file }),
@@ -59,7 +86,7 @@ impl DeviceLock {
                 Err(TryLockError::WouldBlock) => {
                     return Err(Error::YubiKey(format!(
                         "device {serial} is still held by another process after {}s",
-                        DEVICE_LOCK_WAIT.as_secs()
+                        wait.as_secs()
                     )));
                 }
                 Err(TryLockError::Error(error)) => {
@@ -70,88 +97,6 @@ impl DeviceLock {
             }
         }
     }
-}
-
-/// Opens (or creates) the claim file that every participating account reads.
-///
-/// The file is shared state that carries no data, not private data: whoever
-/// holds its lock holds the card. It is created read-write and widened to
-/// mode `0666`, because `umask` narrows the mode `create` asks for (a `022`
-/// umask yields `0644`) and a later account must still open it. When an
-/// earlier account's file is left narrower (a `077` umask, or a version that
-/// did not widen), opening it read-write is refused; the claim is a lock, not
-/// a write, so a read-only handle takes it just the same, and every account
-/// that may read the file may claim the card. Nobody can replace the file
-/// another account holds open: the directory is sticky.
-fn open_claim(path: &std::path::Path) -> std::io::Result<File> {
-    match File::options()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(path)
-    {
-        Ok(file) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                // Ignored when another account owns the file: it already
-                // created it, and this handle is writable, so it took the mode
-                // that account gave it.
-                if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(0o666)) {
-                    if error.kind() != std::io::ErrorKind::PermissionDenied {
-                        return Err(error);
-                    }
-                }
-            }
-            Ok(file)
-        }
-        // Another account owns a narrow file; a lock needs no write access.
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => File::open(path),
-        Err(error) => Err(error),
-    }
-}
-
-/// Where the claim on the card with `serial` is taken.
-///
-/// Every process must reach the same file, so this is a fixed directory, not
-/// `std::env::temp_dir()`: that honours `TMPDIR`, and two processes started
-/// with different values would claim different files for one card and both
-/// walk past the retry floor. One file per card serial, so cards that need no
-/// ordering do not wait on each other.
-fn lock_path(serial: u32) -> Result<std::path::PathBuf> {
-    Ok(shared_root()?.join(format!("defradb-yubikey-{serial}.lock")))
-}
-
-/// The directory every process on the machine shares for this claim.
-#[cfg(windows)]
-fn shared_root() -> Result<std::path::PathBuf> {
-    windows_shared_root(std::env::var_os("ProgramData"))
-}
-
-/// [`shared_root`] over the environment value it reads.
-///
-/// `ProgramData` is machine-wide. Two fallbacks were wrong: a per-user
-/// directory lets two accounts claim different files for one card, and
-/// `std::env::temp_dir()` follows `TEMP`, which a process may set privately,
-/// so two processes could both hold the card. Without a machine-wide
-/// directory there is no shared claim to take, and silently claiming
-/// somewhere no other process looks would break the ordering, so the call
-/// fails instead.
-#[cfg(any(windows, test))]
-fn windows_shared_root(program_data: Option<std::ffi::OsString>) -> Result<std::path::PathBuf> {
-    program_data.map(std::path::PathBuf::from).ok_or_else(|| {
-        Error::YubiKey(
-            "ProgramData is not set, so the machine-wide YubiKey claim has no directory".into(),
-        )
-    })
-}
-
-/// On Unix, `/tmp` is the machine-wide directory: sticky and world-writable,
-/// so any process can create its file, and only the owner can remove it.
-#[cfg(not(windows))]
-fn shared_root() -> Result<std::path::PathBuf> {
-    Ok(std::path::PathBuf::from("/tmp"))
 }
 
 /// Non-exportable P-256 keys addressed by PIV slot on one YubiKey.
@@ -304,12 +249,10 @@ impl Keyring for YubiKeyKeyring {
         // Held from the retry check through the signature: a retry spent
         // outside the claim could take the last one another process is
         // deciding on.
-        let _claim = DeviceLock::acquire(self.serial.0)?;
+        let claim = DeviceLock::acquire(self.serial.0)?;
         let mut device = self.connect()?;
         read_public_key(&mut device, slot, name)?;
-        let pin_retries = device.get_pin_retries().map_err(device_error)?;
-        check_pin_retries(pin_retries)?;
-        device.verify_pin(pin.as_bytes()).map_err(device_error)?;
+        claim.verify_pin(&mut device, pin.as_bytes())?;
         let signature = piv::sign_data(
             &mut device,
             &Sha256::digest(message),
@@ -362,9 +305,12 @@ fn credential(name: &str) -> Result<Zeroizing<String>> {
 /// operator, so a wrong PIN with one retry left must not be sent.
 fn check_pin_retries(pin_retries: u8) -> Result<()> {
     if pin_retries < PIN_RETRY_FLOOR {
-        return Err(Error::YubiKey(format!(
-            "refusing to verify the PIN with {pin_retries} retry remaining"
-        )));
+        let reason = if pin_retries == 0 {
+            "PIN blocked; use the PUK to unblock it with YubiKey tooling"
+        } else {
+            "one PIN retry remains; verify the correct PIN with YubiKey tooling before signing"
+        };
+        return Err(Error::YubiKey(reason.into()));
     }
     Ok(())
 }
@@ -398,67 +344,25 @@ mod tests {
         // `TMPDIR` is per-process: a claim under it would let two processes hold
         // one card at once and both spend the PIN retries.
         let path = lock_path(4242).unwrap();
+        #[cfg(unix)]
         assert_eq!(
             path,
             std::path::Path::new("/tmp/defradb-yubikey-4242.lock"),
             "the claim must live where every process reaches it"
         );
+        assert!(path.is_absolute());
         assert_ne!(path, lock_path(4243).unwrap(), "one file per card");
     }
 
-    #[cfg(unix)]
     #[test]
-    fn the_claim_file_is_widened_for_every_participating_account() {
-        use std::os::unix::fs::PermissionsExt;
-
-        // `create` asks for 0666 and `umask` narrows it, so the file a first
-        // account leaves behind is 0600 under a 077 umask and 0644 under 022.
-        // A second account must still open it, or it cannot claim the card.
-        for umask_mode in [0o600, 0o644] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("defradb-yubikey-9.lock");
-            std::fs::write(&path, b"").unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(umask_mode)).unwrap();
-
-            let file = open_claim(&path).expect("a second account opens the shared claim");
-            drop(file);
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(
-                mode, 0o666,
-                "the claim was left at {umask_mode:o}, unreadable by another account"
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_claim_file_another_account_left_unwritable_can_still_be_taken() {
-        use std::os::unix::fs::PermissionsExt;
-
-        // A narrower mode than the widening reaches — a file another account
-        // owns, or one left by a version that did not widen — refuses a
-        // read-write open. The claim is a lock, so reading it is enough.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("defradb-yubikey-9.lock");
-        std::fs::write(&path, b"").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
-
-        let file = open_claim(&path).expect("a read-only claim still locks the card");
-        file.try_lock().expect("a read-only claim takes the lock");
-    }
-
-    #[test]
-    fn a_windows_claim_without_a_machine_wide_directory_is_refused() {
-        // Two per-process temporary directories would be two claims on one
-        // card: `TEMP` follows the environment, so it is not machine-wide.
-        let error = windows_shared_root(None).unwrap_err().to_string();
-        assert!(
-            error.contains("ProgramData is not set"),
-            "a missing machine-wide directory must be refused, got {error}"
-        );
+    fn a_held_card_refuses_a_second_claim_at_the_deadline() {
+        let _held = DeviceLock::acquire(4243).unwrap();
+        let error = DeviceLock::acquire_with_wait(4243, Duration::ZERO)
+            .err()
+            .unwrap();
         assert_eq!(
-            windows_shared_root(Some(r"C:\ProgramData".into())).unwrap(),
-            std::path::Path::new(r"C:\ProgramData")
+            error.to_string(),
+            "YubiKey: device 4243 is still held by another process after 0s"
         );
     }
 
@@ -554,18 +458,41 @@ mod tests {
 
     #[test]
     fn a_signature_below_the_retry_floor_is_refused_without_sending_the_pin() {
-        // The card blocks the PIN at zero retries, which needs an operator and
-        // a PUK, so a call that would spend the last retry is refused. One
-        // retry left is the last one.
-        for retries in [0, 1] {
-            let error = check_pin_retries(retries).unwrap_err().to_string();
-            assert_eq!(
-                error,
-                format!("YubiKey: refusing to verify the PIN with {retries} retry remaining")
-            );
+        struct PinCounter {
+            retries: u8,
+            checked: bool,
+            sent: bool,
         }
-        for retries in [2, 3] {
-            assert!(check_pin_retries(retries).is_ok(), "{retries}");
+
+        impl PinDevice for PinCounter {
+            fn remaining_retries(&mut self) -> Result<u8> {
+                self.checked = true;
+                Ok(self.retries)
+            }
+
+            fn send_pin(&mut self, _pin: &[u8]) -> Result<()> {
+                assert!(self.checked);
+                self.sent = true;
+                Ok(())
+            }
+        }
+
+        let claim = DeviceLock::acquire(900_003).unwrap();
+        for retries in 0..=3 {
+            let mut card = PinCounter {
+                retries,
+                checked: false,
+                sent: false,
+            };
+            let result = claim.verify_pin(&mut card, b"123456");
+            assert!(card.checked);
+            assert_eq!(card.sent, retries >= 2);
+            if retries < 2 {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(if retries == 0 { "PUK" } else { "one PIN retry" }));
+            } else {
+                result.unwrap();
+            }
         }
     }
 

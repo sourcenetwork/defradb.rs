@@ -2185,7 +2185,8 @@ fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
                     // pinc's admission refuses inside the handshake.
                     || reason.contains("the peer closed during the handshake"))
                 || matches!(&error, defra_p2p_adapter::P2PError::Unauthorized(reason)
-                    if reason == "peer refused the connection: not authorized"),
+                    if reason == "peer refused the connection: not authorized"
+                        || reason == "failed to connect: dial: peer refused the connection"),
             "refused dial failed before reaching the allowlist: {error}"
         );
     }
@@ -2195,6 +2196,13 @@ fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
 fn refused_dial_accepts_typed_allowlist_refusal() {
     assert_refused_dial(Err(defra_p2p_adapter::P2PError::Unauthorized(
         "peer refused the connection: not authorized".into(),
+    )));
+}
+
+#[test]
+fn refused_dial_accepts_a_remote_admission_denial() {
+    assert_refused_dial(Err(defra_p2p_adapter::P2PError::Unauthorized(
+        "failed to connect: dial: peer refused the connection".into(),
     )));
 }
 
@@ -2518,7 +2526,7 @@ impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
         _resource: &str,
     ) -> Option<db::GenesisReadAccess> {
         (collection == "ProjectedPeerDoc")
-            .then_some(db::GenesisReadAccess::AddressedBy("addressee"))
+            .then(|| db::GenesisReadAccess::AddressedBy("addressee".to_owned()))
     }
 
     async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {

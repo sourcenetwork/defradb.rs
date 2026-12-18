@@ -403,7 +403,7 @@ impl StartArgs {
                 (self.parse_user_identity()?, None)
             };
 
-        refuse_vera_for_a_card_owner(user_identity.is_none(), config.acp.document_type.is_vera())?;
+        refuse_vera_for_a_card_owner(hardware_owner.as_ref(), config.acp.document_type.is_vera())?;
 
         // Set up Orbis remote signer if configured, held across every run
         // of the node a purge starts.
@@ -857,8 +857,8 @@ fn yubikey_owner_slot(identity: Option<&str>) -> Result<&str> {
 ///
 /// Vera signs its submissions with an inline secp256k1 key, which a card
 /// identity never supplies, so the combination has no meaning.
-fn refuse_vera_for_a_card_owner(card_owner: bool, vera: bool) -> Result<()> {
-    if card_owner && vera {
+fn refuse_vera_for_a_card_owner(card_owner: Option<&identity::Did>, vera: bool) -> Result<()> {
+    if card_owner.is_some() && vera {
         return Err(Error::InvalidConfig(
             "YubiKey identities can own node ACP, but Vera document ACP requires an inline secp256k1 --identity".into(),
         ));
@@ -1014,12 +1014,16 @@ mod tests {
             "invalid identity: YubiKey startup requires --identity 9a or --identity 9c"
         );
         assert_eq!(yubikey_owner_slot(Some("9c")).unwrap(), "9c");
+        let owner = identity::RawIdentity::from_private_key(crypto::generate_secp256r1().unwrap())
+            .unwrap()
+            .did()
+            .unwrap();
         // Vera delegates with an inline secp256k1 key a card never supplies.
         assert_eq!(
-            refuse_vera_for_a_card_owner(true, true).unwrap_err().to_string(),
+            refuse_vera_for_a_card_owner(Some(&owner), true).unwrap_err().to_string(),
             "invalid config: YubiKey identities can own node ACP, but Vera document ACP requires an inline secp256k1 --identity"
         );
-        refuse_vera_for_a_card_owner(true, false).unwrap();
-        refuse_vera_for_a_card_owner(false, true).unwrap();
+        refuse_vera_for_a_card_owner(Some(&owner), false).unwrap();
+        refuse_vera_for_a_card_owner(None, true).unwrap();
     }
 }
