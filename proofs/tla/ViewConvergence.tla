@@ -106,8 +106,11 @@
 \*    version with the maintainer's own root, since that head's writer held
 \*    the maintainer's writes. This is exact only under "Heads".
 \*    Fix 8 below now stops this too, as the drain owed writes nothing; the
-\*    exception stays to spare a drain whose answer is already known, and
-\*    Red_AdmitAnyRoot removes both.
+\*    exception stays to spare a drain whose answer is already known.
+\*    Red_AdmitAnyRoot removes both; Red_AdmitKnownRoot removes the exception
+\*    alone and fails AdmissionOwesOnlyUnknown. An All-scope view's admission
+\*    owes nothing at all; Red_AllScopeAdmits makes it owe a drain and fails
+\*    AllScopeAdmissionOwesNothing.
 \*
 \* 7. A refresh (RefreshRule). A refresh that always writes its own version
 \*    lets a maintainer holding fewer writes than the head it serves write its
@@ -195,6 +198,10 @@ CONSTANTS AdmitDrains
 \* included) has the maintainer's own root; "AnyRoot" (fix 1 as first
 \* worded), any head whose root differs from the maintainer's own.
 CONSTANTS AdmitRule
+\* FALSE (the fix, #3647 option a): admitting a received version of an
+\* All-scope view owes nothing; TRUE (RED): it owes a drain as a Single-scope
+\* group's admission does.
+CONSTANTS AllScopeOwes
 \* What a member's leaf hashes: "Heads" (the fix), the head CIDs of the
 \* fields the view reads; "Values" (#3647 before), the read values.
 CONSTANTS LeafRule
@@ -235,7 +242,8 @@ VARIABLES heads
 VARIABLES owed
 \* Every group version any node has written, which delivery brings to the rest.
 VARIABLES written
-\* A ghost record: pairs <<version, the writes its writer held when it wrote it>>.
+\* A ghost record: triples <<version, the writes its writer held when it wrote
+\* it, the node that wrote it>>.
 VARIABLES ran
 \* base[n]: the version maintainer n's member list describes, the one it last
 \* wrote or reused: the version a new write of n is computed from.
@@ -393,7 +401,7 @@ Record(n, v) ==
   /\ written' = written \cup {v}
   /\ held' = [held EXCEPT ![n] = @ \cup {v} \cup Anc(v)]
   /\ heads' = [heads EXCEPT ![n] = Normalize(n, Adopted(n, @, v))]
-  /\ ran' = ran \cup {<<v, heldW[n]>>}
+  /\ ran' = ran \cup {<<v, heldW[n], n>>}
   /\ base' = [base EXCEPT ![n] = v]
 
 \* A maintainer writes source document d with value x; the group is owed a drain.
@@ -494,7 +502,7 @@ Deliver(n, v) ==
      \* so n has nothing to add. Exact only under "Heads", where a root names
      \* writes and never comes back.
      \* An All-scope view owes nothing on admission (#3647 option a).
-     /\ owed' = IF /\ Scope = "Single" /\ AdmitDrains /\ n \in Maintainers
+     /\ owed' = IF /\ (Scope = "Single" \/ AllScopeOwes) /\ AdmitDrains /\ n \in Maintainers
                    /\ \E h \in nh : /\ h.root # Cur(n)
                                    /\ (AdmitRule = "Included" =>
                                          ~\E a \in {h} \cup AncAt(n, h) : a.root = Cur(n))
@@ -596,21 +604,46 @@ EquivalentNotSplit == \A n \in Nodes : Judged(heads[n]) = TrulySplit(heads[n])
 CoveredNeverKept == \A n \in Nodes \ ShortWalk :
   ~\E h, o \in heads[n] : CovBy(n, h, o, "Branch")
 
-\* A node never serves a late drain: a version whose members an earlier
-\* version in another head's history already has, written on that version or
-\* below it. Nodes missing headers (ShortWalk) can still write one, as their
-\* walk cannot find the earlier version.
-LateNeverServed == \A n \in Nodes \ ShortWalk : ~\E o \in heads[n] :
+\* Version v was written only by nodes that can walk every header (none of
+\* ShortWalk). The group's first version counts: no node wrote it.
+FullWritten(v) == \A p \in ran : p[1] = v => p[3] \notin ShortWalk
+
+\* A node never serves a late drain written by a node holding the whole
+\* history: a version whose members an earlier version in another head's
+\* history already has, written on that version or below it. A node missing
+\* headers (ShortWalk) can still write one, as its walk cannot find the
+\* earlier version, and a node with the whole history then serves it when its
+\* CID is the greater (view-sync.md's head choice, Lean late_drain_winner_kept);
+\* nor is a node missing headers checked here, as it cannot see the earlier version.
+LateNeverServed == \A n \in Nodes \ ShortWalk : FullWritten(Served(n)) => ~\E o \in heads[n] :
   /\ o # Served(n) /\ Served(n).root # o.root
   /\ \E a \in AncAt(n, o) : /\ a.root = Served(n).root
                             /\ Served(n).par \subseteq ({a} \cup AncAt(n, a))
 
-\* The covered-head rule never removes the head a node serves: a version
-\* covers another only if it beats it, and the served head beats every head,
-\* so nothing covers it. Checked over every pair of versions a node holds, as
-\* any two of them could stand as heads together.
-ServedStays == \A n \in Nodes : \A h, o \in held[n] :
-  Cov(n, h, o) /\ ~Cov(n, o, h) => Beats(o, h, "Binary")
+\* The covered-head rule never removes the head a node serves: on every step
+\* that admits or writes a version v, the head that wins the head choice
+\* among the heads with v added, before the covered-head rule runs, is still
+\* a head once the rule has run (Lean guarded_served_same). This checks
+\* Normalize itself, whatever covering rule it runs.
+ServedStays == [][\A n \in Nodes : heads'[n] # heads[n] =>
+  \* The version just admitted is newly held; the version just written is
+  \* the node's new base.
+  \A v \in (held'[n] \ held[n]) \cup {base'[n]} :
+    LET A == Adopted(n, heads[n], v)
+    IN heads'[n] = Normalize(n, A) => Winner(A, "Binary") \in heads'[n]]_vars
+
+\* Admission owes a drain only when the drain could write something: some
+\* head's history, the head included, lacks the node's own root. A step that
+\* leaves the node's source writes as they are and newly owes it a drain is
+\* an admission.
+AdmissionOwesOnlyUnknown == [][\A n \in Nodes :
+  (heldW'[n] = heldW[n] /\ ~owed[n] /\ owed'[n]) =>
+    \E h \in heads'[n] : ~\E a \in {h} \cup AncAt(n, h) : a.root = Cur(n)]_vars
+
+\* An All-scope view's admission owes nothing (#3647 option a): with its
+\* source writes unchanged, no node newly owes a refresh.
+AllScopeAdmissionOwesNothing == [][Scope = "All" => \A n \in Nodes :
+  (heldW'[n] = heldW[n] /\ ~owed[n]) => ~owed'[n]]_vars
 
 \* Even where the history between two heads cannot be walked, a node never
 \* serves a version that another of its heads descends from.

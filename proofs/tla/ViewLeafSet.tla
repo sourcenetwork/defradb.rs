@@ -29,7 +29,7 @@
 \* Code it models (all planned, named by module path as no file exists yet):
 \*   planned: db::view::group::heads::mergeable_parents (the precondition under head-hash leaves)
 \*   planned: db::view::group::leaf_sets (the local store of leaf hash -> CID set, reclaimed with member trees)
-\*   planned: p2p::message::view_leaf_set (ViewLeafSetRequest / ViewLeafSetReply)
+\*   planned: p2p::message::view (ViewLeafSetRequest / ViewLeafSetReply)
 \*   crates/database/db/src/merge/merge_handler/field_ops.rs (the applied key h/p/ a merge claims)
 EXTENDS Naturals, FiniteSets
 
