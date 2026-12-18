@@ -395,17 +395,12 @@ mod tests {
         }
     }
 
-    /// Only the GraphQL websocket takes every method; every other row names
-    /// one, so the document can list an operation per method.
+    /// Every route names one method, so the document can list an operation per
+    /// method.
     #[test]
-    fn only_the_websocket_route_takes_every_method() {
+    fn every_route_names_its_method() {
         for row in ROUTES {
-            assert_eq!(
-                row.method.is_none(),
-                row.path == "/api/v0/graphql/ws",
-                "{} has an unexpected method wildcard",
-                row.path
-            );
+            assert!(row.method.is_some(), "{} has a method wildcard", row.path);
         }
     }
 }

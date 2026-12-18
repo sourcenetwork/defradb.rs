@@ -38,13 +38,11 @@ impl Route {
     }
 }
 
-// The method a row is registered for. [`ANY`] is the one route registered with
-// `any()`, which takes every method. See `Route::method`.
+// The method a row is registered for. See `Route::method`.
 const GET: Option<Method> = Some(Method::GET);
 const POST: Option<Method> = Some(Method::POST);
 const PATCH: Option<Method> = Some(Method::PATCH);
 const DELETE: Option<Method> = Some(Method::DELETE);
-const ANY: Option<Method> = None;
 
 /// One row of [`ROUTES`]. `method` names the registered method, `permission`
 /// whether the edge authenticates its caller.
@@ -84,7 +82,6 @@ pub const ROUTES: &[Route] = &[
     row("/openapi.json", GET, Exempt),
     row("/openapi.rs.json", GET, Exempt),
     row("/api/v0/version", GET, Exempt),
-    row("/api/v0/graphql/ws", ANY, Exempt),
     row("/api/v0/batch/verify", POST, Exempt),
     // GraphQL
     row_caller("/api/v0/graphql/client-sign", GET, Dynamic),

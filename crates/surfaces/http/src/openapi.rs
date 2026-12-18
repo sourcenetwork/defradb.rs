@@ -228,34 +228,19 @@ fn operation(row: &Route, path: &str, method: &str) -> Value {
 
 /// The routes whose response is not the `200` the default block declares.
 ///
-/// Both are GraphQL transports a plain request/response consumer would get
-/// wrong: the signer upgrades the connection, and the websocket route has no
-/// implementation behind it yet.
+/// The signer is a GraphQL transport a plain request/response consumer would
+/// get wrong because it upgrades the connection.
 fn responses_for(path: &str, operation: &mut Value) {
-    match path.strip_prefix("/api/v0").unwrap_or(path) {
-        "/graphql/client-sign" => {
-            operation["responses"]["101"] = json!({
-                "description": "Switching Protocols: the connection became a WebSocket."
-            });
-        }
-        "/graphql/ws" => {
-            operation["responses"]
-                .as_object_mut()
-                .expect("generated responses are an object")
-                .remove("200");
-            operation["responses"]["501"] = json!({
-                "description": "Not Implemented: subscriptions over a WebSocket are not served yet."
-            });
-        }
-        _ => {}
+    if path.strip_prefix("/api/v0").unwrap_or(path) == "/graphql/client-sign" {
+        operation["responses"]["101"] = json!({
+            "description": "Switching Protocols: the connection became a WebSocket."
+        });
     }
 }
 
 fn description(path: &str) -> &'static str {
     if path == "/storage/stats" {
         "Return logical key and value byte counts by store, collection, field and index from one read-only snapshot. One scan runs at a time; a request while one runs answers 503."
-    } else if path.strip_prefix("/api/v0").unwrap_or(path) == "/graphql/ws" {
-        "GraphQL subscriptions over a WebSocket upgrade, which this server does not serve yet: the route answers 501 Not Implemented. Any method is accepted."
     } else {
         "Served by this node. No description or request body is derived yet (#3263)."
     }
@@ -781,22 +766,8 @@ mod response_and_security_tests {
     }
 
     #[test]
-    fn the_websocket_route_declares_not_implemented() {
-        let operation = generated("get", "/api/v0/graphql/ws").expect("generated");
-        assert!(
-            operation["responses"]["200"].is_null(),
-            "nothing implements it, so no success is advertised: {operation}"
-        );
-        assert!(
-            operation["responses"]["501"].is_object(),
-            "the handler answers 501: {operation}"
-        );
-        assert!(
-            operation["description"]
-                .as_str()
-                .is_some_and(|text| text.contains("501")),
-            "the description says the same: {operation}"
-        );
+    fn the_removed_websocket_route_is_not_documented() {
+        assert!(document()["paths"].get("/graphql/ws").is_none());
     }
 
     #[test]

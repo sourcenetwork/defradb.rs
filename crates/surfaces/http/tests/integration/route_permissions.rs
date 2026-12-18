@@ -36,10 +36,6 @@ fn exempt_routes() {
         RoutePermission::Exempt
     );
     assert_eq!(
-        route_permission("/api/v0/graphql/ws", &Method::GET),
-        RoutePermission::Exempt
-    );
-    assert_eq!(
         route_permission("/api/v0/batch/verify", &Method::POST),
         RoutePermission::Exempt
     );
@@ -216,7 +212,6 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/openapi.json", "GET", "exempt"),
     ("/openapi.rs.json", "GET", "exempt"),
     ("/api/v0/version", "GET", "exempt"),
-    ("/api/v0/graphql/ws", "ANY", "exempt"),
     ("/api/v0/batch/verify", "POST", "exempt"),
     ("/api/v0/graphql/client-sign", "GET", "dynamic"),
     ("/api/v0/graphql", "GET", "dynamic"),
