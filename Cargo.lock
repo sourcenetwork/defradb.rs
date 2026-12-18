@@ -3155,6 +3155,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "blockstore",
+ "chunk-split",
  "cid",
  "crdt",
  "crypto",
@@ -3298,6 +3299,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "uuid",
+ "wasm-bindgen-test",
+ "web-time",
  "workers",
  "zeroize",
 ]

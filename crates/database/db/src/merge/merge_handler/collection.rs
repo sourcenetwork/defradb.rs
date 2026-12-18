@@ -11,6 +11,7 @@ struct JudgedLinks {
     /// reads any of them again reads what was judged.
     bytes: rapidhash::RapidHashMap<Cid, bytes::Bytes>,
     unjudged: Option<String>,
+    missing_fields: Vec<(Cid, defra_core::block::CompositeDeltaPayload, String)>,
 }
 
 enum CollectionMergeFrame {
@@ -216,10 +217,30 @@ where
         ))
     }
 
+    /// A late chunk can be handled by replacement without publishing its
+    /// own CID. Neither a dedup marker nor an owner proves application.
+    async fn unpublished_link(
+        missing: &[(Cid, defra_core::block::CompositeDeltaPayload, String)],
+        systemstore: &NamespaceView,
+        headstore: &NamespaceView,
+    ) -> std::result::Result<Option<String>, MergeError> {
+        for (cid, payload, reason) in missing {
+            let owners =
+                crate::docid::map::get_doc_ids_for_block(systemstore, &cid.to_string()).await?;
+            if let [doc] = owners.as_slice() {
+                if Self::composite_was_applied(systemstore, headstore, cid, payload, doc).await? {
+                    continue;
+                }
+            }
+            return Ok(Some(reason.clone()));
+        }
+        Ok(None)
+    }
+
     /// Check priorities in direct links and their linked fields that can be
     /// read and decoded before merging any sibling. A missing or unreadable
-    /// block keeps the frame incomplete; a decode failure is not a missing
-    /// read. Only a historical frame may merge its complete documents before
+    /// field is unnecessary for an applied composite. A decode failure is
+    /// not a missing read. Only a historical frame may merge its complete documents before
     /// a later delivery completes it (`proofs/tla/CollectionPartialAncestor.tla`).
     async fn judge_linked_priorities(
         &self,
@@ -268,7 +289,7 @@ where
             if linked.delta.priority() == u64::MAX {
                 return Err(MergeError::UnadvanceablePriority);
             }
-            let mut complete = true;
+            let mut missing_field = None;
             if let Some(fields) = &linked.links {
                 for field in fields {
                     if judged.bytes.contains_key(&field.link) {
@@ -277,15 +298,13 @@ where
                     let field_block = match self.blockstore.get(&field.link).await {
                         Ok(Some(data)) => data,
                         Ok(None) => {
-                            complete = false;
-                            judged.unjudged.get_or_insert_with(|| {
+                            missing_field.get_or_insert_with(|| {
                                 format!("linked field block {} not held", field.link)
                             });
                             continue;
                         }
                         Err(error) => {
-                            complete = false;
-                            judged.unjudged.get_or_insert_with(|| {
+                            missing_field.get_or_insert_with(|| {
                                 format!(
                                     "linked field block {} could not be read: {error}",
                                     field.link
@@ -302,9 +321,15 @@ where
                     judged.bytes.insert(field.link, field_block);
                 }
             }
-            if complete {
-                judged.blocks.push((dag_link.link, linked));
+            if let Some(reason) = missing_field {
+                if let CrdtDelta::Composite(payload) = linked.delta {
+                    judged.missing_fields.push((dag_link.link, payload, reason));
+                } else {
+                    judged.unjudged.get_or_insert(reason);
+                }
+                continue;
             }
+            judged.blocks.push((dag_link.link, linked));
         }
         Ok(judged)
     }
@@ -323,7 +348,16 @@ where
             blocks,
             bytes,
             unjudged: mut unprocessed,
+            missing_fields,
         } = self.judge_linked_priorities(block).await?;
+        // Preflight a mixed root before committing any sibling. This read
+        // can only defer work; the head transaction checks publication again.
+        if is_root && unprocessed.is_none() && !blocks.is_empty() && !missing_fields.is_empty() {
+            let txn = self.db.new_txn(true).await?;
+            unprocessed =
+                Self::unpublished_link(&missing_fields, &txn.systemstore()?, &txn.headstore()?)
+                    .await?;
+        }
         if is_root {
             if let Some(reason) = unprocessed.take() {
                 return Ok(MergeOutcome::retryable_skip(reason));
@@ -456,6 +490,20 @@ where
             .unwrap_or(&payload.collection_version_id);
         let collection = self.db.find_collection_by_id(collection_id)?;
         let txn = self.db.new_txn(false).await?;
+        if !missing_fields.is_empty() {
+            if let Some(reason) =
+                Self::unpublished_link(&missing_fields, &txn.systemstore()?, &txn.headstore()?)
+                    .await?
+            {
+                return Ok(if is_root {
+                    MergeOutcome::retryable_skip(reason)
+                } else if any_merged {
+                    MergeOutcome::Merged
+                } else {
+                    MergeOutcome::terminal_skip(reason)
+                });
+            }
+        }
         if let Some(collection) = collection.as_ref() {
             txn.validate_collection_schema_for_write(collection)
                 .await
@@ -667,7 +715,11 @@ where
             blocks,
             bytes,
             unjudged: mut unprocessed,
+            missing_fields,
         } = self.judge_linked_priorities(block).await?;
+        if unprocessed.is_none() {
+            unprocessed = Self::unpublished_link(&missing_fields, systemstore, headstore).await?;
+        }
         if is_root {
             if let Some(reason) = unprocessed.take() {
                 return Ok(MergeOutcome::retryable_skip(reason));
