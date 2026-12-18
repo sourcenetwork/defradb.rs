@@ -10,7 +10,7 @@
 \* called by txn/registry/views.rs add_view_collections and view/ops.rs
 \* refresh_views_as; database/action/view_recovery.rs checkpoints the batch
 \* and its drive.rs runs recovery via the existing owed::Drive; action.rs
-\* register_action_with_subject checks the owner key.
+\* WriteAction::run checks the owner key inside the action start transaction.
 \* The event bus and the store cannot commit together. This model proves
 \* publication precedes acknowledgment, not exactly-once event delivery.
 CONSTANT Guard
@@ -73,7 +73,7 @@ Notify ==
 Acknowledge ==
   /\ step = "decided"
   /\ (~owner \/ Guard = "owner")
-  /\ (sent \/ Guard = "ack" \/ Guard = "owner")
+  /\ (sent \/ Guard = "ack")
   /\ step' = "done" /\ lease' = "free" /\ ack' = TRUE
   /\ UNCHANGED <<landed, status, live, sent, announced, owner>>
 \* A crash before ack loses the local send memory even if a listener heard it.

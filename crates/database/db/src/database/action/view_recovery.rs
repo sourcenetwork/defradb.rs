@@ -618,3 +618,128 @@ impl DB {
         Ok(settled)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::action::{RefreshOwner, RefreshTarget};
+    use crate::Action;
+    use regolith::sync::{Mutex, OnceCell};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Weak;
+    use storage::corekv::{private::Sealed, Result as KvResult, Store, Txn};
+    use storage::RegolithStore;
+
+    /// Arms an owned refresh lease on the first read-only transaction recovery
+    /// opens after it has resumed its unowned claims.
+    struct OwnerOnBatchRead {
+        inner: RegolithStore,
+        db: Arc<OnceCell<Weak<DB>>>,
+        held: Arc<Mutex<Option<ActionExecutionLease>>>,
+        armed: Arc<AtomicBool>,
+    }
+
+    impl Sealed for OwnerOnBatchRead {}
+
+    #[async_trait::async_trait]
+    impl Store for OwnerOnBatchRead {
+        fn crdts(&self) -> &storage::Crdts {
+            self.inner.crdts()
+        }
+
+        async fn allocate(&self, key: &[u8], count: u64) -> KvResult<std::ops::Range<u64>> {
+            self.inner.allocate(key, count).await
+        }
+
+        async fn new_txn(&self, readonly: bool) -> KvResult<Box<dyn Txn>> {
+            if readonly && self.armed.swap(false, Ordering::SeqCst) {
+                let db = self
+                    .db
+                    .get()
+                    .and_then(Weak::upgrade)
+                    .expect("database is live");
+                let lease = ActionExecutionLease::acquire(
+                    Arc::clone(&db.active_actions),
+                    "view-1",
+                    Action::REFRESH_DATASTORE,
+                    "",
+                    Some(RefreshOwner {
+                        root: 0,
+                        generation: 0,
+                        target: RefreshTarget::Collection,
+                    }),
+                )
+                .unwrap();
+                *self.held.lock().await = Some(lease);
+            }
+            self.inner.new_txn(readonly).await
+        }
+
+        async fn transact_retry(
+            &self,
+            options: storage::corekv::RetryOptions,
+            attempt: storage::corekv::RetryAttempt,
+        ) -> std::result::Result<
+            storage::corekv::RetryAttemptValue,
+            storage::corekv::RetryAttemptError,
+        > {
+            self.inner.transact_retry(options, attempt).await
+        }
+
+        async fn close(&self) -> KvResult<()> {
+            self.inner.close().await
+        }
+    }
+
+    /// A live owner appearing after recovery resumed its unowned claims keeps
+    /// the durable batch and owner keys untouched.
+    #[test]
+    fn a_live_owner_that_appears_during_recovery_keeps_the_batch_owed() {
+        workers::block_on(async {
+            let held = Arc::new(Mutex::new(None));
+            let db_slot = Arc::new(OnceCell::new());
+            let armed = Arc::new(AtomicBool::new(false));
+            let store = OwnerOnBatchRead {
+                inner: RegolithStore::in_memory().unwrap(),
+                db: Arc::clone(&db_slot),
+                held: Arc::clone(&held),
+                armed: Arc::clone(&armed),
+            };
+            let db = Arc::new(DB::new(store).unwrap());
+            db_slot.set(Arc::downgrade(&db)).ok().unwrap();
+
+            let id = 7u64;
+            let batch = Batch {
+                ids: vec!["view-1".into()],
+                phase: Phase::Attempted,
+                cleanup: ViewCleanupCheckpoint::None,
+            };
+            let txn = db.new_txn(false).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            system
+                .set(&owner_key("view-1"), &id.to_be_bytes())
+                .await
+                .unwrap();
+            system
+                .set(&batch_key(id), &encode(&batch).unwrap())
+                .await
+                .unwrap();
+            drop(system);
+            txn.commit().await.unwrap();
+
+            armed.store(true, Ordering::SeqCst);
+            assert!(!db.recover_view_action_batch(id, batch).await.unwrap());
+            assert!(held.lock().await.is_some());
+
+            let txn = db.new_txn(true).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            assert!(system.get(&owner_key("view-1")).await.unwrap().is_some());
+            assert!(system.get(&batch_key(id)).await.unwrap().is_some());
+            drop(system);
+            txn.discard().unwrap();
+            drop(held.lock().await.take());
+            assert!(db.has_no_active_actions());
+        })
+        .unwrap();
+    }
+}

@@ -406,9 +406,10 @@ impl DbTransactionRegistry {
                 registered.receipts.clear();
             }
             if let Some(actions) = actions.as_deref() {
+                let mut waiting_on_owner = false;
                 if !actions_settled {
                     match self.db.reconcile_view_actions(actions, &reason).await {
-                        Ok(ViewActionOutcome::Busy) => return result,
+                        Ok(ViewActionOutcome::Busy) => waiting_on_owner = true,
                         Ok(_) => {}
                         Err(action_error) => {
                             tracing::error!(%error, error = %action_error, "failed to record AddView refresh action error");
@@ -432,6 +433,11 @@ impl DbTransactionRegistry {
                         tracing::warn!(%error, "view cleanup outcome could not be checkpointed");
                         park_cleanup = true;
                     }
+                }
+                // A live owner keeps the batch and owner keys owed, but the
+                // cleanup evidence this registration produced is still current.
+                if waiting_on_owner {
+                    return result;
                 }
                 self.db
                     .finish_view_action_batch(actions, park_cleanup)
