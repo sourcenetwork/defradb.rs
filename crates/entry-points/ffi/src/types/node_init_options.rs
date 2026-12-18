@@ -321,12 +321,14 @@ pub struct NodeInitOptions {
     pub vera_rpc_address: *const c_char,
     /// The deployment's consensus key in hex, which every Vera read is
     /// verified against. It must come from the deployment's operators, not
-    /// from the node being asked. Required for "vera" document ACP.
+    /// from the node being asked. Required for "vera" document ACP unless the
+    /// six `vera_home_` fields give a home's trust root instead.
     pub vera_consensus_key: *const c_char,
     /// The deployment's genesis block identifier, 32 bytes in hex (an `0x`
     /// prefix is allowed), from its operators. Null or empty refuses every
     /// term above 0, so verified reads fail once the deployment switches its
-    /// active device.
+    /// active device. Ignored when the `vera_home_` fields give a home's trust
+    /// root.
     pub vera_genesis_id: *const c_char,
     /// The deployment the node's Vera worker signs for, in decimal. Required
     /// for "vera" document ACP.
@@ -371,6 +373,30 @@ pub struct NodeInitOptions {
     /// empty leaves the node without store backups; a node whose store is in
     /// memory has none either way.
     pub backup_dir: *const c_char,
+    /// The genesis block identifier of a Vera home whose trust root the
+    /// `vera_home_` fields give, 32 bytes in hex (an `0x` prefix is allowed).
+    /// A home finalizes every block with its epoch-0 ML-DSA-65 committee,
+    /// which no consensus key verifies. Set all six `vera_home_` fields
+    /// together, or none; with them `vera_consensus_key` and `vera_genesis_id`
+    /// are ignored and reads are verified under the home's committees from
+    /// epoch 0.
+    pub vera_home_genesis: *const c_char,
+    /// The blocks in each epoch of the home's committee schedule, a positive
+    /// number in decimal.
+    pub vera_home_epoch_length: *const c_char,
+    /// The home's historical BLS group key, the encoding of a consensus
+    /// public key in hex (an `0x` prefix is allowed), as its genesis record
+    /// carries it. It signs nothing of a home.
+    pub vera_home_historical_key: *const c_char,
+    /// The commitment of the home's epoch-0 committee, 32 bytes in hex (an
+    /// `0x` prefix is allowed).
+    pub vera_home_activation_commitment: *const c_char,
+    /// The home's borsh-encoded epoch-0 committee, in hex (an `0x` prefix is
+    /// allowed), as its genesis record publishes it.
+    pub vera_home_committee: *const c_char,
+    /// The Ed25519 public key of the home's creator, 32 bytes in hex (an `0x`
+    /// prefix is allowed), which holds term 0.
+    pub vera_home_creator: *const c_char,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -458,6 +484,12 @@ impl Default for NodeInitOptions {
             vera_worker_dir: ptr::null(),
             genesis_readers: ptr::null(),
             backup_dir: ptr::null(),
+            vera_home_genesis: ptr::null(),
+            vera_home_epoch_length: ptr::null(),
+            vera_home_historical_key: ptr::null(),
+            vera_home_activation_commitment: ptr::null(),
+            vera_home_committee: ptr::null(),
+            vera_home_creator: ptr::null(),
         }
     }
 }

@@ -1,7 +1,7 @@
 use crate::vera_rs::client::ClientError;
-use alloy_primitives::{Bytes, B256};
+use alloy_primitives::{Address, Bytes, B256};
 use regolith::sync::OwnedMutexGuard;
-use vera_domain::{ExecutionReceipt, NativeTx};
+use vera_domain::{ExecutionReceipt, NativeRequest};
 use vera_modules::acp::types::PolicyCmd;
 
 use super::{policy_cmd, NativeWorker, ProviderError, VeraRsProvider, ACP_ADDRESS};
@@ -24,7 +24,7 @@ pub(super) enum Note {
 pub(super) struct ConfirmedSubmission {
     pub receipt: ExecutionReceipt,
     pub revision: u64,
-    pub execution_block: B256,
+    pub block_hash: B256,
     pub sequence: u64,
 }
 
@@ -111,17 +111,26 @@ impl VeraRsProvider {
     /// Submits `data` and returns its verified receipt, a refusal included,
     /// for a caller that answers a refusal itself.
     pub(super) async fn confirm_tx(&self, data: Bytes) -> crate::Result<ConfirmedSubmission> {
-        self.confirm_submission(data, true).await
+        self.confirm_module_tx(ACP_ADDRESS, data).await
     }
 
     /// A creation receipt must come from a new execution, not an identical
     /// request that was pending before this caller acquired the worker.
     pub(super) async fn confirm_fresh_tx(&self, data: Bytes) -> crate::Result<ConfirmedSubmission> {
-        successful(self.confirm_submission(data, false).await?)
+        successful(self.confirm_submission(ACP_ADDRESS, data, false).await?)
+    }
+
+    pub(super) async fn confirm_module_tx(
+        &self,
+        target: Address,
+        data: Bytes,
+    ) -> crate::Result<ConfirmedSubmission> {
+        self.confirm_submission(target, data, true).await
     }
 
     async fn confirm_submission(
         &self,
+        target: Address,
         data: Bytes,
         adopt_identical: bool,
     ) -> crate::Result<ConfirmedSubmission> {
@@ -138,8 +147,10 @@ impl VeraRsProvider {
             return Err(unavailable("the pending request belongs to a view attempt"));
         }
         if let Some(wire) = worker.pending().map(<[u8]>::to_vec) {
-            let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
-            let retry = tx.target == ACP_ADDRESS && tx.calldata == data;
+            let tx = NativeRequest::decode_wire(&wire)
+                .map(NativeRequest::into_native)
+                .map_err(unavailable)?;
+            let retry = tx.target == target && tx.calldata == data;
             // Noted even when its bytes are ours: the drainer may have
             // journaled them and know the request by its digest alone.
             let (recovered, confirmed) = self
@@ -150,7 +161,7 @@ impl VeraRsProvider {
                 return Ok(confirmed);
             }
         }
-        let (worker, wire) = self.journal_native(worker, data).await?;
+        let (worker, wire) = self.journal_native(worker, target, data).await?;
         let (_, confirmed) = self
             .resolve_pending(worker, wire, Note::Skip, Start::Send)
             .await?;
@@ -161,11 +172,12 @@ impl VeraRsProvider {
     pub(super) async fn journal_native(
         &self,
         mut worker: OwnedMutexGuard<NativeWorker>,
+        target: Address,
         data: Bytes,
     ) -> crate::Result<(OwnedMutexGuard<NativeWorker>, Vec<u8>)> {
         self.edge
             .spawn_blocking(move || {
-                let wire = worker.prepare(ACP_ADDRESS, data)?.to_vec();
+                let wire = worker.prepare(target, data)?.to_vec();
                 Ok((worker, wire))
             })
             .await
@@ -188,7 +200,25 @@ impl VeraRsProvider {
         start: Start,
     ) -> crate::Result<(OwnedMutexGuard<NativeWorker>, ConfirmedSubmission)> {
         worker.ready()?;
-        let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
+        if !matches!(note, Note::Bound(_)) && worker.pending_is_bound() {
+            return Err(unavailable("the pending request belongs to another caller"));
+        }
+        let (worker, wire) = if start == Start::Ask && worker.needs_hybrid_recovery() {
+            self.edge
+                .spawn_blocking(move || {
+                    let mut worker = worker;
+                    let wire = worker.recover_wire(&wire)?;
+                    Ok::<_, ProviderError>((worker, wire))
+                })
+                .await
+                .map_err(unavailable)??
+        } else {
+            (worker, wire)
+        };
+        worker.ready()?;
+        let tx = NativeRequest::decode_wire(&wire)
+            .map(NativeRequest::into_native)
+            .map_err(unavailable)?;
         let hash = tx.tx_id().0;
         let bound = match note {
             Note::Bound(prepared) => {
@@ -200,12 +230,11 @@ impl VeraRsProvider {
                 }
                 true
             }
-            _ if worker.pending_is_bound() => {
-                return Err(unavailable("the pending request belongs to another caller"));
-            }
             _ => false,
         };
-        let (client, trusted, wire) = (&self.client, &self.trusted, &wire);
+        let check_term = bound || tx.target != ACP_ADDRESS;
+        let chain = &self.follower.chain;
+        let (client, trusted, wire) = (&self.client, &self.trust, &wire);
         let response = nuclei::time::timeout(
             self.sync_timeout,
             until_receipt(
@@ -213,12 +242,8 @@ impl VeraRsProvider {
                 &self.receipt_fallback,
                 start,
                 move || async move {
-                    match client.receipt(hash, trusted).await {
-                        Ok(Some(response))
-                            if bound && !self.follower.chain.admitted(&response)? =>
-                        {
-                            Ok(None)
-                        }
+                    match client.receipt_with_live_finality(hash, trusted).await {
+                        Ok(Some(response)) if check_term && !chain.admitted(&response)? => Ok(None),
                         Ok(found) => Ok(found),
                         Err(error) if error.client_error().is_some_and(ClientError::retryable) => {
                             Ok(None)
@@ -250,26 +275,29 @@ impl VeraRsProvider {
             ))
         })??;
         let revision = response.revision.height;
-        let execution_block = response
-            .revision
-            .block_hash
-            .parse::<B256>()
-            .map_err(unavailable)?;
+        let block_hash = response.revision.block_hash.parse().map_err(unavailable)?;
         edge::compat(
             self.light_client
                 .wait_for_height(revision, self.sync_timeout),
         )
         .await
         .map_err(unavailable)?;
-        if bound && !self.follower.chain.admitted(&response)? {
-            return Err(unavailable("the certified term voided this view receipt"));
+        if check_term && !chain.admitted(&response)? {
+            let message = if bound {
+                "the certified term voided this view receipt".to_owned()
+            } else {
+                format!("receipt for {hash:#x} was superseded by a new term; request retained")
+            };
+            return Err(unavailable(message));
         }
-        let trusted = self.trusted;
+        let trusted = self.trust.clone();
         self.edge
             .spawn_blocking(move || {
                 let mut worker = worker;
-                if note == Note::Keep {
-                    let receipt = response.verify(hash, &trusted).map_err(unavailable)?;
+                if note == Note::Keep && tx.target == ACP_ADDRESS {
+                    let receipt = response
+                        .verify_with_finality(hash, &trusted)
+                        .map_err(unavailable)?;
                     worker.note(Noted {
                         digest: owed_request_digest(&tx.calldata),
                         tx: format!("{hash:#x}"),
@@ -283,7 +311,7 @@ impl VeraRsProvider {
                     ConfirmedSubmission {
                         receipt,
                         revision,
-                        execution_block,
+                        block_hash,
                         sequence: tx.nonce,
                     },
                 ))

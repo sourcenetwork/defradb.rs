@@ -15,11 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use events::Bus as _;
-use vera::vera_rs::{GenesisSource, NativeWorker, VeraRsProvider};
+use vera::vera_rs::{NativeWorker, VeraRsProvider};
 use vera::{AcpTuning, VeraProvider};
-use vera_node::{
-    Device, DeviceKey, EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloGenesis, Switching,
-};
+use vera_node::{Device, DeviceKey, EmbeddedNode, SoloGenesis, SoloPacing, Switching};
 
 use super::backup_owed::{certify, eventually, free_address, height, takeover_from, PATIENCE};
 use super::{now, ACCOUNT_KEY, DEPLOYMENT, POLICY};
@@ -28,19 +26,22 @@ use super::{now, ACCOUNT_KEY, DEPLOYMENT, POLICY};
 /// worker in `directory`.
 async fn provider(
     url: &str,
-    consensus_key: &str,
-    genesis: [u8; 32],
+    node: &EmbeddedNode,
     directory: &Path,
     bus: Arc<dyn events::Bus>,
     edge: &edge::Edge,
 ) -> VeraRsProvider {
     let keyring = keyring::FileKeyring::open(directory.join("keys"), b"test-password").unwrap();
     let worker = NativeWorker::open(&directory.join("worker"), &keyring, DEPLOYMENT).unwrap();
-    VeraRsProvider::new(
+    // Match HostedNode::home_trust: the local node verified the terms
+    // that authorize each committee signer before this client connected.
+    let trust = vera_embedded::home_trust(&node.record().unwrap(), node.genesis_id().0)
+        .unwrap()
+        .with_home_terms(node.accepted_home_terms().unwrap());
+    VeraRsProvider::new_with_trust(
         url.to_owned(),
-        consensus_key,
-        GenesisSource::Configured(genesis),
-        &[42; 32],
+        trust,
+        Arc::new(vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).unwrap()),
         worker,
         &AcpTuning::default(),
         Some(bus),
@@ -62,6 +63,7 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     ];
     let [laptop_addr, phone_addr, rpc_addr] = [free_address(), free_address(), free_address()];
     let identity = SoloGenesis {
+        sealed_bulletin: false,
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(serde_json::json!({
             "threshold": 1,
@@ -72,9 +74,9 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
         policies: Vec::new(),
         devices: keys.iter().map(DeviceKey::public_key).collect(),
     };
-    let deployment = SoloDeployment::create(&identity, laptop_addr).unwrap();
+    let record = super::support::home(&identity, &[laptop_dir.path(), phone_dir.path()]);
     let paired = |directory: &Path, listen, this: usize, other_addr| {
-        let mut config = EmbeddedConfig::adopt(directory, deployment.clone(), listen).unwrap();
+        let mut config = super::support::validating(directory, &record, listen);
         config.switching = Some(Switching::new(
             keys[this].clone(),
             vec![Device {
@@ -82,7 +84,13 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
                 address: other_addr,
             }],
         ));
-        config.pacing = None;
+        // Supply finalized headers to the WebSocket client, at a rate it
+        // can verify while the laptop catches up after a role change.
+        config.pacing = Some(SoloPacing {
+            idle: Duration::from_millis(250),
+            batch: SoloPacing::BATCH,
+            settled: SoloPacing::SETTLED,
+        });
         config.worker_threads = Some(1);
         config.verification_threads = 2;
         config
@@ -102,20 +110,10 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     let laptop = EmbeddedNode::start(laptop_active.clone()).await.unwrap();
     assert_eq!(laptop.rpc_addr(), Some(rpc_addr));
     let url = format!("http://{rpc_addr}");
-    let consensus_key = hex::encode(commonware_codec::Encode::encode(laptop.consensus_key()));
-    let genesis = laptop.genesis_id().0;
     let phone = EmbeddedNode::start(phone_backup.clone()).await.unwrap();
     let bus = Arc::new(events::ChannelBus::default());
     let worker_dir = laptop_dir.path().join("defra");
-    let acp = provider(
-        &url,
-        &consensus_key,
-        genesis,
-        &worker_dir,
-        bus.clone(),
-        &edge,
-    )
-    .await;
+    let acp = provider(&url, &laptop, &worker_dir, bus.clone(), &edge).await;
     let owner = acp.self_did().unwrap();
     let delegation = acp.create_bearer_token(&owner).await.unwrap();
     let kept_policy = acp.create_policy(POLICY, None).await.unwrap();
@@ -143,10 +141,7 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     // registration is void.
     let mut phone = EmbeddedNode::start(phone_backup.clone()).await.unwrap();
     let change = takeover_from(&phone).await;
-    phone
-        .take_over(deployment.keys().clone(), certify(change))
-        .await
-        .unwrap();
+    phone.take_over(certify(change)).await.unwrap();
 
     // The laptop wakes, learns of the term from the phone and follows it:
     // its node, at the same URL, is now a backup.
@@ -163,16 +158,17 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     let discarded = laptop.follow(certificate).await.expect("follow");
     assert!(!discarded.is_empty(), "the registration was voided");
     assert_eq!(laptop.rpc_addr(), Some(rpc_addr));
-    let mut reports = bus.subscribe(&[events::EventName::AcpTakeoverReconciled]);
-    let acp = provider(
-        &url,
-        &consensus_key,
-        genesis,
-        &worker_dir,
-        bus.clone(),
-        &edge,
-    )
+    // Reconnect only after the new holder has certified a successor committee.
+    // A genesis-only schedule cannot authenticate its term-one signature.
+    let epoch_length = super::support::BLOCKS_PER_EPOCH;
+    let epoch = height(&phone).await / epoch_length;
+    eventually("the backup follows into the next epoch", || async {
+        height(&laptop).await / epoch_length > epoch
+    })
     .await;
+    verify_handoff_authority(&laptop, epoch + 1, &edge).await;
+    let mut reports = bus.subscribe(&[events::EventName::AcpTakeoverReconciled]);
+    let acp = provider(&url, &laptop, &worker_dir, bus.clone(), &edge).await;
     eventually("the backup verifies a document the switch kept", || async {
         acp.query_object_owner(&kept_policy, "document", "kept")
             .await
@@ -201,7 +197,7 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     let change = takeover_from(&laptop).await;
     assert_eq!(change.term, 2);
     laptop
-        .take_over(deployment.keys().clone(), certify(change))
+        .take_over(certify(change))
         .await
         .expect("the laptop takes over");
     eventually("the owed registration is sent", || async {
@@ -226,4 +222,34 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     assert_eq!(applied, [("registration", "voided")], "sent once");
     assert!(report.owed_again.is_empty() && report.unrestorable.is_empty());
     laptop.stop().await.unwrap();
+}
+
+/// The same committee proof must fail before the client learns of the
+/// verified handoff and succeed after it, without rebuilding the client.
+async fn verify_handoff_authority(node: &EmbeddedNode, epoch: u64, edge: &edge::Edge) {
+    let genesis = vera_embedded::home_trust(&node.record().unwrap(), node.genesis_id().0).unwrap();
+    let transport = vera_embedded::EmbeddedTransport::new(node.rpc().clone(), PATIENCE, edge);
+    let schedule = acp_light_client::FollowedSchedule::new(genesis, Arc::new(transport));
+    let refusal = schedule.refresh_through(epoch).await.unwrap_err();
+    assert!(
+        matches!(
+            refusal,
+            acp_light_client::FollowError::Unverified {
+                source: vera_permission::mldsa65::EvidenceError::Finalization(
+                    vera_domain::LightBlockError::TermNotCertified {
+                        term: 1,
+                        certified: 0,
+                    }
+                ),
+                ..
+            }
+        ),
+        "{refusal:?}"
+    );
+    assert!(schedule.latest_epoch() < epoch);
+    for change in node.accepted_home_terms().unwrap().changes() {
+        schedule.hold_term(*change);
+    }
+    assert!(schedule.refresh_through(epoch).await.unwrap());
+    assert_eq!(schedule.latest_epoch(), epoch);
 }
