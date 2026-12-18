@@ -429,6 +429,9 @@ impl super::BasicWrite for WriteAction {
         }
         let (status, reason) = match &self.change {
             ActionChange::Start => {
+                if action == Action::REFRESH_DATASTORE && subject.is_empty() {
+                    view_recovery::check_view_action_available(&systemstore, id).await?;
+                }
                 stage_action_start(&systemstore, id, action, subject).await?;
                 (ActionStatus::IN_PROGRESS, "")
             }
@@ -484,7 +487,6 @@ impl crate::database::DB {
             let lease = self
                 .claim_refresh(&systemstore, collection_id, subject)
                 .await?;
-            view_recovery::check_view_action_available(&systemstore, collection_id).await?;
             drop(systemstore);
             txn.discard()?;
             lease
@@ -554,7 +556,6 @@ impl crate::database::DB {
         let txn = self.new_txn(true).await?;
         let systemstore = txn.systemstore()?;
         let generation = self.selected_view_generation(&systemstore, view).await?;
-        view_recovery::check_view_action_available(&systemstore, &view.collection_id).await?;
         drop(systemstore);
         txn.discard()?;
         let lease = ActionExecutionLease::acquire(

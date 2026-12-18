@@ -833,6 +833,52 @@ fn registering_a_refresh_rechecks_the_root_on_retry() {
 
 #[test]
 #[mantra_macros::req_test("go.collection.refresh_actions")]
+fn registering_a_refresh_rechecks_a_live_owner_on_retry() {
+    workers::block_on(async {
+        for view_refresh in [false, true] {
+            let (db, control, view) = competing_refresh().await;
+            control.write.store(Some((
+                namespaced(
+                    storage::namespace::Namespace::Systemstore,
+                    format!("/view-outcome/owner/{}", view.collection_id).as_bytes(),
+                ),
+                5u64.to_be_bytes().to_vec(),
+            )));
+            control.attempts.store(0, Ordering::SeqCst);
+            control.owed.store(1, Ordering::SeqCst);
+            let result = if view_refresh {
+                db.register_view_refresh(&view).await.err()
+            } else {
+                db.register_action(&view.collection_id, Action::REFRESH_DATASTORE)
+                    .await
+                    .err()
+            };
+            assert!(
+                matches!(result, Some(Error::ActionInProgress { .. })),
+                "{view_refresh}: {result:?}"
+            );
+            assert_eq!(control.attempts.load(Ordering::SeqCst), 2);
+            assert!(db.list_actions().await.unwrap().is_empty());
+            assert!(db.has_no_active_actions());
+            let txn = db.new_txn(true).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            assert_eq!(
+                system
+                    .get(format!("/view-outcome/owner/{}", view.collection_id).as_bytes())
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some(&5u64.to_be_bytes()[..])
+            );
+            drop(system);
+            txn.discard().unwrap();
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("go.collection.refresh_actions")]
 fn a_failed_refresh_rechecks_the_root_on_retry() {
     workers::block_on(async {
         for complete in [false, true] {
