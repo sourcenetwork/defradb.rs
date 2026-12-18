@@ -587,8 +587,8 @@ fn a_backup_import_is_bound_by_the_request_timeout_between_pieces() {
             yield Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(b"backup"));
             std::future::pending::<()>().await;
         };
-        let response = nuclei::time::timeout(
-            UNTIL_IDLE,
+        let response = workers::timeout(
+            std::time::Duration::from_secs(10),
             router.oneshot(import(Body::from_stream(stalled))),
         )
         .await
