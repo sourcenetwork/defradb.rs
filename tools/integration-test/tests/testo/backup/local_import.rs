@@ -590,6 +590,9 @@ struct ImportRun<'a> {
     /// Whether the config disables the keyring, so the store holds no node
     /// identity at all.
     no_keyring: bool,
+    /// The `--key-identity` the run names
+    /// (`defra.backup.car.encrypt.keys`).
+    key_identity: Option<&'a Path>,
     /// The `--passphrase-file` the run names, which may not exist
     /// (`defra.backup.car.encrypt`).
     passphrase_file: Option<&'a Path>,
@@ -659,6 +662,9 @@ fn run_in_root(root: &Path, file: &Path, run: &ImportRun<'_>) -> Output {
     }
     if let Some(key) = run.caller {
         command.arg("--identity").arg(key);
+    }
+    if let Some(identity) = run.key_identity {
+        command.arg("--key-identity").arg(identity);
     }
     if let Some(passphrase) = run.passphrase_file {
         command.arg("--passphrase-file").arg(passphrase);
@@ -1051,5 +1057,119 @@ fn a_local_import_into_a_node_on_remote_document_acp_is_refused() {
     testo::action::execute::<State, LocalImportRemoteAcp, LocalImportRemoteAcp>(
         State::default(),
         &[ActionInstance::Sync(LocalImportRemoteAcp)],
+    );
+}
+
+/// An age recipient and the identity that opens it, as `age-keygen` writes
+/// them.
+const RECIPIENT: &str = "age1htyq3wktz602lkqacc0ewly7dcen4tpc36nk2xcc45sctlvka5wqtdmlcp";
+/// A second identity, the recipient's stranger.
+const OTHER_IDENTITY: &str =
+    "AGE-SECRET-KEY-19PYZ7KV5FPZX2AN43JD038V2MTHS7NDHKPWCGDLQEMZ3298ZME2SG5K4QC";
+
+#[derive(Clone, Debug, serde::Serialize)]
+struct LocalImportWrongIdentity;
+
+impl Action for LocalImportWrongIdentity {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let root = tempfile::tempdir().unwrap();
+        let source = Arc::new(tempfile::tempdir_in(root.path()).unwrap());
+        let backup = state.backups.path("encrypted.car", false).unwrap();
+
+        // A plain backup, then encrypted with an identity the importing run
+        // does not have.
+        let mut spec = NodeSpec::default();
+        spec.dir = Some(Arc::clone(&source));
+        let original = TestNode::start(ClientType::InProcess, spec);
+        let node = original.node.as_ref().expect("an in-process node");
+        let plaintext = state.block_on(async {
+            node.add_collection(LIBRARY).await.unwrap();
+            add(node, "User", json!({ "name": "Ada" })).await;
+            let mut stream = node
+                .anonymous()
+                .export_backup(db::backup::ExportOptions::default())
+                .await
+                .unwrap();
+            let mut bytes = Vec::new();
+            while let Some(chunk) = stream.next().await.unwrap() {
+                bytes.extend_from_slice(&chunk);
+            }
+            bytes
+        });
+        state.block_on(original.stop());
+        drop(original);
+        let cipher = db::backup::Cipher::parse(&[RECIPIENT.to_owned()], None)
+            .unwrap()
+            .unwrap();
+        let encrypted = state
+            .block_on(db::backup::encrypt_all(&cipher, plaintext))
+            .unwrap();
+        std::fs::write(&backup, &encrypted).unwrap();
+        let wrong = state.backups.key("wrong.txt", OTHER_IDENTITY).unwrap();
+
+        // A readable identity that does not open the archive is refused
+        // before an import transaction or its turn is written.
+        let destination = tempfile::tempdir_in(root.path()).unwrap();
+        let refused = local_import(
+            destination.path(),
+            &backup,
+            &ImportRun {
+                development: true,
+                key_identity: Some(&wrong),
+                ..Default::default()
+            },
+        );
+        assert!(!refused.status.success(), "a wrong identity imported");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("the backup's identity does not decrypt it"),
+            "{stderr}"
+        );
+        assert!(
+            collections(state, destination.path()).is_empty(),
+            "a refused import wrote a collection"
+        );
+        assert!(
+            system_keys(state, destination.path(), b"/backup/").is_empty(),
+            "a refused import wrote to the backup systemstore"
+        );
+    }
+}
+
+/// The systemstore keys the store at `store` holds under `prefix`.
+fn system_keys(state: &State, store: &Path, prefix: &[u8]) -> Vec<Vec<u8>> {
+    use storage::corekv::{IterOptions, Iterator as _};
+    state.block_on(async {
+        let node = Node::builder()
+            .data_path(store)
+            .with_compiled_queries(false)
+            .build()
+            .await
+            .expect("a node on the store");
+        let txn = node.database().new_txn(true).await.unwrap();
+        let mut iterator = txn
+            .systemstore()
+            .unwrap()
+            .iterator(IterOptions::new().with_prefix(prefix.to_vec()))
+            .await
+            .unwrap();
+        let mut keys = Vec::new();
+        while let Some(pair) = iterator.next().await.unwrap() {
+            keys.push(pair.key);
+        }
+        let _ = txn.discard();
+        node.shutdown().await.unwrap();
+        keys
+    })
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt.keys")]
+fn a_local_import_with_a_wrong_identity_writes_no_import_turn() {
+    testo::action::execute::<State, LocalImportWrongIdentity, LocalImportWrongIdentity>(
+        State::default(),
+        &[ActionInstance::Sync(LocalImportWrongIdentity)],
     );
 }

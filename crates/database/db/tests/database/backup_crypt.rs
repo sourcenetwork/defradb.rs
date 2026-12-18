@@ -979,6 +979,148 @@ fn an_invalid_environment_passphrase_refuses_an_export_and_no_plaintext_import()
     );
 }
 
+/// An explicitly empty environment passphrase refuses an export and an
+/// encrypted file, stays distinct from unset, and a plaintext file still
+/// ignores it (`defra.backup.car.encrypt.passphrase`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt.passphrase")]
+fn an_empty_environment_passphrase_refuses_an_export_and_an_encrypted_open() {
+    let empty = Named {
+        passphrase: Some(String::new()),
+        ..Default::default()
+    };
+    let error = db::backup::environment_passphrase_with(&empty).unwrap_err();
+    assert_eq!(error.to_string(), "the backup passphrase is empty");
+    let error = db::backup::keys_with(None, None, &[], false, &empty).unwrap_err();
+    assert_eq!(error.to_string(), "the backup passphrase is empty");
+
+    let identities = db::backup::identities_for_with(None, None, &empty)
+        .unwrap()
+        .expect("the environment names an empty passphrase");
+    assert!(
+        matches!(
+            db::backup::choose(b"not an age file", Some(identities.clone())).unwrap(),
+            db::backup::Reading::Plaintext
+        ),
+        "a plaintext file opens no environment passphrase"
+    );
+    let error = db::backup::decrypt_all(&identities, db::backup::AGE_MAGIC).unwrap_err();
+    assert_eq!(error.to_string(), "the backup passphrase is empty");
+
+    let prompted = Named {
+        passphrase: Some("from the environment".into()),
+        ..Default::default()
+    };
+    let (cipher, parents) = db::backup::keys_with(None, None, &[], false, &prompted).unwrap();
+    assert!(matches!(cipher, Some(Cipher::Passphrase(_))));
+    assert!(parents.is_none());
+    let (cipher, parents) =
+        db::backup::keys_with(None, None, &[], false, &Named::default()).unwrap();
+    assert!(cipher.is_none());
+    assert!(parents.is_none());
+}
+
+/// A decryption whose open was refused can be opened again and gives the
+/// same refusal; it never reports success without a reader
+/// (`defra.backup.car.encrypt`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt")]
+fn a_decryption_whose_open_failed_can_be_opened_again() {
+    workers::block_on(async {
+        let (encrypted, _, _) = chunked("correct horse battery staple").await;
+        let (_kept, right_path) = passphrase_file("correct horse battery staple");
+        let right = Identities::load(None, db::backup::passphrase(Some(&right_path)).unwrap())
+            .unwrap()
+            .unwrap();
+        let (_other_kept, wrong_path) = passphrase_file("wrong");
+        let wrong = Identities::load(None, db::backup::passphrase(Some(&wrong_path)).unwrap())
+            .unwrap()
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("encrypted.car");
+        write_file(&file, &encrypted);
+        assert!(db::backup::decrypt_all(&right, &encrypted).is_ok());
+
+        let mut decrypted = db::backup::decrypt(file.clone(), right.clone());
+        decrypted.open().await.unwrap();
+        decrypted.open().await.unwrap();
+        let mut whole = Vec::new();
+        while let Some(piece) = decrypted.next().await.unwrap() {
+            whole.extend_from_slice(&piece);
+        }
+        assert!(!whole.is_empty(), "repeated opens kept the reader");
+
+        let mut decrypted = db::backup::decrypt(file.clone(), wrong);
+        let first = decrypted.open().await.unwrap_err().to_string();
+        assert_eq!(first, "the passphrase does not decrypt the backup");
+        let second = decrypted.open().await.unwrap_err().to_string();
+        assert_eq!(
+            second, first,
+            "a second open reported success after the first was refused"
+        );
+        let read = decrypted.next().await.unwrap_err().to_string();
+        assert_eq!(read, first);
+
+        // A failure before the file opens is retried, not hidden: removing
+        // the file makes the next open fail to read it rather than succeed.
+        let missing = directory.path().join("missing.car");
+        let mut decrypted = db::backup::decrypt(missing.clone(), right.clone());
+        let first = decrypted.open().await.unwrap_err().to_string();
+        assert!(
+            first.starts_with("failed to read "),
+            "the missing file's refusal: {first}"
+        );
+        let second = decrypted.open().await.unwrap_err().to_string();
+        assert!(
+            second.starts_with("failed to read "),
+            "a second open hid the missing file: {second}"
+        );
+    })
+    .unwrap();
+}
+
+/// An open dropped while its blocking job runs is never reported as a
+/// successful open by a later call (`defra.backup.car.encrypt`).
+#[cfg(unix)]
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt")]
+fn a_decryption_whose_open_was_dropped_refuses_a_later_open() {
+    use std::io::Write as _;
+    workers::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let fifo = directory.path().join("open.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "mkfifo makes the FIFO");
+        let (_kept, path) = passphrase_file("correct horse battery staple");
+        let right = Identities::load(None, db::backup::passphrase(Some(&path)).unwrap())
+            .unwrap()
+            .unwrap();
+        let mut decrypted = db::backup::decrypt(fifo.clone(), right);
+        let mut opening = Box::pin(decrypted.open());
+        let polled = futures_lite::future::poll_once(opening.as_mut()).await;
+        assert!(polled.is_none(), "the open job waits on the FIFO");
+        drop(opening);
+        // Unblock the open job's thread before leaving the test.
+        let writer = std::thread::spawn(move || {
+            let mut out = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&fifo)
+                .expect("the writer opens the FIFO");
+            out.write_all(b"").unwrap();
+        });
+        let error = decrypted.open().await.unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "the backup's decryption was cut short before its plaintext ended"
+        );
+        writer.join().unwrap();
+    })
+    .unwrap();
+}
+
 /// One environment identity opens every encrypted member of a chain after its
 /// first resolution, so removing the file after the first member leaves the
 /// later one readable (`defra.backup.car.encrypt.keys`).

@@ -127,8 +127,9 @@ pub fn passphrase(path: Option<&Path>) -> crate::Result<Option<SecretString>> {
     Ok(Some(SecretString::from(contents)))
 }
 
-/// The `DEFRA_BACKUP_PASSPHRASE` environment's passphrase, when it holds a
-/// non-empty one (`defra.backup.car.encrypt.passphrase`).
+/// The `DEFRA_BACKUP_PASSPHRASE` environment's passphrase, when it is set
+/// (`defra.backup.car.encrypt.passphrase`). An empty value is refused rather
+/// than taken as unset, so an export never falls back to plaintext.
 ///
 /// The environment is read only when the caller named no key of its own
 /// (`defra.backup.car.encrypt.keys`): a flag or an FFI option is the
@@ -176,10 +177,11 @@ impl KeyEnvironment for ProcessEnvironment {
 pub fn environment_passphrase_with(
     environment: &dyn KeyEnvironment,
 ) -> crate::Result<Option<SecretString>> {
-    Ok(environment
-        .passphrase()?
-        .filter(|passphrase| !passphrase.is_empty())
-        .map(SecretString::from))
+    match environment.passphrase()? {
+        None => Ok(None),
+        Some(passphrase) if passphrase.is_empty() => Err(BackupError::EmptyPassphrase.into()),
+        Some(passphrase) => Ok(Some(SecretString::from(passphrase))),
+    }
 }
 
 /// The identity file `flag` names, or the one `DEFRA_BACKUP_IDENTITY` names
@@ -235,10 +237,9 @@ pub fn identities_for_with(
             let passphrase = match identity {
                 Some(_) => EnvPassphrase::Unset,
                 None => match environment.passphrase() {
-                    Ok(Some(passphrase)) if !passphrase.is_empty() => {
-                        EnvPassphrase::Set(SecretString::from(passphrase))
-                    }
-                    Ok(_) => EnvPassphrase::Unset,
+                    Ok(Some(passphrase)) if passphrase.is_empty() => EnvPassphrase::Empty,
+                    Ok(Some(passphrase)) => EnvPassphrase::Set(SecretString::from(passphrase)),
+                    Ok(None) => EnvPassphrase::Unset,
                     Err(_) => EnvPassphrase::Invalid,
                 },
             };
@@ -407,6 +408,9 @@ pub struct Identities {
 enum EnvPassphrase {
     Unset,
     Set(SecretString),
+    /// `DEFRA_BACKUP_PASSPHRASE` is set to the empty string, which an
+    /// encrypted file refuses as [`BackupError::EmptyPassphrase`].
+    Empty,
     Invalid,
 }
 
@@ -441,6 +445,7 @@ impl EnvironmentKeys {
                     keys: Vec::new(),
                     passphrase: Some(passphrase.clone()),
                 },
+                EnvPassphrase::Empty => return Err(BackupError::EmptyPassphrase.into()),
                 EnvPassphrase::Invalid => return Err(BackupError::EnvironmentPassphrase.into()),
             }
         };
@@ -820,7 +825,10 @@ where
 ///
 /// The file is opened and its header unwrapped before its first piece is
 /// read: by [`Self::open`] or by the first [`Self::next`], which is where a
-/// file no key opens is refused, before its first block is read.
+/// file no key opens is refused, before its first block is read. The source is
+/// kept until an open succeeds, so a refused open can be tried again; an open
+/// dropped mid-job leaves the decryption interrupted, as a dropped read does.
+/// Once a reader is open, further opens reuse it.
 ///
 /// A read hands its reader to a blocking job, so a future dropped mid-job
 /// cannot get it back. Such a reader is never read again: the next call says
@@ -828,7 +836,7 @@ where
 /// nobody reached (`defra.backup.car.encrypt`).
 pub struct Decrypted {
     /// The file and the keys that open it, until the first piece opens them.
-    source: Option<Source>,
+    source: Option<Arc<Source>>,
     /// The reader, between jobs: the job that reads a piece hands it back.
     plain: Option<Plain<std::fs::File>>,
     /// The reader is with a job that may still be running: a call that finds
@@ -970,34 +978,54 @@ impl Decrypted {
 
     /// Opens the file and unwraps its header, once: the first piece, the
     /// length, or an explicit [`Self::open`] opens it, and later calls reuse
-    /// the reader.
+    /// the reader. A failed or dropped open keeps the source for a later
+    /// call, and a decryption with neither a reader nor a source refuses
+    /// rather than reporting an open.
     async fn ensure_open(&mut self) -> crate::Result<()> {
         if self.plain.is_some() {
             return Ok(());
         }
-        let Some(source) = self.source.take() else {
-            return Ok(());
+        if self.in_job {
+            return Err(interrupted());
+        }
+        let Some(source) = self.source.as_ref() else {
+            return Err(interrupted());
         };
-        let opened = on_blocking_pool(move || match source {
+        let source = Arc::clone(source);
+        self.in_job = true;
+        let opened = on_blocking_pool(move || match source.as_ref() {
             Source::Path { path, identities } => {
-                let file = std::fs::File::open(&path).map_err(|error| {
+                let file = std::fs::File::open(path).map_err(|error| {
                     BackupError::Corrupt(format!("failed to read {}: {error}", path.display()))
                 })?;
                 identities.open(file)
             }
             Source::File {
                 path,
-                mut file,
+                file,
                 identities,
             } => {
+                let mut file = file.try_clone().map_err(|error| {
+                    BackupError::Corrupt(format!("failed to read {}: {error}", path.display()))
+                })?;
                 file.seek(io::SeekFrom::Start(0)).map_err(|error| {
                     BackupError::Corrupt(format!("failed to read {}: {error}", path.display()))
                 })?;
                 identities.open(file)
             }
         })
-        .await?;
-        self.plain = Some(opened?);
+        .await;
+        let opened = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.in_job = false;
+                return Err(error);
+            }
+        };
+        self.in_job = false;
+        let plain = opened?;
+        self.plain = Some(plain);
+        self.source = None;
         Ok(())
     }
 }
@@ -1057,7 +1085,7 @@ fn crypt_failure(error: &workers::Error) -> crate::Error {
 /// header, so a file no identity opens is refused there.
 pub fn decrypt(path: PathBuf, identities: Identities) -> Decrypted {
     Decrypted {
-        source: Some(Source::Path { path, identities }),
+        source: Some(Arc::new(Source::Path { path, identities })),
         plain: None,
         in_job: false,
         ended: false,
@@ -1073,11 +1101,11 @@ pub(crate) fn decrypt_file(
     identities: Identities,
 ) -> Decrypted {
     Decrypted {
-        source: Some(Source::File {
+        source: Some(Arc::new(Source::File {
             path,
             file,
             identities,
-        }),
+        })),
         plain: None,
         in_job: false,
         ended: false,

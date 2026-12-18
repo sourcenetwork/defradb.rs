@@ -47,9 +47,9 @@ pub use car_import::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use crypt::{
     choose, choose_chain, decrypt, decrypt_all, encrypt, encrypt_all, environment_passphrase,
-    identities_for, identities_for_with, identity_path, identity_path_with, is_encrypted, keys,
-    keys_with, passphrase, Cipher, Decrypted, Encrypted, Identities, KeyEnvironment,
-    ProcessEnvironment, Reading, AGE_MAGIC,
+    environment_passphrase_with, identities_for, identities_for_with, identity_path,
+    identity_path_with, is_encrypted, keys, keys_with, passphrase, Cipher, Decrypted, Encrypted,
+    Identities, KeyEnvironment, ProcessEnvironment, Reading, AGE_MAGIC,
 };
 pub use error::{BackupError, ChainCollections, ChainError, ChainOrder};
 pub use export_gate::{ExportGate, ExportStep};

@@ -23,7 +23,7 @@ use car::{Event, Record, RecordKind};
 use cid::Cid;
 
 use super::chain::{ChainDocs, ChainEntry, ChainSource};
-use super::file_chain::{validate_replay, FileCursor};
+use super::file_chain::{open, replay_cursor};
 use crate::backup::BackupError;
 
 /// A request frame's kind: the JSON request and the parent headers.
@@ -63,8 +63,8 @@ async fn write_entries(
     identities: Option<&crate::backup::Identities>,
     sink: &mut dyn super::emit::Emit,
 ) -> crate::Result<()> {
-    validate_replay(path, expected, identities).await?;
-    let mut file = FileCursor::open(path, identities).await?;
+    let file = open(path).await?;
+    let mut file = replay_cursor(file, path, expected, identities).await?;
     while let Some(event) = file.next().await? {
         match event {
             Event::Record(Record::Doc(doc)) => {
@@ -614,6 +614,81 @@ mod tests {
             trailing.extend(frame_bytes(END, &[]));
             trailing.push(0);
             assert!(split(&trailing, 1).await.is_err());
+        })
+        .unwrap();
+    }
+
+    /// A parent's entries are written from the one open handle whose trailer
+    /// was checked, never a second open that a replaced path could change
+    /// (`defra.backup.car.incremental`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.incremental")]
+    fn write_file_reads_a_parent_through_the_one_handle_it_checked() {
+        workers::block_on(async {
+            use std::sync::atomic::Ordering;
+
+            use cid::multihash::Multihash;
+            use sha2::Digest as _;
+
+            use super::super::file_chain::testing::{ARMED, OPENS, WATCHED};
+
+            let cid = |seed: u8| {
+                let digest = sha2::Sha256::digest([seed]);
+                Cid::new_v1(
+                    car::DAG_CBOR_CODEC,
+                    Multihash::wrap(0x12, &digest).expect("a 32-byte digest"),
+                )
+            };
+            let mut writer = car::ArchiveWriter::new(car::WriterOptions::default()).unwrap();
+            let header = car::HeaderRecord::new(
+                car::BackupKind::Full,
+                0,
+                Vec::new(),
+                "peer".to_owned(),
+                Vec::new(),
+            );
+            let mut file = writer.header(&header).unwrap().concat();
+            file.extend(
+                writer
+                    .record(&Record::Doc(car::DocRecord::new(
+                        cid(1),
+                        cid(2),
+                        vec![cid(1)],
+                        None,
+                    )))
+                    .unwrap()
+                    .concat(),
+            );
+            let finish = writer.finish().unwrap();
+            file.extend(finish.chunks.concat());
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("parent.car");
+            std::fs::write(&path, &file).unwrap();
+
+            struct Sink;
+            #[async_trait::async_trait]
+            impl super::super::emit::Emit for Sink {
+                async fn write(&mut self, _chunk: &[u8]) -> crate::Result<()> {
+                    Ok(())
+                }
+            }
+            struct Clear;
+            impl Drop for Clear {
+                fn drop(&mut self) {
+                    ARMED.store(false, Ordering::Relaxed);
+                    WATCHED.lock().unwrap().take();
+                }
+            }
+            *WATCHED.lock().unwrap() = Some(path.clone());
+            OPENS.store(0, Ordering::Relaxed);
+            ARMED.store(true, Ordering::Relaxed);
+            let _clear = Clear;
+            let mut sink = Sink;
+            write_file(&path, Some(finish.trailer), None, &mut sink)
+                .await
+                .expect("the parent spools");
+            let opened = OPENS.load(Ordering::Relaxed);
+            assert_eq!(opened, 1, "a parent was opened more than once");
         })
         .unwrap();
     }

@@ -46,20 +46,6 @@ pub struct FileCursor {
 }
 
 impl FileCursor {
-    /// Opens the backup file at `path` as `identities` say it is read: its
-    /// first bytes decide, before its first section is read
-    /// (`defra.backup.car.encrypt`).
-    pub async fn open(
-        path: impl Into<PathBuf>,
-        identities: Option<&crate::backup::Identities>,
-    ) -> crate::Result<Self> {
-        let path = path.into();
-        let file = open(&path).await?;
-        let mut cursor = Self::with_file(file, path, identities);
-        cursor.decide().await?;
-        Ok(cursor)
-    }
-
     /// A cursor over an already-open file, read as `identities` say it is.
     pub fn with_file(
         file: Arc<nuclei::fs::File>,
@@ -182,6 +168,13 @@ pub(crate) async fn open_chain(
 
 /// The file at `path`, opened to read it.
 pub async fn open(path: &Path) -> crate::Result<Arc<nuclei::fs::File>> {
+    #[cfg(test)]
+    if testing::ARMED.load(std::sync::atomic::Ordering::Relaxed) {
+        let watched = testing::WATCHED.lock().unwrap();
+        if watched.as_deref() == Some(path) {
+            testing::OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     let opened = nuclei::fs::OpenOptions::new().read(true).open(path).await;
     match opened {
         Ok(file) => Ok(Arc::new(file)),
@@ -250,19 +243,6 @@ pub(super) async fn replay_cursor(
         }
     }
     Ok(FileCursor::with_file(file, path.to_path_buf(), identities))
-}
-
-/// Checks the file at `path` again for the replay that is about to read its
-/// entries: its seal must verify and its trailer CID must still be `expected`.
-/// Unsealed files remain accepted.
-pub(super) async fn validate_replay(
-    path: &Path,
-    expected: Option<Cid>,
-    identities: Option<&crate::backup::Identities>,
-) -> crate::Result<()> {
-    let file = open(path).await?;
-    replay_cursor(file, path, expected, identities).await?;
-    Ok(())
 }
 
 /// One source a chain file, in the order `paths` names them, each read with
@@ -437,4 +417,17 @@ async fn read_at(
         .await;
     let read = read.map_err(unread)?;
     Ok((read > 0).then_some(piece))
+}
+
+/// How many times a file was opened, for the tests that keep a read on the
+/// handle it checked.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::Mutex;
+
+    pub(crate) static OPENS: AtomicUsize = AtomicUsize::new(0);
+    pub(crate) static ARMED: AtomicBool = AtomicBool::new(false);
+    pub(crate) static WATCHED: Mutex<Option<PathBuf>> = Mutex::new(None);
 }
