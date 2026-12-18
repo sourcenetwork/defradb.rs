@@ -1,5 +1,6 @@
 use sqlparser::ast::{
-    BinaryOperator, Expr, JoinConstraint, JoinOperator, OrderByKind, SelectItem, TableFactor,
+    BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, JoinConstraint,
+    JoinOperator, OrderByKind, SelectItem, TableFactor,
 };
 
 use crate::error::PgCompatError;
@@ -53,7 +54,13 @@ pub(crate) struct JoinSelection {
     pub joins: Vec<JoinClause>,
     pub output: Vec<JoinOutput>,
     pub group_columns: Vec<JoinField>,
-    pub group_aggregates: Vec<(usize, AggregateExpr)>,
+    pub group_aggregates: Vec<(usize, JoinAggregate)>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct JoinAggregate {
+    pub table: Option<String>,
+    pub aggregate: AggregateExpr,
 }
 
 pub(crate) fn join_selection(
@@ -86,10 +93,11 @@ pub(crate) fn join_selection(
                 };
                 if !group_columns.is_empty() {
                     if let Some(mut aggregate) = aggregate::parse_aggregate_function(expr) {
+                        let table = aggregate_table(expr)?;
                         if let Some(alias) = alias {
                             aggregate.alias = alias;
                         }
-                        group_aggregates.push((index, aggregate));
+                        group_aggregates.push((index, JoinAggregate { table, aggregate }));
                         continue;
                     }
                 }
@@ -128,6 +136,24 @@ pub(crate) fn join_selection(
         group_columns,
         group_aggregates,
     })
+}
+
+fn aggregate_table(expr: &Expr) -> Result<Option<String>, PgCompatError> {
+    let Expr::Function(function) = expr else {
+        return Ok(None);
+    };
+    let FunctionArguments::List(arguments) = &function.args else {
+        return Ok(None);
+    };
+    let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))) = arguments.args.first() else {
+        return Ok(None);
+    };
+    match argument {
+        Expr::CompoundIdentifier(parts) if parts.len() >= 2 => {
+            Ok(parts.get(parts.len() - 2).map(|part| part.value.clone()))
+        }
+        _ => Ok(None),
+    }
 }
 
 pub(super) fn translate_join(
