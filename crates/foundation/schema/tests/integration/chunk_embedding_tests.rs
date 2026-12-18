@@ -1,6 +1,6 @@
 //! A parent finds the embedding of its `@chunk` field on its chunk collection.
 
-use defra_core::DEFAULT_SPLITTER_VERSION;
+use defra_core::{DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION};
 use schema::{
     CType, ChunkSource, ChunkedField, CollectionVersion, FieldDescription, FieldKind,
     VectorEmbeddingDescription,
@@ -19,6 +19,7 @@ fn article(extra: Vec<FieldDescription>) -> CollectionVersion {
         max_chars: 64,
         overlap: 0,
         splitter_version: DEFAULT_SPLITTER_VERSION,
+        cutter: DEFAULT_CUTTER.into(),
     }];
     article
 }

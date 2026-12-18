@@ -218,6 +218,8 @@ where
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
     /// Parent cuts keyed by text digest and splitter settings.
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
+    /// The `@chunk` cutters this node cuts with.
+    pub(crate) cutters: chunk_split::split::Cutters,
     /// The collections the request's access walk decided, when a backstop
     /// must refuse a read of any other collection
     /// ([`scoped_fetcher::ScopedFetcher`]). Set only when node access control
@@ -280,6 +282,7 @@ where
             write_validator: self.write_validator.clone(),
             introspection_cache: self.introspection_cache.clone(),
             chunk_cuts: self.chunk_cuts.clone(),
+            cutters: self.cutters.clone(),
             backstop: self.backstop.clone(),
             #[cfg(test)]
             backstop_doctor: self.backstop_doctor.clone(),
@@ -322,6 +325,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             backstop: None,
             #[cfg(test)]
             backstop_doctor: None,
@@ -357,6 +361,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             backstop: None,
             #[cfg(test)]
             backstop_doctor: None,
@@ -398,6 +403,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             backstop: None,
             #[cfg(test)]
             backstop_doctor: None,
@@ -438,6 +444,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             backstop: None,
             #[cfg(test)]
             backstop_doctor: None,
@@ -477,6 +484,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             backstop: None,
             #[cfg(test)]
             backstop_doctor: None,
@@ -566,6 +574,17 @@ where
             mutator.set_document_acp(acp.clone());
         }
         self.acp = acp;
+        self
+    }
+
+    /// Cuts chunks with the `@chunk` cutters of this node, `cutters`. A runner
+    /// given other cutters starts with a fresh cut cache, so a cut cached under
+    /// the cutters it no longer has is never read back.
+    pub fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        if !self.cutters.same_as(&cutters) {
+            self.chunk_cuts = Default::default();
+        }
+        self.cutters = cutters;
         self
     }
 

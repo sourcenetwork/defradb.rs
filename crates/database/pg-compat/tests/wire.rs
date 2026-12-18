@@ -470,59 +470,64 @@ impl QueryExecutor for GatedExecutor {
     ) -> QueryResponse {
         if let Some((case, step)) = &self.cascade {
             assert_eq!(handle.as_str(), "txn");
-            let data = match step.fetch_add(1, Ordering::SeqCst) {
-                1 => match case {
-                    CascadeCase::Returning => {
-                        assert!(request.query.contains("Users(filter: $filter) { name }"));
-                        assert_eq!(
-                            request.variables,
-                            Some(serde_json::json!({"filter": {"name": {"_eq": "Ada"}}}))
-                        );
-                        serde_json::json!({"Users": [{"name": "Ada"}]})
-                    }
-                    CascadeCase::CommitConflict => {
-                        assert!(request.query.contains("Users(filter: $filter) { name }"));
-                        assert_eq!(
-                            request.variables,
-                            Some(serde_json::json!({"filter": {"city": {"_eq": "O'York"}}}))
-                        );
-                        serde_json::json!({"Users": [{"name": "A\"da\\B"}]})
-                    }
-                },
-                2 => {
-                    assert!(request.query.contains("delete_Users(filter: $filter)"));
-                    match case {
-                        CascadeCase::Returning => {
-                            assert!(request.query.contains("{ name }"));
-                            assert_eq!(
-                                request.variables,
-                                Some(serde_json::json!({"filter": {"name": {"_eq": "Ada"}}}))
-                            );
-                            serde_json::json!({"delete_Users": [{"name": "Ada"}]})
-                        }
-                        CascadeCase::CommitConflict => {
-                            assert_eq!(
-                                request.variables,
-                                Some(serde_json::json!({"filter": {"city": {"_eq": "O'York"}}}))
-                            );
-                            serde_json::json!({"delete_Users": [{"_docID": "parent"}]})
-                        }
-                    }
+            let data = match (case, step.fetch_add(1, Ordering::SeqCst)) {
+                (CascadeCase::Returning, 1) => {
+                    assert!(request.query.contains("Users(filter: $filter) { name }"));
+                    assert_eq!(
+                        request.variables,
+                        Some(serde_json::json!({"filter": {"name": {"_eq": "Ada"}}}))
+                    );
+                    serde_json::json!({"Users": [{"name": "Ada"}]})
                 }
-                3 => {
+                (CascadeCase::Returning, 2) => {
+                    assert!(request.query.contains("delete_Users(filter: $filter)"));
+                    assert!(request.query.contains("{ name }"));
+                    assert_eq!(
+                        request.variables,
+                        Some(serde_json::json!({"filter": {"name": {"_eq": "Ada"}}}))
+                    );
+                    serde_json::json!({"delete_Users": [{"name": "Ada"}]})
+                }
+                (CascadeCase::Returning, 3) => {
                     assert!(request.query.contains("delete_Posts(filter: $filter)"));
-                    let filter = match case {
-                        CascadeCase::Returning => {
-                            serde_json::json!({"filter": {"author": {"_eq": "Ada"}}})
-                        }
-                        CascadeCase::CommitConflict => {
-                            serde_json::json!({"filter": {"author": {"_eq": "A\"da\\B"}}})
-                        }
-                    };
-                    assert_eq!(request.variables, Some(filter));
+                    assert_eq!(
+                        request.variables,
+                        Some(serde_json::json!({"filter": {"author": {"_in": ["Ada"]}}}))
+                    );
                     serde_json::json!({"delete_Posts": [{"_docID": "child"}]})
                 }
-                _ => panic!("unexpected cascade request: {}", request.query),
+                (CascadeCase::CommitConflict, 1) => {
+                    assert!(request.query.contains("Users(filter: $filter) { name }"));
+                    assert_eq!(
+                        request.variables,
+                        Some(serde_json::json!({"filter": {"city": {"_eq": "O'York"}}}))
+                    );
+                    serde_json::json!({"Users": [{"name": "A\"da\\B"}, {"name": "Bob"}, {"name": "Bob"}]})
+                }
+                (CascadeCase::CommitConflict, phase @ (2 | 4)) => {
+                    assert_eq!(
+                        request.variables,
+                        Some(
+                            serde_json::json!({"filter": {"author": {"_in": ["A\"da\\B", "Bob"]}}})
+                        )
+                    );
+                    if phase == 2 {
+                        assert!(request.query.contains("Posts(filter: $filter) { title }"));
+                        serde_json::json!({"Posts": []})
+                    } else {
+                        assert!(request.query.contains("delete_Posts(filter: $filter)"));
+                        serde_json::json!({"delete_Posts": []})
+                    }
+                }
+                (CascadeCase::CommitConflict, 3) => {
+                    assert!(request.query.contains("delete_Users(filter: $filter)"));
+                    assert_eq!(
+                        request.variables,
+                        Some(serde_json::json!({"filter": {"city": {"_eq": "O'York"}}}))
+                    );
+                    serde_json::json!({"delete_Users": [{"_docID": "parent"}]})
+                }
+                (_, step) => panic!("unexpected cascade request {step}: {}", request.query),
             };
             return QueryResponse::success(data);
         }
@@ -539,7 +544,13 @@ impl QueryExecutor for GatedExecutor {
     async fn commit_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
         assert_eq!(handle.as_str(), "txn");
         let (case, step) = self.cascade.as_ref().expect("unexpected commit");
-        assert_eq!(step.fetch_add(1, Ordering::SeqCst), 4);
+        assert_eq!(
+            step.fetch_add(1, Ordering::SeqCst),
+            match case {
+                CascadeCase::Returning => 4,
+                CascadeCase::CommitConflict => 5,
+            }
+        );
         match case {
             CascadeCase::Returning => Ok(()),
             CascadeCase::CommitConflict => {
@@ -1261,6 +1272,9 @@ fn cascade_commit_conflict_is_reported_without_retry() {
         let alter =
             "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
         assert_eq!(statement(&mut client, alter).await.0, b"CZ");
+        let nested =
+            "ALTER TABLE Comments ADD FOREIGN KEY (post) REFERENCES Posts(title) ON DELETE CASCADE";
+        assert_eq!(statement(&mut client, nested).await.0, b"CZ");
         let (tags, error) =
             statement(&mut client, "DELETE FROM Users WHERE city = 'O''York'").await;
         assert_eq!(tags, b"EZ");
@@ -1269,7 +1283,7 @@ fn cascade_commit_conflict_is_reported_without_retry() {
         assert!(fields.clone().any(|field| field == b"SERROR"));
         assert!(fields.any(|field| field == b"Mtransaction conflict: concurrent parent write"));
         let (_, step) = executor.cascade.as_ref().unwrap();
-        assert_eq!(step.load(Ordering::SeqCst), 5);
+        assert_eq!(step.load(Ordering::SeqCst), 6);
         assert!(executor.abandoned.load(Ordering::SeqCst));
         drop(client);
         scope.close();

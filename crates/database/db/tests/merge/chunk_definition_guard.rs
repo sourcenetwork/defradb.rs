@@ -11,7 +11,7 @@ use db::txn::registry::DbTransactionRegistry;
 use defra_core::merge::{BlockMetadata, MergeHandler, MergeOutcome};
 use defra_core::{
     Block, ChunkOfDelta, ChunkedFieldDelta, CollectionDefinitionDeltaPayload, CrdtDelta,
-    RequestContext, DEFAULT_SPLITTER_VERSION,
+    RequestContext, DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
 };
 use query::txn::TransactionRegistry;
 use schema::{ChunkSettingsError, CollectionSource, CollectionVersion};
@@ -25,6 +25,7 @@ const CHUNKS: usize = 1;
 const CHANGED_FIELDS: &str = "Changed: the @chunk fields";
 const CHANGED_PARENT: &str = "Changed: the chunk parent";
 const CHANGED_SPLITTER: &str = "Changed: the @chunk splitter version";
+const CHANGED_CUTTER: &str = "Changed: the @chunk cutter";
 const CHANGED_NAME: &str = "Changed: the collection name";
 const RENAMED: &str = "Story";
 
@@ -93,11 +94,17 @@ fn unknown_splitter() -> u32 {
 }
 
 fn chunked_on(max_chars: u32, splitter_version: u32) -> Vec<ChunkedFieldDelta> {
+    chunked_by(DEFAULT_CUTTER, max_chars, splitter_version)
+}
+
+/// The same settings cut by `cutter` rather than the default one.
+fn chunked_by(cutter: &str, max_chars: u32, splitter_version: u32) -> Vec<ChunkedFieldDelta> {
     vec![ChunkedFieldDelta {
         field: "body".to_string(),
         max_chars,
         overlap: 1,
         splitter_version,
+        cutter: cutter.to_string(),
     }]
 }
 
@@ -159,6 +166,22 @@ fn a_patch_that_changes_the_splitter_version_is_rejected() {
             .with_chunked_fields(chunked_on(64, unknown_splitter()));
         let merged = merge(&peer, &patch(&created[PARENT].version_id, delta)).await;
         assert_rejected(&peer, &created, merged, CHANGED_SPLITTER).await;
+    })
+    .unwrap()
+}
+
+/// Another cutter cuts other chunks, so a patch naming one is another definition.
+#[test]
+fn a_patch_that_changes_the_cutter_is_rejected() {
+    workers::block_on(async {
+        let (_author, peer, created) = synced().await;
+        let delta = CollectionDefinitionDeltaPayload::new(2).with_chunked_fields(chunked_by(
+            "sentence",
+            64,
+            DEFAULT_SPLITTER_VERSION,
+        ));
+        let merged = merge(&peer, &patch(&created[PARENT].version_id, delta)).await;
+        assert_rejected(&peer, &created, merged, CHANGED_CUTTER).await;
     })
     .unwrap()
 }
