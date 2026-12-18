@@ -34,6 +34,8 @@ pub struct DefraIdentityBearerOptions {
 ///   (`0x04 || X || Y`)
 /// - `ed25519`: the raw 32-byte public key
 /// - `mldsa65`: the raw 1952-byte FIPS 204 public key
+/// - `ed25519-mldsa65`: the 32-byte Ed25519 public key followed by the
+///   1952-byte ML-DSA-65 public key
 ///
 /// Swift and Objective-C callers that already have the device public key as
 /// `Data` or `UnsafePointer<UInt8>` set `public_key` and `public_key_len`.
@@ -45,7 +47,8 @@ pub struct DefraRemoteIdentityOptions {
     /// The public key, hex-encoded.
     pub public_key_hex: *const c_char,
     /// The public key's bytes, used when `public_key_hex` is null (at most
-    /// 1952 bytes for ML-DSA-65 and at most 256 bytes for other key types).
+    /// 1984 bytes for Ed25519 + ML-DSA-65, 1952 bytes for ML-DSA-65, and at
+    /// most 256 bytes for other key types).
     pub public_key: *const u8,
     /// Length of `public_key` in bytes.
     pub public_key_len: usize,

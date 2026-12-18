@@ -673,6 +673,7 @@ impl TryFrom<&Ipld> for SignatureHeader {
                 "EdDSA" => SignatureType::EdDSA,
                 "BLS_AUG_V1" => SignatureType::BLSAugV1,
                 "ML-DSA-65" => SignatureType::MlDsa65,
+                "EdDSA-MLDSA65" => SignatureType::Ed25519MlDsa65,
                 other => {
                     return Err(Error::IpldError(format!(
                         "Unknown signature type: {}",

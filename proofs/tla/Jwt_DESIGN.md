@@ -44,9 +44,13 @@ as **independent oracle invariants** (defined from ground truth `SigBy`,
 - `crates/building-blocks/identity/src/token/decoding.rs:61-109` — `decode_ed25519/_secp256k1/`
   `_secp256r1`: the curve used to reconstruct the key AND verify the signature is
   selected by the **header alg** (dispatch in `from_token:270-280`).
-- `crates/building-blocks/identity/src/key_type.rs:19-26` — the three curves: Ed25519, Secp256k1,
-  Secp256r1; `did()` is per-curve (distinct multicodec prefix) so the same `sub`
-  bytes read under a different curve yield a different DID.
+- `crates/building-blocks/identity/src/key_type.rs` — the identity key types,
+  including ML-DSA-65 and the Ed25519 + ML-DSA-65 composite; `did()` has a
+  distinct multicodec prefix per key type, so the same `sub` bytes read under a
+  different type yield a different DID.
+- `crates/foundation/crypto/src/keys/hybrid.rs` — the composite verifier
+  requires both Ed25519 and ML-DSA-65 halves to verify over the same
+  domain-separated input.
 
 ### Go (origin/develop) — divergence captured by the RED configs
 - `acp/identity/factory.go:57-90` — `FromToken` does `jwt.Parse(WithVerify(false))`:
@@ -69,8 +73,11 @@ as **independent oracle invariants** (defined from ground truth `SigBy`,
 
 Crypto is the assumed boundary. A signature is ground truth `(SigBy[t],
 SigAlg[t])`: the key that actually signed and the algorithm actually used.
+For a hybrid token, `HybridEdValid[t]` and `HybridMlDsaValid[t]` record whether
+each component signature verifies; a genuine hybrid signature requires both.
 `SigVerifies(t)` holds iff the verifier reconstructs exactly that key on the
-header-alg curve and the header alg equals `SigAlg[t]`. The adversary controls
+header-alg curve, the header alg equals `SigAlg[t]`, and every checked hybrid
+half verifies. The adversary controls
 `HeaderAlg`, `KtClaim`, `SubKey` (which key's bytes are in `sub`), and `IssClaim`
 freely; it cannot make `SigVerifies` hold for a key it does not own.
 
@@ -82,6 +89,8 @@ Mechanism toggles let each RED config drop exactly one defense:
   instead of the verified pubkey (Rust returns the pubkey-derived DID).
 - `IdentityCurveFromClaim` — buggy alg-confusion build that derives the actor DID
   under the `key_type`-claim curve while verifying under the header alg.
+- `CheckHybridEd` — check the Ed25519 half of an `EdDSA-MLDSA65` signature.
+- `CheckHybridMlDsa` — check the ML-DSA-65 half of an `EdDSA-MLDSA65` signature.
 
 The GREEN config sets all checks `TRUE` and both bug toggles `FALSE`, matching
 the Rust code.
@@ -94,6 +103,8 @@ the Rust code.
 | `MC_Jwt_Red_NoAlgBinding` | `CheckAlgBinding=FALSE`, `IdentityCurveFromClaim=TRUE` | `t_algconf` → `did:crosscurve` | `INV_TokenBindsGenuineDid` | VIOLATED |
 | `MC_Jwt_Red_NoSig` | `CheckSig=FALSE` | `t_subswap` → `did:k1` (forged by `kAdv`) | `INV_TokenBindsGenuineDid` | VIOLATED |
 | `MC_Jwt_Red_NoIssBinding` | `CheckIssBinding=FALSE`, `IssAuthoritative=TRUE` | `t_issforge` → `did:k1` (signed by `kAdv`) | `INV_TokenBindsGenuineDid` | VIOLATED |
+| `MC_Jwt_Red_NoHybridEd` | `CheckHybridEd=FALSE` | `t_hy_bad_ed` → `did:hy` (invalid Ed25519 half) | `INV_TokenBindsGenuineDid` | VIOLATED |
+| `MC_Jwt_Red_NoHybridMlDsa` | `CheckHybridMlDsa=FALSE` | `t_hy_bad_ml` → `did:hy` (invalid ML-DSA-65 half) | `INV_TokenBindsGenuineDid` | VIOLATED |
 
 Each RED isolates one missing defense and is caught by an invariant defined from
 ground truth, not from the mechanism — so the GREEN pass is not vacuous and each
@@ -115,6 +126,8 @@ cd proofs/tla
 ./tools/tlc -metadir states/jwt_Red_NoAlgBinding -config MC_Jwt_Red_NoAlgBinding.cfg MC_Jwt_Red_NoAlgBinding.tla
 ./tools/tlc -metadir states/jwt_Red_NoSig        -config MC_Jwt_Red_NoSig.cfg        MC_Jwt_Red_NoSig.tla
 ./tools/tlc -metadir states/jwt_Red_NoIssBinding -config MC_Jwt_Red_NoIssBinding.cfg MC_Jwt_Red_NoIssBinding.tla
+./tools/tlc -metadir states/jwt_Red_NoHybridEd   -config MC_Jwt_Red_NoHybridEd.cfg   MC_Jwt_Red_NoHybridEd.tla
+./tools/tlc -metadir states/jwt_Red_NoHybridMlDsa -config MC_Jwt_Red_NoHybridMlDsa.cfg MC_Jwt_Red_NoHybridMlDsa.tla
 ```
 
 Expected: GREEN reports "No error has been found"; each RED reports
@@ -132,9 +145,10 @@ the table.
   distinct DID" and "bytes of key A on curve B are not a key the adversary signs
   for"; it does not model the (cryptographically negligible) chance of a literal
   valid cross-curve point collision.
-- **Bounded:** 4 keys (one per curve + an adversary Ed25519 key), 5 tokens — the
-  minimal witnessing shapes for alg-confusion, signature forgery, and issuer
-  forgery. Conclusions are structural (which claim each check trusts), not
+- **Bounded:** 6 keys (one per classical curve, ML-DSA-65, hybrid, and an
+  adversary Ed25519 key) and 9 tokens — the minimal witnessing shapes for
+  alg-confusion, signature forgery, issuer forgery, and either broken hybrid
+  half. Conclusions are structural (which claim each check trusts), not
   quantity-sensitive.
 - **Scope:** temporal validity (nbf/exp/skew) and audience matching are a separate
   lower-priority slice (`survey/identity.md`); this slice covers only the

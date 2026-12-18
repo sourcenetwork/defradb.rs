@@ -627,6 +627,27 @@ share that yields the all-zero secret is refused.
 
 With Rust-only signing enabled, the same ML-DSA-65 signing seed, schema and document content produce the same signed genesis and document ID. The 7258-byte DAG-CBOR signature block carries `ML-DSA-65`, the hex public key and a 3309-byte signature. HTTP signature verification accepts that public key as `mldsa65`.
 
+# `defra.signature.hybrid_block_signature`: Ed25519 + ML-DSA-65 signed genesis
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::hybrid::hybrid_signed_genesis_replicates_and_verifies", "signature::doc_id_determinism::the_same_key_and_content_give_the_same_doc_id_hybrid", "signature::doc_id_determinism::a_different_hybrid_key_gives_a_different_doc_id"]
+
+A composite Ed25519 + ML-DSA-65 private key is two 32-byte seeds concatenated, Ed25519 first and ML-DSA-65 second. Its public key concatenates the 32-byte Ed25519 public key and the 1952-byte ML-DSA-65 public key. Its signature concatenates the 64-byte Ed25519 signature and the 3309-byte ML-DSA-65 signature, and both halves sign `DefraDB Ed25519+ML-DSA-65 composite signature v1\0` followed by the payload. Both halves must verify; a signature with an invalid Ed25519 half, an invalid ML-DSA-65 half or the wrong length is refused, and neither half verifies as a plain signature over the unseparated payload. Hybrid signing is deterministic, so the same key and content give the same genesis CID and `_docID`, and a different hybrid key gives a different `_docID`. With Rust-only signing enabled, a hybrid-signed genesis replicates to a second node and verifies over HTTP with key type `ed25519-mldsa65`; the signature block's type is `EdDSA-MLDSA65` and its identity is the hex 1984-byte composite public key.
+
+# `defra.signature.hybrid_remote_signer`: Ed25519 + ML-DSA-65 remote signer
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::hybrid_remote_signer::hybrid_remote_signers_accept_full_length_keys_and_signatures"]
+
+The FFI accepts a 1984-byte Ed25519 + ML-DSA-65 public key as raw bytes or hex for key type `ed25519-mldsa65`. A synchronous callback receives room for a 3373-byte composite signature and an asynchronous callback can complete with a signature of the same size. A raw key above the limit reports `public_key_len <length> exceeds maximum 1984`. A callback reporting more than 3373 bytes fails with `remote signer callback reported <length> bytes, exceeding the 3373 byte limit`.
+
+# `defra.signature.hybrid_cli_key_roundtrip`: Reusable Ed25519 + ML-DSA-65 CLI private keys
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::hybrid_cli_key::printed_hybrid_keys_keep_their_did", "signature::hybrid_cli_key::named_hybrid_keys_return_both_seeds", "signature::hybrid_cli_key::hybrid_jwk_exports_and_imports"]
+
+Without a key name, `identity new --type ed25519-mldsa65` prints the 64-byte private key as `ed25519-mldsa65:<128 hex digits>` in both JSON and text, and passing that value to `--identity` or `identity token` preserves the printed DID. For named keys, a verified Ed25519 + ML-DSA-65 keyring handle accepts the stored `ed25519-mldsa65:` marker followed by the 64 key bytes and returns those bytes; a raw 64-byte key is returned unchanged even when it begins with the marker. A marked key of the wrong size reports `invalid key length for Ed25519MlDsa65: expected 64 bytes, got <length>`. `identity export` and `identity new --output-key` emit a JWK with `kty` `AKP` and `alg` `EdDSA-MLDSA65`, and `identity import` restores the same DID.
+
 # `defra.signature.ml_dsa_remote_signer`: ML-DSA-65 remote signer
 
 - **Parents:** ["defra.signature"]

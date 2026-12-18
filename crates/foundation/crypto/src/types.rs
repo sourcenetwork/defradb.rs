@@ -17,6 +17,9 @@ pub enum KeyType {
     Bls12381,
     /// FIPS 204 ML-DSA-65.
     MlDsa65,
+    /// Composite Ed25519 + FIPS 204 ML-DSA-65.
+    #[serde(rename = "ed25519-mldsa65")]
+    Ed25519MlDsa65,
 }
 
 impl std::fmt::Display for KeyType {
@@ -26,6 +29,7 @@ impl std::fmt::Display for KeyType {
             KeyType::Ed25519 => write!(f, "ed25519"),
             KeyType::Secp256r1 => write!(f, "secp256r1"),
             KeyType::MlDsa65 => write!(f, "mldsa65"),
+            KeyType::Ed25519MlDsa65 => write!(f, "ed25519-mldsa65"),
             KeyType::Bls12381 => write!(f, "bls12381"),
         }
     }
@@ -52,6 +56,24 @@ pub const ED25519_PUBLIC_KEY_SIZE: usize = 32;
 /// Ed25519 private key size in bytes
 pub const ED25519_PRIVATE_KEY_SIZE: usize = 64;
 
+/// FIPS 204 ML-DSA-65 private key (seed) size in bytes.
+pub const ML_DSA_65_PRIVATE_KEY_SIZE: usize = 32;
+
+/// FIPS 204 ML-DSA-65 public key size in bytes.
+pub const ML_DSA_65_PUBLIC_KEY_SIZE: usize = 1952;
+
+/// FIPS 204 ML-DSA-65 signature size in bytes.
+pub const ML_DSA_65_SIGNATURE_SIZE: usize = 3309;
+
+/// Composite Ed25519 + ML-DSA-65 private key (two 32-byte seeds) size in bytes.
+pub const ED25519_ML_DSA_65_PRIVATE_KEY_SIZE: usize = 64;
+
+/// Composite Ed25519 + ML-DSA-65 public key size in bytes.
+pub const ED25519_ML_DSA_65_PUBLIC_KEY_SIZE: usize = 32 + ML_DSA_65_PUBLIC_KEY_SIZE;
+
+/// Composite Ed25519 + ML-DSA-65 signature size in bytes.
+pub const ED25519_ML_DSA_65_SIGNATURE_SIZE: usize = 64 + ML_DSA_65_SIGNATURE_SIZE;
+
 /// secp256k1 compressed public key size in bytes
 pub const SECP256K1_COMPRESSED_PUBLIC_KEY_SIZE: usize = 33;
 
@@ -70,6 +92,8 @@ mod tests {
         assert_eq!(KeyType::Secp256k1.to_string(), "secp256k1");
         assert_eq!(KeyType::Ed25519.to_string(), "ed25519");
         assert_eq!(KeyType::Secp256r1.to_string(), "secp256r1");
+        assert_eq!(KeyType::MlDsa65.to_string(), "mldsa65");
+        assert_eq!(KeyType::Ed25519MlDsa65.to_string(), "ed25519-mldsa65");
     }
 
     #[test]

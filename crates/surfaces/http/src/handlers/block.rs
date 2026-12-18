@@ -79,6 +79,7 @@ fn key_type(name: Option<&str>) -> crate::Result<crypto::KeyType> {
         "secp256k1" => Ok(crypto::KeyType::Secp256k1),
         "secp256r1" => Ok(crypto::KeyType::Secp256r1),
         "mldsa65" => Ok(crypto::KeyType::MlDsa65),
+        "ed25519-mldsa65" => Ok(crypto::KeyType::Ed25519MlDsa65),
         other => Err(http_error_from_backend_message(format!(
             "unsupported key type: {other}"
         ))),

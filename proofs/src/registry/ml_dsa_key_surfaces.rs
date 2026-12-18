@@ -30,4 +30,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Contract],
         bound_by: "tools/integration-test/tests/testo/signature/ml_dsa_remote_signer.rs ml_dsa_remote_signers_accept_full_length_keys_and_signatures",
     },
+    Property {
+        family: "ML-DSA key surfaces",
+        name: "The hybrid key marker preserves both seeds through storage and reuse",
+        axis: Lean,
+        anchor: "crates/entry-points/cli/src/commands/identity.rs::IdentityNewArgs::execute crates/foundation/keyring/src/signer.rs::get_key_bytes",
+        model_ref: "MlDsaKeySurfaces.ed25519MlDsaMarkerRoundTrip / MlDsaKeySurfaces.ed25519MlDsaStoredLength",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/signature/hybrid_cli_key.rs named_hybrid_keys_return_both_seeds, printed_hybrid_keys_keep_their_did, hybrid_jwk_exports_and_imports",
+    },
+    Property {
+        family: "ML-DSA key surfaces",
+        name: "The remote signer limits fit Ed25519 + ML-DSA-65 values",
+        axis: Lean,
+        anchor: "crates/entry-points/ffi/src/remote_signer/callback.rs::max_remote_signature_len crates/entry-points/ffi/src/remote_signer/register.rs::register_bytes",
+        model_ref: "MlDsaKeySurfaces.ed25519MlDsaRemoteBounds / MlDsaKeySurfaces.ed25519MlDsaRemoteOversized",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/signature/hybrid_remote_signer.rs hybrid_remote_signers_accept_full_length_keys_and_signatures",
+    },
 ];

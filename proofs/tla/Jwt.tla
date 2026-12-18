@@ -30,7 +30,7 @@ EXTENDS FiniteSets, TLC
 
 CONSTANTS
   Keys,            \* abstract key handles, e.g. {"kEd", "kK1", "kR1", "kEd2"}
-  Algs,            \* {"EdDSA", "ES256K", "ES256"}
+  Algs,            \* {"EdDSA", "ES256K", "ES256", "ML-DSA-65", "EdDSA-MLDSA65"}
   KeyCurve,        \* [Keys -> Algs]: the real curve each key belongs to
   DidOf,           \* [Keys -> STRING]: ground-truth did:key of each key
   Tokens,          \* abstract token handles presented to from_token
@@ -40,6 +40,8 @@ CONSTANTS
   IssClaim,        \* [Tokens -> STRING]: adversary-chosen iss
   SigBy,           \* [Tokens -> Keys]: the key that ACTUALLY signed (ground truth)
   SigAlg,          \* [Tokens -> Algs]: the alg ACTUALLY used to sign (ground truth)
+  HybridEdValid,   \* [Tokens -> BOOLEAN]: the Ed25519 half verifies
+  HybridMlDsaValid, \* [Tokens -> BOOLEAN]: the ML-DSA-65 half verifies
   \* mechanism toggles (TRUE = correct/hardened behavior present):
   CheckAlgBinding, \* enforce header_alg == expected_alg(key_type claim)
   CheckSig,        \* enforce signature verification
@@ -48,12 +50,15 @@ CONSTANTS
                        \* CLAIM instead of the reconstructed/verified pubkey. Rust
                        \* derives the DID from the verified pubkey (from_token),
                        \* so the hardened build sets this FALSE.
-  IdentityCurveFromClaim \* TRUE = buggy alg-confusion build that derives the actor
-                       \* DID under the kt_claim curve while verifying under the
-                       \* header alg. Hardened build derives under the verify curve.
+  IdentityCurveFromClaim, \* TRUE = buggy alg-confusion build that derives the actor
+                          \* DID under the kt_claim curve while verifying under the
+                          \* header alg. Hardened build derives under the verify curve.
+  \* Hybrid-specific mechanism toggles (TRUE = the half is checked):
+  CheckHybridEd,
+  CheckHybridMlDsa
 
 \* Each signing identity selects one distinct verification algorithm.
-ASSUME Algs = {"EdDSA", "ES256K", "ES256", "ML-DSA-65"}
+ASSUME Algs = {"EdDSA", "ES256K", "ES256", "ML-DSA-65", "EdDSA-MLDSA65"}
 ASSUME KeyCurve \in [Keys -> Algs]
 ASSUME DidOf \in [Keys -> STRING]
 ASSUME HeaderAlg \in [Tokens -> Algs]
@@ -62,11 +67,15 @@ ASSUME SubKey \in [Tokens -> Keys]
 ASSUME IssClaim \in [Tokens -> STRING]
 ASSUME SigBy \in [Tokens -> Keys]
 ASSUME SigAlg \in [Tokens -> Algs]
+ASSUME HybridEdValid \in [Tokens -> BOOLEAN]
+ASSUME HybridMlDsaValid \in [Tokens -> BOOLEAN]
 ASSUME CheckAlgBinding \in BOOLEAN
 ASSUME CheckSig \in BOOLEAN
 ASSUME CheckIssBinding \in BOOLEAN
 ASSUME IssAuthoritative \in BOOLEAN
 ASSUME IdentityCurveFromClaim \in BOOLEAN
+ASSUME CheckHybridEd \in BOOLEAN
+ASSUME CheckHybridMlDsa \in BOOLEAN
 
 \* Possible returned values: a real key did, the cross-curve sentinel, or any
 \* iss-claim string (reachable only under a buggy IssAuthoritative build).
@@ -123,10 +132,19 @@ ReconDid(t) ==
 \* signed by exactly the key whose bytes are in `sub`, read on the verify curve,
 \* using exactly the header alg. Bytes of one key read on a foreign curve are not
 \* a key the adversary can sign for, so verification fails there.
+\* A hybrid signature is valid only if both checked halves verify. Other
+\* algorithms never use the hybrid half booleans.
+HybridSigOk(t) ==
+  IF HeaderAlg[t] = "EdDSA-MLDSA65"
+  THEN /\ (~CheckHybridEd \/ HybridEdValid[t])
+       /\ (~CheckHybridMlDsa \/ HybridMlDsaValid[t])
+  ELSE TRUE
+
 SigVerifies(t) ==
   /\ VerifyCurve(t) = KeyCurve[SubKey[t]]   \* sub bytes form a real key on this curve
   /\ SigBy[t] = SubKey[t]
   /\ SigAlg[t] = HeaderAlg[t]
+  /\ HybridSigOk(t)
 
 \* expected_alg from the key_type CLAIM (from_token).
 ExpectedAlg(t) == KtClaim[t]
@@ -162,6 +180,7 @@ GenuineForDid(t, d) ==
     /\ DidOf[k] = d
     /\ SigBy[t] = k
     /\ SigAlg[t] = KeyCurve[k]
+    /\ (SigAlg[t] # "EdDSA-MLDSA65" \/ (HybridEdValid[t] /\ HybridMlDsaValid[t]))
 
 \* CORE PROPERTY: from_token yields DID d for token t only when a genuine
 \* signature by the key resolving to d backs that token. No alg/key/iss confusion
