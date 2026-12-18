@@ -709,7 +709,8 @@ fetch owner is deliberately not expressible.
 | `MC_SyncOwnership_Red_RelayOnlyProvider.cfg` | RED | an unverified payload relay is recorded instead of a transport-authenticated recovery hop |
 | `MC_SyncOwnership_Red_ProviderRebind.cfg` | RED | a same-root replay replaces the immutable recovery origin |
 | `MC_SyncOwnership_Red_UnroutableOrigin.cfg` | RED | the recorded publisher has no direct-or-relayed CAR route, so durable receiver ownership cannot complete |
-| `MC_SyncOwnership_Green_ParkedOrigin.cfg` | GREEN | a hint from an unroutable origin stays parked, replays when the origin connects, and the head reaches currency |
+| `MC_SyncOwnership_Green_ParkedOrigin.cfg` | GREEN | safety check: a hint from an unroutable origin stays parked and replays when the origin connects (`Spec`, not a liveness claim) |
+| `MC_SyncOwnership_Green_ParkedOriginLiveness.cfg` | GREEN | liveness check: the replayed hint reaches currency and receiver/downstream quiescence (`FairSpec`, `LIVE_EventualCurrency`, `LIVE_EventualReceiverQuiescence`, `LIVE_EventualDownstreamCurrency`) |
 | `MC_SyncOwnership_Red_DroppedParkedHint.cfg` | RED | a parked hint forgotten on connect leaves the head with no owner (`INV_UnroutableHintOwned`) |
 | `MC_SyncOwnership_Red_UnsignedRelayOrigin.cfg` | RED | an pinc relay accepts an unsigned payload origin as if transport-authenticated |
 | `MC_SyncOwnership_Red_RootOnlyHop.cfg` | RED | an authenticated gossip relay owns the root but cannot serve its linked descendants |

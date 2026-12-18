@@ -86,7 +86,7 @@
 \* senderUp is SyncCoordinator::spawn_background_task still accepting tasks
 \* (crates/database/p2p/src/sync/coordinator/mod.rs), false once the coordinator's
 \* shutdown began or its process died.
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS
   Docs,
@@ -182,6 +182,7 @@ VARIABLES
   handoff,       \* SUBSET Scopes, committed heads whose markers are not registered yet
   senderUp,      \* BOOLEAN, the sender's P2P still registers markers
   parkedHints,   \* SUBSET Roots, relayed hints waiting for their origin's route (volatile)
+  parkedOrder,   \* Seq(Roots), parked hints in FIFO arrival order (volatile)
   originConnected, \* SUBSET Scopes, origins with a currently live transport route
   originEverRoutable, \* SUBSET Scopes, origins that have had a route since startup
   unroutableHints \* SUBSET Roots, hints that arrived while their origin had no route
@@ -191,13 +192,13 @@ fwdVars == <<fwdDue, fwdDirty, downV>>
 
 \* The parking state and the transcript of hints that arrived without a route,
 \* grouped so every action that does not touch parking leaves them alone.
-hintVars == <<parkedHints, originConnected, originEverRoutable, unroutableHints>>
+hintVars == <<parkedHints, parkedOrder, originConnected, originEverRoutable, unroutableHints>>
 
 vars == <<localV, dirty, payloadLedger, inflight, pending, originBound, qualifiedOffers, qualifiedProvider,
           serveAuth, serveScopes,
           flights, drained, ready, mergeFlights, terminalFlights, fetchExhausted,
           lostCompletions, mergedV, crashed, fwdDue, fwdDirty, downV, handoff, senderUp,
-          parkedHints, originConnected, originEverRoutable, unroutableHints>>
+          parkedHints, parkedOrder, originConnected, originEverRoutable, unroutableHints>>
 
 \* The sender's commit-to-marker handoff; every receiver action leaves it as is.
 senderVars == <<handoff, senderUp>>
@@ -233,6 +234,9 @@ TypeOK ==
   /\ handoff \subseteq Scopes
   /\ senderUp \in BOOLEAN
   /\ parkedHints \subseteq Roots
+  /\ parkedOrder \in Seq(Roots)
+  /\ \A i, j \in 1..Len(parkedOrder) : i # j => parkedOrder[i] # parkedOrder[j]
+  /\ {parkedOrder[i] : i \in 1..Len(parkedOrder)} = parkedHints
   /\ Cardinality(parkedHints) <= Cap
   /\ originConnected \subseteq Scopes
   /\ originEverRoutable \subseteq Scopes
@@ -269,6 +273,7 @@ Init ==
   /\ senderUp = TRUE
   \* Nobody parked anything yet.
   /\ parkedHints = {}
+  /\ parkedOrder = <<>>
   \* An unreachable-origin run starts disconnected; every other mode has a
   \* live route from the start.
   /\ originConnected = IF ProviderMode = "OriginUnroutable" THEN {} ELSE Scopes
@@ -538,11 +543,6 @@ ProcessRegister(s, v) ==
   /\ UNCHANGED senderVars
   /\ UNCHANGED hintVars
 
-\* Oldest parked hint: the lowest head version, matching the queue front that
-\* parked_hints.rs evicts first.
-OldestParked ==
-  CHOOSE r \in parkedHints : \A q \in parkedHints : r[2] <= q[2]
-
 \* A relayed hint whose authenticated origin has no transport route is parked
 \* in volatile receiver memory, not registered durably. Rust:
 \* parked_hints.rs ParkedHeadHints::park/repark, gossip.rs
@@ -557,15 +557,20 @@ ParkHint(s, v) ==
   \* The sender exposed this head as a hint the receiver still holds.
   /\ <<s, v>> \in inflight
   /\ mergedV[s] < v
-  \* Bounded FIFO table: when the table is full the oldest parked hint (the
-  \* lowest version, as parked_hints.rs evicts its queue front) is evicted.
-  \* An evicted hint leaves the arrival transcript too: bounded eviction is
-  \* the documented loss, not a silent forget.
+  \* Bounded FIFO table: a duplicate root already parked is ignored before
+  \* capacity is consulted, preserving the parked set and transcript exactly
+  \* as Rust's ParkedHeadHints::park_inner does. Otherwise, when the table
+  \* is full, the queue front (the oldest arrival, not the lowest version)
+  \* is evicted. An evicted hint leaves the arrival transcript too: bounded
+  \* eviction is the documented loss, not a silent forget.
   /\ LET r == <<s, v>>
+         duplicate == r \in parkedHints
          over == Cardinality(parkedHints) >= Cap
-         evicted == IF over THEN {OldestParked} ELSE {}
+         evicted == IF ~duplicate /\ over THEN {parkedOrder[1]} ELSE {}
          kept == parkedHints \ evicted
+         trimmed == IF evicted = {} THEN parkedOrder ELSE Tail(parkedOrder)
      IN /\ parkedHints' = kept \cup {r}
+        /\ parkedOrder' = IF duplicate THEN parkedOrder ELSE Append(trimmed, r)
         /\ unroutableHints' = (unroutableHints \ evicted) \cup {r}
   \* The hint leaves the sender's in-flight set while parked. DropOnConnect
   \* is the buggy alternative: it has no durable record and drops the hint
@@ -594,6 +599,9 @@ ConnectOrigin(s) ==
   /\ parkedHints' = IF HintPolicy = "DropOnConnect"
                 THEN {r \in parkedHints : r[1] # s}
                 ELSE parkedHints
+  /\ parkedOrder' = IF HintPolicy = "DropOnConnect"
+                THEN SelectSeq(parkedOrder, LAMBDA r : r[1] # s)
+                ELSE parkedOrder
   /\ UNCHANGED <<localV, dirty, payloadLedger, inflight, pending, originBound, qualifiedOffers, qualifiedProvider, serveAuth, serveScopes, flights, drained, ready, mergeFlights, terminalFlights, fetchExhausted, lostCompletions, mergedV, crashed, unroutableHints, fwdVars>>
   /\ UNCHANGED senderVars
 
@@ -626,6 +634,7 @@ OriginConnect(s, v) ==
         /\ terminalFlights' = [r \in Roots |-> IF r \in retired THEN 0 ELSE terminalFlights[r]]
         /\ lostCompletions' = lostCompletions \ retired
   /\ parkedHints' = parkedHints \ {<<s, v>>}
+  /\ parkedOrder' = SelectSeq(parkedOrder, LAMBDA r : r # <<s, v>>)
   /\ inflight' = inflight
   \* No sender dirty marker is cleared and no CAR grant is withdrawn here:
   \* collection-topic gossip has no acknowledgement, and ProcessRegister
@@ -1006,6 +1015,7 @@ Crash ==
   \* that were reachable before the restart so durable wants stay valid as
   \* the route re-establishes.
   /\ parkedHints' = {}
+  /\ parkedOrder' = <<>>
   /\ originConnected' = {}
   \* Reachability history is monotone across a crash: a durable want for an
   \* origin that was routable before the restart stays valid.

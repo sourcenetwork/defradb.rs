@@ -60,6 +60,13 @@ structure Entry where
   inserted : Nat
 deriving DecidableEq
 
+-- The identity of a parked head: the four fields Rust compares to suppress a
+-- duplicate (`park_inner` checks origin, collection, document and cid only,
+-- ignoring bytes and insertion time).
+def sameHead (a b : Entry) : Bool :=
+  decide (a.origin = b.origin ∧ a.collection = b.collection ∧
+          a.doc = b.doc ∧ a.cid = b.cid)
+
 -- The table: entries oldest first, the per-origin bound, the total bound,
 -- the byte bound and the age bound.
 structure Table where
@@ -311,8 +318,9 @@ def park (t : Table) (now : Nat) (e : Entry) : Table :=
   -- Expired hints are pruned first.
   else
     let liveEntries := prune t.ttl now t.entries
-    -- A duplicate for the same origin and head is ignored.
-    if liveEntries.any (fun old => old = e) then { t with entries := liveEntries }
+    -- A duplicate for the same origin and head identity is ignored, even
+    -- when it was parked at a different time or charged different bytes.
+    if liveEntries.any (fun old => sameHead old e) then { t with entries := liveEntries }
     -- Otherwise evict and append.
     else { t with entries := insertBounded { t with entries := liveEntries } e }
 
@@ -324,9 +332,11 @@ def takeOrigin (t : Table) (now : Nat) (origin : Nat) :
   let kept := liveEntries.filter (fun e => decide (e.origin ≠ origin))
   (taken, { t with entries := kept })
 
--- A duplicate of a live parked hint is not added again.
+-- A duplicate head identity (same origin, collection, document and cid) of
+-- a live parked hint is not added again, whatever its insertion time or
+-- byte charge.
 theorem duplicate_not_parked (t : Table) (now : Nat) (e : Entry)
-    (hd : (prune t.ttl now t.entries).any (fun old => old = e) = true)
+    (hd : (prune t.ttl now t.entries).any (fun old => sameHead old e) = true)
     (hb : ¬ e.bytes > t.bytes) :
     (park t now e).entries = prune t.ttl now t.entries := by
   unfold park
@@ -462,7 +472,7 @@ theorem per_origin_bounded (t : Table) (now : Nat) (e : Entry)
           originCount e.origin t.entries :=
         originCount_filter e.origin (fun x => live t.ttl now x) t.entries
       omega
-    by_cases hd : (prune t.ttl now t.entries).any (fun old => old = e) = true
+    by_cases hd : (prune t.ttl now t.entries).any (fun old => sameHead old e) = true
     · simp only [hd, if_true]
       exact hlive_bound
     · simp only [hd, if_false]
@@ -483,7 +493,7 @@ theorem total_bounded (t : Table) (now : Nat) (e : Entry)
       have hsub : (prune t.ttl now t.entries).length ≤ t.entries.length :=
         List.length_filter_le (fun x : Entry => live t.ttl now x) t.entries
       omega
-    by_cases hd : (prune t.ttl now t.entries).any (fun old => old = e) = true
+    by_cases hd : (prune t.ttl now t.entries).any (fun old => sameHead old e) = true
     · simp only [hd, if_true]
       exact hlive_bound
     · simp only [hd, if_false]
@@ -503,7 +513,7 @@ theorem bytes_bounded (t : Table) (now : Nat) (e : Entry)
       have hsub : bytesOf (prune t.ttl now t.entries) ≤ bytesOf t.entries :=
         bytesOf_filter (fun x : Entry => live t.ttl now x) t.entries
       omega
-    by_cases hd : (prune t.ttl now t.entries).any (fun old => old = e) = true
+    by_cases hd : (prune t.ttl now t.entries).any (fun old => sameHead old e) = true
     · simp only [hd, if_true]
       exact hlive_bound
     · simp only [hd, if_false]
