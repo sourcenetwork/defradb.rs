@@ -1,11 +1,13 @@
 # `defra.pg_compat.signed_literals`: Unary signs on SQL literals
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["pg_compat::conflict_target::upsert_values_batch_is_atomic", "bridge::tests::unary_plus_in_numeric_predicates_preserves_the_value", "bridge::tests::signs_require_numeric_literals"]
+- **Scenarios:** ["pg_compat::conflict_target::upsert_values_batch_is_atomic", "pg_compat::catalog::plus::prepared_plus_follows_the_column", "bridge::tests::unary_plus_in_numeric_predicates_preserves_the_value", "bridge::tests::signs_require_numeric_literals", "bridge::tests::quoted_operands_follow_the_column_before_signs_apply"]
 
 In a `WHERE` comparison, `IN` list or `BETWEEN` bound, unary `+` preserves a numeric literal's value and unary `-` negates it. A cast around a literal does not change this rule. For example, `age = +22` matches the same rows as `age = 22`.
 
 In these predicates, `VALUES` rows and `SET` assignments, applying either sign to a string, boolean or `NULL` fails before execution with SQLSTATE `42601` and `unsupported SQL: unary sign requires a numeric literal`. Quoted text whose destination column is numeric is coerced first: text that parses as an integer or float becomes that number and the sign applies to it, so `+$1` bound to `+42` compares as `42` in an integer column. A sign inside quoted text is part of the text, not an operator.
+
+For example, `'007'` compares as `7` in an integer column and `'3.50'` as `3.5` in a floating-point column. Text comparisons keep the original spelling. Invalid numeric text and a negation that would overflow the signed integer range fail with `42601`.
 
 # `defra.pg_compat.having.exact_equality`: HAVING compares computed numbers without a tolerance
 

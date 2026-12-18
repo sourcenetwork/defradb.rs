@@ -1,7 +1,7 @@
--- The SQL bridge reads signs through casts. A numeric plus changes no
--- comparison, list entry or range bound, and a text column casts the
--- unsigned number, so `+42` stores `42`. A signed non-number must fail,
--- even if two signs cancel or a write would otherwise accept the literal.
+-- The SQL bridge reads signs through casts. Writes, comparisons, lists and
+-- range bounds all use the column type. Text keeps the spelling inside quotes,
+-- but numbers must be parsed before applying an outer sign. Bad numeric text,
+-- overflow and signs on non-numbers must never slip through.
 -- Rust: crates/database/pg-compat/src/bridge/expr.rs
 -- typed_graphql_value, translate_binary_op and translate_where.
 namespace PgSignedLiteral -- Keep these SQL rules together.
@@ -11,15 +11,22 @@ inductive Op where -- The wrappers around a literal, outermost first.
   | minus -- Reverse the numeric sign.
   | cast -- Look inside for the literal.
 
-inductive Kind where -- The destination column decides whether quoted text can coerce.
-  | numeric -- Parse quoted numeric text and apply the sign to it.
-  | text -- Keep quoted text as text; a numeric token becomes quoted text.
-  | other -- Boolean or untyped destination; a numeric token stays numeric.
+structure FiniteFloat where -- Use the result of Rust's float conversion, not a second rounding algorithm.
+  negative : Bool -- Keep the sign even for negative zero.
+  magnitude : String -- The unsigned spelling from the JSON number formatter.
 
-inductive Literal where -- Keep the original spelling, not a rounded number.
+abbrev FloatParser := String → Option FiniteFloat -- Invalid or nonfinite inputs have no result.
+
+inductive Kind where -- The destination column decides whether quoted text can coerce.
+  | numeric -- An integer column needs a signed 64-bit value.
+  | floating (parse : FloatParser) -- Both float column types use the same finite number conversion.
+  | text -- Keep quoted text as text; a numeric token becomes quoted text.
+  | other -- Without a hint, a numeric token stays numeric and quoted text stays quoted.
+
+inductive Literal where -- Keep the original spelling until we know the column type.
   | number (digits : String) -- An unquoted unsigned numeric token.
-  | quotedNumber (digits : String) -- Quoted text that parses as a number.
-  | other (rendered : String) -- A nonnumeric string, boolean or null in GraphQL form.
+  | quotedNumber (text : String) -- A quoted candidate, not necessarily valid numeric text.
+  | other (value : Option Bool) -- A Boolean or null, never a way to bypass parsing a string.
 
 structure Signs where -- The information needed after reading every wrapper.
   negative : Bool -- Whether an odd number of minuses occurred.
@@ -32,18 +39,37 @@ def signs : List Op → Signs -- Combine the effects of all the wrappers.
   | .minus :: ops => { signs ops with negative := !(signs ops).negative, hasSign := true } -- Flip once.
 
 def numberValue (s : Signs) (n : String) : String := -- Only an odd number of minuses shows.
-  if s.negative then "-" ++ n else n
+  if s.negative then "-" ++ n else n -- A plus is never printed on a bare number.
+
+def parseInteger (text : String) : Option Int := -- Read at most one sign inside the quotes, then digits only.
+  match text.data with -- The sign here is part of the string, not a SQL operator.
+  | '+' :: ds => (String.mk ds).toNat?.map Int.ofNat -- Parsing drops the plus and leading zeroes.
+  | '-' :: ds => (String.mk ds).toNat?.map (fun n => -Int.ofNat n) -- Negate the value, not its spelling.
+  | _ => text.toNat?.map Int.ofNat -- Empty input or any nondigit fails.
+
+def fitsInteger (n : Int) : Bool := -- Lean integers are unbounded, but Rust's i64 is not.
+  decide (-9223372036854775808 ≤ n ∧ n ≤ 9223372036854775807) -- The negative end has one extra value.
+
+def signedInteger (negative : Bool) (n : Int) : Int := -- Apply all outer minuses together.
+  if negative then -n else n -- An even count leaves even the smallest integer alone.
+
+def checkedInteger (negative : Bool) (n : Int) : Option String := -- Check both parsing and negation.
+  let result := signedInteger negative n -- Compute in unbounded arithmetic so we can detect overflow.
+  if fitsInteger n && fitsInteger result then some (toString result) else none -- Neither step may overflow.
 
 def render (kind : Kind) (ops : List Op) : Literal → Option String -- Failure means no usable operand.
-  | .other s => if (signs ops).hasSign then none else some s -- Never strip a sign from a non-number.
+  | .other value => -- Only Booleans and null arrive here.
+    if (signs ops).hasSign then none else some ((value.map toString).getD "null") -- Neither accepts signs.
   | .number n => -- Format once without parsing the digits.
-    match kind with
-    | .text => some ("\"" ++ numberValue (signs ops) n ++ "\"") -- A typed text write quotes the number.
-    | _ => some (numberValue (signs ops) n) -- Predicates and numeric writes keep it bare.
-  | .quotedNumber n => -- Quoted numeric text depends on its destination.
-    match kind with
-    | .numeric => some (numberValue (signs ops) n) -- Coerce, then apply the sign to the number.
-    | _ => if (signs ops).hasSign then none else some ("\"" ++ n ++ "\"") -- Signed text outside a numeric column fails.
+    match kind with -- The same hint applies in writes and predicates.
+    | .text => some ("\"" ++ numberValue (signs ops) n ++ "\"") -- A text column quotes the number.
+    | _ => some (numberValue (signs ops) n) -- Otherwise keep it bare.
+  | .quotedNumber text => -- Do not assume that quoted text will parse.
+    match kind with -- Only numeric columns can remove the quotes.
+    | .numeric => (parseInteger text).bind (checkedInteger (signs ops).negative) -- Parse even with no outer sign.
+    | .floating parse => (parse text).map fun f => -- Use only the finite, formatted value.
+      if f.negative != (signs ops).negative then "-" ++ f.magnitude else f.magnitude -- Two negatives cancel.
+    | _ => if (signs ops).hasSign then none else some ("\"" ++ text ++ "\"") -- Preserve text, apart from JSON escaping.
 
 -- A leading plus leaves any numeric operand unchanged, even under more signs.
 theorem plus_preserves (kind : Kind) (ops : List Op) (n : String) : -- Allow every destination and inner wrapper list.
@@ -60,8 +86,8 @@ theorem cast_preserves (kind : Kind) (ops : List Op) (v : Literal) : -- Try ever
     render kind (.cast :: ops) v = render kind ops v := by -- Look through the cast.
   cases kind <;> cases v <;> rfl -- Every branch sees the same signs.
 
--- No additional signs, casts or field hints can make a signed non-number valid.
-theorem reject_non_number (kind : Kind) (ops : List Op) (s : String) : -- Pick any non-number.
+-- No additional signs, casts or field hints can make a signed Boolean or null valid.
+theorem reject_non_number (kind : Kind) (ops : List Op) (s : Option Bool) : -- Pick either Boolean or null.
     render kind (.plus :: ops) (.other s) = none ∧ render kind (.minus :: ops) (.other s) = none := by -- Either sign fails.
   simp [render, signs] -- Both signs set the flag checked on non-numbers.
 
@@ -70,28 +96,84 @@ theorem text_plus (n : String) : -- No leading plus in the stored text.
     render .text [.plus] (.number n) = some ("\"" ++ n ++ "\"") := by -- Same digits, quoted without a sign.
   simp [render, numberValue, signs] -- A single plus changes neither the sign nor the digits.
 
--- A quoted numeric string coerces only for a numeric destination; the sign applies there too.
-theorem quoted_number_plus (ops : List Op) (n : String) : -- Try any surrounding wrappers.
-    render .numeric (.plus :: ops) (.quotedNumber n) = render .numeric ops (.quotedNumber n) := by -- Explicit plus changes no value.
-  simp [render, numberValue, signs] -- Only hasSign changes and it is unused for a numeric destination.
+-- A plus on quoted numeric input preserves both success and failure for either numeric type.
+theorem quoted_number_plus (ops : List Op) (n : String) (parse : FloatParser) : -- Allow any float conversion.
+    render .numeric (.plus :: ops) (.quotedNumber n) = render .numeric ops (.quotedNumber n) ∧ -- Integers keep both checks.
+    render (.floating parse) (.plus :: ops) (.quotedNumber n) = render (.floating parse) ops (.quotedNumber n) := by -- Floats keep their sign.
+  exact ⟨rfl, rfl⟩ -- Neither numeric conversion uses the flag that records an explicit plus.
+
+-- A parsed integer succeeds exactly when both the input and the signed result fit, with only the result printed.
+theorem quoted_integer_checked (ops : List Op) (text out : String) (n : Int) -- Allow any spelling and proposed output.
+    (parsed : parseInteger text = some n) : -- Start with the mathematical value of the digits.
+    render .numeric ops (.quotedNumber text) = some out ↔ -- Characterize every successful output.
+    fitsInteger n = true ∧ fitsInteger (signedInteger (signs ops).negative n) = true ∧ -- Both values must fit.
+    toString (signedInteger (signs ops).negative n) = out := by -- The old spelling cannot leak through.
+  cases h : fitsInteger n <;> cases k : fitsInteger (signedInteger (signs ops).negative n) <;> -- Try both range checks.
+    simp [render, parsed, checkedInteger, h, k] -- Only two successful checks leave an output.
+
+-- Failed numeric conversions are refused even if the input has no outer sign.
+theorem invalid_quoted_number (ops : List Op) (s : String) (parse : FloatParser) : -- Include unsigned inputs and cancelling signs.
+    (parseInteger s = none → render .numeric ops (.quotedNumber s) = none) ∧ -- Invalid integer text cannot become a string.
+    (parse s = none → render (.floating parse) ops (.quotedNumber s) = none) := by -- Nor can an invalid or nonfinite float.
+  constructor <;> intro h <;> simp [render, h] -- Neither branch can format a missing number.
+
+-- An outer minus flips a parsed float's sign without changing its formatted magnitude.
+theorem quoted_float_negates (parse : FloatParser) (s : String) (f : FiniteFloat) -- Allow any finite value.
+    (parsed : parse s = some f) : -- Use the result of parsing, not the raw string.
+    render (.floating parse) [.minus] (.quotedNumber s) = -- Negate exactly once.
+    some (if f.negative then f.magnitude else "-" ++ f.magnitude) := by -- Print at most one minus.
+  cases h : f.negative <;> simp [render, signs, parsed, h] -- The original minus cancels or a new one appears.
 
 -- The same signed quoted string still fails for text or another nonnumeric destination.
 theorem signed_quoted_text (ops : List Op) (n : String) : -- Try either sign outside a numeric column.
-    render .text (.plus :: ops) (.quotedNumber n) = none ∧
+    render .text (.plus :: ops) (.quotedNumber n) = none ∧ -- A plus on text is not part of the quoted spelling.
     render .other (.minus :: ops) (.quotedNumber n) = none := by -- Never strip a sign from text.
   simp [render, signs] -- Both signs are refused before rendering.
 
 abbrev Operand := List Op × Literal -- One wrapped value from a predicate.
-def predicate : List Operand → Option (List String) -- One comparison, both bounds or the entire IN list.
+def predicate (kind : Kind) : List Operand → Option (List String) -- One comparison, both bounds or the entire IN list.
   | [] => some [] -- No further operands to check.
-  | x :: xs => (render .numeric x.1 x.2).bind fun s => (predicate xs).map (s :: ·) -- Preserve order and propagate errors.
+  | x :: xs => (render kind x.1 x.2).bind fun s => (predicate kind xs).map (s :: ·) -- Carry the same hint through every operand.
+
+-- A refusal anywhere in a predicate refuses the whole predicate for that column.
+theorem predicate_rejects (kind : Kind) (xs ys : List Operand) (x : Operand) -- Pick any position.
+    (bad : render kind x.1 x.2 = none) : -- This operand cannot be converted for this column.
+    predicate kind (xs ++ (x :: ys)) = none := by -- It cannot be silently skipped.
+  induction xs with -- Peel off earlier operands.
+  | nil => simp [predicate, bad] -- The rejected operand comes first.
+  | cons y xs ih => -- An earlier success cannot turn failure into success.
+    simp only [List.cons_append, predicate, ih] -- The rest of the list already fails.
+    cases render kind y.1 y.2 <;> rfl -- The first operand either fails too or passes the failure on.
+
+-- Integer predicates normalize quoted spellings before applying any outer minus.
+example : predicate .numeric [([], .quotedNumber "007"), ([], .quotedNumber "+42"), -- Discard leading zeroes and plus.
+    ([.minus], .quotedNumber "-42"), ([.minus], .quotedNumber "007")] = -- Negate the parsed numbers.
+    some ["7", "42", "42", "-7"] := by decide +kernel -- Compare the whole list in order.
+
+-- A text predicate keeps the spelling inside quotes, unlike a plus on a numeric token.
+example : predicate .text [([], .quotedNumber "3.50"), ([], .quotedNumber "+42"), ([.plus], .number "42")] = -- Mix text and a number.
+    some ["\"3.50\"", "\"+42\"", "\"42\""] := by decide -- Only the outer plus disappears.
+
+-- The float formatter's spelling reaches both range bounds, including the negated one.
+example (parse : FloatParser) (h : parse "3.50" = some ⟨false, "3.5"⟩) : -- Supply Rust's finite conversion result.
+    predicate (.floating parse) [([.minus], .quotedNumber "3.50"), ([], .quotedNumber "3.50")] = -- Same hint on both bounds.
+    some ["-3.5", "3.5"] := by -- Neither bound reuses the trailing zero.
+  simp [predicate, render, signs, h] -- Both operands use the parsed magnitude.
+
+-- An unsigned invalid integer after a valid operand still fails the predicate.
+example : predicate .numeric [([], .quotedNumber "007"), ([], .quotedNumber "Alice")] = none := by decide +kernel -- No text fallback.
+
+-- Overflow before or after negation fails, but two outer minuses leave the minimum alone.
+example : render .numeric [.minus] (.quotedNumber "9223372036854775808") = none ∧ -- Too large even if negation would make it fit.
+    render .numeric [.minus] (.quotedNumber "-9223372036854775808") = none ∧ -- Negating the smallest value overflows.
+    render .numeric [.minus, .minus] (.quotedNumber "-9223372036854775808") = some "-9223372036854775808" := by decide +kernel -- No intermediate negation.
 
 -- Adding a plus at any numeric position preserves the whole predicate, including errors elsewhere.
-theorem predicate_preserves (xs ys : List Operand) (ops : List Op) (n : String) : -- Pick any surrounding operands.
-    predicate (xs ++ ((.plus :: ops, .number n) :: ys)) = -- Add a plus at the chosen position.
-    predicate (xs ++ ((ops, .number n) :: ys)) := by -- Compare with the original.
+theorem predicate_preserves (kind : Kind) (xs ys : List Operand) (ops : List Op) (n : String) : -- Pick any column and surrounding operands.
+    predicate kind (xs ++ ((.plus :: ops, .number n) :: ys)) = -- Add a plus at the chosen position.
+    predicate kind (xs ++ ((ops, .number n) :: ys)) := by -- Compare with the original.
   induction xs with -- Work through the operands before the chosen one.
-  | nil => simp only [List.nil_append, predicate, plus_preserves .numeric] -- At this position only the number matters.
+  | nil => simp only [List.nil_append, predicate, plus_preserves kind] -- At this position only the number matters.
   | cons x xs ih => simp only [List.cons_append, predicate, ih] -- Earlier entries see an unchanged tail.
 
 end PgSignedLiteral -- End of the SQL conversion rules.

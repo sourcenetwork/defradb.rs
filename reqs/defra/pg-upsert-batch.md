@@ -24,4 +24,6 @@ A targeted upsert reports SQLSTATE `40001` for a transaction conflict, including
 
 A failed lookup, mutation or result encoding does not commit a batch prefix. In an explicit transaction a failed upsert leaves the block aborted. Subsequent ordinary SQL returns `25P02` (`current transaction is aborted, commands ignored until end of transaction block`), and `COMMIT` ends it as `ROLLBACK`.
 
-A batch runs under the same session identity as its statements. If the session stops during an implicit batch or commit fails, no unfinished transaction is left open. After a failed `COMMIT`, the session can execute a new statement without another `ROLLBACK`. If the first row inserts an item and the second conflicts and tries to assign invalid text to an integer field, the insert is rolled back.
+A batch runs under the same session identity as its statements. If the session stops during an implicit batch or commit fails, no unfinished transaction is left open. After a failed `COMMIT`, the session can execute a new statement without another `ROLLBACK`.
+
+An invalid quoted integer in `DO UPDATE SET` fails translation with `42601` before either row runs. Inside `BEGIN` this also aborts the transaction. Separately, `wire::failed_upsert_batch_never_commits_its_prefix` checks that an execution failure after staging the first row commits no prefix.
