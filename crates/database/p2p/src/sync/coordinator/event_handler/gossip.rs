@@ -7,12 +7,9 @@ use cid::Cid;
 use super::super::SyncCoordinator;
 use crate::error::{Error, Result};
 use crate::message::PushLogBroadcast;
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::PeerId;
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     pub(super) async fn handle_gossip_message(
         &self,
         propagation_source: PeerId,

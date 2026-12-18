@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use p2p::message::{PushLogReply, PushLogRequest, PushSEArtifactsRequest};
 use p2p::network::Network;
-use p2p::transport::PeerId;
+use p2p::transport::{DynTransport, PeerId};
 use p2p::P2PTransport;
 
 use super::push_docs::SelectedPushStop;
@@ -20,15 +20,12 @@ fn not_sent() -> p2p::Error {
 }
 
 /// Sends one PushLog `request` to `peer_id` and waits for its reply.
-pub(crate) async fn send_pushlog<T>(
+pub(crate) async fn send_pushlog(
     network: &Network,
-    transport: &T,
+    transport: &DynTransport,
     peer_id: &PeerId,
     request: PushLogRequest,
-) -> p2p::Result<PushLogReply>
-where
-    T: P2PTransport,
-{
+) -> p2p::Result<PushLogReply> {
     let (transport, peer_id) = (transport.clone(), peer_id.clone());
     network
         .hand_off(move || async move { transport.send_two_stream_request(&peer_id, request).await })
@@ -37,15 +34,12 @@ where
 }
 
 /// Sends SE artifacts to `peer_id`.
-pub(crate) async fn send_se_artifacts<T>(
+pub(crate) async fn send_se_artifacts(
     network: &Network,
-    transport: &T,
+    transport: &DynTransport,
     peer_id: &PeerId,
     request: PushSEArtifactsRequest,
-) -> p2p::Result<()>
-where
-    T: P2PTransport,
-{
+) -> p2p::Result<()> {
     let (transport, peer_id) = (transport.clone(), peer_id.clone());
     network
         .hand_off(move || async move { transport.send_se_artifacts(&peer_id, request).await })
@@ -55,15 +49,12 @@ where
 
 /// Waits until `peer_id` is connected, polling every 50 ms for at most
 /// [`CONNECT_TIMEOUT`], or until `stop` is raised.
-pub(crate) async fn wait_for_peer<T>(
+pub(crate) async fn wait_for_peer(
     network: &Network,
-    transport: &T,
+    transport: &DynTransport,
     peer_id: &PeerId,
     stop: &SelectedPushStop,
-) -> Result<(), String>
-where
-    T: P2PTransport,
-{
+) -> Result<(), String> {
     let (transport, peer_id, clock) = (transport.clone(), peer_id.clone(), network.clone());
     let stop = stop.clone();
     let wait = move || async move {

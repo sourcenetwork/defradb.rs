@@ -16,12 +16,9 @@ use crate::error::{Error, Result, AT_CAPACITY_MESSAGE, RATE_LIMITED_MESSAGE};
 use crate::message::{BranchableSyncReply, DocSyncReply, PushLogReply};
 use crate::signing::sign_with_transport;
 use crate::sync::rate_limiter::RateLimitDecision;
-use crate::transport::{P2PTransport, PeerId, TransportEvent};
+use crate::transport::{DynResponseToken, P2PTransport, PeerId, TransportEvent};
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     async fn handle_peer_connected(&self, peer_id: PeerId) {
         tracing::debug!(peer_id = %peer_id, "Peer connected");
         self.access.peer_state.peer_connected(peer_id.as_str());
@@ -123,7 +120,7 @@ where
     async fn reject_pushlog(
         &self,
         request: &crate::message::PushLogRequest,
-        token: T::ResponseToken,
+        token: DynResponseToken,
         reply_message: &str,
         error: Error,
         delay: Duration,
@@ -147,7 +144,7 @@ where
         &self,
         peer_id: &PeerId,
         request: &crate::message::PushLogRequest,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
         reply_message: &str,
         error: Error,
         delay: Duration,
@@ -166,7 +163,7 @@ where
     async fn reject_doc_sync(
         &self,
         message_id: &str,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
         reply_message: &str,
         error: Error,
     ) -> Error {
@@ -193,7 +190,7 @@ where
         &self,
         message_id: &str,
         collection_id: &str,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
         reply_message: &str,
         error: Error,
     ) -> Error {
@@ -219,7 +216,7 @@ where
     async fn reject_car_fetch(
         &self,
         root_cid: &cid::Cid,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
         error: Error,
     ) -> Error {
         // Busy, not empty: the requester rotates now instead of charging this
@@ -245,7 +242,7 @@ where
     /// this path and therefore cannot be hidden behind request work.
     pub async fn handle_transport_event_with_admission(
         &self,
-        event: TransportEvent<T::ResponseToken>,
+        event: TransportEvent<DynResponseToken>,
         admission: crate::sync::DispatchAdmission,
     ) -> Result<()> {
         if admission == crate::sync::DispatchAdmission::Admitted {
@@ -417,7 +414,7 @@ where
     /// This should be called from the event loop that processes TransportEvents.
     pub async fn handle_transport_event(
         &self,
-        event: TransportEvent<T::ResponseToken>,
+        event: TransportEvent<DynResponseToken>,
     ) -> Result<()> {
         if self.runtime.shutdown.is_shutting_down() {
             tracing::trace!("Ignoring transport event because coordinator is shutting down");

@@ -9,6 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use cid::Cid;
 
+pub use crate::dyn_transport::{DynResponseToken, DynTransport};
 use crate::error::Result;
 use crate::message::{
     BranchableSyncReply, BranchableSyncRequest, CarFetchRequest, DocSyncReply, DocSyncRequest,
@@ -113,7 +114,7 @@ pub enum FetchFailureCause {
 /// Every transport reports these transport-agnostic types.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum TransportEvent<ResponseToken> {
+pub enum TransportEvent<ResponseToken = DynResponseToken> {
     PeerConnected(PeerId),
     PeerDisconnected(PeerId),
     /// A local link to the peer proved its identity: the peer is near, with
@@ -414,8 +415,9 @@ pub struct PeerConnectionInfo {
 
 /// Trait abstracting the P2P transport layer.
 ///
-/// The sync coordinator is generic over this trait, allowing different transport
-/// implementations (pinc, test mocks) without modifying coordinator logic.
+/// The sync coordinator erases transports behind [`DynTransport`], allowing
+/// different transport implementations (pinc, test mocks) without modifying
+/// coordinator logic.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait P2PTransport: Clone + Send + Sync + 'static {

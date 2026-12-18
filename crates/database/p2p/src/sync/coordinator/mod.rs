@@ -10,12 +10,12 @@
 //! ```text
 //! Database Layer
 //!       ↓
-//! SyncCoordinator<T>
-//!       ├── Broadcaster<T> (publish updates)
+//! SyncCoordinator
+//!       ├── Broadcaster (publish updates)
 //!       ├── SyncManager (store blocks, emit events)
 //!       └── Event loop (receive TransportEvents)
 //!       ↓
-//! T: P2PTransport (network)
+//! DynTransport (network)
 //! ```
 //!
 //! # Security Model: Go-Compatible Ingress + Merge-Time ACP
@@ -93,7 +93,7 @@ use regolith::sync::{Event, OwnedSemaphorePermit, Semaphore};
 use crate::access::{AccessMode, ReplicatorRegistry};
 use crate::replicator::ReplicationFilterMatcher;
 use crate::tracked_task::{TrackedAbort, TrackedTask};
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynTransport, P2PTransport, PeerId};
 use edge::EdgeError;
 
 use super::broadcaster::Broadcaster;
@@ -1073,15 +1073,12 @@ impl SyncShutdownHandle {
 }
 
 /// Runtime services and async limits used by coordinator handlers.
-pub(super) struct SyncRuntime<T>
-where
-    T: P2PTransport,
-{
+pub(super) struct SyncRuntime {
     /// Transport for sending responses and managing connections.
-    pub(super) transport: T,
+    pub(super) transport: DynTransport,
 
     /// Broadcaster for publishing updates.
-    pub(super) broadcaster: Broadcaster<T>,
+    pub(super) broadcaster: Broadcaster,
 
     /// Channel for reporting durable retry updates to the host runtime.
     /// Behind a shared slot so the fixed push workers observe a channel that
@@ -1160,13 +1157,10 @@ pub(super) struct SyncAccessState {
 pub type FollowedDocuments = kovan_map::HopscotchMap<String, (), rapidhash::fast::RandomState>;
 
 /// Subscription and document head support state for the coordinator.
-pub(super) struct SyncSubscriptionState<T>
-where
-    T: P2PTransport,
-{
+pub(super) struct SyncSubscriptionState {
     /// Collection topic subscriptions: the durable desired set and the live
     /// topics.
-    collections: subscriptions::CollectionSubscriptions<T>,
+    collections: subscriptions::CollectionSubscriptions,
 
     /// Document head provider for DocSync responses.
     pub(super) head_provider: Arc<dyn DocumentHeadProvider>,
@@ -1175,13 +1169,9 @@ where
 /// Coordinator for P2P synchronization.
 ///
 /// This is the main integration point between the P2P layer and the database.
-/// Generic over `T: P2PTransport` to support different transport backends.
-pub struct SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+pub struct SyncCoordinator {
     /// Runtime services and async coordination primitives.
-    pub(super) runtime: SyncRuntime<T>,
+    pub(super) runtime: SyncRuntime,
 
     /// Sync manager for block storage.
     pub(super) manager: SyncManager,
@@ -1190,7 +1180,7 @@ where
     pub(super) access: SyncAccessState,
 
     /// Subscription and doc-sync support state.
-    pub(super) subscriptions: SyncSubscriptionState<T>,
+    pub(super) subscriptions: SyncSubscriptionState,
 
     /// Replies this node is waiting for from DocSync requests it sent.
     pub(super) doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable,
@@ -1198,7 +1188,7 @@ where
     /// Shared peer-authorization backend. Used by both the two-stream
     /// access helpers and the `pubsub_rpc` handlers so both paths make
     /// the same decision for the same peer state.
-    pub(super) authorizer: Arc<authorizer::RuntimeAuthorizer<T>>,
+    pub(super) authorizer: Arc<authorizer::RuntimeAuthorizer>,
 
     /// CID-aware block classifier the CAR serve path reads blocks through.
     pub(super) classifier: Arc<dyn crate::access::BlockClassifier>,
@@ -1216,13 +1206,10 @@ where
     /// KMS pubsub transport. Set by the embedded-node layer when a transport
     /// that supports raw gossip is in use. Left empty otherwise.
     #[cfg(feature = "kms")]
-    pub(super) kms_transport: regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>,
+    pub(super) kms_transport: regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport>>,
 }
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Drain one transport event stream through the shared bounded scheduler.
     pub async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
         &self,
@@ -1250,7 +1237,7 @@ where
     /// Install the KMS pubsub transport. First-call-wins (OnceCell semantics);
     /// subsequent calls are silently discarded.
     #[cfg(feature = "kms")]
-    pub fn install_kms_transport(&self, transport: Arc<crate::kms::PubsubKeyTransport<T>>) {
+    pub fn install_kms_transport(&self, transport: Arc<crate::kms::PubsubKeyTransport>) {
         let _ = self.kms_transport.set(transport);
     }
 
