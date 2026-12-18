@@ -11,6 +11,24 @@ const CASES: &str = concat!(
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Postgres signed literals",
+        name: "INV_Boundary",
+        axis: Tla,
+        anchor: "crates/database/pg-compat/src/bridge/params.rs parameter_literal",
+        model_ref: "MC_PgSignedLiteral_{Green,Red_FuseMinus}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/pg_compat/catalog/plus.rs prepared_plus_follows_the_column",
+    },
+    Property {
+        family: "Postgres signed literals",
+        name: "no_bound_comment / negative_binding / other_binding",
+        axis: Lean,
+        anchor: "crates/database/pg-compat/src/bridge/params.rs parameter_literal",
+        model_ref: "PgSignedLiteral (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/pg_compat/catalog/plus.rs prepared_plus_follows_the_column",
+    },
+    Property {
+        family: "Postgres signed literals",
         name: "INV_Type / INV_Value",
         axis: Tla,
         anchor: "crates/database/pg-compat/src/bridge/expr.rs typed_graphql_value",

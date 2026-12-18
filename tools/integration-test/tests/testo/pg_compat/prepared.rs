@@ -121,7 +121,12 @@ impl Session for DeleteRange {
     async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
         sql(&mut client, "CREATE TABLE Items (n BIGINT)").await?;
         sql(&mut client, "INSERT INTO Items (n) VALUES (1)").await?;
-        for literal in ["18446744073709551616", "-9223372036854775809"] {
+        for literal in [
+            "18446744073709551616",
+            "-9223372036854775809",
+            "+ -18446744073709551615",
+            "- 18446744073709551616",
+        ] {
             let query = format!("DELETE FROM Items WHERE n = {literal}");
             let Err(WireError::Server(error)) = sql(&mut client, &query).await else {
                 panic!("expected integer range refusal: {query}");
