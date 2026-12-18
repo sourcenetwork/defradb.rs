@@ -125,15 +125,25 @@ impl LwwField {
         digest: &[u8; WINNER_DIGEST_BYTES],
         data: &[u8],
     ) -> crate::Result<StoredField> {
-        let state = self.block_state(field, priority, data)?;
-        let mut value = Vec::with_capacity(WINNER_DIGEST_BYTES + state.value.len());
+        // The proof CID authenticates these exact bytes, already canonical.
+        // Reading them through the wire path would project a relation map
+        // that resembles a FieldValue envelope and change the winner.
+        let mut value = Vec::with_capacity(WINNER_DIGEST_BYTES + data.len());
         value.extend_from_slice(digest);
-        value.extend_from_slice(&state.value);
-        Ok(StoredField {
+        value.extend_from_slice(data);
+        let state = StoredField {
+            name: field.name.clone(),
             kind: ValueKind::LwwCid,
+            priority,
             value,
-            ..state
-        })
+        };
+        if self.materialize(state.part()).is_none() {
+            return Err(FieldCrdtError::Decode {
+                field: field.name.clone(),
+                message: "invalid LWW state".into(),
+            });
+        }
+        Ok(state)
     }
 
     pub fn winner_digest(state: Part<'_>) -> Option<&[u8; WINNER_DIGEST_BYTES]> {

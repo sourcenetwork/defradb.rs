@@ -970,4 +970,34 @@ mod tests {
         .to_stored_state(&field, profile)
         .is_err());
     }
+
+    #[test]
+    fn proof_checkpoint_relation_keeps_canonical_bytes_that_resemble_a_wire_envelope() {
+        let field = schema::FieldDescription::new(
+            "1",
+            "rel",
+            schema::FieldKind::relation("bafytarget", false),
+            schema::CType::LwwRegister,
+        );
+        let json = serde_json::json!({
+            "values": {"a": {"crdt_type": 1, "value": "x"}}
+        });
+        let value = ::document::NormalValue::Json(json.clone());
+        let item = ::document::encoding::register_json_to_cbor(&json).unwrap();
+        let mut canonical = Vec::new();
+        ciborium::into_writer(&item, &mut canonical).unwrap();
+        let profile = BlockCidProfile::Blake2s256;
+        let checkpoint = LwwCheckpointField {
+            priority: 2,
+            value: canonical.clone(),
+            winner: Some(profile.cid(&canonical).unwrap()),
+        };
+        let stored = checkpoint.to_stored_state(&field, profile).unwrap();
+        assert_eq!(&stored.value[32..], canonical.as_slice());
+        assert_eq!(stored.materialize(&crdt::Crdts::default()), Some(value));
+        assert_eq!(
+            LwwCheckpointField::from_stored_state(stored, profile).unwrap(),
+            checkpoint
+        );
+    }
 }

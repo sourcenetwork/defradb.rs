@@ -738,4 +738,31 @@ mod proof_history_tests {
             Some(&[42; 32])
         );
     }
+
+    #[test]
+    fn proof_relation_field_keeps_canonical_bytes_that_resemble_a_wire_envelope() {
+        let crdts = crdt::Crdts::default();
+        let field = schema::FieldDescription::new(
+            "1",
+            "rel",
+            schema::FieldKind::relation("bafytarget", false),
+            schema::CType::LwwRegister,
+        );
+        let json = serde_json::json!({
+            "values": {"a": {"crdt_type": 1, "value": "x"}}
+        });
+        let value = NormalValue::Json(json.clone());
+        let item = document::encoding::register_json_to_cbor(&json).unwrap();
+        let mut raw = Vec::new();
+        ciborium::into_writer(&item, &mut raw).unwrap();
+        let order = FieldOrder {
+            priority: 3,
+            raw_value: Some(raw.clone()),
+            winner_digest: Some([42; 32]),
+        };
+        let stored = field_value(&crdts, &field, &value, order.priority, Some(&order)).unwrap();
+        assert_eq!(stored.materialize(&crdts), Some(value));
+        assert_eq!(&stored.value[..32], &[42; 32]);
+        assert_eq!(&stored.value[32..], raw.as_slice());
+    }
 }
