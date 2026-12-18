@@ -170,22 +170,32 @@ fn upsert_filters_check_and_update_by_every_conflict_column() {
     )
     .unwrap();
     match stmt {
-        SqlStatement::Upsert {
-            check_graphql,
-            update_graphql,
-            ..
-        } => {
+        SqlStatement::Upsert { graphql, .. } => {
             assert_eq!(
-                check_graphql,
-                "query { t(filter: {b: {_eq: \"22\"}, a: {_eq: 11}}) { _docID } }"
-            );
-            assert_eq!(
-                update_graphql,
-                "mutation { update_t(filter: {b: {_eq: \"22\"}, a: {_eq: 11}}, input: {c: 33}) { _docID } }"
+                graphql,
+                "mutation { row_0: upsert_t(filter: {b: {_eq: \"22\"}, a: {_eq: 11}}, add: {a: 11, b: \"22\"}, update: {c: 33}) { _docID } }"
             );
         }
         _ => panic!("expected Upsert"),
     }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.upsert.values")]
+fn upsert_puts_every_values_row_in_one_mutation() {
+    let stmt = sql_to_graphql(
+        "INSERT INTO Stores (city, label) VALUES ('Hull', 'ignored'), ('Bath', 'third') \
+         ON CONFLICT (city) DO UPDATE SET label = 'changed'",
+    )
+    .unwrap();
+    let SqlStatement::Upsert { graphql, rows, .. } = stmt else {
+        panic!("expected Upsert");
+    };
+    assert_eq!(rows, 2);
+    assert_eq!(
+        graphql,
+        "mutation { row_0: upsert_Stores(filter: {city: {_eq: \"Hull\"}}, add: {city: \"Hull\", label: \"ignored\"}, update: {label: \"changed\"}) { _docID } row_1: upsert_Stores(filter: {city: {_eq: \"Bath\"}}, add: {city: \"Bath\", label: \"third\"}, update: {label: \"changed\"}) { _docID } }"
+    );
 }
 
 #[test]

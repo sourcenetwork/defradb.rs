@@ -14,6 +14,7 @@ mod conflict_target;
 mod join_width;
 mod prepared;
 mod regclass;
+mod upsert_values;
 
 const LIMIT: Duration = Duration::from_secs(10);
 

@@ -172,14 +172,12 @@ pub enum SqlStatement {
     SyntheticQuery {
         columns: Vec<(String, String)>,
     },
-    /// INSERT ... ON CONFLICT DO UPDATE — check-then-insert-or-update.
+    /// INSERT ... ON CONFLICT DO UPDATE — every VALUES row in one mutation.
     Upsert {
-        insert_graphql: String,
-        update_graphql: String,
-        check_graphql: String,
+        graphql: String,
         table_name: String,
-        insert_mutation_name: String,
-        update_mutation_name: String,
+        return_fields: String,
+        rows: usize,
     },
     /// Aggregate query (COUNT, SUM, AVG, MIN, MAX) without GROUP BY.
     Aggregate {

@@ -116,20 +116,16 @@ impl DefraQueryHandler {
                 .await
             }
             SqlStatement::Upsert {
-                insert_graphql,
-                update_graphql,
-                check_graphql,
+                graphql,
                 table_name,
-                insert_mutation_name,
-                update_mutation_name,
+                return_fields,
+                rows,
             } => {
                 self.handle_upsert(
-                    &insert_graphql,
-                    &update_graphql,
-                    &check_graphql,
+                    &graphql,
                     &table_name,
-                    &insert_mutation_name,
-                    &update_mutation_name,
+                    &return_fields,
+                    rows,
                     txn_id.as_deref(),
                     caller.as_ref(),
                 )
@@ -311,51 +307,38 @@ impl DefraQueryHandler {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn handle_upsert(
         &self,
-        insert_graphql: &str,
-        update_graphql: &str,
-        check_graphql: &str,
+        graphql: &str,
         table_name: &str,
-        insert_mutation_name: &str,
-        update_mutation_name: &str,
+        return_fields: &str,
+        rows: usize,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        debug!(check_graphql, "Upsert: checking for existing row");
+        debug!(graphql, rows, "Upsert: running all VALUES rows");
 
-        let check_response = self.execute_graphql(check_graphql, txn_id, caller).await?;
-        let exists = check_response
-            .data
-            .as_ref()
-            .and_then(|d| {
-                let table = super::extract_table_name_from_graphql(check_graphql);
-                d.get(&table)
-            })
-            .and_then(|v| v.as_array())
-            .is_some_and(|arr| !arr.is_empty());
-
-        if exists {
-            debug!(update_graphql, "Upsert: row exists, updating");
-            self.handle_mutation_single(
-                update_graphql,
-                table_name,
-                update_mutation_name,
-                MutationKind::Update,
-                txn_id,
-                caller,
-            )
-            .await
-        } else {
-            debug!(insert_graphql, "Upsert: no existing row, inserting");
-            self.handle_mutation_single(
-                insert_graphql,
-                table_name,
-                insert_mutation_name,
-                MutationKind::Insert,
-                txn_id,
-                caller,
-            )
-            .await
+        let response = self.execute_graphql(graphql, txn_id, caller).await?;
+        if response.has_errors() {
+            return Err(pg_error("XX000", super::format_errors(&response.errors)));
         }
+
+        let mut docs = Vec::new();
+        if let Some(data) = &response.data {
+            for row in 0..rows {
+                if let Some(serde_json::Value::Array(returned)) = data.get(format!("row_{row}")) {
+                    docs.extend(returned.iter().cloned());
+                }
+            }
+        }
+        let changed = docs.len();
+
+        if return_fields != "_docID" {
+            if let Ok(Some(collection)) = self.collections.get_collection(table_name).await {
+                let requested = encode::extract_requested_fields(return_fields);
+                return encode::encode_response(&docs, &collection, &requested);
+            }
+        }
+
+        Ok(super::execution_tag(&MutationKind::Insert, changed))
     }
 
     pub(crate) async fn handle_create_table(&self, sdl: &str) -> PgWireResult<Response> {
