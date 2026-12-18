@@ -20,11 +20,15 @@ type Handler = DbMergeHandler<DefraBlockstore>;
 
 /// The first page of the `Users` journal, read by anyone.
 pub(super) async fn journal(db: &Arc<DB>) -> DocumentUpdatePage {
+    journal_for(db, "Users").await
+}
+
+pub(super) async fn journal_for(db: &Arc<DB>, collection: &str) -> DocumentUpdatePage {
     let acp = acp::LocalDocumentACP::new(Arc::new(acp::MemoryAcpStore::new()));
     db::LensedAutoCommitFetcher::new(db.clone())
         .get_document_updates(
             &DocumentUpdateOptions {
-                collection: "Users".into(),
+                collection: collection.into(),
                 after: 0,
                 limit: 10,
             },

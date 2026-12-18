@@ -47,6 +47,26 @@ pub(crate) struct PendingPatch {
 }
 
 impl crate::database::DB {
+    /// Only IDs whose last old version was deleted start a new lifetime.
+    /// Their old relations have already been cleared in this transaction.
+    pub(crate) async fn record_replacement_owners(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        replacement_ids: &[String],
+    ) -> Result<()> {
+        let Some(creator) = crate::access::nac::acting_did(context) else {
+            return Ok(());
+        };
+        if creator.is_wildcard() || self.node_did().as_ref() == Some(&creator) {
+            return Ok(());
+        }
+        self.record_collection_owners_in_txn(txn.acpstore()?, replacement_ids, &creator)
+            .await
+    }
+}
+
+impl crate::database::DB {
     /// Apply a JSON Patch to one or more collection schemas.
     ///
     /// The patch works on a map of every collection version keyed by version
@@ -82,12 +102,14 @@ impl crate::database::DB {
             }
         };
         let inputs = PreparedInputMemo::default();
+        let mut roots = 0..0;
         loop {
             let db = Arc::clone(self);
             let context_for_attempt = context.clone();
             let raw_for_attempt = raw.clone();
             let migration_for_attempt = migration.clone();
             let inputs_for_attempt = inputs.clone();
+            let roots_for_attempt = roots.clone();
             match self
                 .transact_db_mut(move |txn| {
                     let (db, context, raw, migration, inputs) = (
@@ -97,6 +119,7 @@ impl crate::database::DB {
                         migration_for_attempt.clone(),
                         inputs_for_attempt.clone(),
                     );
+                    let roots = roots_for_attempt.clone();
                     Box::pin(async move {
                         // Each attempt registers its lenses afresh, so a
                         // retried attempt leaves no lens of the one before.
@@ -109,7 +132,7 @@ impl crate::database::DB {
                             &raw,
                             migration,
                             lens_store,
-                            Some(&inputs),
+                            Some((&inputs, roots)),
                         )
                         .await
                     })
@@ -124,6 +147,9 @@ impl crate::database::DB {
                             crate::write::prepare::resolve_inputs(self, context, wave)
                         })
                         .await?;
+                }
+                Err(Error::NeedsCollectionRoots(count)) => {
+                    roots = self.reserve_collection_roots(count).await?;
                 }
                 Err(error) => return Err(error),
                 Ok(patched) => {
@@ -147,7 +173,7 @@ impl crate::database::DB {
         raw: &[Value],
         migration: Option<lens::LensConfig>,
         lens_store: std::sync::Arc<dyn lens::TransformStore>,
-        inputs: Option<&PreparedInputMemo>,
+        inputs: Option<(&PreparedInputMemo, std::ops::Range<u64>)>,
     ) -> Result<Patched> {
         let old_versions = self.get_all_collection_versions_with_txn(txn).await?;
         let versions: RapidHashMap<String, CollectionVersion> = old_versions
@@ -331,8 +357,7 @@ impl crate::database::DB {
             .iter()
             .map(|version| version.version_id.clone())
             .collect();
-        let deleted = self
-            .delete_collection_versions_batch_with_txn(txn, context, version_ids)
+        self.delete_selected_versions(txn, context, version_ids, &old_versions, &added)
             .await?;
         // Collections are stored in the order the patch first names them, so
         // generated IDs are deterministic; a deactivated version releases its
@@ -350,7 +375,7 @@ impl crate::database::DB {
                 &patched.old_schema,
                 &patched.new_schema,
             ) {
-                let Some(inputs) = inputs else {
+                let Some((inputs, _)) = &inputs else {
                     return Err(Error::InvalidPatch(
                         "a chunk embedding switch cannot run in an explicit transaction".into(),
                     ));
@@ -382,10 +407,30 @@ impl crate::database::DB {
         }
         // A new version of an existing collection whose IDs name stored
         // blocks is stored as given, as Go does.
-        for version in &added {
+        let mut roots = inputs.map(|(_, ids)| crate::collection::CollectionRoots {
+            ids,
+            count: added.len(),
+        });
+        for mut version in added {
+            // Root IDs are not part of the patch JSON. A collection whose last
+            // version was removed needs a fresh root; other versions reuse
+            // their collection's persisted mapping.
+            version.root_id = self
+                .assign_collection_root(&txn.systemstore()?, &version.collection_id, roots.as_mut())
+                .await?;
+            if removed
+                .iter()
+                .any(|old| old.collection_id == version.collection_id)
+            {
+                let forbidden = self.forbidden_collection_ids.clone();
+                let id = version.collection_id.clone();
+                txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                    forbidden.remove(&id);
+                })))?;
+            }
             self.store_added_version(txn, version).await?;
         }
-        Ok(Patched { deleted, stored })
+        Ok(Patched { stored })
     }
 
     /// The checks on a changed version that need the database, read in `txn`.

@@ -433,6 +433,13 @@ When the node's vector memory budget is full, a resident-code DiskANN index whos
 
 The wire ID is Go-compatible numeric `u64`. For compatibility, a bare numeric route whose high bits are zero is still accepted; it names the reserved legacy start `0`, which no new transaction uses. Every new ID is below 2^53, so a client that reads it as a JSON number, as JavaScript does, gets the same ID back.
 
+# `defra.index.vector.json`: Numeric arrays in a JSON vector index
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["index::vector_deferred::a_vector_index_on_json_backfills_numeric_arrays", "db::index::backfill::json_vectors_are_whole_on_backfill_write_and_reindex"]
+
+Creating a vector index on a `JSON` field containing numeric arrays of the declared dimension completes with a ready index. Each array contributes one vector, whether the document predates the index, is written afterward or is read again during a rebuild.
+
 # `go.index.vector.maintenance`: When a vector index applies a write to its graph
 
 - **Parents:** ["go.index.vector"]

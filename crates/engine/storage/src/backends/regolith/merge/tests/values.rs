@@ -63,6 +63,24 @@ fn encrypted_concurrent_operands_survive_reopen() {
 #[test]
 fn non_folding_operators_obey_the_engine_contract() {
     use regolith::testing::proptest::prelude::*;
+    // Statistics fold: their operands are whole sums, so the contract's folds
+    // are expected here (#4335).
+    let stats = regolith::testing::check_merge_operator(
+        &DefraMergeOperator::default(),
+        Just(b"fulltext/stats".to_vec()),
+        (any::<i32>(), any::<i32>()).prop_map(|(documents, length)| {
+            [
+                i128::from(documents).to_be_bytes(),
+                i128::from(length).to_be_bytes(),
+            ]
+            .concat()
+        }),
+        (any::<i32>(), any::<i32>()).prop_map(|(documents, length)| {
+            crate::merge::stats_delta(documents.into(), length.into())
+        }),
+    )
+    .unwrap();
+    assert!(stats.folds > 0, "a statistics shard's operands fold");
     for single in [true, false] {
         regolith::testing::check_merge_operator(
             &DefraMergeOperator::default(),
@@ -84,21 +102,6 @@ fn non_folding_operators_obey_the_engine_contract() {
         )
         .unwrap();
     }
-    regolith::testing::check_merge_operator(
-        &DefraMergeOperator::default(),
-        Just(b"fulltext/stats".to_vec()),
-        (any::<i32>(), any::<i32>()).prop_map(|(documents, length)| {
-            [
-                i128::from(documents).to_be_bytes(),
-                i128::from(length).to_be_bytes(),
-            ]
-            .concat()
-        }),
-        (any::<i32>(), any::<i32>()).prop_map(|(documents, length)| {
-            crate::merge::stats_delta(documents.into(), length.into())
-        }),
-    )
-    .unwrap();
 }
 
 #[test]
@@ -119,9 +122,9 @@ fn malformed_operands_and_stats_overflow_are_rejected() {
 }
 
 /// Standalone counters and statistics are whole values: every operand touches
-/// every part, before and after a fold. Integer counters fold exactly, and
-/// their folds keep that answer; floating-point counters and checked
-/// statistics never fold, so `check_touches` finds no pair of them to test.
+/// every part, before and after a fold. Integer counters and statistics fold
+/// exactly, and their folds keep that answer; floating-point counters never
+/// fold, so `check_touches` finds no pair of them to test.
 #[test]
 fn whole_value_operands_touch_every_part_through_folds() {
     use regolith::testing::proptest::collection::vec;
@@ -136,17 +139,25 @@ fn whole_value_operands_touch_every_part_through_folds() {
     )
     .unwrap();
     assert!(checked.folds > 0, "integer counters fold");
+    let folded = regolith::testing::check_touches(
+        &DefraMergeOperator::default(),
+        Just(b"fulltext/stats".to_vec()),
+        (any::<i32>(), any::<i32>()).prop_map(|(documents, length)| {
+            crate::merge::stats_delta(documents.into(), length.into())
+        }),
+        parts(),
+    )
+    .unwrap();
+    assert!(
+        folded.folds > 0,
+        "a statistics shard's operands fold into one value"
+    );
     let unfolded = [
         any::<i32>()
             .prop_map(|value| crate::merge::counter_f32(value as f32))
             .boxed(),
         any::<i32>()
             .prop_map(|value| crate::merge::counter_f64(f64::from(value)))
-            .boxed(),
-        (any::<i32>(), any::<i32>())
-            .prop_map(|(documents, length)| {
-                crate::merge::stats_delta(documents.into(), length.into())
-            })
             .boxed(),
     ];
     for operands in unfolded {
@@ -169,4 +180,24 @@ fn whole_value_operands_touch_every_part_through_folds() {
             assert!(DefraMergeOperator::default().touches(b"counter", &operand, parts));
         }
     }
+}
+
+/// A fold must refuse wherever the unfolded merge does. Adding a decrease to an
+/// increase cancels, and the cancelled total never crosses the bound the
+/// unfolded merge would have refused on, so mixed signs do not fold (#4335).
+#[test]
+fn a_statistics_fold_refuses_where_the_unfolded_merge_does() {
+    let op = DefraMergeOperator::default();
+    let at_the_edge = [i128::MAX.to_be_bytes(), 0i128.to_be_bytes()].concat();
+    let up = crate::merge::stats_delta(1, 0);
+    let down = crate::merge::stats_delta(-1, 0);
+    let unfolded = op.full_merge(b"k", Some(&at_the_edge), &[&up, &down]);
+    assert!(
+        unfolded.is_none(),
+        "the unfolded merge refuses the overflow"
+    );
+    assert!(
+        op.partial_merge(b"k", &up, &down).is_none(),
+        "so the fold refuses to make it disappear"
+    );
 }
