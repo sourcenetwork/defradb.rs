@@ -235,6 +235,9 @@ pub enum SigningKeyType {
     BlsAugV1,
     /// FIPS 204 ML-DSA-65.
     MlDsa65,
+    /// Composite Ed25519 + FIPS 204 ML-DSA-65.
+    #[serde(rename = "ed25519-mldsa65")]
+    Ed25519MlDsa65,
 }
 
 impl SigningKeyType {
@@ -249,6 +252,7 @@ impl SigningKeyType {
             SigningKeyType::Secp256r1 => "secp256r1",
             SigningKeyType::BlsAugV1 => "bls_aug_v1",
             SigningKeyType::MlDsa65 => "mldsa65",
+            SigningKeyType::Ed25519MlDsa65 => "ed25519-mldsa65",
         }
     }
 
@@ -260,6 +264,7 @@ impl SigningKeyType {
             SigningKeyType::Secp256r1 => crate::block::SignatureType::ES256,
             SigningKeyType::BlsAugV1 => crate::block::SignatureType::BLSAugV1,
             SigningKeyType::MlDsa65 => crate::block::SignatureType::MlDsa65,
+            SigningKeyType::Ed25519MlDsa65 => crate::block::SignatureType::Ed25519MlDsa65,
         }
     }
 }
@@ -272,6 +277,7 @@ impl fmt::Display for SigningKeyType {
             SigningKeyType::Secp256r1 => write!(f, "secp256r1"),
             SigningKeyType::BlsAugV1 => write!(f, "bls_aug_v1"),
             SigningKeyType::MlDsa65 => f.write_str("mldsa65"),
+            SigningKeyType::Ed25519MlDsa65 => f.write_str("ed25519-mldsa65"),
         }
     }
 }
@@ -286,6 +292,7 @@ impl std::str::FromStr for SigningKeyType {
             "secp256r1" => Ok(SigningKeyType::Secp256r1),
             "bls_aug_v1" => Ok(SigningKeyType::BlsAugV1),
             "mldsa65" => Ok(SigningKeyType::MlDsa65),
+            "ed25519-mldsa65" => Ok(SigningKeyType::Ed25519MlDsa65),
             other => Err(format!("unsupported signing key type: {other}")),
         }
     }

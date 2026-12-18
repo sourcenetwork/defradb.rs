@@ -76,6 +76,9 @@ pub(crate) unsafe fn register_bytes(
         let signing_key_type = parse_signing_key_type(&key_type_str)?;
         let max_public_key_len = match signing_key_type {
             defra_core::signing::SigningKeyType::MlDsa65 => 1952,
+            defra_core::signing::SigningKeyType::Ed25519MlDsa65 => {
+                crypto::types::ED25519_ML_DSA_65_PUBLIC_KEY_SIZE
+            }
             _ => 256,
         };
         if public_key_len > max_public_key_len {

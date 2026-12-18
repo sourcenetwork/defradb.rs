@@ -453,6 +453,13 @@ After a reconnect or restart, a revocation finalized before a networked DefraDB 
 
 A Rust HTTP node accepts a bearer signed with `ML-DSA-65` whose `key_type` is `mldsa65`, `sub` is the hex public key, and `iss` is the matching `did:key` with multicodec `0x1211`. The actor can create and read its own protected document, and an ungranted actor reads nothing. A signature that fails verification receives HTTP 403 with `invalid auth token`.
 
+# `defra.acp.hybrid_identity`: Ed25519 + ML-DSA-65 bearer identity
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["signature::hybrid::hybrid_bearer_authenticates_over_http"]
+
+A Rust HTTP node accepts a bearer signed with `EdDSA-MLDSA65` whose `key_type` is `ed25519-mldsa65`, `sub` is the hex 1984-byte Ed25519 + ML-DSA-65 public key, and `iss` is the matching `did:key` with multicodec `0x300001`. Both signature halves must verify over the same input; tampering either the Ed25519 half or the ML-DSA-65 half receives HTTP 403 with `invalid auth token`. The actor can create and read its own protected document, and an ungranted actor reads nothing.
+
 # `defra.acp.nac_collection_scope`: Collections are scoped to their creator
 
 - **Parents:** ["defra.acp"]

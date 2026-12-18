@@ -96,10 +96,32 @@ fn the_same_key_and_content_give_the_same_doc_id_secp256k1() {
 
 #[test]
 #[mantra_macros::req_test("defra.document.id.signature_determinism")]
+fn the_same_key_and_content_give_the_same_doc_id_hybrid() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: two_nodes_create_john([7, 7], KeyType::Ed25519MlDsa65, m::same("doc")),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.id.signature_determinism")]
 fn a_different_key_gives_a_different_doc_id() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions: two_nodes_create_john([7, 8], KeyType::Ed25519, m::unique("doc")),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.id.signature_determinism")]
+fn a_different_hybrid_key_gives_a_different_doc_id() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: two_nodes_create_john([7, 8], KeyType::Ed25519MlDsa65, m::unique("doc")),
         ..Default::default()
     }
     .execute();

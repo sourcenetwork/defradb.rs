@@ -241,6 +241,7 @@ fn parse_signature(value: &Value) -> Result<Option<(Cid, Vec<u8>)>, ClientUpdate
         "ES256" => SignatureType::ES256,
         "BLS_AUG_V1" => SignatureType::BLSAugV1,
         "ML-DSA-65" => SignatureType::MlDsa65,
+        "EdDSA-MLDSA65" => SignatureType::Ed25519MlDsa65,
         _ => return Err(ClientUpdateError::InvalidSnapshot),
     };
     let bytes = base64::engine::general_purpose::STANDARD

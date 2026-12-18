@@ -1,13 +1,13 @@
 ---- MODULE MC_Jwt_Common ----
-\* Shared scenario data for the Jwt slice: four algorithms, a victim key per curve,
-\* an adversary-controlled Ed25519 key, and a battery of attack tokens. Each MC
-\* wrapper EXTENDS this and toggles the mechanism checks via its .cfg.
+\* Shared scenario data for the Jwt slice: five algorithms, a victim key per curve,
+\* an adversary-controlled Ed25519 key, a post-quantum key, and a battery of attack
+\* tokens. Each MC wrapper EXTENDS this and toggles the mechanism checks via its .cfg.
 EXTENDS Jwt
 
-\* Keys: one victim per curve, plus the adversary's own Ed25519 key.
-mcKeys == {"kEd", "kK1", "kR1", "kAdv", "kMl"}
+\* Keys: one victim per curve, the adversary's Ed25519 key, and a hybrid key.
+mcKeys == {"kEd", "kK1", "kR1", "kAdv", "kMl", "kHy"}
 
-mcAlgs == {"EdDSA", "ES256K", "ES256", "ML-DSA-65"}
+mcAlgs == {"EdDSA", "ES256K", "ES256", "ML-DSA-65", "EdDSA-MLDSA65"}
 
 mcKeyCurve ==
   [k \in mcKeys |->
@@ -15,6 +15,7 @@ mcKeyCurve ==
       [] k = "kK1"  -> "ES256K"
       [] k = "kR1"  -> "ES256"
       [] k = "kMl"  -> "ML-DSA-65" \* The post-quantum signer.
+      [] k = "kHy"  -> "EdDSA-MLDSA65" \* The composite signer.
       [] k = "kAdv" -> "EdDSA"
       [] OTHER      -> "EdDSA"]
 
@@ -26,6 +27,7 @@ mcDidOf ==
       [] k = "kK1"  -> "did:k1"
       [] k = "kR1"  -> "did:r1"
       [] k = "kMl"  -> "did:ml" \* Its public key has a distinct DID.
+      [] k = "kHy"  -> "did:hy" \* Its composite public key has a distinct DID.
       [] k = "kAdv" -> "did:adv"
       [] OTHER      -> "did:ed"]
 
@@ -52,8 +54,15 @@ mcDidOf ==
 \*                 Models bytes-of-one-curve parsed as another: recon did is the
 \*                 sentinel, sig cannot verify. A buggy iss-trusting build that
 \*                 returned iss verbatim would mint a junk DID.
+\* t_hy          : a genuine hybrid token whose Ed25519 and ML-DSA-65 halves both
+\*                 verify.
+\* t_hy_bad_ed   : a hybrid token with a valid ML-DSA-65 half and an invalid
+\*                 Ed25519 half. Production verification must reject it.
+\* t_hy_bad_ml   : a hybrid token with a valid Ed25519 half and an invalid
+\*                 ML-DSA-65 half. Production verification must reject it.
 mcTokens ==
-  {"t_honest", "t_algconf", "t_subswap", "t_issforge", "t_crosscurve", "t_ml"}
+  {"t_honest", "t_algconf", "t_subswap", "t_issforge", "t_crosscurve", "t_ml",
+   "t_hy", "t_hy_bad_ed", "t_hy_bad_ml"}
 
 mcHeaderAlg ==
   [t \in mcTokens |->
@@ -63,6 +72,9 @@ mcHeaderAlg ==
       [] t = "t_issforge"   -> "EdDSA"
       [] t = "t_crosscurve" -> "ES256"
       [] t = "t_ml"         -> "ML-DSA-65" \* A genuine ML-DSA-65 token.
+      [] t = "t_hy"         -> "EdDSA-MLDSA65" \* A genuine hybrid token.
+      [] t = "t_hy_bad_ed"  -> "EdDSA-MLDSA65" \* An invalid Ed25519 half.
+      [] t = "t_hy_bad_ml"  -> "EdDSA-MLDSA65" \* An invalid ML-DSA-65 half.
       [] OTHER              -> "EdDSA"]
 
 mcKtClaim ==
@@ -73,6 +85,9 @@ mcKtClaim ==
       [] t = "t_issforge"   -> "EdDSA"
       [] t = "t_crosscurve" -> "ES256"
       [] t = "t_ml"         -> "ML-DSA-65" \* A genuine ML-DSA-65 token.
+      [] t = "t_hy"         -> "EdDSA-MLDSA65" \* Matching the header.
+      [] t = "t_hy_bad_ed"  -> "EdDSA-MLDSA65" \* Matching the header.
+      [] t = "t_hy_bad_ml"  -> "EdDSA-MLDSA65" \* Matching the header.
       [] OTHER              -> "EdDSA"]
 
 mcSubKey ==
@@ -83,6 +98,9 @@ mcSubKey ==
       [] t = "t_issforge"   -> "kAdv"
       [] t = "t_crosscurve" -> "kEd"    \* victim Ed bytes read under ES256 path
       [] t = "t_ml"         -> "kMl" \* A genuine ML-DSA-65 token.
+      [] t = "t_hy"         -> "kHy" \* The hybrid verifier reads the composite key.
+      [] t = "t_hy_bad_ed"  -> "kHy"
+      [] t = "t_hy_bad_ml"  -> "kHy"
       [] OTHER              -> "kEd"]
 
 mcIssClaim ==
@@ -93,6 +111,9 @@ mcIssClaim ==
       [] t = "t_issforge"   -> "did:k1"        \* lies about issuer
       [] t = "t_crosscurve" -> "did:crosscurve"
       [] t = "t_ml"         -> "did:ml" \* A genuine ML-DSA-65 token.
+      [] t = "t_hy"         -> "did:hy" \* A genuine hybrid token.
+      [] t = "t_hy_bad_ed"  -> "did:hy"
+      [] t = "t_hy_bad_ml"  -> "did:hy"
       [] OTHER              -> "did:ed"]
 
 mcSigBy ==
@@ -103,6 +124,9 @@ mcSigBy ==
       [] t = "t_issforge"   -> "kAdv"
       [] t = "t_crosscurve" -> "kEd"
       [] t = "t_ml"         -> "kMl" \* A genuine ML-DSA-65 token.
+      [] t = "t_hy"         -> "kHy" \* Genuinely signed by the hybrid key.
+      [] t = "t_hy_bad_ed"  -> "kHy" \* Same signer, one broken half.
+      [] t = "t_hy_bad_ml"  -> "kHy" \* Same signer, one broken half.
       [] OTHER              -> "kEd"]
 
 mcSigAlg ==
@@ -113,7 +137,26 @@ mcSigAlg ==
       [] t = "t_issforge"   -> "EdDSA"
       [] t = "t_crosscurve" -> "EdDSA"
       [] t = "t_ml"         -> "ML-DSA-65" \* A genuine ML-DSA-65 token.
+      [] t = "t_hy"         -> "EdDSA-MLDSA65"
+      [] t = "t_hy_bad_ed"  -> "EdDSA-MLDSA65"
+      [] t = "t_hy_bad_ml"  -> "EdDSA-MLDSA65"
       [] OTHER              -> "EdDSA"]
+
+\* Ground truth for each half of the hybrid signature.
+mcHybridEdValid ==
+  [t \in mcTokens |-> t # "t_hy_bad_ed"]
+mcHybridMlDsaValid ==
+  [t \in mcTokens |-> t # "t_hy_bad_ml"]
+
 \* A processed genuine post-quantum token authenticates as its own DID.
 INV_MlDsaAccepted == result["t_ml"] \in {"pending", "did:ml"}
+
+\* A processed genuine hybrid token authenticates as its own DID.
+INV_HybridAccepted == result["t_hy"] \in {"pending", "did:hy"}
+
+\* A hybrid token with an invalid Ed25519 half is refused.
+INV_HybridBadEdRejected == result["t_hy_bad_ed"] \in {"pending", "rejected"}
+
+\* A hybrid token with an invalid ML-DSA-65 half is refused.
+INV_HybridBadMlDsaRejected == result["t_hy_bad_ml"] \in {"pending", "rejected"}
 ====

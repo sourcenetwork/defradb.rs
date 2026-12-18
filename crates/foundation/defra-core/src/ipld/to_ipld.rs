@@ -491,6 +491,7 @@ impl From<&SignatureHeader> for Ipld {
             SignatureType::EdDSA => "EdDSA",
             SignatureType::BLSAugV1 => "BLS_AUG_V1",
             SignatureType::MlDsa65 => "ML-DSA-65",
+            SignatureType::Ed25519MlDsa65 => "EdDSA-MLDSA65",
         };
         map.insert("type".to_string(), Ipld::String(type_str.to_string()));
         map.insert("identity".to_string(), Ipld::Bytes(header.identity.clone()));

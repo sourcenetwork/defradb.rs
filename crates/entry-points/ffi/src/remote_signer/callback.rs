@@ -8,6 +8,7 @@ use defra_core::signing::{SignFailure, SigningKeyType};
 pub(super) fn max_remote_signature_len(key_type: SigningKeyType) -> usize {
     match key_type {
         SigningKeyType::MlDsa65 => 3309,
+        SigningKeyType::Ed25519MlDsa65 => crypto::types::ED25519_ML_DSA_65_SIGNATURE_SIZE,
         _ => 512,
     }
 }
@@ -44,6 +45,8 @@ pub const DEFRA_SIGN_RETRYABLE: c_int = 2;
 /// - For ECDSA keys (`secp256r1`, `secp256k1`), Defra expects an ASN.1 DER /
 ///   X9.62 ECDSA signature, not raw `r || s`.
 /// - For ML-DSA-65 (`mldsa65`), use the 3309-byte FIPS 204 signature.
+/// - For Ed25519 + ML-DSA-65 (`ed25519-mldsa65`), concatenate the 64-byte
+///   Ed25519 signature followed by the 3309-byte FIPS 204 signature.
 /// - For Secure Enclave P-256 keys on Apple platforms, use
 ///   `SecKeyCreateSignature(..., .ecdsaSignatureMessageX962SHA256, ...)`.
 pub type DefraRemoteSignCallback = unsafe extern "C" fn(
