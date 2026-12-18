@@ -698,7 +698,12 @@ where
         }
         if let Some(connection) = self.link(peer) {
             if matches!(check, AdmissionCheck::Serving) {
-                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await?;
+                if let Err(error) =
+                    confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await
+                {
+                    connection.close(0).await;
+                    return Err(error);
+                }
             }
             return Ok(connection);
         }
