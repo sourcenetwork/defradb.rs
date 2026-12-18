@@ -27,6 +27,12 @@
 \* push with an invalid block is refused, and nothing of it is stored; an
 \* invalid page means the pusher cannot supply the version, so it is dropped.
 \*
+\* The view can stop being eligible for sync on the pusher (a policy added
+\* to a source collection): from then on it sends no push and answers a group
+\* fetch with a reply saying it does not serve the group (header null). The
+\* receiver treats that as the pusher not serving the version, and, as no
+\* other peer serves it here, drops it.
+\*
 \* Pushes can be lost (a broadcast is fire-and-forget); a fetch page can fail
 \* and is retried at the edge, which here is simply a page step not taken yet.
 \*
@@ -47,8 +53,9 @@
 \* sent by crates/database/p2p/src/sync/coordinator/push_worker.rs
 \* run_push_job. Planned, as modules not yet written: p2p message::view_push
 \* ViewPush (Commit, Arrive); p2p sync::view::group_fetch
-\* fetch_deferred_group (Page: the ViewGroupRequest loop and its moved-on
-\* answer); db view::staging stage_version and admit_version (the d/vt/
+\* fetch_deferred_group (Page: the ViewGroupRequest loop, its moved-on
+\* answer and its not-served answer); p2p sync::view::eligibility (Leave: the
+\* send check); db view::staging stage_version and admit_version (the d/vt/
 \* marker, its item records and Admit's check).
 
 \* Integers for positions and counts, FiniteSets for set sizes.
@@ -76,12 +83,18 @@ CONSTANTS BadVs
 CONSTANTS OnBad
 \* DropMovedOn: a version its pusher no longer serves is dropped (RED: kept).
 CONSTANTS DropMovedOn
+\* OnIneligible: how a pusher on which the view is no longer eligible answers
+\* a group fetch: "Refuse" (the design) with a reply saying it does not serve
+\* the group, so the receiver drops the version; "Silent" (RED) with no reply,
+\* so the receiver's fetch times out and is retried at the edge for good.
+CONSTANTS OnIneligible
 
 \* The switches hold sensible values.
 ASSUME /\ MovedOn \in {"Take", "Borrow", "Retry"}
        /\ AdmitWhenLocal \in BOOLEAN /\ RecordPages \in BOOLEAN
        /\ MaxV \in Nat /\ Budget \in Nat
        /\ OnBad \in {"Drop", "Retry", "Store"} /\ DropMovedOn \in BOOLEAN
+       /\ OnIneligible \in {"Refuse", "Silent"}
 
 \* The versions the pusher can write.
 Versions == 1..MaxV
@@ -103,10 +116,11 @@ VARIABLES
   staged,    \* the versions with a d/vt/ marker: stored, not admitted
   recorded,  \* recorded[v]: the positions recorded under v's marker
   fetching,  \* fetching[v]: the next position to fetch for v (0: no fetch running)
-  admitted   \* the versions the receiver has admitted
+  admitted,  \* the versions the receiver has admitted
+  eligible   \* the view is eligible for sync on the pusher
 
 \* Every variable, for stuttering and fairness.
-vars == <<served, net, hdrs, items, staged, recorded, fetching, admitted>>
+vars == <<served, net, hdrs, items, staged, recorded, fetching, admitted, eligible>>
 
 \* Every variable holds a value of its kind.
 TypeOK ==
@@ -118,6 +132,7 @@ TypeOK ==
   /\ recorded \in [Versions -> SUBSET Positions]           \* marker item records
   /\ fetching \in [Versions -> 0..2]                       \* fetch cursors
   /\ admitted \subseteq Versions                           \* admitted versions
+  /\ eligible \in BOOLEAN                                  \* eligible or not
 
 \* At the start the pusher has written nothing and the receiver holds nothing.
 Init ==
@@ -129,20 +144,27 @@ Init ==
   /\ recorded = [v \in Versions |-> {}]      \* nothing recorded
   /\ fetching = [v \in Versions |-> 0]       \* no fetch running
   /\ admitted = {}                           \* nothing admitted
+  /\ eligible = TRUE                         \* the view starts eligible
 
 \* The pusher commits its next version, which becomes the one it serves, and
-\* pushes it at the commit.
+\* pushes it at the commit while the view is eligible there.
 Commit ==
   /\ served < MaxV                                         \* versions remain
   /\ served' = served + 1                                  \* the new version is served
-  /\ net' = net \cup {served + 1}                          \* and pushed
-  /\ UNCHANGED <<hdrs, items, staged, recorded, fetching, admitted>> \* receiver untouched
+  /\ net' = IF eligible THEN net \cup {served + 1} ELSE net \* and pushed, if eligible
+  /\ UNCHANGED <<hdrs, items, staged, recorded, fetching, admitted, eligible>> \* receiver untouched
+
+\* The view stops being eligible for sync on the pusher, for good here.
+Leave ==
+  /\ eligible                                              \* it was eligible
+  /\ eligible' = FALSE                                     \* and is not any more
+  /\ UNCHANGED <<served, net, hdrs, items, staged, recorded, fetching, admitted>> \* nothing else
 
 \* A push is lost on the way (a dropped broadcast).
 Lose(v) ==
   /\ v \in net                                             \* it was in flight
   /\ net' = net \ {v}                                      \* and is gone
-  /\ UNCHANGED <<served, hdrs, items, staged, recorded, fetching, admitted>> \* nothing else
+  /\ UNCHANGED <<served, hdrs, items, staged, recorded, fetching, admitted, eligible>> \* nothing else
 
 \* A push of version v reaches the receiver.
 \*  - v already admitted: acknowledged as taken, nothing changes;
@@ -169,7 +191,7 @@ Arrive(v) ==
             /\ staged' = staged \cup {v}                                \* with a marker
             /\ fetching' = [fetching EXCEPT ![v] = IF @ = 0 THEN 1 ELSE @] \* fetch from position 1
             /\ UNCHANGED <<items, recorded, admitted>>                  \* nothing admitted
-  /\ UNCHANGED served                                      \* the pusher is not involved
+  /\ UNCHANGED <<served, eligible>>                        \* the pusher is not involved
 
 \* One page (one position here) of the fetch for staged version v. The
 \* pusher answers with the header it serves now, s, and s's item there.
@@ -179,7 +201,16 @@ Page(v) ==
   /\ LET p == fetching[v]                                  \* the position asked for
          s == served                                       \* the header the pusher serves
          nextPos == IF p < Count(v) THEN p + 1 ELSE 0      \* v's next position, or done
-     IN IF s = v /\ Refused(v)
+     IN IF ~eligible
+          \* The pusher answers that it does not serve the group: v is given up
+          \* as unserved (RED "Silent": no answer, no step, retried for good).
+          THEN /\ OnIneligible = "Refuse"                                  \* RED "Silent": no step
+               /\ items' = {it \in items : it[1] # v}                       \* its items
+               /\ recorded' = [recorded EXCEPT ![v] = {}]                   \* their records
+               /\ hdrs' = hdrs \ {v}                                        \* its header
+               /\ staged' = staged \ {v}                                    \* its marker
+               /\ fetching' = [fetching EXCEPT ![v] = 0]                    \* no fetch left
+        ELSE IF s = v /\ Refused(v)
           \* The page is invalid: v is given up, its blocks and marker dropped.
           THEN /\ OnBad = "Drop"                                            \* RED "Retry": no step
                /\ items' = {it \in items : it[1] # v}                       \* its items
@@ -216,7 +247,7 @@ Page(v) ==
           \* RED "Retry": the mismatching answer is dropped and v asked for
           \* again; nothing ever changes, so this is no step at all.
           ELSE FALSE
-  /\ UNCHANGED <<served, net, admitted>>                   \* the pusher and the heads stay
+  /\ UNCHANGED <<served, net, admitted, eligible>>         \* the pusher and the heads stay
 
 \* Staged version v is admitted: with the guard, only once every position its
 \* output count names is recorded under its marker. Admission deletes the
@@ -230,11 +261,12 @@ Admit(v) ==
   /\ staged' = staged \ {v}                                \* marker deleted
   /\ recorded' = [recorded EXCEPT ![v] = {}]               \* with its item records
   /\ fetching' = [fetching EXCEPT ![v] = 0]                \* no fetch left
-  /\ UNCHANGED <<served, net, hdrs, items>>                \* nothing else
+  /\ UNCHANGED <<served, net, hdrs, items, eligible>>      \* nothing else
 
 \* Every step the system can take.
 Next ==
   \/ Commit                                                \* the pusher writes a version
+  \/ Leave                                                 \* the view stops being eligible there
   \/ \E v \in Versions : Lose(v) \/ Arrive(v) \/ Page(v) \/ Admit(v) \* the rest
 
 \* Fetch pages eventually get through and a complete version is admitted.
