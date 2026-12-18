@@ -1141,6 +1141,14 @@ where
     pub(super) filter_matcher: Arc<dyn ReplicationFilterMatcher>,
 }
 
+/// Build the late-bound document ACP cell. On wasm the trait object is
+/// intentionally single-threaded, so the shared `Arc` is for coordinator
+/// clones on one thread rather than cross-thread sending.
+#[allow(clippy::arc_with_non_send_sync)]
+pub(super) fn new_document_acp_cell() -> Arc<regolith::sync::OnceCell<Arc<dyn DocumentACP>>> {
+    Arc::new(regolith::sync::OnceCell::new())
+}
+
 /// Access control and peer identity state for the coordinator.
 pub(super) struct SyncAccessState {
     /// Peer state tracker.

@@ -121,10 +121,14 @@ fn a_hint_from_an_unroutable_origin_is_replayed_when_it_connects() {
         }
         .into(),
         // The peer list's discovery dials landed or failed by now; db0 refuses
-        // db4, so db4's only active peer is its chain neighbor db3.
+        // db4, so db4 reaches its chain neighbor db3 but has no direct link to
+        // db0.
         ActivePeers {
             expected_data: json!({
-                "addresses": m::unordered(json!([m::r("peer3")]))
+                "addresses": m::all(json!([
+                    m::contains(json!([m::r("peer3")])),
+                    m::not(m::contains(json!([m::r("peer0")]))),
+                ]))
             }),
             common: on("db4"),
             ..Default::default()

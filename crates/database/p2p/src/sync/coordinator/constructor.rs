@@ -318,7 +318,7 @@ where
                 rooted_authorization: Arc::new(
                     crate::sync::car_authorization::RootedAuthorizationProgress::new(),
                 ),
-                document_acp: Arc::new(regolith::sync::OnceCell::new()),
+                document_acp: super::new_document_acp_cell(),
                 #[cfg(feature = "kms")]
                 kms_transport: Arc::new(regolith::sync::OnceCell::new()),
             },
