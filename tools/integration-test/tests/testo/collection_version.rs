@@ -48,6 +48,7 @@ mod migrations {
     mod simple;
     mod with_txn;
 }
+mod nan_canonical;
 mod nil_type;
 mod one_many;
 mod one_one_many_self_ref;
