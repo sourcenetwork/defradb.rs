@@ -69,6 +69,10 @@ pub enum Error {
     #[error(transparent)]
     CustomCrdt(#[from] crdt::Error),
 
+    /// A `@chunk` cutter could not be registered.
+    #[error(transparent)]
+    CustomCutter(#[from] chunk_split::Error),
+
     /// An access-control check or policy operation failed.
     #[error(transparent)]
     Acp(#[from] acp::Error),
