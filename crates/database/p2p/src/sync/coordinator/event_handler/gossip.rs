@@ -2,7 +2,6 @@
 
 use std::sync::atomic::Ordering;
 
-use blockstore::Blockstore;
 use cid::Cid;
 
 use super::super::SyncCoordinator;
@@ -10,9 +9,8 @@ use crate::error::{Error, Result};
 use crate::message::PushLogBroadcast;
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B, T> SyncCoordinator<B, T>
+impl<T> SyncCoordinator<T>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     pub(super) async fn handle_gossip_message(

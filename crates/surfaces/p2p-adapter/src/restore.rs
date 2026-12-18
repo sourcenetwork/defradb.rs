@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use blockstore::Blockstore;
 use p2p::sync::SyncCoordinator;
 use p2p::P2PTransport;
 use rapidhash::{HashSetExt, RapidHashSet};
@@ -13,16 +12,15 @@ use rapidhash::{HashSetExt, RapidHashSet};
 ///
 /// The document subscriptions go back through `P2PTransport::subscribe`, so
 /// the body names no transport.
-pub async fn restore_p2p_state<S, B, T>(
+pub async fn restore_p2p_state<S, T>(
     store: Arc<S>,
     pool: Option<&workers::Pool>,
     transport: &T,
-    coordinator: &Arc<SyncCoordinator<B, T>>,
+    coordinator: &Arc<SyncCoordinator<T>>,
     pusher: Option<&Arc<dyn crate::TransportDocPusher>>,
 ) -> RapidHashSet<String>
 where
     S: storage::corekv::Store + Send + Sync + 'static,
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     // The peerstore is read on the database's workers, like every other

@@ -1,9 +1,6 @@
 use super::*;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// A bounded preview for KMS batching only. The writing attempt re-reads
     /// every cursor and publication; this snapshot never authorizes a write.
     pub(in crate::merge::merge_handler) async fn history_key_cids(

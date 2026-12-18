@@ -164,10 +164,10 @@ pub(super) struct Restore {
     plain: DefraBlockstore,
     /// A handler of the restore's own, with no peer, key service or
     /// re-drive, for what this backup creates.
-    handler: DbMergeHandler<DefraBlockstore>,
+    handler: DbMergeHandler,
     /// The same with a peer's access checks, for documents the node held
     /// before the import.
-    judged: DbMergeHandler<DefraBlockstore>,
+    judged: DbMergeHandler,
     /// The caller, whose `backup-import` permission each write transaction
     /// checks again.
     caller: RequestContext,
@@ -934,7 +934,7 @@ impl Restore {
             .await
     }
 
-    fn handler_for(&self, created: bool) -> &DbMergeHandler<DefraBlockstore> {
+    fn handler_for(&self, created: bool) -> &DbMergeHandler {
         match created {
             true => &self.handler,
             false => &self.judged,
@@ -1103,7 +1103,7 @@ fn field_head(bytes: &[u8]) -> bool {
 
 /// Merges one block the import stored through `handler`.
 async fn merge(
-    handler: &DbMergeHandler<DefraBlockstore>,
+    handler: &DbMergeHandler,
     cid: &Cid,
     bytes: &[u8],
     metadata: BlockMetadata<'_>,
