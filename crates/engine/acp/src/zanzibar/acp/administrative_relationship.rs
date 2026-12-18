@@ -49,10 +49,7 @@ impl AdministrativeAuthorization {
     }
 }
 
-impl<S> ZanzibarDocumentACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl ZanzibarDocumentACP {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn change_administrative_relationship(
         &self,
@@ -69,7 +66,9 @@ where
             return Err(Error::UnsupportedAdministrativeRelationship);
         }
         let authorization = AdministrativeAuthorization::authorize(view, actor, delete).await?;
-        let scoped = self.scoped(Arc::clone(&authorization.store));
+        let store = Arc::clone(&authorization.store);
+        let store: Arc<dyn ZanzibarStore> = store;
+        let scoped = self.scoped(store);
         if relation == OWNER_RELATION {
             return Err(Error::InvalidRelation("owner relation is immutable".into()));
         }

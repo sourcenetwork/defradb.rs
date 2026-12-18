@@ -166,7 +166,7 @@ pub(crate) async fn create_document_acp(
         crate::DocumentAcpConfig::Local => {
             // Memory and disk profiles both share the engine with document rows.
             let zanzibar_store = Arc::new(acp::PersistentZanzibarStore::from_store(store));
-            let document_acp = Arc::new(acp::ZanzibarDocumentACP::new(zanzibar_store.clone()));
+            let document_acp = Arc::new(acp::ZanzibarDocumentACP::from_dyn(zanzibar_store.clone()));
             Ok(local_document_acp_setup(document_acp, zanzibar_store))
         }
     }

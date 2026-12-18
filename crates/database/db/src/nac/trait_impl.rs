@@ -1,7 +1,6 @@
 //! NacManagerApi trait implementation for NacManager.
 
 use acp::nac::{NacStatus, NodeDecision, NodePermission};
-use acp::ZanzibarStore;
 use async_trait::async_trait;
 use identity::Did;
 
@@ -14,10 +13,7 @@ use super::{
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> NacManagerApi for NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NacManagerApi for NacManager {
     async fn initialize(&self, owner_identity: Option<&Did>) -> crate::Result<()> {
         Ok(NacManager::initialize(self, owner_identity).await?)
     }

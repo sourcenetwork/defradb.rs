@@ -7,6 +7,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use acp::nac::{NacStatus, NodePermission, COLLECTION_READER_RELATION};
+#[cfg(not(target_arch = "wasm32"))]
 use acp::ZanzibarStore;
 use defra_core::thread_bounds::{MaybeSend, MaybeSendSync};
 use identity::Did;
@@ -132,10 +133,7 @@ pub enum NacCollectionLookup {
 #[cfg(not(target_arch = "wasm32"))]
 type Committed<T> = (T, NacStatus, Option<Did>);
 
-impl<S> NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NacManager {
     /// Runs `op` on a manager over a fresh write scope per try, then reloads
     /// the committed status and owner; nothing after the commit can fail it.
     /// `None` when the store has no scopes of its own and the caller writes
@@ -156,7 +154,7 @@ where
         // aborted attempt leaves the shared cache as it was.
         let attempt = move |store: Arc<dyn ZanzibarStore>| {
             let manager = Arc::new(NacManager {
-                nac: Arc::new(acp::nac::NodeACP::new(store)),
+                nac: Arc::new(acp::nac::NodeACP::from_dyn(store)),
                 config: config.clone(),
                 transaction_store_bound,
                 edge: Arc::new(super::edge::EdgeGrants::new()),
@@ -427,9 +425,6 @@ where
     Error::Acp(error.to_string())
 }
 
-pub(super) trait NacWrite<Output>: Fn(Arc<NacManager<dyn ZanzibarStore>>) -> Output {}
+pub(super) trait NacWrite<Output>: Fn(Arc<NacManager>) -> Output {}
 
-impl<Write, Output> NacWrite<Output> for Write where
-    Write: Fn(Arc<NacManager<dyn ZanzibarStore>>) -> Output + ?Sized
-{
-}
+impl<Write, Output> NacWrite<Output> for Write where Write: Fn(Arc<NacManager>) -> Output + ?Sized {}

@@ -143,7 +143,7 @@ async fn restore_as(
             acp::PersistentZanzibarStore::from_store(database.store().clone()),
         );
         database.set_dac_policies(Arc::new(db::DacPolicies::local(Arc::clone(&zanzibar))));
-        database.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(zanzibar)));
+        database.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::from_dyn(zanzibar)));
     }
 
     // The node's NAC, loaded whatever the flags, as `defradb start` loads it:

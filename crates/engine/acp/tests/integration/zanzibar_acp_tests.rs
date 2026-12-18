@@ -25,9 +25,7 @@ fn test_did4() -> Did {
     Did::new("did:key:z6Mkm6dQZfJ4rK5QJc1t8u8yKpWq2F6f4gL3r1m9u2Yt7n8Q").unwrap()
 }
 
-async fn create_custom_policy_acp(
-    yaml: &str,
-) -> (ZanzibarDocumentACP<MemoryZanzibarStore>, String) {
+async fn create_custom_policy_acp(yaml: &str) -> (ZanzibarDocumentACP, String) {
     let parsed = parse_policy_yaml(yaml).unwrap();
     validate_policy_expressions(&parsed).unwrap();
 

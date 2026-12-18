@@ -224,7 +224,7 @@ fn acting(value: &str) -> RequestContext {
 }
 
 /// A node handle over `store`, with NAC owned by [`OWNER`].
-async fn node_over<S>(store: Arc<S>) -> (Arc<DB>, Arc<NacManager<S>>)
+async fn node_over<S>(store: Arc<S>) -> (Arc<DB>, Arc<NacManager>)
 where
     S: ZanzibarStore + 'static,
 {
@@ -232,7 +232,7 @@ where
 }
 
 /// [`node_over`] with `config`.
-async fn node_with<S>(store: Arc<S>, config: NacConfig) -> (Arc<DB>, Arc<NacManager<S>>)
+async fn node_with<S>(store: Arc<S>, config: NacConfig) -> (Arc<DB>, Arc<NacManager>)
 where
     S: ZanzibarStore + 'static,
 {
@@ -462,9 +462,9 @@ impl<CallbackImplementation> NacRace for CallbackImplementation where
 {
 }
 
-trait PrepareNacRace: AsyncFnOnce(&DB, &NacManager<PersistentZanzibarStore>) {}
+trait PrepareNacRace: AsyncFnOnce(&DB, &NacManager) {}
 
 impl<CallbackImplementation> PrepareNacRace for CallbackImplementation where
-    CallbackImplementation: AsyncFnOnce(&DB, &NacManager<PersistentZanzibarStore>) + ?Sized
+    CallbackImplementation: AsyncFnOnce(&DB, &NacManager) + ?Sized
 {
 }

@@ -145,7 +145,7 @@ mod unit_tests {
     }
 
     /// A manager over the same stored state, as a restarted node builds one.
-    fn restarted(store: &std::sync::Arc<Stored>, config: NacConfig) -> db::NacManager<Stored> {
+    fn restarted(store: &std::sync::Arc<Stored>, config: NacConfig) -> db::NacManager {
         db::NacManager::new(std::sync::Arc::clone(store), config)
     }
 

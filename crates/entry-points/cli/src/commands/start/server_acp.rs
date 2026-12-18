@@ -131,7 +131,7 @@ impl Node {
         }
 
         info!("Document ACP configured (local)");
-        let document_acp = Arc::new(acp::ZanzibarDocumentACP::new(zanzibar_store.clone()));
+        let document_acp = Arc::new(acp::ZanzibarDocumentACP::from_dyn(zanzibar_store.clone()));
         Ok(DocumentAcpSetup {
             document_acp,
             owed_gate: None,

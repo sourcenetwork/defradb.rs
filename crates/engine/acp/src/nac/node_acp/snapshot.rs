@@ -10,10 +10,7 @@ use crate::error::Result;
 use crate::nac::permission::NodePermission;
 use crate::nac::policy::{ADMIN_RELATION, NODE_POLICY_ID, NODE_RESOURCE_NAME, OWNER_RELATION};
 
-impl<S> NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NodeACP {
     /// Copy the node policy and every relationship a node permission check
     /// can reach into `target`: the node object's, and those of every source
     /// object a grant names, transitively. Nothing is copied when NAC was

@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 
 use identity::Did;
-use zanzibar::{Relationship, Subject, ZanzibarStore};
+use zanzibar::{Relationship, Subject};
 
 use super::operations::ChangeSubject;
 use super::{NacStatus, NodeACP, NODE_OBJECT_ID};
@@ -63,7 +63,7 @@ fn source_relationship(
     Ok(relation)
 }
 
-impl NodeACP<crate::zanzibar::store::TransactionZanzibarStore> {
+impl NodeACP {
     /// Inspect one source edge through a validated transaction-bound range.
     pub async fn source_permission_matches(
         &self,

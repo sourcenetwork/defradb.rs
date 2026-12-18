@@ -97,18 +97,12 @@ impl std::fmt::Display for StepResult {
     }
 }
 
-pub struct PermissionEngine<S>
-where
-    S: ZanzibarStore + ?Sized,
-{
-    store: Arc<S>,
+pub struct PermissionEngine {
+    store: Arc<dyn ZanzibarStore>,
     pub lookup: Arc<PolicyLookupTable>,
 }
 
-impl<S> Clone for PermissionEngine<S>
-where
-    S: ZanzibarStore + ?Sized,
-{
+impl Clone for PermissionEngine {
     fn clone(&self) -> Self {
         Self {
             store: self.store.clone(),
@@ -117,11 +111,19 @@ where
     }
 }
 
-impl<S> PermissionEngine<S>
-where
-    S: ZanzibarStore + ?Sized,
-{
-    pub fn new(store: Arc<S>) -> Self {
+impl PermissionEngine {
+    pub fn new<S>(store: Arc<S>) -> Self
+    where
+        S: ZanzibarStore + 'static,
+    {
+        Self {
+            store,
+            lookup: Arc::new(PolicyLookupTable::new()),
+        }
+    }
+
+    /// Build an evaluator over an already-erased store.
+    pub fn from_dyn(store: Arc<dyn ZanzibarStore>) -> Self {
         Self {
             store,
             lookup: Arc::new(PolicyLookupTable::new()),
@@ -129,7 +131,7 @@ where
     }
 
     /// Build an evaluator over one immutable policy snapshot.
-    pub fn with_lookup(store: Arc<S>, lookup: Arc<PolicyLookupTable>) -> Self {
+    pub fn with_lookup(store: Arc<dyn ZanzibarStore>, lookup: Arc<PolicyLookupTable>) -> Self {
         Self { store, lookup }
     }
 
