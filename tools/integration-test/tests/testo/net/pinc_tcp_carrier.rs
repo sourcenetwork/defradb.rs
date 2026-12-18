@@ -136,21 +136,14 @@ fn a_node_with_only_a_tcp_hub_ticket_replicates_through_it() {
 }
 
 /// The control: a node naming the hub at a TCP address nothing listens on
-/// never joins, so it never starts. The failure is the carrier's doing: it is
+/// starts but receives no document. The failure is the carrier's doing: it is
 /// the node's only route to the hub.
 #[test]
 #[mantra_macros::req_test("defra.cli.hub.tcp")]
 fn a_dead_tcp_ticket_carries_nothing() {
-    // `NewNode` starts the KMS, which joins its topic at start and fails
-    // without a hub confirming it, naming the node by peer id.
-    let refused = format!(
-        "no pinc hub confirmed the join of encryption within 12s: the hubs may be unreachable, \
-         or a closed hub may not list this node (peer id {}); if so, ask its operator to list \
-         it with --member, or run the hub with --open",
-        integration_test::scenario::identity::peer_id(2)
-    );
-    TestCase::from_actions(vec![
+    let mut actions = vec![
         start_hub(),
+        node(0),
         NewNode {
             network: true,
             pinc_hubs: vec![Text::concat([
@@ -158,11 +151,19 @@ fn a_dead_tcp_ticket_carries_nothing() {
                 Text::from("@tcp://127.0.0.1:1"),
             ])],
             peer_key_seed: Some(2),
-            expected_error: Some(refused),
             common: on("db1"),
             ..Default::default()
         }
         .into(),
-    ])
-    .execute();
+    ];
+    let mut replication = replicate(json!({ "Users": [] }));
+    for action in &mut replication {
+        if let Actions::AddCollectionSubscription(subscription) = action {
+            if subscription.common.node.as_deref() == Some("db1") {
+                subscription.expected_error = Some("no pinc hub confirmed".into());
+            }
+        }
+    }
+    actions.extend(replication);
+    TestCase::from_actions(actions).execute();
 }
