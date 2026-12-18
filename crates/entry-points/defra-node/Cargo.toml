@@ -30,7 +30,7 @@ native = ["db/native", "defra-p2p-adapter?/native"]
 vera = ["dep:vera"]
 # Run a single-validator Vera node in this process for document ACP. Native
 # only. The Vera node builds a runtime of its own; see AGENTS.md.
-embedded-vera = ["vera", "native", "dep:vera-embedded"]
+embedded-vera = ["vera", "native", "dep:vera-embedded", "dep:futures"]
 # Compile hot queries to machine code. Default-on; without it they run vectorized.
 machine-code = ["db/machine-code"]
 # Lens WASM execution. Default-on; without it set_migration fails explicitly.
@@ -70,6 +70,7 @@ db = { path = "../../database/db", default-features = false }
 storage = { path = "../../engine/storage" }
 query = { path = "../../engine/query" }
 events = { path = "../../foundation/events" }
+futures = { workspace = true, optional = true }
 acp = { path = "../../engine/acp" }
 vera = { path = "../../engine/vera", optional = true }
 vera-embedded = { path = "../../engine/vera-embedded", optional = true, features = ["node"] }
@@ -123,7 +124,13 @@ defra-p2p-adapter = { path = "../../surfaces/p2p-adapter", default-features = fa
 futures.workspace = true
 mantra-macros = "0.9"
 # The term certificates the device switching test approves as the deployment's operator.
-vera-client = { version = "0.2.1", default-features = false }
+vera-client = { version = "0.3.0", default-features = false }
+# The genesis record of a home that lists several devices' voter keys, each
+# generated in its own device's directory.
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
+vera-domain = "0.3.0"
+commonware-codec.workspace = true
 # One-shot submission fault injection for embedded Vera takeover retry tests.
 vera-embedded = { path = "../../engine/vera-embedded", features = ["node", "testing"] }
 kovan.workspace = true

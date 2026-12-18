@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acp::{DocumentACP as _, DocumentPermission, Identity};
-use commonware_codec::Encode as _;
 use serde_json::json;
 use vera::vera_rs::{NativeWorker, VeraRsProvider};
 use vera::{AcpTuning, VeraDocumentACP, VeraProvider};
@@ -38,6 +37,7 @@ resources:
 async fn a_remembered_decision_is_not_given_past_the_configured_freshness_limit() {
     let directory = tempfile::tempdir().unwrap();
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id: DEPLOYMENT,
@@ -70,12 +70,14 @@ async fn a_remembered_decision_is_not_given_past_the_configured_freshness_limit(
     let worker =
         NativeWorker::open(&directory.path().join("worker"), &keyring, DEPLOYMENT).expect("worker");
     let provider = Arc::new(
-        VeraRsProvider::with_transport(
+        VeraRsProvider::with_transition(
             transport.clone(),
             transport,
-            &hex::encode(node.consensus_key().encode()),
-            vera::vera_rs::GenesisSource::Hosted(node.genesis_id().0),
-            &[42; 32],
+            vera_embedded::home_trust(&node.record().expect("record"), node.genesis_id().0)
+                .expect("home trust"),
+            std::sync::Arc::new(
+                vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+            ),
             worker,
             &tuning,
             None,

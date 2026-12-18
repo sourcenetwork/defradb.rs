@@ -1,6 +1,7 @@
 //! Two nodes of one account share a Vera deployment: a laptop, active, and
-//! a phone, its backup. Both hold the deployment's key material, as a host
-//! keeps it in a keystore, so neither directory holds a key file.
+//! a phone, its backup. Each votes under its own voter key, which the
+//! deployment's genesis lists; no key moves between them, and neither
+//! directory holds a validator key or a consensus share.
 //!
 //! The phone verifies reads against its own Vera node. The laptop hands the
 //! active role to the phone and follows it, and a document the laptop then
@@ -20,8 +21,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use defra_node::vera_embedded::{
-    Device, DeviceKey, Error, HostError, SoloDeployment, Switching, TermCertificate, TermChange,
-    TermError, TermRefusal,
+    Device, DeviceKey, Error, HostError, Switching, TermCertificate, TermChange, TermError,
+    TermRefusal,
 };
 use defra_node::{
     EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDeployment, EmbeddedVeraDevice, Node,
@@ -117,14 +118,14 @@ pub(super) fn pair() -> [Paired; 2] {
 pub(super) async fn paired_devices(
     [laptop_dir, phone_dir]: [&Path; 2],
     devices: &mut [Paired; 2],
-    deployment: &SoloDeployment,
+    deployment: &[u8],
     tuning: vera::AcpTuning,
 ) -> [Node; 2] {
     let laptop = tuned(
         laptop_dir,
         42,
         EmbeddedVeraDevice::Active {
-            deployment: Box::new(deployment.clone()),
+            record: Some(deployment.to_vec()),
             switching: Some(Switching::new(
                 devices[0].key.clone(),
                 vec![Device {
@@ -141,7 +142,7 @@ pub(super) async fn paired_devices(
         phone_dir,
         43,
         EmbeddedVeraDevice::Backup {
-            record: deployment.record().to_vec(),
+            record: deployment.to_vec(),
             active: devices[0].listen,
             switching: Some(Switching::new(
                 devices[1].key.clone(),
@@ -175,6 +176,7 @@ async fn tuned(
     );
     Node::builder()
         .with_embedded_vera(EmbeddedVeraConfig {
+            transport: Default::default(),
             data_dir: directory.join("vera"),
             deployment: identity(),
             device,
@@ -195,20 +197,13 @@ async fn tuned(
 
 pub(super) fn identity() -> EmbeddedVeraDeployment {
     EmbeddedVeraDeployment {
+        sealed_bulletin: false,
         chain_id: 9_471,
         threshold: 1,
         operator_keys: vec![ACCOUNT_KEY.to_string()],
         created: now(),
         policies: Vec::new(),
         devices: Vec::new(),
-    }
-}
-
-/// [`identity`] with `devices` as the devices its genesis lists.
-pub(super) fn listing(devices: &[&DeviceKey]) -> EmbeddedVeraDeployment {
-    EmbeddedVeraDeployment {
-        devices: devices.iter().map(|key| key.public_key()).collect(),
-        ..identity()
     }
 }
 
@@ -319,9 +314,10 @@ fn a_backup_settles_a_forwarded_registration_without_taking_over() {
         let active_dir = tempfile::tempdir().unwrap();
         let backup_dir = tempfile::tempdir().unwrap();
         let mut pairing = pair();
-        let deployment = listing(&[&pairing[0].key, &pairing[1].key])
-            .deal(PICKED)
-            .expect("deployment");
+        let deployment = super::home::deal(&[
+            (&pairing[0].key, active_dir.path()),
+            (&pairing[1].key, backup_dir.path()),
+        ]);
         let [active_node, backup_node] = paired_devices(
             [active_dir.path(), backup_dir.path()],
             &mut pairing,
@@ -367,9 +363,10 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let mut pairing = pair();
-        let deployment: SoloDeployment = listing(&[&pairing[0].key, &pairing[1].key])
-            .deal(PICKED)
-            .expect("deployment");
+        let deployment = super::home::deal(&[
+            (&pairing[0].key, directories[0].path()),
+            (&pairing[1].key, directories[1].path()),
+        ]);
         let [laptop, phone] = paired_devices(
             [directories[0].path(), directories[1].path()],
             &mut pairing,
@@ -385,8 +382,8 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
             assert!(!vera.join("validator.key").exists() && !vera.join("secrets.json").exists());
         }
         assert_eq!(
-            vera(&phone).consensus_key(),
-            vera(&laptop).consensus_key(),
+            vera(&phone).genesis_id(),
+            vera(&laptop).genesis_id(),
             "both devices verify against the one deployment"
         );
 
@@ -418,10 +415,6 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
         })
         .await;
         assert!(!reads_doc(&phone, &stranger, &policy, &first).await);
-        assert!(
-            vera(&phone).export().await.is_err(),
-            "a backup holds no keys"
-        );
 
         // The laptop hands over to the phone and follows it. The handover
         // holds the laptop's proposals, so the registration of a document
@@ -443,7 +436,7 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
                 })
                 .await;
                 vera(&phone)
-                    .take_over(deployment.keys().clone(), certificate.clone())
+                    .take_over(certificate.clone())
                     .await
                     .expect("take-over");
                 vera(&laptop).follow(certificate).await.expect("follow")
@@ -530,10 +523,7 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
         let change = until_settled(|| vera(&laptop).takeover_change()).await;
         assert_eq!(change.term, 2);
         let alone = approved_by(change, &[&laptop]).await;
-        match laptop
-            .take_over_embedded_vera(deployment.keys().clone(), alone)
-            .await
-        {
+        match laptop.take_over_embedded_vera(alone).await {
             Err(defra_node::Error::EmbeddedVera(Error::Host(error))) => {
                 assert!(
                     matches!(
@@ -550,7 +540,7 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
             other => panic!("one device approved the take-over by itself: {other:?}"),
         }
         laptop
-            .take_over_embedded_vera(deployment.keys().clone(), certify(change))
+            .take_over_embedded_vera(certify(change))
             .await
             .expect("take-over after the phone stopped");
         assert_eq!(vera(&laptop).term().await.unwrap(), 2);
