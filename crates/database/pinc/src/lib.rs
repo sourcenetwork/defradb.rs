@@ -46,10 +46,10 @@
     expect(dead_code, reason = "the native endpoint is the only caller so far")
 )]
 
-// The transport-independent core: what a carrier drives. Public so a browser
-// carrier reaches the same code the native endpoint does.
-pub mod addr;
-pub mod admission;
+// The transport-independent core: what a carrier drives. Public items are
+// re-exported below; the modules themselves stay inside the crate.
+pub(crate) mod addr;
+pub(crate) mod admission;
 pub mod command;
 pub mod config;
 pub mod directory;
@@ -57,13 +57,13 @@ pub mod disconnect_gate;
 pub mod error;
 pub mod fetch_stats;
 pub mod identity;
-pub mod inbound_budget;
+pub(crate) mod inbound_budget;
 pub mod protocol_stream;
 pub mod reply_table;
 pub mod services;
 pub mod stream_protocols;
 pub mod token;
-pub mod wire;
+pub(crate) mod wire;
 
 // The endpoint, the hub and the paths that own pinc state: native only, they
 // run on a nuclei UDP socket.
