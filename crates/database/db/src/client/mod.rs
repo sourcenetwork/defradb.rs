@@ -76,6 +76,29 @@ pub trait Client: MaybeSendSync {
         context: &RequestContext,
     ) -> crate::Result<crate::backup::BackupUpload>;
 
+    /// Backs the node's store up into its backup directory
+    /// (`defra.backup.store.create`), and describes the backup, or names it
+    /// when its description cannot be read.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn create_store_backup(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<crate::backup::ListedStoreBackup>;
+
+    /// Every backup in the node's backup directory, oldest first
+    /// (`defra.backup.store.list`).
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn list_store_backups(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<Vec<crate::backup::ListedStoreBackup>>;
+
+    /// Deletes every backup in the node's backup directory but the `keep`
+    /// newest (`defra.backup.store.purge`).
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn purge_store_backups(&self, context: &RequestContext, keep: usize)
+        -> crate::Result<()>;
+
     /// Go's `PrintDump`: every key and value of the store, one line each.
     async fn print_dump(&self, context: &RequestContext) -> crate::Result<Vec<String>>;
 

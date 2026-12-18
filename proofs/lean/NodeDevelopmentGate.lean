@@ -3,9 +3,10 @@ The story: a node is started in development mode or not, with or without a
 purge handler registered, and callers ask it for the operations only a
 development node serves: a dump, a store purge, a lens whose module is read
 from a file on the node's disk, and a purge of node access control (NAC); and
-a backup export or import on a node with NAC off (with NAC on, they need the
-`backup-export` or `backup-import` permission instead, and the core does not
-ask for development mode: `BackupAccess.tla`). They come in through the embedded node, the HTTP
+a backup export or import, or a store backup, on a node with NAC off (with
+NAC on, they need the `backup-export`, `backup-import` or `backup-store`
+permission instead, and the core does not ask for development mode:
+`BackupAccess.tla`). They come in through the embedded node, the HTTP
 API, the CLI (which may carry a `--development` flag of its own) or FFI.
 Each way in forwards the request to the database, which makes one check
 against the node's own option; a purge also needs the handler.
@@ -46,6 +47,9 @@ inductive Operation where
   | backupExport
   -- `BackupImport`
   | backupImport
+  -- `BackupStore`: creating, listing or purging store backups, asked only
+  -- when NAC is off
+  | backupStore
   -- `LensFilePath`: a lens module read from a file on the node's disk
   | lensFilePath
   deriving DecidableEq

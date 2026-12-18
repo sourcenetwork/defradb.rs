@@ -510,7 +510,7 @@ impl Op for NewNode {
                 "configWarnings": start.ignored_keys.clone(),
             })
         });
-        let spec = NodeSpec {
+        let mut spec = NodeSpec {
             local_links,
             network: self.spec_network(&start),
             store_tuning: store.0,
@@ -602,6 +602,7 @@ impl Op for NewNode {
                 .map(|collection| Arc::new(crate::merge_hold::MergeHold::new(collection.0))),
             ..Default::default()
         };
+        spec.backups = Self::backup_directory(state.client_type(), &spec)?;
         Self::check_own_process_node(state.client_type(), &spec)?;
         state.check_p2p_peers(self.common.node(), &spec)?;
         state.try_start_node(self.common.node(), spec)?;
@@ -1175,6 +1176,22 @@ impl NewNode {
     /// Under go-http a node with a Rust node's options is a Rust node in this
     /// process ([`NodeSpec::needs_rust_node`]), which a test cannot kill, so
     /// it cannot also ask for a process of its own.
+    /// A backup directory of the harness's for a node it keeps on disk and
+    /// builds in this process; none for a node in a process of its own, which
+    /// backs up where its own config says.
+    fn backup_directory(
+        client: ClientType,
+        spec: &NodeSpec,
+    ) -> Result<Option<Arc<tempfile::TempDir>>, Failure> {
+        if spec.dir.is_none() || !spec.built_here(client) {
+            return Ok(None);
+        }
+        let backups = tempfile::tempdir().map_err(|e| {
+            Failure::operation(format!("could not make the node's backup directory: {e}"))
+        })?;
+        Ok(Some(Arc::new(backups)))
+    }
+
     fn check_own_process_node(client: ClientType, spec: &NodeSpec) -> Result<(), Failure> {
         if spec.own_process && client == ClientType::GoHttp && spec.needs_rust_node() {
             return Err(Failure::unsupported(format!(
@@ -1263,6 +1280,34 @@ impl Action for NewNode {
 mod tests {
     use super::*;
     use crate::scenario::FailureKind;
+
+    /// Only a node on disk the harness builds here gets its backup
+    /// directory: a process node would never be told of it.
+    #[test]
+    fn only_a_node_built_here_gets_the_harness_backup_directory() {
+        let dir = Some(Arc::new(tempfile::tempdir().unwrap()));
+        let here = NodeSpec {
+            dir: dir.clone(),
+            ..Default::default()
+        };
+        let process = NodeSpec {
+            dir: dir.clone(),
+            process: Some(ProcessBinary::Rust),
+            ..Default::default()
+        };
+        let own = NodeSpec {
+            dir,
+            own_process: true,
+            ..Default::default()
+        };
+        let backups =
+            |client, spec: &NodeSpec| NewNode::backup_directory(client, spec).unwrap().is_some();
+        assert!(backups(ClientType::InProcess, &here));
+        assert!(backups(ClientType::Cli, &here));
+        assert!(!backups(ClientType::InProcess, &NodeSpec::default()));
+        assert!(!backups(ClientType::InProcess, &process));
+        assert!(!backups(ClientType::RustHttp, &own));
+    }
 
     #[test]
     fn go_http_refuses_own_process_on_a_node_it_runs_as_rust() {

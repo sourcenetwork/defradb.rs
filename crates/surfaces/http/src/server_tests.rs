@@ -605,6 +605,289 @@ fn a_backup_import_is_bound_by_the_request_timeout_between_pieces() {
     });
 }
 
+/// A store backup's create and purge take as long as the store calls for:
+/// the request timeout, which still ends any other request, leaves both out.
+#[test]
+#[mantra_macros::req_test("defra.backup.store.create")]
+fn a_store_backup_is_not_bound_by_the_request_timeout() {
+    for (uri, body) in [
+        ("/api/v1/storage/backups", &b""[..]),
+        ("/api/v0/storage/backups/purge", &br#"{"keep": 1}"#[..]),
+    ] {
+        edge::testing::paused(|edge| async move {
+            let gate = crate::mock::StoreBackupGate {
+                entered: std::sync::Arc::new(regolith::sync::Event::new()),
+                release: std::sync::Arc::new(regolith::sync::Event::new()),
+            };
+            let client = MockClient::new()
+                .without_document_acp()
+                .with_store_backup_gate(gate.clone());
+            let router = Server::with_config(
+                MockQueryExecutor::new(),
+                ServerConfig {
+                    request_timeout: 1,
+                    ..Default::default()
+                },
+                edge.clone(),
+            )
+            .with_client_arc(std::sync::Arc::new(client))
+            .router()
+            .expect("router builds");
+
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            let backup = edge
+                .spawn(router.oneshot(request))
+                .within(std::time::Duration::MAX);
+            gate.entered.wait().await;
+            assert!(
+                nuclei::time::timeout(UNTIL_IDLE, std::future::pending::<()>())
+                    .await
+                    .is_err(),
+                "a pending future never completes"
+            );
+            gate.release.set();
+            assert_eq!(
+                backup.await.unwrap().unwrap().status(),
+                StatusCode::OK,
+                "{uri}"
+            );
+        });
+    }
+}
+
+/// A store backup's request body must still arrive within the request
+/// timeout, and holds no concurrency slot while it does: a purge whose body
+/// never comes is answered as timed out, and other requests go on meanwhile.
+#[test]
+#[mantra_macros::req_test("defra.backup.store.create")]
+fn a_store_backup_body_that_never_arrives_times_out_without_a_slot() {
+    edge::testing::paused(|edge| async move {
+        let router = Server::with_config(
+            MockQueryExecutor::new(),
+            ServerConfig {
+                request_timeout: 1,
+                max_concurrent_requests: 1,
+                ..Default::default()
+            },
+            edge.clone(),
+        )
+        .with_client_arc(std::sync::Arc::new(
+            MockClient::new().without_document_acp(),
+        ))
+        .router()
+        .expect("router builds");
+
+        let entered = std::sync::Arc::new(regolith::sync::Event::new());
+        let never = std::sync::Arc::new(regolith::sync::Event::new());
+        let purge = edge
+            .spawn(router.clone().oneshot(gated_request(
+                "/api/v1/storage/backups/purge",
+                br#"{"keep": 1}"#,
+                entered.clone(),
+                never,
+            )))
+            .within(std::time::Duration::MAX);
+        entered.wait().await;
+
+        let health = nuclei::time::timeout(
+            UNTIL_IDLE,
+            router.oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/health-check")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        )
+        .await
+        .expect("the purge holds no slot")
+        .unwrap();
+        assert_eq!(health.status(), StatusCode::OK, "the purge holds no slot");
+        let answered = nuclei::time::timeout(UNTIL_IDLE, purge)
+            .await
+            .expect("the body's deadline passes before the bound");
+        assert_eq!(
+            answered.unwrap().unwrap().status(),
+            StatusCode::REQUEST_TIMEOUT
+        );
+    });
+}
+
+/// A store backup is the node's, never a transaction's: a create, list or
+/// purge naming a transaction is refused before the client is asked, so no
+/// backup is made, listed or purged.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.backup.store.create")]
+async fn a_store_backup_naming_a_transaction_is_refused() {
+    let client = std::sync::Arc::new(MockClient::new().without_document_acp());
+    let router = Server::with_config(
+        MockQueryExecutor::new(),
+        ServerConfig::default(),
+        edge::testing::edge(),
+    )
+    .with_client_arc(client.clone())
+    .router()
+    .expect("router builds");
+
+    for (method, uri, body) in [
+        (Method::POST, "/api/v0/storage/backups", ""),
+        (Method::GET, "/api/v0/storage/backups", ""),
+        (
+            Method::POST,
+            "/api/v0/storage/backups/purge",
+            r#"{"keep": 0}"#,
+        ),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method.clone())
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .header("x-defradb-tx", "1")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+        let answered: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            answered,
+            serde_json::json!({ "error": "store backups do not run in a transaction" }),
+            "{method} {uri}"
+        );
+    }
+    for operation in [
+        "create_store_backup",
+        "list_store_backups",
+        "purge_store_backups",
+    ] {
+        assert!(client.calls_to(operation).is_empty(), "{operation}");
+    }
+}
+
+/// A store backup's create reads no body, so none is read for it ahead of
+/// authentication: one whose body never arrives is still served, past the
+/// request timeout.
+#[test]
+#[mantra_macros::req_test("defra.backup.store.create")]
+fn a_store_backup_create_reads_no_body() {
+    edge::testing::paused(|edge| async move {
+        let client = std::sync::Arc::new(MockClient::new().without_document_acp());
+        let router = Server::with_config(
+            MockQueryExecutor::new(),
+            ServerConfig {
+                request_timeout: 1,
+                ..Default::default()
+            },
+            edge.clone(),
+        )
+        .with_client_arc(client.clone())
+        .router()
+        .expect("router builds");
+
+        let entered = std::sync::Arc::new(regolith::sync::Event::new());
+        let never = std::sync::Arc::new(regolith::sync::Event::new());
+        let create = edge
+            .spawn(router.oneshot(gated_request(
+                "/api/v1/storage/backups",
+                b"",
+                entered,
+                never,
+            )))
+            .within(std::time::Duration::MAX);
+        let answered = nuclei::time::timeout(UNTIL_IDLE, create)
+            .await
+            .expect("the create is answered before the bound");
+        assert_eq!(answered.unwrap().unwrap().status(), StatusCode::OK);
+        assert_eq!(client.calls_to("create_store_backup").len(), 1);
+    });
+}
+
+/// A purge's body is read ahead of authentication, so it holds at most a
+/// small, fixed number of bytes even when the node sets no body limit: a
+/// larger one is refused as too large and purges nothing.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.backup.store.purge")]
+async fn a_purge_body_past_its_cap_is_refused_before_it_is_read() {
+    let client = std::sync::Arc::new(MockClient::new().without_document_acp());
+    let router = Server::with_config(
+        MockQueryExecutor::new(),
+        ServerConfig {
+            request_timeout: 30,
+            max_body_size: 0,
+            ..Default::default()
+        },
+        edge::testing::edge(),
+    )
+    .with_client_arc(client.clone())
+    .router()
+    .expect("router builds");
+
+    let padded = format!("{{\"keep\": 1{}}}", " ".repeat(2048));
+    let response = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/storage/backups/purge")
+                .header("content-type", "application/json")
+                .body(Body::from(padded))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(client.calls_to("purge_store_backups").is_empty());
+}
+
+/// The purge body's cap holds with no request timeout too: an 8 MiB body
+/// on a node with neither a timeout nor a body limit is refused as too
+/// large before authentication, and purges nothing.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.backup.store.purge")]
+async fn a_purge_body_past_its_cap_is_refused_with_no_request_timeout() {
+    let client = std::sync::Arc::new(MockClient::new().without_document_acp());
+    let router = Server::with_config(
+        MockQueryExecutor::new(),
+        ServerConfig {
+            request_timeout: 0,
+            max_body_size: 0,
+            ..Default::default()
+        },
+        edge::testing::edge(),
+    )
+    .with_client_arc(client.clone())
+    .router()
+    .expect("router builds");
+
+    let padded = format!("{{\"keep\": 1{}}}", " ".repeat(8 << 20));
+    let response = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/storage/backups/purge")
+                .header("content-type", "application/json")
+                .body(Body::from(padded))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(client.calls_to("purge_store_backups").is_empty());
+}
+
 async fn post_json(client: MockClient, uri: &str, body: &'static str) -> (StatusCode, String) {
     let response = Server::with_config(
         MockQueryExecutor::new(),

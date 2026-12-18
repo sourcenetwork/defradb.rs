@@ -30,6 +30,9 @@ pub struct NodeSpec {
     /// The node's data stays here across a restart; `None` keeps it in
     /// memory, where a restart is a no-op, as in Go's harness.
     pub dir: Option<Arc<TempDir>>,
+    /// The node's store backup directory, beside a store on disk
+    /// (`defra.backup.store`).
+    pub backups: Option<Arc<TempDir>>,
     /// The P2P addresses a restarted node listens on again.
     pub listen: Vec<String>,
     /// A stopped Go node's `listen` ports, held so nothing else binds them
@@ -287,6 +290,17 @@ impl Started {
 }
 
 impl NodeSpec {
+    /// Whether [`TestNode::try_start`] builds the node in this process,
+    /// where the harness's backup directory reaches it. A node in a process
+    /// of its own keeps its store and its backups where its own config puts
+    /// them, under its rootdir.
+    pub fn built_here(&self, client_type: ClientType) -> bool {
+        self.stream.is_none()
+            && self.process.is_none()
+            && !(self.own_process && matches!(client_type, ClientType::RustHttp | ClientType::Cli))
+            && (client_type != ClientType::GoHttp || self.needs_rust_node())
+    }
+
     /// Admission limits, replay pacing, a loaded Go config, a refused-reads
     /// hook, a write validator, a replication filter, a Badger datastore, a
     /// relaying hub, a pinc bind, bootstrap peers and an inbound allowlist are
@@ -684,6 +698,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     let mut builder = Node::builder();
     if let Some(dir) = &spec.dir {
         builder = builder.data_path(dir.path());
+    }
+    if let Some(backups) = &spec.backups {
+        builder = builder.with_backup_dir(backups.path());
     }
     if let Some(fault) = &spec.fault {
         let mut options = storage::RegolithStoreOptions::default();
