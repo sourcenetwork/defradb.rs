@@ -21,6 +21,7 @@ inductive Kind where -- The destination column decides whether quoted text can c
   | numeric -- An integer column needs a signed 64-bit value.
   | floating (parse : FloatParser) -- Both float column types use the same finite number conversion.
   | text -- Keep quoted text as text; a numeric token becomes quoted text.
+  | bool -- Only unsigned, case-insensitive true and false lose their quotes.
   | other -- Without a hint, a numeric token stays numeric and quoted text stays quoted.
 
 inductive Literal where -- Keep the original spelling until we know the column type.
@@ -65,7 +66,11 @@ def render (kind : Kind) (ops : List Op) : Literal → Option String -- Failure 
     | .text => some ("\"" ++ numberValue (signs ops) n ++ "\"") -- A text column quotes the number.
     | _ => some (numberValue (signs ops) n) -- Otherwise keep it bare.
   | .quotedNumber text => -- Do not assume that quoted text will parse.
-    match kind with -- Only numeric columns can remove the quotes.
+    match kind with -- Only numeric and Boolean columns can remove the quotes.
+    | .bool => -- Rust's ASCII comparison accepts either case without trimming.
+      if (signs ops).hasSign then none else -- A sign never applies to Boolean text.
+      let lower := text.toLower -- Recognize the two Boolean spellings.
+      if lower == "true" || lower == "false" then some lower else some ("\"" ++ text ++ "\"") -- Keep other text.
     | .numeric => (parseInteger text).bind (checkedInteger (signs ops).negative) -- Parse even with no outer sign.
     | .floating parse => (parse text).map fun f => -- Use only the finite, formatted value.
       if f.negative != (signs ops).negative then "-" ++ f.magnitude else f.magnitude -- Two negatives cancel.
@@ -90,6 +95,15 @@ theorem cast_preserves (kind : Kind) (ops : List Op) (v : Literal) : -- Try ever
 theorem reject_non_number (kind : Kind) (ops : List Op) (s : Option Bool) : -- Pick either Boolean or null.
     render kind (.plus :: ops) (.other s) = none ∧ render kind (.minus :: ops) (.other s) = none := by -- Either sign fails.
   simp [render, signs] -- Both signs set the flag checked on non-numbers.
+
+theorem signed_boolean_text (ops : List Op) (text : String) : -- Even cancelling signs make a Boolean operand invalid.
+    render .bool (.plus :: ops) (.quotedNumber text) = none ∧ -- A plus still requires a number.
+    render .bool (.minus :: ops) (.quotedNumber text) = none := by -- So does a minus.
+  simp [render, signs] -- Neither sign can reach the text fallback.
+
+example : render .bool [] (.quotedNumber "TRUE") = some "true" ∧ -- Strip quotes only from Boolean words.
+    render .bool [] (.quotedNumber "FaLsE") = some "false" ∧ -- Mixed case is valid.
+    render .bool [] (.quotedNumber "Alice") = some "\"Alice\"" := by decide +kernel -- Preserve the original spelling.
 
 -- A text column casts the numeric value after the sign applies, so an explicit plus drops.
 theorem text_plus (n : String) : -- No leading plus in the stored text.
