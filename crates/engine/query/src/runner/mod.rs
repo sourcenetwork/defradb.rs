@@ -21,6 +21,7 @@
 //! - `commits`: Commits query handling
 
 mod arrivals;
+pub(crate) mod atomic;
 mod chunk_access;
 mod commits;
 mod commits_height;
