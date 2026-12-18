@@ -154,7 +154,8 @@ pub struct SyncConfig {
 
     /// Maximum completion events (fetch completions, replies, peer lifecycle)
     /// handled at once by the event dispatcher. Values below 1 are normalized
-    /// to 1.
+    /// to 1, values above `regolith::sync::Semaphore::MAX_PERMITS`
+    /// (`usize::MAX >> 6`) to that limit.
     pub max_active_completions: usize,
 
     /// Maximum document IDs accepted in a single DocSync request.
