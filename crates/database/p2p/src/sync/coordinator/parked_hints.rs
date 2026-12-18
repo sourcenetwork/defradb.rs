@@ -281,7 +281,9 @@ impl ParkedHeadHints {
     }
 
     pub(super) fn record_replayed(&self, count: u64) {
-        self.inner.replayed_total.fetch_add(count, Ordering::Relaxed);
+        self.inner
+            .replayed_total
+            .fetch_add(count, Ordering::Relaxed);
     }
 
     pub(super) fn parked_total(&self) -> u64 {

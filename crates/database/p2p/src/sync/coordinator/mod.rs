@@ -56,9 +56,9 @@ mod fetch_logs;
 mod fetch_slots;
 pub(crate) mod haves;
 mod merge_state;
-pub(crate) mod parked_hints;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod network_tests;
+pub(crate) mod parked_hints;
 mod peer_details;
 pub(crate) mod provider_health;
 mod push_worker;
@@ -1178,7 +1178,6 @@ pub(super) struct SyncAccessState {
     pub(super) parked_hints: parked_hints::ParkedHeadHints,
 }
 
-
 /// A set of document IDs.
 pub type FollowedDocuments = kovan_map::HopscotchMap<String, (), rapidhash::fast::RandomState>;
 
@@ -1242,8 +1241,7 @@ where
     /// KMS pubsub transport. Set by the embedded-node layer when a transport
     /// that supports raw gossip is in use. Left empty otherwise.
     #[cfg(feature = "kms")]
-    pub(super) kms_transport:
-        Arc<regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>>,
+    pub(super) kms_transport: Arc<regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>>,
 }
 
 impl<B, T> Clone for SyncCoordinator<B, T>

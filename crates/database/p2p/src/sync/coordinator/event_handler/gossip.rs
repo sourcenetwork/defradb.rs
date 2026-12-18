@@ -164,19 +164,13 @@ where
         already_counted: bool,
     ) {
         if already_counted {
-            self.access.parked_hints.repark(
-                origin.clone(),
-                propagation_source,
-                message,
-                topic,
-            );
+            self.access
+                .parked_hints
+                .repark(origin.clone(), propagation_source, message, topic);
         } else {
-            self.access.parked_hints.park(
-                origin.clone(),
-                propagation_source,
-                message,
-                topic,
-            );
+            self.access
+                .parked_hints
+                .park(origin.clone(), propagation_source, message, topic);
         }
         if self.access.peer_state.is_connected(&origin) {
             self.spawn_parked_hint_replay(PeerId::new(origin));
@@ -258,13 +252,7 @@ where
             match self.authorize_gossip_hint(&propagation_source, &message, &topic) {
                 Ok(GossipHintAuthorization::Recovery(recovery_source)) => recovery_source,
                 Ok(GossipHintAuthorization::UnroutableOrigin(origin)) => {
-                    self.park_gossip_hint(
-                        origin,
-                        propagation_source,
-                        message,
-                        topic,
-                        false,
-                    );
+                    self.park_gossip_hint(origin, propagation_source, message, topic, false);
                     return;
                 }
                 _ => return,

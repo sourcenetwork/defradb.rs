@@ -1214,10 +1214,7 @@ mod tests {
             result.is_ok(),
             "an unroutable origin's hint is parked, not refused: {result:?}"
         );
-        assert_eq!(
-            coordinator.sync_status().await.gossip_hints_parked_total,
-            1
-        );
+        assert_eq!(coordinator.sync_status().await.gossip_hints_parked_total, 1);
         assert!(events.try_recv().is_err());
         assert!(pending_store.load_all().await.unwrap().is_empty());
     }
@@ -1276,10 +1273,7 @@ mod tests {
             pending_store.load_all().await.unwrap().is_empty(),
             "no durable fetch obligation may be bound to an unreachable origin"
         );
-        assert_eq!(
-            coordinator.sync_status().await.gossip_hints_parked_total,
-            1
-        );
+        assert_eq!(coordinator.sync_status().await.gossip_hints_parked_total, 1);
 
         // The origin connects: the parked hint is replayed through the normal
         // gossip path and becomes an ordinary durable recovery obligation.
@@ -1545,9 +1539,7 @@ mod tests {
         // The connect handler runs and drains an empty table before the
         // gossip task gets to park.
         coordinator
-            .handle_transport_event(TransportEvent::PeerConnected(PeerId::new(
-                origin.clone(),
-            )))
+            .handle_transport_event(TransportEvent::PeerConnected(PeerId::new(origin.clone())))
             .await
             .expect("peer connected handled");
         coordinator.park_gossip_hint(
@@ -1765,10 +1757,7 @@ mod tests {
             )
             .await
             .expect("valid hint parked");
-        assert_eq!(
-            coordinator.sync_status().await.gossip_hints_parked_total,
-            1
-        );
+        assert_eq!(coordinator.sync_status().await.gossip_hints_parked_total, 1);
 
         let mut malformed = make_broadcast("doc123", root_cid, root_block, "collection1");
         malformed.cid = Bytes::from_static(&[0xff, 0xff, 0xff]);
