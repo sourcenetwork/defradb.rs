@@ -194,6 +194,30 @@ impl DB {
         }
     }
 
+    /// True when none of `actions`' collection is still owned by their
+    /// durable batch. Retirement deletes the owner key so a replacement can
+    /// start; recovery must acknowledge the old batch without treating its
+    /// missing action record as an unattempted commit.
+    async fn view_batch_is_retired(&self, actions: &[ActionExecutionLease]) -> Result<bool> {
+        let Some(batch) = actions.first().and_then(|action| action.view_batch) else {
+            return Ok(false);
+        };
+        let txn = self.new_txn(true).await?;
+        let systemstore = txn.systemstore()?;
+        let mut owned = false;
+        for action in actions {
+            if action.view_batch == Some(batch)
+                && batch_owns_action(&systemstore, action.collection_id(), batch).await?
+            {
+                owned = true;
+                break;
+            }
+        }
+        drop(systemstore);
+        txn.discard()?;
+        Ok(!owned)
+    }
+
     async fn restore_completed_view_actions(
         &self,
         actions: &[ActionExecutionLease],

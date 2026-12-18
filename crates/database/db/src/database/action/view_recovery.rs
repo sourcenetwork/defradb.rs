@@ -411,11 +411,16 @@ impl DB {
                             retired = true;
                         }
                     }
-                    let parked = if park_cleanup {
-                        batch.cleanup.parked_cause()
-                    } else {
-                        None
-                    };
+                    // A batch whose view was retired or replaced no longer
+                    // owns the collection's action keys. Its ACP cleanup, if
+                    // any, must still be parked even if reconciliation found
+                    // no live action record to fail.
+                    let parked =
+                        if park_cleanup || (retired && batch.cleanup.parked_cause().is_some()) {
+                            batch.cleanup.parked_cause()
+                        } else {
+                            None
+                        };
                     if parked.is_some() {
                         system
                             .set(&cleanup_key(id), &encode(&batch.cleanup)?)
@@ -700,6 +705,144 @@ mod tests {
         async fn close(&self) -> KvResult<()> {
             self.inner.close().await
         }
+    }
+
+    /// Retiring a view deletes its batch's owner key so a replacement can
+    /// start. Recovery of that old batch must acknowledge only itself, leaving
+    /// the replacement's action record and owner key alone, while parking the
+    /// old batch's ACP cleanup evidence.
+    #[test]
+    fn a_retired_batch_keeps_a_replacements_action_and_parks_its_cleanup() {
+        workers::block_on(async {
+            let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+            let txn = db.new_txn(false).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            db.ensure_persisted_collection_short_id(&system, "view-1")
+                .await
+                .unwrap();
+            drop(system);
+            txn.commit().await.unwrap();
+
+            let replacement = db
+                .register_action("view-1", Action::REFRESH_DATASTORE)
+                .await
+                .unwrap();
+            drop(replacement);
+
+            let old_batch = 7u64;
+            let replacement_batch = 9u64;
+            let txn = db.new_txn(false).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            system
+                .set(&owner_key("view-1"), &replacement_batch.to_be_bytes())
+                .await
+                .unwrap();
+            let cleanup = serde_json::json!({
+                "AwaitingAuthority": {
+                    "creator": "did:key:z6Mkview",
+                    "objects": [{
+                        "policy_id": "remote-policy",
+                        "resource": "users",
+                        "object_id": "view-1",
+                    }],
+                    "receipts": [],
+                }
+            });
+            let attempt = serde_json::json!({
+                "ids": ["view-1"],
+                "phase": "Attempted",
+                "cleanup": cleanup,
+            });
+            system
+                .set(
+                    &batch_key(old_batch),
+                    &serde_json::to_vec(&attempt).unwrap(),
+                )
+                .await
+                .unwrap();
+            drop(system);
+            txn.commit().await.unwrap();
+
+            // The replacement's record stays untouched, while the old retired
+            // batch is acknowledged and its cleanup evidence is parked.
+            db.resume_view_actions().await.unwrap();
+
+            let actions = db.list_actions().await.unwrap();
+            assert_eq!(actions.len(), 1, "{actions:?}");
+            assert_eq!(actions[0].status, crate::ActionStatus::IN_PROGRESS);
+            let txn = db.new_txn(true).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            assert_eq!(
+                system.get(&owner_key("view-1")).await.unwrap().as_deref(),
+                Some(&replacement_batch.to_be_bytes()[..])
+            );
+            assert!(system.get(&batch_key(old_batch)).await.unwrap().is_none());
+            assert!(
+                system.get(&cleanup_key(old_batch)).await.unwrap().is_some(),
+                "old batch cleanup evidence must be parked"
+            );
+            drop(system);
+            txn.discard().unwrap();
+        })
+        .unwrap();
+    }
+
+    /// Recovery of a retired batch whose attempt never began must not be
+    /// mistaken for an unattempted commit of the replacement's live record.
+    #[test]
+    fn a_retired_unattempted_batch_acknowledges_under_a_replacement_record() {
+        workers::block_on(async {
+            let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+            let txn = db.new_txn(false).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            db.ensure_persisted_collection_short_id(&system, "view-1")
+                .await
+                .unwrap();
+            drop(system);
+            txn.commit().await.unwrap();
+
+            let replacement = db
+                .register_action("view-1", Action::REFRESH_DATASTORE)
+                .await
+                .unwrap();
+            drop(replacement);
+
+            let old_batch = 11u64;
+            let replacement_batch = 12u64;
+            let txn = db.new_txn(false).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            system
+                .set(&owner_key("view-1"), &replacement_batch.to_be_bytes())
+                .await
+                .unwrap();
+            let batch = serde_json::json!({
+                "ids": ["view-1"],
+                "phase": "NoAttempt",
+                "cleanup": "None",
+            });
+            system
+                .set(&batch_key(old_batch), &serde_json::to_vec(&batch).unwrap())
+                .await
+                .unwrap();
+            drop(system);
+            txn.commit().await.unwrap();
+
+            db.resume_view_actions().await.unwrap();
+
+            let actions = db.list_actions().await.unwrap();
+            assert_eq!(actions.len(), 1, "{actions:?}");
+            assert_eq!(actions[0].status, crate::ActionStatus::IN_PROGRESS);
+            let txn = db.new_txn(true).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            assert_eq!(
+                system.get(&owner_key("view-1")).await.unwrap().as_deref(),
+                Some(&replacement_batch.to_be_bytes()[..])
+            );
+            assert!(system.get(&batch_key(old_batch)).await.unwrap().is_none());
+            drop(system);
+            txn.discard().unwrap();
+        })
+        .unwrap();
     }
 
     /// A live owner appearing after recovery resumed its unowned claims keeps

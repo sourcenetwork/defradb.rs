@@ -188,7 +188,7 @@ impl crate::database::DB {
                         )
                         .await?;
                     }
-                    db.refresh_views_with_txn(txn, &options, &actions, db.lens_store().clone())
+                    db.refresh_views_with_txn(txn, &targets, &actions, db.lens_store().clone())
                         .await?;
                     for action in actions.iter() {
                         db.stage_action_completion(&txn.systemstore()?, action)
@@ -551,7 +551,13 @@ impl crate::database::DB {
         let registered = crate::collection::ops::registered_collection_names(&systemstore).await?;
         let modified_collections: Vec<CollectionVersion> = collections
             .iter()
-            .filter(|col| col.is_active)
+            .filter(|col| {
+                col.is_active
+                    && (registered
+                        .get(&col.name)
+                        .is_some_and(|id| id == &col.version_id)
+                        || registered.values().any(|id| id == &col.version_id))
+            })
             .cloned()
             .map(|mut col| {
                 if col.name == collection.name {
