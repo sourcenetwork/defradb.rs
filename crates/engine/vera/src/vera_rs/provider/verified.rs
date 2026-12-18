@@ -145,7 +145,7 @@ impl Startup for WallStartup<'_> {
 
 /// Runs the startup race over `startup`: a header from the stream, or the
 /// local witness succeeding after missed challenges (`proofs/tla/StartupState.tla`,
-/// MissWait, Approve, StreamFails).
+/// Challenge, Reject, Sleep, Accept, StreamState and Timeout).
 async fn initial_state_with<S: Startup>(
     startup: &S,
     followed: bool,

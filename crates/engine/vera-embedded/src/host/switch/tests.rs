@@ -146,3 +146,32 @@ async fn a_committed_switch_survives_unreadable_terms() {
     assert!(host.link.rpc().is_none());
     host.stop().await.unwrap();
 }
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_home_terms")]
+async fn unreadable_terms_do_not_replace_a_switch_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = super::HostedNode::start(crate::host::tests::config(directory.path()), &edge)
+        .await
+        .unwrap();
+    let holders = directory.path().join("term-holders.json");
+    std::fs::write(&holders, b"{").unwrap();
+    let error = host
+        .switch(HostDevice::clone, change(1), (), |(), _| {
+            Box::pin(async { Err::<(), _>(vera_node::EmbedError::Interrupted) })
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        super::HostError::Switch {
+            source: vera_node::EmbedError::Interrupted,
+            running: true,
+        }
+    ));
+    assert!(host.link.rpc().is_none());
+    assert!(host.home_trust().is_err());
+    std::fs::remove_file(holders).unwrap();
+    host.stop().await.unwrap();
+}

@@ -5,12 +5,12 @@ pub(super) const CRATES: &str = "vera, vera-embedded";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Vera 0.3 integration",
-        name: "INV_Receipt / INV_Bound",
+        name: "INV_Outcome / INV_Bound",
         axis: Tla,
         anchor: "crates/engine/vera-embedded/src/host/switch.rs HostedNode::switch, Settling::settle",
         model_ref: "MC_CommittedSwitch_{Green,Red_Receipt,Red_Bound}.cfg",
         tiers: &[Behavioral],
-        bound_by: "crates/engine/vera-embedded/src/host/switch/tests.rs a_committed_switch_survives_unreadable_terms",
+        bound_by: "crates/engine/vera-embedded/src/host/switch/tests.rs a_committed_switch_survives_unreadable_terms, unreadable_terms_do_not_replace_a_switch_error",
     },
     Property {
         family: "Vera 0.3 integration",
@@ -35,17 +35,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_HealthyStarts / INV_FailsOnlyAtDeadline",
         axis: Tla,
         anchor: "crates/engine/vera/src/vera_rs/provider/verified.rs initial_state, initial_state_with, Startup, STARTUP_PAUSE_CAP; crates/engine/vera/src/vera_rs/provider.rs VeraRsProvider::connect; crates/building-blocks/inputs/src/retry.rs Jitter::pause",
-        model_ref: "MC_StartupState_{Green,Red_NoRetry,Red_Uncapped}.cfg",
+        model_ref: "MC_StartupState_{Green,Green_Stream,Red_NoRetry,Red_Uncapped}.cfg",
         tiers: &[Behavioral],
         bound_by: "crates/engine/vera/src/vera_rs/provider/verified/tests.rs missed_startup_challenges_back_off_and_the_local_witness_ends_the_race, a_stream_header_ends_the_startup_race_while_the_witness_waits, a_non_followed_startup_waits_for_the_stream_alone",
     },
     Property {
         family: "Vera 0.3 integration",
-        name: "hybrid_preserves_pending / own_hybrid_is_pending / publication_never_regresses / accepted_is_published / refresh_keeps_height / unknown_terms_refused / committed_survives_unreadable",
+        name: "hybrid_preserves_pending / own_hybrid_is_pending / publication_never_regresses / accepted_is_published / refresh_keeps_height / unknown_terms_refused",
         axis: Lean,
-        anchor: "crates/engine/vera/src/vera_rs/provider/create_policy.rs pending_policy_create; crates/engine/vera-embedded/src/host/finality.rs HomeFinality::refresh_terms, HomeFinality::with_schedule; crates/engine/vera-embedded/src/host/switch.rs HostedNode::switch; crates/engine/vera/src/vera_rs/provider/verified.rs WallPace::fresh",
+        anchor: "crates/engine/vera/src/vera_rs/provider/create_policy.rs pending_policy_create; crates/engine/vera-embedded/src/host/finality.rs HomeFinality::refresh_terms, HomeFinality::with_schedule; crates/engine/vera/src/vera_rs/provider/verified.rs WallPace::fresh",
         model_ref: "Vera03Integration (lake build)",
         tiers: &[Behavioral],
-        bound_by: "tools/integration-test/tests/testo/acp/dac/vera03.rs a_journaled_hybrid_policy_create_is_reported_as_pending, a_home_publishes_the_term_its_takeover_accepted, an_idle_local_home_refreshes_a_current_policy_read; crates/engine/vera/src/vera_rs/provider/signer_tests.rs a_pending_hybrid_create_is_reported_for_its_policy; crates/engine/vera-embedded/src/host/switch/tests.rs a_committed_switch_survives_unreadable_terms",
+        bound_by: "tools/integration-test/tests/testo/acp/dac/vera03.rs a_journaled_hybrid_policy_create_is_reported_as_pending, a_home_publishes_the_term_its_takeover_accepted, an_idle_local_home_refreshes_a_current_policy_read; crates/engine/vera/src/vera_rs/provider/signer_tests.rs a_pending_hybrid_create_is_reported_for_its_policy",
     },
 ];

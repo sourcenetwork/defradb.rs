@@ -316,21 +316,16 @@ impl HostedNode {
         // this call lets go.
         let ended = self.unless_stopped(switch(state, node)).await;
         held.switched = matches!(ended, Bounded::Done(Ok(_)));
-        match (ended, held.settle()) {
-            (Bounded::Done(Ok(value)), publication) => {
-                if let Err(error) = publication {
-                    tracing::warn!(%error, "switch committed but accepted home terms are unavailable");
-                }
-                Ok(value)
-            }
-            (_, Err(error)) => Err(error),
-            (Bounded::Done(Err(source)), Ok(running)) => Err(HostError::Switch { source, running }),
-            (Bounded::Elapsed, Ok(running)) => Err(HostError::SwitchElapsed {
+        let running = held.settle();
+        match ended {
+            Bounded::Done(Ok(value)) => Ok(value),
+            Bounded::Done(Err(source)) => Err(HostError::Switch { source, running }),
+            Bounded::Elapsed => Err(HostError::SwitchElapsed {
                 deadline: self.start_deadline,
                 running,
             }),
-            (Bounded::Stopped, Ok(_)) => Err(HostError::NotRunning),
-            (Bounded::Runtime(error), Ok(_)) => Err(HostError::Runtime(error)),
+            Bounded::Stopped => Err(HostError::NotRunning),
+            Bounded::Runtime(error) => Err(HostError::Runtime(error)),
         }
     }
 }
@@ -377,7 +372,7 @@ impl<'held> Settling<'held> {
         }
     }
 
-    fn settle(&mut self) -> Result<bool, HostError> {
+    fn settle(&mut self) -> bool {
         self.settled = true;
         if !self.switched {
             self.switched = self.slot.node.as_ref().is_some_and(|node| {
@@ -395,11 +390,12 @@ impl<'held> Settling<'held> {
             self.bound.store(node.p2p_addr());
             if let Err(error) = self.finality.refresh_from(node) {
                 self.link.close();
-                return Err(error);
+                tracing::warn!(%error, "accepted home terms unavailable after switch settlement");
+            } else {
+                self.link.open(node, self.slot.device.is_backup());
             }
-            self.link.open(node, self.slot.device.is_backup());
         }
-        Ok(running)
+        running
     }
 }
 
@@ -420,9 +416,7 @@ impl std::ops::DerefMut for Settling<'_> {
 impl Drop for Settling<'_> {
     fn drop(&mut self) {
         if !self.settled {
-            if let Err(error) = self.settle() {
-                tracing::warn!(%error, "accepted home terms were not published after a cancelled switch");
-            }
+            self.settle();
         }
     }
 }

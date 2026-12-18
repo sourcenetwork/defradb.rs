@@ -135,6 +135,6 @@ TypeOK == /\ pc \in {"idle", "inflight", "paused", "waiting", "done", "failed"}
 \* A healthy home answers within its misses before the deadline: the startup
 \* succeeds, by the stream or the witness.
 INV_HealthyStarts == pc # "failed"
-\* A failure is the stream's deadline expiry, never an earlier give-up.
+\* Structural check: only Timeout enters failed. A failure is the stream's deadline expiry, never an earlier give-up.
 INV_FailsOnlyAtDeadline == pc = "failed" => clock >= Patience
 ====
