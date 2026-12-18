@@ -117,7 +117,7 @@ fn quoted_operands_follow_the_column_before_signs_apply() {
         ),
         (
             "n = -'-9223372036854775808'",
-            "invalid integer: -9223372036854775808",
+            "integer overflow negating -9223372036854775808",
         ),
         ("f = 'NaN'", "invalid float: NaN"),
         ("f = '1e999'", "invalid float: 1e999"),

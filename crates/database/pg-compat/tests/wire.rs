@@ -415,8 +415,9 @@ fn an_idle_connection_closes_at_once_when_the_edge_starts_closing() {
 /// it. An explicit transaction it begins is `txn`; `abandoned` says it was
 /// dropped without a COMMIT or ROLLBACK. `dispatched` holds who each request
 /// acted as and when its authorization runs out, as the query runner checks
-/// it at dispatch. Cascades run one begin, discovery, parent delete, child
-/// delete and commit.
+/// it at dispatch. Both cascades begin, discover users, delete parents,
+/// delete children and attempt commit. `CommitConflict` also looks up
+/// nested `Posts` after user discovery, before either delete.
 struct GatedExecutor {
     started: Arc<Event>,
     release: Arc<Event>,

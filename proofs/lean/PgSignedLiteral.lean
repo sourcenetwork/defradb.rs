@@ -70,7 +70,7 @@ def render (kind : Kind) (ops : List Op) : Literal → Option String -- Failure 
     | .bool => -- Rust's ASCII comparison accepts either case without trimming.
       if (signs ops).hasSign then none else -- A sign never applies to Boolean text.
       let lower := text.toLower -- Recognize the two Boolean spellings.
-      if lower == "true" || lower == "false" then some lower else some ("\"" ++ text ++ "\"") -- Keep other text.
+      if lower == "true" || lower == "false" then some lower else some ("\"" ++ text ++ "\"") -- Preserve other text, apart from JSON escaping.
     | .numeric => (parseInteger text).bind (checkedInteger (signs ops).negative) -- Parse even with no outer sign.
     | .floating parse => (parse text).map fun f => -- Use only the finite, formatted value.
       if f.negative != (signs ops).negative then "-" ++ f.magnitude else f.magnitude -- Two negatives cancel.

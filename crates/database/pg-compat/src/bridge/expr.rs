@@ -394,7 +394,9 @@ pub(crate) fn typed_graphql_value(
                         number
                     } else {
                         number.checked_neg().ok_or_else(|| {
-                            PgCompatError::UnsupportedSql(format!("invalid integer: {text}"))
+                            PgCompatError::UnsupportedSql(format!(
+                                "integer overflow negating {text}"
+                            ))
                         })?
                     };
                     Ok(number.to_string())
