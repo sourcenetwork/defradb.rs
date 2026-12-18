@@ -172,17 +172,13 @@ impl DocumentACP for NoOpDocumentAcp {
 }
 
 /// Query runner that executes GraphQL queries against storage.
-pub struct QueryRunner<F, R = NoOpTransactionRegistry>
-where
-    F: DocFetcher,
-    R: TransactionRegistry,
-{
+pub struct QueryRunner {
     /// Document fetcher for storage access (used for non-transactional queries)
-    pub(crate) fetcher: Arc<F>,
+    pub(crate) fetcher: Arc<dyn DocFetcher>,
     /// Collection provider for on-demand schema resolution
     pub(crate) collection_provider: Arc<dyn CollectionProvider>,
     /// Transaction registry for transaction lifecycle management
-    pub(crate) registry: Arc<R>,
+    pub(crate) registry: Arc<dyn TransactionRegistry>,
     /// Document mutator for mutation operations (optional)
     pub(crate) mutator: Option<Arc<dyn DocMutator>>,
     /// Collection truncator for local hard-delete mutations (optional).
@@ -258,11 +254,7 @@ type BackstopDoctor = dyn Fn(
     + Send
     + Sync;
 
-impl<F, R> Clone for QueryRunner<F, R>
-where
-    F: DocFetcher,
-    R: TransactionRegistry,
-{
+impl Clone for QueryRunner {
     fn clone(&self) -> Self {
         Self {
             fetcher: self.fetcher.clone(),
@@ -296,15 +288,15 @@ where
     }
 }
 
-impl<F> QueryRunner<F, NoOpTransactionRegistry>
-where
-    F: DocFetcher + 'static,
-{
+impl QueryRunner {
     /// Create a new query runner with the given fetcher and collections.
     ///
     /// This creates a runner without transaction support. Use `with_registry`
     /// to enable transaction support.
-    pub fn new(fetcher: F, collections: Vec<CollectionVersion>) -> Self {
+    pub fn new<F>(fetcher: F, collections: Vec<CollectionVersion>) -> Self
+    where
+        F: DocFetcher + 'static,
+    {
         Self {
             fetcher: Arc::new(fetcher),
             collection_provider: Arc::new(StaticCollectionProvider::new(collections)),
@@ -340,7 +332,10 @@ where
     ///
     /// This creates a runner without transaction support. The provider is used
     /// to resolve collections on-demand, enabling dynamic schema updates.
-    pub fn with_provider(fetcher: F, provider: Arc<dyn CollectionProvider>) -> Self {
+    pub fn with_provider<F>(fetcher: F, provider: Arc<dyn CollectionProvider>) -> Self
+    where
+        F: DocFetcher + 'static,
+    {
         Self {
             fetcher: Arc::new(fetcher),
             collection_provider: provider,
@@ -371,18 +366,16 @@ where
             context: None,
         }
     }
-}
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
     /// Create a new query runner with transaction support.
     ///
     /// This uses a static collection provider for backward compatibility.
     /// For dynamic schema updates, use `with_registry_and_provider`.
-    pub fn with_registry(fetcher: F, collections: Vec<CollectionVersion>, registry: R) -> Self {
+    pub fn with_registry<F, R>(fetcher: F, collections: Vec<CollectionVersion>, registry: R) -> Self
+    where
+        F: DocFetcher + 'static,
+        R: TransactionRegistry,
+    {
         Self {
             fetcher: Arc::new(fetcher),
             collection_provider: Arc::new(StaticCollectionProvider::new(collections)),
@@ -419,11 +412,15 @@ where
     /// This is the recommended constructor for production use. The provider resolves
     /// collections on-demand from the database, ensuring newly added schemas are
     /// immediately available for queries.
-    pub fn with_registry_and_provider(
+    pub fn with_registry_and_provider<F, R>(
         fetcher: F,
         provider: Arc<dyn CollectionProvider>,
         registry: R,
-    ) -> Self {
+    ) -> Self
+    where
+        F: DocFetcher + 'static,
+        R: TransactionRegistry,
+    {
         Self {
             fetcher: Arc::new(fetcher),
             collection_provider: provider,
@@ -459,11 +456,15 @@ where
     ///
     /// Use this when you need to share the registry with other components
     /// (e.g., for transaction-aware migration configuration).
-    pub fn with_arc_registry_and_provider(
+    pub fn with_arc_registry_and_provider<F, R>(
         fetcher: F,
         provider: Arc<dyn CollectionProvider>,
         registry: Arc<R>,
-    ) -> Self {
+    ) -> Self
+    where
+        F: DocFetcher + 'static,
+        R: TransactionRegistry,
+    {
         Self {
             fetcher: Arc::new(fetcher),
             collection_provider: provider,

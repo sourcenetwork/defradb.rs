@@ -8,16 +8,14 @@ use serde_json::{Map, Value as JsonValue};
 use std::sync::Arc;
 use web_time::Instant;
 
+use super::plan_drive;
+use super::QueryRunner;
 use crate::error::{QueryError, Result};
 use crate::mapper::{Mutation, MutationType, Requestable};
 use crate::mutator::DocMutator;
 use crate::plan::{AddNode, DeleteNode, UpdateNode, UpsertNode};
 use crate::planner::PlanNode;
 use crate::query_parse::{parse_mutations_with_limits, ParsedOperation};
-use crate::txn::TransactionRegistry;
-
-use super::plan_drive;
-use super::{DocFetcher, QueryRunner};
 
 pub(super) struct AuthorizedMutation {
     pub collection: Arc<schema::CollectionVersion>,
@@ -46,11 +44,7 @@ fn preserve_acp_input_error(action: &str, doc_id: &str, error: QueryError) -> Qu
     }
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry + 'static,
-{
+impl QueryRunner {
     pub(crate) async fn check_doc_access_for_read(
         &self,
         identity: &Identity,
@@ -1572,7 +1566,7 @@ mod tests {
     fn truncate_validation_runner(
         validator: Arc<CapturingTruncateValidator>,
         truncator: Arc<CapturingTruncator>,
-    ) -> QueryRunner<MockFetcher> {
+    ) -> QueryRunner {
         QueryRunner::new(
             MockFetcher::new(),
             vec![CollectionVersion::new(

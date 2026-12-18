@@ -3,8 +3,7 @@
 
 use super::*;
 use async_trait::async_trait;
-use query::txn::{TransactionHandle, TransactionOutcome, TransactionRegistry, TxnJob};
-use storage::corekv::MaybeSend;
+use query::txn::{TransactionHandle, TransactionOutcome, TransactionRegistry, TxnJob, TxnValue};
 use web_time::Instant;
 
 fn report_slow_phase(operation: &'static str, phase: &'static str, started: Instant) {
@@ -174,29 +173,23 @@ impl TransactionRegistry for DbTransactionRegistry {
         Ok(TransactionHandle::new(id.to_string()))
     }
 
-    async fn run<T>(
+    async fn run_erased(
         &self,
         handle: &TransactionHandle,
         timeout: Option<Duration>,
-        job: TxnJob<T>,
-    ) -> query::Result<T>
-    where
-        T: MaybeSend + 'static,
-    {
-        self.run_as(&RequestContext::ambient(), handle, timeout, job)
+        job: TxnJob<TxnValue>,
+    ) -> query::Result<TxnValue> {
+        self.run_as_erased(&RequestContext::ambient(), handle, timeout, job)
             .await
     }
 
-    async fn run_as<T>(
+    async fn run_as_erased(
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
         timeout: Option<Duration>,
-        job: TxnJob<T>,
-    ) -> query::Result<T>
-    where
-        T: MaybeSend + 'static,
-    {
+        job: TxnJob<TxnValue>,
+    ) -> query::Result<TxnValue> {
         let id = TxnId::parse(handle).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{handle}' not found"))
         })?;
@@ -218,22 +211,21 @@ impl TransactionRegistry for DbTransactionRegistry {
             .map_err(|error| unavailable(error, handle))?
     }
 
-    async fn read<T>(&self, timeout: Option<Duration>, job: TxnJob<T>) -> query::Result<T>
-    where
-        T: MaybeSend + 'static,
-    {
-        self.read_as(&RequestContext::ambient(), timeout, job).await
+    async fn read_erased(
+        &self,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnValue>,
+    ) -> query::Result<TxnValue> {
+        self.read_as_erased(&RequestContext::ambient(), timeout, job)
+            .await
     }
 
-    async fn read_as<T>(
+    async fn read_as_erased(
         &self,
         context: &RequestContext,
         timeout: Option<Duration>,
-        job: TxnJob<T>,
-    ) -> query::Result<T>
-    where
-        T: MaybeSend + 'static,
-    {
+        job: TxnJob<TxnValue>,
+    ) -> query::Result<TxnValue> {
         let queued = Instant::now();
         let db = self.db.clone();
         let scope = context.clone();

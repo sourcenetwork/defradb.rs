@@ -5,16 +5,14 @@ use identity::Did;
 use rapidhash::RapidHashSet;
 
 use super::turn::{Start, Turned};
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 use crate::error::{QueryError, Result};
 use crate::executor::QueryRequest;
 use crate::owners::{
     DocumentAccessDecision, DocumentAccessMode, DocumentOwnerObservation, MAX_OWNER_OBSERVATIONS,
 };
 use crate::prepared::{PreparedInputKind, PreparedInputMemo, PreparedInputRequest};
-use crate::txn::{
-    txn_job, AcpRegistrationProjection, ObservedOwners, TransactionHandle, TransactionRegistry,
-};
+use crate::txn::{txn_job, AcpRegistrationProjection, ObservedOwners, TransactionHandle};
 
 pub(super) async fn named_access_decision(
     acp: &dyn acp::DocumentACP,
@@ -56,11 +54,7 @@ fn validate_observation_ids(collection: &str, doc_ids: &[String]) -> Result<()> 
     Ok(())
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     pub(super) async fn observe_access(
         &self,
         context: RequestContext,
@@ -217,7 +211,7 @@ where
             })
         });
         self.registry
-            .run_as(&context, handle, self.deadline(), job)
+            .run_as_typed(&context, handle, self.deadline(), job)
             .await
             .map_err(|error| QueryError::execution(error.to_string()))?
     }
@@ -282,7 +276,7 @@ where
             );
             match self
                 .registry
-                .run_as(&context, handle, self.deadline(), job)
+                .run_as_typed(&context, handle, self.deadline(), job)
                 .await
                 .map_err(|error| QueryError::execution(error.to_string()))?
             {
@@ -313,19 +307,15 @@ const UNBOUND_OWNER: &str = "transaction-bound authorization is unavailable for 
 
 /// One attempt of an owner observation, run where the transaction lives. A
 /// provider answer it lacks ends it with [`QueryError::NeedsInput`].
-fn owner_job<F, R>(
-    runner: QueryRunner<F, R>,
+fn owner_job(
+    runner: QueryRunner,
     request: QueryRequest,
     collection: String,
     doc_ids: Vec<String>,
     nac_identity: Option<Did>,
     authorization: RequestContext,
     inputs: PreparedInputMemo,
-) -> crate::txn::TxnJob<Result<Vec<DocumentOwnerObservation>>>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+) -> crate::txn::TxnJob<Result<Vec<DocumentOwnerObservation>>> {
     let node_authorized = nac_identity.is_some();
     let requester = request.identity.clone();
     txn_job(move |turn| {

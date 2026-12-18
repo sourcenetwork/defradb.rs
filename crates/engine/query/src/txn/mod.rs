@@ -30,7 +30,7 @@ pub use handle::TransactionHandle;
 pub use observed_owners::{ObservedOwners, OwnerAnswer, OwnerChanged};
 pub use read_access::OverlayChecker;
 pub use registry::{
-    NoOpTransactionRegistry, TransactionOutcome, TransactionRegistry, WriteOutcome,
+    NoOpTransactionRegistry, TransactionOutcome, TransactionRegistry, TxnValue, WriteOutcome,
 };
 pub use source_nac::{
     embedded_source_permission_job, host_source_permission_job, source_permission_job,
