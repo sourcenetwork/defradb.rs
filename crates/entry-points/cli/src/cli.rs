@@ -59,7 +59,7 @@ pub struct Cli {
     #[arg(long, global = true, env = "DEFRA_NO_LOG_COLOR", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = bool_value_parser())]
     pub no_log_color: Option<bool>,
 
-    /// URL of HTTP endpoint to listen on or connect to
+    /// Endpoint URL or socket address for clients; socket address for commands that bind one
     #[arg(long, global = true, env = "DEFRA_API_ADDRESS")]
     pub url: Option<String>,
 

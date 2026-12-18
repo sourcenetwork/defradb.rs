@@ -12,6 +12,42 @@ use query::txn::WriteOutcome;
 
 use crate::error::{Error, Result};
 
+/// Refuse endpoints the HTTP connector cannot safely interpret before credentials exist.
+pub fn validate_endpoint(endpoint: &str) -> Result<()> {
+    if let Some((scheme, _)) = endpoint.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return Err(Error::InvalidUrl(
+                endpoint.to_owned(),
+                format!("unsupported URL scheme '{scheme}': expected http or https"),
+            ));
+        }
+    }
+    let parsed = Url::parse(endpoint)
+        .map_err(|error| Error::InvalidUrl(endpoint.to_owned(), error.to_string()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(Error::InvalidUrl(
+            endpoint.to_owned(),
+            format!(
+                "unsupported URL scheme '{}': expected http or https",
+                parsed.scheme()
+            ),
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err(Error::InvalidUrl(
+            endpoint.to_owned(),
+            "missing host".into(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(Error::InvalidUrl(
+            endpoint.to_owned(),
+            "query and fragment are not allowed in the endpoint".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub use defra_http::go_paths::{
     ACP_POLICY as GO_ACP_POLICY, VIEW_ADD as GO_VIEW_ADD, VIEW_REFRESH as GO_VIEW_REFRESH,
 };
@@ -151,9 +187,7 @@ impl HttpClient {
     pub fn new(base_url: &str, edge: &edge::Edge) -> Result<Self> {
         let normalized_url = base_url.trim_end_matches('/');
 
-        // Validate the URL format
-        Url::parse(normalized_url)
-            .map_err(|e| Error::InvalidUrl(normalized_url.to_string(), e.to_string()))?;
+        validate_endpoint(base_url)?;
 
         Ok(Self {
             client: get_shared_client(edge)?.clone(),

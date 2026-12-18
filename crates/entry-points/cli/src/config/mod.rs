@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::cli::Cli;
+use crate::cli::{Cli, Command};
 use crate::error::{Error, Result};
 
 // Re-export types and sections for external use
@@ -273,9 +273,11 @@ impl Config {
             self.log.color_disabled = no_color;
         }
 
-        // API
+        // API. Client commands use --url as their endpoint rather than a bind address.
         if let Some(ref url) = cli.url {
-            self.api.address = url.clone();
+            if !matches!(&cli.command, Command::Client(_)) {
+                self.api.address = url.clone();
+            }
         }
 
         // Keyring
