@@ -128,7 +128,7 @@ impl Op for PushCommit {
         // Dropping the pusher closes its connection and the requests it
         // holds, and the target's fetch then settles and frees its slot.
         state.pushers.keep(peer);
-        // Expected errors don't yield captures, so check the exact root here.
+        // Expected errors don't yield captures, so check the CIDs here.
         if self.expect_root_absent {
             let mut cids = Vec::with_capacity(if self.mismatch_cid { 2 } else { 1 });
             cids.push(root.to_string().into());
