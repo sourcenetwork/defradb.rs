@@ -18,7 +18,7 @@ use crate::error::PgCompatError;
 use crate::metadata::ParsedForeignKey;
 
 pub use params::{
-    count_params, escape_graphql_string, extract_table_from_sql, is_select_or_returning,
+    count_params, extract_table_from_sql, is_abort_transaction, is_select_or_returning,
     is_system_catalog_query, is_transaction_control, substitute_params,
 };
 pub(crate) use params::{extract_table_from_statement, first_statement};
@@ -31,7 +31,46 @@ pub type FieldTypeMap = RapidHashMap<String, ScalarKind>;
 pub enum MutationKind {
     Insert,
     Update,
-    Delete,
+    Delete {
+        selector: DeleteSelector,
+        returning: bool,
+    },
+}
+
+/// Discovery and deletion bind exactly the same selection.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeleteSelector {
+    All,
+    DocId(String),
+    Filter(serde_json::Value),
+}
+
+impl DeleteSelector {
+    pub(crate) fn operation(
+        &self,
+        operation: &str,
+        table: &str,
+        name: &str,
+        fields: &str,
+    ) -> String {
+        match self {
+            Self::All => format!("{operation} {{ {name} {{ {fields} }} }}"),
+            Self::DocId(_) => {
+                format!("{operation}($ids: [ID!]) {{ {name}(docID: $ids) {{ {fields} }} }}")
+            }
+            Self::Filter(_) => format!(
+                "{operation}($filter: {table}FilterArg) {{ {name}(filter: $filter) {{ {fields} }} }}"
+            ),
+        }
+    }
+
+    pub(crate) fn variables(&self) -> Option<serde_json::Value> {
+        match self {
+            Self::All => None,
+            Self::DocId(id) => Some(serde_json::json!({"ids": [id]})),
+            Self::Filter(filter) => Some(serde_json::json!({"filter": filter})),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -202,6 +241,10 @@ pub fn sql_to_graphql_typed(
     sql: &str,
     field_types: Option<&FieldTypeMap>,
 ) -> crate::Result<SqlStatement> {
+    if is_abort_transaction(sql) {
+        return Ok(SqlStatement::Rollback);
+    }
+
     let dialect = PostgreSqlDialect {};
     let statements =
         Parser::parse_sql(&dialect, sql).map_err(|e| PgCompatError::SqlParse(e.to_string()))?;

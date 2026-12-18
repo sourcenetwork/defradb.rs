@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use testo::prelude::*;
 
 use crate::actions::peer::support::addresses_of;
+use crate::actions::BlocksAbsent;
 use crate::hostile::blocks::{author, genesis, Fields};
 use crate::hostile::peer::HostilePeer;
 use crate::scenario::{Common, Failure, Op, Text};
@@ -36,6 +37,15 @@ pub struct PushCommit {
     /// milliseconds after each request. `None` holds them open unanswered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_sync_delay_ms: Option<u64>,
+    /// Composite priority before signing. Ordinary genesis commits use one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u64>,
+    /// Announce the signature CID instead of the composite's own CID.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mismatch_cid: bool,
+    /// Check that neither the actual nor the announced root was stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expect_root_absent: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,27 +109,30 @@ impl Op for PushCommit {
     fn run(&self, state: &State) -> Result<Value, Failure> {
         self.common.plain(Self::name())?;
         let addresses = addresses_of(state, &[self.target.as_str()])?;
-        let fragment = genesis(&self.fields()?, self.version_id.as_str(), &author(0x11));
+        let fragment = genesis(
+            &self.fields()?,
+            self.version_id.as_str(),
+            &author(0x11),
+            self.priority.unwrap_or(1),
+        );
+        let root = fragment.root;
+        let announced = if self.mismatch_cid {
+            fragment.signature
+        } else {
+            root
+        };
         let collection_id = self.collection_id.as_str().to_owned();
-        let block_sync_delay = self
-            .block_sync_delay_ms
-            .map(Duration::from_millis)
-            .unwrap_or(Duration::ZERO);
-        let serves_blocks = self.block_sync_delay_ms.is_some();
+        let block_sync_delay = self.block_sync_delay_ms.map(Duration::from_millis);
         let (peer, reply) = edge::testing::edge()
             .block_on(async move {
-                let peer = match serves_blocks {
-                    true => {
-                        HostilePeer::dial_serving_blocks_after(
-                            &addresses,
-                            fragment.clone(),
-                            block_sync_delay,
-                        )
-                        .await
+                let peer = match block_sync_delay {
+                    Some(delay) => {
+                        HostilePeer::dial_serving_blocks_after(&addresses, fragment.clone(), delay)
+                            .await
                     }
-                    false => HostilePeer::dial(&addresses).await,
+                    None => HostilePeer::dial(&addresses).await,
                 };
-                let reply = peer.push_root(&fragment, &collection_id).await;
+                let reply = peer.push_root(&fragment, announced, &collection_id).await;
                 (peer, reply)
             })
             .map_err(|e| Failure::operation(format!("push did not run: {e}")))?;
@@ -127,6 +140,23 @@ impl Op for PushCommit {
         // Dropping the pusher closes its connection and the requests it
         // holds, and the target's fetch then settles and frees its slot.
         state.pushers.keep(peer);
+        // Expected errors don't yield captures, so check the CIDs here.
+        if self.expect_root_absent {
+            let mut cids = Vec::with_capacity(if self.mismatch_cid { 2 } else { 1 });
+            cids.push(root.to_string().into());
+            if self.mismatch_cid {
+                cids.push(announced.to_string().into());
+            }
+            BlocksAbsent {
+                cids,
+                common: Common {
+                    node: Some(self.target.clone()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .run(state)?;
+        }
         match reply.err_message {
             Some(refusal) => Err(Failure::operation(refusal)),
             None => Ok(json!({ "peerID": peer_id })),

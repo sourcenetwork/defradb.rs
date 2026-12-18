@@ -32,6 +32,7 @@ async fn a_silent_source_does_not_preempt_the_first_serving_alternate() {
                     collection_id: "collection".to_string(),
                     head_priority: None,
                     creator: "creator".to_string(),
+                    omitted_links: false,
                     missing: RapidHashSet::from_iter([child]),
                     source_peer: Some("remote-peer".to_string()),
                     alternate_providers: vec!["dead-peer".to_string(), "alt-peer".to_string()],

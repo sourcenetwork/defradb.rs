@@ -611,41 +611,54 @@ nothing enqueues on its own. Agents never enqueue or merge unless asked to.
 open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ──▶ queue ──▶ main
    │                                                                       │
    ├── ci:full ──────────────▶ runs the suite on the PR ────────────────────┤
-   └── carried by a batch ───▶ runs it there, once, for every carried PR ───┘
+   └── in a stack ───────────▶ one queue run for the whole stack ───────────┘
                                                                   full CI here
 ```
 
 ### On the pull request
 
-- **A single PR runs no suite.** A single PR is one whose branch is not a
-  batch's (`fredcarle/chore/batch-*`) and that carries no `ci:` label. It runs
-  only `Validate title`, `Merge gate`'s own review checks,
-  `Format and scripts` (formatting and CI's own script tests) and
-  `C API compatibility`: nothing that compiles the workspace. The batch that
-  carries it, or the merge queue, runs the suite for it once. Single-PR CI was
-  most of the runner-hours CI spent, and the batch's `ci:full` run covered each
-  PR it carried a second time. The one exception is a single PR touching the Vera
-  provider, its `vera` test binary or the native consumer driver: that PR keeps
-  `Native ACP consumer`, since its live cases run in no other workflow and the
-  queue takes only `create_gate` from that binary.
-- **Labels add jobs:** `ci:full` runs everything, `ci:<job>` runs the named queue
-  job along with the tree jobs and fast checks, and `ci:macos` the macOS unit
-  tests.
+- **A single PR runs no suite.** A single PR is one that carries no `ci:full`
+  label. It runs only `Validate title`, `Merge gate`'s own review checks,
+  `Format and scripts` (formatting and CI's own script tests) and `C API
+  compatibility`: nothing that compiles the workspace. The merge
+  queue runs the suite for it, once for the stack carrying it. Single-PR CI was
+  most of the runner-hours CI spent. The one exception is a single PR touching
+  the Vera provider, its `vera` test binary or the native consumer driver: that
+  PR keeps `Native ACP consumer`, since its live cases run in no other workflow
+  and the queue takes only `create_gate` from that binary.
+- **Labels add jobs:** `ci:full` runs everything, the quick benchmark and the
+  native consumer included. `ci:<job>` runs only the named queue job, with the
+  builds it needs (integration binaries, the Go binary), and leaves the PR
+  single otherwise: no fast checks, unit tests, in-process testo, benchmark or
+  native consumer. `ci:macos` runs the macOS unit tests.
   `cache:kache` compiles the PR's Linux jobs through kache instead of sccache
   (the `COMPILER_CACHE` repository variable switches every run); it adds no
   jobs, so it leaves a single PR single.
-- **Every run waits for a maintainer.** On a PR from this repository, CI starts
-  only once a member of `database-team` or `database-rust-team` approves its
-  `ci-approval` environment ("Review deployments" on the CI run). That one click
-  also starts CI (macOS), the quick benchmark and the native consumer, which
-  wait on it. Each push or label change starts a new CI run that waits again.
-  An agent that pushes to a PR tells its operator the run waits for that
-  approval. Main, the queue and forks (GitHub's fork approval) never wait here.
+- **Only the top of a stack runs CI.** A PR below the top of its stack runs as
+  a single PR whatever its labels, on every push and label event: no suite, no
+  quick benchmark, no native consumer, no macOS tests, and no `ci-approval`
+  wait. The top's run holds every commit below it, and the native consumer at
+  the top reads the whole stack's diff against main, so a Vera provider change
+  low in the stack is still qualified once. Put `ci:` labels on the top.
+- **A run that bills runners waits for a maintainer.** A single PR's CI runs
+  only on GitHub's hosted runners and starts at once. A PR with a `ci:` label,
+  or a batch's branch, starts CI only once a member of
+  `database-team` or `database-rust-team` approves its `ci-approval`
+  environment ("Review deployments" on the CI run). That one click also starts
+  CI (macOS), the quick benchmark and the native consumer, which wait on it.
+  The native consumer qualifying a single PR (one that changes the Vera
+  provider) waits on its own `ci-approval` deployment instead. A fork's PR
+  waits there too, whatever GitHub's own fork approval said, and its CI
+  (macOS), quick benchmark and native consumer each wait on a `ci-approval`
+  deployment of their own, since a fork's read-only token cannot restart them.
+  Each push or label change starts a new run that waits again; an agent that
+  pushes tells its operator. Main and the queue never wait here.
 - **`c-api:break`** marks a PR that breaks the C API (`defra.h`) on purpose: C API
   compatibility still lists every break, as warnings, and passes, in the queue too.
   Removing the label reruns CI, so the check fails again.
 - **Any number of commits.** The queue squash-merges: each PR lands on main as
-  one commit, its title followed by `(#N)`. Nothing checks commit subjects.
+  one commit, its title followed by `(#N)`. Merging main (or the PR below in a
+  stack) into a PR is fine; nothing needs squashing or force-pushing.
 - **Review.** No approval is required, but every thread must be resolved. A
   changes request from a reviewer with write access fails `Merge gate` until it
   is approved or dismissed. A review reruns only `Merge gate`.
@@ -656,36 +669,58 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   pushes: it is checked again only when the queue changes.
 - **`human review`** asks a person, not an agent, to look at the PR. Whoever
   adds it (a person or an agent) leaves a comment saying what needs a human eye.
-  An agent that opens, reviews, edits, batches or lists a PR carrying the label
+  An agent that opens, reviews, edits, stacks or lists a PR carrying the label
   tells its operator in its reply: the PR number, its title, and the reason from
   that comment. `gh pr list --label "human review"` finds them all.
 
 ### In the queue
 
-The queue runs full CI on each entry, whatever ran on the pull request: it is
-where a single PR that was never batched gets its one full run. The one
-exception is an entry whose tree is one a `ci:full` run on the PR already
-passed; then only `C API compatibility` (the label may have changed since) and
-`Merge gate` run. To get that, rebase onto main, run `ci:full`, then queue while
-nothing is ahead of it. A PR keeps
-its own commit only, so it is never rebased onto a queue entry. The queue
+The queue runs full CI for each entry, whatever ran on the pull request: it is
+where a PR gets its one full run, shared by every PR of its stack (below). There
+are two exceptions. A lower entry of a stack mirrors the run of an entry above it
+(see Stacks). And an entry whose tree is one a `ci:full` run on the PR already
+passed runs only `C API compatibility` (the label may have changed since) and
+`Merge gate`. To get that, bring the PR up to date with main, run `ci:full`,
+then queue while nothing is ahead of it. The queue
 reads the passed tree only from a `Merge gate` job of a `ci.yml` pull request
 run, never from a check run another workflow or app created.
 Main runs CI once a night (07:00 UTC, or by hand with `gh workflow run ci.yml`): it saves the caches pull requests restore and runs the heavy suite.
 
-### Batches
+### Stacks
 
-A batch is one PR carrying several PRs, so they share one full run.
+A stack carries several approved PRs through the queue on one full run, and
+each PR still merges on its own.
 
-- The batch branch comes off main. Each carried PR is retargeted to it and
-  squash-merged into it on GitHub, so it shows as merged with the subject
-  `<title> (#N)`. A PR that conflicts with the batch branch goes back to main.
-- Nothing checks the batch's commit subjects, their `(#N)` suffixes or the
-  state of each carried PR: whoever reviews the batch checks that each commit
-  carries #N's change and nothing else.
-- The batch PR's body carries a `Resolves #N` line, one per line, for every
-  issue a carried PR resolves, because merging into the batch branch closes
-  none of them.
+- Each PR keeps its own branch and commits: the lowest is brought up to date by
+  merging main into it, and each PR above by merging the PR below into it, with
+  plain pushes. They are linked bottom to top with
+  `gh stack link <bottom> … <top>`: each PR then targets the one below it. The
+  queue squashes each into its own commit on main; it shows as merged and
+  closes the issues its `Resolves #N` lines name.
+- Every PR in the stack passes `Validate title` and `Merge gate` on its own
+  head, with every review thread resolved, before the stack can be queued.
+- `gh stack merge <top>` queues the stack, one entry per PR. The suite runs once,
+  on the highest entry of the stack the queue has built (an entry waits up to a
+  minute for the ones above it to be built), whose merge-group commit holds
+  every PR below it. An entry below it runs no suite while the stack's entries
+  sit together in the queue, nothing queued between them; its `Merge gate`
+  passes only once that entry's has, and fails with it. An entry with nothing
+  built above it, or with another PR queued between, runs the suite itself. A
+  stack longer than the queue's build limit (`max_entries_to_build` in the
+  ruleset) runs the suite once for each part the queue builds.
+- Each entry still runs `C API compatibility` against the entry ahead of it, and
+  the queue merges a group only when every entry in it passed (`ALLGREEN`
+  grouping in the ruleset): with `HEADGREEN` a lower entry's failure is ignored
+  once the group's top passes.
+- The queue squash-merges (`SQUASH` in the ruleset), so a stack builds behind
+  other queue entries. With `REBASE`, GitHub failed the merge-group commit of a
+  stack's second PR (`invalid_merge_commit`) whenever anything was queued ahead.
+- A failed run ejects the stack. Find the PR that broke it by testing prefixes
+  of the stack locally, or with a `ci:<job>` label on a PR in the middle, whose
+  head is that prefix. Fix it in that PR with a new commit and merge it up the
+  stack, or take the PR out of the stack (it stays open), and queue it again.
+- A queued PR's branch can't be pushed: dequeue the stack first. A PR from a
+  fork can't be stacked; it goes through the queue on its own.
 
 ## ACP / Searchable Encryption
 

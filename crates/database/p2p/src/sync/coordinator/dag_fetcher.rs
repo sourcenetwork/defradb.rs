@@ -37,7 +37,7 @@ use crate::sync::manager::SyncEvent;
 use crate::sync::manager::{FetchCompletion, SyncDiagnostics};
 use crate::transport::{FetchFailureCause, P2PTransport, PeerId};
 
-const SELECTIVE_FETCH_BATCH_SIZE: usize = 2048;
+pub(crate) const SELECTIVE_FETCH_BATCH_SIZE: usize = 2048;
 /// Outer owner watchdog for a transport block-sync response.
 ///
 /// The default pinc block-sync timeout plus a short scheduling grace. A live
@@ -90,9 +90,24 @@ const SUCCESS_LANDING_GRACE: Duration = Duration::from_secs(1);
 /// progress every iteration.
 const MAX_DAG_WALK_ITERATIONS: usize = 100_000;
 
-struct FetchWindow {
+struct FetchWindow<'a> {
     depth: ClosureDepth,
-    deadline: Instant,
+    quantum_ends: Option<Instant>,
+    failures: Option<&'a mut FetchFailures>,
+}
+
+impl FetchWindow<'_> {
+    /// Only the walk quantum includes time spent preparing and sending the request.
+    fn deadline(self, handoff: Instant, watchdog: Duration) -> Instant {
+        let watchdog_end = deadline_after(handoff, watchdog);
+        let deadline = self
+            .quantum_ends
+            .map_or(watchdog_end, |end| watchdog_end.min(end));
+        if let Some(failures) = self.failures {
+            failures.record_window(deadline.saturating_duration_since(handoff));
+        }
+        deadline
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +206,27 @@ where
     B: Blockstore + 'static,
     T: P2PTransport,
 {
+    // Local work decides what the first network attempt asks for. It must not
+    // hold the source peer's reservation or a global fetch permit: a slow disk
+    // walk would otherwise delay every other root from that peer.
+    drop(context.take_peer_permit());
+    let local = local_missing_links(blockstore.as_ref(), &root_cid, &diagnostics).await;
+    if let Some((root_data, missing)) = local.as_ref() {
+        if missing.as_ref().is_some_and(Vec::is_empty) {
+            emit_dag_ready(&event_tx, root_cid, &context, root_data).await;
+            return (FetchTaskEnd::Settled, AttemptSample::Complete);
+        }
+        let haves = root_haves(blockstore.as_ref(), root_data, context.haves()).await;
+        context = context.with_haves(haves);
+    }
+    // The walk just taken names the whole DAG, so it is the evidence for
+    // providers outside the resident window — one walk serves discovery and
+    // the fetch, and no stale dispatch result is trusted.
+    if let Some((_, Some(walk))) = local.as_ref() {
+        for peer in context.providers_for(walk) {
+            context = context.with_discovered_provider(peer);
+        }
+    }
     let health = limiter.provider_health();
     let stats = transport.fetch_stats().await.unwrap_or_default();
     let ranking = health.rank(context.providers(), &stats, Instant::now());
@@ -205,21 +241,6 @@ where
         is_explicit_replicator = context.is_explicit_replicator,
         "Starting DAG fetch (CAR-first, selective block fallback)"
     );
-
-    // Local work decides what the first network attempt asks for. It must not
-    // hold the source peer's reservation or a global fetch permit: a slow disk
-    // walk would otherwise delay every other root from that peer.
-    drop(context.take_peer_permit());
-    let local = local_missing_links(blockstore.as_ref(), &root_cid, &diagnostics).await;
-    if let Some((root_data, missing)) = local.as_ref() {
-        if missing.as_ref().is_some_and(Vec::is_empty) {
-            emit_dag_ready(&event_tx, root_cid, &context, root_data).await;
-            return (FetchTaskEnd::Settled, AttemptSample::Complete);
-        }
-        let haves = root_haves(blockstore.as_ref(), root_data, context.haves()).await;
-        context = context.with_haves(haves);
-    }
-
     // A durable provider identity is reconnectable, not continuously
     // connected. When every qualified provider is temporarily unavailable,
     // leave the obligation with the authoritative per-root retry clock. This
@@ -583,7 +604,8 @@ where
             context,
             FetchWindow {
                 depth: state.depth,
-                deadline: state.window_deadline(context.block_sync_completion_watchdog()),
+                quantum_ends: state.walk_deadline(),
+                failures: None,
             },
         )
         .await
@@ -925,7 +947,7 @@ async fn poll_fetch_rooted_provider<B, T>(
     blockstore: &Arc<B>,
     source_peer: &PeerId,
     context: &DagFetchContext,
-    FetchWindow { depth, deadline }: FetchWindow,
+    window: FetchWindow<'_>,
 ) -> ProviderWindowOutcome
 where
     B: Blockstore,
@@ -940,8 +962,14 @@ where
     if initially_missing == 0 {
         return ProviderWindowOutcome::Complete;
     }
-    let (wants, depth) =
-        rooted_request(blockstore.as_ref(), root_cid, watch_cids, context, depth).await;
+    let (wants, depth) = rooted_request(
+        blockstore.as_ref(),
+        root_cid,
+        watch_cids,
+        context,
+        window.depth,
+    )
+    .await;
     let query_id = match transport
         .sync_blocks_within(
             *root_cid,
@@ -958,9 +986,10 @@ where
             return ProviderWindowOutcome::SendFailed;
         }
     };
+    let start = Instant::now();
+    let deadline = window.deadline(start, context.block_sync_completion_watchdog());
     let mut completion = context.track_block_sync(query_id);
     let completion_is_observable = completion.is_some();
-    let start = Instant::now();
     let mut outcome = ProviderWindowOutcome::Stalled;
     let mut transport_complete = false;
     let mut ended_early = None;
@@ -1097,14 +1126,6 @@ impl<'a> ProviderFetchState<'a> {
         self
     }
 
-    /// The watchdog, or the clock-dispatched walk deadline once this attempt
-    /// has made progress, whichever comes first.
-    fn window_deadline(&self, watchdog: Duration) -> crate::rt::time::Instant {
-        let watchdog_end = deadline_after(crate::rt::time::Instant::now(), watchdog);
-        self.walk_deadline()
-            .map_or(watchdog_end, |walk_end| watchdog_end.min(walk_end))
-    }
-
     /// The deadline a walk may stop at: the quantum, once this attempt has
     /// fetched a block. Before that a walk runs whole, so every dispatch does
     /// at least one complete walk and one productive window, and a DAG whose
@@ -1193,8 +1214,6 @@ where
             return FetchBatchOutcome::NoProgress(failures);
         }
         let provider = state.providers.current().clone();
-        let deadline = state.window_deadline(context.block_sync_completion_watchdog());
-        failures.record_window(deadline.saturating_duration_since(crate::rt::time::Instant::now()));
         let outcome = poll_fetch_blocks(
             root_cid,
             cids,
@@ -1204,7 +1223,8 @@ where
             context,
             FetchWindow {
                 depth: state.depth,
-                deadline,
+                quantum_ends: state.walk_deadline(),
+                failures: Some(&mut failures),
             },
         )
         .await;
@@ -1311,7 +1331,7 @@ async fn poll_fetch_blocks<B, T>(
     blockstore: &Arc<B>,
     source_peer: &PeerId,
     context: &DagFetchContext,
-    FetchWindow { depth, deadline }: FetchWindow,
+    window: FetchWindow<'_>,
 ) -> ProviderWindowOutcome
 where
     B: Blockstore,
@@ -1329,8 +1349,14 @@ where
         return ProviderWindowOutcome::Complete;
     }
 
-    let (wants, depth) =
-        rooted_request(blockstore.as_ref(), root_cid, &missing, context, depth).await;
+    let (wants, depth) = rooted_request(
+        blockstore.as_ref(),
+        root_cid,
+        &missing,
+        context,
+        window.depth,
+    )
+    .await;
     let query_id = match transport
         .sync_blocks_within(
             *root_cid,
@@ -1352,13 +1378,14 @@ where
             return ProviderWindowOutcome::SendFailed;
         }
     };
+    let start = Instant::now();
+    let deadline = window.deadline(start, context.block_sync_completion_watchdog());
     let mut completion = context.track_block_sync(query_id);
     let completion_is_observable = completion.is_some();
     let mut landing_deadline = None;
     let mut deferred = false;
     let mut size_limit = None;
 
-    let start = Instant::now();
     let mut outcome = ProviderWindowOutcome::Stalled;
     let mut ended_early = None;
     // Once Success is seen, the landing deadline replaces the window deadline:

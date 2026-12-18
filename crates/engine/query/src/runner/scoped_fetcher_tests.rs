@@ -164,11 +164,12 @@ impl DocFetcher for Recording {
         Ok(Some(1))
     }
 
-    async fn search_fulltext_scored(
+    async fn search_fulltext_scored_within(
         &self,
         _collection_name: &str,
         _field_name: &str,
         _query: &str,
+        _candidates: Option<&[u64]>,
     ) -> Result<rapidhash::RapidHashMap<String, f64>> {
         self.note("search_fulltext_scored");
         Ok(Default::default())
@@ -362,6 +363,12 @@ fn a_guarded_read_of_an_undecided_collection_never_reaches_the_fetcher() {
         assert_refused(scoped.estimate_index_scan("B", &params(), 16).await);
         assert_refused(scoped.estimate_document_scan("B", false, 16).await);
         assert_refused(scoped.search_fulltext_scored("B", "name", "x").await);
+        assert_refused(
+            scoped
+                .search_fulltext_scored_within("B", "name", "x", Some(&[1]))
+                .await,
+        );
+        assert_refused(scoped.index_candidate_short_ids("B", &params()).await);
         assert_refused(scoped.vector_search("B", 0, &[1.0], 1, None).await);
         assert_refused(
             scoped

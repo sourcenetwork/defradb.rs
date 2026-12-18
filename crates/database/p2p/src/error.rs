@@ -182,6 +182,10 @@ pub enum Error {
     #[error("unsupported hash algorithm 0x{code:x} in block CID {cid}: only SHA2-256 is accepted")]
     UnsupportedBlockHashAlgorithm { code: u64, cid: String },
 
+    /// A decoded head claims the reserved priority and cannot be extended.
+    #[error("block priority u64::MAX has no successor")]
+    UnadvanceablePriority,
+
     /// Blockstore error.
     #[error("blockstore error: {0}")]
     BlockstoreError(String),
@@ -260,6 +264,12 @@ pub enum Error {
         /// The configured global pending-DAG capacity.
         max: usize,
     },
+
+    /// A pending-DAG lookup that decides admission could not be completed, so
+    /// the block was neither admitted nor ruled out. Callers retry or defer it
+    /// durably rather than treating it as unrelated or as a storage failure.
+    #[error("pending DAG admission lookup was inconclusive")]
+    PendingDagLookupInconclusive,
 
     /// A gossip head refused at admission could not be kept durably and was
     /// dropped; the node reported it with a `p2p-gossip-head-dropped` event
@@ -432,11 +442,13 @@ impl Error {
         )
     }
 
-    /// Returns true for a push refused for good as it arrived: its sender is
-    /// answered and the refusal counted where it happens, so it is not a
-    /// fault.
+    /// A permanent refusal of the incoming head is reported to its sender,
+    /// not logged as a fault of the receiving node.
     pub fn is_arrival_refusal(&self) -> bool {
-        matches!(self, Error::UnsignedDocumentRefused { .. })
+        matches!(
+            self,
+            Error::UnsignedDocumentRefused { .. } | Error::UnadvanceablePriority
+        )
     }
 
     /// Reply text for hub-side backpressure rejections (rate limit or
@@ -457,7 +469,9 @@ impl Error {
         (self.is_rate_limited()
             || matches!(
                 self,
-                Error::PushLogInFlight { .. } | Error::PushLogNotDurable { .. }
+                Error::PushLogInFlight { .. }
+                    | Error::PushLogNotDurable { .. }
+                    | Error::PendingDagLookupInconclusive
             ))
         .then_some(RATE_LIMITED_MESSAGE)
     }

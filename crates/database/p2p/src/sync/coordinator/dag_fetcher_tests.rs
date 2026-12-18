@@ -146,6 +146,7 @@ struct TestTransport {
     closure_rounds: Arc<Atom<Vec<(u32, usize)>>>,
     /// When non-zero, a served selective block lands this long after it was asked for.
     drip_delay_nanos: Arc<AtomicU64>,
+    handoff_delay: Duration,
 }
 
 impl TestTransport {
@@ -187,6 +188,7 @@ impl TestTransport {
             closure_provider: Arc::new(AtomOption::none()),
             closure_rounds: Arc::new(Atom::new(Vec::new())),
             drip_delay_nanos: Arc::new(AtomicU64::new(0)),
+            handoff_delay: Duration::ZERO,
         }
     }
 
@@ -540,7 +542,8 @@ impl P2PTransport for TestTransport {
             completion.defer(query_id);
             return Ok(query_id);
         }
-        if let Some(completion) = self.early_success_completion.load().as_deref().cloned() {
+        let early_success = self.early_success_completion.load().as_deref().cloned();
+        if let Some(completion) = early_success {
             // A transport can report success once it has handed every block
             // on as an event; the coordinator dispatches those events and the
             // completion as independent tasks, so the poll owner can observe
@@ -556,13 +559,20 @@ impl P2PTransport for TestTransport {
                         .map(|data| (*cid, data.clone()))
                 })
                 .collect();
-            crate::rt::spawn(async move {
-                crate::rt::time::sleep(delay).await;
+            let ingest = async move {
                 for (cid, data) in blocks {
                     blockstore.put(&cid, &data).await.unwrap();
                 }
-            })
-            .detach();
+            };
+            if delay.is_zero() {
+                ingest.await;
+            } else {
+                crate::rt::spawn(async move {
+                    crate::rt::time::sleep(delay).await;
+                    ingest.await;
+                })
+                .detach();
+            }
             return Ok(query_id);
         }
         let streamed_blocks = self
@@ -635,6 +645,9 @@ impl P2PTransport for TestTransport {
         max_depth: u32,
         haves: Vec<Cid>,
     ) -> P2PResult<QueryId> {
+        if !self.handoff_delay.is_zero() {
+            crate::rt::time::sleep(self.handoff_delay).await;
+        }
         let provider = self.closure_provider.load().as_deref().cloned();
         if let Some(provider) = provider {
             let collected = crate::sync::car::collect_missing_region(
@@ -914,7 +927,8 @@ async fn exact_selective_batch_does_not_wait_for_a_lost_completion_signal() {
         &context,
         FetchWindow {
             depth: ClosureDepth::initial(),
-            deadline: crate::rt::time::Instant::now() + context.block_sync_completion_watchdog(),
+            quantum_ends: None,
+            failures: None,
         },
     )
     .await;
@@ -954,7 +968,8 @@ async fn exact_selective_failure_before_waiter_registration_is_observed_immediat
         &context,
         FetchWindow {
             depth: ClosureDepth::initial(),
-            deadline: crate::rt::time::Instant::now() + context.block_sync_completion_watchdog(),
+            quantum_ends: None,
+            failures: None,
         },
     )
     .await;
@@ -1227,6 +1242,85 @@ async fn poll_fetch_dag_rotates_to_alternate_provider_on_no_progress() {
     );
 }
 
+/// Ten seconds in dispatch must leave the full response window for both requests.
+#[test]
+fn a_productive_fetch_keeps_its_absolute_quantum() {
+    let start = Instant::now();
+    let end = start + Duration::from_secs(12);
+    for delay in [10, 15] {
+        let mut failures = FetchFailures::default();
+        let window = FetchWindow {
+            depth: ClosureDepth::initial(),
+            quantum_ends: Some(end),
+            failures: Some(&mut failures),
+        };
+        let handoff = start + Duration::from_secs(delay);
+        assert_eq!(window.deadline(handoff, Duration::from_secs(35)), end);
+        assert_eq!(
+            failures.window(Duration::MAX),
+            end.saturating_duration_since(handoff)
+        );
+    }
+}
+
+#[nuclei::test(start_paused = true)]
+async fn the_completion_watchdog_starts_at_handoff() {
+    for rooted in [true, false] {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let (root, data, child, bytes) = single_child_dag();
+        blockstore.put(&root, &data).await.unwrap();
+        let mut transport = TestTransport::new(
+            blockstore.clone(),
+            RapidHashMap::from_iter([(child, bytes)]),
+        );
+        transport.handoff_delay = Duration::from_secs(10);
+        transport.set_drip_delay(Duration::from_secs(29));
+        let peer = PeerId::new("slow-provider".into());
+        let context = DagFetchContext::new(
+            "doc".into(),
+            "collection".into(),
+            "creator".into(),
+            peer.clone(),
+        );
+        let start = Instant::now();
+        let window = FetchWindow {
+            depth: ClosureDepth::initial(),
+            quantum_ends: None,
+            failures: None,
+        };
+        let outcome = if rooted {
+            poll_fetch_rooted_provider(
+                &root,
+                &[child],
+                &transport,
+                &blockstore,
+                &peer,
+                &context,
+                window,
+            )
+            .await
+        } else {
+            poll_fetch_blocks(
+                &root,
+                &[child],
+                &transport,
+                &blockstore,
+                &peer,
+                &context,
+                window,
+            )
+            .await
+        };
+        assert_eq!(
+            outcome,
+            ProviderWindowOutcome::Complete,
+            "rooted = {rooted}"
+        );
+        assert!(start.elapsed() >= Duration::from_secs(39));
+    }
+}
+
 /// A provider that keeps delivering for longer than the old fixed 35 s window
 /// is still allowed the timeout the pinc endpoint was configured with.
 #[nuclei::test(start_paused = true)]
@@ -1306,6 +1400,7 @@ async fn a_trickling_clock_fetch_is_preempted_without_exhaustion() {
                 collection_id: "collection".to_string(),
                 head_priority: None,
                 creator: "creator".to_string(),
+                omitted_links: false,
                 missing: RapidHashSet::new(),
                 source_peer: Some("remote-peer".to_string()),
                 alternate_providers: Vec::new(),
@@ -1382,6 +1477,7 @@ async fn a_waiting_clock_fetch_uses_the_configured_timeout() {
             collection_id: "collection".to_string(),
             head_priority: None,
             creator: "creator".to_string(),
+            omitted_links: false,
             missing: RapidHashSet::new(),
             source_peer: Some("remote-peer".to_string()),
             alternate_providers: Vec::new(),
@@ -1873,7 +1969,8 @@ async fn exact_selective_success_completion_waits_for_blocks_still_landing() {
         &context,
         FetchWindow {
             depth: ClosureDepth::initial(),
-            deadline: crate::rt::time::Instant::now() + context.block_sync_completion_watchdog(),
+            quantum_ends: None,
+            failures: None,
         },
     )
     .await;
@@ -1979,7 +2076,8 @@ async fn late_success_completion_keeps_the_full_landing_grace() {
         &context,
         FetchWindow {
             depth: ClosureDepth::initial(),
-            deadline: crate::rt::time::Instant::now() + context.block_sync_completion_watchdog(),
+            quantum_ends: None,
+            failures: None,
         },
     )
     .await;
@@ -2233,6 +2331,7 @@ async fn clock_owned_fetch_with_busy_permit(peer_busy: bool) {
             collection_id: "collection".to_string(),
             head_priority: None,
             creator: "creator".to_string(),
+            omitted_links: false,
             missing: RapidHashSet::from_iter([child_cid]),
             source_peer: Some(peer.to_string()),
             alternate_providers: Vec::new(),

@@ -73,4 +73,22 @@ theorem maximum_timeout_is_bounded : place (waitFor maxConfigured 5) ≤ clockRa
 theorem maximum_timeout_keeps_its_grace : maxConfigured ≤ waitFor maxConfigured 5 :=
   grace_never_shortens _ _ (Nat.le_refl _)
 
+-- FetchWindow::deadline starts the provider wait at handoff, keeping the
+-- previous absolute quantum for an attempt that already delivered a block.
+def responseEnd (handoff wait : Nat) (quantum : Option Nat) : Nat :=
+  match quantum with
+  | none => handoff + place wait -- All of the response window is available.
+  | some stop => min stop (handoff + place wait) -- The original stop still binds.
+
+-- A response inside an ordinary window survives any preparation time.
+theorem firstAnswerFits (handoff wait elapsed : Nat) (fits : wait ≤ clockRange)
+    (onTime : elapsed ≤ wait) : handoff + elapsed ≤ responseEnd handoff wait none := by
+  -- Remove the clock fallback, then shift both sides by the same start time.
+  simp [responseEnd, ordinary_wait_is_exact wait fits, onTime]
+
+-- No handoff or timeout can move the stop of a productive attempt later.
+theorem quantumPreserved (handoff wait stop : Nat) :
+    responseEnd handoff wait (some stop) ≤ stop := by
+  exact Nat.min_le_left _ _ -- The first minimum operand is the absolute stop.
+
 end Deadline

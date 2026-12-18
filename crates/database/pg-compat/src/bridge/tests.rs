@@ -2,6 +2,7 @@ use rapidhash::HashMapExt;
 use schema::ScalarKind;
 
 use super::*;
+use crate::error::PgCompatError;
 
 // ── SELECT tests ──
 
@@ -273,15 +274,41 @@ fn delete_with_where() {
             mutation_name,
             kind,
         } => {
-            assert_eq!(kind, MutationKind::Delete);
+            let MutationKind::Delete { selector, .. } = kind else {
+                panic!("expected DELETE");
+            };
             assert_eq!(table_name, "User");
             assert_eq!(mutation_name, "delete_User");
+            assert!(graphql.contains("delete_User(filter: $filter)"));
             assert_eq!(
-                graphql,
-                "mutation { delete_User(filter: {name: {_eq: \"Alice\"}}) { _docID } }"
+                selector.variables(),
+                Some(serde_json::json!({"filter": {"name": {"_eq": "Alice"}}}))
             );
         }
         _ => panic!("expected Mutation"),
+    }
+}
+
+#[test]
+fn delete_integer_filters_never_round_to_float() {
+    for (literal, expected) in [
+        ("-9223372036854775808", serde_json::json!(i64::MIN)),
+        ("18446744073709551615", serde_json::json!(u64::MAX)),
+        ("-0", serde_json::json!(0)),
+        ("-1.5", serde_json::json!(-1.5)),
+        ("1e3", serde_json::json!(1000.0)),
+    ] {
+        let SqlStatement::Mutation {
+            kind: MutationKind::Delete { selector, .. },
+            ..
+        } = sql_to_graphql(&format!("DELETE FROM Items WHERE n = {literal}")).unwrap()
+        else {
+            panic!("expected a delete");
+        };
+        assert_eq!(
+            selector.variables().unwrap()["filter"]["n"]["_eq"],
+            expected
+        );
     }
 }
 
@@ -290,8 +317,14 @@ fn delete_with_docid() {
     let stmt = sql_to_graphql("DELETE FROM User WHERE _docID = 'bae-abc123'").unwrap();
     match stmt {
         SqlStatement::Mutation { graphql, kind, .. } => {
-            assert_eq!(kind, MutationKind::Delete);
-            assert!(graphql.contains("docID: \"bae-abc123\""));
+            let MutationKind::Delete { selector, .. } = kind else {
+                panic!("expected DELETE");
+            };
+            assert!(graphql.contains("docID: $ids"));
+            assert_eq!(
+                selector.variables(),
+                Some(serde_json::json!({"ids": ["bae-abc123"]}))
+            );
         }
         _ => panic!("expected Mutation"),
     }
@@ -302,7 +335,7 @@ fn delete_without_where() {
     let stmt = sql_to_graphql("DELETE FROM User").unwrap();
     match stmt {
         SqlStatement::Mutation { graphql, kind, .. } => {
-            assert_eq!(kind, MutationKind::Delete);
+            assert!(matches!(kind, MutationKind::Delete { .. }));
             assert_eq!(graphql, "mutation { delete_User { _docID } }");
         }
         _ => panic!("expected Mutation"),
@@ -320,6 +353,29 @@ fn begin_commit_discard() {
     );
     assert_eq!(sql_to_graphql("COMMIT").unwrap(), SqlStatement::Commit);
     assert_eq!(sql_to_graphql("ROLLBACK").unwrap(), SqlStatement::Rollback);
+}
+
+#[test]
+fn abort_rolls_back_and_lookalikes_are_not_transaction_control() {
+    for sql in ["ABORT", " abort ", "ABORT;", "/* comment */ ABORT ;"] {
+        assert!(is_transaction_control(sql), "{sql}");
+        assert_eq!(
+            sql_to_graphql(sql).unwrap(),
+            SqlStatement::Rollback,
+            "{sql}"
+        );
+    }
+
+    for sql in [
+        r#""ABORT""#,
+        "'ABORT'",
+        "ABORTED",
+        "SELECT 'ABORT'",
+        r#"SELECT "ABORT" FROM User"#,
+        "SELECT 1; ABORT",
+    ] {
+        assert!(!is_transaction_control(sql), "{sql}");
+    }
 }
 
 // ── Parameter substitution tests ──
@@ -374,16 +430,108 @@ fn substitute_boolean_param() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pgwire.prepared.arity")]
+fn substitute_only_scanned_parameters() {
+    let sql = r#"SELECT '$1', "$1", x$1, $tag$ $1 $tag$, E'it\'s $1', $1, doc?$000001
+        /* outer /* $1 */ $1 */ -- $1
+        FROM t WHERE name = $1"#;
+    assert_eq!(count_params(sql).unwrap(), 1);
+    assert_eq!(
+        substitute_params(sql, &[Some("O'Brien $1".into())]),
+        r#"SELECT '$1', "$1", x$1, $tag$ $1 $tag$, E'it\'s $1', 'O''Brien $1', doc?'O''Brien $1'
+        /* outer /* $1 */ $1 */ -- $1
+        FROM t WHERE name = 'O''Brien $1'"#
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pgwire.prepared.arity")]
 fn count_params_basic() {
+    let count = |sql: &str| count_params(sql).unwrap();
+    assert_eq!(count("SELECT * FROM users WHERE name = $1 AND age > $2"), 2);
+    assert_eq!(count("SELECT * FROM users"), 0);
+    assert_eq!(count("INSERT INTO t (a, b, c) VALUES ($1, $2, $3)"), 3);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pgwire.prepared.arity")]
+fn count_params_checks_wire_range() {
+    assert_eq!(count_params("SELECT $65535").unwrap(), 65535);
+    assert_eq!(count_params("SELECT $00000065535").unwrap(), 65535);
+
+    let refused = |sql: &str| {
+        matches!(
+            count_params(sql),
+            Err(PgCompatError::InvalidParameterNumber)
+        )
+    };
+    assert!(refused("SELECT $0"));
+    assert!(refused("SELECT $000000"));
+    assert!(refused("SELECT $000000100000"));
+    assert!(refused("SELECT $65536"));
+    assert!(refused("SELECT $99999999999999999999999999"));
+
+    let unread = "SELECT '$65536', \"$65536\", $tag$$65536$tag$ -- $65536";
+    assert_eq!(count_params(unread).unwrap(), 0);
+
+    // A placeholder directly after an operator still counts.
+    assert_eq!(count_params("SELECT doc?$1 FROM t").unwrap(), 1);
+    // A repeated placeholder names one slot.
+    assert_eq!(count_params("SELECT $1, $1").unwrap(), 1);
+    // A placeholder after a block comment is not part of it.
+    assert_eq!(count_params("SELECT /* $7 */ $2").unwrap(), 2);
+}
+
+/// The scan sees the parameters the text really names: quoted bodies of every
+/// flavour hide theirs, an identifier may hold a `$`, and a value is a value
+/// however it is spelled.
+#[test]
+#[mantra_macros::req_test("defra.pgwire.prepared.arity")]
+fn count_params_follows_the_lexer() {
+    let count = |sql: &str| count_params(sql).unwrap();
+    assert_eq!(count("SELECT $q$text $2 here$q$, $1"), 1);
+    assert_eq!(count("SELECT /* outer /* inner */ $2 */ $1"), 1);
+    assert_eq!(count("SELECT E'it\\'s $2', $1"), 1);
+    for prefix in [
+        // A backslash escapes a quote only in an escape string.
+        r"SELECT '$2 C:\'",
+        r"SELECT e'it\'s $2'",
+        // A dollar sign continues an identifier, so $$ does not start a body.
+        "SELECT 1 AS x$$2",
+    ] {
+        let sql = format!("{prefix}, $1");
+        assert_eq!(count(&sql), 1, "{sql}");
+        assert_eq!(
+            substitute_params(&sql, &[Some("7".into()), Some("8".into())]),
+            format!("{prefix}, 7")
+        );
+    }
+    assert_eq!(count("SELECT 1 AS x$2"), 0);
+    assert_eq!(count("SELECT $000001"), 1);
+    // A bare carriage return ends a line comment.
+    assert_eq!(count("SELECT 1 -- $7\r, $2"), 2);
+    // Non-ASCII marks are identifier bytes even when not letters or digits.
+    assert_eq!(count("SELECT 1 AS x\u{301}$2"), 0);
+    let marked = "SELECT $x\u{301}$ $2 $x\u{301}$, $1 AS x\u{301}$2";
+    assert_eq!(count(marked), 1);
     assert_eq!(
-        count_params("SELECT * FROM users WHERE name = $1 AND age > $2"),
-        2
+        substitute_params(marked, &[Some("7".into()), Some("8".into())]),
+        "SELECT $x\u{301}$ $2 $x\u{301}$, 7 AS x\u{301}$2"
     );
-    assert_eq!(count_params("SELECT * FROM users"), 0);
+    assert_eq!(count("SELECT 1 AS é$2"), 0);
+    assert_eq!(count("SELECT $é$ $2 $é$, $1"), 1);
+    // A four-byte letter is one character, in a tag or an identifier.
+    assert_eq!(count("SELECT $𐐀$ $2 $𐐀$, $1"), 1);
+    let adjacent = "SELECT $$a$$$$b $1$$";
+    assert_eq!(count(adjacent), 0);
+    assert_eq!(substitute_params(adjacent, &[Some("X".into())]), adjacent);
+    assert_eq!(count("SELECT $$a$$$1"), 1);
     assert_eq!(
-        count_params("INSERT INTO t (a, b, c) VALUES ($1, $2, $3)"),
-        3
+        substitute_params("SELECT $$a$$$1", &[Some("X".into())]),
+        "SELECT $$a$$'X'"
     );
+    // An unterminated tag candidate is not a body, and the scan ends.
+    assert_eq!(count("SELECT $abc"), 0);
 }
 
 #[test]

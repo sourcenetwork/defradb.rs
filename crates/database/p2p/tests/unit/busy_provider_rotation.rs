@@ -87,8 +87,8 @@ async fn a_busy_reply_ends_the_window_at_once_as_busy_not_stalled() {
         &f.alt_context(),
         FetchWindow {
             depth: ClosureDepth::initial(),
-            deadline: crate::rt::time::Instant::now()
-                + f.alt_context().block_sync_completion_watchdog(),
+            quantum_ends: None,
+            failures: None,
         },
     )
     .await;

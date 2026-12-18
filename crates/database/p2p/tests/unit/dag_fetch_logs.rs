@@ -245,8 +245,8 @@ async fn each_window_ending_is_classified_by_what_ended_it() {
             &fetch.context,
             FetchWindow {
                 depth: ClosureDepth::initial(),
-                deadline: crate::rt::time::Instant::now()
-                    + fetch.context.block_sync_completion_watchdog(),
+                quantum_ends: None,
+                failures: None,
             },
         )
         .await;
@@ -285,6 +285,7 @@ async fn a_waiting_window_logs_its_configured_deadline_and_asked_provider() {
             collection_id: "collection-id".to_string(),
             head_priority: None,
             creator: "creator-id".to_string(),
+            omitted_links: false,
             missing: RapidHashSet::from_iter([fetch.child_cid]),
             source_peer: Some("hub".to_string()),
             alternate_providers: vec!["spoke".to_string()],

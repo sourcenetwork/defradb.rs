@@ -1,9 +1,36 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "crdt, defra-core";
+pub(super) const CRATES: &str = "crdt, defra-core, db";
 
 pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "CRDT merge laws",
+        name: "Equal-priority local and replicated writes converge; a legacy document cannot overturn the register",
+        axis: Tla,
+        anchor: "crates/building-blocks/crdt/src/field/lww.rs LwwField::block_state; crates/database/db/src/merge/merge_handler/field_state.rs DbMergeHandler::merge_field_state; crates/database/db/src/collection/value.rs Collection::merge_resolved_document_value; crates/database/db/src/collection/index.rs Collection::create_prepared_with_indexes, Collection::update_with_indexes_parts; crates/database/db/src/merge/merge_handler/composite_persist.rs DbMergeHandler::persist_merged_document",
+        model_ref: "MC_LwwBlockProjection_{Green,Red_RawBlock,Red_LegacyPart,Red_LegacyRegister,Red_RawKey,Red_AppliedOnly,Red_AnyChange}.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/net/simple/peer/crdt/lww_convergence.rs concurrent_datetime_updates_converge_after_reconnect; tools/integration-test/tests/testo/mutation/update/field_kinds/register_values.rs blob_array_ties_match_local_bytes; crates/database/db/tests/merge/merge_handler_tests.rs legacy_blob_part_agrees_with_register, a_legacy_integer_seed_is_projected_before_the_float_tie_break, a_losing_branch_journals_only_a_visible_legacy_repair",
+    },
+    Property {
+        family: "CRDT merge laws",
+        name: "Projecting both representations to the declared value preserves the LWW winner on either writer",
+        axis: Lean,
+        anchor: "crates/building-blocks/crdt/src/field/lww.rs LwwField::state, LwwField::block_state, LwwField::merge",
+        model_ref: "DefraConvergence.PriorityReconcile.projected_writers_converge, projected_key_removed, losing_repair_visible, typed_result_repeats, exact_integer_votes, negative_json_exact, negative_json_overflow (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/building-blocks/crdt/tests/integration/field_contract.rs lww_block_state_of_a_write_equals_its_local_state, lww_equal_priority_writes_converge_on_the_canonical_state; tools/integration-test/tests/testo/mutation/update/field_kinds/register_values.rs unique_float_index_uses_the_stored_value; crates/database/db/tests/merge/merge_handler_tests.rs a_losing_branch_journals_only_a_visible_legacy_repair",
+    },
+    Property {
+        family: "CRDT merge laws",
+        name: "Document comparisons and stale register repair keep exact JSON integers, zero signs and DateTime offsets",
+        axis: Tla,
+        anchor: "crates/building-blocks/document/src/encoding_cbor.rs register_json_to_cbor; crates/building-blocks/document/src/encoding.rs register_number, same_register_json, same_register_json_array, float64_to_json; crates/database/db/src/collection/validation.rs Collection::validate_immutable_fields; crates/database/db/src/collection/value.rs same_register; crates/database/db/src/collection/unchanged.rs Collection::retain_changed_fields; crates/database/db/src/write/autocommit/update.rs run_update_attempt; crates/database/db/src/merge/merge_handler/field_state.rs DbMergeHandler::reseed_from_document",
+        model_ref: "MC_LwwDocumentVotes_{Green,Red_Immutable,Red_Seed,Red_Offset,Red_Raw,Red_Sign,Red_Spelling,Red_Unsigned,Red_Input,Red_Overflow}.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/mutation/update/field_kinds/register_values.rs immutable_datetime_compares_stored_text_with_the_wire_timestamp, json_block_rejects_integers_below_the_signed_minimum, immutable_json_distinguishes_adjacent_integers, datetime_arrays_keep_replacement_offsets, repeating_integral_json_keeps_original_commits, immutable_registers_reject_zero_sign_changes, mutable_registers_store_zero_sign_changes; tools/integration-test/tests/testo/mutation/update/field_kinds/register_native.rs adjacent_unsigned_json_votes_conflict, float32_votes_follow_the_stored_precision, float64_votes_follow_the_stored_precision, float_array_updates_return_the_stored_values, integral_json_satisfies_the_precondition, opposite_zero_sign_is_stale, whole_document_save_retains_new_offsets; crates/database/db/tests/write/unchanged_fields.rs json_repeats_and_conditional_updates_use_register_numbers, signed_zero_changes_scalar_array_and_json_votes; crates/database/db/tests/collection/part_ids.rs whole_document_put_preserves_only_untouched_legacy_registers; crates/database/db/tests/merge/merge_handler_tests.rs json_document_seeds_keep_exact_integers, a_replicated_immutable_float32_accepts_the_same_rounded_integer, a_replicated_immutable_float64_accepts_the_same_integer, a_replicated_immutable_datetime_accepts_the_same_timestamp",
+    },
     Property {
         family: "CRDT merge laws",
         // Generic CrdtField core (DefraConvergence.CrdtField): comm+assoc => the merge

@@ -4,6 +4,7 @@
 //! and sorting/top-k selection for nested relation FTS fields.
 
 use bm25::{Document as Bm25Document, SearchEngineBuilder};
+use identity::Did;
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{CollectionVersion, FieldDescription};
 use serde_json::Value as JsonValue;
@@ -13,13 +14,38 @@ use web_time::Instant;
 
 use crate::error::{QueryError, Result};
 use crate::mapper::{FullTextSearch, Requestable, Select};
-use crate::plan::{compare_json_values, resolve_nested_field};
+use crate::plan::{compare_json_values, resolve_nested_field, ReadGate};
 use crate::planner::Planner;
 use crate::txn::TransactionRegistry;
 
 use super::super::super::fetcher::DocFetcher;
 use super::super::QueryRunner;
 use super::nested_profile::ScopedFulltextProfile;
+
+/// What a path's scores are restricted to: the documents of the root's own
+/// field a filter narrows the search to, and the reader, whose access decides
+/// which related documents count.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PathScope<'a> {
+    pub(crate) candidates: Option<&'a [u64]>,
+    pub(crate) reader: Option<&'a Did>,
+}
+
+/// Why a path could not be scored. A failure of the path itself (an unknown
+/// field, a relation that does not resolve, a search that errs) leaves the
+/// field unscored; a failure of an access check on its documents is the
+/// request's, as it is in a plan.
+#[derive(Debug)]
+pub(crate) enum PathError {
+    Path(QueryError),
+    Access(QueryError),
+}
+
+impl From<QueryError> for PathError {
+    fn from(error: QueryError) -> Self {
+        Self::Path(error)
+    }
+}
 
 impl<F, R> QueryRunner<F, R>
 where
@@ -31,6 +57,7 @@ where
         select: &Select,
         fetcher: &dyn DocFetcher,
         collections_map: &RapidHashMap<String, Arc<CollectionVersion>>,
+        reader: Option<&Did>,
     ) -> Result<RapidHashMap<String, RapidHashMap<String, f64>>> {
         let root_collection = collections_map
             .get(&select.collection_name)
@@ -45,6 +72,8 @@ where
         )];
 
         while let Some((current_select, current_collection, scope_path)) = worklist.pop() {
+            // The candidates a select's own filter names, once a field asks.
+            let mut candidate_scan: Option<Option<Vec<u64>>> = None;
             for field in &current_select.fields {
                 match field {
                     Requestable::FullTextSearch(fts) => {
@@ -61,6 +90,28 @@ where
                             continue;
                         }
 
+                        // A dotted path's documents are its leaf's, which this
+                        // select's own index does not name, so only a direct
+                        // field can use them: working them out otherwise would
+                        // be an index scan thrown away. Several fields of one
+                        // select share the one scan.
+                        let candidates: Option<&[u64]> =
+                            if fts.target_fields.iter().any(|field| !field.contains('.')) {
+                                if candidate_scan.is_none() {
+                                    candidate_scan = Some(
+                                        self.fulltext_candidate_short_ids(
+                                            current_select,
+                                            &current_collection,
+                                            &scope_path,
+                                            fetcher,
+                                        )
+                                        .await?,
+                                    );
+                                }
+                                candidate_scan.as_ref().and_then(|scan| scan.as_deref())
+                            } else {
+                                None
+                            };
                         let mut combined_scores: RapidHashMap<String, f64> = RapidHashMap::new();
                         for target_field in &fts.target_fields {
                             match self
@@ -70,6 +121,7 @@ where
                                     &fts.query,
                                     fetcher,
                                     collections_map,
+                                    PathScope { candidates, reader },
                                 )
                                 .await
                             {
@@ -78,20 +130,34 @@ where
                                         *combined_scores.entry(doc_id).or_insert(0.0) += score;
                                     }
                                 }
-                                Err(error @ QueryError::FullTextIndexNotReady { .. }) => {
+                                Err(PathError::Path(
+                                    error @ QueryError::FullTextIndexNotReady { .. },
+                                )) => {
                                     return Err(error);
                                 }
                                 #[cfg(target_arch = "wasm32")]
-                                Err(error @ QueryError::FullTextAnalyzerUnavailable(_)) => {
+                                Err(PathError::Path(
+                                    error @ QueryError::FullTextAnalyzerUnavailable(_),
+                                )) => {
                                     return Err(error);
                                 }
                                 // The backstop's refusal is the request's, as
                                 // the walk's would be: it fails the whole
                                 // batch, not just this query's scores.
-                                Err(error @ QueryError::AccessRefused(_)) => {
+                                Err(PathError::Path(error @ QueryError::AccessRefused(_))) => {
                                     return Err(error);
                                 }
-                                Err(_) => {}
+                                // An access check on a path's documents answers
+                                // the request, whatever it fails with, as a plan's
+                                // permission filter does: a strict read fails on
+                                // a check that could not be answered, a check that
+                                // needs an input ends the attempt, and an app
+                                // validator's error is the read's. Dropping it
+                                // would score the path as if nothing matched.
+                                Err(PathError::Access(error)) => {
+                                    return Err(error);
+                                }
+                                Err(PathError::Path(_)) => {}
                             }
                         }
 
@@ -136,6 +202,69 @@ where
         Ok(fts_scores)
     }
 
+    /// The documents of `collection` that a BM25 on `select` can score, when
+    /// the select's own filter already narrows them.
+    ///
+    /// A filtered BM25 query scores every document in the collection today,
+    /// then drops the ones its filter rejects (#4335). Where the filter has a
+    /// condition a secondary index serves, that index names the only documents
+    /// the query can return, and the search reads those postings instead.
+    ///
+    /// `None` is the answer whenever the narrowing cannot be proved exactly:
+    /// a filter with no index-serviceable condition, a grouping or a `_alias`
+    /// condition whose rows the scan cannot see, a relation filter, a select
+    /// whose rows this scope does not own (a nested one), or a fetcher that
+    /// cannot read indexes. `None` scores the whole collection, which is
+    /// always right and only slower.
+    async fn fulltext_candidate_short_ids(
+        &self,
+        select: &Select,
+        collection: &Arc<CollectionVersion>,
+        scope_path: &[String],
+        fetcher: &dyn DocFetcher,
+    ) -> Result<Option<Vec<u64>>> {
+        // Only this select's own rows are the collection's: a nested select's
+        // are its parent's children, which the collection index does not name.
+        if scope_path.len() != 1 || !fetcher.supports_index_queries() {
+            return Ok(None);
+        }
+        if select.group_by.is_some() || select.show_deleted || select.doc_ids.is_some() {
+            return Ok(None);
+        }
+        let Some(filter) = select.filter.as_ref() else {
+            return Ok(None);
+        };
+        // A part that waits for scores is evaluated against the scored rows, so
+        // the rows it keeps are the ones being scored: it cannot narrow them.
+        let (Some(row_filter), None) = filter.split_for_scores() else {
+            return Ok(None);
+        };
+        if row_filter.conditions().is_empty() || row_filter.has_relation_filters() {
+            return Ok(None);
+        }
+        let scan =
+            crate::planner::index_selection::select_best_index(&row_filter, &collection.indexes)
+                .and_then(|index| {
+                    crate::planner::index_selection::filter_to_index_scan(
+                        &row_filter,
+                        index,
+                        None,
+                        &collection.fields,
+                        None,
+                        0,
+                    )
+                });
+        let Some(scan) = scan else {
+            return Ok(None);
+        };
+        // The fetcher answers `None` for a scan whose exact entry set this build
+        // cannot prove, such as a range's: that keeps the full walk, which is
+        // slower and never wrong.
+        fetcher
+            .index_candidate_short_ids(&collection.name, &scan)
+            .await
+    }
+
     pub(crate) async fn compute_fulltext_path_scores(
         &self,
         root_collection: Arc<CollectionVersion>,
@@ -143,15 +272,17 @@ where
         query: &str,
         fetcher: &dyn DocFetcher,
         collections_map: &RapidHashMap<String, Arc<CollectionVersion>>,
-    ) -> Result<RapidHashMap<String, f64>> {
+        scope: PathScope<'_>,
+    ) -> std::result::Result<RapidHashMap<String, f64>, PathError> {
+        let PathScope { candidates, reader } = scope;
         let path_segments: Vec<&str> = path
             .split('.')
             .filter(|segment| !segment.is_empty())
             .collect();
         if path_segments.is_empty() {
-            return Err(QueryError::execution(
-                "BM25 field path must not be empty".to_string(),
-            ));
+            return Err(
+                QueryError::execution("BM25 field path must not be empty".to_string()).into(),
+            );
         }
 
         let mut current_collection = root_collection;
@@ -170,7 +301,8 @@ where
                 return Err(QueryError::execution(format!(
                     "BM25 relation path segment '{}' on collection '{}' is not a relation",
                     relation_name, current_collection.name
-                )));
+                ))
+                .into());
             }
 
             let target_collection = Self::resolve_relation_target_collection(
@@ -197,11 +329,41 @@ where
         #[cfg(target_arch = "wasm32")]
         Self::check_fulltext_analyzer(&current_collection, leaf_field)?;
         let mut scores = fetcher
-            .search_fulltext_scored(&current_collection.name, leaf_field, query)
+            .search_fulltext_scored_within(
+                &current_collection.name,
+                leaf_field,
+                query,
+                // A dotted path's candidates are its leaf's documents, which
+                // this select's own index does not name.
+                path_segments.len().eq(&1).then_some(candidates).flatten(),
+            )
             .await?;
+        // A direct field's documents are the root's own, which the plan checks.
+        if scores.is_empty() || relation_chain.is_empty() {
+            return Ok(scores);
+        }
 
-        for (parent_collection, relation_field, target_collection) in
-            relation_chain.into_iter().rev()
+        // The scores are keyed by documents of the collections the path passes
+        // through, and every one of those but the root counts only if the
+        // reader may read it: a score lifted from a document they cannot read
+        // would tell them that it matches. The root is the plan's to check, as
+        // it is for a search on the root's own fields. The statistics behind
+        // the scores stay those of each whole collection.
+        let gates: Vec<Option<ReadGate>> = relation_chain
+            .iter()
+            .map(|(_, _, target)| self.read_gate(reader, target))
+            .collect();
+        if let Some(Some(gate)) = gates.last() {
+            gate.retain_readable(&mut scores)
+                .await
+                .map_err(PathError::Access)?;
+        }
+        if scores.is_empty() {
+            return Ok(scores);
+        }
+
+        for (hop, (parent_collection, relation_field, target_collection)) in
+            relation_chain.into_iter().enumerate().rev()
         {
             scores = self
                 .lift_fulltext_scores_to_parent(
@@ -212,6 +374,15 @@ where
                     fetcher,
                 )
                 .await?;
+            // The parent of the first hop is the root.
+            if let Some(Some(gate)) = hop.checked_sub(1).map(|parent| &gates[parent]) {
+                gate.retain_readable(&mut scores)
+                    .await
+                    .map_err(PathError::Access)?;
+            }
+            if scores.is_empty() {
+                break;
+            }
         }
 
         Ok(scores)

@@ -8,8 +8,12 @@ use nuclei::time::timeout;
 use serde::Serialize;
 use testo::prelude::*;
 
+mod abort;
+mod cascade;
 mod conflict_target;
 mod join_width;
+mod prepared;
+mod regclass;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -65,6 +69,14 @@ async fn run_session<S>(edge: edge::Edge, session: S) -> S::Output
 where
     S: Session,
 {
+    let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    run_session_on(edge, session, http_listener).await
+}
+
+async fn run_session_on<S>(edge: edge::Edge, session: S, http_listener: TcpListener) -> S::Output
+where
+    S: Session,
+{
     let root = tempfile::tempdir().unwrap();
     let mut config = cli::config::Config {
         rootdir: root.path().to_path_buf(),
@@ -73,7 +85,6 @@ where
     config.datastore.store = cli::config::DatastoreType::Memory;
     config.net.p2p_disabled = true;
     config.keyring.disabled = true;
-    let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let pg_reservation = TcpListener::bind("127.0.0.1:0").unwrap();
     let pg_address = pg_reservation.local_addr().unwrap();
     config.api.pg_address = pg_address.to_string();
@@ -295,8 +306,7 @@ async fn send_query(client: &mut TcpStream, query: &str) -> Result<(), WireError
 }
 
 async fn sql(client: &mut TcpStream, query: &str) -> Result<Vec<String>, WireError> {
-    send_query(client, query).await?;
-    read_rows(client).await
+    sql_with_tag(client, query).await.map(|(rows, _)| rows)
 }
 
 async fn read_message(client: &mut TcpStream, body: &mut Vec<u8>) -> Result<u8, WireError> {
@@ -308,13 +318,23 @@ async fn read_message(client: &mut TcpStream, body: &mut Vec<u8>) -> Result<u8, 
     Ok(header[0])
 }
 
-async fn read_rows(client: &mut TcpStream) -> Result<Vec<String>, WireError> {
+async fn sql_with_tag(
+    client: &mut TcpStream,
+    query: &str,
+) -> Result<(Vec<String>, Vec<u8>), WireError> {
+    send_query(client, query).await?;
+    read_rows(client).await
+}
+
+async fn read_rows(client: &mut TcpStream) -> Result<(Vec<String>, Vec<u8>), WireError> {
+    let mut tag = Vec::new();
     let mut rows = Vec::new();
     let mut body = Vec::new();
     let mut error = None;
     loop {
         match read_message(client, &mut body).await? {
-            b'Z' => return error.map_or(Ok(rows), Err),
+            b'Z' => return error.map_or(Ok((rows, tag)), Err),
+            b'C' => tag = std::mem::take(&mut body),
             b'E' => error = Some(WireError::Server(std::mem::take(&mut body))),
             b'D' => {
                 // DataRow starts with a column count, then the text length and value of bucket.
