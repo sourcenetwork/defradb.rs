@@ -51,6 +51,48 @@ impl fmt::Display for PeerId {
     }
 }
 
+/// The canonical spelling of a pinc node id, or the input unchanged when it is
+/// not a pinc id.
+///
+/// Mirrors `defra_pinc::canonical_peer_id` without creating a dependency cycle:
+/// trim whitespace, lower-case an uppercase spelling, and accept only the two
+/// canonical pinc node forms (64 hex digits, or a known non-Ed25519 algorithm
+/// tag, a dot and 64 hex digits). Arbitrary transport peer ids stay as given.
+pub(crate) fn canonical_peer_id(peer_id: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = peer_id.trim();
+    let lowercase;
+    let candidate = if trimmed.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        lowercase = trimmed.to_ascii_lowercase();
+        lowercase.as_str()
+    } else {
+        trimmed
+    };
+    if !is_canonical_pinc_id(candidate) {
+        return std::borrow::Cow::Borrowed(peer_id);
+    }
+    if candidate == peer_id {
+        std::borrow::Cow::Borrowed(peer_id)
+    } else {
+        std::borrow::Cow::Owned(candidate.to_owned())
+    }
+}
+
+fn is_canonical_pinc_id(text: &str) -> bool {
+    let hex = match text.split_once('.') {
+        Some((tag, rest)) => {
+            if !matches!(tag, "02" | "03" | "04") {
+                return false;
+            }
+            rest
+        }
+        None => text,
+    };
+    hex.len() == 64
+        && hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Transport-agnostic peer address.
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct PeerAddr(String);

@@ -1478,10 +1478,7 @@ mod tests {
     /// Poll until the background replay has counted `expected` hints as
     /// replayed, under a deadline instead of assuming the connect handler
     /// replayed them inline.
-    async fn wait_for_replayed(
-        coordinator: &SyncCoordinator<TestTransport>,
-        expected: u64,
-    ) {
+    async fn wait_for_replayed(coordinator: &SyncCoordinator<TestTransport>, expected: u64) {
         crate::rt::time::timeout(Duration::from_secs(5), async {
             loop {
                 if coordinator.sync_status().await.gossip_hints_replayed_total >= expected {

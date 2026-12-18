@@ -172,6 +172,8 @@ pub struct SyncStatus {
     pub gossip_hints_replayed_total: u64,
     /// Parked head hints evicted by a cap or aged out before replay.
     pub gossip_hints_evicted_total: u64,
+    /// Relayed head hints refused because they alone exceed the byte cap.
+    pub gossip_hints_oversized_total: u64,
     /// DocSync replies rejected because they did not match the pending request.
     pub doc_sync_continuations_dropped_total: u64,
     /// Live requests displaced when the pending DocSync table filled.
@@ -295,7 +297,7 @@ pub struct SyncStatus {
     pub broadcast_failed_total: u64,
 }
 
-struct SyncShutdownState {
+struct ShutdownSignal {
     is_shutting_down: AtomicBool,
     /// Wakes tasks parked in [`SyncShutdownHandle::cancelled`] the moment
     /// shutdown begins, so a periodic loop exits on the signal instead of at
@@ -303,6 +305,32 @@ struct SyncShutdownState {
     /// remains the single source of truth and stays a plain atomic because it
     /// is read on hot paths.
     shutdown_notify: Notify,
+}
+
+/// A shutdown signal that does not keep the coordinator's task registry alive.
+/// Background tasks hold this rather than the whole handle, so a tracked task's
+/// future cannot form a cycle through `SyncShutdownState::background_tasks`.
+#[derive(Clone)]
+pub(super) struct SyncShutdownSignal {
+    signal: Arc<ShutdownSignal>,
+}
+
+impl SyncShutdownSignal {
+    pub(super) fn is_shutting_down(&self) -> bool {
+        self.signal.is_shutting_down.load(Ordering::Acquire)
+    }
+
+    pub(super) async fn cancelled(&self) {
+        let notified = self.signal.shutdown_notify.notified();
+        if self.is_shutting_down() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+struct SyncShutdownState {
+    signal: Arc<ShutdownSignal>,
     shutdown_complete: Shared<oneshot::Receiver<()>>,
     /// Popped by value by the shutdown winner, so a cancelled or panicking
     /// drain still closes the channel by dropping the sender.
@@ -352,7 +380,7 @@ impl TaskRegistryAccess {
 impl Drop for TaskRegistryAccess {
     fn drop(&mut self) {
         if self.0.task_registry_accesses.fetch_sub(1, Ordering::SeqCst) == 1
-            && self.0.is_shutting_down.load(Ordering::SeqCst)
+            && self.0.signal.is_shutting_down.load(Ordering::SeqCst)
         {
             self.0.task_registry_idle.set();
         }
@@ -628,8 +656,10 @@ impl SyncShutdownHandle {
         Self {
             inner: Arc::new(SyncShutdownState {
                 network,
-                is_shutting_down: AtomicBool::new(false),
-                shutdown_notify: Notify::new(),
+                signal: Arc::new(ShutdownSignal {
+                    is_shutting_down: AtomicBool::new(false),
+                    shutdown_notify: Notify::new(),
+                }),
                 shutdown_complete: shutdown_complete.shared(),
                 shutdown_complete_tx,
                 background_tasks: SegQueue::new(),
@@ -648,18 +678,29 @@ impl SyncShutdownHandle {
     }
 
     fn begin_shutdown(&self) -> bool {
-        let won = !self.inner.is_shutting_down.swap(true, Ordering::SeqCst);
+        let won = !self
+            .inner
+            .signal
+            .is_shutting_down
+            .swap(true, Ordering::SeqCst);
         if won {
             // Wake every parked `cancelled()` waiter. Ordering matters: the
             // flag is set first, so a waiter that registers between the swap
             // and this call observes the flag and never parks.
-            self.inner.shutdown_notify.notify_waiters();
+            self.inner.signal.shutdown_notify.notify_waiters();
         }
         won
     }
 
     pub fn is_shutting_down(&self) -> bool {
-        self.inner.is_shutting_down.load(Ordering::Acquire)
+        self.inner.signal.is_shutting_down.load(Ordering::Acquire)
+    }
+
+    /// A signal-only clone for background tasks, avoiding a task-registry cycle.
+    pub(super) fn cancellation_signal(&self) -> SyncShutdownSignal {
+        SyncShutdownSignal {
+            signal: Arc::clone(&self.inner.signal),
+        }
     }
 
     /// Resolves as soon as shutdown begins, and immediately if it already has.
@@ -673,7 +714,7 @@ impl SyncShutdownHandle {
         // after this point wakes us, and one that landed before it is
         // reflected in the flag we are about to read. Checking first would
         // leave a window where neither happens and the caller parks forever.
-        let notified = self.inner.shutdown_notify.notified();
+        let notified = self.inner.signal.shutdown_notify.notified();
 
         if self.is_shutting_down() {
             return;
@@ -753,7 +794,7 @@ impl SyncShutdownHandle {
             .task_registry_accesses
             .fetch_add(1, Ordering::SeqCst);
         let access = TaskRegistryAccess(Arc::clone(&self.inner));
-        (!self.inner.is_shutting_down.load(Ordering::SeqCst)).then_some(access)
+        (!self.inner.signal.is_shutting_down.load(Ordering::SeqCst)).then_some(access)
     }
 
     fn try_acquire_non_authoritative_broadcast_slot(
@@ -1143,7 +1184,7 @@ where
 /// Build the late-bound document ACP cell. On wasm the trait object is
 /// intentionally single-threaded, so the shared `Arc` is for coordinator
 /// clones on one thread rather than cross-thread sending.
-#[allow(clippy::arc_with_non_send_sync)]
+#[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 pub(super) fn new_document_acp_cell() -> Arc<regolith::sync::OnceCell<Arc<dyn DocumentACP>>> {
     Arc::new(regolith::sync::OnceCell::new())
 }
@@ -1331,6 +1372,7 @@ where
             gossip_hints_parked_total: self.access.parked_hints.parked_total(),
             gossip_hints_replayed_total: self.access.parked_hints.replayed_total(),
             gossip_hints_evicted_total: self.access.parked_hints.evicted_total(),
+            gossip_hints_oversized_total: self.access.parked_hints.oversized_total(),
             doc_sync_continuations_dropped_total: diagnostics.doc_sync_continuations_dropped,
             doc_sync_requests_evicted_total: diagnostics.doc_sync_requests_evicted,
             pending_dags: self.manager.pending_dag_count(),

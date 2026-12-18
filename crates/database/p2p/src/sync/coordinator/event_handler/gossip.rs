@@ -1,12 +1,16 @@
 //! Gossip (topic head hint) message handling.
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use cid::Cid;
+use futures::FutureExt;
 
-use super::super::SyncCoordinator;
+use super::super::parked_hints::ParkOutcome;
+use super::super::{SyncAccessState, SyncCoordinator, SyncShutdownSignal};
 use crate::error::{Error, Result};
 use crate::message::PushLogBroadcast;
+use crate::sync::SyncManager;
 use crate::transport::{P2PTransport, PeerId};
 
 /// What `authorize_gossip_hint` concluded about a received head hint.
@@ -34,17 +38,44 @@ enum GossipHintDisposition {
     Ignored,
 }
 
+/// What one pass through gossip authorization, the receive gate and
+/// processing did with a hint before any parking decision.
+enum GossipHintAttempt {
+    Ignored,
+    Kept,
+    UnroutableOrigin(String),
+}
+
+/// The shared state the gossip path needs, without the coordinator or its
+/// task registry. A background replay task holds this instead of a whole
+/// `SyncCoordinator`, so a tracked task's future cannot keep the shutdown
+/// state that owns the task alive through a cycle.
+#[derive(Clone)]
+struct GossipContext {
+    manager: Arc<SyncManager>,
+    access: Arc<SyncAccessState>,
+    live_collections: Arc<super::super::subscriptions::CollectionSet>,
+}
+
 impl<T> SyncCoordinator<T>
 where
     T: P2PTransport,
 {
+    fn gossip_context(&self) -> GossipContext {
+        GossipContext {
+            manager: Arc::clone(&self.manager),
+            access: Arc::clone(&self.access),
+            live_collections: self.subscriptions.collections.live_set(),
+        }
+    }
+
     pub(super) async fn handle_gossip_message(
         &self,
         propagation_source: PeerId,
         message: PushLogBroadcast,
         topic: String,
     ) -> Result<()> {
-        self.handle_gossip_message_with_outcome(&propagation_source, &message, &topic, false)
+        self.handle_gossip_message_with_outcome(&propagation_source, &message, &topic)
             .await
             .map(|_| ())
     }
@@ -54,68 +85,241 @@ where
         propagation_source: &PeerId,
         message: &PushLogBroadcast,
         topic: &str,
-        from_replay: bool,
     ) -> Result<GossipHintDisposition> {
-        if self.drop_unfollowed_document_gossip(propagation_source, message, topic) {
-            return Ok(GossipHintDisposition::Ignored);
-        }
-        let recovery_source =
-            match self.authorize_gossip_hint(propagation_source, message, topic)? {
-                GossipHintAuthorization::Ignore => return Ok(GossipHintDisposition::Ignored),
-                GossipHintAuthorization::UnroutableOrigin(origin) => {
-                    self.park_gossip_hint(
-                        origin,
-                        propagation_source.clone(),
-                        message.clone(),
-                        topic.to_string(),
-                        from_replay,
-                    );
-                    return Ok(GossipHintDisposition::Parked);
-                }
-                GossipHintAuthorization::Recovery(recovery_source) => recovery_source,
-            };
-
-        // Gossip authenticates the propagation hop and the signed origin, but
-        // it is not the explicit-replicator handshake. In particular, a
-        // configured relay must not confer its merge authorization on a
-        // different origin principal carried by the envelope.
-        // Gossip has no reply: a head refused for good is dropped and counted.
-        if self.arrival_refusal(message).await.is_some() || !self.gate_arrival(message).await {
-            return Ok(GossipHintDisposition::Ignored);
-        }
-        let outcome = if recovery_source.as_str() == propagation_source.as_str() {
-            self.manager
-                .process_pushlog_from_dag_provider(
-                    message,
-                    Some(recovery_source.as_str()),
+        let context = self.gossip_context();
+        match context
+            .attempt_gossip_hint(propagation_source, message, topic)
+            .await?
+        {
+            GossipHintAttempt::Ignored => Ok(GossipHintDisposition::Ignored),
+            GossipHintAttempt::Kept => Ok(GossipHintDisposition::Kept),
+            GossipHintAttempt::UnroutableOrigin(origin) => {
+                let outcome = self.park_gossip_hint(
+                    origin,
+                    propagation_source.clone(),
+                    message.clone(),
+                    topic.to_string(),
                     false,
-                    None,
-                )
-                .await
-        } else {
-            self.manager
-                .process_pushlog(message, Some(recovery_source.as_str()), false, None)
-                .await
-        };
-        // Gossip has no reply for a capacity nack and the origin never
-        // re-announces, so the refusal is kept durably instead (#2489).
-        // An inconclusive admission lookup loses the head just as a refusal
-        // does: gossip has no reply and the origin never re-announces.
-        match outcome {
-            Err(
-                error @ (Error::PendingDagCapacity { .. } | Error::PendingDagLookupInconclusive),
-            ) => {
-                let retained = self
-                    .manager
-                    .defer_gossip_head(message, recovery_source.as_str())
-                    .await?;
-                if !retained && matches!(error, Error::PendingDagLookupInconclusive) {
-                    return Err(error);
-                }
-                Ok(GossipHintDisposition::Kept)
+                );
+                Ok(match outcome {
+                    ParkOutcome::Inserted | ParkOutcome::Duplicate => GossipHintDisposition::Parked,
+                    ParkOutcome::Oversized | ParkOutcome::Expired => GossipHintDisposition::Ignored,
+                })
             }
-            Ok(()) => Ok(GossipHintDisposition::Kept),
-            Err(error) => Err(error),
+        }
+    }
+
+    /// Park a hint for `origin` and close the connect/park race: if the
+    /// origin connected after authorization checked it and before this park
+    /// landed, the connect handler's drain already ran and missed this hint,
+    /// so schedule another replay now. `already_counted` is true when the
+    /// hint was parked before and is being re-parked after a disconnect
+    /// during replay.
+    pub(super) fn park_gossip_hint(
+        &self,
+        origin: String,
+        propagation_source: PeerId,
+        message: PushLogBroadcast,
+        topic: String,
+        already_counted: bool,
+    ) -> ParkOutcome {
+        let canonical_origin = crate::transport::canonical_peer_id(&origin).into_owned();
+        let outcome = self.gossip_context().park_gossip_hint(
+            origin,
+            propagation_source,
+            message,
+            topic,
+            already_counted,
+        );
+        if matches!(outcome, ParkOutcome::Inserted | ParkOutcome::Duplicate)
+            && self.access.peer_state.is_connected(&canonical_origin)
+        {
+            self.spawn_parked_hint_replay(PeerId::new(canonical_origin));
+        }
+        outcome
+    }
+
+    /// Replay parked hints for `origin` on a background task, off the
+    /// transport completion lane.
+    pub(super) fn spawn_parked_hint_replay(&self, origin: PeerId) {
+        if !self.access.parked_hints.has_origin(origin.as_str()) {
+            return;
+        }
+        let context = self.gossip_context();
+        let shutdown = self.runtime.shutdown.cancellation_signal();
+        self.spawn_background_task("replay_parked_head_hints", async move {
+            context.replay_parked_head_hints(&origin, shutdown).await;
+        });
+    }
+
+    /// Keep a gossip head the edge refused for rate or worker saturation:
+    /// the same checks an admitted hint passes, then a durable-only pending
+    /// record the resync sweep promotes later (#2489). The caller still
+    /// reports the refusal itself; only a failure to keep the head is logged
+    /// here, and a full durable store is also counted by the manager.
+    pub(super) async fn defer_refused_gossip(
+        &self,
+        propagation_source: PeerId,
+        message: PushLogBroadcast,
+        topic: String,
+    ) {
+        if self.drop_unfollowed_document_gossip(&propagation_source, &message, &topic) {
+            return;
+        }
+        let authorization = match self.authorize_gossip_hint(&propagation_source, &message, &topic)
+        {
+            Ok(authorization) => authorization,
+            Err(error) => {
+                tracing::debug!(
+                    peer_id = %propagation_source,
+                    doc_id = %message.doc_id,
+                    error = %error,
+                    "Refused gossip head was not kept"
+                );
+                return;
+            }
+        };
+        if matches!(authorization, GossipHintAuthorization::Ignore) {
+            return;
+        }
+        // A head the receive gate refuses is not stored, kept or counted.
+        if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
+            return;
+        }
+        let kept = match authorization {
+            GossipHintAuthorization::Ignore => Ok(()),
+            GossipHintAuthorization::UnroutableOrigin(origin) => {
+                self.park_gossip_hint(
+                    origin,
+                    propagation_source.clone(),
+                    message.clone(),
+                    topic.clone(),
+                    false,
+                );
+                Ok(())
+            }
+            GossipHintAuthorization::Recovery(recovery_source) => self
+                .manager
+                .defer_gossip_head(&message, recovery_source.as_str())
+                .await
+                .map(|_| ()),
+        };
+        if let Err(error) = kept {
+            tracing::debug!(
+                peer_id = %propagation_source,
+                doc_id = %message.doc_id,
+                error = %error,
+                "Refused gossip head was not kept"
+            );
+        }
+    }
+
+    /// Report a gossip head the dispatcher dropped with no refusal worker
+    /// free in time: the same checks a kept head passes, then the drop is
+    /// counted, logged and emitted as `p2p-gossip-head-dropped` (#2489).
+    pub(super) async fn report_dropped_gossip(
+        &self,
+        propagation_source: PeerId,
+        message: PushLogBroadcast,
+        topic: String,
+    ) {
+        if self.drop_unfollowed_document_gossip(&propagation_source, &message, &topic) {
+            return;
+        }
+        let authorization = match self.authorize_gossip_hint(&propagation_source, &message, &topic)
+        {
+            Ok(authorization) => authorization,
+            Err(_) => return,
+        };
+        if matches!(authorization, GossipHintAuthorization::Ignore) {
+            return;
+        }
+        // A head the receive gate refuses was never owed, so it is no drop.
+        if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
+            return;
+        }
+        match authorization {
+            GossipHintAuthorization::Ignore => {}
+            GossipHintAuthorization::UnroutableOrigin(origin) => {
+                self.park_gossip_hint(origin, propagation_source, message, topic, false);
+            }
+            GossipHintAuthorization::Recovery(recovery_source) => {
+                let _ = self
+                    .manager
+                    .report_dropped_gossip_head(
+                        &message,
+                        recovery_source.as_str(),
+                        "refusal workers busy past the deadline",
+                    )
+                    .await;
+            }
+        }
+    }
+
+    /// Drop a document-topic hint for a document this node does not follow.
+    /// Returns `true` when it was dropped and counted.
+    fn drop_unfollowed_document_gossip(
+        &self,
+        propagation_source: &PeerId,
+        message: &PushLogBroadcast,
+        topic: &str,
+    ) -> bool {
+        self.gossip_context()
+            .drop_unfollowed_document_gossip(propagation_source, message, topic)
+    }
+
+    /// Check a gossip head hint against the replication policy and its
+    /// authenticated origin. A direction-filtered hint has no recovery provider.
+    pub(super) fn authorize_gossip_hint(
+        &self,
+        propagation_source: &PeerId,
+        message: &PushLogBroadcast,
+        topic: &str,
+    ) -> Result<GossipHintAuthorization> {
+        self.gossip_context()
+            .authorize_gossip_hint(propagation_source, message, topic)
+    }
+}
+
+impl GossipContext {
+    fn is_locally_subscribed_collection(&self, collection_id: &str) -> bool {
+        self.live_collections.contains_key(collection_id)
+    }
+
+    fn is_followed_document(&self, doc_id: &str) -> bool {
+        self.access.followed_documents.contains_key(doc_id)
+    }
+
+    fn is_registered_replicator(&self, peer_id: &str, collection_id: &str) -> bool {
+        self.access
+            .replicators
+            .is_replicator(collection_id, peer_id)
+    }
+
+    async fn arrival_refusal(&self, message: &PushLogBroadcast) -> Option<Error> {
+        super::super::receive_gate::arrival_refusal(&self.manager, message).await
+    }
+
+    async fn gate_arrival(&self, message: &PushLogBroadcast) -> bool {
+        super::super::receive_gate::gate_arrival(&self.manager, message).await
+    }
+
+    fn park_gossip_hint(
+        &self,
+        origin: String,
+        propagation_source: PeerId,
+        message: PushLogBroadcast,
+        topic: String,
+        already_counted: bool,
+    ) -> ParkOutcome {
+        if already_counted {
+            self.access
+                .parked_hints
+                .repark(origin, propagation_source, message, topic)
+        } else {
+            self.access
+                .parked_hints
+                .park(origin, propagation_source, message, topic)
         }
     }
 
@@ -147,131 +351,9 @@ where
         false
     }
 
-    /// Park a hint for `origin` and close the connect/park race: if the
-    /// origin connected after authorization checked it and before this park
-    /// landed, the connect handler's drain already ran and missed this hint,
-    /// so schedule another replay now. `already_counted` is true when the
-    /// hint was parked before and is being re-parked after a disconnect
-    /// during replay.
-    pub(super) fn park_gossip_hint(
-        &self,
-        origin: String,
-        propagation_source: PeerId,
-        message: PushLogBroadcast,
-        topic: String,
-        already_counted: bool,
-    ) {
-        if already_counted {
-            self.access
-                .parked_hints
-                .repark(origin.clone(), propagation_source, message, topic);
-        } else {
-            self.access
-                .parked_hints
-                .park(origin.clone(), propagation_source, message, topic);
-        }
-        if self.access.peer_state.is_connected(&origin) {
-            self.spawn_parked_hint_replay(PeerId::new(origin));
-        }
-    }
-
-    /// Replay parked hints for `origin` on a background task, off the
-    /// transport completion lane.
-    pub(super) fn spawn_parked_hint_replay(&self, origin: PeerId) {
-        let coordinator = self.clone();
-        self.spawn_background_task("replay_parked_head_hints", async move {
-            coordinator.replay_parked_head_hints(&origin).await;
-        });
-    }
-
-    /// Keep a gossip head the edge refused for rate or worker saturation:
-    /// the same checks an admitted hint passes, then a durable-only pending
-    /// record the resync sweep promotes later (#2489). The caller still
-    /// reports the refusal itself; only a failure to keep the head is logged
-    /// here, and a full durable store is also counted by the manager.
-    pub(super) async fn defer_refused_gossip(
-        &self,
-        propagation_source: PeerId,
-        message: PushLogBroadcast,
-        topic: String,
-    ) {
-        if self.drop_unfollowed_document_gossip(&propagation_source, &message, &topic) {
-            return;
-        }
-        let kept = match self.authorize_gossip_hint(&propagation_source, &message, &topic) {
-            // A head the receive gate refuses is not stored, kept or counted.
-            Ok(GossipHintAuthorization::Ignore) => Ok(()),
-            Ok(GossipHintAuthorization::UnroutableOrigin(origin)) => {
-                self.park_gossip_hint(
-                    origin,
-                    propagation_source.clone(),
-                    message.clone(),
-                    topic.clone(),
-                    false,
-                );
-                Ok(())
-            }
-            Ok(GossipHintAuthorization::Recovery(_))
-                if self.arrival_refusal(&message).await.is_some()
-                    || !self.gate_arrival(&message).await =>
-            {
-                Ok(())
-            }
-            Ok(GossipHintAuthorization::Recovery(recovery_source)) => self
-                .manager
-                .defer_gossip_head(&message, recovery_source.as_str())
-                .await
-                .map(|_| ()),
-            Err(error) => Err(error),
-        };
-        if let Err(error) = kept {
-            tracing::debug!(
-                peer_id = %propagation_source,
-                doc_id = %message.doc_id,
-                error = %error,
-                "Refused gossip head was not kept"
-            );
-        }
-    }
-
-    /// Report a gossip head the dispatcher dropped with no refusal worker
-    /// free in time: the same checks a kept head passes, then the drop is
-    /// counted, logged and emitted as `p2p-gossip-head-dropped` (#2489).
-    pub(super) async fn report_dropped_gossip(
-        &self,
-        propagation_source: PeerId,
-        message: PushLogBroadcast,
-        topic: String,
-    ) {
-        if self.drop_unfollowed_document_gossip(&propagation_source, &message, &topic) {
-            return;
-        }
-        let recovery_source =
-            match self.authorize_gossip_hint(&propagation_source, &message, &topic) {
-                Ok(GossipHintAuthorization::Recovery(recovery_source)) => recovery_source,
-                Ok(GossipHintAuthorization::UnroutableOrigin(origin)) => {
-                    self.park_gossip_hint(origin, propagation_source, message, topic, false);
-                    return;
-                }
-                _ => return,
-            };
-        // A head the receive gate refuses was never owed, so it is no drop.
-        if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
-            return;
-        }
-        let _ = self
-            .manager
-            .report_dropped_gossip_head(
-                &message,
-                recovery_source.as_str(),
-                "refusal workers busy past the deadline",
-            )
-            .await;
-    }
-
     /// Check a gossip head hint against the replication policy and its
     /// authenticated origin. A direction-filtered hint has no recovery provider.
-    pub(super) fn authorize_gossip_hint(
+    fn authorize_gossip_hint(
         &self,
         propagation_source: &PeerId,
         message: &PushLogBroadcast,
@@ -394,23 +476,26 @@ where
         // over a connection the transport never made, and a durable
         // obligation bound to an unreachable origin defers until it
         // "reconnects" — which never happens. Only a peer the transport
-        // reports as connected can serve a rooted fetch.
-        let origin_is_routable = self.access.peer_state.is_connected(authenticated_origin);
+        // reports as connected can serve a rooted fetch. The signed origin
+        // may use a non-canonical pinc spelling; compare and store its
+        // canonical form so it matches transport peer ids and parked hints.
+        let canonical_origin =
+            crate::transport::canonical_peer_id(authenticated_origin).into_owned();
+        let origin_is_routable = self.access.peer_state.is_connected(&canonical_origin);
         if !origin_is_routable {
             tracing::debug!(
                 peer_id = %propagation_source,
                 authenticated_origin,
+                canonical_origin = %canonical_origin,
                 authenticated_hop = %authenticated_hop,
                 topic = %topic,
                 collection_id = %message.collection_id,
                 doc_id = %message.doc_id,
                 "Parking relayed head hint whose content origin is not routable"
             );
-            return Ok(GossipHintAuthorization::UnroutableOrigin(
-                authenticated_origin.to_owned(),
-            ));
+            return Ok(GossipHintAuthorization::UnroutableOrigin(canonical_origin));
         }
-        let recovery_source = PeerId::new(authenticated_origin.to_owned());
+        let recovery_source = PeerId::new(canonical_origin);
         tracing::debug!(
             propagation_source = %propagation_source,
             authenticated_origin,
@@ -426,47 +511,185 @@ where
         Ok(GossipHintAuthorization::Recovery(recovery_source))
     }
 
-    /// Replay the hints parked for `origin` now that it is transport-routable.
-    pub(super) async fn replay_parked_head_hints(&self, origin: &PeerId) {
-        let hints = self.access.parked_hints.take_origin(origin.as_str());
-        if hints.is_empty() {
-            return;
+    /// Authorize, gate and process one gossip hint without making any parking
+    /// decision. The receive gate runs before an unroutable origin can be
+    /// parked, so a permanently refused head is dropped rather than retained.
+    async fn attempt_gossip_hint(
+        &self,
+        propagation_source: &PeerId,
+        message: &PushLogBroadcast,
+        topic: &str,
+    ) -> Result<GossipHintAttempt> {
+        if self.drop_unfollowed_document_gossip(propagation_source, message, topic) {
+            return Ok(GossipHintAttempt::Ignored);
         }
-        tracing::debug!(
-            peer_id = %origin,
-            hints = hints.len(),
-            "Replaying parked head hints for connected origin"
-        );
-        let mut replayed = 0u64;
-        for hint in hints {
-            match self
-                .handle_gossip_message_with_outcome(
-                    &hint.propagation_source,
-                    &hint.message,
-                    &hint.topic,
-                    true,
+        let authorization = self.authorize_gossip_hint(propagation_source, message, topic)?;
+        if matches!(authorization, GossipHintAuthorization::Ignore) {
+            return Ok(GossipHintAttempt::Ignored);
+        }
+        // Gossip authenticates the propagation hop and the signed origin, but
+        // it is not the explicit-replicator handshake. In particular, a
+        // configured relay must not confer its merge authorization on a
+        // different origin principal carried by the envelope.
+        // Gossip has no reply: a head refused for good is dropped and counted.
+        if self.arrival_refusal(message).await.is_some() || !self.gate_arrival(message).await {
+            return Ok(GossipHintAttempt::Ignored);
+        }
+        let recovery_source = match authorization {
+            GossipHintAuthorization::Ignore => return Ok(GossipHintAttempt::Ignored),
+            GossipHintAuthorization::UnroutableOrigin(origin) => {
+                return Ok(GossipHintAttempt::UnroutableOrigin(origin));
+            }
+            GossipHintAuthorization::Recovery(recovery_source) => recovery_source,
+        };
+        let outcome = if recovery_source.as_str() == propagation_source.as_str() {
+            self.manager
+                .process_pushlog_from_dag_provider(
+                    message,
+                    Some(recovery_source.as_str()),
+                    false,
+                    None,
                 )
                 .await
-            {
-                Ok(GossipHintDisposition::Kept) => replayed += 1,
-                Ok(GossipHintDisposition::Parked) => {
-                    tracing::debug!(
-                        peer_id = %origin,
-                        "Parked head hint re-parked because its origin disconnected during replay"
-                    );
+        } else {
+            self.manager
+                .process_pushlog(message, Some(recovery_source.as_str()), false, None)
+                .await
+        };
+        // Gossip has no reply for a capacity nack and the origin never
+        // re-announces, so the refusal is kept durably instead (#2489).
+        // An inconclusive admission lookup loses the head just as a refusal
+        // does: gossip has no reply and the origin never re-announces.
+        match outcome {
+            Err(
+                error @ (Error::PendingDagCapacity { .. } | Error::PendingDagLookupInconclusive),
+            ) => {
+                let retained = self
+                    .manager
+                    .defer_gossip_head(message, recovery_source.as_str())
+                    .await?;
+                if !retained && matches!(error, Error::PendingDagLookupInconclusive) {
+                    return Err(error);
                 }
-                Ok(GossipHintDisposition::Ignored) => {}
-                Err(error) => {
-                    tracing::debug!(
-                        peer_id = %origin,
-                        error = %error,
-                        "Parked head hint was not replayed"
-                    );
-                }
+                Ok(GossipHintAttempt::Kept)
             }
-        }
-        if replayed > 0 {
-            self.access.parked_hints.record_replayed(replayed);
+            Ok(()) => Ok(GossipHintAttempt::Kept),
+            Err(error) => Err(error),
         }
     }
+
+    /// Replay the hints parked for `origin` now that it is transport-routable.
+    /// Retryable processing failures are retained with their original expiry
+    /// and retried on a capped exponential schedule; permanent validation
+    /// failures are dropped. One claim at a time keeps an origin's retries from
+    /// looping concurrently while it stays connected.
+    async fn replay_parked_head_hints(&self, origin: &PeerId, shutdown: SyncShutdownSignal) {
+        let origin = crate::transport::canonical_peer_id(origin.as_str()).into_owned();
+        loop {
+            // One claim at a time per origin: a concurrent connect event sees
+            // the active replay and returns, and the active replay drains any
+            // hint parked before it releases its claim.
+            let Some(claim) = self.access.parked_hints.begin_replay(&origin) else {
+                return;
+            };
+            let mut retry_round = 0u32;
+            loop {
+                if retry_round > 0 && !self.access.peer_state.is_connected(&origin) {
+                    return;
+                }
+                let entries = self.access.parked_hints.take_origin_entries(&origin);
+                if entries.is_empty() {
+                    break;
+                }
+                tracing::debug!(
+                    peer_id = %origin,
+                    hints = entries.len(),
+                    "Replaying parked head hints for connected origin"
+                );
+                let mut replayed = 0u64;
+                let mut retry_entries = Vec::new();
+                let mut origin_unroutable = false;
+                for entry in entries {
+                    let hint = &entry.hint;
+                    match self
+                        .attempt_gossip_hint(&hint.propagation_source, &hint.message, &hint.topic)
+                        .await
+                    {
+                        Ok(GossipHintAttempt::Kept) => replayed += 1,
+                        Ok(GossipHintAttempt::Ignored) => {}
+                        Ok(GossipHintAttempt::UnroutableOrigin(_)) => {
+                            // The origin disconnected during replay. Keep the
+                            // original entry for the next connect without
+                            // resetting its expiry or counting it parked twice.
+                            self.access.parked_hints.requeue_retained(entry);
+                            origin_unroutable = true;
+                        }
+                        Err(error) if replay_error_is_retryable(&error) => {
+                            tracing::debug!(
+                                peer_id = %origin,
+                                error = %error,
+                                "Retaining parked head hint after retryable replay failure"
+                            );
+                            retry_entries.push(entry);
+                        }
+                        Err(error) => {
+                            tracing::debug!(
+                                peer_id = %origin,
+                                error = %error,
+                                "Dropping parked head hint after permanent replay failure"
+                            );
+                        }
+                    }
+                }
+                if replayed > 0 {
+                    self.access.parked_hints.record_replayed(replayed);
+                }
+                if origin_unroutable || !self.access.peer_state.is_connected(&origin) {
+                    for entry in retry_entries {
+                        self.access.parked_hints.requeue_retained(entry);
+                    }
+                    return;
+                }
+                if retry_entries.is_empty() {
+                    // A new hint may have been parked while processing; loop
+                    // to take it before releasing the replay claim.
+                    continue;
+                }
+                let mut requeued = false;
+                for entry in retry_entries {
+                    if self.access.parked_hints.requeue_retained(entry) == ParkOutcome::Inserted {
+                        requeued = true;
+                    }
+                }
+                if !requeued {
+                    break;
+                }
+                let delay = crate::sync::manager::pending::retry_backoff(retry_round);
+                retry_round = retry_round.saturating_add(1);
+                futures::select! {
+                    _ = shutdown.cancelled().fuse() => return,
+                    _ = crate::rt::time::sleep(delay).fuse() => {}
+                }
+            }
+            drop(claim);
+            if !self.access.parked_hints.has_origin(&origin) {
+                return;
+            }
+        }
+    }
+}
+
+/// Whether a replay processing failure may succeed without changing inputs.
+/// Only transient storage, in-flight and inconclusive admission failures are
+/// retried; permanent validation and authorization failures are terminal.
+fn replay_error_is_retryable(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::BlockstoreTxnConflict
+            | Error::BlockstoreError(_)
+            | Error::Storage(_)
+            | Error::PushLogInFlight { .. }
+            | Error::PushLogNotDurable { .. }
+            | Error::PendingDagLookupInconclusive
+    )
 }

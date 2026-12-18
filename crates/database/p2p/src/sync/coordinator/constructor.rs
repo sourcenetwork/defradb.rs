@@ -278,6 +278,8 @@ where
             .diagnostics()
             .dag_fetch_logs()
             .use_network(network.clone());
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let manager = Arc::new(manager);
 
         let authorizer = Arc::new(RuntimeAuthorizer::new(
             transport.clone(),
@@ -339,7 +341,7 @@ where
                     )),
                     filter_matcher,
                 },
-                manager: Arc::new(manager),
+                manager,
                 access: Arc::new(SyncAccessState {
                     peer_state,
                     local_peer_id,

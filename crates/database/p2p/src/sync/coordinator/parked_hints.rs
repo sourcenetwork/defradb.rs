@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use rapidhash::RapidHashMap;
 use regolith::sync::Atom;
 
 use crate::message::PushLogBroadcast;
@@ -34,11 +35,36 @@ pub(super) struct ParkedHeadHint {
 }
 
 #[derive(Debug)]
-struct ParkedHintEntry {
-    origin: Arc<str>,
-    hint: Arc<ParkedHeadHint>,
-    inserted_at: Instant,
-    bytes: usize,
+pub(super) struct ParkedHintEntry {
+    pub(super) origin: Arc<str>,
+    pub(super) hint: Arc<ParkedHeadHint>,
+    pub(super) inserted_at: Instant,
+    pub(super) bytes: usize,
+}
+
+/// What parking one hint did with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ParkOutcome {
+    /// The hint is in the table.
+    Inserted,
+    /// An equivalent head for the same origin is already parked.
+    Duplicate,
+    /// The hint alone exceeds the whole byte cap and was refused.
+    Oversized,
+    /// The hint's original lifetime already elapsed before it could requeue.
+    Expired,
+}
+
+/// Exclusive right to replay one origin's parked hints.
+pub(super) struct ParkedHintReplayClaim {
+    hints: ParkedHeadHints,
+    origin: String,
+}
+
+impl Drop for ParkedHintReplayClaim {
+    fn drop(&mut self) {
+        self.hints.end_replay(&self.origin);
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -49,6 +75,7 @@ struct ParkedHintState {
 
 struct ParkedHeadHintsInner {
     state: Atom<ParkedHintState>,
+    replaying: Atom<RapidHashMap<String, ()>>,
     max_per_origin: usize,
     max_total: usize,
     max_bytes: usize,
@@ -56,6 +83,7 @@ struct ParkedHeadHintsInner {
     parked_total: AtomicU64,
     replayed_total: AtomicU64,
     evicted_total: AtomicU64,
+    oversized_total: AtomicU64,
 }
 
 /// Bounded per-origin and total table of relayed head hints waiting for their
@@ -89,6 +117,7 @@ impl ParkedHeadHints {
         Self {
             inner: Arc::new(ParkedHeadHintsInner {
                 state: Atom::new(ParkedHintState::default()),
+                replaying: Atom::new(RapidHashMap::default()),
                 max_per_origin: max_per_origin.max(1),
                 max_total: max_total.max(1),
                 max_bytes,
@@ -96,6 +125,7 @@ impl ParkedHeadHints {
                 parked_total: AtomicU64::new(0),
                 replayed_total: AtomicU64::new(0),
                 evicted_total: AtomicU64::new(0),
+                oversized_total: AtomicU64::new(0),
             }),
         }
     }
@@ -110,8 +140,8 @@ impl ParkedHeadHints {
         propagation_source: PeerId,
         message: PushLogBroadcast,
         topic: String,
-    ) {
-        self.park_inner(origin, propagation_source, message, topic, true);
+    ) -> ParkOutcome {
+        self.park_inner(origin, propagation_source, message, topic, true)
     }
 
     /// Park a hint that was already counted when first parked, such as a
@@ -122,8 +152,8 @@ impl ParkedHeadHints {
         propagation_source: PeerId,
         message: PushLogBroadcast,
         topic: String,
-    ) {
-        self.park_inner(origin, propagation_source, message, topic, false);
+    ) -> ParkOutcome {
+        self.park_inner(origin, propagation_source, message, topic, false)
     }
 
     fn park_inner(
@@ -133,11 +163,11 @@ impl ParkedHeadHints {
         mut message: PushLogBroadcast,
         topic: String,
         count_parked: bool,
-    ) {
+    ) -> ParkOutcome {
         // The origin signature was verified before parking; the cached
         // unsigned CBOR copy is a second full payload copy no replay needs.
         message.clear_received_origin_signing_bytes();
-        let origin: Arc<str> = Arc::from(origin);
+        let origin: Arc<str> = Arc::from(crate::transport::canonical_peer_id(&origin).into_owned());
         let hint = Arc::new(ParkedHeadHint {
             propagation_source,
             message,
@@ -145,96 +175,41 @@ impl ParkedHeadHints {
         });
         let bytes = hint_bytes(&origin, &hint);
         if bytes > self.inner.max_bytes {
+            self.inner.oversized_total.fetch_add(1, Ordering::Relaxed);
             tracing::debug!(
                 origin = %origin,
                 bytes,
                 max_bytes = self.inner.max_bytes,
                 "Dropping parked head hint larger than the whole parked-hint byte cap"
             );
-            return;
+            return ParkOutcome::Oversized;
         }
-        let mut inserted = false;
-        let mut evicted_now = 0u64;
-        self.inner.state.rcu(|current: &ParkedHintState| {
-            let now = Instant::now();
-            let mut entries: VecDeque<Arc<ParkedHintEntry>> = current.entries.clone();
-            let mut total = current.total_bytes;
-            let mut evicted = 0u64;
-            entries.retain(|entry| {
-                let fresh = now.duration_since(entry.inserted_at) < self.inner.ttl;
-                if !fresh {
-                    total = total.saturating_sub(entry.bytes);
-                    evicted += 1;
-                }
-                fresh
-            });
-            inserted = false;
-            let duplicate = entries.iter().any(|entry| {
-                entry.origin.as_ref() == origin.as_ref()
-                    && entry.hint.message.collection_id == hint.message.collection_id
-                    && entry.hint.message.doc_id == hint.message.doc_id
-                    && entry.hint.message.cid == hint.message.cid
-            });
-            if duplicate {
-                evicted_now = evicted;
-                return ParkedHintState {
-                    entries,
-                    total_bytes: total,
-                };
-            }
-            while entries
-                .iter()
-                .filter(|entry| entry.origin.as_ref() == origin.as_ref())
-                .count()
-                >= self.inner.max_per_origin
-            {
-                let Some(index) = entries
-                    .iter()
-                    .position(|entry| entry.origin.as_ref() == origin.as_ref())
-                else {
-                    break;
-                };
-                if let Some(removed) = entries.remove(index) {
-                    total = total.saturating_sub(removed.bytes);
-                    evicted += 1;
-                }
-            }
-            while entries.len() >= self.inner.max_total
-                || total.saturating_add(bytes) > self.inner.max_bytes
-            {
-                let Some(removed) = entries.pop_front() else {
-                    break;
-                };
-                total = total.saturating_sub(removed.bytes);
-                evicted += 1;
-            }
-            entries.push_back(Arc::new(ParkedHintEntry {
-                origin: Arc::clone(&origin),
-                hint: Arc::clone(&hint),
-                inserted_at: now,
+        self.insert_prepared(
+            Arc::new(ParkedHintEntry {
+                origin,
+                hint,
+                inserted_at: Instant::now(),
                 bytes,
-            }));
-            total = total.saturating_add(bytes);
-            inserted = true;
-            evicted_now = evicted;
-            ParkedHintState {
-                entries,
-                total_bytes: total,
-            }
-        });
-        if inserted && count_parked {
-            self.inner.parked_total.fetch_add(1, Ordering::Relaxed);
-        }
-        if evicted_now > 0 {
-            self.inner
-                .evicted_total
-                .fetch_add(evicted_now, Ordering::Relaxed);
-        }
+            }),
+            count_parked,
+        )
     }
 
     /// Remove and return every live hint parked for `origin`, oldest first.
     /// Expired entries are discarded and counted as evicted, never replayed.
+    #[cfg(test)]
     pub(super) fn take_origin(&self, origin: &str) -> Vec<Arc<ParkedHeadHint>> {
+        self.take_origin_entries(origin)
+            .into_iter()
+            .map(|entry| Arc::clone(&entry.hint))
+            .collect()
+    }
+
+    /// Remove and return every live entry parked for `origin`, oldest first,
+    /// with its original insertion time and byte charge intact.
+    pub(super) fn take_origin_entries(&self, origin: &str) -> Vec<Arc<ParkedHintEntry>> {
+        let canonical = crate::transport::canonical_peer_id(origin);
+        let origin = canonical.as_ref();
         // Read-only fast path: most peer connects have no parked hints and no
         // expired entries, so they never clone a snapshot.
         let needs_prune = self.inner.state.peek(|current| {
@@ -261,7 +236,7 @@ impl ParkedHeadHints {
                     continue;
                 }
                 if entry.origin.as_ref() == origin {
-                    taken.push(Arc::clone(&entry.hint));
+                    taken.push(Arc::clone(entry));
                     continue;
                 }
                 total = total.saturating_add(entry.bytes);
@@ -278,6 +253,151 @@ impl ParkedHeadHints {
                 .fetch_add(evicted_now, Ordering::Relaxed);
         }
         taken
+    }
+
+    /// Put a retained entry back into the table after a retryable replay
+    /// failure, keeping its original insertion time and byte charge. It is
+    /// dropped if its lifetime elapsed meanwhile.
+    pub(super) fn requeue_retained(&self, entry: Arc<ParkedHintEntry>) -> ParkOutcome {
+        self.insert_prepared(entry, false)
+    }
+
+    /// Insert a prepared entry, evicting expired and over-cap entries and
+    /// preserving its original insertion time and byte charge.
+    fn insert_prepared(&self, entry: Arc<ParkedHintEntry>, count_parked: bool) -> ParkOutcome {
+        let mut outcome = ParkOutcome::Duplicate;
+        let mut evicted_now = 0u64;
+        self.inner.state.rcu(|current: &ParkedHintState| {
+            let now = Instant::now();
+            evicted_now = 0;
+            if now.duration_since(entry.inserted_at) >= self.inner.ttl {
+                outcome = ParkOutcome::Expired;
+                return current.clone();
+            }
+            let mut entries: VecDeque<Arc<ParkedHintEntry>> = current.entries.clone();
+            let mut total = current.total_bytes;
+            let mut evicted = 0u64;
+            entries.retain(|old| {
+                let fresh = now.duration_since(old.inserted_at) < self.inner.ttl;
+                if !fresh {
+                    total = total.saturating_sub(old.bytes);
+                    evicted += 1;
+                }
+                fresh
+            });
+            let duplicate = entries.iter().any(|old| {
+                old.origin.as_ref() == entry.origin.as_ref()
+                    && old.hint.message.collection_id == entry.hint.message.collection_id
+                    && old.hint.message.doc_id == entry.hint.message.doc_id
+                    && old.hint.message.cid == entry.hint.message.cid
+            });
+            if duplicate {
+                outcome = ParkOutcome::Duplicate;
+                evicted_now = evicted;
+                return ParkedHintState {
+                    entries,
+                    total_bytes: total,
+                };
+            }
+            while entries
+                .iter()
+                .filter(|old| old.origin.as_ref() == entry.origin.as_ref())
+                .count()
+                >= self.inner.max_per_origin
+            {
+                let Some(index) = entries
+                    .iter()
+                    .position(|old| old.origin.as_ref() == entry.origin.as_ref())
+                else {
+                    break;
+                };
+                if let Some(removed) = entries.remove(index) {
+                    total = total.saturating_sub(removed.bytes);
+                    evicted += 1;
+                }
+            }
+            while entries.len() >= self.inner.max_total
+                || total.saturating_add(entry.bytes) > self.inner.max_bytes
+            {
+                let Some(removed) = entries.pop_front() else {
+                    break;
+                };
+                total = total.saturating_sub(removed.bytes);
+                evicted += 1;
+            }
+            entries.push_back(Arc::clone(&entry));
+            total = total.saturating_add(entry.bytes);
+            outcome = ParkOutcome::Inserted;
+            evicted_now = evicted;
+            ParkedHintState {
+                entries,
+                total_bytes: total,
+            }
+        });
+        if outcome == ParkOutcome::Expired {
+            evicted_now = 1;
+        }
+        if outcome == ParkOutcome::Inserted && count_parked {
+            self.inner.parked_total.fetch_add(1, Ordering::Relaxed);
+        }
+        if evicted_now > 0 {
+            self.inner
+                .evicted_total
+                .fetch_add(evicted_now, Ordering::Relaxed);
+        }
+        outcome
+    }
+
+    /// Claim the exclusive right to replay `origin`'s parked hints. A live
+    /// claim already held for `origin` makes this return `None`, so one
+    /// origin never runs two replays concurrently.
+    pub(super) fn begin_replay(&self, origin: &str) -> Option<ParkedHintReplayClaim> {
+        let canonical = crate::transport::canonical_peer_id(origin);
+        let origin = canonical.as_ref();
+        if self
+            .inner
+            .replaying
+            .peek(|replaying| replaying.contains_key(origin))
+        {
+            return None;
+        }
+        let mut claimed = false;
+        self.inner.replaying.rcu(|current| {
+            let mut next = current.clone();
+            claimed = !next.contains_key(origin);
+            if claimed {
+                next.insert(origin.to_owned(), ());
+            }
+            next
+        });
+        claimed.then(|| ParkedHintReplayClaim {
+            hints: self.clone(),
+            origin: origin.to_owned(),
+        })
+    }
+
+    fn end_replay(&self, origin: &str) {
+        self.inner.replaying.rcu(|current| {
+            let mut next = current.clone();
+            next.remove(origin);
+            next
+        });
+    }
+
+    /// Whether any entry (live or not-yet-pruned) is parked for `origin`.
+    pub(super) fn has_origin(&self, origin: &str) -> bool {
+        let canonical = crate::transport::canonical_peer_id(origin);
+        let origin = canonical.as_ref();
+        self.inner.state.peek(|current| {
+            current
+                .entries
+                .iter()
+                .any(|entry| entry.origin.as_ref() == origin)
+        })
+    }
+
+    pub(super) fn oversized_total(&self) -> u64 {
+        self.inner.oversized_total.load(Ordering::Relaxed)
     }
 
     pub(super) fn record_replayed(&self, count: u64) {
