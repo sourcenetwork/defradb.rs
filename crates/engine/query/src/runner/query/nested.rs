@@ -13,18 +13,13 @@ use crate::executor::GqlWarning;
 use crate::mapper::{Requestable, Select};
 use crate::planner::index_selection::estimate_select;
 use crate::planner::Planner;
-use crate::txn::TransactionRegistry;
 
 use super::super::fetcher::FetcherWrapper;
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 use super::nested_profile::{NestedQueryProfile, ScopedFulltextProfile};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Execute a query with nested selections using the Planner.
     ///
     /// The Planner builds a proper join plan with TypeJoinOne/TypeJoinMany nodes.

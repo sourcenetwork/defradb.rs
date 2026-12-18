@@ -1193,14 +1193,11 @@ impl query::txn::TransactionRegistry for FaultFetcherRegistry {
         )))
     }
 
-    async fn read<T>(
+    async fn read_erased(
         &self,
         _timeout: Option<Duration>,
-        job: query::txn::TxnJob<T>,
-    ) -> QueryResult<T>
-    where
-        T: storage::corekv::MaybeSend + 'static,
-    {
+        job: query::txn::TxnJob<query::txn::TxnOutput>,
+    ) -> QueryResult<query::txn::TxnOutput> {
         let mut turn = query::txn::SharedTurn(Arc::new(FaultFetcherContext {
             fetcher: self.context.fetcher.clone(),
         }));

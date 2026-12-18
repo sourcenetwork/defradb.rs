@@ -21,7 +21,7 @@ use crate::mutator::DocMutator;
 use crate::prepared::{PreparedInputMemo, PreparedInputRequest, PreparedMutations};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::sagax_bridge::remembered::RememberedQuery;
-use crate::txn::{txn_job, TransactionContext, TransactionRegistry, TxnJob, TxnTurn, WriteOutcome};
+use crate::txn::{txn_job, TransactionContext, TxnJob, TxnOutput, TxnTurn, WriteOutcome};
 
 use super::executor::{check_nac_scoped, convert_variables};
 use super::nac_scope::{checks_for_operation, CheckScope, ScopedCheck};
@@ -29,7 +29,7 @@ use super::remote_authority::remote_write_authority;
 use super::{DocFetcher, QueryRunner};
 
 /// How one run of a request on a transaction ended.
-pub(super) enum Turned {
+pub(crate) enum Turned {
     /// It answered.
     Done(QueryResponse),
     /// Its statement needs a remote input, and was undone: fetch the input
@@ -149,11 +149,7 @@ fn request_error(error: &QueryError, invalid_request: bool) -> QueryResponse {
     )
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// The runner's deadline for one run, `None` for none.
     pub(super) fn deadline(&self) -> Option<Duration> {
         (self.query_timeout > 0).then(|| Duration::from_secs(self.query_timeout))
@@ -172,7 +168,7 @@ where
     ) -> crate::Result<QueryResponse>
     where
         Submit: DriveCallback<Fut>,
-        Fut: std::future::Future<Output = crate::Result<Turned>>,
+        Fut: std::future::Future<Output = crate::Result<TxnOutput>>,
     {
         let inputs = PreparedInputMemo::default();
         // One time for every attempt of this request, parsed here or not.
@@ -192,12 +188,21 @@ where
             let start = std::mem::replace(&mut start, Start::Text);
             let job = txn_job(move |turn| {
                 Box::pin(async move {
-                    runner
-                        .run_turn_with_delegation(turn, attempt, memo, start, None, request_time)
-                        .await
+                    TxnOutput::from_turned(
+                        runner
+                            .run_turn_with_delegation(
+                                turn,
+                                attempt,
+                                memo,
+                                start,
+                                None,
+                                request_time,
+                            )
+                            .await,
+                    )
                 })
             });
-            let (input, txn_mutator) = match submit(job).await? {
+            let (input, txn_mutator) = match submit(job).await?.into_turned() {
                 Turned::Done(response) => return Ok(response),
                 Turned::NeedsInput(input, txn_mutator) => (input, txn_mutator),
             };
@@ -893,16 +898,16 @@ fn with_commit_outcome(
     }
 }
 
-pub(super) trait DriveCallback<Fut>: Fn(TxnJob<Turned>) -> Fut
+pub(super) trait DriveCallback<Fut>: Fn(TxnJob<TxnOutput>) -> Fut
 where
-    Fut: std::future::Future<Output = crate::Result<Turned>>,
+    Fut: std::future::Future<Output = crate::Result<TxnOutput>>,
 {
 }
 
 impl<CallbackImplementation, Fut> DriveCallback<Fut> for CallbackImplementation
 where
-    Fut: std::future::Future<Output = crate::Result<Turned>>,
-    CallbackImplementation: Fn(TxnJob<Turned>) -> Fut + ?Sized,
+    Fut: std::future::Future<Output = crate::Result<TxnOutput>>,
+    CallbackImplementation: Fn(TxnJob<TxnOutput>) -> Fut + ?Sized,
 {
 }
 

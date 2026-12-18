@@ -95,8 +95,8 @@ struct ScopedHarness {
     db: Arc<DB>,
     nac: Arc<NacManager<PersistentZanzibarStore>>,
     registry: Arc<DbTransactionRegistry>,
-    runner: Arc<QueryRunner<db::LensedAutoCommitFetcher, DbTransactionRegistry>>,
-    rest: RestOperationsImpl<db::LensedAutoCommitFetcher, DbTransactionRegistry>,
+    runner: Arc<QueryRunner>,
+    rest: RestOperationsImpl,
 }
 
 async fn harness() -> ScopedHarness {
