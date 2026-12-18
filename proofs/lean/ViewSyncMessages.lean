@@ -17,13 +17,16 @@ The story, in plain words. Stage 2 moves a view between nodes with six messages:
   output index to start at;
 - `ViewGroupReply`: the header CID the responder's position keys serve for the group now,
   the item CIDs and blocks from `from` on, in index order, and `next`, the index to ask from
-  next, or none at the end;
+  next, or none at the end; or, from a node on which the view is not eligible for sync,
+  `header` null alone, so the requester asks the next peer serving the version;
 - `ViewLeafSetRequest`: the view, the grouping ID, and the leaf hash whose set the asker lacks;
 - `ViewLeafSetReply`: the CIDs of the leaf's set, or none when the responder keeps no set for
   that leaf.
 Each is a DAG-CBOR map, and each carries its sender's peer ID, its public key and a signature
-over the message's bytes written with the signature empty, as `PushLogRequest` and
-`DocSyncRequest` do (`Signer`): the receiver knows which peer sent it. That is not the
+over the message's bytes written with the signature empty, under the keys `SenderID`, `Pubkey`
+and `Signature` that `PushLogRequest` and `DocSyncRequest` use (`Signer`): the receiver knows
+which peer sent it. Unlike theirs, the signature is required: a view message without one is
+refused. That is not the
 version's attestation, which stage 2 leaves out: the versions a message carries are unsigned
 (#4055).
 
@@ -151,23 +154,25 @@ def kDefinition : Text := ⟨[100, 101, 102, 105, 110, 105, 116, 105, 111, 110],
 def kSet : Text := ⟨[115, 101, 116], by decide⟩
 -- "leaf"
 def kLeaf : Text := ⟨[108, 101, 97, 102], by decide⟩
--- "pubkey"
-def kPubkey : Text := ⟨[112, 117, 98, 107, 101, 121], by decide⟩
--- "sender"
-def kSender : Text := ⟨[115, 101, 110, 100, 101, 114], by decide⟩
--- "signature"
-def kSignature : Text := ⟨[115, 105, 103, 110, 97, 116, 117, 114, 101], by decide⟩
+-- "Pubkey", as `PushLogRequest` names it: capitalised, so it sorts before lowercase keys.
+def kPubkey : Text := ⟨[80, 117, 98, 107, 101, 121], by decide⟩
+-- "SenderID", as `PushLogRequest` names it.
+def kSender : Text := ⟨[83, 101, 110, 100, 101, 114, 73, 68], by decide⟩
+-- "Signature", as `PushLogRequest` names it.
+def kSignature : Text := ⟨[83, 105, 103, 110, 97, 116, 117, 114, 101], by decide⟩
 
 -- The keys of each map, in the order the writer writes them.
 def refKeys : List Text := [kCollection, kDefinition]
 -- The push's keys: its own, with the signer's three among them.
-def pushKeys : List Text := [kView, kItems, kHeader, kPubkey, kSender, kDeferred, kSignature]
+def pushKeys : List Text := [kView, kItems, kPubkey, kHeader, kSender, kDeferred, kSignature]
 -- The pull answer's keys, from a node that serves a definition.
 def answerKeys : List Text := [kRoot, kView, kCount, kPubkey, kSender, kSignature]
 -- The group request's keys.
-def requestKeys : List Text := [kFrom, kView, kGroup, kHeader, kPubkey, kSender, kSignature]
--- The group reply's keys.
-def replyKeys : List Text := [kNext, kItems, kHeader, kPubkey, kSender, kSignature]
+def requestKeys : List Text := [kFrom, kView, kGroup, kPubkey, kHeader, kSender, kSignature]
+-- The group reply's keys, from a node that serves the group.
+def replyKeys : List Text := [kNext, kItems, kPubkey, kHeader, kSender, kSignature]
+-- The group reply's keys, from a node that does not serve it: `header` null and the signer.
+def notServedKeys : List Text := [kPubkey, kHeader, kSender, kSignature]
 -- The pull answer's keys, from a node that serves none: `view` null and the signer.
 def noneKeys : List Text := [kView, kPubkey, kSender, kSignature]
 -- The leaf-set request's keys.
@@ -180,6 +185,7 @@ theorem keys_canonical :
     ViewBlockEncoding.inOrder refKeys = true ∧ ViewBlockEncoding.inOrder pushKeys = true ∧
       ViewBlockEncoding.inOrder answerKeys = true ∧ ViewBlockEncoding.inOrder requestKeys = true ∧
       ViewBlockEncoding.inOrder replyKeys = true ∧ ViewBlockEncoding.inOrder noneKeys = true ∧
+      ViewBlockEncoding.inOrder notServedKeys = true ∧
       ViewBlockEncoding.inOrder leafReqKeys = true ∧
       ViewBlockEncoding.inOrder leafReplyKeys = true := by
   -- Check each pair of neighbouring keys.
@@ -397,14 +403,20 @@ structure GroupRequest where
   -- Who sent it.
   signer : Signer
 
--- One page of a group's items.
-structure GroupReply where
+-- One page of a group's items, from a node that serves the group.
+structure GroupPage where
   -- The header CID the responder's position keys serve for the group now.
   header : CidV1
   -- Item CIDs and their blocks, in index order.
   items : List (CidV1 × ByteStr)
   -- The index to ask from next, or none at the end.
   next : Option U64
+
+-- The answer to a group request.
+structure GroupReply where
+  -- The page, or none when the responder does not serve the group (the view is not eligible
+  -- for sync there): the requester then asks the next peer that serves the version.
+  page : Option GroupPage
   -- Who sent it.
   signer : Signer
 
@@ -481,9 +493,9 @@ theorem asCids_map (cs : List CidV1) : asCids (cs.map .cid) = some cs := by
 
 -- A push as a map, keys in canonical order.
 def ViewPush.toWire (p : ViewPush) : Wire :=
-  -- View, items, header, public key, sender, deferred, signature.
-  .map [(kView, p.view.toWire), (kItems, .array (p.items.map .bytes)), (kHeader, .bytes p.header),
-    (kPubkey, .bytes p.signer.pubkey), (kSender, .text p.signer.sender),
+  -- View, items, public key, header, sender, deferred, signature.
+  .map [(kView, p.view.toWire), (kItems, .array (p.items.map .bytes)),
+    (kPubkey, .bytes p.signer.pubkey), (kHeader, .bytes p.header), (kSender, .text p.signer.sender),
     (kDeferred, .bool p.deferred), (kSignature, .bytes p.signer.sig)]
 
 -- Read a push.
@@ -549,9 +561,9 @@ theorem PullAnswer.ofWire_toWire (a : PullAnswer) : PullAnswer.ofWire a.toWire =
 
 -- A group request as a map, keys in canonical order.
 def GroupRequest.toWire (q : GroupRequest) : Wire :=
-  -- From, view, group, header, then the signer.
+  -- From, view, group, public key, header, sender, signature.
   .map [(kFrom, .uint q.fromIdx), (kView, q.view.toWire), (kGroup, .bytes q.group.val),
-    (kHeader, .cid q.header), (kPubkey, .bytes q.signer.pubkey), (kSender, .text q.signer.sender),
+    (kPubkey, .bytes q.signer.pubkey), (kHeader, .cid q.header), (kSender, .text q.signer.sender),
     (kSignature, .bytes q.signer.sig)]
 
 -- Read a group request.
@@ -576,30 +588,44 @@ theorem GroupRequest.ofWire_toWire (q : GroupRequest) : GroupRequest.ofWire q.to
 
 -- A group reply as a map, keys in canonical order.
 def GroupReply.toWire (r : GroupReply) : Wire :=
-  -- Next, items, header, then the signer.
-  .map [(kNext, optUint r.next), (kItems, .array (r.items.map itemWire)), (kHeader, .cid r.header),
-    (kPubkey, .bytes r.signer.pubkey), (kSender, .text r.signer.sender),
-    (kSignature, .bytes r.signer.sig)]
+  match r.page with
+  -- Serving: next, items, public key, header, sender, signature.
+  | some p =>
+    .map [(kNext, optUint p.next), (kItems, .array (p.items.map itemWire)),
+      (kPubkey, .bytes r.signer.pubkey), (kHeader, .cid p.header), (kSender, .text r.signer.sender),
+      (kSignature, .bytes r.signer.sig)]
+  -- Not serving: `header` null, among the signer's keys.
+  | none =>
+    .map [(kPubkey, .bytes r.signer.pubkey), (kHeader, .null), (kSender, .text r.signer.sender),
+      (kSignature, .bytes r.signer.sig)]
 
--- Read a group reply.
+-- Read a group reply: `header` null says the responder does not serve the group.
 def GroupReply.ofWire : Wire → Option GroupReply
   -- A map: read each field by its key.
   | .map es =>
-    match (field kNext es).bind asOptUint,
-        (field kItems es).bind (fun w => match w with | .array xs => asItems xs | _ => none),
-        (field kHeader es).bind asCid, Signer.ofEntries es with
-    -- Every field present and of the right type.
-    | some n, some is, some h, some s => some ⟨h, is, n, s⟩
-    -- A field missing or of the wrong type.
-    | _, _, _, _ => none
+    match field kHeader es, Signer.ofEntries es with
+    -- Not served.
+    | some .null, some s => some ⟨none, s⟩
+    -- Served: read the page's next index and items too.
+    | some (.cid h), some s =>
+      match (field kNext es).bind asOptUint,
+          (field kItems es).bind (fun w => match w with | .array xs => asItems xs | _ => none) with
+      -- Both present and of the right type.
+      | some n, some is => some ⟨some ⟨h, is, n⟩, s⟩
+      -- One missing or of the wrong type.
+      | _, _ => none
+    -- `header` missing or of the wrong type, or the signer missing.
+    | _, _ => none
   -- Not a map.
   | _ => none
 
--- A group reply reads back.
+-- A group reply reads back, whether it carries a page or says the group is not served.
 theorem GroupReply.ofWire_toWire (r : GroupReply) : GroupReply.ofWire r.toWire = some r := by
-  -- Look each field up and read it.
-  simp [GroupReply.toWire, GroupReply.ofWire, Signer.ofEntries, field, kNext, kItems, kHeader,
-    kPubkey, kSender, kSignature, asCid, asBytes, asText, asOptUint_optUint, asItems_map]
+  -- Look at what it carries.
+  obtain ⟨pg, g⟩ := r
+  -- Not served, or a page: look each field up and read it.
+  cases pg <;> simp [GroupReply.toWire, GroupReply.ofWire, Signer.ofEntries, field, kNext, kItems,
+    kHeader, kPubkey, kSender, kSignature, asCid, asBytes, asText, asOptUint_optUint, asItems_map]
 
 -- A leaf-set request as a map, keys in canonical order.
 def LeafSetRequest.toWire (q : LeafSetRequest) : Wire :=
@@ -743,15 +769,21 @@ theorem GroupRequest.toWire_canonical (q : GroupRequest) : Canonical q.toWire = 
   simp only [requestKeys] at hk
   simp [GroupRequest.toWire, Canonical, canonicalEntries, hk, ViewRef.toWire_canonical]
 
--- A group reply's map is canonical.
+-- A group reply's map is canonical, whether it carries a page or says the group is not served.
 theorem GroupReply.toWire_canonical (r : GroupReply) : Canonical r.toWire = true := by
-  -- Its keys are in order.
+  -- Both key lists are in order.
   have hk : ViewBlockEncoding.inOrder replyKeys = true := by decide
-  -- Its next index is null or a number.
-  have hn : Canonical (optUint r.next) = true := by cases r.next <;> simp [optUint, Canonical]
-  -- And so is every value in it.
-  simp only [replyKeys] at hk
-  simp [GroupReply.toWire, Canonical, canonicalEntries, hk, hn, canonicalAll_items]
+  have hs : ViewBlockEncoding.inOrder notServedKeys = true := by decide
+  simp only [replyKeys, notServedKeys] at hk hs
+  -- Look at what it carries.
+  obtain ⟨pg, g⟩ := r
+  cases pg with
+  -- Not served: `header` null among the signer's keys.
+  | none => simp [GroupReply.toWire, Canonical, canonicalEntries, hs]
+  -- A page: its next index is null or a number.
+  | some p =>
+    have hn : Canonical (optUint p.next) = true := by cases p.next <;> simp [optUint, Canonical]
+    simp [GroupReply.toWire, Canonical, canonicalEntries, hk, hn, canonicalAll_items]
 
 -- A leaf-set request's map is canonical.
 theorem LeafSetRequest.toWire_canonical (q : LeafSetRequest) : Canonical q.toWire = true := by
