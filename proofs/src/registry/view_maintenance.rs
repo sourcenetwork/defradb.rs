@@ -26,7 +26,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "NoMemberLost",
         axis: Tla,
         anchor: "crates/database/db/src/owed/page.rs run_page",
-        model_ref: "MC_ViewGroupStart_{Green,Red_ListUnvalidated,Red_ListWriterOnly,Red_HeadUnvalidated,Red_PageBlind,Red_SettledReachable}.cfg",
+        model_ref: "MC_ViewGroupStart_{Green,Green_Received,Red_ListUnvalidated,Red_ListWriterOnly,Red_HeadUnvalidated,Red_PageBlind,Red_IgnoreList,Red_SettledReachable,Red_SettledReachable_Received}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
