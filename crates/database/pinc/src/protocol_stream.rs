@@ -8,7 +8,7 @@
 //! signals its pump when it is dropped, so this holds while the pump waits
 //! on the peer: a send pump blocked writing to a peer that does not read is
 //! reset the moment its half goes, as at a handler's deadline. The node can
-//! also reset both pumps itself through [`StreamCancel`], without waiting for
+//! also reset both pumps itself through `StreamCancel`, without waiting for
 //! the handler: a handler blocked in synchronous code cannot drop its halves.
 //!
 //! A handler that returns stops the stream's receive half with
@@ -474,6 +474,9 @@ fn stream_error(source: pinc::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     fn stopped(code: u64) -> pinc::Result<()> {
         Err(pinc::Error::new(pinc::ErrorKind::Stopped(code), "stopped"))

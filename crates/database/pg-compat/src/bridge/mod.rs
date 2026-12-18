@@ -41,9 +41,8 @@ pub enum MutationKind {
     },
 }
 
-/// Discovery and deletion bind exactly the same selection. A child equality
-/// and an identical user filter must also compare equal on a cycle.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// Discovery and deletion bind exactly the same selection.
+#[derive(Clone, Debug, PartialEq)]
 pub enum DeleteSelector {
     All,
     DocId(String),
