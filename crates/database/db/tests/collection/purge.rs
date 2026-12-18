@@ -186,6 +186,39 @@ fn purging_every_owner_together_deletes_the_shared_block() {
     .unwrap()
 }
 
+#[test]
+#[mantra_macros::req_test("defra.purge.history")]
+fn purging_owners_together_keeps_a_block_a_third_document_owns() {
+    workers::block_on(async {
+        let db = users().await;
+        let alice = create(&db, "Alice", 40).await;
+        let carol = create(&db, "Alice", 7).await;
+        let dave = create(&db, "Alice", 9).await;
+        let kept = history(&db, &dave).await;
+        let purged_blocks: RapidHashSet<Cid> = history(&db, &alice)
+            .await
+            .union(&history(&db, &carol).await)
+            .copied()
+            .collect();
+        assert!(
+            purged_blocks.intersection(&kept).next().is_some(),
+            "the documents share their name block"
+        );
+
+        db.purge_by_doc_ids("Users", &[alice, carol], None)
+            .await
+            .unwrap();
+
+        for cid in purged_blocks.union(&kept) {
+            assert_eq!(held(&db, cid).await, kept.contains(cid), "{cid}");
+        }
+        for cid in &kept {
+            assert_eq!(owners(&db, cid).await, vec![dave.to_string()], "{cid}");
+        }
+    })
+    .unwrap()
+}
+
 /// The keys under `prefix` in the systemstore.
 async fn system_keys<S>(db: &Arc<DB<S>>, prefix: String) -> Vec<Vec<u8>>
 where

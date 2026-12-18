@@ -186,6 +186,27 @@ where
             datastore.delete(&key).await.map_err(Error::from)?;
         }
 
+        // Most collections hold no per-field keys, so one look per kind saves
+        // a scan per document.
+        let mut field_keys = Vec::new();
+        for instance_type in [
+            InstanceType::Value,
+            InstanceType::Priority,
+            InstanceType::Deleted,
+        ] {
+            let prefix = DataStoreKey::collection_instance_prefix(
+                collection.resolved_root_id(),
+                instance_type,
+            );
+            let options = IterOptions::new().with_prefix(prefix).with_keys_only(true);
+            let mut iter = datastore.iterator(options).await.map_err(Error::from)?;
+            if iter.next().await.map_err(Error::Storage)?.is_some() {
+                field_keys.push(instance_type);
+            }
+            iter.close().await.map_err(Error::Storage)?;
+        }
+
+        let mut histories = Vec::with_capacity(targets.len());
         for (doc_short_id, canonical_doc_id, aliases) in &targets {
             let doc_short_id = *doc_short_id;
             // Index entries are keyed by the field values, so they go before
@@ -211,11 +232,7 @@ where
             ] {
                 datastore.delete(&key).await.map_err(Error::from)?;
             }
-            for instance_type in [
-                InstanceType::Value,
-                InstanceType::Priority,
-                InstanceType::Deleted,
-            ] {
+            for &instance_type in &field_keys {
                 delete_prefix(
                     &datastore,
                     DataStoreKey::document_prefix(
@@ -255,13 +272,7 @@ where
                 )
                 .await?;
             } else {
-                crate::block::cleanup::delete_owned_dag_for_owners(
-                    &blockstore,
-                    &systemstore,
-                    &block_cids,
-                    aliases,
-                )
-                .await?;
+                histories.push((block_cids, aliases.as_slice()));
             }
             crate::docid::map::delete_doc_id_mappings(&systemstore, doc_short_id).await?;
             crate::read::related_history::forget(&systemstore, doc_short_id).await?;
@@ -275,6 +286,11 @@ where
                 .await?;
             }
         }
+        let histories: Vec<_> = histories
+            .iter()
+            .map(|(cids, aliases)| (cids.as_slice(), *aliases))
+            .collect();
+        crate::block::cleanup::delete_owned_dags(&blockstore, &systemstore, &histories).await?;
         Ok(targets.len())
     }
 }
