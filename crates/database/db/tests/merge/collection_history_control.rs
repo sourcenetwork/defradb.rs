@@ -1,4 +1,4 @@
-use super::super::hook::CompositeMergeHook;
+use super::super::hook::{CompositeMergeHook, CompositePostCommitAction};
 use super::*;
 use blockstore::{Blockstore as _, DefraBlockstore};
 use defra_core::block::{CollectionDeltaPayload, CompositeDeltaPayload, DAGLink, LwwDeltaPayload};
@@ -182,6 +182,19 @@ fn collection_block(
     (cid, payload, block)
 }
 
+async fn user_heads(db: &DB) -> Vec<Cid> {
+    let collection = db.get_collection("Users").unwrap().unwrap();
+    let txn = db.new_txn(true).await.unwrap();
+    let heads = crate::block::heads::live_collection_heads(
+        &txn.headstore().unwrap(),
+        collection.resolved_root_id(),
+    )
+    .await
+    .unwrap();
+    txn.discard().unwrap();
+    heads.live
+}
+
 /// A reserved priority on a link is judged before any sibling link merges, so
 /// a block naming one document that is fine and one that can never advance
 /// leaves the first unmerged and installs no head.
@@ -235,17 +248,7 @@ fn a_reserved_link_priority_is_judged_before_any_sibling_merges() {
             !handler.has_merged_composite(&links[0]),
             "the valid sibling must not merge before the refusal is judged"
         );
-        let collection = db.get_collection("Users").unwrap().unwrap();
-        let txn = db.new_txn(true).await.unwrap();
-        let heads = crate::block::heads::live_collection_heads(
-            &txn.headstore().unwrap(),
-            collection.resolved_root_id(),
-        )
-        .await
-        .unwrap()
-        .live;
-        let _ = txn.discard();
-        assert!(heads.is_empty(), "no head may install: {heads:?}");
+        assert!(user_heads(&db).await.is_empty());
     })
     .unwrap();
 }
@@ -352,26 +355,15 @@ fn a_parent_history_abort_stops_the_root_from_installing_a_head() {
         };
         assert!(matches!(*error, MergeError::HistoryAborted(_)), "{error:?}");
 
-        let collection = db.get_collection("Users").unwrap().unwrap();
-        let txn = db.new_txn(true).await.unwrap();
-        let heads = crate::block::heads::live_collection_heads(
-            &txn.headstore().unwrap(),
-            collection.resolved_root_id(),
-        )
-        .await
-        .unwrap()
-        .live;
-        let _ = txn.discard();
-        assert!(heads.is_empty(), "no head may install: {heads:?}");
+        assert!(user_heads(&db).await.is_empty());
     })
     .unwrap();
 }
 
-/// A blockstore whose read of one CID fails, as a transient storage error
-/// would, while every other CID reads normally.
+/// An optional read failure for one CID. All other reads reach the store.
 struct FailingRead<B> {
     inner: B,
-    failing: Cid,
+    failing: Option<Cid>,
 }
 
 #[async_trait::async_trait]
@@ -380,7 +372,7 @@ where
     B: blockstore::Blockstore,
 {
     async fn get(&self, cid: &Cid) -> blockstore::Result<Option<bytes::Bytes>> {
-        if *cid == self.failing {
+        if self.failing.as_ref() == Some(cid) {
             return Err(blockstore::Error::Storage(storage::Error::Other(
                 "link read failed".to_string(),
             )));
@@ -429,81 +421,188 @@ where
     }
 }
 
+async fn put_user(blocks: &DefraBlockstore, name: &str) -> (Cid, Cid) {
+    let field = lww("name", users_version_id(), name);
+    let field_cid = field.generate_cid().unwrap();
+    blocks
+        .put(&field_cid, &field.to_dag_cbor().unwrap())
+        .await
+        .unwrap();
+    let user = composite(users_version_id(), vec![DAGLink::new("name", field_cid)]);
+    let cid = user.generate_cid().unwrap();
+    blocks
+        .put(&cid, &user.to_dag_cbor().unwrap())
+        .await
+        .unwrap();
+    (cid, field_cid)
+}
+
+enum PreflightFailure {
+    UnreadableLink,
+    UnreadableField,
+    MissingField,
+}
+
 /// A link that could not be judged is not a link that passed: the walk stops
 /// before merging any sibling, so no document is committed under a head the
 /// block cannot install.
 #[test]
+#[mantra_macros::req_test("defra.document.collection_link_recovery")]
 fn an_unreadable_link_does_not_allow_a_sibling_commit() {
+    standalone_sibling_preflight(PreflightFailure::UnreadableLink);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.collection_link_recovery")]
+fn an_unreadable_field_blocks_a_standalone_sibling_before_commit() {
+    standalone_sibling_preflight(PreflightFailure::UnreadableField);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.collection_link_recovery")]
+fn a_missing_field_blocks_a_standalone_sibling_before_commit() {
+    standalone_sibling_preflight(PreflightFailure::MissingField);
+}
+
+fn standalone_sibling_preflight(failure: PreflightFailure) {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let db = Arc::new(DB::from_arc(store.clone()).unwrap());
         db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
             .await
             .unwrap();
-        let blocks = Arc::new(DefraBlockstore::new(store.clone(), true));
-        let unreadable = Block::new(
-            CrdtDelta::Composite(CompositeDeltaPayload {
-                collection_version_id: users_version_id().to_string(),
-                priority: 2,
-                status: 1,
-            }),
-            vec![],
-            vec![],
-        );
-        let unreadable_cid = unreadable.generate_cid().unwrap();
-        blocks
-            .put(&unreadable_cid, &unreadable.to_dag_cbor().unwrap())
-            .await
-            .unwrap();
-        let failing = Arc::new(FailingRead {
-            inner: DefraBlockstore::new(store, true),
-            failing: unreadable_cid,
+        let blocks = DefraBlockstore::new(store, true);
+        let (linked, field) = put_user(&blocks, "ada").await;
+        let (sibling, _) = put_user(&blocks, "bob").await;
+        let (failing, expected) = match failure {
+            PreflightFailure::UnreadableLink => (
+                Some(linked),
+                format!("linked block {linked} could not be read"),
+            ),
+            PreflightFailure::UnreadableField => (
+                Some(field),
+                format!("linked field block {field} could not be read"),
+            ),
+            PreflightFailure::MissingField => {
+                blocks.delete(&field).await.unwrap();
+                (None, format!("linked field block {field} not held"))
+            }
+        };
+        let reader = Arc::new(FailingRead {
+            inner: blocks,
+            failing,
         });
-        let handler = DbMergeHandler::new(db.clone(), failing);
-
-        let readable = Block::new(
-            CrdtDelta::Composite(CompositeDeltaPayload {
-                collection_version_id: users_version_id().to_string(),
-                priority: 1,
-                status: 1,
-            }),
-            vec![],
-            vec![],
-        );
-        let readable_cid = readable.generate_cid().unwrap();
-        blocks
-            .put(&readable_cid, &readable.to_dag_cbor().unwrap())
-            .await
-            .unwrap();
-
-        let (cid, payload, block) = collection_block(&[readable_cid, unreadable_cid], &[], 1);
-        let doc = crate::block::builder::derive_doc_id(&readable_cid);
+        let handler = DbMergeHandler::new(db.clone(), reader);
+        let (cid, payload, block) = collection_block(&[sibling, linked], &[], 1);
         let metadata =
-            BlockMetadata::normal(&doc, users_collection_id(), "peer", Some("peer"), false);
+            BlockMetadata::normal("", users_collection_id(), "peer", Some("peer"), false);
         let outcome = handler
             .process_collection_delta(&cid, &block, &payload, &metadata, 0)
             .await
             .unwrap();
         assert!(
             matches!(&outcome, MergeOutcome::Skipped { terminal: false, reason }
-                if reason.contains("could not be read")),
+                if reason.starts_with(&expected)),
             "{outcome:?}"
         );
         assert!(
-            !handler.has_merged_composite(&readable_cid),
+            !handler.has_merged_composite(&sibling),
             "a sibling must not merge while a link is unjudged"
         );
-        let collection = db.get_collection("Users").unwrap().unwrap();
-        let txn = db.new_txn(true).await.unwrap();
-        let heads = crate::block::heads::live_collection_heads(
-            &txn.headstore().unwrap(),
-            collection.resolved_root_id(),
-        )
-        .await
-        .unwrap()
-        .live;
-        let _ = txn.discard();
-        assert!(heads.is_empty(), "no head may install: {heads:?}");
+        assert!(user_heads(&db).await.is_empty());
+    })
+    .unwrap();
+}
+
+/// The sibling commits after preflight but before the collection head transaction.
+/// Lose just the earlier composite's publication at that boundary, leaving its
+/// ownership and the handler's merged marker intact.
+#[derive(Clone)]
+struct LosePublicationAfterCommit {
+    db: Arc<DB>,
+    linked: Cid,
+}
+
+impl CompositeMergeHook for LosePublicationAfterCommit {
+    fn post_commit_action(
+        &self,
+        _: &str,
+        _: &CollectionVersion,
+        _: &BlockMetadata<'_>,
+        _: Vec<acp::DerivedRelationship>,
+    ) -> Option<Box<dyn CompositePostCommitAction>> {
+        Some(Box::new(self.clone()))
+    }
+}
+
+#[async_trait::async_trait]
+impl CompositePostCommitAction for LosePublicationAfterCommit {
+    async fn run(self: Box<Self>) -> crate::Result<()> {
+        let txn = self.db.new_txn(false).await?;
+        let doc = crate::block::builder::derive_doc_id(&self.linked);
+        let owner = crate::docid::map::get_doc_ref(&txn.systemstore()?, &doc)
+            .await?
+            .expect("the first collection block published its document");
+        let key =
+            storage::keys::HeadstorePriorityKey::new(owner.doc_short_id, 1, self.linked).bytes();
+        let heads = txn.headstore()?;
+        assert!(heads.has(&key).await?);
+        heads.delete(&key).await?;
+        drop(heads);
+        // A post-commit error is logged, not returned to the merge caller.
+        txn.force_commit()
+            .await
+            .expect("remove publication before the head transaction");
+        Ok(())
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.collection_link_recovery")]
+fn stale_publication_after_a_sibling_commit_keeps_the_original_collection_head() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store, true));
+        let handler = DbMergeHandler::new(db.clone(), blocks.clone());
+        let (linked, field) = put_user(&blocks, "ada").await;
+        let (original, payload, block) = collection_block(&[linked], &[], 1);
+        let metadata =
+            BlockMetadata::normal("", users_collection_id(), "peer", Some("peer"), false);
+        assert_eq!(
+            handler
+                .process_collection_delta(&original, &block, &payload, &metadata, 0)
+                .await
+                .unwrap(),
+            MergeOutcome::Merged
+        );
+        assert_eq!(user_heads(&db).await, [original]);
+
+        blocks.delete(&field).await.unwrap();
+        let (sibling, _) = put_user(&blocks, "bob").await;
+        handler.set_composite_merge_hook(Arc::new(LosePublicationAfterCommit {
+            db: db.clone(),
+            linked,
+        }));
+        let (root, payload, block) = collection_block(&[sibling, linked], &[original], 2);
+        let outcome = handler
+            .process_collection_delta(&root, &block, &payload, &metadata, 0)
+            .await
+            .unwrap();
+
+        assert!(
+            handler.has_merged_composite(&sibling),
+            "preflight must let the complete sibling commit"
+        );
+        assert_eq!(
+            outcome,
+            MergeOutcome::retryable_skip(format!("linked field block {field} not held"))
+        );
+        assert!(!handler.has_merged_collection(&root));
+        assert_eq!(user_heads(&db).await, [original]);
     })
     .unwrap();
 }
@@ -553,7 +652,7 @@ fn an_unreadable_link_does_not_mask_a_reserved_sibling() {
 
         let failing = Arc::new(FailingRead {
             inner: DefraBlockstore::new(store, true),
-            failing: unreadable_cid,
+            failing: Some(unreadable_cid),
         });
         let handler = DbMergeHandler::new(db, failing);
         let (cid, payload, block) = collection_block(&[unreadable_cid, reserved_cid], &[], 1);
@@ -1147,7 +1246,7 @@ fn a_collection_merges_the_field_it_judged() {
             once: field_cid,
             reads: std::sync::atomic::AtomicUsize::new(0),
         });
-        let handler = DbMergeHandler::new(db.clone(), failing);
+        let handler = DbMergeHandler::new(db, failing);
 
         let (cid, payload, block) = collection_block(&[composite_cid], &[], 1);
         let doc = crate::block::builder::derive_doc_id(&composite_cid);
@@ -1159,6 +1258,100 @@ fn a_collection_merges_the_field_it_judged() {
             .unwrap();
         assert_eq!(outcome, MergeOutcome::Merged, "{outcome:?}");
         assert!(handler.has_merged_composite(&composite_cid));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.collection_link_recovery")]
+fn an_unreadable_field_requires_an_applied_composite() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let field = lww("name", users_version_id(), "ada")
+            .generate_cid()
+            .unwrap();
+        let document = composite(users_version_id(), vec![DAGLink::new("name", field)]);
+        let cid = document.generate_cid().unwrap();
+        let failing = Arc::new(FailsAfterFirstRead {
+            inner: DefraBlockstore::new(store, true),
+            once: field,
+            reads: std::sync::atomic::AtomicUsize::new(1),
+        });
+        failing
+            .put(&cid, &document.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let handler = DbMergeHandler::new(db.clone(), failing);
+        let (root, payload, block) = collection_block(&[cid], &[], 1);
+        let txn = db.new_txn(false).await.unwrap();
+        let system = txn.systemstore().unwrap();
+        let heads = txn.headstore().unwrap();
+        let doc = crate::block::builder::derive_doc_id(&cid);
+        crate::docid::map::set_doc_id_mapping(&system, 1, 1, &doc)
+            .await
+            .unwrap();
+        crate::docid::map::set_block_doc_id_mapping(&system, &cid.to_string(), &doc)
+            .await
+            .unwrap();
+        // Replacement can mark an old CID handled without publishing it.
+        handler.merged_composites.insert(cid, ());
+        let batch = super::super::cid_set();
+        batch.insert(cid, ());
+        let collections = super::super::cid_set();
+        let attempt = || async {
+            handler
+                .process_collection_delta_in_txn(
+                    &txn.datastore().unwrap(),
+                    &heads,
+                    &system,
+                    &root,
+                    &block,
+                    &payload,
+                    &BlockMetadata::normal(
+                        &doc,
+                        users_collection_id(),
+                        "peer",
+                        Some("peer"),
+                        false,
+                    ),
+                    &batch,
+                    &collections,
+                    &SegQueue::new(),
+                    &SegQueue::new(),
+                    &SegQueue::new(),
+                    0,
+                )
+                .await
+                .unwrap()
+        };
+        assert!(matches!(
+            attempt().await,
+            MergeOutcome::Skipped {
+                terminal: false,
+                ..
+            }
+        ));
+        assert!(!collections.contains_key(&root));
+
+        // Stage publication without committing or changing the handler.
+        let set = crate::block::heads::document::load(&heads, 1)
+            .await
+            .unwrap();
+        let mut write = storage::merge::head_set::Write::default();
+        let head = storage::keys::headstore::HeadstoreDocKey::new(1, "C", cid);
+        crate::block::heads::document::publish(&heads, &set, &mut write, &head, 1, &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            attempt().await,
+            MergeOutcome::terminal_skip(MergeOutcome::NO_LINKED_COMPOSITES_NEEDED_MERGING)
+        );
+        assert!(collections.contains_key(&root));
+        let _ = txn.discard();
     })
     .unwrap();
 }

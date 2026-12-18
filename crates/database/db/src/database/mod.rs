@@ -89,6 +89,11 @@ pub struct DbOptions {
     /// node's `max_merge_depth`; a longer one merges in turns. `None` is
     /// [`DEFAULT_MAX_MERGE_DEPTH`](crate::merge::DEFAULT_MAX_MERGE_DEPTH).
     pub max_merge_depth: Option<usize>,
+    /// The `@chunk` cutters this node cuts with: the built-in text one, and
+    /// those registered on the node builder. Every path that cuts or checks a
+    /// field's chunks asks this set, so a node never cuts a field with another
+    /// cutter than the one its definition names.
+    pub cutters: chunk_split::split::Cutters,
     /// Development mode, the node's `development` option: only then does the
     /// database serve a dump, a backup import, or a lens read from a file on
     /// the node's disk, whatever the caller. A backup export needs it unless
@@ -132,6 +137,7 @@ impl std::fmt::Debug for DbOptions {
             .field("backfill_batch_size", &self.backfill_batch_size)
             .field("vector_memory_budget", &self.vector_memory_budget)
             .field("max_merge_depth", &self.max_merge_depth)
+            .field("cutters", &self.cutters)
             .field("development", &self.development);
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("store_backups", &self.store_backups.is_some());
@@ -198,6 +204,19 @@ impl DbOptions {
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
+    }
+
+    /// Replaces the `@chunk` cutters this node cuts with. The builder with
+    /// which a node is assembled passes the set it registered, the text cutter
+    /// included; a database opened with none cuts with `text` alone.
+    pub fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        self.cutters = cutters;
+        self
+    }
+
+    /// The `@chunk` cutters this node cuts with.
+    pub fn cutters(&self) -> &chunk_split::split::Cutters {
+        &self.cutters
     }
 
     /// Asks `filter` whether to keep each replicated document.

@@ -22,19 +22,17 @@ Init == /\ stores \in SUBSET (DOMAIN StoreKey)  \* Including no matching parents
            IN pending = Keys(parents, StoreKey)  \* Schedule staff lookups.
         /\ staff = {} /\ shifts = {} /\ phase = "staff"  \* No lookups have run.
         /\ failed = FALSE /\ published = <<{}, {}, {}>>  \* Nothing is visible.
-Follow == /\ phase = "staff"  \* Run one staff lookup in any order.
-          /\ \E k \in pending :
-               /\ pending' = pending \ {k}  \* Consume this predicate.
-               /\ staff' = staff \cup {e \in DOMAIN StaffStore : Mode = "All" \/ StaffStore[e] = k}
+Follow == /\ phase = "staff" /\ pending # {}  \* One _in lookup for the entire batch.
+          /\ pending' = {}
+          /\ staff' = {e \in DOMAIN StaffStore : Mode = "All" \/ StaffStore[e] \in pending}
           /\ UNCHANGED <<stores, shifts, phase, failed, published>>  \* No deletes yet.
 Descend == /\ phase = "staff" /\ pending = {}  \* All matching staff are known.
            /\ phase' = "shifts"  \* Use the discovered rows, not store keys.
            /\ pending' = IF Mode = "Stop" THEN {} ELSE Keys(staff, StaffKey)
            /\ UNCHANGED <<stores, staff, shifts, failed, published>>  \* Still discovering.
-FollowShift == /\ phase = "shifts"  \* Run one shift lookup.
-               /\ \E k \in pending :
-                    /\ pending' = pending \ {k}  \* Consume this predicate.
-                    /\ shifts' = shifts \cup {h \in DOMAIN ShiftStaff : ShiftStaff[h] = k}
+FollowShift == /\ phase = "shifts" /\ pending # {}  \* Batch the next level independently.
+               /\ pending' = {}
+               /\ shifts' = {h \in DOMAIN ShiftStaff : ShiftStaff[h] \in pending}
                /\ UNCHANGED <<stores, staff, phase, failed, published>>  \* No deletes yet.
 Finish == /\ phase = "shifts" /\ pending = {} /\ phase' = "done"  \* Execute the plan.
           /\ failed' \in BOOLEAN  \* A late child operation can fail.
