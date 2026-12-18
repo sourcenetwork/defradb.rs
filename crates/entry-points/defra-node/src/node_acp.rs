@@ -159,7 +159,9 @@ pub(crate) async fn create_document_acp(
         #[cfg(feature = "embedded-vera")]
         crate::DocumentAcpConfig::EmbeddedVera(config) => {
             let edge = remote_edge(network)?;
-            crate::embedded_vera::start(config, event_bus, &edge, store).await
+            // Boxed: the embedded Vera start future is large, and it is
+            // awaited from the node build future that tests nest many deep.
+            Box::pin(crate::embedded_vera::start(config, event_bus, &edge, store)).await
         }
         crate::DocumentAcpConfig::Local => {
             // Memory and disk profiles both share the engine with document rows.

@@ -47,7 +47,9 @@ pub(crate) async fn start(
         .map_err(Error::VeraProvider)?
     };
     let transport = Arc::new(node.transport(config.tuning.request_timeout));
-    let provider = vera::VeraRsProvider::with_transition(
+    // Boxed: the provider future is large and held across the startup race in
+    // a node build that already nests deep on the stack.
+    let provider = Box::pin(vera::VeraRsProvider::with_transition(
         transport.clone(),
         transport,
         node.home_trust()?,
@@ -56,17 +58,12 @@ pub(crate) async fn start(
         &config.tuning,
         event_bus,
         edge,
-    );
+    ));
     // The former holder can learn the certified successor while ACP is still
     // waiting for a fresh header. Return the term refusal so the caller can
     // reopen the host as a backup.
     let startup = {
-        match select(
-            std::pin::pin!(node.superseded_at_start()),
-            std::pin::pin!(provider),
-        )
-        .await
-        {
+        match select(std::pin::pin!(node.superseded_at_start()), provider).await {
             Either::Left((superseded, _)) => Err(superseded),
             Either::Right((provider, _)) => Ok(provider),
         }

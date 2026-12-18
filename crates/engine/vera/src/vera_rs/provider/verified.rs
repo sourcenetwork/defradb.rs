@@ -146,11 +146,10 @@ impl Startup for WallStartup<'_> {
 /// Runs the startup race over `startup`: a header from the stream, or the
 /// local witness succeeding after missed challenges (`proofs/tla/StartupState.tla`,
 /// Challenge, Reject, Sleep, Accept, StreamState and Timeout).
-async fn initial_state_with<S: Startup>(
-    startup: &S,
-    followed: bool,
-    deadline: Duration,
-) -> crate::Result<()> {
+async fn initial_state_with<S>(startup: &S, followed: bool, deadline: Duration) -> crate::Result<()>
+where
+    S: Startup,
+{
     let stream = async {
         startup.wait_for_height(deadline).await.map_err(|error| {
             crate::ProviderError::Config(format!("initial verified state: {error}"))

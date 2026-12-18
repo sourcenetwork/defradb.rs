@@ -35,6 +35,18 @@ required-features = ["node"]
 name = "receipt_wait"
 required-features = ["node"]
 
+[[test]]
+name = "actor_keys"
+required-features = ["node"]
+
+[[test]]
+name = "embedded_node"
+required-features = ["node"]
+
+[[test]]
+name = "stopped_node_decisions"
+required-features = ["node"]
+
 [features]
 # Start and stop the node itself, on the network runtime's cores.
 node = ["dep:vera-node", "dep:vera-client", "vera-client/post-quantum", "dep:vera-modules", "dep:vera-permission", "vera-permission/post-quantum", "dep:alloy-sol-types", "dep:alloy-primitives", "dep:serde", "dep:tracing"]
