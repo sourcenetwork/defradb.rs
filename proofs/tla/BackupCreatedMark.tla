@@ -51,7 +51,7 @@
 \*     held_by_other (a present mark with another caller's value refuses the
 \*     create);
 \*   crates/database/db/src/backup/car_import/restore.rs
-\*     Restore::created (refuses a mark another caller holds), Restore::span
+\*     Restore::created (refuses a mark another caller holds), Restore::end_span / Restore::heads
 \*     (rechecks the genesis mark before claiming the DocID), and
 \*     Restore::flush (writes marks once, leaving another caller's mark
 \*     unchanged);

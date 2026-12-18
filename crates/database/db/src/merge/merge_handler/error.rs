@@ -173,6 +173,21 @@ pub enum MergeError {
     /// parent, then the parent; boxed to keep the error small.
     #[error("backup block {} names {}, which is not in the backup", .0.0, .0.1)]
     RestoreMissingParent(Box<(Cid, Cid)>),
+
+    /// A backup import's merge, in its own transaction, found the caller may
+    /// no longer import: a `backup-import` permission revoked while the
+    /// import runs (`defra.backup.car.import`). It carries the refusal a
+    /// refused import gives, so the caller sees that error and not a merge's
+    /// rendering of it.
+    #[error("not authorized to perform operation. Permission: {0}")]
+    ImportRefused(String),
+
+    /// The `backup-import` check itself failed for a reason other than a
+    /// refusal: a node without development mode, a storage or ACP failure.
+    /// It keeps that error's identity rather than being reported as a
+    /// refusal the caller never got.
+    #[error("the import's permission check failed: {0}")]
+    ImportCheckFailed(#[source] crate::error::Error),
 }
 
 impl MergeError {
@@ -187,6 +202,17 @@ impl MergeError {
                 | Self::RestoreForeignHead { .. }
                 | Self::RestoreMissingParent(_)
         )
+    }
+
+    /// The refusal of an import whose caller may no longer import, as the
+    /// import's own error; any other failure of the same check keeps its own
+    /// identity and is not reported as a refusal.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn import_refused(error: crate::Error) -> Self {
+        match error {
+            crate::Error::NotAuthorized { permission } => Self::ImportRefused(permission),
+            error => Self::ImportCheckFailed(error),
+        }
     }
 
     pub(crate) fn from_storage_boundary(error: crate::Error) -> Self {
@@ -250,6 +276,10 @@ impl MergeError {
             | Self::RestoreKeyMissing { .. }
             | Self::RestoreForeignHead { .. }
             | Self::RestoreMissingParent(_) => MergeErrorDisposition::Terminal,
+            // A revocation stops the import, not this one block: a later
+            // attempt of the same import must still be refused, and the
+            // caller must see the refusal itself.
+            Self::ImportRefused(_) | Self::ImportCheckFailed(_) => MergeErrorDisposition::Retryable,
             Self::MissingMetadata(_)
             | Self::DroppedChunk(_)
             | Self::MergeFailed(_)
@@ -293,6 +323,34 @@ impl From<crate::Error> for MergeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `backup-import` check that failed for a reason other than a
+    /// refusal is not reported as one: a node without development mode keeps
+    /// its own error, so a caller is not told it lacked a permission it
+    /// never needed.
+    #[test]
+    fn a_permission_check_that_failed_otherwise_is_not_a_refusal() {
+        let failed = MergeError::import_refused(crate::Error::DevelopmentModeRequired(
+            crate::database::DevelopmentOperation::BackupImport,
+        ));
+        assert!(
+            matches!(failed, MergeError::ImportCheckFailed(_)),
+            "a development-mode refusal was reported as a refusal: {failed}"
+        );
+        assert!(
+            !failed.to_string().contains("not authorized"),
+            "the check's own failure renders as a refusal: {failed}"
+        );
+        // A real refusal keeps its identity, and the error a refused import
+        // gives.
+        let refused = MergeError::import_refused(crate::Error::NotAuthorized {
+            permission: "backup-import".into(),
+        });
+        assert_eq!(
+            refused.to_string(),
+            "not authorized to perform operation. Permission: backup-import"
+        );
+    }
 
     #[test]
     fn a_reserved_priority_is_terminal_and_fails_the_block() {

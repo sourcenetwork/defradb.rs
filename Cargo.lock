@@ -1146,6 +1146,7 @@ dependencies = [
  "axum",
  "blockstore",
  "bytes",
+ "car",
  "cid",
  "crdt",
  "criterion",

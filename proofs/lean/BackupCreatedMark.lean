@@ -48,7 +48,7 @@ this model and covered by the TLA+ model `BackupCreatedMark.tla` and the
 integration tests.
 
 Rust anchors: `crates/database/db/src/backup/car_import/record.rs` `caller_value`, `genesis_mark`, `doc_mark`, `collection_mark`, `has_genesis_mark`, `held_by_other`;
-`crates/database/db/src/backup/car_import/restore.rs` `Restore::created`, `Restore::span`, `Restore::flush`;
+`crates/database/db/src/backup/car_import/restore.rs` `Restore::created`, `Restore::end_span / Restore::heads`, `Restore::flush`;
 `crates/database/db/src/backup/car_import/state.rs` `store_relationships`, `activate_unserved`;
 `crates/database/db/src/backup/error.rs` `BackupError::CollectionVersionMismatch`.
 -/
@@ -202,7 +202,7 @@ theorem other_caller_neither_claims_nor_overwrites (actual requested : Caller)
   · simp [createdAllows, markAllows, different]
   · rfl
 
--- After `Restore::span` flushes the genesis mark, `has_genesis_mark` is true
+-- After `Restore::end_span / Restore::heads` flushes the genesis mark, `has_genesis_mark` is true
 -- only for the caller that wrote it.
 theorem flushed_mark_owner_writes_doc_mark (c : Caller) :
     markAllows (storeMark none c) c = true := by

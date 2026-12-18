@@ -13,7 +13,8 @@
 //! Authorization is decided in the snapshot too: whether node access control
 //! is enabled and what the caller holds are read in the export's
 //! transaction before anything else is. Each document is walked twice: once
-//! to check it is whole, and once, holding its bytes, to write it. A pass
+//! to check it is whole, and once, holding its bytes, to write it; a long
+//! history's segments are walked a third time (`document.rs`). A pass
 //! over the documents stops at the next document once the caller drops its
 //! stream, even before the file's first byte. Every state record is checked
 //! against what the writer admits before the caller hears the export may go
@@ -37,7 +38,7 @@ use rapidhash::RapidHashSet;
 use super::blocks::Blocks;
 use super::dag::{CollectionHistory, PurgedHistory};
 use super::docs::{chunks, every, heads, others, Docs};
-use super::document::{walk, Keep, Walk};
+use super::document::{deletes, segment, walk, Keep, Shape, Walk};
 use super::pages::Pages;
 use super::scope::{resolve, Scope};
 use super::state::{lenses, policies, versions, Lens};
@@ -277,7 +278,7 @@ async fn check_documents(
         match walk(&snapshot.blocks, &heads, Keep::Keys).await? {
             Walk::Pruned => pruned.push(doc.doc_id),
             Walk::MissingKeys => missing_keys.push(doc.doc_id),
-            Walk::Whole(history) => keys |= history.has_keys(),
+            Walk::Whole(walked) => keys |= !walked.encryptions.is_empty(),
         }
         workers::yield_now().await;
     }
@@ -323,34 +324,50 @@ async fn write_documents(
         if heads.is_empty() {
             continue;
         }
-        let history = match walk(&snapshot.blocks, &heads, Keep::Bytes).await? {
-            Walk::Whole(history) => history,
+        let walked = match walk(&snapshot.blocks, &heads, Keep::Bytes).await? {
+            Walk::Whole(walked) => walked,
             Walk::Pruned => return Err(BackupError::PrunedHistory(vec![doc.doc_id]).into()),
             Walk::MissingKeys => return Err(BackupError::MissingKeys(vec![doc.doc_id]).into()),
         };
-        let Some(genesis) = history.genesis else {
+        let Some(genesis) = walked.genesis else {
             return Err(BackupError::PrunedHistory(vec![doc.doc_id]).into());
         };
         let record = Record::Doc(DocRecord::new(genesis, doc.collection.id, heads.clone()));
         output.push(writer.record(&record)?).await?;
-        for (cid, bytes) in &history.encryptions {
-            let Some(bytes) = bytes else {
+        for cid in &walked.encryptions {
+            let Some(bytes) = snapshot.blocks.encryption(cid).await? else {
                 return Err(BackupError::MissingBlock(*cid).into());
             };
-            output.push(writer.block(cid, bytes)?).await?;
+            output.push(writer.block(cid, &bytes)?).await?;
         }
         let held_back = match part {
-            Part::Chunks => history.deletes(&heads),
+            Part::Chunks => deletes(&snapshot.blocks, &heads).await?,
             Part::Others => RapidHashSet::default(),
         };
-        for cid in history.order(&heads) {
-            if held_back.contains(&cid) {
-                continue;
+        match walked.shape {
+            Shape::Held(blocks) => {
+                for (cid, bytes) in blocks {
+                    if !held_back.contains(&cid) {
+                        output.push(writer.block(&cid, &bytes)?).await?;
+                    }
+                }
             }
-            let Some(bytes) = history.bytes(&cid) else {
-                return Err(BackupError::MissingBlock(cid).into());
-            };
-            output.push(writer.block(&cid, bytes)?).await?;
+            Shape::Segmented(checkpoints) => {
+                for index in (0..checkpoints.len()).rev() {
+                    for (cid, bytes) in segment(&snapshot.blocks, &checkpoints, index).await? {
+                        if !held_back.contains(&cid) {
+                            output.push(writer.block(&cid, &bytes)?).await?;
+                        }
+                    }
+                }
+            }
+            Shape::Unordered(order) => {
+                for cid in order {
+                    if !held_back.contains(&cid) {
+                        write_block(&snapshot.blocks, writer, output, &cid).await?;
+                    }
+                }
+            }
         }
         workers::yield_now().await;
     }

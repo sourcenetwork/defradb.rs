@@ -239,17 +239,26 @@ fn by_event(file: &[u8]) -> Vec<(Event, Vec<u8>)> {
     out
 }
 
+/// Ada's name after her `n`th update: 32 KiB, so that 150 of her updates
+/// outweigh what an import holds before it stores them.
+fn ada(n: usize) -> String {
+    format!("Ada {n} {}", "x".repeat(32 << 10))
+}
+
 /// A backup of a document updated 200 times, one section a frame, and where
 /// to halt its import: after the document's record and 300 of its blocks,
-/// more than the import holds before it stores a batch, and not its whole
-/// history.
+/// more bytes than the import holds before it stores them, and not its
+/// whole history.
 async fn a_long_history() -> (Vec<(Event, Vec<u8>)>, usize) {
     let (source, runner) = users().await;
-    let ada = add_user(&runner, "Ada").await;
+    let id = add_user(&runner, "Ada").await;
     for n in 0..200 {
         run(
             &runner,
-            format!(r#"mutation {{ update_User(docID: "{ada}", input: {{name: "Ada {n}"}}) {{ _docID }} }}"#),
+            format!(
+                r#"mutation {{ update_User(docID: "{id}", input: {{name: "{}"}}) {{ _docID }} }}"#,
+                ada(n)
+            ),
         )
         .await;
     }
@@ -268,9 +277,9 @@ async fn a_long_history() -> (Vec<(Event, Vec<u8>)>, usize) {
     (file, held)
 }
 
-/// An import of `file` on `database`, halted at `held`: a batch of the
-/// document's blocks, 256, is stored, and none is merged, its head coming at
-/// the end of its history.
+/// An import of `file` on `database`, halted at `held`: it has stored some
+/// of the document's blocks and merged none, its head coming at the end of
+/// its history.
 async fn halted_import(
     database: &Arc<db::database::DB>,
     file: &[(Event, Vec<u8>)],
@@ -278,11 +287,12 @@ async fn halted_import(
 ) -> db::backup::BackupUpload {
     let blockstore = DefraBlockstore::new(Arc::clone(database.store()), true);
     let mut upload = db::backup::import_backup(database).await.unwrap();
+    let before = blockstore.get_unmerged().await.unwrap().len();
     for (_, bytes) in &file[..held] {
         upload.push(bytes.clone()).await.unwrap();
     }
     workers::timeout(std::time::Duration::from_secs(10), async {
-        while blockstore.get_unmerged().await.unwrap().len() < 256 {
+        while blockstore.get_unmerged().await.unwrap().len() <= before {
             workers::delay(std::time::Duration::from_millis(10))
                 .unwrap()
                 .await
@@ -307,7 +317,7 @@ async fn finishes_whole(
     upload.finish().await.unwrap();
     assert_eq!(
         run(runner, "query { User { name } }".into()).await,
-        serde_json::json!({ "User": [{ "name": "Ada 199" }] })
+        serde_json::json!({ "User": [{ "name": ada(199) }] })
     );
 }
 

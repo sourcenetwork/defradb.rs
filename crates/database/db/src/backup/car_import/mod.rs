@@ -3,7 +3,7 @@
 //!
 //! The import runs as a task on the database's pool and reads the file a
 //! chunk at a time as its caller pushes it ([`BackupUpload`]), so it holds
-//! at most a frame of the file and one document's block list. It decides
+//! a bounded part of it at a time (see `restore`'s bounds). It decides
 //! access before it reads a byte, checks every block against its CID and
 //! signature as it arrives, and merges each document once its blocks are
 //! stored: the merges are its own, in file order, never the deferred re-drive
@@ -15,14 +15,16 @@ mod restore;
 mod run;
 mod state;
 mod upload;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use run::allowed_in;
 
 use std::sync::Arc;
 
 use defra_core::RequestContext;
 
-pub use upload::BackupUpload;
 #[cfg(any(test, feature = "testing"))]
 pub use upload::GatherCallback;
+pub use upload::{BackupUpload, CHUNKS as UPLOAD_FRAMES};
 
 use crate::DB;
 

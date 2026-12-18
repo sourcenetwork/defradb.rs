@@ -2,7 +2,7 @@
 //! export writes them in (`proofs/lean/BackupEmissionOrder.lean`).
 //!
 //! The encryption blocks come first: they are leaves, and every block that
-//! names one is written after them. The rest are sorted by key: priority,
+//! names one is written after them. The rest are written by key: priority,
 //! then kind (a signature leaf before a field or immutable block before a
 //! composite), then CID. That order writes every block after the blocks it
 //! names as long as each link goes to a smaller key: a head to a lower
@@ -10,22 +10,35 @@
 //! signature to the priority of the block it signs. Those facts hold for
 //! the blocks this node writes, but a block merged from a peer keeps the
 //! priority it came with and nothing checks it, so a history where a link
-//! breaks them is written links-first by a walk instead, and its order stays
-//! one an import can follow.
+//! breaks them is written links-first instead ([`super::unordered`]).
 //!
-//! Memory: one document's history is the unit an export holds. The check
-//! walk holds its CIDs and keys; the write walk holds its bytes too, so each
-//! block is read once per pass. Nothing outside one document is held, and
-//! the walk yields after every [`WALK_SLICE`] blocks.
+//! Memory (`defra.backup.car.export.long_history`): a history grows with
+//! every update, so it is never held whole. As every link goes to a smaller
+//! key, a walk from the heads that always expands the block with the
+//! highest key it holds meets the blocks in exactly the reverse of the
+//! written order, and holds only the blocks between (its frontier: about one
+//! per field and branch). The first walk checks the history and keeps a
+//! checkpoint every [`segment_blocks`] blocks or [`SEGMENT_BYTES`] bytes or
+//! so: the frontier at a priority boundary, from which every block of that
+//! priority or lower is reachable. The write takes the segments from the
+//! lowest up, each walked again from its checkpoint and written reversed
+//! (`proofs/tla/BackupHistorySegments.tla`): one segment's bytes and the
+//! checkpoints are what it holds: about the square root of the history
+//! times its width, and at most a few megabytes of block bytes. A history
+//! of at most [`HELD_BLOCKS`] blocks and [`HELD_BYTES`] bytes, nearly every
+//! one, is written from the bytes the first walk read. A walk yields after
+//! every [`WALK_SLICE`] blocks.
 
-use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta, DocumentStatus};
-use rapidhash::{RapidHashMap, RapidHashSet};
+use rapidhash::RapidHashSet;
 
 use super::blocks::Blocks;
+use super::dag::segment_blocks;
+use super::unordered::{self, Unordered};
 use crate::backup::BackupError;
 
 /// A signature leaf's kind rank.
@@ -35,34 +48,22 @@ const FIELD: u8 = 1;
 /// A composite's kind rank.
 const COMPOSITE: u8 = 2;
 /// How many blocks a walk reads between yields.
-const WALK_SLICE: usize = 64;
+pub(super) const WALK_SLICE: usize = 64;
+/// Blocks a history may have to be written from its first walk's bytes.
+pub(super) const HELD_BLOCKS: usize = 1024;
+/// Bytes a history may have to be written from its first walk's bytes.
+pub(super) const HELD_BYTES: usize = 4 << 20;
+/// Bytes of blocks after which the first walk keeps a checkpoint, at the
+/// next priority, however few blocks they are.
+const SEGMENT_BYTES: usize = 4 << 20;
 
-/// One block of the history and what it names.
-struct Node {
-    priority: u64,
-    rank: u8,
-    /// Heads, field links and signature, in that order.
-    children: Vec<Cid>,
-    /// A composite that deletes the document.
-    deletes: bool,
-    /// Its bytes, when the walk keeps them.
-    bytes: Option<Bytes>,
-}
-
-/// A document's whole history, with its bytes when the walk kept them.
-pub(super) struct History {
-    nodes: RapidHashMap<Cid, Node>,
-    /// The encryption blocks its blocks name, in CID order, with their bytes
-    /// when the walk kept them.
-    pub encryptions: Vec<(Cid, Option<Bytes>)>,
-    /// The first composite: the one with no heads.
-    pub genesis: Option<Cid>,
-}
+/// Where a block is written: priority, kind rank, CID.
+type Key = (u64, u8, Cid);
 
 /// What walking a document's history found.
 pub(super) enum Walk {
     /// Every block is on the node.
-    Whole(History),
+    Whole(Walked),
     /// Some block or signature is not: the history was pruned.
     Pruned,
     /// Every block is, but an encryption block one names is not: the
@@ -70,242 +71,380 @@ pub(super) enum Walk {
     MissingKeys,
 }
 
+/// A whole history: its encryption blocks, its first composite, and how
+/// its other blocks are written.
+pub(super) struct Walked {
+    /// The encryption blocks its blocks name, in CID order.
+    pub encryptions: Vec<Cid>,
+    /// The first composite: the one with no heads.
+    pub genesis: Option<Cid>,
+    pub shape: Shape,
+}
+
+/// How a history's blocks, its encryption blocks aside, are written.
+pub(super) enum Shape {
+    /// Every block with its bytes, oldest first.
+    Held(Vec<(Cid, Bytes)>),
+    /// Checkpoints, the highest first: written by [`segment`], the lowest
+    /// segment first.
+    Segmented(Vec<Checkpoint>),
+    /// Every block, each after the blocks it names: a history whose links
+    /// break the key order.
+    Unordered(Vec<Cid>),
+}
+
 /// Whether a walk keeps the blocks' bytes for writing them.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Keep {
-    /// Only CIDs and keys: the check pass.
+    /// Only keys: the check pass.
     Keys,
-    /// Bytes too: the write pass.
+    /// Bytes too, while the history is small: the write pass.
     Bytes,
 }
 
-/// Walks the history `heads` reach, reading each block once.
-pub(super) async fn walk(blocks: &Blocks, heads: &[Cid], keep: Keep) -> crate::Result<Walk> {
-    let kept = |bytes: Bytes| (keep == Keep::Bytes).then_some(bytes);
-    let mut nodes: RapidHashMap<Cid, Node> = RapidHashMap::default();
-    let mut encryptions: RapidHashMap<Cid, Option<Bytes>> = RapidHashMap::default();
-    let mut missing_keys = false;
-    let mut genesis: Option<Cid> = None;
-    let mut pending: Vec<Cid> = heads.to_vec();
-    let mut read = 0usize;
-    while let Some(cid) = pending.pop() {
-        if nodes.contains_key(&cid) {
-            continue;
+/// Where a segment starts: every block of priority `top` or lower is
+/// reachable from `frontier`. A checkpoint falls between two priorities, so
+/// it holds no signature: a signature is held only once the block it signs,
+/// of the same priority, is expanded.
+pub(super) struct Checkpoint {
+    top: u64,
+    frontier: Vec<Cid>,
+}
+
+/// A block the walk holds, read and not yet expanded.
+struct Held {
+    /// Heads and field links.
+    links: Vec<Cid>,
+    signature: Option<Cid>,
+    size: usize,
+    bytes: Option<Bytes>,
+}
+
+/// The blocks a walk holds, by key, each once.
+#[derive(Default)]
+struct Frontier {
+    by_key: BTreeMap<Key, Held>,
+    members: RapidHashSet<Cid>,
+}
+
+/// What a walk learns beyond the order: the encryption blocks, whether one
+/// is missing, and the genesis.
+#[derive(Default)]
+pub(super) struct Facts {
+    encryptions: BTreeSet<Cid>,
+    missing_keys: bool,
+    genesis: Option<Cid>,
+}
+
+impl Facts {
+    /// Notes what the block `cid` tells: whether it is the genesis, and the
+    /// encryption block it names, read once to see the node holds it.
+    pub(super) async fn note(
+        &mut self,
+        blocks: &Blocks,
+        cid: Cid,
+        block: &Block,
+    ) -> crate::Result<()> {
+        if rank(block) == COMPOSITE
+            && block.heads.as_deref().unwrap_or_default().is_empty()
+            && self.genesis.is_none_or(|first| cid < first)
+        {
+            self.genesis = Some(cid);
         }
-        read += 1;
+        if let Some(encryption) = block.encryption {
+            if self.encryptions.insert(encryption)
+                && blocks.encryption(&encryption).await?.is_none()
+            {
+                self.missing_keys = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn walked(self, shape: Shape) -> Walk {
+        match self.missing_keys {
+            true => Walk::MissingKeys,
+            false => Walk::Whole(Walked {
+                encryptions: self.encryptions.into_iter().collect(),
+                genesis: self.genesis,
+                shape,
+            }),
+        }
+    }
+}
+
+/// A block's kind rank: a composite, or a field or immutable block.
+fn rank(block: &Block) -> u8 {
+    match &block.delta {
+        CrdtDelta::Composite(_) | CrdtDelta::Collection(_) => COMPOSITE,
+        _ => FIELD,
+    }
+}
+
+/// A link to a key no smaller than its block's: the order breaks.
+struct Broken;
+
+/// Why reading a block for the frontier stopped.
+enum Miss {
+    /// The node does not hold it.
+    Absent,
+    /// It breaks the key order.
+    Broken,
+}
+
+impl Frontier {
+    /// The highest priority held.
+    fn top(&self) -> Option<u64> {
+        self.by_key
+            .last_key_value()
+            .map(|((priority, ..), _)| *priority)
+    }
+
+    /// Takes the held block with the highest key.
+    fn pop(&mut self) -> Option<(Key, Held)> {
+        let (key, held) = self.by_key.pop_last()?;
+        self.members.remove(&key.2);
+        Some((key, held))
+    }
+
+    /// Reads the block `cid` and holds it, unless it is held already. One
+    /// whose key is not below `below` breaks the order.
+    async fn block(
+        &mut self,
+        blocks: &Blocks,
+        cid: Cid,
+        keep: bool,
+        below: Option<&Key>,
+        facts: &mut Facts,
+    ) -> crate::Result<Result<(), Miss>> {
+        if self.members.contains(&cid) {
+            return Ok(Ok(()));
+        }
+        let Some(bytes) = blocks.block(&cid).await? else {
+            return Ok(Err(Miss::Absent));
+        };
+        let block = Block::from_dag_cbor(&bytes).map_err(|_| BackupError::UndecodableBlock(cid))?;
+        let key = (block.delta.priority(), rank(&block), cid);
+        if below.is_some_and(|parent| key >= *parent) {
+            return Ok(Err(Miss::Broken));
+        }
+        facts.note(blocks, cid, &block).await?;
+        let links = block.all_links();
+        self.members.insert(cid);
+        self.by_key.insert(
+            key,
+            Held {
+                links,
+                signature: block.signature,
+                size: bytes.len(),
+                bytes: keep.then_some(bytes),
+            },
+        );
+        Ok(Ok(()))
+    }
+
+    /// Holds the signature `cid` of a block of priority `priority`.
+    async fn signature(
+        &mut self,
+        blocks: &Blocks,
+        cid: Cid,
+        priority: u64,
+        keep: bool,
+    ) -> crate::Result<Result<(), Miss>> {
+        if self.members.contains(&cid) {
+            return Ok(Ok(()));
+        }
+        let Some(bytes) = blocks.block(&cid).await? else {
+            return Ok(Err(Miss::Absent));
+        };
+        self.members.insert(cid);
+        self.by_key.insert(
+            (priority, SIGNATURE, cid),
+            Held {
+                links: Vec::new(),
+                signature: None,
+                size: bytes.len(),
+                bytes: keep.then_some(bytes),
+            },
+        );
+        Ok(Ok(()))
+    }
+
+    /// Holds what the block of `key` names: its links, each below it, then
+    /// its signature.
+    async fn expand(
+        &mut self,
+        blocks: &Blocks,
+        key: &Key,
+        held: &Held,
+        keep: bool,
+        facts: &mut Facts,
+    ) -> crate::Result<Result<(), Miss>> {
+        for link in &held.links {
+            if let Err(miss) = self.block(blocks, *link, keep, Some(key), facts).await? {
+                return Ok(Err(miss));
+            }
+        }
+        match held.signature {
+            Some(signature) => self.signature(blocks, signature, key.0, keep).await,
+            None => Ok(Ok(())),
+        }
+    }
+}
+
+/// Walks the history `heads` reach, reading each block once: whether it is
+/// whole, its encryption blocks and genesis, and how it is written.
+pub(super) async fn walk(blocks: &Blocks, heads: &[Cid], keep: Keep) -> crate::Result<Walk> {
+    let mut facts = Facts::default();
+    match ordered(blocks, heads, keep, &mut facts).await? {
+        Ok(Some(shape)) => Ok(facts.walked(shape)),
+        Ok(None) => Ok(Walk::Pruned),
+        Err(Broken) => {
+            let mut facts = Facts::default();
+            match unordered::walk(blocks, heads, &mut facts).await? {
+                Unordered::Pruned => Ok(Walk::Pruned),
+                Unordered::Whole(order) => Ok(facts.walked(Shape::Unordered(order))),
+            }
+        }
+    }
+}
+
+/// The first walk, by key: the shape, `None` for a pruned history, or
+/// `Broken` once a link breaks the key order.
+async fn ordered(
+    blocks: &Blocks,
+    heads: &[Cid],
+    keep: Keep,
+    facts: &mut Facts,
+) -> crate::Result<Result<Option<Shape>, Broken>> {
+    let mut frontier = Frontier::default();
+    let mut held: Option<(Vec<(Cid, Bytes)>, usize)> =
+        (keep == Keep::Bytes).then(|| (Vec::new(), 0));
+    for head in heads {
+        match frontier
+            .block(blocks, *head, held.is_some(), None, facts)
+            .await?
+        {
+            Ok(()) => {}
+            Err(Miss::Absent) => return Ok(Ok(None)),
+            Err(Miss::Broken) => return Ok(Err(Broken)),
+        }
+    }
+    let Some(top) = frontier.top() else {
+        return Ok(Ok(Some(Shape::Held(Vec::new()))));
+    };
+    let segment = segment_blocks(top);
+    let mut checkpoints = vec![Checkpoint {
+        top,
+        frontier: frontier.members.iter().copied().collect(),
+    }];
+    let (mut last, mut since, mut since_bytes, mut read) = (top, 0usize, 0usize, 0usize);
+    while let Some(priority) = frontier.top() {
+        if (since >= segment || since_bytes >= SEGMENT_BYTES) && priority < last {
+            checkpoints.push(Checkpoint {
+                top: priority,
+                frontier: frontier.members.iter().copied().collect(),
+            });
+            (since, since_bytes) = (0, 0);
+        }
+        let Some((key, block)) = frontier.pop() else {
+            break;
+        };
+        match frontier
+            .expand(blocks, &key, &block, held.is_some(), facts)
+            .await?
+        {
+            Ok(()) => {}
+            Err(Miss::Absent) => return Ok(Ok(None)),
+            Err(Miss::Broken) => return Ok(Err(Broken)),
+        }
+        if let Some((order, bytes)) = &mut held {
+            if let Some(kept) = block.bytes {
+                *bytes += kept.len();
+                order.push((key.2, kept));
+            }
+            if order.len() > HELD_BLOCKS || *bytes > HELD_BYTES {
+                held = None;
+            }
+        }
+        (last, since, read) = (key.0, since + 1, read + 1);
+        since_bytes += block.size;
         if read.is_multiple_of(WALK_SLICE) {
             workers::yield_now().await;
         }
-        let Some(bytes) = blocks.block(&cid).await? else {
-            return Ok(Walk::Pruned);
-        };
-        let block = Block::from_dag_cbor(&bytes).map_err(|_| BackupError::UndecodableBlock(cid))?;
-        let priority = block.delta.priority();
-        let (rank, deletes) = match &block.delta {
-            CrdtDelta::Composite(delta) => {
-                (COMPOSITE, delta.status == DocumentStatus::Deleted as u8)
-            }
-            CrdtDelta::Collection(_) => (COMPOSITE, false),
-            _ => (FIELD, false),
-        };
-        let heads = block.heads.as_deref().unwrap_or_default();
-        if rank == COMPOSITE && heads.is_empty() && genesis.is_none_or(|first| cid < first) {
-            genesis = Some(cid);
-        }
-        let mut children = block.all_links();
-        if let Some(encryption) = block.encryption {
-            if let Entry::Vacant(slot) = encryptions.entry(encryption) {
-                match blocks.encryption(&encryption).await? {
-                    Some(bytes) => {
-                        slot.insert(kept(bytes));
-                    }
-                    None => missing_keys = true,
-                }
-            }
-        }
-        if let Some(signature) = block.signature {
-            match nodes.get_mut(&signature) {
-                Some(leaf) => leaf.priority = leaf.priority.min(priority),
-                None => {
-                    let Some(leaf) = blocks.block(&signature).await? else {
-                        return Ok(Walk::Pruned);
-                    };
-                    nodes.insert(
-                        signature,
-                        Node {
-                            priority,
-                            rank: SIGNATURE,
-                            children: Vec::new(),
-                            deletes: false,
-                            bytes: kept(leaf),
-                        },
-                    );
-                }
-            }
-            children.push(signature);
-        }
-        pending.extend(children.iter().rev().copied());
-        nodes.insert(
-            cid,
-            Node {
-                priority,
-                rank,
-                children,
-                deletes,
-                bytes: kept(bytes),
-            },
-        );
     }
-    if missing_keys {
-        return Ok(Walk::MissingKeys);
-    }
-    let mut encryptions: Vec<(Cid, Option<Bytes>)> = encryptions.into_iter().collect();
-    encryptions.sort_by_key(|(cid, _)| *cid);
-    Ok(Walk::Whole(History {
-        nodes,
-        encryptions,
-        genesis,
-    }))
+    Ok(Ok(Some(match held {
+        Some((mut order, _)) => {
+            order.reverse();
+            Shape::Held(order)
+        }
+        None => Shape::Segmented(checkpoints),
+    })))
 }
 
-impl History {
-    /// Whether any block names an encryption block.
-    pub fn has_keys(&self) -> bool {
-        !self.encryptions.is_empty()
-    }
-
-    /// The bytes of the block `cid`, when the walk kept them.
-    pub fn bytes(&self, cid: &Cid) -> Option<&Bytes> {
-        self.nodes.get(cid).and_then(|node| node.bytes.as_ref())
-    }
-
-    /// The order the history's blocks, its encryption blocks aside, are
-    /// written in, from the oldest up. `heads` are the document's heads.
-    pub fn order(&self, heads: &[Cid]) -> Vec<Cid> {
-        match self.links_go_down() {
-            true => {
-                let mut sorted: Vec<Cid> = self.nodes.keys().copied().collect();
-                sorted.sort_by_key(|cid| self.key(cid));
-                sorted
-            }
-            false => self.links_first(heads),
+/// The blocks of the segment `checkpoints[index]` starts, above the next
+/// checkpoint's top, oldest first, with their bytes.
+pub(super) async fn segment(
+    blocks: &Blocks,
+    checkpoints: &[Checkpoint],
+    index: usize,
+) -> crate::Result<Vec<(Cid, Bytes)>> {
+    let floor = checkpoints.get(index + 1).map(|below| below.top);
+    let mut facts = Facts::default();
+    let mut frontier = Frontier::default();
+    for cid in &checkpoints[index].frontier {
+        if frontier
+            .block(blocks, *cid, true, None, &mut facts)
+            .await?
+            .is_err()
+        {
+            return Err(BackupError::MissingBlock(*cid).into());
         }
     }
-
-    /// The composites among `heads` that delete the document, and their
-    /// signatures: what a chunk document's deletes are.
-    pub fn deletes(&self, heads: &[Cid]) -> RapidHashSet<Cid> {
-        let mut found = RapidHashSet::default();
-        for head in heads {
-            let Some(node) = self.nodes.get(head) else {
-                continue;
-            };
-            if node.deletes {
-                found.insert(*head);
-                found.extend(
-                    node.children
-                        .iter()
-                        .filter(|child| {
-                            self.nodes
-                                .get(child)
-                                .is_some_and(|leaf| leaf.rank == SIGNATURE)
-                        })
-                        .copied(),
-                );
-            }
+    let mut segment = Vec::new();
+    while let Some((key, held)) = frontier.pop() {
+        if floor.is_some_and(|floor| key.0 <= floor) {
+            break;
         }
-        found
-    }
-
-    fn key(&self, cid: &Cid) -> (u64, u8, Cid) {
-        let node = &self.nodes[cid];
-        (node.priority, node.rank, *cid)
-    }
-
-    /// Whether every link goes from a block to one with a smaller key, so the
-    /// sort writes every block after the blocks it names.
-    fn links_go_down(&self) -> bool {
-        self.nodes.iter().all(|(cid, node)| {
-            let parent = self.key(cid);
-            node.children.iter().all(|child| self.key(child) < parent)
-        })
-    }
-
-    /// Every block after the blocks it names, by a walk from `heads` in CID
-    /// order that writes a block once all its children are written.
-    fn links_first(&self, heads: &[Cid]) -> Vec<Cid> {
-        let mut roots = heads.to_vec();
-        roots.sort();
-        let mut order = Vec::with_capacity(self.nodes.len());
-        let mut done: RapidHashSet<Cid> = RapidHashSet::default();
-        let mut stack: Vec<(Cid, usize)> = Vec::new();
-        for root in roots {
-            if done.contains(&root) || !self.nodes.contains_key(&root) {
-                continue;
-            }
-            stack.push((root, 0));
-            while let Some((cid, next)) = stack.last_mut() {
-                let node = &self.nodes[cid];
-                match node.children.get(*next) {
-                    Some(child) => {
-                        *next += 1;
-                        let child = *child;
-                        if !done.contains(&child) && self.nodes.contains_key(&child) {
-                            stack.push((child, 0));
-                        }
-                    }
-                    None => {
-                        let cid = *cid;
-                        stack.pop();
-                        if done.insert(cid) {
-                            order.push(cid);
-                        }
-                    }
-                }
-            }
+        // The first walk read every block of the segment in key order, on
+        // this snapshot: a miss here means the walk and this read disagree.
+        match frontier
+            .expand(blocks, &key, &held, true, &mut facts)
+            .await?
+        {
+            Ok(()) => {}
+            Err(Miss::Absent) => return Err(BackupError::MissingBlock(key.2).into()),
+            Err(Miss::Broken) => return Err(BackupError::BrokenOrder(key.2).into()),
         }
-        order
+        let Some(bytes) = held.bytes else {
+            return Err(BackupError::MissingBlock(key.2).into());
+        };
+        segment.push((key.2, bytes));
+        if segment.len().is_multiple_of(WALK_SLICE) {
+            workers::yield_now().await;
+        }
     }
+    segment.reverse();
+    Ok(segment)
 }
 
-#[cfg(test)]
-mod tests {
-    use cid::multihash::Multihash;
-    use sha2::Digest as _;
-
-    use super::*;
-
-    fn cid(n: u64) -> Cid {
-        let digest = sha2::Sha256::digest(n.to_le_bytes());
-        Cid::new_v1(0x71, Multihash::wrap(0x12, &digest).unwrap())
-    }
-
-    fn composite(priority: u64, children: Vec<Cid>) -> Node {
-        Node {
-            priority,
-            rank: COMPOSITE,
-            children,
-            deletes: false,
-            bytes: None,
+/// The composites among `heads` that delete the document, and their
+/// signatures: what a chunk document's deletes are.
+pub(super) async fn deletes(blocks: &Blocks, heads: &[Cid]) -> crate::Result<RapidHashSet<Cid>> {
+    let mut found = RapidHashSet::default();
+    for head in heads {
+        let Some(bytes) = blocks.block(head).await? else {
+            return Err(BackupError::MissingBlock(*head).into());
+        };
+        let block =
+            Block::from_dag_cbor(&bytes).map_err(|_| BackupError::UndecodableBlock(*head))?;
+        if matches!(
+            &block.delta,
+            CrdtDelta::Composite(delta) if delta.status == DocumentStatus::Deleted as u8
+        ) {
+            found.insert(*head);
+            found.extend(block.signature);
         }
     }
-
-    /// A peer's block whose head carries a higher priority than it breaks the
-    /// key order: the sort would write the block before its head, so the
-    /// history is written links-first instead.
-    #[test]
-    fn a_head_above_its_block_is_written_links_first() {
-        let (genesis, head, block) = (cid(1), cid(2), cid(3));
-        let mut nodes = RapidHashMap::default();
-        nodes.insert(genesis, composite(1, Vec::new()));
-        nodes.insert(head, composite(7, vec![genesis]));
-        nodes.insert(block, composite(5, vec![head]));
-        let history = History {
-            nodes,
-            encryptions: Vec::new(),
-            genesis: Some(genesis),
-        };
-        assert!(!history.links_go_down());
-        assert_eq!(history.order(&[block]), vec![genesis, head, block]);
-    }
+    Ok(found)
 }

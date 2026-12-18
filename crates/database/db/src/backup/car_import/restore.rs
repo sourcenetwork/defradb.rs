@@ -9,19 +9,22 @@
 //! `defra.backup.car.import.populated`), definitions merged and versions
 //! activated with their indexes. Lens records and their blocks set the
 //! migrations. Each document's record names its genesis and heads; its
-//! blocks follow, are stored as they arrive and merged from its heads once
-//! the next record comes. A head the file holds only later, a chunk's
-//! delete, is merged when it arrives, once the document before it is
-//! merged. Collection records and relationships close the file, and once its
-//! trailer and seek table check out the import is recorded.
+//! blocks follow and are stored as they arrive. Once the next record comes
+//! the document is pending, and pending documents merge a batch at a time:
+//! their blocks stored, their heads merged, then what they applied marked
+//! merged ([`batch`]).
+//! A head the file holds only later, a chunk's delete, is merged when it
+//! arrives, once the documents before it are merged. Collection records and
+//! relationships close the file, and once its trailer and seek table check
+//! out the import is recorded.
 //!
 //! Memory: the import holds the prelude (bounded), one store write of
-//! blocks and keys ([`PUT_BLOCKS`], [`PUT_BYTES`]), signatures whose block
-//! has not come ([`SIGNATURES`]), the heads named but not yet held
-//! ([`AWAITED`]), the `@branchable` collections its version records name and
-//! one batch of relationships; a file past a bound is refused, and so is a
-//! collection record for a collection those records do not hold as
-//! `@branchable`.
+//! blocks and keys ([`PUT_BYTES`]), the heads of one batch
+//! ([`batch::BATCH_DOCUMENTS`] documents), signatures whose block has not
+//! come ([`SIGNATURES`]), the heads named but not yet held ([`AWAITED`]),
+//! the `@branchable` collections its version records name and one batch of
+//! relationships; a file past a bound is refused, and so is a collection
+//! record for a collection those records do not hold as `@branchable`.
 //!
 //! Merged marks (`proofs/tla/BackupRestoreResume.tla`): every block of the
 //! body is stored in the node's unmerged set and marked merged only once the
@@ -34,7 +37,13 @@
 //! over it (`defra.backup.car.import.local`, `crate::backup::pending`);
 //! merging the block removes the mark. A run merges every head again: one the node applied
 //! applies nothing, and the walk that marks merged stops at it. A store write of a block
-//! the node holds changes nothing. A recorded backup applies nothing.
+//! the node holds changes nothing. A recorded backup applies nothing. Heads
+//! merge a batch of documents at a time (`proofs/tla/BackupRestoreBatch.tla`,
+//! [`batch`]). A batch writes the marks of what it created with the blocks it
+//! stores before it merges, and the marks a document's merge adds, that the
+//! backup created it, in a write right after: a relationship on the document,
+//! which comes after it in the file, is stored only once the mark is
+//! (`defra.backup.car.import.access_control`).
 
 use std::sync::Arc;
 
@@ -47,7 +56,7 @@ use cid::Cid;
 use defra_core::block::{Block, CrdtDelta, Encryption, Signature};
 use defra_core::merge::{BlockMetadata, MergeHandler, MergeOutcome};
 use defra_core::RequestContext;
-use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
+use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use storage::corekv::Key as _;
 use storage::keys::blockstore::{BlockstoreKey, ToMergeIndexKey};
 use storage::stores::blockstore::{import_marker_value, marker_imported, marker_time, now_unix};
@@ -58,10 +67,15 @@ use crate::merge::acp_merge_handler::AcpCompositeMergeHook;
 use crate::merge::{DbMergeHandler, MergeError};
 use crate::DB;
 
-/// Blocks held for one store write at most.
-const PUT_BLOCKS: usize = 256;
-/// Bytes held for one store write at most.
+mod batch;
+
+/// Bytes held for one store write at most, each block counted with
+/// [`HELD_BLOCK`] for its CID and entry besides its bytes.
 const PUT_BYTES: usize = 4 << 20;
+/// Bytes a held block costs beyond its own.
+const HELD_BLOCK: usize = 64;
+/// Blocks marked merged in one transaction at most.
+const MARK_BLOCKS: usize = 4096;
 /// Relationships written in one transaction at most.
 const RELATIONSHIPS: usize = 64;
 /// Bytes of definition blocks and policy bodies the prelude holds at most: a
@@ -100,6 +114,8 @@ struct Span {
     /// held before is merged as a peer's change would be
     /// (`defra.backup.car.import.populated`).
     created: bool,
+    /// Where the span is in the file, before every later span.
+    place: u64,
 }
 
 /// The document or collection a head the file holds later belongs to.
@@ -107,6 +123,9 @@ struct Owner {
     doc_id: String,
     collection_id: String,
     created: bool,
+    /// Where the span that named the head is in the file, before every later
+    /// span.
+    place: u64,
 }
 
 /// One import's progress through its file.
@@ -153,6 +172,8 @@ pub(super) struct Restore {
     signatures: RapidHashMap<Cid, Signature>,
     /// Blocks waiting for one store write.
     puts: Vec<(Cid, Vec<u8>)>,
+    /// The CIDs of `puts`, as `holds` asks.
+    put_cids: RapidHashSet<Cid>,
     /// Encryption blocks waiting for that write.
     keys: Vec<(Cid, Vec<u8>)>,
     put_bytes: usize,
@@ -160,8 +181,37 @@ pub(super) struct Restore {
     /// blocks held, waiting for that write.
     marks: Vec<Vec<u8>>,
     span: Option<Span>,
+    /// Documents whose span ended, to merge when their batch settles.
+    pending: Vec<Span>,
+    /// The heads the pending documents name.
+    pending_heads: RapidHashSet<Cid>,
+    /// How many heads the pending documents name, in all: what
+    /// [`batch::BATCH_HEADS`] bounds, except for one record's heads alone.
+    pending_head_count: usize,
+    /// Heads a shared transaction deferred, to merge one by one once it
+    /// committed and the runs before them ended.
+    deferred: Vec<batch::DeferredHead>,
+    /// The place in the file of the next span: every span gets one higher
+    /// than the span before it, so the earliest failure in file order
+    /// answers (`defra.backup.car.import`).
+    next_place: u64,
+    /// Documents this backup creates, whose mark is published once one of
+    /// their heads merges: a document no head of which merges is not created,
+    /// and a relationship on it is not restored.
+    creating: RapidHashSet<String>,
     /// Heads a record named that the file had not held by its span's end.
     awaited: RapidHashMap<Cid, Owner>,
+    /// Bytes of a batch's held heads at most, between merges: a test sets it
+    /// small so one record fills a batch without holding megabytes.
+    #[cfg(test)]
+    batch_bytes: usize,
+    /// The most heads this import held for one batch, its bytes, and how
+    /// many of those a batch merge drained before its last record: what the
+    /// mid-span drain is tested by.
+    #[cfg(test)]
+    peak_held: usize,
+    #[cfg(test)]
+    peak_merges: usize,
     relationships: Vec<RelationshipState>,
     local_acp: bool,
 }
@@ -177,20 +227,27 @@ impl Restore {
         let plain = DefraBlockstore::new(Arc::clone(database.store()), false)
             .with_max_txn_retries(database.options().max_txn_retries())
             .placed_on(database.pool());
+        // Every merge this restore makes is its own write, and checks in its
+        // transaction that the caller may still import
+        // (`defra.backup.car.import`): a `backup-import` revoked mid-import
+        // commits no document after it.
+        let caller = Arc::new(caller.clone());
         let judged = DbMergeHandler::new_with_max_merge_depth(
             Arc::clone(database),
             Arc::clone(&blockstore),
             database.options().max_merge_depth(),
-        );
+        )
+        .with_import_caller(Arc::clone(&caller));
         judged.set_composite_merge_hook(peer_checks(database));
         Ok(Self {
             handler: DbMergeHandler::new_with_max_merge_depth(
                 Arc::clone(database),
                 Arc::clone(&blockstore),
                 database.options().max_merge_depth(),
-            ),
+            )
+            .with_import_caller(Arc::clone(&caller)),
             judged,
-            caller: caller.clone(),
+            caller: (*caller).clone(),
             context: state::node_context(database),
             local_acp: state::local_acp(database),
             database: Arc::clone(database),
@@ -211,11 +268,24 @@ impl Restore {
             prelude_records: 0,
             signatures: RapidHashMap::new(),
             puts: Vec::new(),
+            put_cids: RapidHashSet::new(),
             keys: Vec::new(),
             put_bytes: 0,
             marks: Vec::new(),
             span: None,
+            pending: Vec::new(),
+            pending_heads: RapidHashSet::new(),
+            pending_head_count: 0,
+            deferred: Vec::new(),
+            next_place: 0,
+            creating: RapidHashSet::new(),
             awaited: RapidHashMap::new(),
+            #[cfg(test)]
+            batch_bytes: batch::BATCH_BYTES,
+            #[cfg(test)]
+            peak_held: 0,
+            #[cfg(test)]
+            peak_merges: 0,
             relationships: Vec::new(),
         })
     }
@@ -223,7 +293,14 @@ impl Restore {
     /// Restores the next bytes of the file, of any length: the reader takes
     /// them a frame's room at a time, each frame's events applied before the
     /// next is read.
-    pub(super) async fn feed(&mut self, mut bytes: &[u8]) -> crate::Result<()> {
+    pub(super) async fn feed(&mut self, bytes: &[u8]) -> crate::Result<()> {
+        match self.feed_frames(bytes).await {
+            Err(error) => Err(self.stopped(error).await),
+            fed => fed,
+        }
+    }
+
+    async fn feed_frames(&mut self, mut bytes: &[u8]) -> crate::Result<()> {
         while !bytes.is_empty() {
             let room = crate::backup::car_check::take(self.reader.input_room(), bytes.len());
             let (now, rest) = bytes.split_at(room);
@@ -237,17 +314,29 @@ impl Restore {
     /// Restores the end of the file and records the import.
     pub(super) async fn end(mut self) -> crate::Result<()> {
         self.reader.end();
-        self.drain().await?;
+        if let Err(error) = self.drain().await {
+            return Err(self.stopped(error).await);
+        }
         let (Some(header), Some(trailer)) = (self.header, self.trailer) else {
-            return Err(BackupError::Archive(car::Error::Truncated).into());
+            let truncated = BackupError::Archive(car::Error::Truncated).into();
+            return Err(self.stopped(truncated).await);
         };
         if self.recorded.is_some() {
             return Ok(());
         }
-        if let Some(head) = self.awaited.keys().next() {
-            return Err(BackupError::MissingHead(*head).into());
-        }
         record::record(&self.caller, &self.database, header, trailer).await
+    }
+
+    /// `error`, which stops the import, once the documents whose records
+    /// ended before it are settled, as they would have been had the file
+    /// gone on: a file cut short keeps what its whole records held. A
+    /// failure to settle them leaves them to the next run and does not hide
+    /// `error`.
+    async fn stopped(&mut self, error: crate::Error) -> crate::Error {
+        if self.header.is_some() && self.recorded.is_none() {
+            let _ = self.merge_pending().await;
+        }
+        error
     }
 
     async fn drain(&mut self) -> crate::Result<()> {
@@ -266,6 +355,7 @@ impl Restore {
                         Some(_) => {}
                         None => {
                             self.body().await?;
+                            self.merge_pending_at_trailer().await?;
                             self.flush_relationships().await?;
                         }
                     }
@@ -341,12 +431,12 @@ impl Restore {
             }
             Record::Doc(doc) => {
                 self.body().await?;
-                if let Some(head) = doc
-                    .heads
-                    .iter()
-                    .find(|head| self.awaited.contains_key(head))
-                {
-                    return Err(BackupError::RepeatedHead(*head).into());
+                for head in &doc.heads {
+                    if self.awaited.contains_key(head)
+                        || (self.pending_heads.contains(head) && !self.holds(head).await?)
+                    {
+                        return Err(BackupError::RepeatedHead(*head).into());
+                    }
                 }
                 let created = self.created(&doc.genesis).await?;
                 self.span = Some(Span {
@@ -354,6 +444,7 @@ impl Restore {
                     genesis: Some(doc.genesis),
                     heads: doc.heads,
                     created,
+                    place: 0,
                 });
             }
             Record::Coll(coll) => {
@@ -361,18 +452,19 @@ impl Restore {
                 if !self.branchable.contains(&coll.collection_id) {
                     return Err(BackupError::ForeignCollectionRecord(coll.collection_id).into());
                 }
-                if let Some(head) = coll
-                    .heads
-                    .iter()
-                    .find(|head| self.awaited.contains_key(head))
-                {
-                    return Err(BackupError::RepeatedHead(*head).into());
+                for head in &coll.heads {
+                    if self.awaited.contains_key(head)
+                        || (self.pending_heads.contains(head) && !self.holds(head).await?)
+                    {
+                        return Err(BackupError::RepeatedHead(*head).into());
+                    }
                 }
                 self.span = Some(Span {
                     collection_id: coll.collection_id.to_string(),
                     genesis: None,
                     heads: coll.heads,
                     created: true,
+                    place: 0,
                 });
             }
             Record::Header(_) | Record::Trailer(_) => {}
@@ -448,13 +540,17 @@ impl Restore {
                 Ok(())
             }
             Stage::Body if encryption => {
-                self.put_bytes += bytes.len();
+                self.put_bytes += bytes.len() + HELD_BLOCK;
                 self.keys.push((cid, bytes));
                 self.flush_when_full().await
             }
             Stage::Body => {
-                self.put_bytes += bytes.len();
+                if self.pending_heads.contains(&cid) && !self.holds(&cid).await? {
+                    self.merge_pending().await?;
+                }
+                self.put_bytes += bytes.len() + HELD_BLOCK;
                 let owner = self.awaited.remove(&cid);
+                self.put_cids.insert(cid);
                 self.puts.push((cid, bytes));
                 match owner {
                     Some(owner) => self.merge_awaited(cid, owner).await,
@@ -464,8 +560,16 @@ impl Restore {
         }
     }
 
+    /// Whether the import holds `cid` already: stored, or in the store write
+    /// it holds. Documents share a block whose bytes match, a field's value
+    /// set alike, which the file holds once a span.
+    async fn holds(&self, cid: &Cid) -> crate::Result<bool> {
+        Ok(self.put_cids.contains(cid)
+            || self.blockstore.has(cid).await.map_err(BackupError::from)?)
+    }
+
     async fn flush_when_full(&mut self) -> crate::Result<()> {
-        if self.puts.len() + self.keys.len() >= PUT_BLOCKS || self.put_bytes >= PUT_BYTES {
+        if self.put_bytes >= PUT_BYTES {
             self.flush().await?;
         }
         Ok(())
@@ -575,89 +679,16 @@ impl Restore {
             )
             .await?;
         }
-        self.span().await
-    }
-
-    /// Stores the blocks held, then ends the document or collection whose
-    /// blocks were arriving, if one was: merges its heads the file held,
-    /// newest state from its stored history.
-    async fn span(&mut self) -> crate::Result<()> {
-        self.flush().await?;
-        let Some(mut span) = self.span.take() else {
-            return Ok(());
-        };
-        let doc_id = match &span.genesis {
-            Some(genesis) => {
-                let Some(bytes) = self
-                    .blockstore
-                    .get(genesis)
-                    .await
-                    .map_err(BackupError::from)?
-                else {
-                    return Err(BackupError::MissingHead(*genesis).into());
-                };
-                let block = Block::from_dag_cbor(&bytes)
-                    .map_err(|_| BackupError::UndecodableBlock(*genesis))?;
-                let doc_id = self
-                    .handler
-                    .resolve_composite_doc_id(genesis, &block, 0)
-                    .await?;
-                if span.created {
-                    let header = self
-                        .header
-                        .ok_or(BackupError::Archive(car::Error::NotABackup))?;
-                    // The mark just flushed may have been left for another
-                    // caller: this import cannot then claim the document or
-                    // mark its DocID, and merges it as a document the node
-                    // already holds.
-                    if record::has_genesis_mark(&self.database, &header, genesis, &self.caller)
-                        .await?
-                    {
-                        self.marks.push(record::doc_mark(&header, &doc_id));
-                    } else {
-                        span.created = false;
-                    }
-                }
-                doc_id
-            }
-            None => String::new(),
-        };
-        for head in &span.heads {
-            let held = self.blockstore.get(head).await.map_err(BackupError::from)?;
-            let Some(bytes) = held else {
-                if self.awaited.contains_key(head) {
-                    return Err(BackupError::RepeatedHead(*head).into());
-                }
-                if self.awaited.len() >= AWAITED {
-                    return Err(BackupError::TooManyAwaited(AWAITED).into());
-                }
-                self.awaited.insert(
-                    *head,
-                    Owner {
-                        doc_id: doc_id.clone(),
-                        collection_id: span.collection_id.clone(),
-                        created: span.created,
-                    },
-                );
-                continue;
-            };
-            let owner = Owner {
-                doc_id: doc_id.clone(),
-                collection_id: span.collection_id.clone(),
-                created: span.created,
-            };
-            self.merge_head(*head, &bytes, &owner).await?;
-        }
-        workers::yield_now().await;
-        Ok(())
+        self.end_span().await
     }
 
     /// Merges a head the file held after its record's span ended, as it
-    /// arrives: the document before it is merged first, as the head may
-    /// depend on it (a chunk's delete on its parent's commit), and its
+    /// arrives: the documents before it are merged first, as the head may
+    /// depend on them (a chunk's delete on its parent's commit), and its
     /// history is stored, so it is merged alone.
     async fn merge_awaited(&mut self, cid: Cid, owner: Owner) -> crate::Result<()> {
-        self.span().await?;
+        self.end_span().await?;
+        self.merge_pending().await?;
         let bytes = self
             .blockstore
             .get(&cid)
@@ -673,26 +704,30 @@ impl Restore {
     /// peer, is merged all the same: the merge handler's applied keys make
     /// that merge apply and check nothing, and the walk that marks what it
     /// applied stops at the merged head.
-    async fn merge_head(&self, head: Cid, bytes: &[u8], owner: &Owner) -> crate::Result<()> {
+    async fn merge_head(&mut self, head: Cid, bytes: &[u8], owner: &Owner) -> crate::Result<()> {
         if field_head(bytes) {
             return Ok(());
         }
         let metadata = BlockMetadata::restore(&owner.doc_id, &owner.collection_id, &self.creator);
         merge(self.handler_for(owner.created), &head, bytes, metadata).await?;
-        self.settle(head, !owner.doc_id.is_empty()).await
+        self.settle(vec![head], !owner.doc_id.is_empty()).await?;
+        if owner.created {
+            self.publish_created(&owner.doc_id)?;
+        }
+        Ok(())
     }
 
-    /// Marks merged the blocks the head `head` applied, now that its merge
-    /// committed: the head, and each block it links that the node holds
-    /// unmerged, a commit's signature included, with its pending mark
+    /// Marks merged the blocks the heads `heads` applied, now that their
+    /// merges committed: each head, and each block it links that the node
+    /// holds unmerged, a commit's signature included, with its pending mark
     /// cleared. A block already merged ends the walk there: what it links
     /// was merged with it. A `document` head applies its document's history;
     /// a collection's head applies the collection's own blocks and not the
     /// document commits they name, which their documents' heads apply. One
     /// no head of the backup applies, a purged document's, stays unmerged for
     /// a peer's history to apply.
-    async fn settle(&self, head: Cid, document: bool) -> crate::Result<()> {
-        let mut walk = vec![head];
+    async fn settle(&self, heads: Vec<Cid>, document: bool) -> crate::Result<()> {
+        let mut walk = heads;
         let mut batch = Vec::new();
         // The batch's blocks, merged once it is written.
         let mut batched = RapidHashSet::default();
@@ -718,7 +753,7 @@ impl Restore {
             }
             batched.insert(cid);
             batch.push(cid);
-            if batch.len() >= PUT_BLOCKS {
+            if batch.len() >= MARK_BLOCKS {
                 self.mark_merged(std::mem::take(&mut batch)).await?;
                 batched.clear();
             }
@@ -780,6 +815,7 @@ impl Restore {
             return Ok(());
         }
         let puts = Arc::new(std::mem::take(&mut self.puts));
+        self.put_cids.clear();
         let keys = Arc::new(std::mem::take(&mut self.keys));
         let marks = Arc::new(std::mem::take(&mut self.marks));
         let (caller, database) = (self.caller.clone(), Arc::clone(&self.database));
@@ -841,7 +877,7 @@ impl Restore {
         if self.relationships.is_empty() {
             return Ok(());
         }
-        self.flush().await?;
+        self.merge_pending().await?;
         let header = self
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
@@ -935,6 +971,16 @@ fn applied(
         Err(MergeError::RestoreForeignHead { claimed, resolved }) => {
             return Err(BackupError::ForeignHead(Box::new((*cid, claimed, resolved))).into())
         }
+        // A merge refused because the caller may no longer import stops the
+        // import with the refusal a refused import gives, not with a merge's
+        // rendering of it: `reqs/defra/backup.md` names that error
+        // (`defra.backup.car.import`).
+        Err(MergeError::ImportRefused(permission)) => {
+            return Err(crate::Error::NotAuthorized { permission })
+        }
+        // The same check failing for another reason keeps its own error: it
+        // is not a refusal the caller got.
+        Err(MergeError::ImportCheckFailed(error)) => return Err(error),
         Err(error) => error.to_string(),
     };
     Err(BackupError::NotMerged(Box::new((*cid, reason))).into())
@@ -950,6 +996,358 @@ mod tests {
 
     fn refusal(merged: Result<MergeOutcome, MergeError>) -> String {
         applied(&cid(), "", merged).unwrap_err().to_string()
+    }
+
+    /// A batch whose held heads reach its byte bound inside one document's
+    /// record merges them there, in file order, rather than holding the
+    /// record whole: the bound is reached and drained, and every head still
+    /// merges. Deleting the drain in `heads` leaves the record held past the
+    /// bound, and `peak_held` proves it.
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.batched")]
+    fn a_record_that_fills_a_batch_is_drained_inside_its_span() {
+        use defra_core::RequestContext;
+        use document::{Document, NormalValue};
+        use query::mutator::DocMutator as _;
+
+        workers::block_on(async {
+            let source_store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+            let source = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::clone(&source_store),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            source
+                .add_collection(
+                    &RequestContext::ambient(),
+                    "type User { name: String, pad: String }",
+                )
+                .await
+                .unwrap();
+            let version = source.get_collection("User").unwrap().unwrap().schema_arc();
+            let mutator = crate::write::autocommit::AutoCommitMutator::new(Arc::clone(&source));
+            let mut doc = Document::new(Arc::clone(&version));
+            doc.set("name", NormalValue::String("only".into())).unwrap();
+            doc.set("pad", NormalValue::String("x".repeat(256 << 10)))
+                .unwrap();
+            mutator.create("User", doc).await.unwrap();
+            let mut stream =
+                crate::backup::export_backup(&source, crate::backup::ExportOptions::default())
+                    .await
+                    .unwrap();
+            let mut file = Vec::new();
+            while let Some(chunk) = stream.next().await.unwrap() {
+                file.extend_from_slice(&chunk);
+            }
+
+            let target = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::new(storage::RegolithStore::in_memory().unwrap()),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            target
+                .add_collection(
+                    &RequestContext::ambient(),
+                    "type User { name: String, pad: String }",
+                )
+                .await
+                .unwrap();
+            let mut restore = Restore::new(&RequestContext::ambient(), &target).unwrap();
+            // One head fills the batch: the drain runs inside the span
+            // rather than at its end, which is what the peaks record.
+            restore.batch_bytes = 1;
+            restore.feed(&file).await.unwrap();
+            // The peaks are the import's own, read before `end` takes it: a
+            // record that filled a batch was drained while it was parsed.
+            let (peak_held, peak_merges) = (restore.peak_held, restore.peak_merges);
+            restore.end().await.unwrap();
+            assert!(
+                peak_merges > 0,
+                "no batch was drained inside its span: held {peak_held} bytes at most"
+            );
+        })
+        .unwrap();
+    }
+
+    /// Two records that are each under the head bound never share a batch
+    /// over it: the second record's span starts a batch of its own
+    /// (`defra.backup.car.import`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.batched")]
+    fn a_batch_never_holds_more_heads_than_the_bound() {
+        use defra_core::RequestContext;
+        workers::block_on(async {
+            let target = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::new(storage::RegolithStore::in_memory().unwrap()),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            let mut restore = Restore::new(&RequestContext::ambient(), &target).unwrap();
+            for round in 0..2u32 {
+                let heads: Vec<Cid> = (0..40_001u32)
+                    .map(|i| {
+                        defra_core::block::generate_cid_from_bytes(
+                            format!("{round}-{i}").as_bytes(),
+                        )
+                        .unwrap()
+                    })
+                    .collect();
+                restore.span = Some(Span {
+                    collection_id: "bae-collection".to_owned(),
+                    genesis: None,
+                    heads,
+                    created: true,
+                    place: 0,
+                });
+                restore.end_span().await.unwrap();
+            }
+            assert!(
+                restore.pending_head_count <= batch::BATCH_HEADS,
+                "a batch holds {} heads, over its bound of {}",
+                restore.pending_head_count,
+                batch::BATCH_HEADS
+            );
+        })
+        .unwrap();
+    }
+
+    /// The head count never splits one record: a span over the bound on its
+    /// own is kept pending as one span, and the next record's span starts a
+    /// batch of its own (`defra.backup.car.import`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.batched")]
+    fn a_batch_holds_one_records_heads_together_over_the_bound() {
+        use defra_core::RequestContext;
+        workers::block_on(async {
+            let target = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::new(storage::RegolithStore::in_memory().unwrap()),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            let mut restore = Restore::new(&RequestContext::ambient(), &target).unwrap();
+            let heads = |round: &str, count: u32| -> Vec<Cid> {
+                (0..count)
+                    .map(|i| {
+                        defra_core::block::generate_cid_from_bytes(
+                            format!("{round}-{i}").as_bytes(),
+                        )
+                        .unwrap()
+                    })
+                    .collect()
+            };
+            restore.span = Some(Span {
+                collection_id: "bae-collection".to_owned(),
+                genesis: None,
+                heads: heads("over", 70_000),
+                created: true,
+                place: 0,
+            });
+            restore.end_span().await.unwrap();
+            // Over the bound alone, the span is kept pending whole.
+            assert!(
+                restore.pending_head_count > batch::BATCH_HEADS,
+                "the head count split the record's span"
+            );
+            restore.span = Some(Span {
+                collection_id: "bae-collection".to_owned(),
+                genesis: None,
+                heads: heads("next", 3),
+                created: true,
+                place: 0,
+            });
+            restore.end_span().await.unwrap();
+            // The next record's span did not join it: the over-bound batch
+            // was drained before this one was pushed.
+            assert_eq!(
+                restore.pending_head_count, 3,
+                "the next record's span joined the batch over the bound"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A batch's byte bound is met before a head joins it: with a bound
+    /// between one head and two, two documents' heads merge in batches of
+    /// one, not one batch of two that is over the bound when it merges.
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.batched")]
+    fn a_batch_is_bounded_before_a_head_joins_it() {
+        use defra_core::RequestContext;
+        use document::{Document, NormalValue};
+        use query::mutator::DocMutator as _;
+
+        workers::block_on(async {
+            let source = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::new(storage::RegolithStore::in_memory().unwrap()),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            source
+                .add_collection(
+                    &RequestContext::ambient(),
+                    "type User { name: String, pad: String }",
+                )
+                .await
+                .unwrap();
+            let version = source.get_collection("User").unwrap().unwrap().schema_arc();
+            let mutator = crate::write::autocommit::AutoCommitMutator::new(Arc::clone(&source));
+            for name in ["first", "second"] {
+                let mut doc = Document::new(Arc::clone(&version));
+                doc.set("name", NormalValue::String(name.into())).unwrap();
+                doc.set("pad", NormalValue::String("x".repeat(64))).unwrap();
+                mutator.create("User", doc).await.unwrap();
+            }
+            let mut stream =
+                crate::backup::export_backup(&source, crate::backup::ExportOptions::default())
+                    .await
+                    .unwrap();
+            let mut file = Vec::new();
+            while let Some(chunk) = stream.next().await.unwrap() {
+                file.extend_from_slice(&chunk);
+            }
+
+            let target = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::new(storage::RegolithStore::in_memory().unwrap()),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            target
+                .add_collection(
+                    &RequestContext::ambient(),
+                    "type User { name: String, pad: String }",
+                )
+                .await
+                .unwrap();
+            let mut restore = Restore::new(&RequestContext::ambient(), &target).unwrap();
+            // More than one head, less than two: a batch holding one head is
+            // under the bound, a batch holding two is over it.
+            restore.batch_bytes = 500;
+            restore.feed(&file).await.unwrap();
+            let (peak_held, peak_merges) = (restore.peak_held, restore.peak_merges);
+            restore.end().await.unwrap();
+            assert_eq!(
+                peak_merges, 1,
+                "a batch of {peak_merges} heads merged, holding {peak_held} bytes: the second \
+                 head joined a batch that was then over its bound"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A document record with no heads queues no head to merge or await, so
+    /// it leaves no entry in the restore-wide created set: a batch drain
+    /// must not keep an entry no merge can publish (`defra.backup.car.import`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.batched")]
+    fn a_record_with_no_heads_leaves_no_creating_entry() {
+        use defra_core::RequestContext;
+        use document::{Document, NormalValue};
+        use query::mutator::DocMutator as _;
+
+        workers::block_on(async {
+            let source = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::new(storage::RegolithStore::in_memory().unwrap()),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            source
+                .add_collection(&RequestContext::ambient(), "type User { name: String }")
+                .await
+                .unwrap();
+            let version = source.get_collection("User").unwrap().unwrap().schema_arc();
+            let mutator = crate::write::autocommit::AutoCommitMutator::new(Arc::clone(&source));
+            for name in ["first", "second"] {
+                let mut doc = Document::new(Arc::clone(&version));
+                doc.set("name", NormalValue::String(name.into())).unwrap();
+                mutator.create("User", doc).await.unwrap();
+            }
+            let mut stream =
+                crate::backup::export_backup(&source, crate::backup::ExportOptions::default())
+                    .await
+                    .unwrap();
+            let mut exported = Vec::new();
+            while let Some(chunk) = stream.next().await.unwrap() {
+                exported.extend_from_slice(&chunk);
+            }
+
+            let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
+            let mut events = Vec::new();
+            let mut rest = exported.as_slice();
+            while !rest.is_empty() {
+                let (now, later) = rest.split_at(reader.input_room().clamp(1, rest.len()));
+                reader.feed(now).unwrap();
+                while let Some(event) = reader.next_event().unwrap() {
+                    events.push(event);
+                }
+                rest = later;
+            }
+            events.extend(reader.finish().unwrap());
+            let mut writer = car::ArchiveWriter::new(car::WriterOptions::default()).unwrap();
+            let mut file = Vec::new();
+            let mut documents = 0;
+            for event in events {
+                let chunks = match event {
+                    Event::Header(header) => writer.header(&header).unwrap(),
+                    Event::Block { cid, bytes } => writer.block(&cid, &bytes).unwrap(),
+                    Event::Record(mut record) => {
+                        if let Record::Doc(doc) = &mut record {
+                            documents += 1;
+                            if documents == 1 {
+                                doc.heads.clear();
+                            }
+                        }
+                        writer.record(&record).unwrap()
+                    }
+                    Event::Trailer { .. } => writer.finish().unwrap().chunks,
+                    Event::Unknown { .. } | Event::End => continue,
+                };
+                file.extend(chunks.concat());
+            }
+
+            let target = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::new(storage::RegolithStore::in_memory().unwrap()),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            target
+                .add_collection(&RequestContext::ambient(), "type User { name: String }")
+                .await
+                .unwrap();
+            let mut restore = Restore::new(&RequestContext::ambient(), &target).unwrap();
+            restore.feed(&file).await.unwrap();
+            restore.merge_pending().await.unwrap();
+            assert!(
+                restore.creating.is_empty(),
+                "a record with no heads staged {} created entries",
+                restore.creating.len()
+            );
+            restore.end().await.unwrap();
+        })
+        .unwrap();
     }
 
     #[test]

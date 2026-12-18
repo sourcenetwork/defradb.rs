@@ -286,7 +286,9 @@
 \* handler and then marks merged the head and every block it links that is
 \* unmerged, which removes the mark and so its pending tag
 \* (Restore::merge_head, Restore::settle, Restore::mark_merged; the
-\* finalize). Run again, it reads every block again and merges every
+\* finalize; a batch of documents' heads at a time in restore/batch.rs
+\* Restore::merge_pending, which BackupRestoreBatch models). Run again, it
+\* reads every block again and merges every
 \* head again (Restore::merge_head): the APPLIED guard applies nothing of a
 \* head applied before, and the settle walk stops at a head marked merged, so
 \* a frame the model skips (the skip check) is one whose every head the code
