@@ -1168,7 +1168,9 @@ fn a_replaced_parent_path_cannot_change_the_checked_chain() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("parent.car");
         std::fs::write(&path, &original).unwrap();
-        let chain = db::backup::read_chain(&[path.clone()]).await.unwrap();
+        let chain = db::backup::read_chain(std::slice::from_ref(&path))
+            .await
+            .unwrap();
 
         // The node changes and the path is atomically replaced by a full
         // backup of the new state: replacing it after the check must not swap
