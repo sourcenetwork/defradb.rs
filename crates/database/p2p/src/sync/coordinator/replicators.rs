@@ -122,6 +122,39 @@ impl SyncCoordinator {
         Ok(result)
     }
 
+    /// The live replicator record for `peer_id`, if registered.
+    pub async fn replicator(&self, peer_id: &PeerId) -> Result<Option<ReplicatorInfo>> {
+        self.runtime.transport.get_replicator(peer_id).await
+    }
+
+    /// Delete a replicator only while its live registration has `expected`
+    /// incarnation. Returns whether it was deleted.
+    pub async fn delete_replicator_if_incarnation(
+        &self,
+        peer_id: &PeerId,
+        expected: Option<u64>,
+    ) -> Result<bool> {
+        let removed_collections = match self.runtime.transport.get_replicator(peer_id).await? {
+            Some(info) if info.incarnation == expected => info.collections,
+            _ => return Ok(false),
+        };
+        if !self
+            .runtime
+            .transport
+            .delete_replicator_if_incarnation(peer_id, expected)
+            .await?
+        {
+            return Ok(false);
+        }
+        self.access
+            .replicators
+            .remove_peer_if_incarnation(peer_id.as_str(), expected);
+        tracing::info!(peer_id = %peer_id, "Deleted replicator");
+        self.unsubscribe_orphaned_collections(&removed_collections)
+            .await;
+        Ok(true)
+    }
+
     /// Delete a replicator.
     pub async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()> {
         let removed_collections = match self.runtime.transport.get_replicator(peer_id).await? {

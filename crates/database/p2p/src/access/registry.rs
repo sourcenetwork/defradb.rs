@@ -70,6 +70,7 @@ impl ReplicatorRegistry {
                 info.addresses = existing.addresses.clone();
                 info.status = existing.status;
                 info.last_status_change = existing.last_status_change;
+                info.incarnation = existing.incarnation;
             }
             let mut replicators = current.clone();
             store_info(&mut replicators, info);
@@ -88,6 +89,9 @@ impl ReplicatorRegistry {
             if let Some(existing) = current.get(info.peer_id_str()) {
                 info.status = existing.status;
                 info.last_status_change = existing.last_status_change;
+                if info.incarnation.is_none() {
+                    info.incarnation = existing.incarnation;
+                }
             }
             let mut replicators = current.clone();
             store_info(&mut replicators, info);
@@ -107,6 +111,26 @@ impl ReplicatorRegistry {
             replicators.remove(peer_id);
             replicators
         });
+    }
+
+    /// Remove a peer only while its live registration still has `expected`
+    /// incarnation. Returns whether it was removed.
+    pub fn remove_peer_if_incarnation(&self, peer_id: &str, expected: Option<u64>) -> bool {
+        let mut removed = false;
+        self.replicators.rcu(|current| {
+            let mut replicators = current.clone();
+            if replicators
+                .get(peer_id)
+                .is_some_and(|info| info.incarnation == expected)
+            {
+                replicators.remove(peer_id);
+                removed = true;
+            } else {
+                removed = false;
+            }
+            replicators
+        });
+        removed
     }
 
     /// Remove a peer from specific collections. Returns true if the peer no
@@ -233,6 +257,23 @@ mod tests {
     fn random_peer_id() -> String {
         static NEXT_PEER_ID: AtomicU64 = AtomicU64::new(0);
         format!("test-peer-{}", NEXT_PEER_ID.fetch_add(1, Ordering::Relaxed))
+    }
+
+    #[test]
+    fn conditional_removal_keeps_a_replacement_incarnation() {
+        let registry = ReplicatorRegistry::new();
+        let peer = random_peer_id();
+        let mut first = ReplicatorInfo::from_raw(peer.clone(), vec!["users".into()], vec![]);
+        first.incarnation = Some(7);
+        registry.set_replicator_info(first);
+        let mut replacement = ReplicatorInfo::from_raw(peer.clone(), vec!["posts".into()], vec![]);
+        replacement.incarnation = Some(8);
+        registry.set_replicator_info(replacement);
+
+        assert!(!registry.remove_peer_if_incarnation(&peer, Some(7)));
+        assert!(registry.get_replicator_info(&peer).is_some());
+        assert!(registry.remove_peer_if_incarnation(&peer, Some(8)));
+        assert!(registry.get_replicator_info(&peer).is_none());
     }
 
     #[test]

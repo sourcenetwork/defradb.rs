@@ -265,6 +265,14 @@ static inline struct DefraResult defra_p2p_replicator_delete(uintptr_t target, c
     return defra_p2p_replicator_delete_sized(target, id, &opts, (uint32_t)sizeof opts);
 }
 
+static inline struct DefraResult defra_p2p_allow_peer(uintptr_t target, const char *peer_id, DefraP2POptions opts) {
+    return defra_p2p_allow_peer_sized(target, peer_id, &opts, (uint32_t)sizeof opts);
+}
+
+static inline struct DefraResult defra_p2p_deny_peer(uintptr_t target, const char *peer_id, DefraP2POptions opts) {
+    return defra_p2p_deny_peer_sized(target, peer_id, &opts, (uint32_t)sizeof opts);
+}
+
 static inline struct DefraResult defra_query_execute(uintptr_t target, const char *query, DefraQueryOptions opts) {
     return defra_query_execute_sized(target, query, &opts, (uint32_t)sizeof opts);
 }

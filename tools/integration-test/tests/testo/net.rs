@@ -9,6 +9,7 @@ mod multipart_car;
 mod nac_bootstrap;
 mod p2p_merge_shutdown;
 mod parked_head_hint;
+mod peer_admission;
 mod peerless_writes;
 mod pinc_bind;
 mod pinc_hybrid_identity;

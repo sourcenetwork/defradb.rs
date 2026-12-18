@@ -152,7 +152,8 @@ pub struct NodeInitOptions {
     /// through a hub.
     pub pinc_hubs: *const c_char,
     /// Comma-separated peer ids allowed to open an inbound connection. Empty
-    /// admits every peer.
+    /// admits every peer. `defra_p2p_allow_peer` and `defra_p2p_deny_peer`
+    /// change the set while the node runs.
     pub pinc_allowed_peers: *const c_char,
     /// Maximum concurrent DAG fetch tasks. 0 means use default.
     pub max_concurrent_dag_fetches: usize,
@@ -397,6 +398,15 @@ pub struct NodeInitOptions {
     /// The Ed25519 public key of the home's creator, 32 bytes in hex (an `0x`
     /// prefix is allowed), which holds term 0.
     pub vera_home_creator: *const c_char,
+    /// Treat `pinc_allowed_peers` as an explicit allowlist even when it names
+    /// no peer (1=true, 0=false). 0 keeps the historical meaning: an empty
+    /// `pinc_allowed_peers` admits every peer, while a non-empty one is
+    /// explicit either way. 1 with no peers admits nobody until
+    /// `defra_p2p_allow_peer` names a peer; every other peer stays refused.
+    pub pinc_allowed_peers_explicit: c_int,
+    /// Reserved, so the struct has no padding: leave it zero. Short of a C API
+    /// break (`c-api:break`), it never becomes a field and new fields go last.
+    pub _reserved7: u32,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -490,6 +500,8 @@ impl Default for NodeInitOptions {
             vera_home_activation_commitment: ptr::null(),
             vera_home_committee: ptr::null(),
             vera_home_creator: ptr::null(),
+            pinc_allowed_peers_explicit: 0,
+            _reserved7: 0,
         }
     }
 }

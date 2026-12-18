@@ -771,6 +771,22 @@ impl P2PTransport for PincTransport {
         Ok(())
     }
 
+    async fn delete_replicator_if_incarnation(
+        &self,
+        peer_id: &PeerId,
+        expected: Option<u64>,
+    ) -> Result<bool> {
+        if !self
+            .replicators
+            .remove_peer_if_incarnation(peer_id.as_str(), expected)
+        {
+            return Ok(false);
+        }
+        self.explicit_replay_capabilities
+            .clear_all(peer_id.as_str());
+        Ok(true)
+    }
+
     async fn list_replicators(&self) -> Result<Vec<ReplicatorInfo>> {
         Ok(self.replicators.list_replicator_info())
     }

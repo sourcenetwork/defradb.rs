@@ -213,6 +213,7 @@ struct UpdateReplicatorAttempt {
 enum PeerstoreRetryAttempt {
     DeleteReplicator {
         peer_id: String,
+        expected_incarnation: Option<u64>,
     },
     Reschedule {
         peer_id: String,
@@ -255,12 +256,30 @@ impl RetryAttemptFn for PeerstoreRetryAttempt {
         Box::pin(async move {
             use PeerstoreRetryAttempt as Attempt;
             match self {
-                Attempt::DeleteReplicator { peer_id } => {
+                Attempt::DeleteReplicator {
+                    peer_id,
+                    expected_incarnation,
+                } => {
                     let mut io = txn.begin_attempt_io()?;
                     let key = ReplicatorKey::new(peer_id.as_str()).bytes();
                     // This point read conflicts with every state transition that
                     // validates the peer incarnation before writing.
-                    let _ = io.get(&key).await?;
+                    let present = io.get(&key).await?.is_some();
+                    if let Some(expected) = *expected_incarnation {
+                        let incarnation_key = ReplicatorIncarnationKey::new(peer_id.as_str());
+                        let current = if present {
+                            io.get(&incarnation_key.bytes())
+                                .await?
+                                .map(|bytes| decode_retry_marker_generation(&bytes))
+                                .unwrap_or(Some(0))
+                        } else {
+                            None
+                        };
+                        if current != Some(expected) {
+                            txn.finish_attempt_io(io, crate::corekv::TxnCallbacks::default())?;
+                            return Ok(Box::new(false) as crate::corekv::RetryAttemptValue);
+                        }
+                    }
                     io.delete(&key).await?;
                     let mut keys = Vec::new();
                     for prefix in [
@@ -281,7 +300,7 @@ impl RetryAttemptFn for PeerstoreRetryAttempt {
                     io.delete(&ReplicatorRetryIDKey::new(peer_id.as_str()).bytes())
                         .await?;
                     txn.finish_attempt_io(io, crate::corekv::TxnCallbacks::default())?;
-                    Ok(Box::new(()) as crate::corekv::RetryAttemptValue)
+                    Ok(Box::new(true) as crate::corekv::RetryAttemptValue)
                 }
                 Attempt::Reschedule {
                     peer_id,
@@ -839,8 +858,30 @@ impl Peerstore {
 
     /// Delete a replicator and all of its persisted push-retry state.
     pub async fn delete_replicator(&self, peer_id: &str) -> Result<()> {
+        self.transact_conflicts::<bool>(Box::new(PeerstoreRetryAttempt::DeleteReplicator {
+            peer_id: peer_id.to_owned(),
+            expected_incarnation: None,
+        }))
+        .await
+        .map(drop)
+    }
+
+    /// Delete the replicator and its persisted push-retry state only while it
+    /// is still the `expected` incarnation. Returns whether it deleted.
+    ///
+    /// A cleanup that observed an older registration uses this fence so it
+    /// cannot delete a replacement registered since.
+    pub async fn delete_replicator_if_incarnation(
+        &self,
+        peer_id: &str,
+        expected_incarnation: Option<u64>,
+    ) -> Result<bool> {
+        let Some(expected_incarnation) = expected_incarnation else {
+            return Ok(false);
+        };
         self.transact_conflicts(Box::new(PeerstoreRetryAttempt::DeleteReplicator {
             peer_id: peer_id.to_owned(),
+            expected_incarnation: Some(expected_incarnation),
         }))
         .await
     }

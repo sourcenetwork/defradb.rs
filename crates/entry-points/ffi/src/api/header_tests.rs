@@ -124,8 +124,8 @@ fn every_sized_call_has_its_inline_wrapper() {
 }
 
 #[test]
-fn the_api_has_seventy_three_calls_with_options() {
-    assert_eq!(expected().len(), 73);
+fn the_api_has_seventy_five_calls_with_options() {
+    assert_eq!(expected().len(), 75);
 }
 
 #[test]
