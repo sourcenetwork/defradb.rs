@@ -5071,6 +5071,7 @@ dependencies = [
  "rustls",
  "schema",
  "serde",
+ "serde_ipld_dagcbor",
  "serde_json",
  "serde_yaml",
  "serial_test",

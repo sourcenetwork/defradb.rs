@@ -92,6 +92,18 @@ pub enum HttpError {
     #[error("not acceptable: {0}")]
     NotAcceptable(String),
 
+    /// An upload larger than the server takes: 413.
+    #[error("{0}")]
+    PayloadTooLarge(String),
+
+    /// An upload the server bounds that does not declare its length: 411.
+    #[error("{0}")]
+    LengthRequired(String),
+
+    /// An upload that sent nothing for longer than the server waits: 408.
+    #[error("{0}")]
+    RequestTimeout(String),
+
     #[error("not implemented: {0}")]
     NotImplemented(String),
 
@@ -241,6 +253,9 @@ impl HttpError {
             HttpError::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg.clone()),
             HttpError::StorageFull(msg) => (StatusCode::INSUFFICIENT_STORAGE, msg.clone()),
             HttpError::NotAcceptable(msg) => (StatusCode::NOT_ACCEPTABLE, msg.clone()),
+            HttpError::PayloadTooLarge(msg) => (StatusCode::PAYLOAD_TOO_LARGE, msg.clone()),
+            HttpError::LengthRequired(msg) => (StatusCode::LENGTH_REQUIRED, msg.clone()),
+            HttpError::RequestTimeout(msg) => (StatusCode::REQUEST_TIMEOUT, msg.clone()),
             HttpError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg.clone()),
             HttpError::NotImplemented(msg) => (StatusCode::NOT_IMPLEMENTED, msg.clone()),
             HttpError::QueryExecution(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
@@ -481,6 +496,8 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         }
         DbError::AddCollection(source) => collection_status(source.code(), message),
         DbError::NotAuthorized { .. } => HttpError::Unauthorized(message),
+        // A backup that fills the store is the store's fault, as a write's.
+        DbError::Backup(_) if err.is_storage_full() => HttpError::StorageFull(message),
         // An export names its collections in the request: an unknown one is
         // the request's fault (`defra.backup.car.export.stream`).
         DbError::Backup(db::backup::BackupError::CollectionNotFound(_)) => {
@@ -1071,6 +1088,20 @@ mod storage_failure_tests {
     use super::*;
 
     #[test]
+    fn an_import_that_fills_the_store_is_insufficient_storage() {
+        let cause = storage::Error::from(std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            "injected full storage",
+        ));
+        let error = DbError::Backup(db::backup::BackupError::Dump {
+            action: "store a backup block",
+            source: cause,
+        });
+        let response = HttpError::from(error).into_response();
+        assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+    }
+
+    #[test]
     fn transaction_storage_full_is_structured_and_not_a_conflict() {
         workers::block_on(async {
             let cause = storage::Error::from(std::io::Error::new(
@@ -1190,11 +1221,9 @@ mod storage_failure_tests {
                 "lens CID not found: lens-id",
             ),
             (
-                DbError::Backup(db::backup::BackupError::Import(
-                    "invalid backup JSON".into(),
-                )),
+                DbError::Backup(db::backup::BackupError::PolicyClash("p".into())),
                 StatusCode::BAD_REQUEST,
-                "invalid backup JSON",
+                "policy p exists with a different body",
             ),
             (
                 DbError::from(db::block::BlockError::InvalidCaller(

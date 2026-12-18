@@ -208,7 +208,7 @@ pub unsafe extern "C" fn defra_backup_export_sized(
     )
 }
 
-/// Imports the documents in the JSON backup file `filepath`.
+/// Imports the block backup in the file `filepath`.
 ///
 /// # Safety
 ///

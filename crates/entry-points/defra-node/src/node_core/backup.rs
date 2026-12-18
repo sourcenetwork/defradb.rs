@@ -1,11 +1,9 @@
 //! Backups as the caller `context` names, outside any transaction, and the
 //! store dump.
 
-use db::backup::ImportHost;
 use defra_core::RequestContext;
 
 use super::NodeCore;
-use crate::ops::NodeHost;
 use crate::Result;
 
 impl NodeCore<'_> {
@@ -23,18 +21,34 @@ impl NodeCore<'_> {
             .await
     }
 
-    /// Import the documents of backup `data` as `context`'s identity. They
-    /// get new document IDs, as Go's import gives them. The import is one
-    /// admitted request of this node, run as a task of its own: refused once
-    /// shutdown stops admitting, drained by shutdown once begun, and run to
-    /// its end if its caller stops waiting, so a saved batch always gets its
-    /// aliases. Each create and relation patch continues that request and is
-    /// signed and broadcast as any other write. The import runs outside any
-    /// transaction `context` names.
-    pub(crate) async fn import_backup(&self, context: &RequestContext, data: &str) -> Result<()> {
-        let context = self.node.admitted_caller(context)?.with_txn(None);
-        let host = NodeHost::new(self.node, context.clone())?;
-        self.import_admitted(context, host, data).await.map(drop)
+    /// A block backup import as `context`'s identity, handed back once it is
+    /// allowed: the caller pushes the file into the upload and finishes it.
+    /// The import is a task of the node's request scope, as a request is:
+    /// refused once shutdown stops admitting, and drained by shutdown once
+    /// begun. It reads the file on the database's pool, and stops where it
+    /// is if its caller drops the upload.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn import_backup(
+        &self,
+        context: &RequestContext,
+    ) -> Result<db::backup::BackupUpload> {
+        let context = self.node.admitted_caller(context)?;
+        let (pending, run) = self.node.ops().prepare_import(&context);
+        match self
+            .node
+            .network
+            .as_ref()
+            .map(crate::network::NodeEdge::requests)
+        {
+            // Dropping the task leaves the import running in the scope.
+            Some(requests) => drop(
+                requests
+                    .try_spawn(run.run())
+                    .map_err(|_| edge::EdgeError::Closed)?,
+            ),
+            None => run.detach(),
+        }
+        pending.ready().await.map_err(crate::Error::Backup)
     }
 
     /// Go's `PrintDump`: every key of the node's store, one line each naming
@@ -46,21 +60,68 @@ impl NodeCore<'_> {
             .print_dump_as(self.node.admitted_caller(context)?)
             .await
     }
+}
 
-    /// The import of [`Self::import_backup`] as one admitted request, every
-    /// write sent through `host`.
-    pub(crate) async fn import_admitted<H>(
-        &self,
-        context: RequestContext,
-        host: H,
-        data: &str,
-    ) -> Result<db::backup::ImportStats>
-    where
-        H: ImportHost + 'static,
-    {
-        let (ops, data) = (self.node.ops(), data.to_owned());
-        self.node
-            .as_request(async move { ops.import_backup_with(context, &host, &data).await })
-            .await?
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::pin::pin;
+    use std::time::Duration;
+
+    use defra_core::RequestContext;
+    use futures::future::{select, Either};
+
+    use crate::{Node, NodeConfig};
+
+    /// Long enough for a shutdown that does not wait for the import to end.
+    const SHUTDOWN: Duration = Duration::from_millis(500);
+
+    /// A node with a network edge, so its requests are admitted, in
+    /// development mode, the only one that imports without node access
+    /// control.
+    async fn node() -> Node {
+        Node::builder()
+            .with_config(NodeConfig {
+                edge: Some(edge::testing::edge()),
+                development: true,
+                ..Default::default()
+            })
+            .build()
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn shutdown_drains_an_import_under_way() {
+        workers::block_on(async {
+            let node = node().await;
+            let upload = node
+                .core()
+                .import_backup(&RequestContext::default())
+                .await
+                .unwrap();
+            let shutdown = pin!(node.shutdown());
+            let waited = pin!(edge::testing::edge().sleep(SHUTDOWN));
+            let Either::Right((_, shutdown)) = select(shutdown, waited).await else {
+                panic!("shutdown finished while an import was under way");
+            };
+            drop(upload);
+            shutdown.await.unwrap();
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn an_import_after_shutdown_begins_is_refused() {
+        workers::block_on(async {
+            let node = node().await;
+            node.shutdown().await.unwrap();
+            let refused = node
+                .core()
+                .import_backup(&RequestContext::default())
+                .await
+                .unwrap_err();
+            assert_eq!(refused.to_string(), "the network runtime is shutting down");
+        })
+        .unwrap()
     }
 }

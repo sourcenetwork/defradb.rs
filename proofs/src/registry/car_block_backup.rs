@@ -3,10 +3,10 @@ use super::{Axis::*, Property, Tier::*};
 /// The crates this family's models cover.
 pub(super) const CRATES: &str = "db, blockstore, car (#3293)";
 
-// The CAR codec's models anchor the code #4112 lands and the export's anchor
-// `backup/car_export`, which #4113 lands, so those anchors name functions on
-// disk. The restore (#4114, #4116) models anchor the merge a restore replays
-// through, where that phase's code is still to land.
+// The CAR codec's models anchor the code #4112 lands, the export's anchor
+// `backup/car_export`, which #4113 lands, and the restore's anchor
+// `backup/car_import`, which #4114 lands, and the merge a restore replays
+// through; so every anchor names functions on disk.
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "CAR block backup",
@@ -21,19 +21,37 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "CAR block backup",
         name: "INV_NoStall / INV_AllMerged / INV_AllApplied / INV_SameHeads: a restore in stream order meets every block's definition, key, signature and linked fields before the block and a chunk delete after its parent's delete, applies every field delta (a missing key stops the restore instead of skipping the field), and ends with the source's head set in any parent order",
         axis: Tla,
-        anchor: "crates/database/db/src/merge/merge_handler/composite.rs process_composite_delta_merge; crates/database/db/src/merge/merge_handler/encryption.rs decrypt_block_data_from; crates/database/db/src/chunk/peer_delete.rs delete_verdict; crates/database/db/src/merge/merge_handler/batch.rs try_batch_merge; crates/database/db/src/block/heads/document.rs publish",
+        anchor: "crates/database/db/src/backup/car_import/restore.rs Restore::block, Restore::span, Restore::merge_awaited, Restore::flush, merge, applied; crates/database/db/src/merge/merge_handler/composite_fields.rs handle_encryption; crates/database/db/src/merge/merge_handler/error.rs MergeError::RestoreKeyMissing; crates/database/db/src/merge/merge_handler/composite.rs process_composite_delta_merge; crates/database/db/src/merge/merge_handler/encryption.rs decrypt_block_data_from; crates/database/db/src/chunk/peer_delete.rs delete_verdict; crates/database/db/src/merge/merge_handler/batch.rs try_batch_merge; crates/database/db/src/block/heads/document.rs publish",
         model_ref: "MC_BackupRestoreOrder_{Green,Green_ChildFirst,Red_DataBeforeDefinition,Red_FieldDefAfterCollection,Red_NewerVersionFirst,Red_DataBeforeKey,Red_DataBeforeKeyGuarded,Red_CompositeBeforeField,Red_SignatureAfterBlock,Red_ChunkDeleteFirst,Red_NoAheadHold}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs an_import_pushed_in_small_pieces_lands_every_document, an_import_into_an_empty_node_gives_back_the_same_documents, an_import_reads_an_encrypted_document_back_with_its_key, an_import_whose_key_comes_after_its_document_is_refused; tools/integration-test/tests/testo/chunk/embed_backup.rs importing_an_articles_backup_brings_its_chunk_vectors_without_the_model",
     },
     Property {
         family: "CAR block backup",
-        name: "INV_ExactlyOnce / INV_Complete / INV_NoRewalk / INV_ReimportNoOp / INV_LocalKept / PROP_Finishes: a restore run again after a crash or a lost merged mark skips exactly the frames whose blocks are finalized and whose relationships are reconciled, applies every delta once, retries lost marks, removes only relationships the chain revoked, finishes once crashes stop, and a second import of a finished backup changes nothing",
+        name: "INV_ExactlyOnce / INV_Complete / INV_NoRewalk / INV_ReimportNoOp / INV_LocalKept / INV_StaysLocal / INV_PeerHeals / INV_ImportKeepsBlocks / INV_NoStalePending / INV_DeferredIsPeers / PROP_Finishes: a restore run again after a crash, a refusal or a lost merged mark skips exactly the frames whose blocks are marked merged and whose relationships are reconciled, marks a block merged only once it is applied, applies every delta once, retries lost marks, removes only relationships the chain revoked, keeps every block it stored from the governance sweep through a refusal too, leaves nothing a peer's offer of the source's history does not apply, loses no block it stored to the orphan sweep while it runs, leaves no pending mark on a merged block, finishes once crashes stop, and a second import of a finished backup changes nothing",
         axis: Tla,
-        anchor: "crates/engine/blockstore/src/traits.rs put, mark_as_merged; crates/database/db/src/merge/merge_handler/batch.rs process_block_in_txn; crates/database/db/src/merge/merge_handler/field_ops.rs apply_field_op_once",
-        model_ref: "MC_BackupRestoreResume_{Green,Red_SkipStored,Red_NoMergeGuard,Red_NoMarkRetry,Red_SkipIgnoresRecords,Red_WalkFinishedFrame,Red_InsertOnly,Red_SkipBeforeRemoval,Red_RemoveLocal,Red_ReimportReconciles}.cfg",
+        anchor: "crates/database/db/src/backup/car_import/restore.rs Restore::flush, Restore::span, Restore::merge_awaited, Restore::merge_head, Restore::settle, Restore::mark_merged, Restore::created; crates/database/db/src/backup/car_import/record.rs record, imported, genesis_mark, doc_mark, collection_mark, caller_value, has_genesis_mark; crates/database/db/src/backup/pending.rs awaits_import, release, release_in, ImportTurns::remember, ImportTurn::take, ImportTurn::end; crates/engine/storage/src/stores/blockstore.rs import_marker_value, marker_imported; crates/database/db/src/merge/merge_handler/dispatch.rs release_from_import; crates/database/db/src/backup/car_import/run.rs import; crates/database/db/src/block/orphan_gc.rs decide_orphans, decide_in; crates/database/db/src/backup/car_import/state.rs store_relationships, activate_unserved; crates/database/db/src/merge/governance/sweep.rs sweep_unmerged_governed, sweep_candidate; crates/database/db/src/merge/merge_handler/batch.rs process_block_in_txn; crates/database/db/src/merge/merge_handler/field_ops.rs apply_field_op_once",
+        model_ref: "MC_BackupRestoreResume_{Green,Green_OrphanSweep,Red_SkipStored,Red_StoreMerged,Red_NoPendingGuard,Red_DropPendingOnRefusal,Red_GcIgnoresPending,Red_PendingKeyOutlivesMerge,Red_ReleaseWhileImporting,Red_NoReleaseAtEnd,Red_NoRetagHeld,Red_NoTurnGuard,Red_NoMergeGuard,Red_NoMarkRetry,Red_SkipIgnoresRecords,Red_WalkFinishedFrame,Red_InsertOnly,Red_SkipBeforeRemoval,Red_RemoveLocal,Red_PeerRecheckMissing,Red_NoRecheckAfterRefusal,Red_ReimportReconciles}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs a_cut_off_import_fails_and_the_whole_file_finishes_it, an_import_into_a_node_with_data_adds_and_a_second_changes_nothing, an_import_from_before_a_purge_restores_the_document_a_later_backup_purged, a_peer_brings_an_update_a_refused_import_held, an_import_run_again_does_not_judge_again_an_update_it_merged; crates/database/db/tests/database/backup_import.rs the_sweep_forwards_no_block_a_refused_import_left_unmerged, the_orphan_sweep_leaves_what_a_running_import_stored, the_orphan_sweep_reclaims_what_a_refused_import_left, a_head_a_refused_import_left_is_the_peers_once_a_peer_sends_it, the_orphan_sweep_leaves_a_block_a_peer_fetched_that_a_running_import_needs, a_peer_merge_left_unmerged_while_an_import_runs_leaves_the_block_the_imports; crates/database/db/src/block/orphan_gc/tests.rs a_decision_an_import_began_under_does_not_commit; crates/database/db/src/backup/pending/tests.rs a_release_an_import_began_under_does_not_commit, the_last_import_to_end_releases_what_peers_deferred, a_full_deferred_list_drops_its_oldest; crates/database/db/tests/database/backup_import.rs a_block_a_peer_deferred_while_an_import_ran_is_the_peers_once_it_ends",
+    },
+    Property {
+        family: "CAR block backup",
+        name: "INV_OwnCreatedOnly / INV_ActivatedVersionMatches / INV_CollectionMarkCaller: a created mark carries the importing caller's identity and is written once, a relationship is restored only on an object marked for the same caller, an active collection version activates only when the node stores that version under the collection the backup names, and the collection mark carries the activating caller",
+        axis: Tla,
+        anchor: "crates/database/db/src/backup/car_import/record.rs caller_value, genesis_mark, doc_mark, collection_mark, has_genesis_mark, held_by_other; crates/database/db/src/backup/car_import/restore.rs Restore::created, Restore::span, Restore::flush; crates/database/db/src/backup/car_import/state.rs store_relationships, activate_unserved; crates/database/db/src/backup/error.rs BackupError::CollectionVersionMismatch",
+        model_ref: "MC_BackupCreatedMark_{Green,Red_CallerIgnored,Red_VersionIgnored,Red_Overwrite}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs an_import_refuses_relationships_another_caller_created_on_a_cut_off_run, an_import_refuses_a_version_record_naming_another_collection, a_cut_off_imports_mark_stays_with_its_caller",
+    },
+    Property {
+        family: "CAR block backup",
+        name: "caller_value_anonymous / named_value_ne_anonymous / same_caller_restores / other_caller_refused / absent_mark_refused / anonymous_mark_is_present / anonymous_mark_not_absent / old_accepts_another_caller / absent_mark_create_allowed / same_caller_create_allowed / other_caller_create_refused / store_from_absent / flush_keeps_first_writer / other_caller_neither_claims_nor_overwrites / flushed_mark_owner_writes_doc_mark / flushed_mark_refuses_other / old_overwrite_loses_creator / mismatch_refused / missing_version_refused / unreadable_version_refused / matching_unserved_activates / matching_served_keeps / matching_served_clashes / old_activates_mismatch / activated_mark_is_callers / activated_mark_refuses_other",
+        axis: Lean,
+        anchor: "crates/database/db/src/backup/car_import/record.rs caller_value, has_genesis_mark, held_by_other; crates/database/db/src/backup/car_import/restore.rs Restore::flush, Restore::created, Restore::span; crates/database/db/src/backup/car_import/state.rs store_relationships, activate_unserved; crates/database/db/src/backup/error.rs BackupError::CollectionVersionMismatch",
+        model_ref: "BackupCreatedMark (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs an_import_refuses_relationships_another_caller_created_on_a_cut_off_run, an_import_refuses_a_version_record_naming_another_collection, a_cut_off_imports_mark_stays_with_its_caller",
     },
     Property {
         family: "CAR block backup",

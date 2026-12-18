@@ -62,6 +62,16 @@ pub struct ReplayPacing {
 #[serde(transparent)]
 pub struct HoldMerges(pub String);
 
+/// A Rust node's orphan block sweep schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanSweepSpec {
+    /// Milliseconds between sweeps.
+    pub interval_millis: u64,
+    /// Milliseconds a to-merge block is kept.
+    pub ttl_millis: u64,
+}
+
 /// A node's local links: it joins the test's radio, on which
 /// `LinkInRange` brings it near other such nodes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -103,6 +113,9 @@ pub struct NewNode {
     /// The sweep interval of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
+    /// The orphan block sweep schedule of a Rust node hosted by the test harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orphan_sweep: Option<OrphanSweepSpec>,
     /// A Rust node whose vector indexes may keep this many bytes in memory
     /// between searches, in place of the default budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,6 +160,10 @@ pub struct NewNode {
     /// many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_timeout_ms: Option<u64>,
+    /// A Rust node whose HTTP server refuses a backup import of more than
+    /// this many bytes (`api.max_backup_size`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_backup_size: Option<u64>,
     /// A node in a process of its own, which `Kill` and `CrashCommit` end:
     /// a plain Rust node under rust-http and cli, Go's node under go-http.
     /// It keeps its data in `databaseDir`, which it needs.
@@ -354,8 +371,10 @@ impl Op for NewNode {
         probe.index_gate = None;
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
+        probe.max_backup_size = None;
         probe.max_txn_retries = None;
         probe.deferred_index_sweep_ms = None;
+        probe.orphan_sweep = None;
         probe.vector_memory_budget = None;
         probe.query_timeout_secs = None;
         probe.compiled_queries = None;
@@ -385,12 +404,12 @@ impl Op for NewNode {
             .then(|| self.key_type.unwrap_or_default());
         let txn_ttl = self.txn_ttl(state.client_type())?;
         let index_gate = self.index_gate(state.client_type())?;
-        if (self.commit_gate || self.commit_timeout_ms.is_some())
+        if (self.commit_gate || self.commit_timeout_ms.is_some() || self.max_backup_size.is_some())
             && !matches!(state.client_type(), ClientType::RustHttp | ClientType::Cli)
         {
             return Err(Failure::unsupported(format!(
-                "{} arguments commitGate and commitTimeoutMs under {:?}: they need a Rust \
-                 node's HTTP server in this process",
+                "{} arguments commitGate, commitTimeoutMs and maxBackupSize under {:?}: they \
+                 need a Rust node's HTTP server in this process",
                 Self::name(),
                 state.client_type()
             )));
@@ -412,6 +431,13 @@ impl Op for NewNode {
         {
             return Err(Failure::unsupported(
                 "deferredIndexSweepMs requires a Rust node hosted by the test harness",
+            ));
+        }
+        if self.orphan_sweep.is_some()
+            && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "orphanSweep requires a Rust node hosted by the test harness",
             ));
         }
         let vector_memory_budget = self.vector_memory_budget(state.client_type())?;
@@ -532,8 +558,16 @@ impl Op for NewNode {
                 .then(crate::commit_gate::TestCommitGate::default)
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
+            max_backup_size: self.max_backup_size,
             max_txn_retries,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
+            orphan_sweep: self
+                .orphan_sweep
+                .map(|sweep| db::block::orphan_gc::OrphanSweepConfig {
+                    enabled: true,
+                    interval: Duration::from_millis(sweep.interval_millis),
+                    ttl: Duration::from_millis(sweep.ttl_millis),
+                }),
             vector_memory_budget,
             query_timeout: self.query_timeout_secs.map(Duration::from_secs),
             compiled_queries: self.compiled_queries,
