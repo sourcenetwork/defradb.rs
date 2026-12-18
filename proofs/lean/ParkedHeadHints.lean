@@ -28,7 +28,8 @@ What must never happen:
 * evicting the newest instead of the oldest (`drop_oldest_removes_first`), or
   reordering the surviving hints (`fit_is_suffix`);
 * replaying an expired hint (`expired_not_replayed`) or changing the table on
-  a refused oversized hint (`oversized_refused`);
+  a refused oversized hint (`oversized_refused`, whose outcome is explicitly
+  `ParkOutcome.oversized` in `oversized_outcome`);
 * removing hints of another origin when replaying one origin
   (`take_origin_only`).
 
@@ -310,6 +311,15 @@ def insertBounded (t : Table) (e : Entry) : List Entry :=
     else t.entries
   fit t.total t.bytes e.bytes entries ++ [e]
 
+-- What one parking step did, mirroring Rust `ParkOutcome`. A freshly parked
+-- hint is never `expired`; an expired hint is a prepared entry whose original
+-- lifetime elapsed before it was put back after a replay retry.
+inductive ParkOutcome where
+  | inserted
+  | duplicate
+  | oversized
+  | expired
+
 -- The pure parking step: refuse oversized hints, ignore duplicates, otherwise
 -- insert with eviction. Returns the new table.
 def park (t : Table) (now : Nat) (e : Entry) : Table :=
@@ -323,6 +333,60 @@ def park (t : Table) (now : Nat) (e : Entry) : Table :=
     if liveEntries.any (fun old => sameHead old e) then { t with entries := liveEntries }
     -- Otherwise evict and append.
     else { t with entries := insertBounded { t with entries := liveEntries } e }
+
+-- The pure parking step with its outcome, mirroring Rust `ParkOutcome`.
+def parkWithOutcome (t : Table) (now : Nat) (e : Entry) : Table × ParkOutcome :=
+  -- A single hint above the whole byte cap is refused.
+  if e.bytes > t.bytes then (t, .oversized)
+  -- Expired hints are pruned first.
+  else
+    let liveEntries := prune t.ttl now t.entries
+    -- A duplicate for the same origin and head identity is ignored, even
+    -- when it was parked at a different time or charged different bytes.
+    if liveEntries.any (fun old => sameHead old e) then
+      ({ t with entries := liveEntries }, .duplicate)
+    -- Otherwise evict and append.
+    else
+      ({ t with entries := insertBounded { t with entries := liveEntries } e },
+        .inserted)
+
+-- The table side of the outcome-returning park is the original table function.
+theorem parkWithOutcome_table (t : Table) (now : Nat) (e : Entry) :
+    (parkWithOutcome t now e).1 = park t now e := by
+  unfold park parkWithOutcome
+  by_cases hb : e.bytes > t.bytes
+  · simp [hb]
+  · simp only [hb, if_false]
+    by_cases hd : (prune t.ttl now t.entries).any (fun old => sameHead old e) = true
+    · simp [hd]
+    · simp [hd]
+
+-- An oversized hint reports the oversized outcome and changes nothing.
+theorem oversized_outcome (t : Table) (now : Nat) (e : Entry)
+    (hb : e.bytes > t.bytes) :
+    (parkWithOutcome t now e).1 = t ∧
+      (parkWithOutcome t now e).2 = ParkOutcome.oversized := by
+  unfold parkWithOutcome
+  simp [hb]
+
+-- A duplicate reports the duplicate outcome and is not added again.
+theorem duplicate_outcome (t : Table) (now : Nat) (e : Entry)
+    (hb : ¬ e.bytes > t.bytes)
+    (hd : (prune t.ttl now t.entries).any (fun old => sameHead old e) = true) :
+    (parkWithOutcome t now e).1 = { t with entries := prune t.ttl now t.entries } ∧
+      (parkWithOutcome t now e).2 = ParkOutcome.duplicate := by
+  unfold parkWithOutcome
+  simp only [hb, if_false]
+  simp [hd]
+
+-- A fresh, in-bounds, non-duplicate hint reports the inserted outcome.
+theorem inserted_outcome (t : Table) (now : Nat) (e : Entry)
+    (hb : ¬ e.bytes > t.bytes)
+    (hd : (prune t.ttl now t.entries).any (fun old => sameHead old e) = false) :
+    (parkWithOutcome t now e).2 = ParkOutcome.inserted := by
+  unfold parkWithOutcome
+  simp only [hb, if_false]
+  simp [hd]
 
 -- Replay takes every live hint for `origin` and keeps the other origins.
 def takeOrigin (t : Table) (now : Nat) (origin : Nat) :

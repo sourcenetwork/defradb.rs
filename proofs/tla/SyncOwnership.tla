@@ -30,6 +30,7 @@
 \*               "OwedInMemory"
 \*   MarkerHandoff = "Atomic" | "Drained" | "Undrained"
 \*   HintPolicy = "Direct" | "ParkUntilRoutable" | "DropOnConnect"
+\*   ReplayFailurePolicy = "Retain" | "DropOnTransient"
 \*
 \* A scope is either a document or a branchable collection.  A monotonically
 \* increasing version abstracts the current composite/collection head CID;
@@ -123,10 +124,20 @@ HandoffUndrained == "Undrained"
 \* (green: park until the origin connects, then replay) or DropOnConnect
 \* (red: forget the parked hint when the origin connects). In both parking
 \* modes a hint that arrives after the origin connected takes the normal
-\* ProcessRegister path (`HintPolicy <- ParkUntilRoutable`).
+\* ProcessRegister path (`HintPolicy <- ParkUntilRoutable`). Replay of a parked
+\* hint that fails transiently must retain the hint for the bounded retry
+\* schedule (ReplayFailurePolicy = "Retain"); red DropOnTransient forgets it.
 HintPolicy == "Direct"
 ParkUntilRoutable == "ParkUntilRoutable"
 DropOnConnect == "DropOnConnect"
+
+\* What a replay attempt does when processing fails transiently after the
+\* origin connected (see TransientReplayFail below). "Retain" keeps the
+\* parked hint for the bounded retry schedule; DropOnTransient is the red
+\* alternative that forgets the hint once its first replay attempt fails.
+ReplayFailurePolicy == "Retain"
+RetainOnTransient == "Retain"
+DropOnTransient == "DropOnTransient"
 
 Scopes == Docs \cup Cols
 Roots == Scopes \X (1..MaxV)
@@ -155,6 +166,7 @@ ASSUME MergeMode \in {"SerializedBatch", "ParallelWriters", "DuplicateTerminal",
                        "DischargeBeforeForward", "OwedInMemory"}
 ASSUME MarkerHandoff \in {"Atomic", "Drained", "Undrained"}
 ASSUME HintPolicy \in {"Direct", "ParkUntilRoutable", "DropOnConnect"}
+ASSUME ReplayFailurePolicy \in {"Retain", "DropOnTransient"}
 
 VARIABLES
   localV,        \* [Scopes -> 0..MaxV], current sender head
@@ -642,6 +654,30 @@ OriginConnect(s, v) ==
   /\ UNCHANGED <<localV, dirty, payloadLedger, qualifiedProvider, serveAuth, serveScopes, fetchExhausted, mergedV, crashed, originConnected, originEverRoutable, unroutableHints, fwdVars>>
   /\ UNCHANGED senderVars
 
+\* A replay attempt for a connected origin hits a transient processing
+\* failure before registering a durable want. Rust:
+\* gossip.rs replay_parked_head_hints retains a retryable failure with its
+\* original expiry and bounded backoff; a permanent failure is terminal.
+\* Retain leaves the hint parked for the next scheduled attempt. Red
+\* DropOnTransient forgets it, leaving a hint that arrived without a route
+\* with no owner.
+TransientReplayFail(s, v) ==
+  /\ ProviderMode = "OriginUnroutable"
+  /\ HintPolicy = "ParkUntilRoutable"
+  /\ s \in originConnected
+  /\ <<s, v>> \in parkedHints
+  /\ IF ReplayFailurePolicy = "DropOnTransient"
+     THEN /\ parkedHints' = parkedHints \ {<<s, v>>}
+          /\ parkedOrder' = SelectSeq(parkedOrder, LAMBDA r : r # <<s, v>>)
+     ELSE /\ parkedHints' = parkedHints
+          /\ parkedOrder' = parkedOrder
+  /\ UNCHANGED <<localV, dirty, payloadLedger, inflight, pending, originBound,
+                 qualifiedOffers, qualifiedProvider, serveAuth, serveScopes,
+                 flights, drained, ready, mergeFlights, terminalFlights,
+                 fetchExhausted, lostCompletions, mergedV, crashed,
+                 originConnected, originEverRoutable, unroutableHints, fwdVars>>
+  /\ UNCHANGED senderVars
+
 \* Overflow is an actionable nack: receiver state is unchanged and sender
 \* durable ownership is not cleared.
 ProcessNack(s, v) ==
@@ -1102,7 +1138,7 @@ Next ==
   \/ SenderStop \/ SenderCrash
   \/ \E s \in Scopes, v \in 1..MaxV :
        ReHintPayload(s, v) \/ DropHint(s, v) \/ ProcessMerged(s, v)
-       \/ ProcessRegister(s, v) \/ ParkHint(s, v) \/ OriginConnect(s, v) \/ ProcessNack(s, v) \/ SameRootReannounce(s, v)
+       \/ ProcessRegister(s, v) \/ ParkHint(s, v) \/ OriginConnect(s, v) \/ TransientReplayFail(s, v) \/ ProcessNack(s, v) \/ SameRootReannounce(s, v)
        \/ OfferQualifiedAlternate(s, v) \/ AddQualifiedAlternate(s, v)
        \/ ClaimFetch(s, v) \/ FailFetchBeforeWaiter(s, v)
        \/ ContendedIngest(s, v)

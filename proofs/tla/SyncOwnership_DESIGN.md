@@ -712,6 +712,7 @@ fetch owner is deliberately not expressible.
 | `MC_SyncOwnership_Green_ParkedOrigin.cfg` | GREEN | safety check: a hint from an unroutable origin stays parked and replays when the origin connects (`Spec`, not a liveness claim) |
 | `MC_SyncOwnership_Green_ParkedOriginLiveness.cfg` | GREEN | liveness check: the replayed hint reaches currency and receiver/downstream quiescence (`FairSpec`, `LIVE_EventualCurrency`, `LIVE_EventualReceiverQuiescence`, `LIVE_EventualDownstreamCurrency`) |
 | `MC_SyncOwnership_Red_DroppedParkedHint.cfg` | RED | a parked hint forgotten on connect leaves the head with no owner (`INV_UnroutableHintOwned`) |
+| `MC_SyncOwnership_Red_DroppedParkedHintOnTransient.cfg` | RED | a parked hint dropped after a transient replay failure leaves the head with no owner (`INV_UnroutableHintOwned`); the green `ParkedOrigin`/`ParkedOriginLiveness` configs retain it and retry |
 | `MC_SyncOwnership_Red_UnsignedRelayOrigin.cfg` | RED | an pinc relay accepts an unsigned payload origin as if transport-authenticated |
 | `MC_SyncOwnership_Red_RootOnlyHop.cfg` | RED | an authenticated gossip relay owns the root but cannot serve its linked descendants |
 | `MC_SyncOwnership_Red_UnauthorizedOrigin.cfg` | RED | the authenticated origin owns the DAG but cannot authorize the receiver, so it serves metadata only |
