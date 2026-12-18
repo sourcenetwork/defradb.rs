@@ -116,8 +116,9 @@ impl LwwField {
         })
     }
 
-    /// Build proof-profile state from a CID-verified BLAKE2s block. Every
-    /// supported CID has the same prefix, so its digest orders as the CID.
+    /// Build proof-profile state from a CID-verified BLAKE2s block carrying
+    /// wire data. Every supported CID has the same prefix, so its digest
+    /// orders as the CID.
     pub fn block_state_with_digest(
         &self,
         field: &FieldDescription,
@@ -125,25 +126,39 @@ impl LwwField {
         digest: &[u8; WINNER_DIGEST_BYTES],
         data: &[u8],
     ) -> crate::Result<StoredField> {
-        // The proof CID authenticates these exact bytes, already canonical.
-        // Reading them through the wire path would project a relation map
-        // that resembles a FieldValue envelope and change the winner.
+        let state = self.block_state(field, priority, data)?;
+        let mut value = Vec::with_capacity(WINNER_DIGEST_BYTES + state.value.len());
+        value.extend_from_slice(digest);
+        value.extend_from_slice(&state.value);
+        Ok(StoredField {
+            kind: ValueKind::LwwCid,
+            value,
+            ..state
+        })
+    }
+
+    /// Build proof-profile state from stored canonical bytes. The proof CID
+    /// authenticates these exact bytes, so they are kept as they are; the
+    /// declared kind is still checked.
+    pub fn stored_state_with_digest(
+        &self,
+        field: &FieldDescription,
+        priority: u64,
+        digest: &[u8; WINNER_DIGEST_BYTES],
+        data: &[u8],
+    ) -> crate::Result<StoredField> {
+        // Check the kind without the wire path, which would project a stored
+        // relation map that resembles a FieldValue envelope.
+        project(field, Self::read_item(field, data)?)?;
         let mut value = Vec::with_capacity(WINNER_DIGEST_BYTES + data.len());
         value.extend_from_slice(digest);
         value.extend_from_slice(data);
-        let state = StoredField {
+        Ok(StoredField {
             name: field.name.clone(),
             kind: ValueKind::LwwCid,
             priority,
             value,
-        };
-        if self.materialize(state.part()).is_none() {
-            return Err(FieldCrdtError::Decode {
-                field: field.name.clone(),
-                message: "invalid LWW state".into(),
-            });
-        }
-        Ok(state)
+        })
     }
 
     pub fn winner_digest(state: Part<'_>) -> Option<&[u8; WINNER_DIGEST_BYTES]> {

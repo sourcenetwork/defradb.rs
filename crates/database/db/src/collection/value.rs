@@ -167,7 +167,7 @@ fn field_value(
     let raw = order.and_then(|order| order.raw_value.as_deref());
     match (raw, order.and_then(|order| order.winner_digest)) {
         (Some(raw), Some(digest)) => {
-            crdt::field::LwwField.block_state_with_digest(field, priority, &digest, raw)
+            crdt::field::LwwField.stored_state_with_digest(field, priority, &digest, raw)
         }
         // These are the register winner's bytes, not a new block. A legacy
         // winner can be readable even when it cannot be projected today.

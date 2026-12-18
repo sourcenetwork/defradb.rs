@@ -92,7 +92,7 @@ fn proof_create_uses_the_generated_field_cid_in_materialized_state() {
         None,
     )
     .unwrap();
-    let orders = computed.proof_field_orders().unwrap();
+    let orders = computed.proof_field_orders(&schema).unwrap();
     let cid = computed.block_result.field_cids[0];
     let order = &orders["title"];
     assert_eq!(order.winner_digest.unwrap().as_slice(), cid.hash().digest());

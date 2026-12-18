@@ -109,7 +109,7 @@ impl LwwCheckpointField {
                     Error::Serialization("invalid checkpoint winner digest length".into())
                 })?;
                 LwwField
-                    .block_state_with_digest(field, self.priority, digest, &self.value)
+                    .stored_state_with_digest(field, self.priority, digest, &self.value)
                     .map_err(|error| Error::Serialization(error.to_string()))
             }
             _ => Err(Error::Other(

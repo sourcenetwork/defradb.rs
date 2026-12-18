@@ -19,11 +19,15 @@ pub struct ComputedBlocks {
 }
 
 impl ComputedBlocks {
-    /// Carry the exact generated field bytes and their CID into the local value.
+    /// Carry the generated field's stored bytes and its winner CID into the
+    /// local value. The block's wire spelling is projected through the field
+    /// definition once, as a merge of that block would.
     pub(crate) fn proof_field_orders(
         &self,
+        schema: &CollectionVersion,
     ) -> crate::Result<rapidhash::RapidHashMap<String, crate::collection::value::FieldOrder>> {
         use crate::collection::value::FieldOrder;
+        use crdt::{field::LwwField, FieldCrdt};
         let mut orders = rapidhash::RapidHashMap::default();
         for (key, bytes) in &self.blockstore_entries {
             let cid = Cid::try_from(key.as_slice())
@@ -40,12 +44,21 @@ impl ComputedBlocks {
                     "non-LWW proof field block".into(),
                 ));
             };
+            let field = schema.field_by_name(&delta.field_name).ok_or_else(|| {
+                crate::Error::Serialization(format!(
+                    "proof field {} is absent from its schema",
+                    delta.field_name
+                ))
+            })?;
+            let stored = LwwField
+                .block_state(field, delta.priority, &delta.data)
+                .map_err(|error| crate::Error::Serialization(error.to_string()))?;
             let winner_digest = cid.hash().digest().try_into().map_err(|_| {
                 crate::Error::Serialization("invalid proof field digest length".into())
             })?;
             let order = FieldOrder {
                 priority: delta.priority,
-                raw_value: Some(delta.data),
+                raw_value: Some(stored.value),
                 winner_digest: Some(winner_digest),
             };
             if orders.insert(delta.field_name, order).is_some() {

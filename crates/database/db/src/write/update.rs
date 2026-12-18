@@ -96,7 +96,7 @@ pub(crate) async fn write_local(
     };
     let orders = built
         .as_ref()
-        .map(ComputedBlocks::proof_field_orders)
+        .map(|blocks| blocks.proof_field_orders(target.collection.schema()))
         .transpose()
         .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
     target
@@ -288,7 +288,7 @@ mod tests {
                     &doc,
                     1,
                     &index_manager,
-                    Some(&created.proof_field_orders().unwrap()),
+                    Some(&created.proof_field_orders(collection.schema()).unwrap()),
                 )
                 .await
                 .unwrap();
@@ -319,7 +319,7 @@ mod tests {
             .unwrap()
             .unwrap();
             let order = prebuilt
-                .proof_field_orders()
+                .proof_field_orders(collection.schema())
                 .unwrap()
                 .remove("title")
                 .unwrap();

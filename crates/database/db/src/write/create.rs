@@ -282,7 +282,7 @@ pub(crate) async fn persist(
         }
         Some(
             computed
-                .proof_field_orders()
+                .proof_field_orders(collection.schema())
                 .map_err(|error| query::error::QueryError::execution(error.to_string()))?,
         )
     } else {
