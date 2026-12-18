@@ -240,7 +240,7 @@ async fn each_window_ending_is_classified_by_what_ended_it() {
             &fetch.root_cid,
             &[fetch.child_cid],
             &fetch.transport,
-            &fetch.blockstore,
+            fetch.blockstore.as_ref(),
             &PeerId::new("hub".to_string()),
             &fetch.context,
             ClosureDepth::initial(),
@@ -271,7 +271,7 @@ async fn refusing_providers_rotate_and_are_reported_as_refused() {
         &fetch.root_cid,
         &[fetch.child_cid],
         &fetch.transport,
-        &fetch.blockstore,
+        fetch.blockstore.as_ref(),
         &mut state,
         &fetch.context,
     )

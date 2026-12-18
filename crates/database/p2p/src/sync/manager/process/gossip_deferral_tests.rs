@@ -17,7 +17,7 @@ const OTHER_PEER: &str = "12D3KooWRBhwfeP2Y4TCx1SM6s9rUoHhR5STiGwxBhgFRcw3UERE";
 const COLLECTION: &str = "bafyreibjraiyakk3irmdr7nl6ijzamzemaebryyxsbfpdexz3dhmglxtae";
 const CREATOR: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 
-type TestManager = SyncManager<DefraBlockstore>;
+type TestManager = SyncManager;
 
 async fn manager_with(config: SyncConfig) -> (TestManager, crate::sync::SyncEventReceiver) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());

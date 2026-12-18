@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta};
 use defra_core::merge::BlockMetadata;
@@ -26,10 +27,7 @@ pub(crate) type MergeKeyAnswer = Result<Zeroizing<[u8; 32]>, kms::Error>;
 /// The answers fetched for one merge, by encryption CID.
 pub(crate) type PreparedMergeKeys = Arc<HopscotchMap<Cid, MergeKeyAnswer, RandomState>>;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// The encryption CIDs merging `block` decrypts with, each once. A link
     /// not local yet adds nothing.
     pub(crate) async fn merge_key_cids(&self, block: &Block) -> Vec<Cid> {

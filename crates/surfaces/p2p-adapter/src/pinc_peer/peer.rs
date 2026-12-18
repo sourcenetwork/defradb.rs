@@ -18,8 +18,8 @@ use crate::{
 };
 
 pub type PincBlockstore = blockstore::DefraBlockstore;
-pub type PincCoordinator = defra_pinc::PincSyncCoordinator<PincBlockstore>;
-pub type PincReplicationStack = db::merge::ReplicationStack<PincBlockstore, PincTransport>;
+pub type PincCoordinator = defra_pinc::PincSyncCoordinator;
+pub type PincReplicationStack = db::merge::ReplicationStack<PincTransport>;
 
 #[cfg(feature = "kms")]
 pub trait KmsBinder: FnOnce(Arc<dyn kms::KmsService>) + Send + 'static {}

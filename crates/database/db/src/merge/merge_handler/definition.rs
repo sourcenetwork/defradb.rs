@@ -1,10 +1,7 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Process a CollectionDefinition delta - register synced collection schema in systemstore.
     ///
     /// When a peer receives collection definition blocks via block sync, this method

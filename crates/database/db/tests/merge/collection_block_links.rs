@@ -26,7 +26,7 @@ fn collection_id() -> String {
 
 const LEDGER_SDL: &str = "type Ledger @branchable { body: String }";
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 async fn node() -> (Arc<DB>, Handler, Arc<DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
