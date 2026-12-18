@@ -508,6 +508,12 @@ fn refusals(state: &mut State) {
     let bound = [
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT NULL::text",
          "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) OFFSET NULL::text",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
+        ("SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team LIMIT NULL::text",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
+        ("SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team OFFSET NULL::text",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT (40000::bigint)::smallint",
          "42601", "unsupported SQL: invalid LIMIT/OFFSET: (40000::BIGINT)::SMALLINT"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) OFFSET ((40000::bigint)::smallint)::integer",
