@@ -33,6 +33,8 @@ pub(crate) struct Extras {
     pub txn_ownership: db::TxnOwnership,
     pub document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
     pub replica_registration: Option<db::merge::ReplicaRegistration>,
+    /// The `@chunk` cutters the node cuts with, the text one included.
+    pub cutters: chunk_split::split::Cutters,
     #[cfg(all(test, feature = "p2p"))]
     pub kms_transport_wrapper: Option<TestKmsTransportWrapper>,
     /// How to start compiled queries; `None` runs without them.
@@ -187,8 +189,10 @@ where
     let pool = start_node_pool(workers, network.as_ref().map(NodeEdge::edge))?;
     let store = open_store(&pool)?;
 
+    let cutters = extras.cutters.clone();
     let mut db_options = db::DbOptions::default()
         .with_pool(pool)
+        .with_cutters(cutters.clone())
         .with_development(development);
     if let Some(url) = extras.embedding_url {
         db_options = db_options.with_embedding_url(url);
@@ -533,6 +537,7 @@ where
     let pool = database.pool().cloned();
     let query_runner =
         query::QueryRunner::with_arc_registry_and_provider(fetcher, provider, registry.clone())
+            .with_cutters(cutters)
             .with_mutator(mutator)
             .with_collection_truncator(db::DbCollectionTruncator::new_arc(database.clone()))
             .with_acp(document_acp.clone())

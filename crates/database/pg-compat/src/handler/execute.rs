@@ -131,10 +131,11 @@ impl DefraQueryHandler {
                         // Keep the same foreign keys from dispatch through discovery.
                         // Do not hold an Atom guard across database awaits.
                         let references = self.ddl_metadata.peek(|meta| {
-                            meta.foreign_keys
-                                .iter()
-                                .any(|fk| fk.on_delete_cascade && fk.to_table == table_name)
-                                .then(|| meta.foreign_keys.clone())
+                            let edges = meta.foreign_keys.iter().filter(|fk| fk.on_delete_cascade);
+                            edges
+                                .clone()
+                                .any(|fk| fk.to_table == table_name)
+                                .then(|| edges.cloned().collect())
                         });
                         let Some(references) = references else {
                             return self
