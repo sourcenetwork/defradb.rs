@@ -107,8 +107,10 @@ def workflow_group(workflow, event, jobs, single_pr_ci, branch=""):
         return "CI / batch"
     # A ci: label brought the suite back: whatever job it named, a labelled pull
     # request runs the fast checks and the tree jobs, one of which always names a
-    # lane here. Naming a job was a label's doing before the rollout too.
-    if any(name.startswith(OPTIONAL_CI) for name in jobs):
+    # lane here. Naming a job was a label's doing before the rollout too. Since
+    # single-PR CI every pull request runs CAR format check, so it no longer
+    # marks a run as labelled; before the rollout it still did.
+    if any(name.startswith(OPTIONAL_CI) and (not single_pr_ci or name != "CAR format check") for name in jobs):
         return "CI / labelled PR"
     if not single_pr_ci:
         return "CI / lean PR" if "Testo (in-process)" in jobs else "CI / stack"

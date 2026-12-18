@@ -31,12 +31,11 @@ jobs:
           script: |
             const run = context.payload.workflow_run;
             // Jobs a pull request already runs (lint, unit tests, in-process
-            // testo, the aggregate checks) map to nothing.
+            // testo, CAR format, the aggregate checks) map to nothing.
             const rules = [
               [/^Feature checks /, 'ci:feature-checks'],
               [/^Feature tests( |$)/, 'ci:feature-tests'],
               [/^WASM Build Check$/, 'ci:wasm'],
-              [/^CAR format check$/, 'ci:car-format'],
               [/^Lean Conformance$/, 'ci:lean'],
               [/^Conformance/, 'ci:conformance'],
               [/^Integration \(/, 'ci:integration'],

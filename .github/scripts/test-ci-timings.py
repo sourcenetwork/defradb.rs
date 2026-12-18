@@ -19,8 +19,11 @@ STACK = {**GATE, "Lint (default)": {}, "Dependency checks": {}, "Docs": {}}
 WASM = {**GATE, "Testo (in-process)": {}, "WASM Build Check": {}}
 FULL = {**GATE, "Testo (in-process)": {}, "Testo (go-http)": {}, "Testo (rust-http)": {},
         "Legacy integration binaries": {}}
-# A single pull request after it: no testo and no lint, nothing that compiles.
-SINGLE = {**GATE, "Format and scripts": {}}
+# A single pull request after it: no testo and no lint; the CAR sample is its
+# only build.
+SINGLE = {**GATE, "Format and scripts": {}, "CAR format check": {}}
+# A CAR-format label before the rollout: the only run that named no other job.
+CAR = {**GATE, "CAR format check": {}}
 
 
 class Grouping(unittest.TestCase):
@@ -34,6 +37,9 @@ class Grouping(unittest.TestCase):
         self.assertEqual(self.group(STACK, False), "CI / stack")
         self.assertEqual(self.group(WASM, False), "CI / labelled PR")
         self.assertEqual(self.group(FULL, False), "CI / full PR")
+        # Every pull request runs CAR format check now, so only a pre-rollout
+        # run shows a CAR-format label.
+        self.assertEqual(self.group(CAR, False), "CI / labelled PR")
 
     def test_a_single_pull_request_is_its_own_group(self):
         self.assertEqual(self.group(SINGLE, True), "CI / single PR")
