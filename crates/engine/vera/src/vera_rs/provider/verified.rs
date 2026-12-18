@@ -85,7 +85,12 @@ pub(super) async fn initial_state(
     followed: bool,
     deadline: Duration,
 ) -> crate::Result<()> {
-    initial_state_with(&WallStartup { client }, followed, deadline).await
+    Box::pin(initial_state_with(
+        &WallStartup { client },
+        followed,
+        deadline,
+    ))
+    .await
 }
 
 /// How long the backoff between startup challenges may grow.
@@ -116,24 +121,21 @@ struct WallStartup<'a> {
 
 impl Startup for WallStartup<'_> {
     async fn wait_for_height(&self, deadline: Duration) -> Result<(), String> {
-        self.client
-            .wait_for_height(1, deadline)
+        Box::pin(self.client.wait_for_height(1, deadline))
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
 
     async fn refresh_local_home(&self) -> Result<(), String> {
-        self.client
-            .header_chain()
-            .refresh_local_home()
+        Box::pin(self.client.header_chain().refresh_local_home())
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
 
     async fn sleep(&self, pause: Duration) {
-        nuclei::time::sleep(pause).await;
+        Box::pin(nuclei::time::sleep(pause)).await;
     }
 
     fn pause(&self, full: Duration) -> Duration {
@@ -154,18 +156,19 @@ async fn initial_state_with<S: Startup>(
             crate::ProviderError::Config(format!("initial verified state: {error}"))
         })
     };
+    let stream = Box::pin(stream);
     if !followed {
         return stream.await;
     }
-    let witness = async {
+    let witness = Box::pin(async {
         let mut pause = BUSY_PAUSE;
         while let Err(error) = startup.refresh_local_home().await {
             tracing::debug!(%error, "waiting for authenticated home evidence");
             startup.sleep(startup.pause(pause)).await;
             pause = (pause * 2).min(STARTUP_PAUSE_CAP);
         }
-    };
-    match futures::future::select(std::pin::pin!(stream), std::pin::pin!(witness)).await {
+    });
+    match futures::future::select(stream, witness).await {
         futures::future::Either::Left((result, _)) => result,
         futures::future::Either::Right(((), _)) => Ok(()),
     }
