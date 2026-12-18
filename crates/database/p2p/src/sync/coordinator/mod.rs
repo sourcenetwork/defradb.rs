@@ -1317,6 +1317,11 @@ impl SyncCoordinator {
         .await;
     }
 
+    /// Maximum completion events the event dispatcher runs at once (at least one).
+    pub fn completion_capacity(&self) -> usize {
+        self.runtime.dispatch_diagnostics.completion_capacity()
+    }
+
     /// Install the KMS pubsub transport. First-call-wins (OnceCell semantics);
     /// subsequent calls are silently discarded.
     #[cfg(feature = "kms")]
@@ -2501,6 +2506,42 @@ mod shutdown_tests {
                 .expect("cancelled() lost the wakeup and parked forever")
                 .expect("waiter should not panic");
             signaller.join().await.expect("signaller should not panic");
+        }
+    }
+
+    #[nuclei::test(threads = 0)]
+    async fn coordinator_threads_max_active_completions_and_normalizes_zero() {
+        for (configured, expected) in [
+            (crate::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS, 16),
+            (2, 2),
+            (32, 32),
+            (0, 1),
+        ] {
+            let blockstore = Arc::new(blockstore::DefraBlockstore::new(
+                Arc::new(storage::RegolithStore::in_memory().expect("in-memory store")),
+                true,
+            ));
+            let (coordinator, _events) = SyncCoordinator::new(
+                TestTransport::new(Vec::new()),
+                blockstore,
+                crate::network::test_network(),
+                crate::sync::SyncConfig {
+                    max_active_completions: configured,
+                    ..crate::sync::SyncConfig::default()
+                },
+            )
+            .await
+            .expect("coordinator");
+            assert_eq!(coordinator.completion_capacity(), expected);
+            assert_eq!(
+                coordinator
+                    .sync_status()
+                    .await
+                    .request_dispatch
+                    .completion_capacity,
+                expected
+            );
+            coordinator.shutdown().await;
         }
     }
 }

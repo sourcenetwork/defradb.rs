@@ -71,6 +71,9 @@ fn sync_tuning(
     if options.max_active_car_serves > 0 {
         tuning.max_active_car_serves = options.max_active_car_serves;
     }
+    if options.max_active_completions > 0 {
+        tuning.max_active_completions = options.max_active_completions;
+    }
     if options.max_doc_sync_request_doc_ids > 0 {
         tuning.max_doc_sync_request_doc_ids = options.max_doc_sync_request_doc_ids;
     }
@@ -196,6 +199,10 @@ mod tests {
         assert_eq!(config.bind, std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
         assert!(config.hubs.is_empty());
         assert!(config.bootstrap_peers.is_empty());
+        assert_eq!(
+            config.sync.max_active_completions,
+            p2p::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS
+        );
         assert!(matches!(
             config.allowlist,
             defra_pinc::PincAllowlistConfig::AcceptAll
@@ -217,6 +224,7 @@ mod tests {
             pinc_allowed_peers: allowed.as_ptr(),
             max_concurrent_dag_fetches: 2,
             max_active_car_serves: 3,
+            max_active_completions: 5,
             ..NodeInitOptions::default()
         })
         .unwrap();
@@ -234,6 +242,7 @@ mod tests {
         }
         assert_eq!(config.sync.max_concurrent_dag_fetches, 2);
         assert_eq!(config.sync.max_active_car_serves, 3);
+        assert_eq!(config.sync.max_active_completions, 5);
     }
 
     #[test]
