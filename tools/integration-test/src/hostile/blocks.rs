@@ -43,6 +43,7 @@ pub struct Fragment {
     pub doc_id: String,
     pub creator: String,
     pub root: Cid,
+    pub signature: Cid,
     pub blocks: Vec<(Cid, Vec<u8>)>,
 }
 
@@ -86,6 +87,7 @@ pub fn genesis(fields: &Fields, version_id: &str, signer: &Author, priority: u64
         doc_id: DocID::new_v0(root).to_string(),
         creator: signer.did.clone(),
         root,
+        signature: sig_cid,
         blocks,
     }
 }
