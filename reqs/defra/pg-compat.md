@@ -1,3 +1,14 @@
+# `defra.pg_compat.empty_describe`: An empty statement has no result fields
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::prepared::empty_describe_returns_no_data"]
+
+When parsing succeeds but finds no statement, `Describe` returns `NoData` for both a prepared statement and its bound portal. Executing the portal returns `EmptyQueryResponse` (`I`). This applies to both an empty string and comment-only SQL such as `/* current_schema */`.
+
+In an aborted transaction, an empty simple query or portal execution still returns `EmptyQueryResponse`. It leaves the transaction aborted: the next ordinary statement fails with `25P02` until the transaction ends.
+
+Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalog.pg_type WHERE (`, portal `Describe` reports SQLSTATE `42601`. If the client skips `Describe`, `Execute` reports the same SQLSTATE.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]
