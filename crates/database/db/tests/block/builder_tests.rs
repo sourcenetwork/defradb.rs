@@ -367,6 +367,78 @@ impl defra_core::signing::RemoteSigner for CapturingRemoteSigner {
     }
 }
 
+struct LocalMlDsaSigner {
+    private_key: crypto::keys::ml_dsa::MlDsa65PrivateKey,
+    signs_over: Option<Vec<u8>>,
+}
+
+impl defra_core::signing::RemoteSigner for LocalMlDsaSigner {
+    fn sign_sync(
+        &self,
+        data: &[u8],
+        _authorization: Option<&defra_core::signing::SigningAuthorization>,
+    ) -> defra_core::Result<Vec<u8>> {
+        self.private_key
+            .sign(self.signs_over.as_deref().unwrap_or(data))
+            .map_err(|error| defra_core::Error::RemoteSigning(error.to_string()))
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.signature.ml_dsa_verified")]
+fn remote_ml_dsa_signatures_are_verified_before_emission() {
+    workers::block_on(async {
+        let _serial = go_verifiable_gate().await;
+        defra_core::block::go_verifiable_policy::allow_non_go_verifiable_signing(true);
+
+        let seed = [41; 32];
+        let private_key = crypto::keys::ml_dsa::MlDsa65PrivateKey::from_bytes(&seed).unwrap();
+        let public_key = private_key.public_key();
+        let public_bytes = public_key.raw_owned();
+        let public_hex = hex::encode(&public_bytes);
+        let block = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: "schema-v1".to_string(),
+                status: 1,
+                priority: 1,
+            }),
+            Vec::new(),
+            Vec::new(),
+        );
+        let signer = |signs_over| defra_core::signing::SigningConfig {
+            key_type: defra_core::signing::SigningKeyType::MlDsa65,
+            private_key_bytes: Vec::new(),
+            public_key_bytes: public_bytes.clone(),
+            public_key_hex: public_hex.clone(),
+            remote_signer: Some(Arc::new(LocalMlDsaSigner {
+                private_key: crypto::keys::ml_dsa::MlDsa65PrivateKey::from_bytes(&seed).unwrap(),
+                signs_over,
+            })),
+            signing_authorization: None,
+        };
+
+        let (_cid, sig_cbor) = compute_signature(&block, &signer(None))
+            .expect("a valid remote ML-DSA-65 signature must be emitted")
+            .expect("a composite block is signed");
+        let signature = defra_core::block::Signature::from_dag_cbor(&sig_cbor).unwrap();
+        assert_eq!(
+            signature.header.sig_type,
+            defra_core::block::SignatureType::MlDsa65
+        );
+        assert!(public_key
+            .verify(&block.to_dag_cbor().unwrap(), &signature.value)
+            .unwrap());
+
+        let error = compute_signature(&block, &signer(Some(b"different block bytes".to_vec())))
+            .expect_err("a remote signature over other bytes must be refused before emission");
+        assert!(
+            error.to_string().contains("signature verification failed"),
+            "unexpected error: {error}"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn test_compute_signature_passes_signing_authorization_to_remote_signer() {
     let private_key = crypto::generate_ed25519().expect("should generate ed25519 key");

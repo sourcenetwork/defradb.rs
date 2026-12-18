@@ -48,15 +48,28 @@ impl Key for MlDsa65PrivateKey {
 impl PrivateKey for MlDsa65PrivateKey {
     fn sign(&self, data: &[u8]) -> Result<Vec<u8>> {
         // Signed genesis CIDs require the same signature when a create is recomputed.
-        self.key
+        let signature = self
+            .key
             .try_sign(data)
-            .map(|signature| signature.encode().to_vec())
-            .map_err(|_| crypto_error("ML-DSA-65 signing failed"))
+            .map_err(|_| crypto_error("ML-DSA-65 signing failed"))?;
+        verified_signature_bytes(&self.public, data, &signature)
     }
 
     fn public_key(&self) -> &dyn PublicKey {
         &self.public
     }
+}
+
+fn verified_signature_bytes(
+    public: &MlDsa65PublicKey,
+    data: &[u8],
+    signature: &Signature<MlDsa65>,
+) -> Result<Vec<u8>> {
+    public
+        .key
+        .verify(data, signature)
+        .map_err(|_| signature_verification_failed())?;
+    Ok(signature.encode().to_vec())
 }
 
 /// A verifying key serialized as the 1952-byte FIPS 204 public key.
@@ -101,5 +114,33 @@ impl PublicKey for MlDsa65PublicKey {
 
     fn did(&self) -> Result<String> {
         crate::did::create_did_key(self.key_type(), self.raw())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_generated_signature_that_fails_verification_is_refused() {
+        let signer = MlDsa65PrivateKey::from_bytes(&[7; 32]).unwrap();
+        let other = MlDsa65PrivateKey::from_bytes(&[8; 32]).unwrap();
+        let signature = other.key.try_sign(b"block").unwrap();
+
+        let error = verified_signature_bytes(&signer.public, b"block", &signature).unwrap_err();
+        assert!(matches!(
+            error,
+            crate::Error::Crypto(message) if message == "signature verification failed"
+        ));
+    }
+
+    #[test]
+    fn deterministic_ml_dsa_signatures_verify_against_the_signer() {
+        let signer = MlDsa65PrivateKey::from_bytes(&[9; 32]).unwrap();
+        let first = signer.sign(b"block").unwrap();
+        let second = signer.sign(b"block").unwrap();
+
+        assert_eq!(first, second);
+        assert!(signer.public.verify(b"block", &first).unwrap());
     }
 }
