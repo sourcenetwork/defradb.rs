@@ -11,10 +11,11 @@
 \* any peer can forge: the honest ones ("Good"), others ("Other"), or a
 \* `maxChars` below the minimum ("TooSmall"). The settings here stand for
 \* everything the code compares: the chunked fields with their `maxChars`,
-\* `overlap` and splitter version, and the chunk parent. A block naming
-\* another splitter version is "Other": the same text would be cut with
-\* other rules. A first version on rules this node lacks is still "Good"; the
-\* node refuses to cut its text, which this model does not need.
+\* `overlap`, splitter version and cutter, and the chunk parent. A block naming
+\* another splitter version or another cutter is "Other": the same text would
+\* be cut with other rules, or by another way of cutting. A first version on
+\* rules this node lacks is still "Good"; the node refuses to cut its text,
+\* which this model does not need.
 \* Each block also carries the collection's name: the one version 1 has
 \* ("Article") or a new one ("Story"). Chunks find their parent by name, so
 \* a rename of a `@chunk` collection counts as changed settings too.
