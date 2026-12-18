@@ -1,8 +1,8 @@
 ---- MODULE PgSignedLiteral ----
 \* The SQL bridge reads one literal from a comparison, IN list, BETWEEN
 \* bound or write. It must not lose a minus, print a plus on a GraphQL
-\* number or cast text value, or silently turn a signed non-number into a
-\* valid operand.
+\* number or cast text value, or silently turn bad text into a number.
+\* A predicate uses the same column hint as a write, including for quoted text.
 \* Rust: crates/database/pg-compat/src/bridge/expr.rs typed_graphql_value.
 \* Each operand goes through the same walk.
 \* Before that walk, crates/database/pg-compat/src/bridge/params.rs
@@ -11,14 +11,37 @@
 EXTENDS Naturals, Sequences, FiniteSets  \* Count signs and walk the wrappers in order.
 CONSTANT Mode  \* Green follows the bridge; other settings plant one bug each.
 VARIABLES literal, kind, quoted, wrappers, rest, plus, negative, signed  \* Input and progress.
-Numbers == {"22", "3.50"}  \* Keep the original digits, including trailing zeros.
-Kinds == {"Numeric", "Text", "Other"}  \* A numeric destination coerces quoted numeric text.
+Numbers == {"22", "3.50"}  \* Keep the original digits of bare tokens, including trailing zeros.
+Kinds == {"Int", "Float", "Text", "Bool", "Other"}  \* Other includes predicates without a hint.
 Ops == {"+", "-", "cast"}  \* Wrappers from outside to inside.
-TextField == kind = "Text"  \* Only a typed text write quotes an unquoted number.
-NumericField == kind = "Numeric"  \* Only a numeric destination coerces quoted text.
-Init == /\ literal \in Numbers \cup {"Alice", "true", "null"}  \* Include each non-number kind.
+TextField == kind = "Text"  \* A text column quotes even a bare number.
+NumericField == kind \in {"Int", "Float"}  \* These two hints require a successful parse.
+
+\* Supply the Rust parsers' answers as inputs, not a second implementation of their grammars.
+\* Each row holds the SQL text, integer result, float result and recognized boolean spelling.
+Parsed(s, d) == <<"Valid", s, d>>  \* Keep the parsed sign apart from the printed magnitude.
+Bad == <<"Invalid", "", "">>  \* The parser found no number.
+Samples == {  \* Include both successful and failed readings of the same text.
+    <<"007", Parsed("", "7"), Parsed("", "7.0"), "">>,  \* Numeric columns discard leading zeros.
+    <<"3.50", Bad, Parsed("", "3.5"), "">>,  \* Only the float parser accepts a fraction.
+    <<"+42", Parsed("", "42"), Parsed("", "42.0"), "">>,  \* The plus belongs to the text, not a wrapper.
+    <<"-42", Parsed("-", "42"), Parsed("-", "42.0"), "">>,  \* A wrapper can reverse the embedded minus.
+    <<"-9223372036854775808", <<"Minimum", "-", "9223372036854775808">>,  \* The smallest integer fits.
+        Parsed("-", "9.223372036854776e18"), "">>,  \* A float can also represent its opposite.
+    <<"9223372036854775808", Bad, Parsed("", "9.223372036854776e18"), "">>,  \* This integer is too large.
+    <<"NaN", Bad, <<"Nonfinite", "", "NaN">>, "">>,  \* A float can parse but still be illegal in JSON.
+    <<"Alice", Bad, Bad, "">>,  \* Neither parser can read a name.
+    <<"TRUE", Bad, Bad, "true">>, <<"false", Bad, Bad, "false">>}  \* Boolean hints ignore case.
+Reading == CHOOSE row \in Samples : row[1] = literal  \* Look up the answers for this quoted input.
+IntResult == Reading[2]  \* Only the integer hint uses the integer parser.
+FloatResult == Reading[3]  \* Both float widths use the same parser.
+BoolResult == Reading[4]  \* Empty means the text is not a boolean.
+
+\* Choose the SQL input and its destination before reading any wrappers.
+Init == /\ quoted \in BOOLEAN  \* A sign inside quotes is part of the input text.
+        /\ literal \in (IF quoted THEN {row[1] : row \in Samples}  \* Try all quoted examples.
+                        ELSE Numbers \cup {"true", "null"})  \* Bare booleans and null are not numbers.
         /\ kind \in Kinds  \* The destination decides quoted-text coercion.
-        /\ quoted \in BOOLEAN  \* Choose an unquoted numeric token or quoted numeric text.
         /\ wrappers \in (UNION {[1..n -> Ops] : n \in 0..3})  \* Also try mixed and repeated signs.
         /\ rest = wrappers  \* Nothing has been read yet.
         /\ plus = FALSE /\ negative = FALSE /\ signed = FALSE  \* Start with an unsigned value.
@@ -27,21 +50,38 @@ Init == /\ literal \in Numbers \cup {"Alice", "true", "null"}  \* Include each n
 Next == IF rest = <<>> THEN UNCHANGED <<literal, kind, quoted, wrappers, rest, plus, negative, signed>>  \* Done.
         ELSE LET op == Head(rest)  \* Inspect the outermost remaining wrapper.
              IN /\ rest' = IF op = "cast" /\ Mode = "Cast" THEN <<>> ELSE Tail(rest)  \* Look through casts.
-                /\ plus' = (plus \/ (op = "+"))  \* Remember an explicit plus for the controls.
+                /\ plus' = (plus \/ (op = "+" /\ Mode # "NoPlus"))  \* Remember every explicit unary plus.
                 /\ negative' = IF (op = "-" /\ Mode # "Minus") \/ (op = "+" /\ Mode = "PlusNegate") THEN ~negative ELSE negative  \* Flip once per minus.
-                /\ signed' = (signed \/ (op = "+" /\ Mode # "PlusType")  \* Either sign requires a number or numeric destination.
+                /\ signed' = (signed \/ (plus' /\ Mode # "PlusType")  \* A remembered plus requires numeric input.
                                      \/ (op = "-" /\ Mode # "MinusType"))  \* Even if the signs cancel.
                 /\ UNCHANGED <<literal, kind, quoted, wrappers>>  \* Keep the SQL input for comparison.
 
 \* The result records quoting, sign and digits separately; an empty result is an error.
 SignValue == IF negative /\ plus /\ Mode = "PlusFirst" THEN "+"  \* Mutant: a plus hides a minus.
                   ELSE IF negative THEN "-" ELSE IF plus /\ ((TextField /\ Mode = "Text") \/ Mode = "Plus") THEN "+" ELSE ""  \* Mutants keep a plus.
-\* Signed non-numbers and signed quoted text outside a numeric destination are refused.
-Render == IF literal \notin Numbers THEN  \* No number to format.
+\* Parse before applying the outer sign, even when the SQL has no unary operator.
+Coerce == LET number == IF kind = "Int" /\ Mode # "Parser" THEN IntResult ELSE FloatResult  \* Use the column's parser.
+              flip == negative /\ Mode # "Negate"  \* An odd number of minuses reverses the parsed sign.
+              minus == (number[2] = "-")  \* The quoted value may already be negative.
+          IN IF number[1] = "Invalid" THEN  \* Reject bad text instead of passing it through.
+                IF Mode = "Parse" THEN <<FALSE, "", literal>> ELSE <<>>  \* The control trusts raw input.
+             ELSE IF number[1] = "Nonfinite" /\ Mode # "Finite" THEN <<>>  \* JSON requires a finite float.
+             ELSE IF number[1] = "Minimum" /\ flip /\ Mode # "Overflow" THEN <<>>  \* Its opposite cannot fit.
+             ELSE IF Mode = "Raw" THEN <<FALSE, SignValue, literal>>  \* The control skips printing the parsed value.
+             ELSE <<FALSE, IF flip # minus THEN "-" ELSE "", number[3]>>  \* Print the new sign and canonical digits.
+
+\* Outside numeric columns, a unary sign cannot turn a string into a number.
+QuotedValue == IF NumericField /\ Mode # "Hint" THEN Coerce  \* Numeric hints apply equally to writes and filters.
+               ELSE IF signed /\ Mode # "QuotedType" THEN <<>>  \* Refuse even signed boolean strings.
+               ELSE IF kind = "Bool" /\ (BoolResult # "" \/ Mode = "BoolFallback")  \* Recognize only true and false.
+                       /\ Mode # "Bool" THEN <<BoolResult>>  \* Emit a boolean instead of a string.
+               ELSE <<Mode # "QuotedText", "", literal>>  \* Keep every character inside the quotes.
+
+\* Translate the SQL token only after the last wrapper has been read.
+Render == IF quoted THEN QuotedValue  \* Use the hint rather than the shape of the string.
+          ELSE IF literal \notin Numbers THEN  \* Bare booleans and null accept no signs.
             IF signed /\ Mode # "Type" THEN <<>> ELSE <<literal>>  \* Only unsigned non-numbers pass.
-          ELSE IF quoted /\ signed /\ ~NumericField /\ Mode # "Type" THEN <<>>  \* Quoted text outside a numeric column refuses signs.
-          ELSE IF quoted /\ ~NumericField THEN <<literal>>  \* Unsigned quoted text stays text.
-          ELSE IF quoted THEN <<FALSE, SignValue, literal>>  \* Coerce first; only minus can remain in a numeric value.
+          ELSE IF TextField /\ Mode = "TextQuote" THEN <<FALSE, SignValue, literal>>  \* The control forgets the quotes.
           ELSE <<TextField, SignValue, literal>>  \* Never parse and reprint unquoted digits.
 
 \* Keep the SQL character just before the slot and the first character of the bound number.
@@ -61,16 +101,26 @@ INV_Boundary == (rest = <<>> /\ wrappers # <<>> /\ literal \in Numbers /\ ~quote
 
 \* Count from the original SQL, independently of the bridge's walk.
 Positions(op) == {i \in DOMAIN wrappers : wrappers[i] = op}  \* Ignore intervening casts.
-\* A signed non-number, or signed quoted text outside a numeric destination, is refused.
-INV_Type == (rest = <<>>) =>  \* Check at the end of translation.
-            ((Render = <<>>) =  \* Check both directions against the original wrappers, not the walk.
-              (Positions("+") \cup Positions("-") # {} /\  \* Any unread wrapper still counts as a sign.
-               (literal \notin Numbers \/ (quoted /\ ~NumericField))))  \* Only a numeric destination coerces quoted text.
-\* Preserve the digits and mathematical sign. An explicit plus never shows, even in text.
-INV_Value == (rest = <<>> /\ Render # <<>> /\ literal \in Numbers) =>  \* Compare the finished numeric operand to the input.
-             IF quoted /\ ~NumericField THEN TRUE  \* Unsigned quoted text is left as text.
-             ELSE LET odd == Cardinality(Positions("-")) % 2 = 1  \* An odd count means negative.
-                      wanted == IF odd THEN "-" ELSE ""  \* Positive otherwise.
-                      textOut == IF quoted THEN FALSE ELSE TextField  \* Quoted numeric text coerces to a number.
-                  IN Render = <<textOut, wanted, literal>>  \* Same value at every predicate position.
+Odd == Cardinality(Positions("-")) % 2 = 1  \* Count all minuses even if the walk missed one.
+HasSign == Positions("+") \cup Positions("-") # {}  \* Two cancelling signs still require a number.
+
+\* Accept exactly the legal inputs, including unsigned strings only when their required parse succeeds.
+INV_Type == (rest = <<>>) =>  \* Judge only finished operands.
+    ((Render # <<>>) =  \* Reject neither too much nor too little.
+        (IF ~quoted THEN literal \in Numbers \/ ~HasSign  \* Bare numbers allow either sign.
+         ELSE IF kind = "Int" THEN IntResult[1] = "Valid" \/ (IntResult[1] = "Minimum" /\ ~Odd)  \* Check range.
+         ELSE IF kind = "Float" THEN FloatResult[1] = "Valid"  \* Exclude parse errors and nonfinite results.
+         ELSE ~HasSign))  \* A sign on any other quoted value is illegal.
+
+\* Preserve bare digits and quoted text, but print the parsed number for a numeric hint.
+INV_Value == (rest = <<>> /\ Render # <<>>) =>  \* Inspect every accepted operand.
+    IF ~quoted THEN  \* Bare tokens are never parsed again.
+        IF literal \in Numbers THEN Render = <<kind = "Text", IF Odd THEN "-" ELSE "", literal>>  \* Only minus survives.
+        ELSE Render = <<literal>>  \* Keep null and booleans unchanged.
+    ELSE IF kind \in {"Int", "Float"} THEN  \* Check the printed value against the supplied parser result.
+        LET parsed == IF kind = "Float" THEN Reading[3] ELSE Reading[2]  \* Select by the original column hint.
+            opposite == IF parsed[2] = "-" THEN "" ELSE "-"  \* Negating a negative makes it positive.
+        IN Render = <<FALSE, IF Odd THEN opposite ELSE parsed[2], parsed[3]>>  \* Never emit the original spelling instead.
+    ELSE IF kind = "Bool" /\ Reading[4] # "" THEN Render = <<Reading[4]>>  \* Recognized booleans lose quotes.
+    ELSE Render = <<TRUE, "", literal>>  \* Even '+42' and '3.50' keep their spelling as text.
 ====
