@@ -3220,7 +3220,6 @@ dependencies = [
  "events",
  "futures",
  "futures-lite",
- "hex",
  "identity",
  "kms",
  "kovan",
