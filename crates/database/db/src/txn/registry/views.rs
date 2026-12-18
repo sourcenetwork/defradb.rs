@@ -256,6 +256,7 @@ impl DbTransactionRegistry {
                                         .reconcile_view_actions(actions, &error.to_string())
                                         .await
                                     {
+                                        Ok(ViewActionOutcome::Busy) => {}
                                         Ok(outcome) => {
                                             self.db
                                                 .finish_view_action_batch(
@@ -364,6 +365,10 @@ impl DbTransactionRegistry {
                             self.db.finish_view_action_batch(actions, false).await;
                             return result;
                         }
+                        Ok(ViewActionOutcome::Busy) => {
+                            tracing::warn!(%error, "AddView action outcome waits for a live owner; keeping its registrations");
+                            return result;
+                        }
                         Err(action_error) => {
                             tracing::warn!(%error, error = %action_error, "AddView action outcome could not be reconciled; keeping its registrations");
                             return result;
@@ -402,11 +407,13 @@ impl DbTransactionRegistry {
             }
             if let Some(actions) = actions.as_deref() {
                 if !actions_settled {
-                    if let Err(action_error) =
-                        self.db.reconcile_view_actions(actions, &reason).await
-                    {
-                        tracing::error!(%error, error = %action_error, "failed to record AddView refresh action error");
-                        return result;
+                    match self.db.reconcile_view_actions(actions, &reason).await {
+                        Ok(ViewActionOutcome::Busy) => return result,
+                        Ok(_) => {}
+                        Err(action_error) => {
+                            tracing::error!(%error, error = %action_error, "failed to record AddView refresh action error");
+                            return result;
+                        }
                     }
                 }
                 let mut park_cleanup = !cleaned
