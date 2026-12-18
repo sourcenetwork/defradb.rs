@@ -3152,6 +3152,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "blockstore",
+ "chunk-split",
  "cid",
  "crdt",
  "crypto",
