@@ -18,7 +18,7 @@ Property {
     anchor: "crates/database/db/src/database/action.rs retire_active_refresh, retire_root_refresh; crates/database/db/src/database/action/view_recovery.rs batch_owns_action, acknowledge_view_action_batch; crates/database/db/src/database/action/view_outcome.rs reconcile_view_action_batch, restore_completed_view_actions, view_batch_is_retired",
     model_ref: "MC_ViewRetiredBatch_{Green,Red_KeepOwner,Red_Settle,Red_DropCleanup}.cfg",
     tiers: &[Boundary],
-    bound_by: "crates/database/db/src/database/action/view_recovery.rs a_retired_batch_keeps_a_replacements_action_and_parks_its_cleanup",
+    bound_by: "crates/database/db/src/database/action/view_recovery.rs a_retired_batch_keeps_a_replacements_action_and_parks_its_cleanup, a_retired_unattempted_batch_acknowledges_under_a_replacement_record",
 },
 Property {
     family: "Durable view action outcome recovery",
@@ -27,6 +27,6 @@ Property {
     anchor: "crates/database/db/src/database/action.rs retire_active_refresh, retire_root_refresh; crates/database/db/src/database/action/view_recovery.rs batch_owns_action, acknowledge_view_action_batch; crates/database/db/src/database/action/view_outcome.rs reconcile_view_action_batch, restore_completed_view_actions",
     model_ref: "ViewRetiredBatch.retired_batch_never_settles_replacement / ViewRetiredBatch.ack_preserves_replacement / ViewRetiredBatch.retired_cleanup_is_parked / ViewRetiredBatch.retired_no_attempt_reaches_ack",
     tiers: &[Contract],
-    bound_by: "crates/database/db/src/database/action/view_recovery.rs a_retired_batch_keeps_a_replacements_action_and_parks_its_cleanup",
+    bound_by: "crates/database/db/src/database/action/view_recovery.rs a_retired_batch_keeps_a_replacements_action_and_parks_its_cleanup, a_retired_unattempted_batch_acknowledges_under_a_replacement_record",
 },
 ];
