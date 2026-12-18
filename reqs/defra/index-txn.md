@@ -152,6 +152,15 @@ Scalar and relation conditions at the top level apply as an AND; `_and`, `_or` a
 
 When a parent-side foreign key is indexed and the query filters through it, a relation already joined into the parent plan, such as a selected publisher, survives the FK lookups and is rendered with the matching parent, together with the relations nested under it (the publisher's owner). A list relation, such as the book's reviews, survives the same way with all its children. A filter on that other relation still applies: a parent whose publisher fails it, or none of whose reviews pass it, is not returned.
 
+# `defra.index.relation.composite-fk-lookup`: A relation lookup through a composite FK index finds the related docs
+
+Reported in [#4059](https://github.com/sourcenetwork/defradb.rs/issues/4059).
+
+- **Parents:** ["go.index.relation"]
+- **Scenarios:** ["index::relation_filter_composite_fk::one_parent_finds_its_children_through_a_composite_fk_index", "index::relation_filter_composite_fk::several_parents_find_their_children_through_a_composite_fk_index", "index::relation_filter_composite_fk::a_relation_filter_finds_its_parent_through_a_composite_fk_index", "index::relation_filter_composite_fk::a_child_holding_the_fk_is_found_through_a_composite_fk_index"]
+
+When the foreign key of a relation is the first field of a composite index (`@index(includes: [{field: "_ownerID"}, {field: "_manufacturerID"}])`, unique or not), a query that reads the relation through that key (`User { devices { model } }`, for one parent or several), a query that reads the other side of a `@primary` relation whose own FK leads a composite unique index (`Book { author { name } }`), and a relation filter that looks the parent up by it (`Device(filter: {owner: {name: {_eq: "John"}}})`) all return the matching documents.
+
 # `defra.index.relation.aggregate`: Aggregates over relations through indexes
 
 - **Parents:** ["go.index.relation"]

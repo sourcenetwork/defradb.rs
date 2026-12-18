@@ -37,6 +37,11 @@ struct IndexedInvertedChildFetch {
     fetcher: Arc<dyn DocFetcher>,
     collection_name: String,
     index_name: String,
+    /// How many fields the child's FK index keys an entry by. One field means
+    /// an equal foreign key is read by exact match, more means its later
+    /// fields sit between the key and the document's short ID, so the read is
+    /// a prefix scan.
+    index_field_count: usize,
 }
 
 /// TypeJoinOne implements one-to-one relation joins.
@@ -327,9 +332,11 @@ impl TypeJoinOne {
     ///
     /// In this mode, the child is scanned first using its index, then for each
     /// child doc we look up the parent by its FK index (FK field == child's _docID).
+    #[allow(clippy::too_many_arguments)]
     pub fn with_inverted_index(
         mut self,
         fk_index_name: String,
+        fk_index_field_count: usize,
         fk_field_index: usize,
         parent_collection: schema::CollectionVersion,
         parent_scan_mapping: DocumentMapping,
@@ -338,6 +345,7 @@ impl TypeJoinOne {
     ) -> Self {
         self.direction = JoinDirection::InvertedIndex {
             parent_fk_index_name: fk_index_name,
+            parent_fk_index_field_count: fk_index_field_count,
             parent_fk_field_index: fk_field_index,
             sort_direction,
         };
@@ -365,6 +373,7 @@ impl TypeJoinOne {
         fetcher: Arc<dyn DocFetcher>,
         collection_name: impl Into<String>,
         index_name: impl Into<String>,
+        index_field_count: usize,
     ) -> Self {
         let collection_name = collection_name.into();
         let index_name = index_name.into();
@@ -372,6 +381,7 @@ impl TypeJoinOne {
             fetcher,
             collection_name,
             index_name,
+            index_field_count,
         });
         self
     }
@@ -548,9 +558,10 @@ impl TypeJoinOne {
                 &indexed_fetch.collection_name,
                 &IndexScanParams {
                     index_name: indexed_fetch.index_name,
-                    scan_type: IndexScanType::ExactMatch {
-                        values: vec![NormalValue::String(parent_doc_id.to_string())],
-                    },
+                    scan_type: IndexScanType::equality(
+                        NormalValue::String(parent_doc_id.to_string()),
+                        indexed_fetch.index_field_count,
+                    ),
                     limit: Some(1),
                     offset: 0,
                     value_filter: None,
@@ -671,6 +682,13 @@ impl TypeJoinOne {
             } => parent_fk_index_name.clone(),
             _ => unreachable!(),
         };
+        let fk_index_field_count = match &self.direction {
+            JoinDirection::InvertedIndex {
+                parent_fk_index_field_count,
+                ..
+            } => *parent_fk_index_field_count,
+            _ => unreachable!(),
+        };
 
         while self.child_plan.next().await? {
             let child_doc = self.child_plan.value().deep_clone();
@@ -689,12 +707,13 @@ impl TypeJoinOne {
                 }
             }
 
-            // Build index scan params: ExactMatch on FK field = child_docID
+            // Build index scan params: read the parent whose FK equals child_docID
             let params = IndexScanParams {
                 index_name: fk_index_name.clone(),
-                scan_type: IndexScanType::ExactMatch {
-                    values: vec![NormalValue::String(child_doc_id)],
-                },
+                scan_type: IndexScanType::equality(
+                    NormalValue::String(child_doc_id),
+                    fk_index_field_count,
+                ),
                 limit: None,
                 offset: 0,
                 value_filter: None,

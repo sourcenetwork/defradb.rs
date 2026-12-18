@@ -146,7 +146,11 @@ impl Planner {
             let index = target_collection.indexes.iter().find(|idx| {
                 !idx.auto_generated && idx.fields.first().is_some_and(|f| f.name == fk_field.name)
             })?;
-            Some((fk_field.name.clone(), index.name.clone()))
+            Some((
+                fk_field.name.clone(),
+                index.name.clone(),
+                index.fields.len(),
+            ))
         });
         let has_child_fk_index = child_fk_index_info.is_some();
 
@@ -196,7 +200,7 @@ impl Planner {
         }
         if use_per_parent {
             join_many = join_many.with_per_parent_child_scan();
-        } else if let (Some(fetcher), Some((fk_field_name, index_name))) =
+        } else if let (Some(fetcher), Some((fk_field_name, index_name, index_field_count))) =
             (self.fetcher.clone(), child_fk_index_info.clone())
         {
             if can_use_direct_indexed_child_cache(nested_select)
@@ -211,6 +215,7 @@ impl Planner {
                     target_collection.name.clone(),
                     fk_field_name,
                     index_name,
+                    index_field_count,
                 );
             }
         }

@@ -452,7 +452,8 @@ fn init_builds_child_cache_from_indexed_fetch() {
             join_mapping,
         )
         .unwrap()
-        .with_indexed_child_fetch(fetcher, "posts", "_authorID", "posts__authorID_ASC");
+        // One field: the FK index reads children by exact match.
+        .with_indexed_child_fetch(fetcher, "posts", "_authorID", "posts__authorID_ASC", 1);
 
         join.init().await.unwrap();
 

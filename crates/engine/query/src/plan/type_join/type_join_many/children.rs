@@ -188,10 +188,13 @@ impl TypeJoinMany {
         let mut parent_ids: Vec<String> = parent_scope.iter().cloned().collect();
         parent_ids.sort();
 
+        // One parent reads its children by equality on the FK; several read them
+        // with an IN scan, which already picks the read a composite index needs.
         let scan_type = if parent_ids.len() == 1 {
-            IndexScanType::ExactMatch {
-                values: vec![NormalValue::String(parent_ids[0].clone())],
-            }
+            IndexScanType::equality(
+                NormalValue::String(parent_ids[0].clone()),
+                indexed_child_fetch.index_field_count,
+            )
         } else {
             IndexScanType::InScan {
                 values: parent_ids.into_iter().map(NormalValue::String).collect(),
