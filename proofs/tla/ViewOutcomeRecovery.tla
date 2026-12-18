@@ -7,8 +7,8 @@
 \* claim and leave the batch and owner keys, never acknowledge over it.
 \* A public registration may not replace an owed action. Retiring the view
 \* deletes the old action record and owner key in one commit, so a
-\* replacement may start while the old batch's cleanup is still owed; recovery
-\* of the retired batch acknowledges only itself and parks that cleanup.
+\* replacement may start; recovery of the retired batch acknowledges only
+\* itself and drops cleanup a landed commit no longer owes.
 \* Rust: database/action/view_outcome.rs DB::reconcile_view_actions,
 \* called by txn/registry/views.rs add_view_collections and view/ops.rs
 \* refresh_views_as; database/action/view_recovery.rs batch_owns_action and
@@ -58,7 +58,8 @@ Overwrite ==
   /\ step' = "overwritten"
   /\ UNCHANGED <<lease, landed, status, live, sent, ack, announced, owner, retired>>
 \* Retirement removes the old action record and owner key in one commit so a
-\* replacement can start while this batch's cleanup evidence stays owed.
+\* replacement can start; a failed batch still parks its cleanup on
+\* acknowledgment.
 Retire ==
   /\ step /= "done" /\ step /= "retired" /\ ~retired
   /\ step' = "retired" /\ status' = "absent" /\ retired' = TRUE
@@ -83,8 +84,8 @@ Notify ==
   /\ (~landed \/ live \/ Guard = "reload")
   /\ sent' = TRUE /\ announced' = TRUE
   /\ UNCHANGED <<step, lease, landed, status, live, ack, owner, retired>>
-\* A retired batch's missing old record needs no event; recovery acks it
-\* after parking its cleanup. A live owner is left to release itself first.
+\* A landed retired batch's missing old record needs no event; recovery acks
+\* it without parking cleanup. A live owner is left to release itself first.
 AcknowledgeRetired ==
   /\ step = "retired" /\ ~ack
   /\ (~owner \/ Guard = "owner")

@@ -402,25 +402,21 @@ impl DB {
                         return Ok(None);
                     };
                     let batch = decode(&bytes)?;
-                    let mut retired = false;
                     for collection in &batch.ids {
                         let key = owner_key(collection);
                         if system.get(&key).await?.as_deref() == Some(&id.to_be_bytes()[..]) {
                             system.delete(&key).await?;
-                        } else {
-                            retired = true;
                         }
                     }
-                    // A batch whose view was retired or replaced no longer
-                    // owns the collection's action keys. Its ACP cleanup, if
-                    // any, must still be parked even if reconciliation found
-                    // no live action record to fail.
-                    let parked =
-                        if park_cleanup || (retired && batch.cleanup.parked_cause().is_some()) {
-                            batch.cleanup.parked_cause()
-                        } else {
-                            None
-                        };
+                    // Only an unlanded batch parks its ACP cleanup. A landed
+                    // commit keeps its registration whether or not the view
+                    // has since been retired; parking it would leave an orphan
+                    // cleanup record no sweep consumes.
+                    let parked = if park_cleanup {
+                        batch.cleanup.parked_cause()
+                    } else {
+                        None
+                    };
                     if parked.is_some() {
                         system
                             .set(&cleanup_key(id), &encode(&batch.cleanup)?)
@@ -708,11 +704,11 @@ mod tests {
     }
 
     /// Retiring a view deletes its batch's owner key so a replacement can
-    /// start. Recovery of that old batch must acknowledge only itself, leaving
-    /// the replacement's action record and owner key alone, while parking the
-    /// old batch's ACP cleanup evidence.
+    /// start. Recovery of that landed old batch must acknowledge only itself,
+    /// leaving the replacement's action record and owner key alone, and drop
+    /// the cleanup evidence its successful registration no longer owes.
     #[test]
-    fn a_retired_batch_keeps_a_replacements_action_and_parks_its_cleanup() {
+    fn a_retired_batch_keeps_a_replacements_action_and_drops_landed_cleanup() {
         workers::block_on(async {
             let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
             let txn = db.new_txn(false).await.unwrap();
@@ -764,7 +760,7 @@ mod tests {
             txn.commit().await.unwrap();
 
             // The replacement's record stays untouched, while the old retired
-            // batch is acknowledged and its cleanup evidence is parked.
+            // batch is acknowledged and its landed cleanup evidence is dropped.
             db.resume_view_actions().await.unwrap();
 
             let actions = db.list_actions().await.unwrap();
@@ -778,11 +774,60 @@ mod tests {
             );
             assert!(system.get(&batch_key(old_batch)).await.unwrap().is_none());
             assert!(
-                system.get(&cleanup_key(old_batch)).await.unwrap().is_some(),
-                "old batch cleanup evidence must be parked"
+                system.get(&cleanup_key(old_batch)).await.unwrap().is_none(),
+                "a landed retired batch must not park ACP cleanup"
             );
             drop(system);
             txn.discard().unwrap();
+        })
+        .unwrap();
+    }
+
+    /// A landed AddView commit deletes its action record; when its view is
+    /// retired before acknowledgment, recovery must still treat the outcome as
+    /// landed and must not park ACP cleanup that stays owned by the view.
+    #[test]
+    fn a_landed_retired_batch_does_not_park_its_cleanup() {
+        workers::block_on(async {
+            let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+            let batch_id = 7u64;
+            let cleanup = serde_json::json!({
+                "AwaitingAuthority": {
+                    "creator": "did:key:z6Mkview",
+                    "objects": [{
+                        "policy_id": "remote-policy",
+                        "resource": "users",
+                        "object_id": "view-1",
+                    }],
+                    "receipts": [],
+                }
+            });
+            let batch = serde_json::json!({
+                "ids": ["view-1"],
+                "phase": "Attempted",
+                "cleanup": cleanup,
+            });
+            let txn = db.new_txn(false).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            system
+                .set(&batch_key(batch_id), &serde_json::to_vec(&batch).unwrap())
+                .await
+                .unwrap();
+            drop(system);
+            txn.commit().await.unwrap();
+
+            for _ in 0..2 {
+                db.resume_view_actions().await.unwrap();
+                let txn = db.new_txn(true).await.unwrap();
+                let system = txn.systemstore().unwrap();
+                assert!(system.get(&batch_key(batch_id)).await.unwrap().is_none());
+                assert!(
+                    system.get(&cleanup_key(batch_id)).await.unwrap().is_none(),
+                    "a landed retired batch must not park ACP cleanup"
+                );
+                drop(system);
+                txn.discard().unwrap();
+            }
         })
         .unwrap();
     }

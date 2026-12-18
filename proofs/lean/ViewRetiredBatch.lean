@@ -1,8 +1,9 @@
 /-!
 A retired view refresh's durable batch loses its owner key so a replacement
 refresh can start. Recovery of the old batch must acknowledge only itself,
-leave the replacement's action record untouched, and preserve (park) any ACP
-cleanup evidence.
+leave the replacement's action record untouched, and park ACP cleanup only
+when the batch is unlanded. A landed retired batch drops the cleanup evidence
+its successful registration no longer owes.
 
 Rust: crates/database/db/src/database/action.rs retire_active_refresh,
 retire_root_refresh; crates/database/db/src/database/action/view_recovery.rs
@@ -33,13 +34,18 @@ theorem ack_preserves_replacement (old replacement : Nat) (different : replaceme
     ackKey replacement old = replacement := by
   simp [ackKey, different]
 
--- A retired batch's owed cleanup evidence is parked, never dropped.
-def finishCleanup (cleanup : String) : String :=
-  if cleanup == "none" then "none" else "parked"
+-- Cleanup is parked only when the batch is unlanded (park = true); a landed
+-- batch drops any cleanup evidence its successful registration no longer owes.
+def finishCleanup (park : Bool) (cleanup : String) : String :=
+  if park then (if cleanup == "none" then "none" else "parked") else "none"
 
-theorem retired_cleanup_is_parked (cleanup : String) (owed : cleanup ≠ "none") :
-    finishCleanup cleanup = "parked" := by
+theorem failed_cleanup_is_parked (cleanup : String) (owed : cleanup ≠ "none") :
+    finishCleanup true cleanup = "parked" := by
   simp [finishCleanup, owed]
+
+theorem landed_cleanup_is_dropped (cleanup : String) :
+    finishCleanup false cleanup = "none" := by
+  simp [finishCleanup]
 
 -- A retired batch with no attempt is acknowledged rather than rejected.
 def retiredNoAttemptAcknowledges (owner old : Nat) : Bool := !(ownsKey owner old)
