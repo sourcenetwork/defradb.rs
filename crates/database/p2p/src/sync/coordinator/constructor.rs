@@ -26,22 +26,20 @@ use crate::sync::manager::{
 };
 use crate::sync::peer_state::PeerStateTracker;
 use crate::sync::rate_limiter::PeerRateLimiter;
-use crate::transport::P2PTransport;
+use crate::transport::{DynTransport, P2PTransport};
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Create a new sync coordinator with default Open access mode.
     ///
     /// Returns the coordinator and a receiver for sync events.
-    pub async fn new<B>(
+    pub async fn new<T, B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
         config: SyncConfig,
     ) -> Result<(Self, SyncEventReceiver)>
     where
+        T: P2PTransport,
         B: Blockstore + 'static,
     {
         Self::with_access_control(
@@ -60,7 +58,7 @@ where
     /// Create a new sync coordinator with a collection store for persistence.
     ///
     /// Returns the coordinator and a receiver for sync events.
-    pub async fn with_collection_store<B>(
+    pub async fn with_collection_store<T, B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
@@ -69,6 +67,7 @@ where
         collection_store: Arc<dyn P2PCollectionStorage>,
     ) -> Result<(Self, SyncEventReceiver)>
     where
+        T: P2PTransport,
         B: Blockstore + 'static,
     {
         Self::with_access_control(
@@ -88,7 +87,7 @@ where
     ///
     /// Returns the coordinator and a receiver for sync events.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_access_control<B>(
+    pub async fn with_access_control<T, B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
@@ -99,6 +98,7 @@ where
         filter_matcher: Arc<dyn ReplicationFilterMatcher>,
     ) -> Result<(Self, SyncEventReceiver)>
     where
+        T: P2PTransport,
         B: Blockstore + 'static,
     {
         Self::with_access_control_and_serve_gate(
@@ -119,7 +119,7 @@ where
 
     /// Create a new sync coordinator with access control and explicit serve gate.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_access_control_and_serve_gate<B>(
+    pub async fn with_access_control_and_serve_gate<T, B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
@@ -132,6 +132,7 @@ where
         serve_acp: Arc<LateBoundServeAcp>,
     ) -> Result<(Self, SyncEventReceiver)>
     where
+        T: P2PTransport,
         B: Blockstore + 'static,
     {
         Self::with_head_provider_and_serve_gate(
@@ -154,7 +155,7 @@ where
     ///
     /// Returns the coordinator and a receiver for sync events.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_head_provider<B>(
+    pub async fn with_head_provider<T, B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
@@ -166,6 +167,7 @@ where
         filter_matcher: Arc<dyn ReplicationFilterMatcher>,
     ) -> Result<(Self, SyncEventReceiver)>
     where
+        T: P2PTransport,
         B: Blockstore + 'static,
     {
         Self::with_head_provider_and_serve_gate(
@@ -187,7 +189,7 @@ where
 
     /// Create a new sync coordinator with a document head provider and explicit serve gate.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_head_provider_and_serve_gate<B>(
+    pub async fn with_head_provider_and_serve_gate<T, B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
@@ -201,10 +203,11 @@ where
         serve_acp: Arc<LateBoundServeAcp>,
     ) -> Result<(Self, SyncEventReceiver)>
     where
+        T: P2PTransport,
         B: Blockstore + 'static,
     {
         Self::with_head_provider_and_serve_gate_erased(
-            transport,
+            DynTransport::from_transport(transport),
             DynBlockstore::into_dyn_arc(blockstore),
             network,
             config,
@@ -221,7 +224,7 @@ where
 
     #[allow(clippy::too_many_arguments)]
     async fn with_head_provider_and_serve_gate_erased(
-        transport: T,
+        transport: DynTransport,
         blockstore: Arc<DynBlockstore>,
         network: Network,
         config: SyncConfig,
@@ -296,18 +299,17 @@ where
             broadcaster.clone(),
             shutdown.clone(),
         );
-        super::push_worker::spawn_push_workers(
-            Arc::new(super::push_worker::PushWorkerContext {
-                transport: transport.clone(),
-                backlog: Arc::clone(&push_backlog),
-                selective_car_access: Arc::clone(&selective_car_access),
-                failure_tx: Arc::clone(&failure_tx),
-                send_timeout: push_send_timeout,
-                peer_state: Arc::clone(&peer_state),
-                head_provider: Arc::clone(&head_provider),
-            }),
-            &shutdown,
-        );
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let push_worker_context = Arc::new(super::push_worker::PushWorkerContext {
+            transport: transport.clone(),
+            backlog: Arc::clone(&push_backlog),
+            selective_car_access: Arc::clone(&selective_car_access),
+            failure_tx: Arc::clone(&failure_tx),
+            send_timeout: push_send_timeout,
+            peer_state: Arc::clone(&peer_state),
+            head_provider: Arc::clone(&head_provider),
+        });
+        super::push_worker::spawn_push_workers(push_worker_context, &shutdown);
         // The gossip lane is a fixed coordinator task like the push workers,
         // so it is running before the first write, not started by it.
         broadcast_room.start(&shutdown);

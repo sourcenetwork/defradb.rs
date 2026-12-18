@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::message::{PushLogBroadcast, PushLogReply};
 use crate::signing::sign_with_transport;
 use crate::sync::receive_gate::ArrivalRefusal;
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynResponseToken, P2PTransport, PeerId};
 use crate::ExplicitReplayAuthorization;
 
 /// Build the PushLogReply for a `process_pushlog` outcome.
@@ -71,15 +71,12 @@ fn verify_embedded_replay_capability(
     }
 }
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     pub(super) async fn handle_pushlog_request(
         &self,
         peer_id: PeerId,
         request: crate::message::PushLogRequest,
-        token: T::ResponseToken,
+        token: DynResponseToken,
     ) -> Result<()> {
         tracing::debug!(
             peer_id = %peer_id,
@@ -228,7 +225,7 @@ where
         &self,
         peer_id: PeerId,
         request: crate::message::PushLogRequest,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
         is_explicit_replicator: bool,
         explicit_replay_authorization: Option<ExplicitReplayAuthorization>,
     ) -> Result<()> {
@@ -327,7 +324,7 @@ where
         &self,
         peer_id: &PeerId,
         reply: PushLogReply,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
     ) {
         let send_result = match token {
             Some(token) => {

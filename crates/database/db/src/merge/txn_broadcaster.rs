@@ -10,7 +10,6 @@ use std::sync::Arc;
 use crate::block::builder::BlockResult;
 use crate::event::emission::{BroadcastDone, TxnBroadcastEvent, TxnBroadcaster};
 use p2p::sync::SyncCoordinator;
-use p2p::transport::P2PTransport;
 use regolith::sync::{Atom, Event};
 
 use crate::merge::broadcast_mutator::broadcast::{
@@ -24,22 +23,16 @@ use crate::merge::broadcast_mutator::broadcast::{
 /// which starts only once the task of the write submitted before it
 /// finished, so durable delivery markers are registered in commit-receipt
 /// order without the committing transaction waiting for earlier ones.
-pub struct SyncTxnBroadcaster<T>
-where
-    T: P2PTransport + 'static,
-{
-    sync: Arc<SyncCoordinator<T>>,
+pub struct SyncTxnBroadcaster {
+    sync: Arc<SyncCoordinator>,
     /// Where a push that found no peers is reported.
     bus: Option<Arc<dyn events::Bus>>,
     /// Set when the last submitted write's task finished.
     last: Atom<Arc<Event>>,
 }
 
-impl<T> SyncTxnBroadcaster<T>
-where
-    T: P2PTransport + 'static,
-{
-    pub fn new(sync: Arc<SyncCoordinator<T>>, bus: Option<Arc<dyn events::Bus>>) -> Self {
+impl SyncTxnBroadcaster {
+    pub fn new(sync: Arc<SyncCoordinator>, bus: Option<Arc<dyn events::Bus>>) -> Self {
         let finished = Event::new();
         finished.set();
         Self {
@@ -87,10 +80,7 @@ impl Drop for Unregistered {
     }
 }
 
-impl<T> TxnBroadcaster for SyncTxnBroadcaster<T>
-where
-    T: P2PTransport + 'static,
-{
+impl TxnBroadcaster for SyncTxnBroadcaster {
     fn submit_update(&self, event: TxnBroadcastEvent, done: BroadcastDone) {
         let mine = Arc::new(Event::new());
         let previous = Arc::clone(&*self.last.swap(Arc::clone(&mine)));
@@ -115,13 +105,11 @@ where
     }
 }
 
-async fn broadcast<T>(
-    sync: &Arc<SyncCoordinator<T>>,
+async fn broadcast(
+    sync: &Arc<SyncCoordinator>,
     bus: Option<&Arc<dyn events::Bus>>,
     event: TxnBroadcastEvent,
-) where
-    T: P2PTransport + 'static,
-{
+) {
     let TxnBroadcastEvent {
         collection_name,
         collection_id,

@@ -11,7 +11,7 @@ use super::super::{SyncAccessState, SyncCoordinator, SyncShutdownSignal};
 use crate::error::{Error, Result};
 use crate::message::PushLogBroadcast;
 use crate::sync::SyncManager;
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::PeerId;
 
 /// What `authorize_gossip_hint` concluded about a received head hint.
 pub(super) enum GossipHintAuthorization {
@@ -57,10 +57,7 @@ struct GossipContext {
     live_collections: Arc<super::super::subscriptions::CollectionSet>,
 }
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     fn gossip_context(&self) -> GossipContext {
         GossipContext {
             manager: Arc::clone(&self.manager),
