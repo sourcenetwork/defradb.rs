@@ -623,8 +623,21 @@ fn begin_commit_discard() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.transaction.abort")]
 fn abort_rolls_back_and_lookalikes_are_not_transaction_control() {
-    for sql in ["ABORT", " abort ", "ABORT;", "/* comment */ ABORT ;"] {
+    for sql in [
+        "ABORT",
+        " abort ",
+        "ABORT;",
+        "/* comment */ ABORT ;",
+        "-- comment\nABORT",
+        "ABORT WORK",
+        "ABORT TRANSACTION",
+        "ABORT AND CHAIN",
+        "ABORT AND NO CHAIN",
+        "ABORT WORK AND NO CHAIN;",
+        "ABORT TRANSACTION AND CHAIN;",
+    ] {
         assert!(is_transaction_control(sql), "{sql}");
         assert_eq!(
             sql_to_graphql(sql).unwrap(),
@@ -640,7 +653,20 @@ fn abort_rolls_back_and_lookalikes_are_not_transaction_control() {
         "SELECT 'ABORT'",
         r#"SELECT "ABORT" FROM User"#,
         "SELECT 1; ABORT",
+        "ABORTED",
+        "ABORT;;",
+        "ABORT WORK TRANSACTION",
+        "ABORT NO CHAIN",
+        "ABORT AND",
     ] {
+        assert!(!is_transaction_control(sql), "{sql}");
+        assert!(
+            !matches!(sql_to_graphql(sql), Ok(SqlStatement::Rollback)),
+            "{sql}"
+        );
+    }
+
+    for sql in ["BEGINX", "COMMITTED", "ROLLBACKED", "START TRANSACTIONX"] {
         assert!(!is_transaction_control(sql), "{sql}");
     }
 }
