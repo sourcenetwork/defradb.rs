@@ -22,7 +22,7 @@ pub(super) const SDL: &str = r#"
 "#;
 const CHUNKS: &str = "Article__body_chunk";
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 pub(super) struct Node {
     pub(super) db: Arc<DB>,

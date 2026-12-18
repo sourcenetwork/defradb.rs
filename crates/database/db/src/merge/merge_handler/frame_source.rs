@@ -55,10 +55,7 @@ impl FramePayload for defra_core::block::CompositeDeltaPayload {
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// The block and payload an entered frame merges, or `None` for a parent
     /// that is not held, does not decode, or carries another kind of delta:
     /// the walk skips such a parent.

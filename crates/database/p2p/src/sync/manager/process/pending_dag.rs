@@ -296,10 +296,7 @@ fn waiting_durable_root_fits_after_removing(
         })
 }
 
-impl<B> SyncManager<B>
-where
-    B: Blockstore + 'static,
-{
+impl SyncManager {
     pub(crate) fn pending_dag_lease(&self, root_cid: Cid) -> PendingDagLease {
         PendingDagLease {
             root_cid,
@@ -624,7 +621,7 @@ where
         deadline: crate::rt::time::Instant,
     ) -> Result<bool> {
         match walk_missing_links(
-            self.blockstore.as_ref(),
+            self.blockstore.inner().as_ref(),
             data,
             &self.diagnostics,
             Some(deadline),
@@ -1296,7 +1293,7 @@ where
         let (walk, walk_failed) = match self.blockstore.get(root_cid).await {
             Ok(Some(block_data)) => {
                 let walk = find_all_missing_links(
-                    self.blockstore.as_ref(),
+                    self.blockstore.inner().as_ref(),
                     &block_data,
                     &self.diagnostics,
                 )
@@ -1567,9 +1564,12 @@ where
             // complete: the root must stay eligible for an omitted link.
             let (missing, omitted_links) = match &data {
                 Some(data) => {
-                    let walk =
-                        find_all_missing_links(self.blockstore.as_ref(), data, &self.diagnostics)
-                            .await;
+                    let walk = find_all_missing_links(
+                        self.blockstore.inner().as_ref(),
+                        data,
+                        &self.diagnostics,
+                    )
+                    .await;
                     let omitted = walk.is_err();
                     (
                         frontier_or_unknown(root_cid, walk, &self.diagnostics),

@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::Block;
 use defra_core::merge::{
@@ -16,11 +17,8 @@ use std::sync::Arc;
 #[path = "../../../tests/merge/dispatch_retry.rs"]
 mod retry_tests;
 
-struct MergeRetryAttempt<B>
-where
-    B: blockstore::Blockstore,
-{
-    handler: DbMergeHandler<B>,
+struct MergeRetryAttempt {
+    handler: DbMergeHandler,
     cid: Cid,
     block_data: Vec<u8>,
     doc_id: Option<String>,
@@ -34,10 +32,7 @@ where
     history_rejection: Option<Box<super::HistoryRejection>>,
 }
 
-impl<B> storage::corekv::RetryAttemptFn for MergeRetryAttempt<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl storage::corekv::RetryAttemptFn for MergeRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -51,10 +46,7 @@ where
     }
 }
 
-impl<B> MergeRetryAttempt<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl MergeRetryAttempt {
     async fn run_attempt(
         &mut self,
         retry: &mut dyn storage::corekv::RetryTxn,
@@ -192,10 +184,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B> MergeHandler for DbMergeHandler<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl MergeHandler for DbMergeHandler {
     type Error = MergeError;
 
     fn error_disposition(&self, error: &Self::Error) -> MergeErrorDisposition {
@@ -240,10 +229,7 @@ where
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl DbMergeHandler {
     async fn merge_with_retries(
         &self,
         cid: &Cid,

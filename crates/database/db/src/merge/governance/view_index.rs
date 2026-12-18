@@ -8,10 +8,7 @@ use super::view::DbMergeView;
 use crate::collection::loader::load_collection_from_systemstore_query;
 use crate::collection::Collection;
 
-impl<B> DbMergeView<'_, B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeView<'_> {
     /// The documents `field`'s secondary index lists under `value` on this
     /// verdict's snapshot, or `None` when no index can stand in for a scan.
     ///

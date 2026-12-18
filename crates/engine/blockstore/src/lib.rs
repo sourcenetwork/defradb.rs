@@ -38,10 +38,12 @@
 //! let verified_data = blockstore.get(&cid).await?; // Will verify hash
 //! ```
 
+mod dyn_blockstore;
 mod error;
 mod traits;
 mod verify;
 
+pub use dyn_blockstore::DynBlockstore;
 pub use error::{Error, Result};
 pub use traits::Blockstore;
 pub use verify::verify_block_cid;
