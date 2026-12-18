@@ -9,7 +9,7 @@ repository.workspace = true
 description = "DefraDB database and collection management"
 
 [package.metadata.cargo-machete]
-ignored = ["bytes", "multihash", "rand", "serde", "serde_bytes", "serde_cbor", "zeroize"]
+ignored = ["bytes", "multihash", "rand", "serde", "serde_bytes", "zeroize"]
 
 [features]
 default = ["native", "wasmtime-runtime", "machine-code"]

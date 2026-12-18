@@ -26,6 +26,9 @@ mod field_type_refusal;
 mod fields;
 mod helpers;
 mod parser;
+mod type_blocks;
+#[cfg(test)]
+mod type_blocks_tests;
 mod validation;
 mod warnings;
 
