@@ -154,7 +154,7 @@ async fn every_transport_pairs_a_record_from_before_chunk_pairs_when_it_loads_it
     );
 }
 
-#[cfg(all(feature = "pinc", not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 #[nuclei::test]
 async fn a_restored_record_from_before_chunk_pairs_decides_its_chunks_by_the_parent() {
     let node = node().await;
